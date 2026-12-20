@@ -49,8 +49,7 @@ pub(in crate::ui) enum CommandId {
     ExitZenFullscreen,
     FindInFile,
     SearchProject,
-    ShowNotes,
-    HideNotes,
+
     WrapLines,
     ScrollLines,
     CloseTab,
@@ -85,13 +84,6 @@ pub(in crate::ui) enum ZenGate {
     Fullscreen,
 }
 
-/// Whether the notes window is open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::ui) enum NotesGate {
-    Closed,
-    Open,
-}
-
 /// Whether source lines wrap inside the code pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum WrapGate {
@@ -115,7 +107,6 @@ pub(in crate::ui) enum TabGate {
 pub(in crate::ui) struct CommandGates {
     pub(in crate::ui) session: SessionGate,
     pub(in crate::ui) zen: ZenGate,
-    pub(in crate::ui) notes: NotesGate,
     pub(in crate::ui) wrap: WrapGate,
     pub(in crate::ui) tabs: TabGate,
 }
@@ -470,20 +461,7 @@ fn push_repository_commands(commands: &mut Vec<CommandSpec>, gates: CommandGates
         "Search across repository files",
         key.project_search(),
     ));
-    match gates.notes {
-        NotesGate::Closed => commands.push(spec(
-            CommandId::ShowNotes,
-            "Show notes",
-            "Open notes kept on this machine",
-            "",
-        )),
-        NotesGate::Open => commands.push(spec(
-            CommandId::HideNotes,
-            "Hide notes",
-            "Close the notes window",
-            "",
-        )),
-    }
+
     push_wrap_command(commands, gates.wrap);
 }
 
@@ -1576,7 +1554,6 @@ mod tests {
     use super::CommandPanelState;
     use super::FileMark;
     use super::FocusRequest;
-    use super::NotesGate;
     use super::PanelFile;
     use super::PanelMode;
     use super::SessionGate;
@@ -1730,7 +1707,6 @@ mod tests {
                 CommandGates {
                     session: SessionGate::Closed,
                     zen: ZenGate::Off,
-                    notes: NotesGate::Closed,
                     wrap: WrapGate::Scroll,
                     tabs: TabGate::Lone,
                 },
@@ -1747,7 +1723,6 @@ mod tests {
             CommandGates {
                 session: SessionGate::Closed,
                 zen: ZenGate::Off,
-                notes: NotesGate::Closed,
                 wrap: WrapGate::Scroll,
                 tabs: TabGate::Lone,
             },
@@ -1771,7 +1746,6 @@ mod tests {
             CommandGates {
                 session: SessionGate::Open,
                 zen: ZenGate::On,
-                notes: NotesGate::Closed,
                 wrap: WrapGate::Scroll,
                 tabs: TabGate::Lone,
             },
@@ -1790,7 +1764,6 @@ mod tests {
             CommandGates {
                 session: SessionGate::Open,
                 zen: ZenGate::Fullscreen,
-                notes: NotesGate::Open,
                 wrap: WrapGate::Scroll,
                 tabs: TabGate::Lone,
             },
@@ -1800,10 +1773,7 @@ mod tests {
             full.iter()
                 .any(|command| command.id == CommandId::ExitZenFullscreen)
         );
-        assert!(
-            full.iter()
-                .any(|command| command.id == CommandId::HideNotes)
-        );
+
         assert!(
             full.iter().all(|command| command.id != CommandId::CloseTab),
             "one tab has nothing to close"
@@ -1820,7 +1790,6 @@ mod tests {
             CommandGates {
                 session: SessionGate::Open,
                 zen: ZenGate::Off,
-                notes: NotesGate::Closed,
                 wrap: WrapGate::Scroll,
                 tabs: TabGate::Lone,
             },
@@ -1840,7 +1809,6 @@ mod tests {
             CommandGates {
                 session: SessionGate::Open,
                 zen: ZenGate::Off,
-                notes: NotesGate::Closed,
                 wrap: WrapGate::Wrap,
                 tabs: TabGate::Lone,
             },
@@ -1890,7 +1858,6 @@ mod tests {
         CommandGates {
             session: SessionGate::Closed,
             zen: ZenGate::Off,
-            notes: NotesGate::Closed,
             wrap: WrapGate::Scroll,
             tabs,
         }

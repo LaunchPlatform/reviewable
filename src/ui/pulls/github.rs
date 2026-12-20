@@ -98,6 +98,7 @@ pub(super) struct Details {
     pub methods: Vec<MergeMethod>,
     pub source: Option<Branch>,
     pub deletable: Option<Branch>,
+    pub inline: Vec<(String, crate::shell::ReviewComment)>,
     pub avatars: std::collections::HashMap<String, String>,
     pub body: Markdown,
     pub comments: Vec<(String, String, Markdown)>,
@@ -816,12 +817,55 @@ const DETAILS: &str = "query($owner:String!,$name:String!,$number:Int!){
         commits(first:100){totalCount nodes{commit{oid messageHeadline}}}
         labels(first:100){nodes{name}}
         comments(first:100){nodes{author{login avatarUrl} createdAt body}}
+        reviewThreads(first:100){nodes{path line startLine diffSide isOutdated
+            comments(first:100){nodes{id author{login} body}}}}
         latestReviews(first:100){nodes{author{login avatarUrl} state}}
         latest:commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount nodes{
           ... on CheckRun{name conclusion status}
           ... on StatusContext{context state}
         }}}}}}
       }}}";
+
+// Thread coordinates are valid only for the current PR comparison.
+fn inline_comments(pr: &Value) -> Vec<(String, crate::shell::ReviewComment)> {
+    use crate::shell::{LineOrigin, ReviewDraft};
+    let mut comments = Vec::new();
+    let line = |v: &Value| {
+        v.as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n > 0)
+    };
+    for thread in items(&pr["reviewThreads"]["nodes"]) {
+        let (Some(end), Some(path)) = (line(&thread["line"]), thread["path"].as_str()) else {
+            continue;
+        };
+        if thread["isOutdated"] == true {
+            continue;
+        }
+        let (origin, oid) = match thread["diffSide"].as_str() {
+            Some("LEFT") => (LineOrigin::Base, &pr["baseRefOid"]),
+            Some("RIGHT") => (LineOrigin::Review, &pr["headRefOid"]),
+            _ => continue,
+        };
+        let start = line(&thread["startLine"]).unwrap_or(end);
+        let mut draft =
+            ReviewDraft::from_lines(path, start, end, u8::from(!origin.is_base()), origin);
+        draft.address = crate::symbols::line_note_address(oid.as_str(), path, start, end);
+        let root = comments.len();
+        for node in items(&thread["comments"]["nodes"]) {
+            let Some(id) = node["id"].as_str() else {
+                continue;
+            };
+            let mut comment = draft.pending();
+            comment.author = format!("@{}", node["author"]["login"].as_str().unwrap_or("ghost"));
+            comment.body = string(&node["body"]);
+            comment.submitted = true;
+            comments.push((id.to_owned(), comment));
+            draft.reply_to = Some(root);
+        }
+    }
+    comments
+}
 
 fn details(
     api: &Repositories,
@@ -850,6 +894,7 @@ fn details(
         methods: merge_methods(&v["repository"]),
         source: source(v),
         deletable: manual_cleanup(api, repo, &current, cancel),
+        inline: inline_comments(v),
         avatars: avatars(v),
         body: Markdown::parse(&string(&v["body"])),
         created: date(&v["createdAt"]),
@@ -1906,4 +1951,25 @@ mod tests {
         assert_eq!(key.account_id, "U1");
         assert_eq!(rows[0].commits[0].1, "Fix");
     }
+}
+
+#[test]
+fn inline_threads_keep_the_root_and_skip_outdated_ranges() {
+    let pr = serde_json::json!({"baseRefOid":"base","reviewThreads":{"nodes":[
+        {"path":"f","line":8,"startLine":5,"diffSide":"LEFT","comments":{"nodes":[
+            {"id":"a","author":{"login":"maya"},"body":"Why?"},
+            {"id":"b","author":{"login":"alex"},"body":"Because."}]}},
+        {"path":"f","line":9,"isOutdated":true,"diffSide":"RIGHT","comments":{"nodes":[{"id":"c"}]}}
+    ]}});
+    let comments = inline_comments(&pr);
+    assert_eq!(comments.len(), 2);
+    let reply = &comments[1].1;
+    assert_eq!(reply.reply_to, Some(0));
+    assert_eq!(reply.author, "@alex");
+    assert_eq!((reply.start_line, reply.end_line), (5, 8));
+    assert!(reply.lines.is_base());
+    assert_eq!(
+        reply.address,
+        crate::symbols::line_note_address(Some("base"), "f", 5, 8)
+    );
 }

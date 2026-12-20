@@ -67,7 +67,8 @@ pub(in crate::ui) struct PatchState {
     hunk_policy: Option<ScrollPolicy>,
     gutter: Option<crate::ui::GutterDrag>,
     pub(in crate::ui) pull: u64,
-    pub(in crate::ui) deleted: bool,
+    active_book: Option<(u64, String, String)>,
+
     books: std::collections::HashMap<(u64, String, String), composer::Book>,
     document: Option<u64>,
     first_text: Option<std::time::Instant>,
@@ -226,7 +227,6 @@ impl PatchState {
             return None;
         }
         let source = composer::Source {
-            deleted: self.deleted,
             path,
             before: old_path.unwrap_or(path),
             base,
@@ -242,16 +242,16 @@ impl PatchState {
         let mut cmds = Vec::new();
         let drag = self.pointer(ui);
         let chrome = self.chrome;
-        let book = self
-            .books
-            .entry((self.pull, base.to_owned(), head.to_owned()))
-            .or_default();
+        let key = (self.pull, base.to_owned(), head.to_owned());
+        self.active_book = Some(key.clone());
+        let book = self.books.entry(key).or_default();
         let visual = book.select_navigation(
             &mut self.nav,
             &mut self.compose_selection,
             drag,
             &source,
             mode,
+            self.zen,
         );
         let marks = self.interactions.marks(&self.reviewed);
         let washes = crate::ui::app::pin_washes(&self.interactions.pins, path, |pane| {
@@ -285,7 +285,6 @@ impl PatchState {
                 gutter_span: visual.or_else(|| book.span(path, self.gutter.as_ref(), mode)),
                 hunk_at: mark.map_or(0, |m| m.line),
                 hunk_index: index,
-                note_count: book.count(),
                 search: &mut self.search,
                 find_active,
                 open_deletion: &mut self.deletion,
@@ -296,7 +295,6 @@ impl PatchState {
                 line_wrap: self.wrap,
             },
         );
-        book.finish(ui, &source, &cmds);
         self.record_frames();
         self.interact(ui, center, path, hit, &mut cmds);
         self.finish(ui, center, mode);
@@ -1309,7 +1307,7 @@ fn pr_gutter_opens_the_shared_review_composer() {
         );
         out.textures_delta.clear();
         out.shapes.iter().any(
-            |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("Ask question")),
+            |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("Review comment")),
         )
     };
     frame(&mut viewer, vec![]);
@@ -1335,7 +1333,7 @@ fn pr_gutter_opens_the_shared_review_composer() {
     frame(&mut viewer, vec![press(end, false)]);
     assert!(
         frame(&mut viewer, vec![]),
-        "the PR gutter should open Ask question"
+        "the PR gutter should open Review comment"
     );
     let draft = viewer
         .books

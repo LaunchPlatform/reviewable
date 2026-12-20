@@ -30,7 +30,11 @@ While a PR tab is active, **Git** shows the PR commits and changed files. Choose
 
 Reviewable fetches missing PR and base objects through the matching Git remote. Git access must work independently of the GitHub App sign-in. Changed files, diffs, search and navigation read the pinned local Git objects. Review once uses a temporary bare repository. Trusted reviews reuse your repository’s object store and syntax cache. The snapshot skips symlinks, submodules, common build directories and files larger than 1 MB. Search and indexing use text files. If the tree is incomplete or exceeds 20,000 eligible files or 64 MiB, the sidebar reports the limit and keeps local results out of the review.
 
-Click or drag line numbers to open **Ask question** or leave a note. PR notes and drafts stay in memory for the current comparison. They are cleared when you close the app, sign out or revoke trust. For **Review once**, they last only for that visit.
+Click or drag line numbers to review a line or range. **Comment now** and **Reply now** add a comment immediately in this session. **Add to review** or **Shift+Enter** queues it. Use **Submit locally** on a pending comment to finish the batch. **Discard** asks first if either input contains text.
+
+In Zen, selecting lines leaves the code in focus. Press Tab for **Ask AI** (preview only), then Tab for **Review comment**. Press Enter to focus the editor if needed.
+
+Line comments and replies stay local, including replies to GitHub threads. The PR view loads up to 100 current and outdated threads with up to 100 comments each and displays current line threads. PR reviews and drafts stay in memory for the current comparison. They are cleared when you close the app, sign out or revoke trust. For **Review once**, they last only for that visit.
 
 Click a commit and Shift-click another to compare them. Ctrl/Cmd-click toggles a comparison endpoint. Reopening a PR shows its cached content while Reviewable checks GitHub for updates. Reviewable preloads nearby diffs and syntax colors and keeps recent files and commit comparisons in memory.
 
@@ -43,10 +47,10 @@ Under **Settings → Pull requests**, you can check the cleanup box by default a
 ## Coming soon
 
 - **Explain code.** Deeper help for a selection. Coming soon.
-- **A language model for Ask question, Wait what, and custom skills.** The composer tabs are in the app. They store a note on this machine. Calling a model is coming soon.
+- **Ask AI.** The input is available for preview.
 - **GitLab and Amendable.** Support for additional forges is planned.
 
-This build does not call a language model. Call path and go to definition match identifier names. They are not typechecked. Notes stay on this machine.
+This build does not call a language model. Call path and go to definition match identifier names. They are not typechecked. Line reviews stay on this machine.
 
 ## Sponsor
 

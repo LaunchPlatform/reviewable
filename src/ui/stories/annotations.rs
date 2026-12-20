@@ -38,7 +38,7 @@ pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
             group: GROUP,
-            name: "Ask agent",
+            name: "Ask AI",
             make: || Box::new(Example::new(Format::Input(Intent::Ask))),
         },
         Story {
@@ -160,6 +160,7 @@ struct Turn {
 
 struct Example {
     format: Format,
+    input: Option<crate::shell::ReviewDraft>,
     view: View,
     diagrams: diagrams::Views,
     conversations: std::collections::HashMap<Target, Conversation>,
@@ -295,6 +296,21 @@ impl Example {
 
     fn new(format: Format) -> Self {
         Self {
+            input: if let Format::Input(intent) = format {
+                let mut draft = crate::shell::ReviewDraft::from_lines(
+                    "src/cache.rs",
+                    42,
+                    REVIEW.line.into(),
+                    1,
+                    crate::shell::LineOrigin::Review,
+                );
+                if intent == Intent::Ask {
+                    draft.mode = crate::shell::ComposerMode::Ask;
+                }
+                Some(draft)
+            } else {
+                None
+            },
             format,
             view: View::default(),
             diagrams: diagrams::Views::default(),
@@ -577,43 +593,20 @@ fn code_line(ui: &mut Ui, number: u8, code: &str, highlight: Option<Color32>) ->
 
 impl Example {
     fn annotation(&mut self, ui: &mut Ui, target: Target, start: u8) {
-        let Format::Input(intent) = &mut self.format else {
+        if !matches!(self.format, Format::Input(_)) {
             self.existing_annotation(ui, target, start);
             return;
-        };
-        card(ui).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 7.;
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(
-                    intent,
-                    Intent::Ask,
-                    icon_label(ui, "sparkle", "Ask agent", ui.visuals().strong_text_color()),
-                );
-                ui.selectable_value(
-                    intent,
-                    Intent::Comment,
-                    icon_label(
-                        ui,
-                        "chat-circle",
-                        "Review comment",
-                        ui.visuals().strong_text_color(),
-                    ),
-                );
-                ui.separator();
-                self.view.line_label(ui, target, start);
-            });
-            // Preview the initial input only. Neither action sends anything.
-            match intent {
-                Intent::Ask => {
-                    self.conversations.entry(target).or_default().agent_input(
-                        ui,
-                        "Ask about the selected lines…",
-                        "Ask",
-                    );
-                }
-                Intent::Comment => self.review.comment_input(ui, target),
+        }
+        if let Some(draft) = &mut self.input {
+            let action = card(ui)
+                .show(ui, |ui| {
+                    crate::ui::review::composer(ui, draft, &mut false, &mut None)
+                })
+                .inner;
+            if action.is_some() {
+                self.input = None;
             }
-        });
+        }
     }
 
     fn existing_annotation(&mut self, ui: &mut Ui, target: Target, start: u8) {

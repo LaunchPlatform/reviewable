@@ -157,7 +157,7 @@ impl super::ReviewApp {
             hunk_index: None,
             notes: Vec::new(),
             draft: None,
-            note_flags: super::NoteFlags::default(),
+            review_flags: super::ReviewFlags::default(),
             gutter: None,
             open_deletion: None,
             deletion_popup: None,
@@ -1106,11 +1106,11 @@ impl super::ReviewApp {
             .or_else(|| self.nav_visual_span())
             .or_else(|| {
                 self.draft.as_ref().and_then(|draft| {
-                    if draft.file_level || open_path != Some(draft.path.as_str()) {
-                        None
-                    } else {
-                        Some((draft.side, draft.start_line, draft.end_line))
-                    }
+                    (open_path == Some(draft.path.as_str())).then_some((
+                        draft.side,
+                        draft.start_line,
+                        draft.end_line,
+                    ))
                 })
             })
     }
@@ -1272,7 +1272,6 @@ impl super::ReviewApp {
         let tab_id = self.tabs.active().id;
         let hunk_at = self.hunk_at;
         let hunk_index = self.hunk_index;
-        let note_count = self.notes.len();
         let (find_active, find_scroll) = self.search.show(
             ui,
             self.session.as_ref().map(|s| &s.center),
@@ -1316,18 +1315,16 @@ impl super::ReviewApp {
                     gutter_span,
                     hunk_at,
                     hunk_index,
-                    note_count,
                     search: &mut self.search,
                     find_active,
                     open_deletion: &mut self.open_deletion,
                     deletion_popup: &mut self.deletion_popup,
-                    notes: super::notes::NoteUi {
+                    notes: super::review::ReviewUi {
                         notes: &mut self.notes,
                         draft: &mut self.draft,
                         edit_id: &mut self.note_edit_id,
-                        draft_scroll: &mut self.note_flags.draft_scroll,
-                        draft_focus: &mut self.note_flags.draft_focus,
-                        open_list: &mut self.note_flags.open,
+                        draft_scroll: &mut self.review_flags.draft_scroll,
+                        draft_focus: &mut self.review_flags.draft_focus,
                     },
                     hover_bar: self.hover.as_ref().and_then(|hover| hover.bar),
                     chrome,
@@ -1416,9 +1413,7 @@ impl super::ReviewApp {
         if self.about == super::AboutState::Open {
             events::about_window(ui, cmds);
         }
-        if self.note_flags.open {
-            events::notes_window(ui, &self.notes, cmds);
-        }
+
         self.handle_drag_and_drop(ui, cmds);
         self.apply_menu(cmds);
         self.handle_history_shortcuts(ui.ctx(), cmds);
@@ -1591,7 +1586,7 @@ impl super::ReviewApp {
                 self.pulls
                     .poll(ctx, &self.preferences.settings().trusted_pr_authors);
                 self.pulls.sync_merge_settings(self.preferences.settings());
-                self.pulls.set_wrap(self.line_wrap);
+                self.pulls.set_view(self.line_wrap, self.nav_mode);
             }
             if let Some(crate::shell::InternalPage::PullRequest(n)) = page {
                 let tab = self.tabs.active_mut();
@@ -2259,18 +2254,16 @@ fn paint_washes(
                 gutter_span: None,
                 hunk_at: 0,
                 hunk_index: None,
-                note_count: 0,
                 search: &mut app.search,
                 find_active: None,
                 open_deletion: &mut app.open_deletion,
                 deletion_popup: &mut app.deletion_popup,
-                notes: super::notes::NoteUi {
+                notes: super::review::ReviewUi {
                     notes: &mut app.notes,
                     draft: &mut app.draft,
                     edit_id: &mut app.note_edit_id,
-                    draft_scroll: &mut app.note_flags.draft_scroll,
-                    draft_focus: &mut app.note_flags.draft_focus,
-                    open_list: &mut app.note_flags.open,
+                    draft_scroll: &mut app.review_flags.draft_scroll,
+                    draft_focus: &mut app.review_flags.draft_focus,
                 },
                 hover_bar: None,
                 chrome: super::text_view::CenterChrome::Full,

@@ -106,18 +106,29 @@ impl crate::ui::ReviewApp {
         } else {
             crate::shell::LineOrigin::Review
         };
+        if self
+            .draft
+            .as_ref()
+            .is_some_and(crate::shell::ReviewDraft::has_text)
+        {
+            self.review_flags.draft_scroll = true;
+            self.review_flags.draft_focus = true;
+            return;
+        }
         let mut draft =
-            crate::shell::NoteDraft::from_lines(&path, drag.anchor, drag.head, drag.side, origin);
+            crate::shell::ReviewDraft::from_lines(&path, drag.anchor, drag.head, drag.side, origin);
         self.pin_note_address(&mut draft);
         if self.nav_mode == crate::ui::NavMode::Zen {
-            draft.source = crate::shell::DraftSource::Zen;
-            draft.set_mode(self.nav.selection_action().composer());
+            self.nav
+                .sync_diff_layout_for_side(self.diff_mode, Some(drag.side));
             self.nav
                 .adopt_line_selection(draft.start_line, draft.end_line);
+            self.draft = None;
+            return;
         }
         self.draft = Some(draft);
-        self.note_flags.draft_scroll = true;
-        self.note_flags.draft_focus = true;
+        self.review_flags.draft_scroll = true;
+        self.review_flags.draft_focus = true;
     }
 
     fn sync_code_view_key(&mut self) {

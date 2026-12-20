@@ -1902,7 +1902,7 @@ mod tests {
                 "{label} missing: {texts:?}"
             );
         }
-        assert!(texts.iter().any(|s| s.contains("Note on this file")));
+        assert!(!texts.iter().any(|s| s.contains("Note on this file")));
     }
 
     fn labels(width: f32, paint: impl Fn(&mut egui::Ui)) -> Vec<String> {

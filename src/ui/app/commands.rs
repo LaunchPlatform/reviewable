@@ -84,10 +84,6 @@ impl crate::ui::ReviewApp {
             Cmd::RevealScope { row, line, side } => self.apply_reveal_scope(row, line, side),
             Cmd::ScrubMinimap(fraction) => self.apply_scrub_minimap(fraction),
             Cmd::CancelMinimap => self.cancel_minimap_by_user(),
-            Cmd::FileNote => self.open_file_note_draft(),
-            Cmd::ToggleNotes => self.note_flags.open = !self.note_flags.open,
-            Cmd::CloseNotes => self.note_flags.open = false,
-            Cmd::MarkSubmitted(index) => self.mark_note_submitted(index),
             Cmd::TrustProject => self.choose_trust(crate::analysis::TrustChoice::Trusted),
             Cmd::SyntaxOnly => self.choose_trust(crate::analysis::TrustChoice::Syntax),
             Cmd::GlobalSearch(action) => self.apply_global_search(action),
@@ -118,9 +114,7 @@ impl crate::ui::ReviewApp {
             CommandId::FindInFile if self.in_review() => self.pulls.open_find(),
             CommandId::FindInFile => self.open_find_here(),
             CommandId::SearchProject => self.open_project_search(),
-            CommandId::ShowNotes | CommandId::HideNotes => {
-                self.note_flags.open = !self.note_flags.open;
-            }
+
             CommandId::WrapLines | CommandId::ScrollLines => {
                 self.line_wrap = self.line_wrap.toggle();
             }
@@ -398,12 +392,6 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    fn mark_note_submitted(&mut self, index: usize) {
-        if let Some(note) = self.notes.get_mut(index) {
-            crate::shell::mark_submitted_on_this_machine(note);
-        }
-    }
-
     fn apply_picker(&mut self, action: crate::ui::PickerAction) {
         match action {
             crate::ui::PickerAction::Up => self.picker_up(),
@@ -645,21 +633,6 @@ impl crate::ui::ReviewApp {
             session.scroll_line = None;
             session.scroll_name.clear();
             session.land_name.clear();
-        }
-    }
-
-    fn open_file_note_draft(&mut self) {
-        if let Some(path) = self
-            .session
-            .as_ref()
-            .and_then(super::session::selected_path)
-            .map(str::to_owned)
-        {
-            let mut draft = crate::shell::NoteDraft::on_file(&path);
-            self.pin_note_address(&mut draft);
-            self.draft = Some(draft);
-            self.note_flags.draft_scroll = true;
-            self.note_flags.draft_focus = true;
         }
     }
 }

@@ -1089,7 +1089,6 @@ impl crate::ui::ReviewApp {
         if !same_root {
             self.git_status = None;
             self.notes.clear();
-            self.note_flags.open = false;
             self.pins.clear();
             self.open_deletion = None;
             self.deletion_popup = None;
@@ -1113,8 +1112,8 @@ impl crate::ui::ReviewApp {
         self.jump = None;
         self.jump_span = None;
         self.draft = None;
-        self.note_flags.draft_scroll = false;
-        self.note_flags.draft_focus = false;
+        self.review_flags.draft_scroll = false;
+        self.review_flags.draft_focus = false;
         self.nav = crate::ui::nav::NavState::new();
         self.nav.sync_diff_layout(self.diff_mode);
         self.nav_notice = None;

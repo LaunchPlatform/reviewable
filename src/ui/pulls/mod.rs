@@ -271,7 +271,8 @@ impl Pictures {
 }
 
 impl State {
-    pub(super) fn set_wrap(&mut self, wrap: super::text_view::LineWrap) {
+    pub(super) fn set_view(&mut self, wrap: super::text_view::LineWrap, nav: super::NavMode) {
+        self.viewer.get_mut().nav = nav;
         self.viewer.get_mut().wrap = wrap;
     }
     pub(super) fn progress_visible(&self) -> bool {
@@ -702,6 +703,13 @@ impl State {
             // A file may have finished loading while metadata was being refreshed.
             details.changes = Arc::clone(&previous.changes);
         }
+        let revisions = &details.changes.revisions;
+        self.viewer.get_mut().update_threads(
+            pull.number,
+            &revisions.base,
+            &revisions.head,
+            std::mem::take(&mut details.inline),
+        );
         self.pictures.start(ctx, &pull.author, &details.avatars);
         pull.trusted = self.list[index].trusted;
         self.list[index] = pull;

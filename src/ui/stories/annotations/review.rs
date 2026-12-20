@@ -257,11 +257,6 @@ impl Default for Review {
 }
 
 impl Review {
-    pub(super) fn comment_input(&mut self, ui: &mut Ui, target: Target) {
-        let draft = self.drafts.entry(target).or_default();
-        editor(ui, draft, Source::GitHub, Kind::Comment);
-    }
-
     pub(super) fn pending_example() -> Self {
         let mut review = Self::default();
         review
@@ -430,18 +425,26 @@ mod tests {
     fn switching_initial_input_keeps_drafts_separate() {
         use super::super::Intent;
         let mut story = Example::new(Format::Input(Intent::Ask));
-        story.conversations.entry(REVIEW).or_default().draft = "Why clone?".into();
+        story.input.as_mut().unwrap().question = "Why clone?".into();
         click(&mut story, "Review comment");
-        assert!(matches!(story.format, Format::Input(Intent::Comment)));
-        assert_eq!(story.review.drafts[&REVIEW], "");
-        story
-            .review
-            .drafts
-            .insert(REVIEW, "Document the cost.".into());
-        click(&mut story, "Ask agent");
-        assert!(matches!(story.format, Format::Input(Intent::Ask)));
-        assert_eq!(story.review.drafts[&REVIEW], "Document the cost.");
-        assert_eq!(story.conversations[&REVIEW].draft, "Why clone?");
+        let draft = story.input.as_mut().unwrap();
+        assert_eq!(draft.mode, crate::shell::ComposerMode::Review);
+        assert_eq!(draft.body, "");
+        draft.body = "Document the cost.".into();
+        click(&mut story, "Ask AI");
+        let draft = story.input.as_ref().unwrap();
+        assert_eq!(draft.mode, crate::shell::ComposerMode::Ask);
+        assert_eq!(draft.body, "Document the cost.");
+        assert_eq!(draft.question, "Why clone?");
+        click(&mut story, "Discard");
+        click(&mut story, "Keep editing");
+        assert_eq!(story.input.as_ref().unwrap().question, "Why clone?");
+        click(&mut story, "Discard");
+        click(&mut story, "Discard changes");
+        assert!(story.input.is_none());
+        let mut blank = Example::new(Format::Input(Intent::Comment));
+        click(&mut blank, "Discard");
+        assert!(blank.input.is_none());
     }
 
     #[test]

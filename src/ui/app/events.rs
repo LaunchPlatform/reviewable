@@ -47,7 +47,7 @@ use crate::ui::nav::NavContext;
 use crate::ui::nav::NavHover;
 use crate::ui::nav::NavMapEvent;
 use crate::ui::nav::NavState;
-use crate::ui::notes::NotesEvent;
+
 use crate::ui::sidebar::SidebarEvent;
 use crate::ui::sidebar::SidebarProps;
 use crate::ui::sidebar::SidebarRepo;
@@ -636,20 +636,6 @@ pub(in crate::ui) fn dropped_files(paths: &[PathBuf], cmds: &mut Vec<Cmd>) {
         }
     };
     cmds.push(Cmd::Drop(outcome));
-}
-
-/// Draws the open notes list.
-pub(in crate::ui) fn notes_window(
-    ui: &egui::Ui,
-    notes: &[crate::shell::Note],
-    cmds: &mut Vec<Cmd>,
-) {
-    for event in crate::ui::notes::notes_window(ui, notes) {
-        cmds.push(match event {
-            NotesEvent::MarkSubmitted(index) => Cmd::MarkSubmitted(index),
-            NotesEvent::Close => Cmd::CloseNotes,
-        });
-    }
 }
 
 /// Draws the floating bottom-center navigation map and queues any clicked node keys.

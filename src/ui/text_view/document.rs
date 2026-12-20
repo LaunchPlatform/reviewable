@@ -16,7 +16,7 @@ pub(super) fn note_layout(
     env: &mut PaintEnv<'_>,
 ) -> std::sync::Arc<crate::ui::viewer::ViewerLayout> {
     let attachments =
-        crate::ui::notes::inline_attachments(path, env.notes.notes, env.notes.draft.as_ref());
+        crate::ui::review::inline_attachments(path, env.notes.notes, env.notes.draft.as_ref());
     let wrap_key = env.wrap.key();
     let key = crate::ui::ViewerLayoutKey {
         center_id,
@@ -110,49 +110,6 @@ pub(super) enum HorizontalScroll {
     Start,
 }
 
-pub(super) fn paint_loose_notes(
-    ui: &mut egui::Ui,
-    center_id: u64,
-    path: &str,
-    env: &mut PaintEnv<'_>,
-) {
-    let mapped = crate::ui::viewer::map_file(0);
-    let layout = note_layout(
-        center_id,
-        crate::ui::LayoutKind::LooseNotes,
-        path,
-        &mapped,
-        super::wrap::WrapLines::None,
-        env,
-    );
-    if layout.strips.is_empty() {
-        return;
-    }
-    let scroll_target = draft_target(&layout, env);
-    let salt = format!("notes:{}:{path}", env.tab_id);
-    let (_hit, viewport, offset) = scroll_document(
-        ui,
-        &salt,
-        &layout,
-        DocumentScroll {
-            draft: scroll_target,
-            ..DocumentScroll::default()
-        },
-        CodeWheel {
-            hover_bar: env.hover_bar,
-            sticky: [None, None],
-            prior_viewport: env.prior_viewport,
-        },
-        |ui, placed| {
-            if let crate::ui::viewer::Strip::Block { key, span, .. } = placed.strip {
-                paint_block_strip(ui, placed, span, key, env, crate::diff::DiffLayout::Unified);
-            }
-            None
-        },
-    );
-    remember_scroll(env.code, viewport, offset);
-}
-
 pub(super) fn paint_block_strip(
     ui: &mut egui::Ui,
     placed: &crate::ui::viewer::PlacedStrip,
@@ -164,7 +121,7 @@ pub(super) fn paint_block_strip(
     let width = ui.available_width().max(1.0);
     let (_, rect) = ui.allocate_space(egui::vec2(width, placed.height));
     let visual = block_rect(rect, span, layout, env.split_ratio, env.split_reveal);
-    crate::ui::notes::paint_inline_block(ui, visual, key, &mut env.notes);
+    crate::ui::review::paint_inline_block(ui, visual, key, &mut env.notes);
 }
 
 fn block_rect(

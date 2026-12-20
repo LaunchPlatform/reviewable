@@ -1,10 +1,10 @@
-//! Review shell state that does not draw: tab history, local notes, how a
+//! Review shell state that does not draw: tab history, local reviews, how a
 //! click activates a symbol, and the graph-to-editor highlight.
 //!
 //! Nothing here talks to a language model, a review host, or a browser.
 
 mod history;
-mod notes;
+mod review;
 
 pub(crate) use history::DiffEndpoints;
 pub(crate) use history::InternalPage;
@@ -16,14 +16,9 @@ pub(crate) use history::ViewSnapshot;
 pub(crate) use history::history_label;
 pub(crate) use history::tab_label;
 pub(crate) use history::{PullFile, PullVisit};
-pub(crate) use notes::ComposerMode;
-pub(crate) use notes::DraftSource;
-pub(crate) use notes::LineOrigin;
-pub(crate) use notes::Note;
-pub(crate) use notes::NoteDraft;
-pub(crate) use notes::mark_submitted_on_this_machine;
-pub(crate) use notes::ordered_lines;
-pub(crate) use notes::store_range_note;
+pub(crate) use review::{
+    ComposerMode, DraftSource, LineOrigin, ReviewComment, ReviewDraft, ordered_lines,
+};
 
 /// No symbol-to-docs index is built. Callers must not open a browser.
 pub(crate) fn external_doc_url() -> Option<&'static str> {
@@ -133,13 +128,12 @@ fn is_ident_char(ch: char) -> bool {
 mod tests {
     use super::EditorRange;
     use super::LineOrigin;
-    use super::NoteDraft;
+    use super::ReviewDraft;
     use super::TabStrip;
     use super::ViewKind;
     use super::ViewSnapshot;
     use super::highlight_ranges_for_node;
     use super::history_label;
-    use super::store_range_note;
 
     fn named(path: &str, line: u32, name: &str) -> ViewSnapshot {
         let mut view = place(path, line);
@@ -339,17 +333,14 @@ mod tests {
     #[test]
     fn a_line_number_drag_stores_a_range_note() {
         let mut notes = Vec::new();
-        let mut draft = NoteDraft::from_lines("src/ui.rs", 14, 10, 1, LineOrigin::Review);
+        let mut draft = ReviewDraft::from_lines("src/ui.rs", 14, 10, 1, LineOrigin::Review);
         draft.body = "why this range".to_owned();
-        draft.set_mode(crate::shell::ComposerMode::AskQuestion);
-        store_range_note(&mut notes, &draft);
+        notes.push(draft.pending());
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].path, "src/ui.rs");
         assert_eq!(notes[0].start_line, 10);
         assert_eq!(notes[0].end_line, 14);
-        assert_eq!(notes[0].mode, crate::shell::ComposerMode::AskQuestion);
-        assert!(notes[0].question);
-        assert!(!notes[0].file_level);
+
         assert!(!notes[0].submitted);
         assert_eq!(notes[0].side, 1);
         assert_eq!(notes[0].lines, LineOrigin::Review);

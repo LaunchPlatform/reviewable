@@ -19,7 +19,7 @@ mod global_search;
 mod hover_toolbar;
 mod minimap;
 mod nav;
-mod notes;
+
 mod progress;
 mod pulls;
 mod references;
@@ -73,7 +73,6 @@ pub fn all() -> Vec<Story> {
         call_path::stories(),
         references::stories(),
         annotations::stories(),
-        notes::stories(),
         folder_picker::stories(),
         drop_overlay::stories(),
         progress::stories(),

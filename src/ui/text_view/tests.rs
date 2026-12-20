@@ -1066,7 +1066,6 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
     let tab_id = app.tabs.active().id;
     let hunk_at = app.hunk_at;
     let hunk_index = app.hunk_index;
-    let note_count = app.notes.len();
     let ratio = app.split_ratio;
     super::paint_center(
         ui,
@@ -1091,18 +1090,16 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
             gutter_span,
             hunk_at,
             hunk_index,
-            note_count,
             search: &mut app.search,
             find_active: None,
             open_deletion: &mut app.open_deletion,
             deletion_popup: &mut app.deletion_popup,
-            notes: crate::ui::notes::NoteUi {
+            notes: crate::ui::review::ReviewUi {
                 notes: &mut app.notes,
                 draft: &mut app.draft,
                 edit_id: &mut app.note_edit_id,
-                draft_scroll: &mut app.note_flags.draft_scroll,
-                draft_focus: &mut app.note_flags.draft_focus,
-                open_list: &mut app.note_flags.open,
+                draft_scroll: &mut app.review_flags.draft_scroll,
+                draft_focus: &mut app.review_flags.draft_focus,
             },
             hover_bar: app.hover.as_ref().and_then(|hover| hover.bar),
             chrome: super::CenterChrome::Full,
@@ -2216,7 +2213,6 @@ fn paint_marked_row(
     let mut edit_id = None;
     let mut draft_scroll = false;
     let mut draft_focus = false;
-    let mut open_list = false;
     let mut find_frame = None;
     let mut open_deletion = None;
     let mut deletion_popup = None;
@@ -2248,13 +2244,12 @@ fn paint_marked_row(
         gutter_extra: 0.0,
         open_deletion: &mut open_deletion,
         deletion_popup: &mut deletion_popup,
-        notes: crate::ui::notes::NoteUi {
+        notes: crate::ui::review::ReviewUi {
             notes: &mut notes,
             draft: &mut draft,
             edit_id: &mut edit_id,
             draft_scroll: &mut draft_scroll,
             draft_focus: &mut draft_focus,
-            open_list: &mut open_list,
         },
         hover_bar: None,
         find_bar: None,
@@ -2706,7 +2701,6 @@ fn paint_with_pulse(
     let mut edit_id = None;
     let mut draft_scroll = false;
     let mut draft_focus = false;
-    let mut open_list = false;
     let mut find_frame = None;
     let mut open_deletion = None;
     let mut deletion_popup = None;
@@ -2738,13 +2732,12 @@ fn paint_with_pulse(
         gutter_extra: 0.0,
         open_deletion: &mut open_deletion,
         deletion_popup: &mut deletion_popup,
-        notes: crate::ui::notes::NoteUi {
+        notes: crate::ui::review::ReviewUi {
             notes: &mut notes,
             draft: &mut draft,
             edit_id: &mut edit_id,
             draft_scroll: &mut draft_scroll,
             draft_focus: &mut draft_focus,
-            open_list: &mut open_list,
         },
         hover_bar: None,
         find_bar: None,
@@ -2893,7 +2886,6 @@ fn paint_center_cmds(
 
             let tab_id = app.tabs.active().id;
             let hunk_at = app.hunk_at;
-            let note_count = app.notes.len();
             let ratio = app.split_ratio;
             super::paint_center(
                 ui,
@@ -2918,18 +2910,16 @@ fn paint_center_cmds(
                     gutter_span: None,
                     hunk_at,
                     hunk_index: app.hunk_index,
-                    note_count,
                     search: &mut app.search,
                     find_active: None,
                     open_deletion: &mut app.open_deletion,
                     deletion_popup: &mut app.deletion_popup,
-                    notes: crate::ui::notes::NoteUi {
+                    notes: crate::ui::review::ReviewUi {
                         notes: &mut app.notes,
                         draft: &mut app.draft,
                         edit_id: &mut app.note_edit_id,
-                        draft_scroll: &mut app.note_flags.draft_scroll,
-                        draft_focus: &mut app.note_flags.draft_focus,
-                        open_list: &mut app.note_flags.open,
+                        draft_scroll: &mut app.review_flags.draft_scroll,
+                        draft_focus: &mut app.review_flags.draft_focus,
                     },
                     hover_bar: None,
                     chrome: super::CenterChrome::Full,
@@ -3054,7 +3044,6 @@ fn inline_notes_keep_minimap_viewport_and_scrub_aligned_with_code_rows() {
         key: 1,
         editing: false,
         body_lines: 40,
-        question: false,
     }];
     let layout = crate::ui::viewer::layout_document(
         &mapped,
