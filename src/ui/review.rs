@@ -737,9 +737,15 @@ pub(super) fn timestamp(ui: &mut Ui, time: &crate::shell::ReviewTime) {
     let now = jiff::Timestamp::now();
     let label = time_label(time.created, now);
     let response = if time.url.starts_with("https://github.com/") {
-        ui.hyperlink_to(label, &time.url)
+        let link = thread::icon_label(ui, "clock", &label, ui.visuals().hyperlink_color);
+        ui.hyperlink_to(link, &time.url)
     } else {
-        ui.weak(label)
+        ui.label(thread::icon_label(
+            ui,
+            "clock",
+            &label,
+            ui.visuals().weak_text_color(),
+        ))
     };
     if ui.is_rect_visible(response.rect)
         && (now.as_second() - time.created.as_second()).abs() < 604_800
@@ -772,6 +778,9 @@ fn review_time_switches_from_relative_to_calendar_dates() {
 #[test]
 fn timestamp_hover_and_click_use_the_exact_comment() {
     let ctx = egui::Context::default();
+    super::kit::install_fonts(&ctx);
+    let clock = super::kit::phosphor_icon("clock").unwrap().0;
+    let expected = format!("{clock}Jan 2, 2020");
     let time = crate::shell::ReviewTime {
         created: "2020-01-02T03:04:05Z".parse().unwrap(),
         url: "https://github.com/o/r/pull/1#discussion_r42".into(),
@@ -792,8 +801,9 @@ fn timestamp_hover_and_click_use_the_exact_comment() {
         .shapes
         .iter()
         .find_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.text() == "Jan 2, 2020" => {
-                Some(t.pos + t.galley.size() * 0.5)
+            egui::Shape::Text(t) if t.galley.text() == expected => {
+                let row = &t.galley.rows[0];
+                Some(t.pos + row.pos.to_vec2() + row.glyphs[0].logical_rect().center().to_vec2())
             }
             _ => None,
         })
@@ -850,7 +860,8 @@ fn dated_thread_keeps_the_collapse_control_inside_the_card() {
         .unwrap()
         .0
         .to_string();
-    for label in ["Jan 2, 2020", &collapse] {
+    let clock = super::kit::phosphor_icon("clock").unwrap().0;
+    for label in [format!("{clock}Jan 2, 2020"), collapse] {
         assert!(
             output
                 .shapes
