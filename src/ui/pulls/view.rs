@@ -1,4 +1,5 @@
 use super::{CommitSelection, Details, Event, Failure, Pull, PullStatus, State, Tab};
+use crate::github::MergeMethod;
 use crate::ui::sidebar::{self, SideTab, SidebarEvent};
 use crate::ui::{commits, kit};
 use egui::{Color32, Frame, RichText, ScrollArea, Ui};
@@ -773,6 +774,7 @@ fn branch_cleanup(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>
                 "Delete branch {} from {} on GitHub?",
                 branch.name, s.repo
             ));
+            local_notice(ui, s);
             if ui.button("Confirm deletion").clicked() {
                 *event = Some(Event::DeleteBranch);
             }
@@ -851,36 +853,125 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
         if p.status == PullStatus::Draft || d.conflict {
             return;
         }
-        if s.confirm {
-            ui.label(format!(
-                "Merge {}#{} into {} on GitHub?",
-                s.repo, p.number, p.base
-            ));
-            if ui.button("Confirm merge").clicked() {
-                *event = Some(Event::Merge);
-            }
-            if ui.button("Cancel").clicked() {
-                *event = Some(Event::Cancel);
-            }
-        } else {
-            let mut label = icon_label(ui, "git-merge", "Merge pull request");
-            for section in &mut label.sections {
-                section.format.color = Color32::WHITE;
-            }
-            if ui
-                .add_sized(
-                    [ui.available_width(), 34.],
-                    egui::Button::new(label)
-                        .corner_radius(6.)
-                        .fill(Color32::from_rgb(31, 130, 84)),
-                )
-                .clicked()
-            {
-                *event = Some(Event::Confirm);
-            }
-        }
+        merge_controls(ui, s, p, d, event);
     });
     reviewers(ui, s, d);
+}
+
+fn local_notice(ui: &mut Ui, s: &State) {
+    if s.defaults.local {
+        ui.label("Also delete the matching local branch once GitHub confirms removal.");
+    }
+}
+
+fn method_label(method: MergeMethod) -> &'static str {
+    match method {
+        MergeMethod::Merge => "Merge pull request",
+        MergeMethod::Squash => "Squash and merge",
+        MergeMethod::Rebase => "Rebase and merge",
+    }
+}
+
+fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
+    let Some(method) = s.merge_method(p, d) else {
+        ui.weak("No merge methods available.");
+        return;
+    };
+    let mut delete = s.auto_delete(p, d);
+    if s.confirm {
+        ui.label(format!(
+            "{} {}#{} into {} on GitHub?",
+            method_label(method),
+            s.repo,
+            p.number,
+            p.base
+        ));
+        if delete {
+            ui.label(format!(
+                "Delete {} on GitHub after merging if safe.",
+                p.branch
+            ));
+            local_notice(ui, s);
+        }
+        if ui.button("Confirm merge").clicked() {
+            *event = Some(Event::Merge);
+        }
+        if ui.button("Cancel").clicked() {
+            *event = Some(Event::Cancel);
+        }
+        return;
+    }
+    ui.horizontal(|ui| {
+        let green = Color32::from_rgb(31, 130, 84);
+        ui.spacing_mut().item_spacing.x = 1.;
+        let mut label = icon_label(ui, "git-merge", method_label(method));
+        for section in &mut label.sections {
+            section.format.color = Color32::WHITE;
+        }
+        let split = d.methods.len() > 1;
+        let width = ui.available_width() - if split { 35. } else { 0. };
+        let mut radius = egui::CornerRadius::same(6);
+        if split {
+            radius.ne = 0;
+            radius.se = 0;
+        }
+        if ui
+            .add_sized(
+                [width, 34.],
+                egui::Button::new(label).corner_radius(radius).fill(green),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            *event = Some(Event::Confirm);
+        }
+        if split {
+            let menu = ui
+                .add_sized(
+                    [34., 34.],
+                    egui::Button::new(RichText::new("▼").color(Color32::WHITE))
+                        .corner_radius(egui::CornerRadius {
+                            nw: 0,
+                            sw: 0,
+                            ne: 6,
+                            se: 6,
+                        })
+                        .fill(green),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Choose merge method");
+            egui::Popup::menu(&menu).show(ui, |ui| {
+                for &option in &d.methods {
+                    if ui
+                        .selectable_label(
+                            method == option,
+                            if option == MergeMethod::Merge {
+                                "Create a merge commit"
+                            } else {
+                                method_label(option)
+                            },
+                        )
+                        .clicked()
+                    {
+                        *event = Some(Event::ChooseMethod(option));
+                        ui.close();
+                    }
+                }
+            });
+        }
+    });
+    if ui
+        .add_enabled(
+            d.source.is_some(),
+            egui::Checkbox::new(&mut delete, "Delete source branch after merge"),
+        )
+        .on_disabled_hover_text(
+            "Requires a non-default branch in this repository and write access.",
+        )
+        .changed()
+    {
+        *event = Some(Event::AutoDelete(delete));
+    }
 }
 
 fn reviewers(ui: &mut Ui, s: &State, d: &Details) {
@@ -1730,6 +1821,43 @@ mod tests {
             state.zen(crate::ui::nav::NavKey::Top),
             Some(super::Event::Open(1))
         ));
+    }
+
+    #[test]
+    fn merge_confirmation_reflects_method_and_per_pr_cleanup() {
+        use crate::ui::pulls::Event;
+        let mut state = State::sample();
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(".");
+        let render = |s: &State| {
+            labels(960., |ui| {
+                page(ui, s);
+            })
+        };
+        assert!(
+            render(&state)
+                .iter()
+                .any(|text| text.contains("Delete source branch after merge"))
+        );
+        state.sync_merge_settings(&crate::settings::UserSettings {
+            delete_branch_after_merge: true,
+            delete_local_branch: true,
+            ..Default::default()
+        });
+        state.handle(Event::ChooseMethod(super::MergeMethod::Squash), &ctx, root);
+        state.handle(Event::Confirm, &ctx, root);
+        let text = render(&state).join(" ");
+        assert!(
+            text.contains("Squash and merge")
+                && text.contains("Delete diff-shortcuts")
+                && text.contains("local branch"),
+            "{text}"
+        );
+        state.handle(Event::Cancel, &ctx, root);
+        state.handle(Event::AutoDelete(false), &ctx, root);
+        state.handle(Event::Confirm, &ctx, root);
+        let text = render(&state).join(" ");
+        assert!(!text.contains("Delete diff-shortcuts") && !text.contains("local branch"));
     }
 
     #[test]

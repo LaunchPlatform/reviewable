@@ -7,7 +7,7 @@ mod installations;
 
 use auth::Tokens;
 use client::Transport;
-pub(crate) use client::{Operation, Repositories};
+pub(crate) use client::{MergeMethod, Operation, Repositories};
 use credentials::Store;
 pub(crate) use installations::Access;
 use serde::{Deserialize, Serialize};

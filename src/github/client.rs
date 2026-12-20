@@ -154,10 +154,10 @@ impl Repositories {
                     "variables": {"repository":repository_id,"name":format!("refs/heads/{branch}"),"head":head}
                 }))
             }
-            Operation::Merge(n, sha) => agent
+            Operation::Merge(n, sha, method) => agent
                 .put(format!("{base}/pulls/{n}/merge"))
                 .header("Authorization", auth)
-                .send_json(serde_json::json!({"sha":sha})),
+                .send_json(serde_json::json!({"sha":sha,"merge_method":method})),
             Operation::Comment(n, body) => agent
                 .post(format!("{base}/issues/{n}/comments"))
                 .header("Authorization", auth)
@@ -190,6 +190,14 @@ impl Repositories {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum MergeMethod {
+    Merge,
+    Squash,
+    Rebase,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Operation<'a> {
     Graph(&'a str, Option<u64>),
@@ -202,7 +210,7 @@ pub(crate) enum Operation<'a> {
         branch: &'a str,
         head: &'a str,
     },
-    Merge(u64, &'a str),
+    Merge(u64, &'a str, MergeMethod),
     Comment(u64, &'a str),
 }
 
