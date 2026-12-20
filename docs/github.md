@@ -49,3 +49,9 @@ Existing installations must approve increased permissions. Reading PRs and indiv
 The list shows up to 100 open PRs and 100 commits per PR. The overview loads up to 100 entries each for comments, latest reviews, labels and check contexts. GitHub returns at most 300 files for a commit comparison.
 
 Reviewable keeps the active PR and up to six recently viewed PRs in memory. Reopening a PR refreshes its details in the background and reuses the patch when both base and head revisions match. Refreshing the PR list clears the cache.
+
+## PR author trust
+
+The sidebar loads titles, authors and commit summaries before approval. Opening a PR, a commit or a range asks for approval before fetching the review content. **Review once** applies while that PR remains active. Remembering an author stores the platform, repository name and ID, and account handle and ID in your local settings. Accounts without a verified GitHub user ID can only be reviewed once. Revoke individual approvals in **Settings → Trusted PR authors**.
+
+The author is the person who opened the PR. Other people may have pushed commits. Approval does not enable local project analysis or execute PR code. Reviewable uses the built-in syntax grammars on GitHub patch fragments, so colors can differ from a full checkout when context is missing.

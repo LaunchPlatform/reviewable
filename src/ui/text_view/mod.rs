@@ -310,13 +310,12 @@ fn paint_center_header(
 
 fn paint_center_body(
     ui: &mut egui::Ui,
-    source: (&Center, Option<&Session>),
+    source: (&Center, Option<&Session>, Option<&FileHighlights>),
     mode: DiffMode,
     cmds: &mut Vec<Cmd>,
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
-    let (center, session) = source;
-    let highlights = session.and_then(|s| s.highlights.as_ref());
+    let (center, session, highlights) = source;
     match center {
         Center::None => {
             env.code.viewport = None;
@@ -426,11 +425,16 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         clear_closed_center(ui, view.code);
         return None;
     };
-    paint_document(ui, &session.center, view)
+    paint_document(ui, &session.center, session.highlights.as_ref(), view)
 }
 
-// A remote patch has a normal diff document, but no local indexes, notes or highlights.
-fn paint_document(ui: &mut egui::Ui, center: &Center, view: CenterPaint<'_>) -> Option<IdentHit> {
+// A remote patch has a normal diff document, but no local indexes or notes.
+fn paint_document(
+    ui: &mut egui::Ui,
+    center: &Center,
+    highlights: Option<&FileHighlights>,
+    view: CenterPaint<'_>,
+) -> Option<IdentHit> {
     let nav_hunk = view.focused_hunk(center);
     let CenterPaint {
         session,
@@ -512,7 +516,13 @@ fn paint_document(ui: &mut egui::Ui, center: &Center, view: CenterPaint<'_>) -> 
         wrap: wrap::WrapPlan::scroll(),
         metrics: crate::ui::appearance::code_metrics(ui.ctx()),
     };
-    paint_center_body(ui, (center, session), paint_mode, cmds, &mut env)
+    paint_center_body(
+        ui,
+        (center, session, highlights),
+        paint_mode,
+        cmds,
+        &mut env,
+    )
 }
 
 /// Layout to paint, and how far the left pane is open.
@@ -1414,9 +1424,14 @@ pub(super) fn line_tokens(hl: Option<&Highlighted>, line_no: Option<u32>) -> &[T
     let Some(no) = line_no else {
         return &[];
     };
-    hl.lines
-        .get(crate::idx(no.saturating_sub(1)))
-        .map_or(&[], Vec::as_slice)
+    let index = match &hl.source_lines {
+        Some(numbers) => match numbers.binary_search(&no) {
+            Ok(i) => i,
+            Err(_) => return &[],
+        },
+        None => crate::idx(no.saturating_sub(1)),
+    };
+    hl.lines.get(index).map_or(&[], Vec::as_slice)
 }
 
 pub(super) fn side<'a>(

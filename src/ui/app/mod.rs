@@ -104,7 +104,7 @@ impl super::ReviewApp {
             path_input,
             session: None,
             error: None,
-            side_tab: SideTab::Git,
+            side_tab: SideTab::Pulls,
             pulls: super::pulls::State::default(),
             diff_mode: DiffMode::Unified,
             explain_ui: super::explain::ExplainUiState::default(),
@@ -1621,11 +1621,15 @@ impl super::ReviewApp {
             if active || self.pulls.started() {
                 self.pulls
                     .sync_access(self.github.repositories.as_ref(), ctx, &session.root);
-                if !self.pulls.started() {
+                if !self.pulls.started() && !self.github.checking_access() {
                     self.pulls
                         .handle(super::pulls::Event::Refresh, ctx, &session.root);
                 }
-                self.pulls.poll(ctx, &session.root);
+                self.pulls.poll(
+                    ctx,
+                    &session.root,
+                    &self.preferences.settings().trusted_pr_authors,
+                );
                 self.pulls.set_wrap(self.line_wrap);
             }
             if let Some(crate::shell::InternalPage::PullRequest(n)) = page {

@@ -46,7 +46,12 @@ pub(super) struct CachedDiff {
 
 pub(super) enum Request {
     List(std::path::PathBuf),
-    Details(String, u64, Option<CachedDiff>),
+    Details(
+        String,
+        u64,
+        Option<CachedDiff>,
+        Option<Box<crate::settings::PrAuthor>>,
+    ),
     Commit(String, String),
     Compare(String, String, String),
     Merge(String, Revision),
@@ -155,11 +160,24 @@ fn list(v: &Value) -> Vec<Pull> {
     items(v).filter_map(pull).collect()
 }
 
+fn author_identity(p: &Value) -> Option<crate::settings::PrAuthor> {
+    let value = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    Some(crate::settings::PrAuthor {
+        platform: "github.com".into(),
+        repository: value(&p["repository"]["nameWithOwner"])?,
+        repository_id: value(&p["repository"]["id"])?,
+        account_id: value(&p["author"]["id"])?,
+        handle: value(&p["author"]["login"])?,
+    })
+}
+
 fn pull(p: &Value) -> Option<Pull> {
     Some(Pull {
         number: p["number"].as_u64()?,
         title: string(&p["title"]),
         author: string(&p["author"]["login"]),
+        identity: author_identity(p),
+        trusted: false,
         base: string(&p["baseRefName"]),
         base_oid: string(&p["baseRefOid"]),
         branch: string(&p["headRefName"]),
@@ -226,7 +244,7 @@ fn changes(
 const LIST: &str = "query($owner:String!,$name:String!){
   repository(owner:$owner,name:$name){
     pullRequests(first:100,states:[OPEN],orderBy:{field:CREATED_AT,direction:DESC}){
-      nodes{number title author{login} isDraft baseRefName baseRefOid headRefName headRefOid
+      nodes{number title author{login ... on User{id}} repository{id nameWithOwner} isDraft baseRefName baseRefOid headRefName headRefOid
         commits(first:100){totalCount nodes{commit{oid messageHeadline}}}}
     }
   }
@@ -251,7 +269,9 @@ pub(super) fn execute(
             }
             Ok(Response::List(repo, list(nodes)))
         }
-        Request::Details(repo, n, cached) => details(api, &repo, n, cached, cancel),
+        Request::Details(repo, n, cached, author) => {
+            details(api, &repo, n, cached, author.as_deref(), cancel)
+        }
         Request::Compare(repo, base, head) => Ok(Response::Commit(changes(
             api,
             &repo,
@@ -350,11 +370,12 @@ fn details(
     repo: &str,
     n: u64,
     cached: Option<CachedDiff>,
+    author: Option<&crate::settings::PrAuthor>,
     cancel: &AtomicBool,
 ) -> Result<Response, Failure> {
     let query = "query($owner:String!,$name:String!,$number:Int!){
       repository(owner:$owner,name:$name){pullRequest(number:$number){
-        body createdAt mergeable mergeStateStatus number title author{login}
+        body createdAt mergeable mergeStateStatus number title author{login ... on User{id}} repository{id nameWithOwner}
         headRefOid headRefName baseRefName baseRefOid isDraft state
         commits(first:100){totalCount nodes{commit{oid messageHeadline}}}
         labels(first:100){nodes{name}}
@@ -373,6 +394,11 @@ fn details(
     let current = pull(v)
         .filter(|p| p.number == n)
         .ok_or_else(|| message("Invalid pull request response."))?;
+    if current.identity.as_ref() != author {
+        return Err(message(
+            "PR author or repository changed. Refresh the PRs list.",
+        ));
+    }
     if v["state"] != "OPEN" {
         return Ok(Response::Closed);
     }
@@ -592,7 +618,7 @@ mod tests {
         let run = |req| execute(Some(&api), req, &cancel);
         assert!(matches!(run(list()), Ok(Response::List(_, pulls)) if pulls[0].number==7));
         let Ok(Response::Details(pull, details)) =
-            run(Request::Details("org/main".into(), 7, None))
+            run(Request::Details("org/main".into(), 7, None, None))
         else {
             panic!("expected details")
         };
@@ -611,7 +637,7 @@ mod tests {
                 changes: std::sync::Arc::clone(&details.changes),
             };
             let Ok(Response::Details(_, refreshed)) =
-                run(Request::Details("org/main".into(), 7, Some(cached)))
+                run(Request::Details("org/main".into(), 7, Some(cached), None))
             else {
                 panic!("expected refreshed details")
             };
@@ -686,10 +712,16 @@ mod tests {
     }
     #[test]
     fn maps_graphql_commit_and_draft_fields() {
-        let input = serde_json::json!([{"number":14,"isDraft":true,"author":{"login":"maya"},"headRefOid":"eafc412","commits":{"nodes":[{"commit":{"oid":"eafc412","messageHeadline":"Fix"}}]}}]);
+        let input = serde_json::json!([{"number":14,"isDraft":true,"repository":{"id":"R1","nameWithOwner":"acme/main"},"author":{"id":"U1","login":"maya"},"headRefOid":"eafc412","commits":{"nodes":[{"commit":{"oid":"eafc412","messageHeadline":"Fix"}}]}}]);
         let rows = list(&input);
         assert!(rows[0].draft);
         assert_eq!(rows[0].author, "maya");
+        let key = rows[0].identity.as_ref().unwrap();
+        assert_eq!(key.handle, "maya");
+        assert_eq!(key.platform, "github.com");
+        assert_eq!(key.repository, "acme/main");
+        assert_eq!(key.repository_id, "R1");
+        assert_eq!(key.account_id, "U1");
         assert_eq!(rows[0].commits[0].1, "Fix");
     }
 }

@@ -41,6 +41,8 @@ pub(crate) struct TokenSpan {
 /// One entry per source line. Offsets are bytes within that line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Highlighted {
+    /// Sparse source positions for remote patches. Full files use contiguous lines.
+    pub(crate) source_lines: Option<Vec<u32>>,
     pub(crate) lines: Vec<Vec<TokenSpan>>,
 }
 
@@ -296,7 +298,10 @@ fn paint_lines(source: &str, raw: &mut [RawSpan]) -> Highlighted {
     if line_start < source.len() || source.is_empty() {
         lines.push(coalesce(&paint, line_start, source.len()));
     }
-    Highlighted { lines }
+    Highlighted {
+        lines,
+        source_lines: None,
+    }
 }
 
 fn coalesce(paint: &[Option<TokenKind>], start: usize, end: usize) -> Vec<TokenSpan> {

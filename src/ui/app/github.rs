@@ -127,6 +127,10 @@ impl Connection {
         std::thread::spawn(move || send(Message::Browser(webbrowser::open(&url).map_err(|_| url))));
     }
 
+    pub(super) fn checking_access(&self) -> bool {
+        self.repositories.is_none() && (self.channel.is_none() || self.view.busy.is_some())
+    }
+
     pub(super) fn poll(&mut self, ctx: &egui::Context) {
         if self.channel.is_none() {
             self.start(Job::Restore, ctx);

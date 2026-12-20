@@ -20,6 +20,7 @@ pub(in crate::ui) enum SettingsEvent {
     InterfaceFont(String),
     CodeFont(String),
     ZenHud(ZenHud),
+    RevokeAuthor(usize),
     RestoreDefaults,
 }
 
@@ -110,6 +111,25 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
         egui::RichText::new("J, K, and the other Zen keys keep working when the map is hidden.")
             .weak(),
     );
+    ui.separator();
+    section(
+        ui,
+        "git-pull-request",
+        "Trusted PR authors",
+        "Trust applies only to the listed platform and repository. Revoking it asks again on the next review.",
+    );
+    if props.settings.trusted_pr_authors.is_empty() {
+        ui.weak("No trusted PR authors.");
+    }
+    for (index, author) in props.settings.trusted_pr_authors.iter().enumerate() {
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!("@{}", author.handle));
+            ui.label(format!("{}/{}", author.platform, author.repository));
+            if ui.button("Revoke").clicked() {
+                events.push(SettingsEvent::RevokeAuthor(index));
+            }
+        });
+    }
     ui.separator();
     let mut restore = egui::Button::new("Restore defaults");
     if let Some((glyph, font)) = super::kit::phosphor_icon("arrow-counter-clockwise") {

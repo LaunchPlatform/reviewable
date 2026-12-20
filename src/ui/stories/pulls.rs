@@ -35,6 +35,11 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: "Pull requests",
+            name: "Author approval",
+            make: || Box::new(Fixture(State::pending_sample(), Layout::Page)),
+        },
+        Story {
+            group: "Pull requests",
             name: "Changed file diff",
             make: || {
                 let mut state = State::sample();

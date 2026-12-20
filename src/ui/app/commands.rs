@@ -224,12 +224,29 @@ impl crate::ui::ReviewApp {
         if self.pulls.writing() {
             return;
         }
+        if matches!(event, Event::Back) {
+            if self.tabs.can_back() {
+                self.go_back_tab();
+            } else if self.tabs.tabs().len() > 1 {
+                self.close_tab(self.tabs.active_index());
+            } else {
+                self.navigate(&crate::shell::ViewSnapshot::blank(), TabTarget::Current);
+            }
+            return;
+        }
         if matches!(event, Event::Connect) {
             self.navigate(
                 &crate::shell::InternalPage::GitHub.snapshot(),
                 TabTarget::Current,
             );
             return;
+        }
+        if matches!(event, Event::TrustAuthor)
+            && let Some(author) = self.pulls.pending_author()
+        {
+            self.preferences.trust_author(author.clone());
+            self.pulls
+                .sync_trust(&self.preferences.settings().trusted_pr_authors);
         }
         let target = match event {
             Event::OpenTab(_) => Some(TabTarget::NewTab),

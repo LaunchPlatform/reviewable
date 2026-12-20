@@ -21,6 +21,8 @@ struct Pull {
     number: u64,
     title: String,
     author: String,
+    identity: Option<crate::settings::PrAuthor>,
+    trusted: bool,
     base: String,
     base_oid: String,
     branch: String,
@@ -65,6 +67,9 @@ pub(super) enum Tab {
 pub(super) enum Event {
     Refresh,
     Connect,
+    Back,
+    ReviewOnce,
+    TrustAuthor,
     Expand(u64),
     Open(usize),
     OpenTab(usize),
@@ -98,6 +103,8 @@ struct Position {
 
 #[derive(Default)]
 pub(super) struct State {
+    pending_review: Option<Request>,
+    approved_once: bool,
     positions: HashMap<(u64, u64), Position>,
     active_tab: Option<u64>,
     pending_position: Option<Position>,
@@ -210,6 +217,7 @@ impl State {
         let Some(i) = self.list.iter().position(|p| p.number == n) else {
             return;
         };
+        self.end_visit();
         let pos = self
             .positions
             .get(&(tab_id, n))
@@ -255,6 +263,9 @@ impl State {
     pub(super) fn visible(&self) -> bool {
         self.selected.is_some()
     }
+    pub(super) fn has_pulls(&self) -> bool {
+        !self.list.is_empty()
+    }
     pub(super) fn started(&self) -> bool {
         self.generation > 0
     }
@@ -265,6 +276,9 @@ impl State {
         self.list.get(self.selected?)
     }
     fn changes(&self) -> Option<&Changes> {
+        if self.pending_review.is_some() {
+            return None;
+        }
         if let Some((_, c)) = &self.commit {
             return Some(c);
         }
@@ -305,10 +319,51 @@ impl State {
         self.viewer.get_mut().reveal = true;
     }
 
+    pub(super) fn pending_author(&self) -> Option<&crate::settings::PrAuthor> {
+        self.pending_review.as_ref()?;
+        self.current()?.identity.as_ref()
+    }
+
+    pub(super) fn sync_trust(&mut self, grants: &[crate::settings::PrAuthor]) {
+        for pull in &mut self.list {
+            let trusted = pull
+                .identity
+                .as_ref()
+                .is_some_and(|key| grants.contains(key));
+            if pull.trusted && !trusted {
+                self.cache.retain(|(n, _)| *n != pull.number);
+                self.positions.retain(|(_, n), _| *n != pull.number);
+            }
+            pull.trusted = trusted;
+        }
+        if self.current().is_some_and(|p| !p.trusted)
+            && !self.approved_once
+            && self.pending_review.is_none()
+        {
+            self.save_draft();
+            if !self.writing {
+                self.worker = None;
+            }
+            self.details = None;
+            self.pictures = Pictures::default();
+            self.reset_page();
+            self.selected = None;
+            self.active_tab = None;
+        }
+    }
+
     fn start(&mut self, ctx: &egui::Context, request: Request) {
         let api = self.repositories.clone();
         self.error = None;
         self.generation += 1;
+        if !matches!(request, Request::List(_))
+            && !self.approved_once
+            && !self.current().is_some_and(|p| p.trusted)
+        {
+            self.worker = None;
+            self.pending_review = Some(request);
+            return;
+        }
         self.started = Some(std::time::Instant::now());
         ctx.request_repaint_after(super::app::PROGRESS_SHOW_DELAY);
         self.writing = matches!(request, Request::Merge(..) | Request::Comment(..));
@@ -352,7 +407,12 @@ impl State {
         self.start(ctx, Request::List(root.to_owned()));
     }
 
-    pub(super) fn poll(&mut self, ctx: &egui::Context, root: &Path) {
+    pub(super) fn poll(
+        &mut self,
+        ctx: &egui::Context,
+        root: &Path,
+        grants: &[crate::settings::PrAuthor],
+    ) {
         self.pictures.poll(ctx);
         let Some(reply) = Worker::poll(&mut self.worker) else {
             return;
@@ -375,6 +435,7 @@ impl State {
                 }
                 self.repo = repo;
                 self.list = list;
+                self.sync_trust(grants);
             }
             Ok(Response::Details(pull, details)) => self.install_details(ctx, *pull, details),
             Ok(Response::Commit(changes)) => {
@@ -403,7 +464,7 @@ impl State {
         }
     }
 
-    fn install_details(&mut self, ctx: &egui::Context, pull: Pull, details: Box<Details>) {
+    fn install_details(&mut self, ctx: &egui::Context, mut pull: Pull, details: Box<Details>) {
         let Some(index) = self.selected else { return };
         let prior = &self.list[index];
         if prior.number != pull.number {
@@ -417,6 +478,7 @@ impl State {
             self.anchor = None;
         }
         let n = pull.number;
+        pull.trusted = self.list[index].trusted;
         self.list[index] = pull;
         self.details = Some(details);
         self.restore_file();
@@ -432,10 +494,28 @@ impl State {
             base: pull.base_oid.clone(),
             changes: Arc::clone(&details.changes),
         });
-        Request::Details(self.repo.clone(), pull.number, cached)
+        Request::Details(
+            self.repo.clone(),
+            pull.number,
+            cached,
+            pull.identity.clone().map(Box::new),
+        )
+    }
+
+    fn end_visit(&mut self) {
+        if self.approved_once {
+            self.approved_once = false;
+            self.details = None;
+            self.pictures = Pictures::default();
+        }
     }
 
     fn park_details(&mut self) {
+        self.pending_review = None;
+        self.approved_once = false;
+        if !self.current().is_some_and(|p| p.trusted) {
+            self.details = None;
+        }
         if let (Some(n), Some(details)) = (self.number(), self.details.take()) {
             self.cache.push_front((n, details));
             self.cache.truncate(6);
@@ -486,7 +566,7 @@ impl State {
         self.file = None;
         self.hunk = None;
         self.confirm = false;
-        self.viewer.get_mut().reveal = false;
+        self.viewer.get_mut().clear_document();
     }
 
     fn pick(&self, index: usize, i: usize, click: CommitClick) -> Option<CommitSelection> {
@@ -575,11 +655,35 @@ impl State {
         }
     }
 
+    fn blocked(&self, event: &Event) -> bool {
+        self.pending_review.is_some()
+            && !matches!(
+                event,
+                Event::TrustAuthor
+                    | Event::ReviewOnce
+                    | Event::Open(_)
+                    | Event::OpenTab(_)
+                    | Event::Commit(..)
+                    | Event::Close
+                    | Event::Refresh
+                    | Event::Expand(_)
+            )
+    }
+
     pub(super) fn handle(&mut self, event: Event, ctx: &egui::Context, root: &Path) {
         if self.writing {
             return;
         }
+        if self.blocked(&event) {
+            return;
+        }
         match event {
+            Event::TrustAuthor | Event::ReviewOnce => {
+                if let Some(request) = self.pending_review.take() {
+                    self.approved_once = !self.current().is_some_and(|p| p.trusted);
+                    self.start(ctx, request);
+                }
+            }
             Event::Refresh => {
                 self.save_draft();
                 *self = Self {
@@ -600,6 +704,7 @@ impl State {
                 if i >= self.list.len() {
                     return;
                 }
+                self.end_visit();
                 self.reset_page();
                 self.select_pull(i);
                 self.anchor = None;
@@ -637,7 +742,7 @@ impl State {
                     self.start(ctx, Request::Merge(self.repo.clone(), p.into()));
                 }
             }
-            Event::Merge | Event::Connect => {}
+            Event::Merge | Event::Connect | Event::Back => {}
             Event::Edit(body) => self.draft = body,
             Event::Comment => {
                 if let Some(p) = self.current()
@@ -682,7 +787,7 @@ impl State {
     #[cfg(feature = "storybook")]
     pub(super) fn preview(&mut self, event: Event, ctx: &egui::Context) {
         match event {
-            Event::Refresh => *self = Self::sample(),
+            Event::Refresh | Event::TrustAuthor | Event::ReviewOnce => *self = Self::sample(),
             Event::Open(_) | Event::OpenTab(_) => {
                 self.reset_page();
                 self.tab = Tab::Overview;
@@ -741,6 +846,7 @@ impl State {
                 number: 248,
                 title: "Add keyboard shortcuts for diff navigation".into(),
                 author: "Maya Chen".into(),
+                trusted: true,
                 base: "main".into(),
                 branch: "diff-shortcuts".into(),
                 commits: vec![
@@ -777,6 +883,22 @@ impl State {
             ..Self::default()
         }
     }
+    pub(super) fn pending_sample() -> Self {
+        let mut s = Self::sample();
+        s.list[0].identity = Some(crate::settings::PrAuthor {
+            platform: "github.com".into(),
+            repository: s.repo.clone(),
+            repository_id: "R_1".into(),
+            handle: "maya".into(),
+            account_id: "U_1".into(),
+        });
+        s.list[0].author = "maya".into();
+        s.list[0].trusted = false;
+        s.details = None;
+        s.handle(Event::Open(0), &egui::Context::default(), Path::new("."));
+        s
+    }
+
     pub(super) fn signed_out() -> Self {
         Self {
             error: Some(Failure::SignIn),
@@ -942,6 +1064,76 @@ mod tests {
         );
     }
     #[test]
+    fn pr_author_grant_requires_the_same_platform_repository_and_account() {
+        let mut s = State::pending_sample();
+        let key = s.pending_author().unwrap().clone();
+        for wrong in [
+            crate::settings::PrAuthor {
+                platform: "gitlab.com".into(),
+                ..key.clone()
+            },
+            crate::settings::PrAuthor {
+                repository_id: "R_other".into(),
+                ..key.clone()
+            },
+            crate::settings::PrAuthor {
+                account_id: "U_other".into(),
+                ..key.clone()
+            },
+            crate::settings::PrAuthor {
+                handle: "other".into(),
+                ..key
+            },
+        ] {
+            s.sync_trust(&[wrong]);
+            assert!(!s.list[0].trusted);
+        }
+        let mut app = crate::ui::ReviewApp::new(None);
+        app.pulls = s;
+        app.apply(crate::ui::Cmd::PullRequest(Event::TrustAuthor));
+        assert!(app.pulls.list[0].trusted);
+        let ctx = egui::Context::default();
+        app.pulls.handle(Event::TrustAuthor, &ctx, Path::new("."));
+        app.pulls.draft = "unsent".into();
+        app.apply(crate::ui::Cmd::Settings(
+            crate::ui::settings::SettingsEvent::RevokeAuthor(0),
+        ));
+        assert!(!app.pulls.list[0].trusted);
+        assert!(app.pulls.worker.is_none());
+        app.pulls.handle(Event::Open(0), &ctx, Path::new("."));
+        assert_eq!(app.pulls.draft, "unsent");
+        assert!(app.pulls.pending_review.is_some());
+    }
+
+    #[test]
+    fn pr_author_prompt_gates_commits_and_restored_pages_before_download() {
+        let ctx = egui::Context::default();
+        let root = Path::new(".");
+        let mut s = State::pending_sample();
+        assert!(s.worker.is_none() && s.pending_review.is_some());
+        s.handle(Event::Commit(0, 1, super::CommitClick::Single), &ctx, root);
+        assert!(s.worker.is_none() && s.changes().is_none());
+        s.remember(2);
+        s.handle(Event::ReviewOnce, &ctx, root);
+        assert!(s.worker.is_some() && s.pending_review.is_none());
+        s.handle(Event::OpenTab(0), &ctx, root);
+        assert!(s.worker.is_none() && s.pending_review.is_some());
+        s.handle(Event::Close, &ctx, root);
+        s.restore(2, 248, &ctx, root);
+        assert!(s.worker.is_none() && s.pending_review.is_some());
+        assert!(s.zen(NavKey::L).is_none());
+        assert_eq!(s.zen(NavKey::Escape), Some(Event::Back));
+    }
+
+    #[test]
+    fn pr_default_sidebar() {
+        assert_eq!(
+            crate::ui::ReviewApp::new(None).side_tab,
+            crate::ui::SideTab::Pulls
+        );
+    }
+
+    #[test]
     fn pr_zen_tab_cycles_modes() {
         let state = State::sample();
         assert_eq!(state.zen(NavKey::Tab), Some(Event::Tab(Tab::Commits)));
@@ -992,6 +1184,7 @@ mod tests {
         let mut state = State::sample();
         state.list.push(super::Pull {
             number: 249,
+            trusted: true,
             ..super::Pull::default()
         });
         let ctx = egui::Context::default();

@@ -20,9 +20,11 @@ Makes code review so enjoyable, you'll beg for more.
 - **GitHub.** [Connect your GitHub account](docs/github.md) and see which repositories you have granted access to. Local review works without signing in.
 - **PRs.** Review GitHub pull requests, commits, changed files, checks and discussion. Use **Prev hunk** and **Next hunk** to cross file boundaries in either PRs or Git.
 
-Git opens by default. Choose **Connect GitHub** in **PRs** and follow the [GitHub App sign-in steps](docs/github.md). If the repository is missing, choose **Manage repository selection**. Reviewable checks the GitHub.com remote (preferring `origin`) against the connected repositories and lists up to 100 open PRs. Select **Git** for local review without signing in.
+**PRs** opens by default. Choose **Connect GitHub** in **PRs** and follow the [GitHub App sign-in steps](docs/github.md). If the repository is missing, choose **Manage repository selection**. Reviewable checks the GitHub.com remote (preferring `origin`) against the connected repositories and lists up to 100 open PRs. Select **Git** for local review without signing in.
 
-Select a PR or expand its commits, then choose a changed file. The same **Unified** and **Split** views used for Git display the patch supplied by GitHub. Local notes, symbol navigation and the minimap stay with the local checkout.
+Select a PR or expand its commits, then choose a changed file. Before downloading a patch, Reviewable asks whether to review once or trust the PR author for this repository on GitHub. Revoke access in **Settings → Trusted PR authors**. This choice leaves local project trust unchanged.
+
+The same **Unified** and **Split** views used for Git display the patch supplied by GitHub. Syntax colors come from the available patch fragments. Local notes, symbol navigation and the minimap stay with the local checkout.
 
 Click a commit and Shift-click another to compare them. Ctrl/Cmd-click toggles a comparison endpoint. Reopening a PR shows its cached content while Reviewable checks GitHub for updates.
 

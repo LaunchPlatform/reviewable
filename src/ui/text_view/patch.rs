@@ -3,11 +3,18 @@ use super::{
     Center, CenterChrome, CenterPaint, Cmd, CodeState, DiffMode, LineWrap, SplitDividerState,
     paint_document,
 };
-use crate::ui::{ScrollPolicy, ScrollRequest};
+use crate::ui::{FileHighlights, ScrollPolicy, ScrollRequest, worker::Worker};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[derive(Default)]
 pub(in crate::ui) struct PatchState {
     code: CodeState,
+    document: Option<u64>,
+    job: Option<Worker<FileHighlights>>,
+    colors: Option<FileHighlights>,
     pub(in crate::ui) split: bool,
     pub(in crate::ui) reveal: bool,
     pub(in crate::ui) ratio: Option<f32>,
@@ -17,6 +24,15 @@ pub(in crate::ui) struct PatchState {
 }
 
 impl PatchState {
+    pub(in crate::ui) fn clear_document(&mut self) {
+        *self = Self {
+            split: self.split,
+            ratio: self.ratio,
+            wrap: self.wrap,
+            ..Self::default()
+        };
+    }
+
     pub(in crate::ui) fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -34,19 +50,16 @@ impl PatchState {
             return None;
         };
         if parsed.lines.is_empty() {
+            self.clear_document();
             ui.monospace(path);
             ui.weak("GitHub provided no text patch for this file.");
             return None;
         }
-        let mode = if self.split {
-            DiffMode::Split
+        self.sync_colors(ui.ctx(), *id, path, parsed);
+        let (mode, layout) = if self.split {
+            (DiffMode::Split, crate::diff::DiffLayout::Split)
         } else {
-            DiffMode::Unified
-        };
-        let layout = if self.split {
-            crate::diff::DiffLayout::Split
-        } else {
-            crate::diff::DiffLayout::Unified
+            (DiffMode::Unified, crate::diff::DiffLayout::Unified)
         };
         let mut next_mode = mode;
         let mark = index.and_then(|i| cache.hunk_marks.get(i));
@@ -65,6 +78,7 @@ impl PatchState {
         paint_document(
             ui,
             center,
+            self.colors.as_ref(),
             CenterPaint {
                 session: None,
                 mode: &mut next_mode,
@@ -121,6 +135,31 @@ impl PatchState {
             Cmd::RevealHunk { index, .. } => index,
             _ => None,
         })
+    }
+
+    fn sync_colors(
+        &mut self,
+        ctx: &egui::Context,
+        id: u64,
+        path: &str,
+        parsed: &Arc<crate::diff::ParsedDiff>,
+    ) {
+        if self.document != Some(id) {
+            self.document = Some(id);
+            self.colors = None;
+            self.job = None;
+            if crate::highlight::can_highlight(path) {
+                let parsed = Arc::clone(parsed);
+                let path = path.to_owned();
+                self.job = Worker::start("patch-colors", ctx.clone(), move |cancel| {
+                    patch_colors(path, &parsed, cancel)
+                })
+                .ok();
+            }
+        }
+        if let Some(Ok(colors)) = Worker::poll(&mut self.job) {
+            self.colors = Some(colors);
+        }
     }
 
     fn pointer(&mut self, ui: &egui::Ui) {
@@ -186,5 +225,71 @@ impl PatchState {
             ui.ctx()
                 .copy_text(super::selection::range_text(&refs, sel.anchor, sel.head));
         }
+    }
+}
+
+// Use only the supplied fragments. Padding up to a remote hunk's line number
+// could allocate an entire file for a two-line patch.
+fn patch_colors(
+    path: String,
+    parsed: &crate::diff::ParsedDiff,
+    cancel: &AtomicBool,
+) -> FileHighlights {
+    let side = |old: bool| {
+        let mut source = String::new();
+        let mut numbers: Vec<u32> = Vec::new();
+        let mut lines = Vec::new();
+        // A missing region may close a comment or string opened in an earlier hunk.
+        let mut flush = |source: &mut String| {
+            let fragment = crate::highlight::highlight_source(&path, source)?;
+            lines.extend(fragment.lines);
+            source.clear();
+            Some(())
+        };
+        for line in &parsed.lines {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            if let Some(number) = if old { line.old_no } else { line.new_no } {
+                if numbers
+                    .last()
+                    .is_some_and(|n| n.checked_add(1) != Some(number))
+                {
+                    flush(&mut source)?;
+                }
+                numbers.push(number);
+                source.push_str(&line.text);
+                source.push('\n');
+            }
+        }
+        if source.is_empty() || cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        flush(&mut source)?;
+        Some(Arc::new(crate::highlight::Highlighted {
+            lines,
+            source_lines: Some(numbers),
+        }))
+    };
+    FileHighlights {
+        new_side: side(false),
+        old_side: side(true),
+        path,
+    }
+}
+
+#[test]
+fn remote_patch_colors_use_original_numbers_on_both_sides() {
+    let parsed =
+        crate::diff::parse_unified("@@ -200000,1 +300000,1 @@\n-fn before() {}\n+fn after() {}");
+    let colors = patch_colors("code.rs".into(), &parsed, &AtomicBool::new(false));
+    for (side, n) in [(colors.old_side, 200_000), (colors.new_side, 300_000)] {
+        assert_eq!(side.as_ref().unwrap().lines.len(), 1);
+        assert!(
+            super::line_tokens(side.as_deref(), Some(n))
+                .iter()
+                .any(|t| t.kind == crate::highlight::TokenKind::Keyword)
+        );
+        assert_eq!(super::line_tokens(side.as_deref(), Some(1)), []);
     }
 }

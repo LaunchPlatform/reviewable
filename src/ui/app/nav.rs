@@ -1177,7 +1177,7 @@ impl crate::ui::ReviewApp {
             Some(crate::shell::InternalPage::PullRequest(_))
         ) || (self.internal_page().is_none()
             && self.side_tab == crate::ui::SideTab::Pulls
-            && self.pulls.started())
+            && self.pulls.has_pulls())
     }
 
     /// Starts a compare or a file open for the selected row.

@@ -87,12 +87,10 @@ fn prompt_body(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
             ui.label(msg);
         }
         None => {
-            if s.progress_visible() {
-                ui.weak("Checking GitHub access…");
-            }
+            ui.weak("Checking GitHub access…");
         }
     }
-    if !sign_in && s.worker.is_none() && ui.button("Refresh").clicked() {
+    if s.error.is_some() && !sign_in && s.worker.is_none() && ui.button("Refresh").clicked() {
         event = Some(SidebarEvent::PullRequest(Event::Refresh));
     }
     ui.add_space(18.);
@@ -932,8 +930,38 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
     ui.add_space(10.);
 }
 
+fn review_prompt(ui: &mut Ui, s: &State, p: &Pull) -> Option<Event> {
+    let mut event = None;
+    ui.vertical_centered(|ui| {
+        ui.add_space(36.);
+        ui.set_max_width(480.);
+        ui.heading(format!("Review PR #{}?", p.number));
+        let author = if p.author.is_empty() { "an unknown author".into() } else { format!("@{}", p.author) };
+        ui.label(format!("This PR was opened by {author} on github.com/{}.", s.repo));
+        ui.add_space(10.);
+        ui.label("PRs may contain code from other contributors. Reviewable downloads and parses the patch without running it. Your local project trust stays unchanged.");
+        ui.add_space(14.);
+        if s.pending_author().is_some() && ui.button(format!("Trust PRs from {author} in this repository")).clicked() {
+            event = Some(Event::TrustAuthor);
+        }
+        if ui.button("Review once").clicked() {
+            event = Some(Event::ReviewOnce);
+        }
+        if ui.button("Back").clicked() {
+            event = Some(Event::Back);
+        }
+        ui.weak("Revoke remembered authors in Settings.");
+    });
+    event
+}
+
 pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
     let p = s.current()?;
+    if s.pending_review.is_some() {
+        return ScrollArea::vertical()
+            .show(ui, |ui| review_prompt(ui, s, p))
+            .inner;
+    }
     let mut event = None;
     ui.add_enabled_ui(!s.writing, |ui| {
         ui.horizontal(|ui| {
@@ -976,6 +1004,17 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
         if let Some(Failure::Message(message)) = &s.error {
             ui.colored_label(ui.visuals().error_fg_color, message);
         }
+        if s.commit.is_some() && s.file.is_none() {
+            if ui.button("Back to commits").clicked() {
+                event = Some(Event::Tab(Tab::Commits));
+            }
+            if s.worker.is_some() {
+                ui.weak("Loading commit changes…");
+            } else if s.error.is_none() {
+                ui.weak("No changed files.");
+            }
+            return;
+        }
         if let Some(i) = s.file {
             if let Some(changes) = s.changes()
                 && let Some(center) = changes.patches.get(i)
@@ -1015,6 +1054,30 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
 #[cfg(test)]
 mod tests {
     use super::{State, column, page};
+    #[test]
+    fn pr_commit_wait_does_not_paint_the_pr_header() {
+        let mut state = State::sample();
+        state.handle(
+            super::Event::Commit(0, 0, crate::ui::commits::CommitClick::Single),
+            &egui::Context::default(),
+            std::path::Path::new("."),
+        );
+        let rows = labels(700., |ui| {
+            page(ui, &state);
+        });
+        assert!(!rows.iter().any(|s| s.contains("Add keyboard shortcuts")));
+        assert!(rows.iter().any(|s| s.contains("Loading commit")));
+    }
+
+    #[test]
+    fn pr_startup_shows_access_check() {
+        let rows = labels(320., |ui| {
+            column(ui, &State::default(), 0.5);
+        });
+        assert!(rows.iter().any(|s| s.contains("Checking GitHub access")));
+        assert!(!rows.iter().any(|s| s.contains("Connect GitHub")));
+    }
+
     #[test]
     fn pr_check_rows_show_each_status_icon() {
         for (status, icon) in [
@@ -1138,7 +1201,11 @@ mod tests {
         let texts = labels(800., |ui| {
             page(ui, &state);
         });
-        assert!(!texts.iter().any(|s| matches!(s.as_str(), "Previous hunk" | "Next hunk")));
+        assert!(
+            !texts
+                .iter()
+                .any(|s| matches!(s.as_str(), "Previous hunk" | "Next hunk"))
+        );
         for label in ["old", "new"] {
             assert!(
                 texts.iter().any(|s| s == label),

@@ -14,6 +14,15 @@ impl State {
                 },
             );
         }
+        if self.pending_review.is_some() {
+            return match key {
+                H | Escape => Some(Event::Back),
+                _ => move_index(key, self.selected, self.list.len()).map(Event::Open),
+            };
+        }
+        if self.commit.is_some() && self.file.is_none() {
+            return matches!(key, H | Escape).then_some(Event::Tab(Tab::Commits));
+        }
         if self.file.is_some() {
             return match key {
                 J | K => Some(Event::Step(key)),
@@ -62,7 +71,7 @@ impl State {
         anchor: egui::Rect,
         opacity: f32,
     ) -> Option<NavMapModel<'static>> {
-        if opacity <= 0. || self.list.is_empty() {
+        if self.pending_review.is_some() || opacity <= 0. || self.list.is_empty() {
             return None;
         }
         let p = self.list.get(self.selected.unwrap_or(0))?;
