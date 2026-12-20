@@ -53,16 +53,15 @@ fn button(ui: &mut egui::Ui, symbol: &str, label: &str, style: ActionStyle) -> e
         ActionStyle::Secondary => text,
     };
     let mut button = egui::Button::new(foreground(egui::RichText::new(label)));
-    if let Some((glyph, mut font)) = super::kit::phosphor_icon(symbol) {
-        font.size = 17.;
+    if let Some((glyph, font)) = super::kit::phosphor_icon(symbol) {
         button = button.left_text(foreground(
             egui::RichText::new(glyph.to_string()).font(font),
         ));
     }
     if matches!(style, ActionStyle::Primary) {
         button = button
-            .min_size(egui::vec2(ui.available_width().min(268.), 52.))
-            .corner_radius(9.)
+            .min_size(egui::vec2(ui.available_width().min(196.), 38.))
+            .corner_radius(6.)
             .fill(egui::Color32::from_rgb(91, 73, 190));
     }
     ui.add(button.wrap())
@@ -70,7 +69,7 @@ fn button(ui: &mut egui::Ui, symbol: &str, label: &str, style: ActionStyle) -> e
 
 fn identity(ui: &mut egui::Ui, state: &View, login: &str, url: Option<&String>, kind: Identity) {
     let personal = matches!(kind, Identity::Account);
-    let size = if personal { 42. } else { 32. };
+    let size = if personal { 32. } else { 24. };
     if let Some(texture) = url.and_then(|key| state.avatars.get(key)) {
         ui.add(egui::Image::new((texture.id(), egui::Vec2::splat(size))).corner_radius(size / 2.));
     } else {
@@ -106,7 +105,7 @@ fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
         } else {
             "plugs"
         };
-        icon(ui, symbol, 20.);
+        icon(ui, symbol, 18.);
         ui.strong(egui::RichText::new(status).size(section_size(ui)));
     });
     if let Some(login) = &state.login {
@@ -176,7 +175,7 @@ fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
 fn repositories(ui: &mut egui::Ui, state: &View, access: &[Access]) {
     ui.separator();
     ui.horizontal_wrapped(|ui| {
-        icon(ui, "git-branch", 20.);
+        icon(ui, "git-branch", 18.);
         ui.strong(egui::RichText::new("Repository access").size(section_size(ui)));
     });
     if access.iter().all(|a| a.repos.is_empty()) {
@@ -289,6 +288,33 @@ fn actions(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
 mod tests {
     use super::{View, show};
     use crate::github::Access;
+
+    #[test]
+    fn page_actions_fit_standard_desktop_rows() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        crate::ui::appearance::apply_style(&ctx, &crate::settings::UserSettings::default(), &[]);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::ui::kit::internal_page(ui, crate::shell::InternalPage::GitHub, |ui| {
+                let primary = super::button(
+                    ui,
+                    "github-logo",
+                    "Continue with GitHub",
+                    super::ActionStyle::Primary,
+                )
+                .rect;
+                let secondary =
+                    super::button(ui, "gear", "Manage access", super::ActionStyle::Secondary).rect;
+                assert!(
+                    (36.0..=40.0).contains(&primary.height()) && primary.width() <= 220.,
+                    "{primary:?}"
+                );
+                assert!((30.0..=34.0).contains(&secondary.height()), "{secondary:?}");
+                assert!((8.0..=12.0).contains(&(secondary.top() - primary.bottom())));
+            });
+        })
+        .drop_without_applying_deltas();
+    }
 
     #[test]
     fn repositories_fit_above_actions_in_a_short_window() {

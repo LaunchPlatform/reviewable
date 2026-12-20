@@ -158,17 +158,17 @@ pub(super) fn internal_page(
             let (outer, inner) = match ui.available_width() {
                 width if width < 460. => (12, 14),
                 width if width < 1000. => (16, 15),
-                _ => (24, 23),
+                _ => (20, 19),
             };
             egui::Frame::NONE.inner_margin(outer).show(ui, |ui| {
                 page_style(ui);
                 ui.horizontal_wrapped(|ui| {
-                    icon(ui, page_icon(page), 26.);
+                    icon(ui, page_icon(page), 24.);
                     ui.heading(page.title());
                 });
                 egui::Frame::group(ui.style())
                     .inner_margin(inner)
-                    .corner_radius(10.)
+                    .corner_radius(8.)
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         body(ui);
@@ -186,9 +186,9 @@ fn page_style(ui: &mut egui::Ui) {
     heading.size += 9.;
     let style = ui.style_mut();
     style.text_styles.insert(egui::TextStyle::Heading, heading);
-    style.spacing.item_spacing = egui::vec2(12., 16.);
-    style.spacing.button_padding = egui::vec2(16., 10.);
-    style.spacing.interact_size.y = 44.;
+    style.spacing.item_spacing = egui::vec2(8., 10.);
+    style.spacing.button_padding = egui::vec2(12., 6.);
+    style.spacing.interact_size.y = 32.;
 }
 
 pub(super) fn icon(ui: &mut egui::Ui, name: &str, size: f32) {

@@ -74,7 +74,6 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
     );
     let mut sample = props.interface_font.clone();
     sample.size = interface_size;
-    ui.add_space(4.0);
     ui.label(egui::RichText::new(INTERFACE_SAMPLE).font(sample));
     ui.separator();
     section(ui, "code", "Code", "Diff and file text.");
@@ -98,7 +97,6 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
     );
     let mut code_sample = props.code_font.clone();
     code_sample.size = code_size;
-    ui.add_space(4.0);
     ui.label(egui::RichText::new(CODE_SAMPLE).font(code_sample));
     ui.separator();
     section(
@@ -128,7 +126,7 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
 
 fn section(ui: &mut egui::Ui, symbol: &str, title: &str, detail: &str) {
     ui.horizontal_wrapped(|ui| {
-        super::kit::icon(ui, symbol, 20.);
+        super::kit::icon(ui, symbol, 18.);
         ui.strong(egui::RichText::new(title).size(super::kit::section_size(ui)));
     });
     ui.label(egui::RichText::new(detail).weak());
@@ -162,7 +160,7 @@ fn size_row(ui: &mut egui::Ui, salt: &str, value: f32, min: f32, max: f32) -> f3
     ui.push_id(salt, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label("Size");
-            ui.spacing_mut().slider_width = (ui.available_width() - 96.).clamp(64., 380.);
+            ui.spacing_mut().slider_width = (ui.available_width() - 96.).clamp(64., 280.);
             ui.add(
                 egui::Slider::new(&mut size, min..=max)
                     .clamping(egui::SliderClamping::Edits)
@@ -188,7 +186,7 @@ fn font_combo(
         ui.label("Font");
         egui::ComboBox::from_id_salt(ui.make_persistent_id(salt))
             .selected_text(label)
-            .width(ui.available_width().min(360.))
+            .width(ui.available_width().min(320.))
             .truncate()
             .show_ui(ui, |ui| {
                 for face in choices {
