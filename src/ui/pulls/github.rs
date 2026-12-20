@@ -932,11 +932,19 @@ mod tests {
             req: ureq::http::Request<ureq::SendBody<'_>>,
             _: ureq::middleware::MiddlewareNext<'_>,
         ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+            Ok(ureq::http::Response::new(
+                ureq::Body::builder().data(self.reply(req).to_string()),
+            ))
+        }
+    }
+
+    impl CleanupGitHub {
+        fn reply(&self, req: ureq::http::Request<ureq::SendBody<'_>>) -> serde_json::Value {
             use super::Ordering::Relaxed;
             use serde_json::{Value, json};
             let payload: Value = serde_json::from_reader(req.into_body().into_reader()).unwrap();
             let vars = &payload["variables"];
-            let reply = if payload["query"].as_str().unwrap().starts_with("mutation") {
+            if payload["query"].as_str().unwrap().starts_with("mutation") {
                 assert_eq!(vars["head"], self.head);
                 assert!(!self.deleted.swap(true, Relaxed));
                 json!({"data":{"updateRefs":{"clientMutationId":null}}})
@@ -959,10 +967,7 @@ mod tests {
                     }
                 }
                 json!({"data":{"repository":{"id":"repo","ref":reference,"dependents":{"totalCount":0},"pullRequest":pr}}})
-            };
-            Ok(ureq::http::Response::new(
-                ureq::Body::builder().data(reply.to_string()),
-            ))
+            }
         }
     }
 
