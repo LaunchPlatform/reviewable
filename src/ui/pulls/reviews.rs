@@ -275,9 +275,9 @@ impl Write {
         Ok(())
     }
 
-    pub(super) fn send(&self, api: &Repositories, cancel: &AtomicBool) -> Result<(), Failure> {
+    fn checked_pull(&self, api: &Repositories, cancel: &AtomicBool) -> Result<Value, Failure> {
         // Do not approve an unseen head or submit a different pending batch.
-        let snapshot = api.request(
+        let mut snapshot = api.request(
             &self.repo,
             Operation::Graph(
                 if matches!(self.action, Action::Submit(..)) {
@@ -289,8 +289,7 @@ impl Write {
             ),
             cancel,
         )?;
-        let pr = &snapshot.data["data"]["repository"]["pullRequest"];
-        let existing = pending(pr).and_then(|p| p["id"].as_str());
+        let pr = snapshot.data["data"]["repository"]["pullRequest"].take();
         if pr["id"] != self.pull_id
             || pr["state"] != "OPEN"
             || pr["headRefOid"] != self.head
@@ -300,9 +299,18 @@ impl Write {
                 "PR changed. Refresh and review the latest version.".into(),
             ));
         }
+        Ok(pr)
+    }
+
+    pub(super) fn send(&self, api: &Repositories, cancel: &AtomicBool) -> Result<(), Failure> {
+        let pr = self.checked_pull(api, cancel)?;
+        let existing = pending(&pr).and_then(|p| p["id"].as_str());
         if let Action::Line(d, reply) = &self.action
             && d.delivery == Delivery::Publish
         {
+            if existing.is_some() && reply.is_none() {
+                return Err(crate::github::Error::PendingReview.into());
+            }
             let body = direct_input(d, &self.head, reply.as_ref())?;
             let response = api.request(
                 &self.repo,
@@ -335,7 +343,7 @@ impl Write {
             }
             Action::Submit(verdict, body) => {
                 if self.pending.as_deref() != existing
-                    || load(api, &self.repo, pr, cancel)?.snapshot != self.snapshot
+                    || load(api, &self.repo, &pr, cancel)?.snapshot != self.snapshot
                 {
                     return Err(Failure::Message(
                         "Pending review changed. Reopen the PR before submitting.".into(),

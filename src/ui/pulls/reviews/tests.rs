@@ -86,7 +86,7 @@ fn ok() -> Value {
 }
 
 #[test]
-fn direct_comments_and_replies_publish_without_touching_a_pending_review() {
+fn direct_comments_and_replies_publish_when_no_review_is_pending() {
     let (api, calls) = fixture(vec![
         snapshot(&[]),
         json!({"id":1}),
@@ -602,4 +602,75 @@ fn unresolved_review_range_identifies_both_rejected_fields() {
         error.contains("start_line") && error.contains("line could not be resolved"),
         "{error}"
     );
+}
+
+#[test]
+fn direct_comment_with_pending_review_never_posts_or_queues() {
+    let (api, calls) = fixture(vec![snapshot(&[pending()]), json!({"id":1})]);
+    let request = write(Delivery::Publish);
+    let Err(super::Failure::Message(reason)) = request.send(&api, &AtomicBool::default()) else {
+        panic!("expected a pending review conflict");
+    };
+    assert!(
+        reason.contains("Add to review") && reason.contains("pending review"),
+        "{reason}"
+    );
+    assert_eq!(calls.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn github_rejected_endpoint_explains_how_to_correct_the_range() {
+    let (api, calls) = fixture(vec![
+        snapshot(&[]),
+        json!({"status":"422","message":"Validation Failed","errors":[{
+            "field":"pull_request_review_thread.line","code":"custom",
+            "message":"could not be resolved","resource":"PullRequestReviewComment"
+        }]}),
+    ]);
+    let mut request = write(Delivery::Publish);
+    let mut draft = ReviewDraft::from_lines("docs/github.md", 3, 7, 1, LineOrigin::Review);
+    draft.body = "test".into();
+    draft.delivery = Delivery::Publish;
+    request.action = Action::Line(draft, None);
+    let Err(super::Failure::Message(reason)) = request.send(&api, &AtomicBool::default()) else {
+        panic!("expected GitHub validation failure");
+    };
+    assert!(
+        reason.contains("L7") && reason.contains("patch"),
+        "{reason}"
+    );
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].1["line"], 7);
+}
+
+#[test]
+fn review_started_after_check_reports_conflict_instead_of_a_range_error() {
+    let (api, calls) = fixture(vec![
+        snapshot(&[]),
+        json!({"status":"422","errors":[{"message":"can only have one pending review per pull request"}]}),
+    ]);
+    let Err(super::Failure::Message(reason)) =
+        write(Delivery::Publish).send(&api, &AtomicBool::default())
+    else {
+        panic!("expected a conflict")
+    };
+    assert!(reason.contains("Add to review"), "{reason}");
+    assert_eq!(calls.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn pending_range_error_uses_the_submitted_line() {
+    for snapshot in [snapshot(&[]), snapshot(&[pending()])] {
+        let (api, _) = fixture(vec![
+            snapshot,
+            json!({"errors":[{"message":"Line could not be resolved"}]}),
+        ]);
+        let Err(super::Failure::Message(reason)) =
+            write(Delivery::Queue).send(&api, &AtomicBool::default())
+        else {
+            panic!("expected a range error")
+        };
+        assert!(reason.contains("L8"), "{reason}");
+    }
 }

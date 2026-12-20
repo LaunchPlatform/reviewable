@@ -54,7 +54,7 @@ In split view, **Original** uses the left file’s line numbers and **Current** 
 
 Use the trash icon on an inline comment or reply, or in the pending list, to delete that comment from GitHub. The icon appears when GitHub grants delete permission. Confirming the deletion rechecks the comment text, publication state and permissions before sending the request. Reviewable then reloads the PR and pending count.
 
-**Comment now** and **Reply now** use the [review comments REST API](https://docs.github.com/en/rest/pulls/comments#create-a-review-comment-for-a-pull-request) immediately. They leave the pending review separate. GitHub validates diff locations and permissions. A failed submission keeps your input available for retry. If a write succeeds but refresh fails, choose **Reload PR** to fetch the saved changes without resubmitting.
+**Comment now** and **Reply now** use the [review comments REST API](https://docs.github.com/en/rest/pulls/comments#create-a-review-comment-for-a-pull-request) immediately. If you have a pending review, **Comment now** stops before posting a new thread. Choose **Add to review** to include the draft or submit the pending review in **Overview** first. GitHub’s API can reject lines outside the original patch even when the web interface accepts them. GitHub validates diff locations and permissions. A failed submission keeps your input available for retry. If a write succeeds but refresh fails, choose **Reload PR** to fetch the saved changes without resubmitting.
 
 ### Merge and cleanup
 

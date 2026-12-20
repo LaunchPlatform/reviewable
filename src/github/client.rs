@@ -149,12 +149,16 @@ impl Repositories {
         };
         let response = response.map_err(|_| Error::Network)?;
         super::check(cancel)?;
-        self.read_page(response)
+        self.read_page(response, operation)
     }
 
-    fn read_page(&self, mut response: ureq::http::Response<ureq::Body>) -> Result<Page> {
+    fn read_page(
+        &self,
+        mut response: ureq::http::Response<ureq::Body>,
+        operation: Operation<'_>,
+    ) -> Result<Page> {
         if !matches!(response.status().as_u16(), 200 | 201) {
-            return Err(http_error(response, &self.token));
+            return Err(http_error(response, &self.token, operation));
         }
         let more = response
             .headers()
@@ -171,6 +175,13 @@ impl Repositories {
             .as_array()
             .is_some_and(|errors| !errors.is_empty())
         {
+            if let Operation::GraphInput(_, variables) = operation {
+                let input = &variables["input"];
+                let location = input["threads"].get(0).unwrap_or(input);
+                if let Some(error) = range_error(&data, location) {
+                    return Err(error);
+                }
+            }
             return Err(api_error("GitHub GraphQL", &data, &self.token));
         }
         Ok(Page { data })
@@ -222,18 +233,60 @@ impl Repositories {
     }
 }
 
-fn http_error(mut response: ureq::http::Response<ureq::Body>, token: &str) -> Error {
+fn http_error(
+    mut response: ureq::http::Response<ureq::Body>,
+    token: &str,
+    operation: Operation<'_>,
+) -> Error {
     let status = response.status();
     if status.as_u16() == 401 {
         return Error::Expired;
     }
-    let data = response
+    let data: serde_json::Value = response
         .body_mut()
         .with_config()
         .limit(64 * 1024)
         .read_json()
         .unwrap_or_default();
+    if status.as_u16() == 422
+        && let Operation::LineComment(_, body) = operation
+    {
+        // A review may have started on GitHub since the preflight check.
+        if data["errors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain([&data["message"]])
+            .filter_map(|e| e["message"].as_str().or_else(|| e.as_str()))
+            .any(|message| message.to_ascii_lowercase().contains("pending review"))
+        {
+            return Error::PendingReview;
+        }
+        if let Some(error) = range_error(&data, body) {
+            return error;
+        }
+    }
     api_error(&format!("GitHub HTTP {status}"), &data, token)
+}
+
+fn range_error(data: &serde_json::Value, location: &serde_json::Value) -> Option<Error> {
+    for error in data["errors"].as_array()? {
+        let line = match (error["field"].as_str(), error["message"].as_str()) {
+            (Some("pull_request_review_thread.line"), Some("could not be resolved"))
+            | (None, Some("Line could not be resolved")) => &location["line"],
+            (Some("pull_request_review_thread.start_line"), Some("could not be resolved")) => {
+                &location["start_line"]
+            }
+            (None, Some("Start line could not be resolved")) => &location["startLine"],
+            _ => continue,
+        };
+        if let Some(n) = line.as_u64() {
+            return Some(Error::Api(format!(
+                "GitHub couldn’t resolve L{n}. Select lines within one PR patch hunk and retry."
+            )));
+        }
+    }
+    None
 }
 
 // Only show structured diagnostics, never headers, raw bodies or request variables.

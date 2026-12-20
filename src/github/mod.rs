@@ -31,6 +31,10 @@ type Result<T> = std::result::Result<T, Error>;
 pub(crate) enum Error {
     #[error("{0}")]
     Api(String),
+    #[error(
+        "You have a pending review. Choose Add to review or submit it from Overview before posting directly."
+    )]
+    PendingReview,
     #[error("Could not reach GitHub. Check your connection and retry.")]
     Network,
     #[error("Unexpected GitHub response. Check that expiring tokens are enabled.")]
