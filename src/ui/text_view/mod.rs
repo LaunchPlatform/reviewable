@@ -211,12 +211,6 @@ pub(super) enum CenterChrome {
     Code,
 }
 
-impl CenterChrome {
-    fn remote(self) -> bool {
-        matches!(self, Self::Patch | Self::ReviewFile)
-    }
-}
-
 pub(super) struct CenterPaint<'a> {
     pub(super) session: Option<&'a Session>,
     pub(super) mode: &'a mut DiffMode,
@@ -224,6 +218,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) pulse: f32,
     pub(super) nav_line_pulse: Option<(Option<u8>, u32, f32)>,
     pub(super) nav_split_focus: Option<u8>,
+    pub(super) zen_line: Option<u32>,
     pub(super) zen_level: Option<super::nav::NavLevel>,
     pub(super) code: &'a mut CodeState,
     pub(super) split_ratio: f32,
@@ -413,7 +408,9 @@ fn clear_row_geometry(code: &mut CodeState) {
 impl CenterPaint<'_> {
     fn focused_hunk<'a>(&self, center: &'a Center) -> Option<&'a crate::diff::HunkMark> {
         if self.zen_level != Some(super::nav::NavLevel::Hunk)
-            && !(self.chrome == CenterChrome::Patch && self.hunk_index.is_some())
+            && !(self.chrome == CenterChrome::Patch
+                && self.zen_level.is_none()
+                && self.hunk_index.is_some())
         {
             return None;
         }
@@ -477,12 +474,18 @@ fn paint_document(
     );
     code.minimap.sync(source, ui.ctx());
     let (active_hunk_line, hunk_flash) = code.minimap.active_minimap_hunk_flash(ui.ctx());
+    let zen_line = view.zen_line.filter(|_| {
+        matches!(
+            view.zen_level,
+            Some(super::nav::NavLevel::Line | super::nav::NavLevel::Selection)
+        )
+    });
     let mut env = PaintEnv {
         nav_hunk,
         code,
         pointer: pointer_frame(ui.ctx()),
-        line: session.and_then(|s| s.highlight_line),
-        line_side: session.and_then(|s| s.highlight_side),
+        line: zen_line.or_else(|| session.and_then(|s| s.highlight_line)),
+        line_side: session.map_or(view.nav_split_focus, |s| s.highlight_side),
         index: session
             .and_then(|s| s.index_for(super::explain::ExplainPane::Current))
             .or_else(|| reviewed.map(|r| r.current.as_ref())),

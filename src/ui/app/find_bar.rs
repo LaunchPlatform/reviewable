@@ -173,7 +173,12 @@ impl DocumentFind {
         })
     }
 
-    fn open(&mut self, mode: DiffMode, center: Option<&Center>, code: &mut crate::ui::CodeState) {
+    pub(in crate::ui) fn open(
+        &mut self,
+        mode: DiffMode,
+        center: Option<&Center>,
+        code: &mut crate::ui::CodeState,
+    ) {
         let place = if mode == DiffMode::Split {
             if self.find.focused() == FindPlace::Right {
                 FindPlace::Right

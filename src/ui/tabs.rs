@@ -21,6 +21,12 @@ pub(super) enum TabTarget {
     NewTab,
 }
 
+impl From<bool> for TabTarget {
+    fn from(new_tab: bool) -> Self {
+        if new_tab { Self::NewTab } else { Self::Current }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum RestoreScroll {
     Keep,

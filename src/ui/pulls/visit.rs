@@ -3,6 +3,7 @@
 use super::{CommitSelection, Event, State, Tab};
 use crate::git::CompareKind;
 use crate::shell::{InternalPage, PullVisit, ViewKind, ViewSnapshot};
+use crate::ui::explain::ExplainPane;
 use reviewable_model::address::encode_path;
 
 #[derive(Default)]
@@ -31,6 +32,10 @@ impl State {
         if let Some(dest) = &self.visit.pending {
             return Some(dest.clone());
         }
+        self.snapshot_at(self.file)
+    }
+
+    fn snapshot_at(&self, file: Option<usize>) -> Option<ViewSnapshot> {
         let p = self.current()?;
         let n = p.number;
         let mut view = InternalPage::PullRequest(n).snapshot();
@@ -72,15 +77,16 @@ impl State {
             view.base.clone_from(&p.base_oid);
             view.review.clone_from(&p.head);
         }
-        if self.file.is_some() || self.commit.is_some() {
+        if file.is_some() || self.commit.is_some() {
             view.kind = ViewKind::PullDiff(n);
-            if let Some(i) = self.file
+            if let Some(i) = file
                 && let Some(changes) = self.changes()
             {
                 view.path.clone_from(&changes.files.get(i)?.path);
                 view.hunk_index = self
                     .hunk
                     .and_then(|h| changes.hunks.get(h))
+                    .filter(|&&(index, _)| index == i)
                     .map(|&(_, local)| local);
                 view.address = format!("{scope}/files/{}", encode_path(&view.path));
             } else {
@@ -90,18 +96,47 @@ impl State {
             view.kind = ViewKind::PullCommits(n);
             view.address = format!("{root}/commits");
         }
-        if let Some(file) = &visit.file {
+        view.pull = Some(visit);
+        self.set_browser_location(n, &mut view);
+        Some(view)
+    }
+
+    fn set_browser_location(&self, n: u64, view: &mut ViewSnapshot) {
+        if let Some(file) = view.pull.as_ref().and_then(|v| v.file.as_ref()) {
             view.kind = ViewKind::PullDiff(n);
+            view.hunk_index = None;
             view.path.clone_from(&file.path);
             view.line = file.line;
             view.address = format!(
-                "{root}/tree/{}/{}#L{}",
+                "reviewable://github.com/{}/pull/{n}/tree/{}/{}#L{}",
+                encode_path(&self.repo),
                 view.review,
                 encode_path(&file.path),
                 file.line
             );
         }
-        view.pull = Some(visit);
+    }
+
+    pub(in crate::ui) fn take_definition_tab(&mut self) -> Option<ViewSnapshot> {
+        let (pane, file) = self.viewer.get_mut().definition_tab.take()?;
+        let before = pane == ExplainPane::Before;
+        // Before symbols come from this file's old blob. Use its comparison
+        // path even if the PR renamed it. Head symbols may be in another file.
+        let changed = if before {
+            self.file
+        } else {
+            self.change_index(&file.path)
+        };
+        if self.browser.target.is_none() && changed.is_some() {
+            let mut view = self.snapshot_at(changed)?;
+            view.split |= before;
+            view.highlight_side = Some(u8::from(!before));
+            view.line = file.line;
+            return Some(view);
+        }
+        let mut view = self.snapshot()?;
+        view.pull.as_mut()?.file = Some(file);
+        self.set_browser_location(self.number()?, &mut view);
         Some(view)
     }
 
@@ -186,6 +221,22 @@ impl State {
         }
     }
 
+    fn same_comparison(&self, view: &ViewSnapshot) -> bool {
+        // PR and range snapshots identify the requested endpoints. The fetched
+        // old file can come from a merge base distinct from the base tip.
+        match self.commit.as_ref().map(|c| &c.0) {
+            Some(CommitSelection::One { oid }) => view.base.is_empty() && *oid == view.review,
+            Some(CommitSelection::Pair {
+                base_oid,
+                review_oid,
+                ..
+            }) => *base_oid == view.base && *review_oid == view.review,
+            _ => self
+                .current()
+                .is_some_and(|p| p.base_oid == view.base && p.head == view.review),
+        }
+    }
+
     pub(super) fn restore_file(&mut self) {
         if self.changes().is_none() || (self.commit.is_some() && self.worker.is_some()) {
             return;
@@ -203,6 +254,26 @@ impl State {
             return;
         };
         self.select_file(i);
+        if let Some(side) = view.highlight_side
+            && view.line > 0
+            && self.same_comparison(&view)
+        {
+            let viewer = self.viewer.get_mut();
+            viewer.initial_line = Some((view.line, None));
+            viewer.nav.sync_diff_layout_for_side(
+                if view.split {
+                    crate::ui::DiffMode::Split
+                } else {
+                    crate::ui::DiffMode::Unified
+                },
+                Some(side),
+            );
+            viewer.initial_pane = Some(if side == 0 {
+                ExplainPane::Before
+            } else {
+                ExplainPane::Current
+            });
+        }
         self.visit.changed = true;
         if self
             .changes()
@@ -224,13 +295,91 @@ impl State {
             return;
         }
         if self.visit.changed
-            && let Some(next) = self.snapshot()
+            && let Some(mut next) = self.snapshot()
         {
+            if view.path == next.path
+                && view.base == next.base
+                && view.review == next.review
+                && view.hunk_index == next.hunk_index
+                && view.highlight_side.is_some()
+                && next.pull.as_ref().is_some_and(|p| p.file.is_none())
+            {
+                next.highlight_side = view.highlight_side;
+                next.line = view.line;
+            }
             *view = next;
             self.visit.changed = false;
         }
         let viewer = self.viewer.borrow();
         view.split = viewer.split;
         view.split_ratio = viewer.ratio.unwrap_or(0.5);
+    }
+}
+
+#[test]
+fn before_definition_restores_its_line_in_the_reviewed_diff() {
+    let mut state = State::sample();
+    state.select_file(0);
+    state.list[0].base_oid = "branch-tip".into();
+    std::sync::Arc::make_mut(&mut state.details.as_mut().unwrap().changes)
+        .revisions
+        .base = "merge-base".into();
+    let mut target = state.snapshot().unwrap();
+    target.highlight_side = Some(0);
+    target.line = 2;
+    target.split = true;
+    state.visit.pending = Some(target);
+    state.restore_file();
+    assert_eq!(state.viewer.get_mut().initial_line, Some((2, None)));
+    assert_eq!(
+        state.viewer.get_mut().initial_pane,
+        Some(ExplainPane::Before)
+    );
+}
+
+#[test]
+fn definition_tabs_keep_the_comparison_and_leave_the_original_untouched() {
+    let mut state = State::sample();
+    state.list[0].head = "reviewed-head".into();
+    state.select_file(0);
+    let original = state.snapshot().unwrap();
+    for (pane, path) in [
+        (ExplainPane::Before, "renamed.rs"),
+        (ExplainPane::Current, "src/nav.rs"),
+        (ExplainPane::Current, "src/diff.rs"),
+        (ExplainPane::Current, "helper.rs"),
+    ] {
+        state.viewer.get_mut().definition_tab = Some((
+            pane,
+            crate::shell::PullFile {
+                path: path.into(),
+                line: 2,
+                span: None,
+            },
+        ));
+        let view = state.take_definition_tab().unwrap();
+        assert_eq!(view.review, "reviewed-head");
+        assert_eq!(view.line, 2);
+        if path == "helper.rs" {
+            assert_eq!(view.pull.unwrap().file.unwrap().path, path);
+            assert!(view.address.ends_with("/tree/reviewed-head/helper.rs#L2"));
+        } else {
+            let target = if pane == ExplainPane::Before {
+                "src/nav.rs"
+            } else {
+                path
+            };
+            assert_eq!(view.path, target);
+            assert!(
+                view.address
+                    .ends_with(&format!("/files/{}", encode_path(target)))
+            );
+            assert_eq!(
+                view.highlight_side,
+                Some(u8::from(pane == ExplainPane::Current))
+            );
+            assert!(view.pull.unwrap().file.is_none());
+        }
+        assert_eq!(state.snapshot().unwrap(), original);
     }
 }

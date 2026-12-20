@@ -14,9 +14,9 @@ Navigation is built around two orthogonal axes: **levels** and **views**.
 
 ### Levels (horizontal hierarchy: `H` / `L`)
 
-Levels represent nested scopes in a review, from coarse to fine (for example: Project -> PRs / Branches -> Changed files -> Hunks or Lines -> Selection).
+Levels represent nested scopes in a review, from coarse to fine (for example: Project -> PRs / Branches / Commits -> Hunks -> Lines -> Selection).
 
-- `L` (right) drills down into the next level from the currently selected item. For example, pressing `L` from the PRs / Branches level enters that branch's changed files.
+- `L` (right) drills down into the next level from the currently selected item. From a PR, branch or commit, press `L` to reach the first change. Press `L` again to navigate individual lines.
 - `H` (left) steps back out to the parent level.
 - `J` (down) and `K` (up) move between sibling items at the current level (for example, moving between changed files, or between hunks).
 
@@ -24,7 +24,7 @@ Levels represent nested scopes in a review, from coarse to fine (for example: Pr
 
 A single level can expose multiple **views** (modes) for the same item. `Tab` cycles forward through the views available at the current level without changing depth, and `Shift+Tab` cycles backward (wrapping around at both ends).
 
-At the **File**, **Hunk**, and **Line** levels, views switch the diff layout and active pane:
+At the **Hunk** and **Line** levels, views switch the diff layout and active pane:
 
 1. **Unified** (default): single-column unified diff layout.
 2. **Split right** (`Tab`): side-by-side split diff focused on the right pane (after modification / review side). The Zen map labels it `Split right - Review` plus a short id of that commit.
@@ -32,7 +32,7 @@ At the **File**, **Hunk**, and **Line** levels, views switch the diff layout and
 
 Once `L` reaches a line, the same cards lead with `Lines`, then the layout: `Lines · Unified`, `Lines · Split left - Original`, or `Lines · Split right - Review`, plus that short id. Tab still switches the layout and stays on the line. After `V` selects lines, Tab cycles the composer modes instead, and the field opens on Ask question.
 
-Every layout supports drilling down from **File** (`L`) -> **Hunk** (`L`) -> **Line** (`V` -> `L`) -> **Selection**. Switching between **Unified**, **Split right**, and **Split left** preserves the exact visual row/position (mapping right-side and left-side line numbers across the same split row) and briefly highlights the destination.
+Every layout supports drilling down from **Hunk** (`L`) -> **Line** (`V` -> `L`) -> **Selection**. Switching between **Unified**, **Split right**, and **Split left** preserves the exact visual row/position (mapping right-side and left-side line numbers across the same split row) and briefly highlights the destination.
 
 At **Hunk** level, one outline frames the whole change across both panes in split view or around the visible change in unified view. Only the border pulses on arrival. At **Line** level, the outline follows the current line in the focused pane.
 
@@ -43,12 +43,10 @@ For the first version, the **current Project** is the root of the tree. Switchin
 ```text
 Project (current root)
 ├── PR(s) / Branches  <--[Tab]-->  Commits  (V to select a commit range)
-│   └── Changed files  (J / K between files)
-│       └── File  (e.g. main.rs)  [Tab: Unified -> Split right -> Split left]
-│           └── Hunks  (J / K between hunks, crossing file boundaries)
-│               └── Lines  (Vim-like line / page motion on the active pane; V to select)
-│                   └── Lines selected with V (composer opens on Ask question)
-│                       └── Ask question  <--[Tab]-->  Comment  <--[Tab]-->  Wait what  <--[Tab]-->  Custom skill
+│   └── Hunks  (J / K across files, Ctrl+F / Ctrl+B between files)
+│       └── Lines  (Vim-like line / page motion on the active pane; V to select)
+│           └── Lines selected with V (composer opens on Ask question)
+│               └── Ask question  <--[Tab]-->  Comment  <--[Tab]-->  Wait what  <--[Tab]-->  Custom skill
 ```
 
 ## Keybindings overview
@@ -59,12 +57,14 @@ Project (current root)
 | `L` | Move right into the child level (File -> Hunk -> Line -> Selection). |
 | `J` / `K` | Move down / up between siblings at the current level, or extend a selection in visual mode. |
 | `gg` / `G` (`Home` / `End`) | Jump to the first / last item in the current list (branches, commits, files, hunks, lines, or selection actions), extending visual range when active. |
-| `Ctrl+F` / `Ctrl+B` (`PageDown` / `PageUp`) | Jump a full page forward / backward in the current list (visible window lines minus 2 lines of overlap at Line level, matching Vim), extending visual range when active. In Zen mode on a list level while the Find bar is closed, `Ctrl+F` pages forward first (use `Cmd+F` on macOS, or exit Zen / step to Project level, for Find). |
+| `Ctrl+F` / `Ctrl+B` | At a hunk, jump to the first change in the next / previous file. At a line, page forward / backward with two lines of overlap. |
+| `PageDown` / `PageUp` | Page through the current list, including hunks within a file. |
+| `/` | Open Find in Zen mode. Outside Zen, use `Ctrl+F` or `Cmd+F`. |
 | `Ctrl+D` / `Ctrl+U` | Jump half a page down / up in the current list (half the visible window lines at Line level), extending visual range when active. |
 | `Tab` / `Shift+Tab` | Cycle forward / backward through views at the current level, wrapping at both ends. While a line range is selected, Tab cycles composer modes instead of the file layout. |
 | `V` | Toggle visual range selection where supported (commit range in Commits view; line range at Line level). |
 
-All list motions (`J` / `K`, `Ctrl+F` / `Ctrl+B`, `Ctrl+D` / `Ctrl+U`, `gg` / `G`, `Home` / `End`, `PageDown` / `PageUp`) apply consistently to every list level while staying aligned with the level/view model.
+For example, with two changes in `a.rs` and one in `b.rs`, pressing `J` twice from the first change reaches `b.rs`. A single `Ctrl+F` gets there directly. From there, `K` returns to the last change in `a.rs` and `Ctrl+B` returns to its first change.
 
 ## Per-view extra keys and selection actions
 
@@ -74,7 +74,7 @@ In **Commits** view (`Target` level):
 
 1. Press `V` to anchor the current commit.
 2. Use `J` and `K` to extend the commit range and preview the combined diff.
-3. Press `L` (or `Enter`) to open the changed files for that commit range, or `Esc` / `V` to cancel back to a single commit.
+3. Press `L` (or `Enter`) to reach the first change in that commit range, or `Esc` / `V` to cancel back to a single commit.
 
 At the **Line** level (under Unified, Split right, or Split left):
 
@@ -110,9 +110,8 @@ Conceptual path example (showing the general tree, including an optional future 
 - Projects (H)
   - Reviewable (H)
     - PR add-vim-like-nav (H)
-      - main.rs (current, Unified hunks)  |  Split hunks (Tab)  |  Lines (Shift+Tab)
-        - main.rs:31 (current)
-        - main.rs:74 (J)
+      - main.rs:31 (current, Unified)  |  Split right (Tab)  |  Split left (Shift+Tab)
+      - main.rs:74 (J)
 ```
 
 ### Spatial layout
@@ -136,7 +135,7 @@ Rather than rendering as a flat text breadcrumb, the floating map lays out only 
                                                [ J ▼ ]
 ```
 
-Using the `main.rs` example above, when focused on `main.rs:31` inside `main.rs`, the center rolling wheel frames `main.rs:31` in its selection reticle with adjacent hunks curving toward the top and bottom edges, while `[ H: PR add-vim-like-nav ] -- [ H: main.rs ]` float to the left and `[ K ▲ ]` / `[ J ▼ ]` float above and below the card. When the next or previous hunk crosses into an adjacent changed file, a file-boundary divider line with a left-aligned compact path (for example `…/next.rs`) rolls along the 3D drum directly between the files.
+Using the `main.rs` example above, when focused on `main.rs:31` inside `main.rs`, the center rolling wheel frames `main.rs:31` in its selection reticle with adjacent hunks curving toward the top and bottom edges, while `[ H: PR add-vim-like-nav ]` float to the left and `[ K ▲ ]` / `[ J ▼ ]` float above and below the card. When the next or previous hunk crosses into an adjacent changed file, a file-boundary divider line with a left-aligned compact path (for example `…/next.rs`) rolls along the 3D drum directly between the files.
 
 ### Component-only HUD, 3D rolling wheel, and bounded window
 
@@ -158,5 +157,4 @@ The HUD frame and cards stay stationary on keystrokes so nothing shakes or jitte
 
 - **Multi-project root**: whether and when to add a `Projects` level above the current project if a single window ever hosts multiple repositories.
 - **Selection node confirmation and cancellation**: exact keys to confirm an action (`Enter` or `L`), exit visual selection (`Esc` or `V`), and avoid conflicts when typing inside a comment draft, find bar, or other text input.
-- **Whole-file Vim motions**: which extra motions beyond `H`/`J`/`K`/`L` and `V` to support in line view (for example `Ctrl+D`/`Ctrl+U`, `gg`/`G`, `/`) and how they coexist with existing shortcuts (`Ctrl/Cmd+F`, browser-style Back/Forward tab history).
 - **Auto-hide timing and sizing**: exact fade-out delay, fade-in animation, maximum visible neighbor count, and truncation/blur behavior on narrow windows.

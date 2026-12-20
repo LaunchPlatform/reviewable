@@ -51,11 +51,17 @@ struct CachedReview {
 #[derive(Default)]
 pub(in crate::ui) struct PatchState {
     pub(in crate::ui) initial_line: Option<(u32, Option<(usize, usize)>)>,
+    pub(in crate::ui) initial_pane: Option<ExplainPane>,
+    pub(in crate::ui) definition_tab: Option<(ExplainPane, crate::shell::PullFile)>,
     chrome: CenterChrome,
     pub(in crate::ui) project: Option<Arc<SymbolIndex>>,
     pub(in crate::ui) destination: Option<crate::shell::PullFile>,
     code: CodeState,
-    search: crate::ui::app::find_bar::DocumentFind,
+    pub(in crate::ui) search: crate::ui::app::find_bar::DocumentFind,
+    pub(in crate::ui) nav: crate::ui::nav::NavState,
+    pub(in crate::ui) zen: crate::ui::NavMode,
+    pub(in crate::ui) compose_selection: Option<crate::shell::ComposerMode>,
+    nav_line: Option<u32>,
     last_reveal: Option<f64>,
     gutter: Option<crate::ui::GutterDrag>,
     pub(in crate::ui) pull: u64,
@@ -79,6 +85,61 @@ pub(in crate::ui) struct PatchState {
 }
 
 impl PatchState {
+    pub(in crate::ui) fn open_find(&mut self, center: &Center) {
+        self.search.open(self.mode(), Some(center), &mut self.code);
+    }
+    pub(in crate::ui) fn reset_navigation(&mut self) {
+        self.nav
+            .sync_to_hunk(self.mode(), self.nav.file_view().pulse_side());
+        self.nav_line = None;
+        self.compose_selection = None;
+        self.nav.clear_list_cursors();
+    }
+
+    pub(in crate::ui) fn sync_navigation(&mut self) {
+        if self.nav.level() == crate::ui::nav::NavLevel::File {
+            self.reset_navigation();
+        }
+        self.nav.sync_diff_layout(self.mode());
+    }
+
+    pub(in crate::ui) fn page_lines(&self) -> u32 {
+        let placed = self.code.viewer_layout.as_ref().map(|c| {
+            (
+                c.layout.as_ref(),
+                self.code.scroll_offset.map_or(0., |o| o.y),
+            )
+        });
+        super::visible_line_count(self.code.viewport, placed)
+            .unwrap_or(crate::ui::nav::DEFAULT_PAGE_LINES)
+    }
+
+    pub(in crate::ui) fn focus_line(&mut self, line: u32) {
+        self.nav.set_line_cursor(line);
+        self.nav_line = Some(line);
+        self.reveal = false;
+    }
+
+    fn navigation_scroll(
+        &mut self,
+        parsed: &crate::diff::ParsedDiff,
+        cache: &crate::ui::DiffCache,
+    ) -> Option<ScrollRequest> {
+        let line = self.nav_line.take()?;
+        let row = super::diff_row_for_side_line(
+            parsed,
+            &cache.unified,
+            line,
+            self.mode(),
+            self.nav.file_view().pulse_side(),
+        )?;
+        Some(ScrollRequest::range(
+            row,
+            row,
+            ScrollPolicy::AvoidBottom(crate::ui::app::nav::ZEN_HUD_CLEARANCE),
+        ))
+    }
+
     pub(in crate::ui) fn poll(&mut self, ctx: &egui::Context) {
         self.code.minimap.poll_minimap(ctx);
         self.search.poll_find();
@@ -102,10 +163,13 @@ impl PatchState {
             recent: std::mem::take(&mut self.recent),
             books: std::mem::take(&mut self.books),
             split: self.split,
+            zen: self.zen,
+            nav: std::mem::take(&mut self.nav),
             ratio: self.ratio,
             wrap: self.wrap,
             ..Self::default()
         };
+        self.reset_navigation();
     }
 
     pub(in crate::ui) fn show(
@@ -127,10 +191,7 @@ impl PatchState {
         else {
             return None;
         };
-        if parsed.lines.is_empty() {
-            self.clear_document();
-            ui.monospace(path);
-            ui.weak(crate::diff::empty_diff_message(parsed).unwrap_or_default());
+        if !self.has_rows(ui, parsed, path) {
             return None;
         }
         let source = composer::Source {
@@ -140,9 +201,7 @@ impl PatchState {
             base,
             head,
         };
-        self.sync_document(ui.ctx(), *id, &source, parsed);
-        self.apply_context();
-        let jump = self.jump_scroll(ui, center, parsed, cache);
+        let jump = self.prepare_document(ui, center, &source);
         let mode = self.mode();
         let mut next_mode = mode;
         let mark = index.and_then(|i| cache.hunk_marks.get(i));
@@ -157,7 +216,13 @@ impl PatchState {
             .books
             .entry((self.pull, base.to_owned(), head.to_owned()))
             .or_default();
-        book.select(drag, &source, mode);
+        let visual = book.select_navigation(
+            &mut self.nav,
+            &mut self.compose_selection,
+            drag,
+            &source,
+            mode,
+        );
         let marks = self.interactions.marks(&self.reviewed);
         let washes = crate::ui::app::pin_washes(&self.interactions.pins, path, |pane| {
             Some(self.reviewed.source(pane, path))
@@ -173,8 +238,11 @@ impl PatchState {
                 scroll,
                 pulse: 0.,
                 nav_line_pulse: crate::ui::NavLinePulse::sample(&mut self.pulse, ui.ctx()),
-                nav_split_focus: None,
-                zen_level: None,
+                nav_split_focus: (self.zen == crate::ui::NavMode::Zen)
+                    .then(|| self.nav.file_view().pulse_side())
+                    .flatten(),
+                zen_level: (self.zen == crate::ui::NavMode::Zen).then(|| self.nav.level()),
+                zen_line: Some(self.nav.line_cursor()).filter(|&line| line > 0),
                 code: &mut self.code,
                 split_ratio: self.ratio.unwrap_or(0.5),
                 divider_drag: SplitDividerState::Idle,
@@ -187,7 +255,7 @@ impl PatchState {
                 symbol_marks: &marks,
                 pin_washes: &washes,
                 pins: &self.interactions.pins,
-                gutter_span: book.span(path, self.gutter.as_ref(), mode),
+                gutter_span: visual.or_else(|| book.span(path, self.gutter.as_ref(), mode)),
                 hunk_at: mark.map_or(0, |m| m.line),
                 hunk_index: index,
                 note_count: book.count(),
@@ -212,6 +280,40 @@ impl PatchState {
             return index;
         }
         self.hunk_after_paint(ui, cache, index, input, cmds)
+    }
+
+    fn has_rows(
+        &mut self,
+        ui: &mut egui::Ui,
+        parsed: &crate::diff::ParsedDiff,
+        path: &str,
+    ) -> bool {
+        if !parsed.lines.is_empty() {
+            return true;
+        }
+        self.clear_document();
+        ui.monospace(path);
+        ui.weak(crate::diff::empty_diff_message(parsed).unwrap_or_default());
+        false
+    }
+
+    fn prepare_document(
+        &mut self,
+        ui: &egui::Ui,
+        center: &Center,
+        source: &composer::Source<'_>,
+    ) -> Option<ScrollRequest> {
+        let Center::Diff {
+            id, parsed, cache, ..
+        } = center
+        else {
+            return None;
+        };
+        self.sync_document(ui.ctx(), *id, source, parsed);
+        self.apply_context();
+        self.sync_navigation();
+        self.navigation_scroll(parsed, cache)
+            .or_else(|| self.jump_scroll(ui, center, parsed, cache))
     }
 
     fn prepare_scroll(
@@ -270,6 +372,7 @@ impl PatchState {
                     index: Some(target),
                     ..
                 } => {
+                    self.reset_navigation();
                     self.reveal = true;
                     ui.ctx().request_repaint();
                     return Some(target);
@@ -318,7 +421,7 @@ impl PatchState {
             && line > 0
         {
             self.jump = Some(Jump {
-                pane: ExplainPane::Current,
+                pane: self.initial_pane.take().unwrap_or(ExplainPane::Current),
                 line,
                 span,
             });
@@ -336,10 +439,16 @@ impl PatchState {
             };
             let info =
                 CursorInfo::resolve(symbols, &hit.name, file, hit.line, hit.column, hit.role);
-            if hit.jump
+            if (hit.jump || hit.new_tab)
                 && let Some(symbol) = &info.best
             {
-                self.go_to(path, pane, &symbol.path, symbol.start_line, None);
+                self.definition(
+                    path,
+                    pane,
+                    &symbol.path,
+                    symbol.start_line,
+                    hit.new_tab.into(),
+                );
                 ui.ctx().request_repaint();
             }
             explain::place_explain_click(&mut self.panes, pane, info);
@@ -742,6 +851,20 @@ fn pr_explain_inspects_both_sides_of_a_renamed_file() {
         .unwrap();
     assert_eq!((&*before.name, &*before.path), ("earlier", "original.rs"));
     assert_eq!((&*current.name, &*current.path), ("later", "current.rs"));
+    viewer.code.menu_pick = Some(crate::ui::MenuPick::Open {
+        name: "earlier".into(),
+        file: "original.rs".into(),
+        line: Some(1),
+        column: Some(4),
+        new_tab: true,
+        role: crate::symbols::NameRole::Value,
+        explain: Some(ExplainPane::Before),
+    });
+    frame(&mut viewer, vec![]);
+    let (pane, file) = viewer.definition_tab.take().unwrap();
+    assert_eq!(pane, ExplainPane::Before);
+    assert_eq!((file.path.as_str(), file.line), ("original.rs", 1));
+    assert!(viewer.destination.is_none() && viewer.jump.is_none());
 }
 
 #[test]

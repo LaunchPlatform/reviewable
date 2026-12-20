@@ -44,6 +44,27 @@ impl Interactions {
 }
 
 impl PatchState {
+    pub(super) fn definition(
+        &mut self,
+        current: &str,
+        pane: ExplainPane,
+        path: &str,
+        line: u32,
+        target: crate::ui::tabs::TabTarget,
+    ) {
+        if matches!(target, crate::ui::tabs::TabTarget::NewTab) {
+            self.definition_tab = Some((
+                pane,
+                crate::shell::PullFile {
+                    path: path.into(),
+                    line,
+                    span: None,
+                },
+            ));
+        } else {
+            self.go_to(current, pane, path, line, None);
+        }
+    }
     pub(super) fn go_to(
         &mut self,
         current: &str,
@@ -153,6 +174,7 @@ impl PatchState {
                 explain::place_references(&mut self.panes, pane, list);
             }
             Cmd::Goto {
+                new_tab,
                 name,
                 line,
                 column,
@@ -161,7 +183,13 @@ impl PatchState {
             } => {
                 let info = CursorInfo::resolve(index, name, file, *line, *column, *role);
                 if let Some(symbol) = &info.best {
-                    self.go_to(path, pane, &symbol.path, symbol.start_line, None);
+                    self.definition(
+                        path,
+                        pane,
+                        &symbol.path,
+                        symbol.start_line,
+                        (*new_tab).into(),
+                    );
                 }
                 explain::place_explain_click(&mut self.panes, pane, info);
                 return true;

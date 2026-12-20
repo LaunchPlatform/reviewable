@@ -42,7 +42,7 @@ const MINIMAP_HUNK_FLASH_SECS: f64 = 0.8;
 /// Fraction of [`MINIMAP_HUNK_FLASH_SECS`] held at full brightness before the fade.
 const MINIMAP_HUNK_FLASH_HOLD: f64 = 0.22;
 /// Bottom clearance reserved for the floating Zen HUD when keeping focused lines clear.
-const ZEN_HUD_CLEARANCE: f32 = 210.0;
+pub(in crate::ui) const ZEN_HUD_CLEARANCE: f32 = 210.0;
 /// Fraction of the split diff viewport moved per `[` / `]` keypress in Zen Split mode.
 const SPLIT_KEY_STEP: f32 = 0.05;
 /// Delay before a repeated `J` or `K` starts a compare or a file open.
@@ -246,7 +246,7 @@ impl OwnedNavSnapshot {
     }
 }
 
-const fn diff_side_for_view(file_view: FileView) -> DiffSide {
+pub(in crate::ui) const fn diff_side_for_view(file_view: FileView) -> DiffSide {
     match file_view {
         FileView::SplitLeft => DiffSide::Left,
         FileView::SplitRight | FileView::Unified => DiffSide::Right,
@@ -318,7 +318,7 @@ fn split_pane_oids(source: &SplitPaneSource<'_>) -> (String, String) {
     (left.to_owned(), source.review_oid.to_owned())
 }
 
-fn center_metrics(
+pub(in crate::ui) fn center_metrics(
     center: &Center,
     hunk_at: u32,
     hunk_index: Option<usize>,
@@ -421,7 +421,7 @@ fn held_fade(started: f64, duration: f64, hold: f64, now: f64) -> f32 {
 /// switching between `Split right` (review) and `Split left` (base) stays at the exact same spot
 /// even after insertions or deletions shift line numbers. Returns `None` when `to_view`'s side
 /// has no lines in `parsed`.
-fn map_line_between_views(
+pub(in crate::ui) fn map_line_between_views(
     parsed: &crate::diff::ParsedDiff,
     from_view: FileView,
     to_view: FileView,
@@ -492,6 +492,7 @@ fn hunk_header_context(label: &str) -> String {
 struct ZenShortcutContext {
     hud_active: bool,
     in_list: bool,
+    in_hunks: bool,
     in_selection: bool,
     has_visual: bool,
     find_open: bool,
@@ -510,12 +511,21 @@ fn map_zen_shortcut(
     let ctrl_only = modifiers.ctrl && !modifiers.alt && !modifiers.shift && !modifiers.mac_cmd;
 
     match key {
+        egui::Key::Slash if plain && ctx.in_list => Some(Cmd::Palette(
+            crate::ui::command_panel::CommandId::FindInFile,
+        )),
         egui::Key::H if plain => Some(Cmd::NavKey(NavKey::H)),
         egui::Key::J if plain => Some(Cmd::NavKey(NavKey::J)),
         egui::Key::K if plain => Some(Cmd::NavKey(NavKey::K)),
         egui::Key::L if plain => Some(Cmd::NavKey(NavKey::L)),
         egui::Key::V if plain => Some(Cmd::NavKey(NavKey::V)),
         egui::Key::F if plain => Some(Cmd::ToggleZenFullscreen),
+        egui::Key::F if ctrl_only && ctx.in_hunks && !ctx.find_open => {
+            Some(Cmd::NavKey(NavKey::NextFile))
+        }
+        egui::Key::B if ctrl_only && ctx.in_hunks && !ctx.find_open => {
+            Some(Cmd::NavKey(NavKey::PrevFile))
+        }
         egui::Key::F if ctrl_only && ctx.in_list && !ctx.find_open => {
             Some(Cmd::NavKey(NavKey::PageDown))
         }
@@ -676,6 +686,14 @@ impl crate::ui::ReviewApp {
         match self.nav_mode {
             NavMode::Off => {
                 self.nav_mode = NavMode::Zen;
+                if self.nav.level() == NavLevel::File
+                    && matches!(
+                        self.session.as_ref().map(|s| &s.center),
+                        Some(Center::Diff { .. })
+                    )
+                {
+                    self.nav_sync_hunk(self.session.as_ref().and_then(|s| s.highlight_side));
+                }
                 if let Some(session) = &self.session
                     && session.highlight_line.is_some()
                 {
@@ -805,10 +823,31 @@ impl crate::ui::ReviewApp {
         self.nav.sync_to_commit();
     }
 
+    pub(super) fn sync_loaded_nav_level(&mut self) {
+        // Sidebar and tab commands can run while the previous document is
+        // still visible. Align the level once the requested document arrives.
+        if let Some(session) = &self.session {
+            match (self.nav.level(), &session.center) {
+                (NavLevel::File, Center::Diff { .. }) => self.nav_sync_hunk(session.highlight_side),
+                (NavLevel::Hunk, Center::File { .. }) => {
+                    self.nav.sync_to_file(session.highlight_line);
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Syncs navigation position silently when the user clicks a file or tab with the mouse.
     /// Does not reveal the floating keyboard HUD.
     pub(super) fn nav_sync_file(&mut self, line: Option<u32>) {
-        self.nav.sync_to_file(line);
+        if matches!(
+            self.session.as_ref().map(|s| &s.center),
+            Some(Center::Diff { .. })
+        ) {
+            self.nav_sync_hunk(self.session.as_ref().and_then(|s| s.highlight_side));
+        } else {
+            self.nav.sync_to_file(line);
+        }
     }
 
     /// Syncs navigation position silently for hunk navigation.
@@ -1014,17 +1053,30 @@ impl crate::ui::ReviewApp {
         });
 
         let now = ctx.input(|input| input.time);
+        let patch = self
+            .pull_navigation()
+            .then(|| self.pulls.diff_controls())
+            .flatten();
+        let level = if self.pull_navigation() {
+            patch.map_or(NavLevel::Target, |p| p.level)
+        } else {
+            self.nav.level()
+        };
         let shortcut_ctx = ZenShortcutContext {
             hud_active: self.pull_navigation() || self.nav.opacity(now) > 0.01,
-            // A PR document has its own Find bar. Its page does not handle PageDown.
-            in_list: self.nav.level() != NavLevel::Project
-                && !(self.internal_page().is_some() && self.pulls.review_document().is_some()),
-            in_selection: self.nav.level() == NavLevel::Selection,
-            has_visual: self.nav.visual_line_range().is_some()
-                || self.nav.visual_commit_anchor().is_some(),
-            find_open: self.search.find.is_open(),
-            is_split: self.diff_mode == DiffMode::Split,
-            split_ratio: self.split_ratio,
+            in_list: level != NavLevel::Project && (!self.in_review() || patch.is_some()),
+            in_hunks: level == NavLevel::Hunk,
+            in_selection: level == NavLevel::Selection,
+            has_visual: patch.map_or_else(
+                || {
+                    self.nav.visual_line_range().is_some()
+                        || self.nav.visual_commit_anchor().is_some()
+                },
+                |p| p.visual,
+            ),
+            find_open: patch.map_or_else(|| self.search.find.is_open(), |p| p.find_open),
+            is_split: patch.map_or(self.diff_mode == DiffMode::Split, |p| p.split),
+            split_ratio: patch.map_or(self.split_ratio, |p| p.ratio),
         };
 
         // Use each key press in this frame. A repeat is a key press.
@@ -1051,11 +1103,16 @@ impl crate::ui::ReviewApp {
             found
         });
         if self.pull_navigation() {
-            cmds.extend(
-                captured
-                    .into_iter()
-                    .filter(|cmd| matches!(cmd, Cmd::NavKey(_) | Cmd::ToggleZenFullscreen)),
-            );
+            cmds.extend(captured.into_iter().filter(|cmd| {
+                matches!(
+                    cmd,
+                    Cmd::NavKey(_)
+                        | Cmd::NavG
+                        | Cmd::SetSplitRatio(_)
+                        | Cmd::Palette(_)
+                        | Cmd::ToggleZenFullscreen
+                )
+            }));
         } else {
             cmds.extend(captured);
         }
@@ -1154,7 +1211,7 @@ impl crate::ui::ReviewApp {
     pub(super) fn apply_nav_key(&mut self, key: NavKey, now: f64) {
         if self.pull_navigation() {
             self.nav.reveal_at(now);
-            if let Some(event) = self.pulls.zen(key) {
+            if let Some(event) = self.pulls.zen_at(Some(key), now) {
                 self.apply(Cmd::PullRequest(event));
             }
             return;
@@ -1169,6 +1226,13 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn apply_nav_g(&mut self, now: f64) {
+        if self.pull_navigation() {
+            self.nav.reveal_at(now);
+            if let Some(event) = self.pulls.zen_at(None, now) {
+                self.apply(Cmd::PullRequest(event));
+            }
+            return;
+        }
         let Some(snap) = OwnedNavSnapshot::from_app(self) else {
             return;
         };
@@ -1265,7 +1329,7 @@ impl crate::ui::ReviewApp {
         }
         let now = ui.ctx().input(|input| input.time);
         if self.pull_navigation() {
-            if let Some(model) = self.pulls.map(anchor, self.nav.opacity(now)) {
+            if let Some(model) = self.pulls.map(anchor, self.nav.opacity(now), now) {
                 let hovered = super::events::show_nav_map(ui, &model, cmds);
                 self.nav.set_hover(hovered, now);
             }
@@ -2115,6 +2179,36 @@ mod tests {
     }
 
     #[test]
+    fn zen_hunk_shortcuts_leave_paging_and_find_available() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.nav_mode = NavMode::Off;
+        app.toggle_zen_without_ctx();
+        assert_eq!(app.nav.level(), NavLevel::Hunk);
+        let mut cmds = Vec::new();
+        let input = egui::RawInput {
+            events: vec![
+                key_event(egui::Key::F, egui::Modifiers::CTRL),
+                key_event(egui::Key::B, egui::Modifiers::CTRL),
+                key_event(egui::Key::PageDown, egui::Modifiers::NONE),
+                key_event(egui::Key::Slash, egui::Modifiers::NONE),
+            ],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| app.take_nav_shortcuts(ui.ctx(), &mut cmds))
+            .drop_without_applying_deltas();
+        assert!(matches!(
+            cmds.as_slice(),
+            [
+                Cmd::NavKey(NavKey::NextFile),
+                Cmd::NavKey(NavKey::PrevFile),
+                Cmd::NavKey(NavKey::PageDown),
+                Cmd::Palette(crate::ui::command_panel::CommandId::FindInFile)
+            ]
+        ));
+    }
+
+    #[test]
     fn one_frame_keeps_every_repeated_j() {
         let ctx = egui::Context::default();
         let mut app = test_app();
@@ -2375,7 +2469,7 @@ mod tests {
             path: "src/lib.rs".to_owned(),
             new_tab: false,
         });
-        assert_eq!(app.nav.level(), NavLevel::File);
+        assert_eq!(app.nav.level(), NavLevel::Hunk);
         assert_eq!(
             app.nav.opacity(app.frame_time),
             0.0,

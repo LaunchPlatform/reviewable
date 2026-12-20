@@ -606,7 +606,7 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
                 });
                 ui.close();
             }
-            if !env.chrome.remote() && ui.button("Open in new tab").clicked() {
+            if ui.button("Open in new tab").clicked() {
                 env.code.menu_pick = Some(MenuPick::Open {
                     name: ident.name.clone(),
                     file: ident.file.clone(),

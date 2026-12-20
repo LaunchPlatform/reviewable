@@ -28,7 +28,7 @@ pub(super) mod find_bar;
 pub(super) mod github;
 mod jobs;
 mod layout;
-mod nav;
+pub(super) mod nav;
 mod picker;
 mod project_search;
 mod revision;
@@ -1327,6 +1327,7 @@ impl super::ReviewApp {
                     pulse,
                     nav_line_pulse,
                     nav_split_focus,
+                    zen_line: None,
                     zen_level: (self.nav_mode == super::NavMode::Zen).then(|| self.nav.level()),
                     code: &mut self.code,
                     split_ratio: ratio,
@@ -1665,6 +1666,10 @@ impl super::ReviewApp {
             self.start_branch_stats();
         }
         if self.in_review()
+            && let Some(dest) = self.pulls.take_definition_tab()
+        {
+            self.navigate(&dest, super::tabs::TabTarget::NewTab);
+        } else if self.in_review()
             && let Some(file) = self.pulls.take_destination()
         {
             self.apply(Cmd::PullRequest(super::pulls::Event::Browse(file, false)));
@@ -1687,7 +1692,7 @@ impl super::ReviewApp {
 
     fn apply_navigation_shortcuts(&mut self, ctx: &egui::Context) -> Vec<Cmd> {
         let mut cmds = Vec::new();
-        // Capture Zen navigation keys (including Tab/Shift+Tab and Ctrl+F forward-page)
+        // Capture Zen navigation keys (including Tab/Shift+Tab and Ctrl+F)
         // before in-file Find and before any widget paints so egui's Tab focus traversal
         // never moves focus into inputs while Zen mode is active.
         self.take_nav_shortcuts(ctx, &mut cmds);
@@ -1721,6 +1726,7 @@ impl super::ReviewApp {
         self.sync_find_view();
         self.advance_split_reveal(ui.ctx());
         self.sync_minimap();
+        self.pulls.set_zen(self.nav_mode);
         self.take_command_panel_shortcut(ui.ctx());
         // Before widgets paint. A click in this frame then names a tab in the
         // strip that remains. egui uses Ctrl+W to delete the previous word.
@@ -2241,6 +2247,7 @@ fn paint_washes(
                 pulse: 0.0,
                 nav_line_pulse: None,
                 nav_split_focus: None,
+                zen_line: None,
                 zen_level: None,
                 code: &mut app.code,
                 split_ratio: app.split_ratio,
