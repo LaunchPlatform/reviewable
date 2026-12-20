@@ -119,7 +119,7 @@ fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
             );
         });
     }
-    if let Some(error) = state.error {
+    if let Some(error) = &state.error {
         ui.colored_label(ui.visuals().warn_fg_color, error.to_string());
     }
     if let Some(url) = &state.link_error {

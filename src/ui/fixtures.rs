@@ -394,16 +394,27 @@ pub(in crate::ui) fn file_session(
     }
 }
 
-/// A saved note on lines `start..=end` of `path`, not yet submitted.
-pub(in crate::ui) fn note(path: &str, start: u32, end: u32, body: &str) -> crate::shell::Note {
-    crate::shell::Note {
+#[cfg(test)]
+/// A pending comment on lines `start..=end` of `path`, not yet submitted.
+pub(in crate::ui) fn note(
+    path: &str,
+    start: u32,
+    end: u32,
+    body: &str,
+) -> crate::shell::ReviewComment {
+    crate::shell::ReviewComment {
         path: path.to_owned(),
         start_line: start,
         end_line: end,
         body: body.to_owned(),
-        mode: crate::shell::ComposerMode::Comment,
-        question: false,
-        file_level: false,
+        github_body: None,
+        author: "You".into(),
+        resolved: false,
+        can_toggle: false,
+        delete_id: None,
+        thread_id: String::new(),
+        database_id: None,
+        reply_to: None,
         submitted: false,
         address: format!("reviewable://worktree/{path}#L{start}-{end}"),
         side: 0,

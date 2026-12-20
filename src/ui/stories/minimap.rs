@@ -343,10 +343,14 @@ impl StoryState for Transition {
                 .request_repaint_after(std::time::Duration::from_secs_f64(self.next - now));
         }
         self.viewer.poll(ui.ctx());
-        if let Some(index) =
-            self.viewer
-                .show(ui, &self.center, Some(self.hunk), None, "base", "head")
-        {
+        if let Some(index) = self.viewer.show(
+            ui,
+            &self.center,
+            Some(self.hunk),
+            None,
+            ("base", "head"),
+            &|_| None,
+        ) {
             self.hunk = index;
         }
     }

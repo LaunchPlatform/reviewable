@@ -25,11 +25,11 @@ mod hover_toolbar;
 pub mod kit;
 mod minimap;
 mod nav;
-mod notes;
 mod page_icon;
 mod progress;
 mod pulls;
 mod references;
+mod review;
 mod settings;
 mod shortcut;
 mod sidebar;
@@ -121,9 +121,11 @@ pub struct ReviewApp {
     restoring: bool,
     hunk_at: u32,
     hunk_index: Option<usize>,
-    notes: Vec<crate::shell::Note>,
-    draft: Option<crate::shell::NoteDraft>,
-    note_flags: NoteFlags,
+    local_reviews: app::LocalReviews,
+    #[cfg(test)]
+    comments: Vec<crate::shell::ReviewComment>,
+    draft: Option<crate::shell::ReviewDraft>,
+    review_flags: ReviewFlags,
     gutter: Option<GutterDrag>,
     /// Unified gutter mark whose floating frame is open. One at a time.
     open_deletion: Option<usize>,
@@ -131,7 +133,7 @@ pub struct ReviewApp {
     deletion_popup: Option<egui::Rect>,
     /// Name of a graph block hovered on the previous frame.
     occurrence: Option<String>,
-    note_edit_id: Option<egui::Id>,
+    review_edit_id: Option<egui::Id>,
     search: app::find_bar::DocumentFind,
     command_panel: command_panel::CommandPanelState,
     ranking: app::command_panel::Ranking,
@@ -503,8 +505,7 @@ impl std::fmt::Debug for ReviewApp {
 }
 
 #[derive(Default)]
-struct NoteFlags {
-    open: bool,
+struct ReviewFlags {
     /// Scroll the open draft into view once, on the frame it is created.
     draft_scroll: bool,
     /// Focus the draft editor once it has been painted.
@@ -1420,7 +1421,6 @@ enum LayoutKind {
     Unified,
     Split,
     File,
-    LooseNotes,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1744,10 +1744,7 @@ enum Cmd {
     ScrubMinimap(f32),
     /// Cancel in-flight asynchronous mini-map generation.
     CancelMinimap,
-    FileNote,
-    ToggleNotes,
-    CloseNotes,
-    MarkSubmitted(usize),
+
     TrustProject,
     SyntaxOnly,
     GlobalSearch(GlobalSearchCmd),

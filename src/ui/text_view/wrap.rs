@@ -64,7 +64,6 @@ pub(super) enum WrapSpan {
 /// Texts the height counter reads. The caller already has them in memory.
 #[derive(Clone, Copy)]
 pub(super) enum WrapLines<'a> {
-    None,
     File(&'a [String]),
     Unified(&'a [UnifiedRow]),
     Split(&'a [SplitRow]),
@@ -210,7 +209,6 @@ impl WrapPlan {
             return self.pitch;
         }
         let visual = match lines {
-            WrapLines::None => 1,
             WrapLines::File(lines) => {
                 visual_rows(lines.get(row).map_or("", String::as_str), self.full_cols)
             }

@@ -48,6 +48,13 @@ struct CachedReview {
     reviewed: Reviewed,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::ui) enum ReviewAccess {
+    #[default]
+    ReadOnly,
+    Pull,
+}
+
 #[derive(Default)]
 pub(in crate::ui) struct PatchState {
     pub(in crate::ui) initial_line: Option<(u32, Option<(usize, usize)>)>,
@@ -60,6 +67,7 @@ pub(in crate::ui) struct PatchState {
     code: CodeState,
     pub(in crate::ui) search: crate::ui::app::find_bar::DocumentFind,
     pub(in crate::ui) nav: crate::ui::nav::NavState,
+    pub(in crate::ui) access: ReviewAccess,
     pub(in crate::ui) zen: crate::ui::NavMode,
     pub(in crate::ui) compose_selection: Option<crate::shell::ComposerMode>,
     nav_line: Option<u32>,
@@ -67,7 +75,8 @@ pub(in crate::ui) struct PatchState {
     hunk_policy: Option<ScrollPolicy>,
     gutter: Option<crate::ui::GutterDrag>,
     pub(in crate::ui) pull: u64,
-    pub(in crate::ui) deleted: bool,
+    active_book: Option<(u64, String, String)>,
+
     books: std::collections::HashMap<(u64, String, String), composer::Book>,
     document: Option<u64>,
     first_text: Option<std::time::Instant>,
@@ -209,8 +218,8 @@ impl PatchState {
         center: &Center,
         index: Option<usize>,
         old_path: Option<&str>,
-        base: &str,
-        head: &str,
+        (base, head): (&str, &str),
+        avatar: &dyn Fn(&str) -> Option<egui::TextureId>,
     ) -> Option<usize> {
         let Center::Diff {
             id,
@@ -226,7 +235,6 @@ impl PatchState {
             return None;
         }
         let source = composer::Source {
-            deleted: self.deleted,
             path,
             before: old_path.unwrap_or(path),
             base,
@@ -241,18 +249,18 @@ impl PatchState {
         let input = self.patch_scroll_input(ui, scroll);
         let mut cmds = Vec::new();
         let drag = self.pointer(ui);
-        let chrome = self.chrome;
-        let book = self
-            .books
-            .entry((self.pull, base.to_owned(), head.to_owned()))
-            .or_default();
+        let key = (self.pull, base.to_owned(), head.to_owned());
+        self.active_book = Some(key.clone());
+        let book = self.books.entry(key).or_default();
         let visual = book.select_navigation(
             &mut self.nav,
             &mut self.compose_selection,
             drag,
             &source,
             mode,
+            self.zen,
         );
+        book.set_delivery(self.access);
         let marks = self.interactions.marks(&self.reviewed);
         let washes = crate::ui::app::pin_washes(&self.interactions.pins, path, |pane| {
             Some(self.reviewed.source(pane, path))
@@ -285,18 +293,21 @@ impl PatchState {
                 gutter_span: visual.or_else(|| book.span(path, self.gutter.as_ref(), mode)),
                 hunk_at: mark.map_or(0, |m| m.line),
                 hunk_index: index,
-                note_count: book.count(),
                 search: &mut self.search,
                 find_active,
                 open_deletion: &mut self.deletion,
                 deletion_popup: &mut self.popup,
-                notes: book.ui(),
+                review: book.ui(&cache.mapped_unified, avatar),
                 hover_bar: self.interactions.hover.as_ref().and_then(|h| h.bar),
-                chrome,
+                chrome: self.chrome,
                 line_wrap: self.wrap,
             },
         );
-        book.finish(ui, &source, &cmds);
+
+        if let Some(jump) = book.annotation_jump() {
+            self.jump = Some(jump);
+            ui.ctx().request_repaint();
+        }
         self.record_frames();
         self.interact(ui, center, path, hit, &mut cmds);
         self.finish(ui, center, mode);
@@ -505,6 +516,7 @@ impl PatchState {
     }
 
     pub(in crate::ui) fn file_mode(&mut self) {
+        self.access = ReviewAccess::ReadOnly;
         self.chrome = CenterChrome::ReviewFile;
     }
 
@@ -1018,7 +1030,14 @@ fn pr_explain_inspects_both_sides_of_a_renamed_file() {
                 ..Default::default()
             },
             |ui| {
-                viewer.show(ui, &center, Some(0), Some("original.rs"), "abc", "def");
+                viewer.show(
+                    ui,
+                    &center,
+                    Some(0),
+                    Some("original.rs"),
+                    ("abc", "def"),
+                    &|_| None,
+                );
             },
         )
         .textures_delta
@@ -1083,7 +1102,7 @@ fn hover_frame(
             ..Default::default()
         },
         |ui| {
-            viewer.show(ui, center, Some(0), None, "abc", "def");
+            viewer.show(ui, center, Some(0), None, ("abc", "def"), &|_| None);
         },
     );
     output.textures_delta.clear();
@@ -1120,7 +1139,7 @@ fn pr_definition_jump_flashes_only_the_definition_with_a_hunk_selected() {
             ..Default::default()
         };
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            viewer.show(ui, &center, Some(0), None, "abc", "def");
+            viewer.show(ui, &center, Some(0), None, ("abc", "def"), &|_| None);
         });
         let flashed: Vec<_> = output
             .shapes
@@ -1272,7 +1291,7 @@ fn pr_reference_selects_the_exact_occurrence_in_the_before_pane() {
     assert!(viewer.follow_link(&event, &mut explain::ExplainUiState::default(), "lib.rs"));
     egui::Context::default()
         .run_ui(egui::RawInput::default(), |ui| {
-            viewer.show(ui, &center, None, None, "abc", "def");
+            viewer.show(ui, &center, None, None, ("abc", "def"), &|_| None);
         })
         .textures_delta
         .clear();
@@ -1304,12 +1323,19 @@ fn pr_gutter_opens_the_shared_review_composer() {
                 ..Default::default()
             },
             |ui| {
-                viewer.show(ui, &center, Some(0), Some("old.rs"), "abc", "def");
+                viewer.show(
+                    ui,
+                    &center,
+                    Some(0),
+                    Some("old.rs"),
+                    ("abc", "def"),
+                    &|_| None,
+                );
             },
         );
         out.textures_delta.clear();
         out.shapes.iter().any(
-            |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("Ask question")),
+            |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("Review comment")),
         )
     };
     frame(&mut viewer, vec![]);
@@ -1335,7 +1361,7 @@ fn pr_gutter_opens_the_shared_review_composer() {
     frame(&mut viewer, vec![press(end, false)]);
     assert!(
         frame(&mut viewer, vec![]),
-        "the PR gutter should open Ask question"
+        "the PR gutter should open Review comment"
     );
     let draft = viewer
         .books
@@ -1400,7 +1426,7 @@ fn pr_deletion_drag_uses_the_press_even_when_motion_arrives_in_the_same_frame() 
                 ..Default::default()
             },
             |ui| {
-                viewer.show(ui, &center, Some(0), None, "abc", "def");
+                viewer.show(ui, &center, Some(0), None, ("abc", "def"), &|_| None);
             },
         );
         out.textures_delta.clear();
@@ -1476,7 +1502,7 @@ fn github_diff_reserves_the_same_minimap_rail_as_a_commit() {
         };
         ctx.run_ui(egui::RawInput::default(), |ui| {
             let right = ui.available_rect_before_wrap().right();
-            viewer.show(ui, &center, Some(0), None, "abc", "def");
+            viewer.show(ui, &center, Some(0), None, ("abc", "def"), &|_| None);
             let rail = right - viewer.code.viewport.unwrap().right();
             let expected = crate::ui::minimap::rail_width(f32::from(split));
             assert!(
@@ -1515,7 +1541,7 @@ fn github_find_shortcut_focuses_search_in_the_diff() {
                 ..Default::default()
             },
             |ui| {
-                viewer.show(ui, &center, Some(0), None, "abc", "def");
+                viewer.show(ui, &center, Some(0), None, ("abc", "def"), &|_| None);
             },
         )
         .textures_delta
@@ -1556,7 +1582,7 @@ fn github_minimap_builds_and_clicks_the_second_hunk_in_both_layouts() {
                     ..Default::default()
                 },
                 |ui| {
-                    target = viewer.show(ui, &center, Some(0), None, "abc", "def");
+                    target = viewer.show(ui, &center, Some(0), None, ("abc", "def"), &|_| None);
                 },
             )
             .textures_delta
@@ -1683,7 +1709,7 @@ fn pr_pins_offscreen_functions_in_unified_and_split_views() {
                     ..Default::default()
                 },
                 |ui| {
-                    viewer.show(ui, &center, None, None, "abc", "def");
+                    viewer.show(ui, &center, None, None, ("abc", "def"), &|_| None);
                 },
             );
             output.textures_delta.clear();
@@ -1765,7 +1791,6 @@ fn rust_colors_arrive_while_symbol_worker_is_blocked() {
         before: "lib.rs",
         base: "abc",
         head: "def",
-        deleted: false,
     };
     let parsed = Arc::new(crate::diff::parse_unified(
         "@@ -1 +1 @@\n-fn old() {}\n+fn new() {}",
@@ -1834,7 +1859,7 @@ fn rust_review_first_color() {
                         ..Default::default()
                     },
                     |ui| {
-                        viewer.show(ui, &center, Some(0), None, &base, &head);
+                        viewer.show(ui, &center, Some(0), None, (&base, &head), &|_| None);
                     },
                 );
             };

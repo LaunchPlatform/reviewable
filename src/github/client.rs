@@ -103,6 +103,19 @@ impl Repositories {
                 .header("Authorization", &auth)
         };
         let response = match operation {
+            Operation::GraphInput(query, variables) => {
+                graphql().send_json(serde_json::json!({"query":query,"variables":variables}))
+            }
+            Operation::ReviewFiles(number, page) => agent
+                .get(format!(
+                    "{base}/pulls/{number}/files?per_page=100&page={page}"
+                ))
+                .header("Authorization", auth)
+                .call(),
+            Operation::LineComment(number, body) => agent
+                .post(format!("{base}/pulls/{number}/comments"))
+                .header("Authorization", auth)
+                .send_json(body),
             Operation::Graph(query, number) | Operation::Branch(query, number, _) => {
                 let branch = match operation {
                     Operation::Branch(_, _, branch) => Some(branch),
@@ -140,25 +153,44 @@ impl Repositories {
                 .header("Authorization", auth)
                 .send_json(serde_json::json!({"body":body})),
         };
-        let mut response = response.map_err(|_| Error::Network)?;
+        let response = response.map_err(|_| Error::Network)?;
         super::check(cancel)?;
-        match response.status().as_u16() {
-            200 | 201 => (),
-            401 => return Err(Error::Expired),
-            403 | 404 | 429 => return Err(Error::Restricted),
-            405 | 409 | 422 => return Err(Error::Denied),
-            _ => return Err(Error::Network),
+        self.read_page(response, operation)
+    }
+
+    fn read_page(
+        &self,
+        mut response: ureq::http::Response<ureq::Body>,
+        operation: Operation<'_>,
+    ) -> Result<Page> {
+        if !matches!(response.status().as_u16(), 200 | 201) {
+            return Err(http_error(response, &self.token, operation));
         }
+        let more = response
+            .headers()
+            .get("link")
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|h| h.contains("rel=\"next\""));
         let data: serde_json::Value = response
             .body_mut()
             .with_config()
             .limit(64 * 1024 * 1024)
             .read_json()
             .map_err(|_| Error::Invalid)?;
-        if data.get("errors").is_some() {
-            return Err(Error::Restricted);
+        if data["errors"]
+            .as_array()
+            .is_some_and(|errors| !errors.is_empty())
+        {
+            if let Operation::GraphInput(_, variables) = operation {
+                let input = &variables["input"];
+                let location = input["threads"].get(0).unwrap_or(input);
+                if let Some(error) = range_error(&data, location) {
+                    return Err(error);
+                }
+            }
+            return Err(api_error("GitHub GraphQL", &data, &self.token));
         }
-        Ok(Page { data })
+        Ok(Page { more, data })
     }
 }
 
@@ -174,6 +206,9 @@ pub(crate) enum MergeMethod {
 pub(crate) enum Operation<'a> {
     Graph(&'a str, Option<u64>),
     Branch(&'a str, Option<u64>, &'a str),
+    GraphInput(&'a str, &'a serde_json::Value),
+    ReviewFiles(u64, u32),
+    LineComment(u64, &'a serde_json::Value),
     DeleteBranch {
         repository_id: &'a str,
         branch: &'a str,
@@ -184,6 +219,7 @@ pub(crate) enum Operation<'a> {
 }
 
 pub(crate) struct Page {
+    pub more: bool,
     pub data: serde_json::Value,
 }
 
@@ -194,6 +230,7 @@ impl Repositories {
             account_id: 1,
             client: Client(
                 ureq::Agent::config_builder()
+                    .http_status_as_error(false)
                     .middleware(middleware)
                     .build()
                     .into(),
@@ -202,4 +239,95 @@ impl Repositories {
             allowed: ["org/main".to_owned()].into(),
         }
     }
+}
+
+fn http_error(
+    mut response: ureq::http::Response<ureq::Body>,
+    token: &str,
+    operation: Operation<'_>,
+) -> Error {
+    let status = response.status();
+    if status.as_u16() == 401 {
+        return Error::Expired;
+    }
+    let data: serde_json::Value = response
+        .body_mut()
+        .with_config()
+        .limit(64 * 1024)
+        .read_json()
+        .unwrap_or_default();
+    if status.as_u16() == 422
+        && let Operation::LineComment(_, body) = operation
+    {
+        // A review may have started on GitHub since the preflight check.
+        if data["errors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain([&data["message"]])
+            .filter_map(|e| e["message"].as_str().or_else(|| e.as_str()))
+            .any(|message| message.to_ascii_lowercase().contains("pending review"))
+        {
+            return Error::PendingReview;
+        }
+        if let Some(error) = range_error(&data, body) {
+            return error;
+        }
+    }
+    api_error(&format!("GitHub HTTP {status}"), &data, token)
+}
+
+fn range_error(data: &serde_json::Value, location: &serde_json::Value) -> Option<Error> {
+    for error in data["errors"].as_array()? {
+        let line = match (error["field"].as_str(), error["message"].as_str()) {
+            (Some("pull_request_review_thread.line"), Some("could not be resolved"))
+            | (None, Some("Line could not be resolved")) => &location["line"],
+            (Some("pull_request_review_thread.start_line"), Some("could not be resolved")) => {
+                &location["start_line"]
+            }
+            (None, Some("Start line could not be resolved")) => &location["startLine"],
+            _ => continue,
+        };
+        if let Some(n) = line.as_u64() {
+            return Some(Error::Api(format!(
+                "GitHub couldn’t resolve L{n}. Select lines within one PR patch hunk and retry."
+            )));
+        }
+    }
+    None
+}
+
+// Only show structured diagnostics, never headers, raw bodies or request variables.
+fn api_error(source: &str, data: &serde_json::Value, token: &str) -> Error {
+    let mut reasons = Vec::new();
+    for e in data["errors"].as_array().into_iter().flatten().take(3) {
+        let Some(message) = e["message"]
+            .as_str()
+            .or_else(|| e.as_str())
+            .or_else(|| e["code"].as_str())
+        else {
+            continue;
+        };
+        let reason = match e["field"].as_str() {
+            Some(field) => format!("{field} {message}"),
+            None => message.to_owned(),
+        };
+        if !reasons.contains(&reason) {
+            reasons.push(reason);
+        }
+    }
+    let detail = if reasons.is_empty() {
+        data["message"]
+            .as_str()
+            .unwrap_or("Request failed.")
+            .to_owned()
+    } else {
+        reasons.join(" · ")
+    };
+    let clean = detail
+        .replace(token, "[redacted]")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    Error::Api(format!("{source} · {clean:.300}"))
 }

@@ -3,9 +3,12 @@ mod analysis;
 mod context;
 mod diff_nav;
 mod document;
+mod file_comment;
 mod github;
 mod markdown;
 mod navigation;
+mod ranges;
+mod reviews;
 mod snapshot;
 mod tree;
 mod view;
@@ -43,6 +46,7 @@ impl PullStatus {
 
 #[derive(Default)]
 struct Pull {
+    pending_count: usize,
     number: u64,
     title: String,
     author: String,
@@ -73,6 +77,7 @@ struct Changes {
 
     files: Vec<ChangedFile>,
     patches: Vec<Center>,
+    review_ranges: Vec<Option<ranges::Ranges>>,
     hunks: Vec<(usize, usize)>,
 }
 
@@ -133,6 +138,14 @@ pub(super) enum Event {
     SwitchAndRetry(u64),
     Edit(String),
     Comment,
+    SendLine,
+    ToggleThread(usize),
+    DeleteInline(usize),
+    DeletePending(usize),
+    SetVerdict(reviews::Verdict),
+    Summary(String),
+    SubmitReview,
+    ReloadReview,
     Close,
 }
 
@@ -191,7 +204,10 @@ pub(super) struct State {
     error: Option<Failure>,
     writing: bool,
     merge_gate: Option<github::MergeGate>,
+    review_write: Option<reviews::Kind>,
+    review_stage: reviews::Stage,
     confirm: bool,
+    file_comments: file_comment::Policy,
     defaults: MergeDefaults,
     pub(super) checkout: Option<Checkout>,
     pub(super) refreshed_branches: Option<crate::git::BranchCatalog>,
@@ -227,7 +243,7 @@ impl Pictures {
         if missing.is_empty() {
             return;
         }
-        // The current author, reviewers and commenters fit within 201 slots.
+        // Include inline reviewers while bounding the number of avatar requests.
         if self.textures.len() + missing.len() > 256 {
             let visible: HashSet<_> = urls.values().collect();
             self.textures.retain(|url, _| visible.contains(url));
@@ -237,7 +253,7 @@ impl Pictures {
         self.pending = Some(receive);
         let wake = ctx.clone();
         self.worker = Worker::start("pull-avatars", ctx.clone(), move |cancel| {
-            for url in first.into_iter().chain(missing) {
+            for url in first.into_iter().chain(missing).take(256) {
                 if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                     break;
                 }
@@ -271,7 +287,8 @@ impl Pictures {
 }
 
 impl State {
-    pub(super) fn set_wrap(&mut self, wrap: super::text_view::LineWrap) {
+    pub(super) fn set_view(&mut self, wrap: super::text_view::LineWrap, nav: super::NavMode) {
+        self.set_zen(nav);
         self.viewer.get_mut().wrap = wrap;
     }
     pub(super) fn progress_visible(&self) -> bool {
@@ -410,7 +427,7 @@ impl State {
                 .as_ref()
                 .is_some_and(|key| grants.contains(key));
             if pull.trusted && !trusted {
-                self.viewer.get_mut().forget_notes(pull.number);
+                self.viewer.get_mut().forget_reviews(pull.number);
                 self.viewer.get_mut().clear_cached_review();
                 self.cache.retain(|(n, _)| *n != pull.number);
                 self.commit_cache.retain(|(n, _, _)| *n != pull.number);
@@ -485,6 +502,7 @@ impl State {
                 | Request::DeleteBranch(..)
                 | Request::RetryLocal(..)
                 | Request::Comment(..)
+                | Request::Review(..)
         );
         // Replacing the worker drops its receiver and cancels the old generation.
         self.worker = match Worker::start("pull-request", ctx.clone(), move |cancel| {
@@ -584,7 +602,34 @@ impl State {
         };
         self.merge_gate = None;
         self.writing = false;
-        match reply.unwrap_or_else(|_| Err(Failure::Message("GitHub worker stopped.".into()))) {
+        let result =
+            reply.unwrap_or_else(|_| Err(Failure::Message("GitHub worker stopped.".into())));
+        if std::mem::take(&mut self.review_stage) == reviews::Stage::Refreshing {
+            self.finish_write(None);
+            if result.is_err() {
+                self.mark_review_stale();
+                return;
+            }
+        } else if self.review_write.is_some()
+            && let Err(failure) = &result
+        {
+            let message = match failure {
+                Failure::Message(text) => text.clone(),
+                _ => "GitHub access expired. Sign in and retry.".into(),
+            };
+            self.finish_write(Some(message));
+            return;
+        }
+        self.apply_response(ctx, grants, result);
+    }
+
+    fn apply_response(
+        &mut self,
+        ctx: &egui::Context,
+        grants: &[crate::settings::PrAuthor],
+        result: Result<Response, Failure>,
+    ) {
+        match result {
             Err(Failure::SignIn) => {
                 *self = Self {
                     error: Some(Failure::SignIn),
@@ -633,7 +678,7 @@ impl State {
                 if let Some(i) = self.selected {
                     self.list[i].status = PullStatus::Unavailable;
                     let n = self.list[i].number;
-                    self.viewer.get_mut().forget_notes(n);
+                    self.viewer.get_mut().forget_reviews(n);
                     self.commit_cache.retain(|(num, _, _)| *num != n);
                     self.commit = None;
                 }
@@ -661,12 +706,32 @@ impl State {
                     details.deletable = None;
                 }
             }
+            Ok(Response::Reviewed) => self.refresh_after_review(ctx),
             Ok(Response::Commented(login, body)) => {
                 self.draft.clear();
                 if let Some(details) = &mut self.details {
                     details.comments.push((login, "Just now".into(), body));
                 }
             }
+        }
+    }
+
+    fn mark_review_stale(&mut self) {
+        if let Some(d) = &mut self.details {
+            d.review.stale = true;
+        }
+    }
+
+    fn refresh_after_review(&mut self, ctx: &egui::Context) {
+        if let Some(i) = self.selected {
+            self.start(ctx, self.details_request(i));
+        }
+        if self.worker.is_some() {
+            self.review_stage = reviews::Stage::Refreshing;
+            self.writing = true;
+        } else {
+            self.finish_write(None);
+            self.mark_review_stale();
         }
     }
 
@@ -701,11 +766,17 @@ impl State {
         } else if let Some(previous) = &self.details {
             // A file may have finished loading while metadata was being refreshed.
             details.changes = Arc::clone(&previous.changes);
+            if previous.review.edited {
+                details.review.summary.clone_from(&previous.review.summary);
+                details.review.verdict = previous.review.verdict;
+                details.review.edited = true;
+            }
         }
         self.pictures.start(ctx, &pull.author, &details.avatars);
         pull.trusted = self.list[index].trusted;
         self.list[index] = pull;
         self.details = Some(details);
+        self.install_threads();
         self.restore_file();
     }
 
@@ -728,7 +799,7 @@ impl State {
         if self.approved_once {
             self.context = context::Context::default();
             if let Some(n) = self.number() {
-                self.viewer.get_mut().forget_notes(n);
+                self.viewer.get_mut().forget_reviews(n);
             }
             self.viewer.get_mut().clear_cached_review();
             self.visit_store = None;
@@ -960,7 +1031,12 @@ impl State {
         self.start(ctx, Request::List(root.to_owned()));
     }
 
-    pub(super) fn sync_merge_settings(&mut self, settings: &crate::settings::UserSettings) {
+    pub(super) fn sync_pull_settings(&mut self, settings: &crate::settings::UserSettings) {
+        self.file_comments = if settings.review_file_comments {
+            file_comment::Policy::Quote
+        } else {
+            file_comment::Policy::RequireHunk
+        };
         let defaults = MergeDefaults {
             delete: settings.delete_branch_after_merge,
             local: settings.delete_local_branch,
@@ -1087,6 +1163,20 @@ impl State {
         }
     }
 
+    fn edit_review(&mut self, event: Event) {
+        let Some(details) = &mut self.details else {
+            return;
+        };
+        let review = &mut details.review;
+        match event {
+            Event::Summary(text) => review.summary = text,
+            Event::SetVerdict(choice) => review.verdict = choice,
+            _ => return,
+        }
+        review.edited = true;
+        review.error = None;
+    }
+
     pub(super) fn handle(&mut self, event: Event, ctx: &egui::Context, root: &Path) {
         if (self.writing && event != Event::CancelMerge) || self.blocked(&event) {
             return;
@@ -1099,6 +1189,7 @@ impl State {
                 }
             }
             Event::RetryReview => self.retry_review(ctx),
+            Event::ReloadReview => self.refresh_after_review(ctx),
             Event::RetryTree => self.context = context::Context::default(),
             Event::Browse(file, _) => self.browse(file),
             Event::Refresh => self.refresh_list(ctx, root),
@@ -1159,6 +1250,14 @@ impl State {
             }
             Event::Merge => self.merge(ctx, root),
             Event::LeaveReview | Event::Connect | Event::Back | Event::Settings => {}
+            Event::SendLine
+            | Event::SubmitReview
+            | Event::DeletePending(_)
+            | Event::DeleteInline(_)
+            | Event::ToggleThread(_) => {
+                self.send_review(ctx, &event);
+            }
+            Event::Summary(_) | Event::SetVerdict(_) => self.edit_review(event),
             Event::Edit(body) => self.draft = body,
             Event::Comment => {
                 if let Some(p) = self.current()
@@ -1170,20 +1269,22 @@ impl State {
                     );
                 }
             }
-            Event::Close => {
-                self.context = context::Context::default();
-                self.save_draft();
-                self.worker = None;
-                self.park_commit();
-                self.park_details();
-                self.selected = None;
-                self.tab = Tab::Overview;
-                self.anchor = None;
-                self.reset_page();
-                self.details = None;
-                self.pictures.stop();
-            }
+            Event::Close => self.close_review(),
         }
+    }
+
+    fn close_review(&mut self) {
+        self.context = context::Context::default();
+        self.save_draft();
+        self.worker = None;
+        self.park_commit();
+        self.park_details();
+        self.selected = None;
+        self.tab = Tab::Overview;
+        self.anchor = None;
+        self.reset_page();
+        self.details = None;
+        self.pictures.stop();
     }
 }
 
@@ -1233,7 +1334,15 @@ impl State {
                 ));
                 self.select_file(0);
             }
-            Event::Merge | Event::DeleteBranch | Event::SwitchAndRetry(_) | Event::Comment => {
+            Event::DeleteBranch
+            | Event::SwitchAndRetry(_)
+            | Event::Merge
+            | Event::Comment
+            | Event::SendLine
+            | Event::DeletePending(_)
+            | Event::DeleteInline(_)
+            | Event::ToggleThread(_)
+            | Event::SubmitReview => {
                 self.confirm = false;
                 self.error = Some(Failure::Message(
                     "Preview only. No changes were sent to GitHub.".into(),
@@ -1263,6 +1372,25 @@ impl State {
         state.apply_cleanup(Some(github::CleanupReport::CheckedOut(
             "Remote branch removed. Local branch diff-shortcuts is checked out here.".into(),
         )));
+        state
+    }
+
+    pub(super) fn review_sample() -> Self {
+        let mut state = Self::sample();
+        state.list[0].pending_count = 2;
+        if let Some(d) = &mut state.details {
+            d.review.id = Some("pending".into());
+            d.review.comments = vec![
+                (
+                    "src/nav.rs · L42".into(),
+                    "Should this also handle Shift+Tab?".into(),
+                ),
+                (
+                    "src/diff.rs · L8–12 · Reply".into(),
+                    "The new test covers this case.".into(),
+                ),
+            ];
+        }
         state
     }
 

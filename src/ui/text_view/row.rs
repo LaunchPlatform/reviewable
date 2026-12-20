@@ -2,7 +2,7 @@
 
 use super::PaintEnv;
 use super::Span;
-use super::document::note_line_band;
+use super::document::review_line_band;
 use super::idents::column_byte;
 use super::idents::ident_at_byte;
 use super::idents::ident_at_cursor;
@@ -313,7 +313,7 @@ fn paint_span_visuals(
         && (start..=end).contains(&line_no)
     {
         painter.rect_filled(
-            note_line_band(ctx.span_rect, ctx.text_pos.x),
+            review_line_band(ctx.span_rect, ctx.text_pos.x),
             0.0,
             egui::Color32::from_rgba_unmultiplied(120, 160, 255, 80),
         );

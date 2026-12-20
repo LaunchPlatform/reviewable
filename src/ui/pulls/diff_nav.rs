@@ -109,6 +109,9 @@ impl State {
 
     pub(super) fn diff_key(&self, key: Option<NavKey>, now: f64) -> Option<Event> {
         let mut viewer = self.viewer.borrow_mut();
+        if key.is_some_and(|key| viewer.annotation_key(key)) {
+            return None;
+        }
         let i = self.file?;
         let changes = self.changes()?;
         let center = changes.patches.get(i)?;
@@ -167,7 +170,7 @@ impl State {
                 None
             }
             NavEffect::FocusComposer => {
-                viewer.compose_selection = Some(viewer.nav.selection_action().composer());
+                viewer.compose_selection = Some(viewer.nav.selection_action());
                 None
             }
             _ => None,

@@ -19,7 +19,9 @@ src/ui/hover_toolbar.rs    the floating bar over a hovered name
 src/ui/sticky_scope.rs     pinned scope names over the code viewport
 src/ui/explain.rs          Explain panel, ExplainUiState, the change classifiers
 src/ui/call_path.rs        call-path diagram and path rows, CallPathView
-src/ui/notes.rs            notes window, inline note blocks
+src/ui/review.rs           line annotations and threaded replies
+src/ui/review/thread.rs    shared PR and Storybook thread, line links, avatars and reply controls
+src/ui/pulls/reviews.rs    GitHub pending reviews and verdicts
 src/ui/folder_picker.rs    the "Open folder" window
 src/ui/drop_overlay.rs     the OS drag-and-drop folder overlay
 src/ui/progress.rs         non-reflowing status-bar, floating overlay, and modal progress widgets
@@ -62,8 +64,9 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | Explain (`explain::show`) | `ExplainUiState`, `ExplainProps`, `ExplainRepo` | `ExplainReport` (`ExplainEvent`s, node hover) | Empty; Single; Stacked; Expanded; With graph; Many definitions |
 | Call path (`call_path::show`) | `CallPathProps { view: &CallPathView, editor_symbol }` | `CallPathReport` (`CallPathEvent::{Open, CycleEdge}`, node hover) | One caller; Several paths; Shared edge; Recursive visit; No callers; Scan stopped early |
 | References (`references::show`) | `ReferenceProps { list: &ReferenceList }` | `ReferenceReport` (`ReferenceEvent::{OpenDefinition, OpenSite}`) | Reads and writes; Calls and values |
-| Notes window (`notes::notes_window`) | `&[Note]` | `NotesEvent::{MarkSubmitted, Close}` | Notes window; Empty notes window |
-| Inline note block (`notes::paint_inline_block`) | `NoteUi` (mutable) | edits `NoteUi` in place | Inline saved notes; Mode tabs; Inline draft |
+| Inline annotation (`review::paint_inline_block`) | `ReviewUi` | Updates the draft and requests direct or pending delivery | Review comment, Ask AI |
+| Review thread (`review::thread::show`) | `Controls`, body and replies | Collapse, expand, resolve, reopen | Upstream comments, Pending review |
+| PR review (`pulls::view::review_panel`) | `State`, `Details` | `Summary`, `SetVerdict`, `SubmitReview` | Pending GitHub review |
 | Folder picker (`folder_picker::show`) | `FolderPickerProps { folder, pending_label, loading }` | `FolderPickerEvent::{Up, Enter, Choose, Cancel, Close}` | Home folder; Empty folder; Unreadable folder; Long listing; Loading folder |
 | Drop overlay (`drop_overlay::show`) | `DropOverlayProps { rect, preview }` | none (overlay only) | Folder; Unknown path; Not a folder; Multiple items |
 | Progress (`progress::show_status`, `progress::show_overlay`, `progress::show`) | `ProgressProps { title, detail, fraction, cancel_label }` | `ProgressEvent::Cancel` | Status bar (with cancel); Status bar (quiet, no cancel); Floating overlay (Zen mode); Modal banner (determinate); Modal banner (indeterminate) |
@@ -85,7 +88,7 @@ Run `cargo run --features storybook --bin storybook -- --story "Unified and Spli
 
 ## Fixtures
 
-`src/ui/fixtures.rs` builds the data stories and tests share: a diff with N hunks (`regions_diff`), changed files of every stat kind (`changes`), a working tree from paths (`tree`, `deep_paths`), tab views (`view`), symbols, cursor lookups, call paths and their laid-out views, a symbol index, notes, and a file session for app tests. It is compiled for tests and for the `storybook` feature only.
+`src/ui/fixtures.rs` builds the data stories and tests share: a diff with N hunks (`regions_diff`), changed files of every stat kind (`changes`), a working tree from paths (`tree`, `deep_paths`), tab views (`view`), symbols, cursor lookups, call paths and their laid-out views, a symbol index, review comments, and a file session for app tests. It is compiled for tests and for the `storybook` feature only.
 
 ## Adding a story
 
@@ -130,6 +133,6 @@ Stories are compiled only with the `storybook` feature.
 
 ## Not done yet
 
-- The inline note block still edits `NoteUi` through mutable references instead of returning events.
+- The inline annotation edits `ReviewUi` through mutable references instead of returning events.
 - `ExplainRepo` borrows the whole `SymbolIndex` for its status line.
 - The code view, including the unified deletion frame, is app code with no stories.

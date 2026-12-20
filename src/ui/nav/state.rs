@@ -149,63 +149,24 @@ fn split_pane_nav_label(name: &str, role: &str, oid: &str) -> String {
     }
 }
 
-/// Composer modes on a line selection, cycled with `Tab`.
-///
-/// Ask question is the default. The order matches [`crate::shell::ComposerMode`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(in crate::ui) enum SelectionAction {
-    #[default]
-    AskQuestion,
-    Comment,
-    WaitWhat,
-    CustomSkill,
-}
+pub(in crate::ui) use crate::shell::ComposerMode as SelectionAction;
 
 impl SelectionAction {
-    const ALL: [Self; 4] = [
-        Self::AskQuestion,
-        Self::Comment,
-        Self::WaitWhat,
-        Self::CustomSkill,
-    ];
-
-    pub(in crate::ui) const fn composer(self) -> crate::shell::ComposerMode {
-        match self {
-            Self::AskQuestion => crate::shell::ComposerMode::AskQuestion,
-            Self::Comment => crate::shell::ComposerMode::Comment,
-            Self::WaitWhat => crate::shell::ComposerMode::WaitWhat,
-            Self::CustomSkill => crate::shell::ComposerMode::CustomSkill,
-        }
-    }
-
-    pub(in crate::ui) const fn from_composer(mode: crate::shell::ComposerMode) -> Self {
-        match mode {
-            crate::shell::ComposerMode::AskQuestion => Self::AskQuestion,
-            crate::shell::ComposerMode::Comment => Self::Comment,
-            crate::shell::ComposerMode::WaitWhat => Self::WaitWhat,
-            crate::shell::ComposerMode::CustomSkill => Self::CustomSkill,
-        }
-    }
-
-    pub(in crate::ui) const fn label(self) -> &'static str {
-        self.composer().label()
-    }
-
+    const ALL: [Self; 3] = [Self::Idle, Self::Ask, Self::Review];
     pub(in crate::ui) const fn subtitle(self) -> &'static str {
         match self {
-            Self::AskQuestion => "ask about these lines",
-            Self::Comment => "review note",
-            Self::WaitWhat => "re-pitch context",
-            Self::CustomSkill => "user template",
+            Self::Idle => "Tab to annotate",
+            Self::Ask => "coming soon",
+            Self::Review => "Enter to write",
         }
     }
 
     pub(in crate::ui) const fn step(self, dir: ViewStep) -> Self {
-        let mode = match dir {
-            ViewStep::Next => self.composer().next(),
-            ViewStep::Prev => self.composer().prev(),
-        };
-        Self::from_composer(mode)
+        match (self, dir) {
+            (Self::Idle, ViewStep::Next) | (Self::Review, ViewStep::Prev) => Self::Ask,
+            (Self::Ask, ViewStep::Next) | (Self::Idle, ViewStep::Prev) => Self::Review,
+            _ => Self::Idle,
+        }
     }
 }
 
@@ -543,11 +504,12 @@ impl NavState {
     }
 
     pub(in crate::ui) fn set_composer_mode(&mut self, mode: crate::shell::ComposerMode) {
-        self.selection_action = SelectionAction::from_composer(mode);
+        self.selection_action = mode;
     }
 
-    /// Points the visual line range at a mouse selection without changing the mode.
+    /// Points the visual line range at a mouse selection in the initial selection mode.
     pub(in crate::ui) fn adopt_line_selection(&mut self, start: u32, end: u32) {
+        self.selection_action = SelectionAction::Idle;
         let start = start.max(1);
         let end = end.max(1);
         self.visual_anchor = Some(start.min(end));
@@ -1351,7 +1313,7 @@ impl NavState {
                 } else {
                     let line = self.sync_line_cursor(ctx);
                     self.visual_anchor = Some(line);
-                    self.selection_action = SelectionAction::AskQuestion;
+                    self.selection_action = SelectionAction::Idle;
                     Some(NavEffect::FocusLine(line))
                 }
             }
@@ -2871,13 +2833,13 @@ mod tests {
         assert_eq!(nav.visual_line_range(), Some((31, 33)));
 
         // Tab cycles modes on the visual selection itself. The range stays put.
-        assert_eq!(nav.selection_action(), SelectionAction::AskQuestion);
+        assert_eq!(nav.selection_action(), SelectionAction::Idle);
         nav.on_key(NavKey::Tab, &ctx, 1.5);
-        assert_eq!(nav.selection_action(), SelectionAction::Comment);
+        assert_eq!(nav.selection_action(), SelectionAction::Ask);
         assert_eq!(nav.level(), NavLevel::Line);
         assert_eq!(nav.visual_line_range(), Some((31, 33)));
         nav.on_key(NavKey::Tab, &ctx, 1.6);
-        assert_eq!(nav.selection_action(), SelectionAction::WaitWhat);
+        assert_eq!(nav.selection_action(), SelectionAction::Review);
         assert_eq!(
             nav.on_key(NavKey::Enter, &ctx, 1.7),
             Some(NavEffect::FocusComposer)
@@ -2889,7 +2851,7 @@ mod tests {
         nav.on_key(NavKey::L, &ctx, 1.8);
         assert_eq!(nav.level(), NavLevel::Selection);
         nav.on_key(NavKey::Tab, &ctx, 1.9);
-        assert_eq!(nav.selection_action(), SelectionAction::CustomSkill);
+        assert_eq!(nav.selection_action(), SelectionAction::Idle);
         assert_eq!(
             nav.on_key(NavKey::Enter, &ctx, 2.0),
             Some(NavEffect::FocusComposer)
@@ -3504,16 +3466,16 @@ mod tests {
         nav.on_key(NavKey::V, &ctx, 3.0);
         nav.on_key(NavKey::L, &ctx, 3.1);
         assert_eq!(nav.level(), NavLevel::Selection);
-        assert_eq!(nav.selection_action(), SelectionAction::AskQuestion);
+        assert_eq!(nav.selection_action(), SelectionAction::Idle);
         assert_eq!(nav.on_key(NavKey::Bottom, &ctx, 3.2), None);
-        assert_eq!(nav.selection_action(), SelectionAction::CustomSkill);
+        assert_eq!(nav.selection_action(), SelectionAction::Review);
         assert_eq!(nav.on_g_press(&ctx, 3.3), None);
         assert_eq!(nav.on_g_press(&ctx, 3.4), None);
-        assert_eq!(nav.selection_action(), SelectionAction::AskQuestion);
+        assert_eq!(nav.selection_action(), SelectionAction::Idle);
         assert_eq!(nav.on_key(NavKey::HalfPageDown, &ctx, 3.5), None);
-        assert_eq!(nav.selection_action(), SelectionAction::CustomSkill);
+        assert_eq!(nav.selection_action(), SelectionAction::Review);
         assert_eq!(nav.on_key(NavKey::HalfPageUp, &ctx, 3.6), None);
-        assert_eq!(nav.selection_action(), SelectionAction::AskQuestion);
+        assert_eq!(nav.selection_action(), SelectionAction::Idle);
     }
 
     #[test]

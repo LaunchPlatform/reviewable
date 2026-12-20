@@ -1,5 +1,5 @@
 //! Small original pixel-art fixtures keep Storybook independent of profile services.
-use egui::{Color32, ColorImage, TextureHandle, Ui, Vec2};
+use egui::{Color32, ColorImage, TextureHandle, Ui};
 
 #[derive(Clone, Copy, Debug, Hash)]
 pub(super) enum Portrait {
@@ -102,7 +102,7 @@ impl Portrait {
         ColorImage::new([12, 12], pixels)
     }
 
-    fn texture(self, ui: &Ui) -> TextureHandle {
+    pub(super) fn texture(self, ui: &Ui) -> TextureHandle {
         let key = egui::Id::unique(("review-avatar", self));
         if let Some(texture) = ui.ctx().data(|data| data.get_temp(key)) {
             return texture;
@@ -114,10 +114,4 @@ impl Portrait {
             .data_mut(|data| data.insert_temp(key, texture.clone()));
         texture
     }
-}
-
-pub(super) fn show(ui: &mut Ui, portrait: Option<Portrait>) -> egui::Response {
-    const SIZE: f32 = 24.;
-    let texture = portrait.unwrap_or(Portrait::Placeholder).texture(ui);
-    ui.add(egui::Image::new((texture.id(), Vec2::splat(SIZE))).corner_radius(SIZE / 2.))
 }

@@ -79,6 +79,7 @@ pub(super) enum Request {
     DeleteBranch(String, u64, Cleanup),
     RetryLocal(String, u64, Branch, std::path::PathBuf, Retry),
     Comment(String, u64, String),
+    Review(Box<super::reviews::Write>),
 }
 
 pub(super) enum Response {
@@ -89,6 +90,7 @@ pub(super) enum Response {
     Merged(Option<CleanupReport>),
     BranchDeleted(Option<CleanupReport>),
     Switched(super::Checkout, Option<CleanupReport>),
+    Reviewed,
     Closed,
     Commented(String, Markdown),
 }
@@ -98,6 +100,8 @@ pub(super) struct Details {
     pub methods: Vec<MergeMethod>,
     pub source: Option<Branch>,
     pub deletable: Option<Branch>,
+    pub review: super::reviews::Review,
+    pub inline: Option<Vec<(String, crate::shell::ReviewComment)>>,
     pub avatars: std::collections::HashMap<String, String>,
     pub body: Markdown,
     pub comments: Vec<(String, String, Markdown)>,
@@ -165,12 +169,7 @@ impl From<Error> for Failure {
     fn from(error: Error) -> Self {
         match error {
             Error::Expired => Self::SignIn,
-            Error::Restricted => message(
-                "GitHub denied this request. Check the app permissions, repository access and rate limit.",
-            ),
-            Error::Denied => {
-                message("GitHub declined the change. Refresh and check the pull request.")
-            }
+            Error::Restricted => message("This repository is outside the GitHub App installation."),
             Error::Invalid => message("Could not read the GitHub response."),
             other => Self::Message(other.to_string()),
         }
@@ -211,6 +210,7 @@ fn avatar_url(author: &Value) -> Option<String> {
 
 fn pull(p: &Value) -> Option<Pull> {
     Some(Pull {
+        pending_count: super::reviews::pending_count(p),
         number: p["number"].as_u64()?,
         title: string(&p["title"]),
         author: string(&p["author"]["login"]),
@@ -258,7 +258,8 @@ pub(super) fn fetch_url(root: &std::path::Path, expected: &str) -> Option<String
 const LIST: &str = "query($owner:String!,$name:String!){
   repository(owner:$owner,name:$name){
     pullRequests(first:100,states:[OPEN],orderBy:{field:CREATED_AT,direction:DESC}){
-      nodes{number title author{login avatarUrl ... on User{id}} repository{id nameWithOwner} isDraft baseRefName baseRefOid headRefName headRefOid
+      nodes{pending:reviews(first:1,states:[PENDING]){nodes{viewerDidAuthor comments(first:1){totalCount}}}
+        number title author{login avatarUrl ... on User{id}} repository{id nameWithOwner} isDraft baseRefName baseRefOid headRefName headRefOid
         commits(first:100){totalCount nodes{commit{oid messageHeadline}}}}
     }
   }
@@ -365,6 +366,10 @@ pub(super) fn execute_with(
             });
             Ok(Response::Merged(report))
         }
+        Request::Review(write) => {
+            write.send(api, cancel)?;
+            Ok(Response::Reviewed)
+        }
         Request::Comment(repo, n, body) => {
             let reply = api.request(&repo, Operation::Comment(n, &body), cancel)?;
             Ok(Response::Commented(
@@ -379,6 +384,7 @@ fn avatars(pr: &Value) -> std::collections::HashMap<String, String> {
     std::iter::once(pr)
         .chain(items(&pr["latestReviews"]["nodes"]))
         .chain(items(&pr["comments"]["nodes"]))
+        .chain(items(&pr["reviewThreads"]["nodes"]).flat_map(|t| items(&t["comments"]["nodes"])))
         .filter_map(|item| {
             let author = &item["author"];
             Some((author["login"].as_str()?.to_owned(), avatar_url(author)?))
@@ -808,20 +814,172 @@ const BRANCH: &str = "query($owner:String!,$name:String!,$number:Int!,$branch:St
     }}}";
 
 const DETAILS: &str = "query($owner:String!,$name:String!,$number:Int!){
+      viewer{avatarUrl}
       repository(owner:$owner,name:$name){pullRequest(number:$number){
-        body createdAt mergeable mergeStateStatus number title author{login avatarUrl ... on User{id}}
+        id viewerDidAuthor body createdAt mergeable mergeStateStatus number title author{login avatarUrl ... on User{id}}
         isCrossRepository repository{id nameWithOwner viewerPermission defaultBranchRef{name}
             mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}
         headRefOid headRefName baseRefName baseRefOid isDraft state
         commits(first:100){totalCount nodes{commit{oid messageHeadline}}}
         labels(first:100){nodes{name}}
         comments(first:100){nodes{author{login avatarUrl} createdAt body}}
+        pending:reviews(first:1,states:[PENDING]){nodes{id viewerDidAuthor body comments(first:100){
+            totalCount pageInfo{hasNextPage endCursor}
+            nodes{id viewerCanDelete path subjectType line startLine originalLine body replyTo{id} outdated}}}}
+        reviewThreads(first:100){nodes{id path subjectType line startLine diffSide isOutdated isResolved viewerCanResolve viewerCanUnresolve
+            comments(first:100){nodes{id viewerCanDelete fullDatabaseId state author{login avatarUrl} body}}}}
         latestReviews(first:100){nodes{author{login avatarUrl} state}}
         latest:commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount nodes{
           ... on CheckRun{name conclusion status}
           ... on StatusContext{context state}
         }}}}}}
       }}}";
+
+// Thread coordinates are valid only for the current PR comparison.
+pub(super) fn inline_comments(pr: &Value) -> Vec<(String, crate::shell::ReviewComment)> {
+    use crate::shell::{LineOrigin, ReviewDraft};
+    let mut comments = Vec::new();
+    let line = |v: &Value| {
+        v.as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n > 0)
+    };
+    for thread in items(&pr["reviewThreads"]["nodes"]) {
+        let Some(path) = thread["path"].as_str() else {
+            continue;
+        };
+        if thread["isOutdated"] == true {
+            continue;
+        }
+        let anchor = (thread["subjectType"] == "FILE")
+            .then(|| {
+                super::file_comment::anchor(
+                    thread["comments"]["nodes"][0]["body"].as_str()?,
+                    path,
+                    pr,
+                )
+            })
+            .flatten();
+        let (origin, start, end) = if let Some(a) = &anchor {
+            (a.origin, a.start, a.end)
+        } else {
+            let Some(end) = line(&thread["line"]) else {
+                continue;
+            };
+            let origin = match thread["diffSide"].as_str() {
+                Some("LEFT") => LineOrigin::Base,
+                Some("RIGHT") => LineOrigin::Review,
+                _ => continue,
+            };
+            (origin, line(&thread["startLine"]).unwrap_or(end), end)
+        };
+        let oid = if origin.is_base() {
+            &pr["baseRefOid"]
+        } else {
+            &pr["headRefOid"]
+        };
+        let mut draft =
+            ReviewDraft::from_lines(path, start, end, u8::from(!origin.is_base()), origin);
+        draft.address = crate::symbols::line_note_address(oid.as_str(), path, start, end);
+        let root = comments.len();
+        for node in items(&thread["comments"]["nodes"]) {
+            let Some(id) = node["id"].as_str() else {
+                continue;
+            };
+            let mut comment = draft.pending();
+            comment.delete_id = (node["viewerCanDelete"] == true).then(|| id.to_owned());
+            comment.author = format!("@{}", node["author"]["login"].as_str().unwrap_or("ghost"));
+            comment.body = string(&node["body"]);
+            if draft.reply_to.is_none()
+                && let Some(a) = &anchor
+            {
+                comment.github_body = Some(std::mem::replace(&mut comment.body, a.text.to_owned()));
+            }
+            comment.thread_id = string(&thread["id"]);
+            comment.resolved = thread["isResolved"] == true;
+            comment.can_toggle = thread[if comment.resolved {
+                "viewerCanUnresolve"
+            } else {
+                "viewerCanResolve"
+            }] == true;
+            let database = &node["fullDatabaseId"];
+            comment.database_id = database
+                .as_u64()
+                .or_else(|| database.as_str()?.parse().ok());
+            comment.submitted = node["state"] != "PENDING";
+            comments.push((id.to_owned(), comment));
+            draft.reply_to = Some(root);
+        }
+    }
+    comments
+}
+
+fn checks(rollup: &Value) -> Vec<(String, String)> {
+    items(&rollup["contexts"]["nodes"])
+        .map(|c| {
+            let field = |keys: &[&str]| {
+                keys.iter()
+                    .find_map(|k| c[*k].as_str().filter(|s| !s.is_empty()))
+                    .unwrap_or("Pending")
+                    .to_owned()
+            };
+            (
+                field(&["name", "context"]),
+                field(&["conclusion", "state", "status"]),
+            )
+        })
+        .collect()
+}
+
+// Git owns the documents, file order and hunk navigation. Only GitHub knows
+// which context its review endpoints accept. Match the two lists by path.
+fn review_ranges(
+    api: &Repositories,
+    repo: &str,
+    pull: &Pull,
+    changes: &mut Changes,
+    cancel: &AtomicBool,
+) -> Result<(), Failure> {
+    let mut ranges = std::collections::HashMap::new();
+    for page in 1..=30 {
+        let response = api.request(repo, Operation::ReviewFiles(pull.number, page), cancel)?;
+        for file in response
+            .data
+            .as_array()
+            .ok_or_else(|| message("Could not read GitHub review ranges."))?
+        {
+            if let (Some(path), Some(patch)) = (file["filename"].as_str(), file["patch"].as_str()) {
+                let parsed = crate::diff::parse_unified(patch);
+                ranges.insert(
+                    path.to_owned(),
+                    super::ranges::Ranges::from_patch(&parsed.lines),
+                );
+            }
+        }
+        if !response.more {
+            break;
+        }
+    }
+    // REST pages are addressed by PR number, so a push can invalidate them.
+    let query = "query($owner:String!,$name:String!,$number:Int!){
+        repository(owner:$owner,name:$name){pullRequest(number:$number){state headRefOid baseRefOid}}}";
+    let check = api.request(repo, Operation::Graph(query, Some(pull.number)), cancel)?;
+    let current = &check.data["data"]["repository"]["pullRequest"];
+    if current["headRefOid"] != pull.head
+        || current["baseRefOid"] != pull.base_oid
+        || current["state"] != "OPEN"
+    {
+        return Err(message(
+            "The PR changed while loading review ranges. Reopen it to refresh.",
+        ));
+    }
+    changes.review_ranges = changes
+        .files
+        .iter()
+        .map(|file| ranges.remove(&file.path))
+        .collect();
+    Ok(())
+}
 
 fn details(
     api: &Repositories,
@@ -850,7 +1008,12 @@ fn details(
         methods: merge_methods(&v["repository"]),
         source: source(v),
         deletable: manual_cleanup(api, repo, &current, cancel),
-        avatars: avatars(v),
+        review: super::reviews::load(api, repo, v, cancel)?,
+        inline: Some(inline_comments(v)),
+        avatars: avatars(v)
+            .into_iter()
+            .chain(avatar_url(&page.data["data"]["viewer"]).map(|url| (String::new(), url)))
+            .collect(),
         body: Markdown::parse(&string(&v["body"])),
         created: date(&v["createdAt"]),
         labels: items(&v["labels"]["nodes"])
@@ -869,20 +1032,7 @@ fn details(
             .collect(),
         check_total: count(&rollup["contexts"]),
         check_state: string(&rollup["state"]),
-        checks: items(&rollup["contexts"]["nodes"])
-            .map(|c| {
-                let field = |keys: &[&str]| {
-                    keys.iter()
-                        .find_map(|k| c[*k].as_str().filter(|s| !s.is_empty()))
-                        .unwrap_or("Pending")
-                        .to_owned()
-                };
-                (
-                    field(&["name", "context"]),
-                    field(&["conclusion", "state", "status"]),
-                )
-            })
-            .collect(),
+        checks: checks(rollup),
         reviews: items(&v["latestReviews"]["nodes"])
             .map(|r| (string(&r["author"]["login"]), string(&r["state"])))
             .collect(),
@@ -895,7 +1045,13 @@ fn details(
             {
                 diff.changes
             }
-            _ => Arc::new(checkout.changes(repo, &(&current).into(), None, cancel)?),
+            _ => {
+                let mut changes = checkout.changes(repo, &(&current).into(), None, cancel)?;
+                if current.status.is_open() {
+                    review_ranges(api, repo, &current, &mut changes, cancel)?;
+                }
+                Arc::new(changes)
+            }
         },
     };
     Ok(Response::Details(Box::new(current), Box::new(details)))
@@ -1495,6 +1651,10 @@ mod tests {
                     json!({"data":{"repository":{"pullRequest":{"number":7,"state":"OPEN","title":"Updated","baseRefOid":"base","headRefOid":"abc","baseRefName":"main","isDraft":false,"mergeable":"MERGEABLE","comments":{"nodes":[{"author":{"login":"maya"},"body":"ok"}]},"latest":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":[{"name":"CI","conclusion":"SUCCESS"}]}}}}]}}}}})
                 }
             }
+            ("GET", "/repos/org/main/pulls/7/files") => json!([
+                {"filename":"other.rs","patch":"@@ -10 +10 @@\n-x\n+y"},
+                {"filename":"changed.rs","patch":"@@ -3 +3 @@\n-before\n+after"}
+            ]),
             ("PUT", path) => merge_reply(path, &body()),
             ("POST", "/repos/org/main/issues/7/comments") => {
                 assert_eq!(body(), json!({"body":"Hello"}));
@@ -1723,6 +1883,33 @@ mod tests {
     }
 
     #[test]
+    fn github_ranges_follow_git_paths_and_require_the_same_head() {
+        let api = super::Repositories::fixture(OfflineGitHub);
+        let (_dir, mut changes) = local_comparison();
+        let mut pull =
+            super::pull(&serde_json::json!({"number":7,"baseRefOid":"base","headRefOid":"abc"}))
+                .unwrap();
+        let cancel = super::AtomicBool::default();
+        super::review_ranges(&api, "org/main", &pull, &mut changes, &cancel).unwrap();
+        let draft = crate::shell::ReviewDraft::from_lines(
+            "changed.rs",
+            2,
+            4,
+            1,
+            crate::shell::LineOrigin::Review,
+        );
+        assert_eq!(
+            changes.review_ranges[0]
+                .as_ref()
+                .unwrap()
+                .suggestion(&draft),
+            Some((3, 3))
+        );
+        pull.head = "different".into();
+        assert!(super::review_ranges(&api, "org/main", &pull, &mut changes, &cancel).is_err());
+    }
+
+    #[test]
     fn merged_pr_remains_viewable_after_branch_removal() {
         let api = super::Repositories::fixture(OfflineGitHub);
         let (_dir, changes) = local_comparison();
@@ -1906,4 +2093,27 @@ mod tests {
         assert_eq!(key.account_id, "U1");
         assert_eq!(rows[0].commits[0].1, "Fix");
     }
+}
+
+#[test]
+fn inline_threads_keep_the_root_and_skip_outdated_ranges() {
+    let pr = serde_json::json!({"baseRefOid":"base","reviewThreads":{"nodes":[
+        {"id":"thread","viewerCanResolve":true,"path":"f","line":8,"startLine":5,"diffSide":"LEFT","comments":{"nodes":[
+            {"id":"a","author":{"login":"maya"},"body":"Why?"},
+            {"id":"b","author":{"login":"alex"},"body":"Because."}]}},
+        {"path":"f","line":9,"isOutdated":true,"diffSide":"RIGHT","comments":{"nodes":[{"id":"c"}]}}
+    ]}});
+    let comments = inline_comments(&pr);
+    assert_eq!(comments.len(), 2);
+    let reply = &comments[1].1;
+    assert_eq!(reply.reply_to, Some(0));
+    assert!(comments[0].1.can_toggle);
+    assert_eq!(comments[0].1.thread_id, "thread");
+    assert_eq!(reply.author, "@alex");
+    assert_eq!((reply.start_line, reply.end_line), (5, 8));
+    assert!(reply.lines.is_base());
+    assert_eq!(
+        reply.address,
+        crate::symbols::line_note_address(Some("base"), "f", 5, 8)
+    );
 }

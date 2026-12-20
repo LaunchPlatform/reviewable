@@ -30,7 +30,15 @@ While a PR tab is active, **Git** shows the PR commits and changed files. Choose
 
 Reviewable fetches missing PR and base objects through the matching Git remote. Git access must work independently of the GitHub App sign-in. Changed files, diffs, search and navigation read the pinned local Git objects. Review once uses a temporary bare repository. Trusted reviews reuse your repository’s object store and syntax cache. The snapshot skips symlinks, submodules, common build directories and files larger than 1 MB. Search and indexing use text files. If the tree is incomplete or exceeds 20,000 eligible files or 64 MiB, the sidebar reports the limit and keeps local results out of the review.
 
-Click or drag line numbers to open **Ask question** or leave a note. PR notes and drafts stay in memory for the current comparison. They are cleared when you close the app, sign out or revoke trust. For **Review once**, they last only for that visit.
+In the full diff of an open GitHub PR, click or drag line numbers to review a line or range. Select the line link to highlight the range. Type in **Reply to this thread…** to respond. The caret collapses the conversation. **Resolve** and **Reopen** update the thread on GitHub when you have permission. **Comment now** and **Reply now** publish immediately on GitHub. If you have a pending review, submit it before posting a comment or reply directly. **Add to review** or **Shift+Enter** sends the comment to your private pending review on GitHub. The trash icon asks for confirmation if either input contains text.
+
+For lines outside the GitHub diff, Reviewable posts a file comment with the selected code and a link to those lines. It displays that thread inline on the matching revision. Turn this off in **Settings → Pull requests** to require an in-diff selection. [How range correction and file comments work](docs/github.md#comments-outside-the-github-diff).
+
+The PR list shows your pending comment count. Open **Overview** to read all pending comments and replies. With no pending review, choose **Review** beside **Commits**. Choose **Comment**, **Approve**, or **Request changes**, add a summary if required, then choose **Submit review** to publish. If GitHub declines a submission, the text stays available to edit and retry.
+
+In Zen, selecting lines leaves the code in focus. Press Tab for **Ask AI** (preview only), then Tab for **Review comment**. Press Enter to focus the editor if needed.
+
+The diff loads up to 100 threads with up to 100 comments each and displays current line threads. The overview fetches every page of pending comments, including outdated ones. Unsent text stays in memory. Individual commit comparisons, merged PRs and local files are read-only for line reviews.
 
 Click a commit and Shift-click another to compare them. Ctrl/Cmd-click toggles a comparison endpoint. Reopening a PR shows its cached content while Reviewable checks GitHub for updates. Reviewable preloads nearby diffs and syntax colors and keeps recent files and commit comparisons in memory.
 
@@ -43,10 +51,10 @@ Under **Settings → Pull requests**, you can check the cleanup box by default a
 ## Coming soon
 
 - **Explain code.** Deeper help for a selection. Coming soon.
-- **A language model for Ask question, Wait what, and custom skills.** The composer tabs are in the app. They store a note on this machine. Calling a model is coming soon.
+- **Ask AI.** The input is available for preview.
 - **GitLab and Amendable.** Support for additional forges is planned.
 
-This build does not call a language model. Call path and go to definition match identifier names. They are not typechecked. Notes stay on this machine.
+This build does not call a language model. Call path and go to definition match identifier names. They are not typechecked.
 
 ## Sponsor
 

@@ -784,7 +784,7 @@ fn code_drag_keeps_selecting_when_the_pointer_crosses_a_bar() {
 fn a_line_selection_spans_the_pane_not_the_gutter() {
     let pane = egui::Rect::from_min_size(egui::pos2(0.0, 80.0), egui::vec2(800.0, super::ROW_H));
     let text_x = super::GUTTER_W;
-    let band = super::document::note_line_band(pane, text_x);
+    let band = super::document::review_line_band(pane, text_x);
     assert!(
         (band.width() - pane.width()).abs() < 0.5,
         "highlight width {} stopped short of the pane {}",
@@ -796,7 +796,7 @@ fn a_line_selection_spans_the_pane_not_the_gutter() {
     assert!((band.height() - super::ROW_H).abs() < 0.5);
     // A split pane is the row that was passed in, not the other side.
     let right = egui::Rect::from_min_size(egui::pos2(420.0, 80.0), egui::vec2(300.0, super::ROW_H));
-    let right_band = super::document::note_line_band(right, right.left() + super::GUTTER_W);
+    let right_band = super::document::review_line_band(right, right.left() + super::GUTTER_W);
     assert!((right_band.width() - 300.0).abs() < 0.5);
     assert!((right_band.left() - 420.0).abs() < 0.5);
     assert!(right_band.width() > super::GUTTER_W + 40.0);
@@ -812,7 +812,7 @@ fn a_three_line_selection_is_full_rows_without_a_gap() {
                 egui::pos2(16.0, 40.0 + f32::from(index) * super::ROW_H),
                 egui::vec2(width, super::ROW_H),
             );
-            super::document::note_line_band(row, text_x)
+            super::document::review_line_band(row, text_x)
         })
         .collect();
     for band in &bands {
@@ -1066,7 +1066,6 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
     let tab_id = app.tabs.active().id;
     let hunk_at = app.hunk_at;
     let hunk_index = app.hunk_index;
-    let note_count = app.notes.len();
     let ratio = app.split_ratio;
     super::paint_center(
         ui,
@@ -1091,18 +1090,19 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
             gutter_span,
             hunk_at,
             hunk_index,
-            note_count,
             search: &mut app.search,
             find_active: None,
             open_deletion: &mut app.open_deletion,
             deletion_popup: &mut app.deletion_popup,
-            notes: crate::ui::notes::NoteUi {
-                notes: &mut app.notes,
+            review: crate::ui::review::ReviewUi {
+                threads: &mut crate::ui::review::Threads::default(),
+                mapped: None,
+                avatar: &|_| None,
+                comments: &app.comments,
                 draft: &mut app.draft,
-                edit_id: &mut app.note_edit_id,
-                draft_scroll: &mut app.note_flags.draft_scroll,
-                draft_focus: &mut app.note_flags.draft_focus,
-                open_list: &mut app.note_flags.open,
+                edit_id: &mut app.review_edit_id,
+                draft_scroll: &mut app.review_flags.draft_scroll,
+                draft_focus: &mut app.review_flags.draft_focus,
             },
             hover_bar: app.hover.as_ref().and_then(|hover| hover.bar),
             chrome: super::CenterChrome::Full,
@@ -1141,17 +1141,17 @@ fn run_code_frame(
         events,
         ..Default::default()
     };
-    let mut notes_rect = None;
+    let mut button_rect = None;
     let output = ctx.run_ui(input, |ui| {
         ui.ctx().set_visuals(egui::Visuals::dark());
         app.begin_frame_selection(ui.ctx());
-        let notes = ui.button("Notes");
-        notes_rect = Some(notes.rect);
+        let comments = ui.button("Files");
+        button_rect = Some(comments.rect);
         paint_open_file(app, ui);
         app.finish_frame_selection(ui.ctx());
     });
     output.drop_without_applying_deltas();
-    notes_rect.expect("notes button")
+    button_rect.expect("comments button")
 }
 
 #[test]
@@ -1221,19 +1221,19 @@ fn dragging_the_gutter_opens_a_note_draft() {
 fn scrollbar_and_nav_presses_do_not_select_text_or_open_a_note() {
     let mut app = open_file_app();
     let ctx = egui::Context::default();
-    let notes = run_code_frame(&mut app, &ctx, 0.1, None, None);
+    let comments = run_code_frame(&mut app, &ctx, 0.1, None, None);
     let viewport = app.code.viewport.expect("code viewport");
     assert!(
-        notes.bottom() <= viewport.top() + 1.0,
+        comments.bottom() <= viewport.top() + 1.0,
         "the nav button must sit outside the code rows"
     );
-    let notes_at = notes.center();
-    run_code_frame(&mut app, &ctx, 0.2, Some(notes_at), None);
-    run_code_frame(&mut app, &ctx, 0.3, Some(notes_at), Some(true));
-    let notes = run_code_frame(&mut app, &ctx, 0.4, Some(notes_at), Some(false));
+    let button_at = comments.center();
+    run_code_frame(&mut app, &ctx, 0.2, Some(button_at), None);
+    run_code_frame(&mut app, &ctx, 0.3, Some(button_at), Some(true));
+    let comments = run_code_frame(&mut app, &ctx, 0.4, Some(button_at), Some(false));
     assert!(
-        notes.contains(notes_at),
-        "release missed the nav button at {notes_at:?}"
+        comments.contains(button_at),
+        "release missed the nav button at {button_at:?}"
     );
     assert!(
         app.code.selection.is_none(),
@@ -2211,12 +2211,10 @@ fn paint_marked_row(
     index: Option<&crate::symbols::SymbolIndex>,
 ) {
     let mut code = crate::ui::CodeState::default();
-    let mut notes = Vec::new();
     let mut draft = None;
     let mut edit_id = None;
     let mut draft_scroll = false;
     let mut draft_focus = false;
-    let mut open_list = false;
     let mut find_frame = None;
     let mut open_deletion = None;
     let mut deletion_popup = None;
@@ -2248,13 +2246,15 @@ fn paint_marked_row(
         gutter_extra: 0.0,
         open_deletion: &mut open_deletion,
         deletion_popup: &mut deletion_popup,
-        notes: crate::ui::notes::NoteUi {
-            notes: &mut notes,
+        review: crate::ui::review::ReviewUi {
+            threads: &mut crate::ui::review::Threads::default(),
+            mapped: None,
+            avatar: &|_| None,
+            comments: &[],
             draft: &mut draft,
             edit_id: &mut edit_id,
             draft_scroll: &mut draft_scroll,
             draft_focus: &mut draft_focus,
-            open_list: &mut open_list,
         },
         hover_bar: None,
         find_bar: None,
@@ -2575,7 +2575,7 @@ fn diff_cache_matches_fresh_models_and_viewer_layout_reuses_cache_across_frames(
     assert!(std::sync::Arc::ptr_eq(&split, &split_again));
 
     // Adding a note on the file invalidates the layout cache.
-    app.notes
+    app.comments
         .push(crate::ui::fixtures::note("src/demo.rs", 1, 1, "check this"));
     paint(&mut app);
     let with_note = std::sync::Arc::clone(&app.code.viewer_layout.as_ref().expect("cached").layout);
@@ -2701,12 +2701,10 @@ fn paint_with_pulse(
     line_side: Option<u8>,
 ) {
     let mut code = crate::ui::CodeState::default();
-    let mut notes = Vec::new();
     let mut draft = None;
     let mut edit_id = None;
     let mut draft_scroll = false;
     let mut draft_focus = false;
-    let mut open_list = false;
     let mut find_frame = None;
     let mut open_deletion = None;
     let mut deletion_popup = None;
@@ -2738,13 +2736,15 @@ fn paint_with_pulse(
         gutter_extra: 0.0,
         open_deletion: &mut open_deletion,
         deletion_popup: &mut deletion_popup,
-        notes: crate::ui::notes::NoteUi {
-            notes: &mut notes,
+        review: crate::ui::review::ReviewUi {
+            threads: &mut crate::ui::review::Threads::default(),
+            mapped: None,
+            avatar: &|_| None,
+            comments: &[],
             draft: &mut draft,
             edit_id: &mut edit_id,
             draft_scroll: &mut draft_scroll,
             draft_focus: &mut draft_focus,
-            open_list: &mut open_list,
         },
         hover_bar: None,
         find_bar: None,
@@ -2893,7 +2893,6 @@ fn paint_center_cmds(
 
             let tab_id = app.tabs.active().id;
             let hunk_at = app.hunk_at;
-            let note_count = app.notes.len();
             let ratio = app.split_ratio;
             super::paint_center(
                 ui,
@@ -2918,18 +2917,19 @@ fn paint_center_cmds(
                     gutter_span: None,
                     hunk_at,
                     hunk_index: app.hunk_index,
-                    note_count,
                     search: &mut app.search,
                     find_active: None,
                     open_deletion: &mut app.open_deletion,
                     deletion_popup: &mut app.deletion_popup,
-                    notes: crate::ui::notes::NoteUi {
-                        notes: &mut app.notes,
+                    review: crate::ui::review::ReviewUi {
+                        threads: &mut crate::ui::review::Threads::default(),
+                        mapped: None,
+                        avatar: &|_| None,
+                        comments: &app.comments,
                         draft: &mut app.draft,
-                        edit_id: &mut app.note_edit_id,
-                        draft_scroll: &mut app.note_flags.draft_scroll,
-                        draft_focus: &mut app.note_flags.draft_focus,
-                        open_list: &mut app.note_flags.open,
+                        edit_id: &mut app.review_edit_id,
+                        draft_scroll: &mut app.review_flags.draft_scroll,
+                        draft_focus: &mut app.review_flags.draft_focus,
                     },
                     hover_bar: None,
                     chrome: super::CenterChrome::Full,
@@ -3042,19 +3042,20 @@ fn minimap_renders_next_to_scrollbar_and_clicking_hunk_jumps_in_unified_and_spli
 }
 
 #[test]
-fn inline_notes_keep_minimap_viewport_and_scrub_aligned_with_code_rows() {
+fn inline_comments_keep_minimap_viewport_and_scrub_aligned_with_code_rows() {
     let total_rows = 100usize;
     let mapped = crate::ui::viewer::map_file(total_rows);
     let attachments = vec![crate::ui::viewer::LineAttachment {
         side: 0,
         end_line: 10,
-        file_level: false,
+
         lines: crate::shell::LineOrigin::Review,
         order: 0,
         key: 1,
         editing: false,
+        collapsed: false,
+        reply_box: false,
         body_lines: 40,
-        question: false,
     }];
     let layout = crate::ui::viewer::layout_document(
         &mapped,

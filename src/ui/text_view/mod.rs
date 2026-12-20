@@ -19,9 +19,9 @@ use deletions::paint_deletion_marks;
 use deletions::show_deletion_frame;
 use document::code_row_fraction_at_y;
 use document::draft_target;
-use document::note_layout;
 use document::paint_block_strip;
-use document::paint_loose_notes;
+use document::review_layout;
+
 use document::remember_scroll;
 use document::scroll_document;
 use pointer::PointerFrame;
@@ -37,7 +37,7 @@ mod idents;
 mod input;
 mod patch;
 mod pointer;
-pub(super) use patch::PatchState;
+pub(super) use patch::{PatchState, ReviewAccess};
 mod row;
 mod scroll;
 pub(super) use scroll::ScrollInput;
@@ -173,7 +173,7 @@ pub(super) struct PaintEnv<'a> {
     gutter_extra: f32,
     open_deletion: &'a mut Option<usize>,
     deletion_popup: &'a mut Option<egui::Rect>,
-    notes: super::notes::NoteUi<'a>,
+    review: super::review::ReviewUi<'a>,
     /// Hover toolbar from the previous frame. A wheel over it still scrolls the code.
     hover_bar: Option<egui::Rect>,
     /// Find bar painted this frame. Pins start below it.
@@ -192,7 +192,7 @@ pub(super) struct PaintEnv<'a> {
 /// Chrome above the code rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(super) enum CenterChrome {
-    /// Path, view buttons, and notes.
+    /// Path, view buttons, and comments.
     Full,
     /// Remote changes have their own revision state.
     #[default]
@@ -223,12 +223,11 @@ pub(super) struct CenterPaint<'a> {
     pub(super) gutter_span: Option<(u8, u32, u32)>,
     pub(super) hunk_at: u32,
     pub(super) hunk_index: Option<usize>,
-    pub(super) note_count: usize,
     pub(super) search: &'a mut super::app::find_bar::DocumentFind,
     pub(super) find_active: Option<usize>,
     pub(super) open_deletion: &'a mut Option<usize>,
     pub(super) deletion_popup: &'a mut Option<egui::Rect>,
-    pub(super) notes: super::notes::NoteUi<'a>,
+    pub(super) review: super::review::ReviewUi<'a>,
     /// Hover toolbar rect. The wheel over it belongs to the code scroll.
     pub(super) hover_bar: Option<egui::Rect>,
     pub(super) chrome: CenterChrome,
@@ -254,16 +253,11 @@ fn paint_center_header(
     center: &Center,
     mode: &mut DiffMode,
     chrome: CenterChrome,
-    note_count: usize,
-    cmds: &mut Vec<Cmd>,
 ) {
     ui.horizontal_wrapped(|ui| match center {
         Center::Diff { path, .. } if chrome == CenterChrome::ReviewFile => {
             ui.monospace(path);
             ui.label("Read only");
-            if ui.button("Note on this file").clicked() {
-                cmds.push(Cmd::FileNote);
-            }
         }
         Center::Diff { path, fallback, .. } => {
             ui.monospace(path);
@@ -273,9 +267,6 @@ fn paint_center_header(
             }
             ui.selectable_value(mode, DiffMode::Unified, "Unified");
             ui.selectable_value(mode, DiffMode::Split, "Split");
-            if ui.button("Note on this file").clicked() {
-                cmds.push(Cmd::FileNote);
-            }
         }
         Center::File {
             path, truncated, ..
@@ -285,17 +276,11 @@ fn paint_center_header(
             if *truncated {
                 ui.label("Showing the first 1 MB.");
             }
-            if ui.button("Note on this file").clicked() {
-                cmds.push(Cmd::FileNote);
-            }
         }
         Center::None => {
             ui.label("No file selected");
         }
     });
-    if ui.button(format!("Notes ({note_count})")).clicked() {
-        cmds.push(Cmd::ToggleNotes);
-    }
 }
 
 fn paint_center_body(
@@ -328,7 +313,7 @@ fn paint_center_body(
                 env.code.viewport = None;
                 env.code.sticky_rects = sticky::no_pins();
                 ui.label(message);
-                paint_loose_notes(ui, *id, path, env);
+
                 return None;
             }
             if env.chrome != CenterChrome::Code
@@ -434,15 +419,15 @@ fn paint_document(
         search,
         open_deletion,
         deletion_popup,
-        notes,
+        review,
         chrome,
         ..
     } = view;
     let prior_viewport = code.viewport;
-    *notes.edit_id = None;
     if deletion_popup.is_none() || open_deletion.is_none() {
         code.deletion_selection = None;
     }
+    *review.edit_id = None;
     *deletion_popup = None;
     search.find_frame = None;
     clear_row_geometry(code);
@@ -452,7 +437,7 @@ fn paint_document(
     let paint_mode = code.begin_layout(ui.ctx(), *view.mode);
     let reveal = code.split_reveal.shown();
     if chrome != CenterChrome::Code {
-        paint_center_header(ui, center, view.mode, chrome, view.note_count, cmds);
+        paint_center_header(ui, center, view.mode, chrome);
     }
     reset_code_for_view(code, document_key(center, paint_mode), open_deletion);
     let (active_hunk_line, hunk_flash) = code.prepare_minimap(ui, center, highlights, paint_mode);
@@ -500,7 +485,7 @@ fn paint_document(
         gutter_extra: 0.0,
         open_deletion,
         deletion_popup,
-        notes,
+        review,
         hover_bar: view.hover_bar,
         find_bar: search.find.bar_rect(),
         prior_viewport,
@@ -998,7 +983,7 @@ pub(super) fn show_diff(
     let salt = format!("diff:{}:{path}:{split}", env.tab_id);
     let (full_rect, code_rect, map_rect, lines) =
         diff_code_rects(ui, env, diff_layout, parsed, cache);
-    let layout = note_layout(center_id, layout_kind, path, mapped, lines, env);
+    let layout = review_layout(center_id, layout_kind, path, mapped, lines, env);
     let scroll = env.scroll;
     let scroll_target = draft_target(&layout, env);
     let minimap_scroll = env.code.pending_minimap_scroll.take();
@@ -1217,7 +1202,7 @@ pub(super) fn show_file(
         split_code_and_minimap(available, map_w)
     };
     env.wrap = file_wrap(ui, env.line_wrap, code_rect.width());
-    let layout = note_layout(
+    let layout = review_layout(
         center_id,
         super::LayoutKind::File,
         path,

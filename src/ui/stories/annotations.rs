@@ -2,34 +2,14 @@
 
 use super::{Story, StoryState};
 use crate::ui::kit;
-use egui::{Align, Align2, Color32, FontId, Frame, Layout, RichText, Stroke, Ui, vec2};
+use egui::{Align, Align2, Color32, FontId, Layout, RichText, Stroke, Ui, vec2};
 
 mod diagrams;
 mod review;
 
-fn accent(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(143, 195, 255)
-    } else {
-        Color32::from_rgb(22, 85, 164)
-    }
-}
-
-fn green(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(113, 221, 185)
-    } else {
-        Color32::from_rgb(11, 110, 83)
-    }
-}
-
-fn red(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(255, 160, 156)
-    } else {
-        Color32::from_rgb(168, 50, 54)
-    }
-}
+use crate::ui::review::thread::{
+    Anchor, Readiness, accent, card, collapse_button, composer, green, icon_label, primary, red,
+};
 
 const MODELS: [&str; 3] = ["Claude Sonnet 4", "GPT-5", "Gemini 2.5 Pro"];
 const GROUP: &str = "Code annotations";
@@ -38,7 +18,7 @@ pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
             group: GROUP,
-            name: "Ask agent",
+            name: "Ask AI",
             make: || Box::new(Example::new(Format::Input(Intent::Ask))),
         },
         Story {
@@ -160,6 +140,7 @@ struct Turn {
 
 struct Example {
     format: Format,
+    input: Option<crate::shell::ReviewDraft>,
     view: View,
     diagrams: diagrams::Views,
     conversations: std::collections::HashMap<Target, Conversation>,
@@ -219,29 +200,19 @@ impl View {
             Source::GitHub => ("github-logo", "GitHub", "Review"),
             Source::GitLab => ("gitlab-logo", "GitLab", "Review"),
         };
-        ui.label(icon_label(ui, icon, name, ui.visuals().strong_text_color()));
-        ui.label(kind);
+        crate::ui::review::thread::provider(ui, icon, name, kind);
         self.line_label(ui, target, start);
     }
 
     fn line_label(&mut self, ui: &mut Ui, target: Target, start: u8) {
         let number = target.line;
-        let (label, color) = match (target.side, number) {
-            (Side::Deleted, 42 | 43) => (format!("Deleted line {number}"), red(ui)),
-            (Side::Added, 42 | 43) if start < number => {
-                (format!("Added lines {start}–{number}"), green(ui))
-            }
-            (Side::Added, 42 | 43) => (format!("Added line {number}"), green(ui)),
-            (Side::Deleted, _) => (format!("Original line {number}"), accent(ui)),
-            (Side::Added, _) => (format!("Line {number}"), accent(ui)),
+        let anchor = match (target.side, number) {
+            (Side::Deleted, 42 | 43) => Anchor::Deleted,
+            (Side::Added, 42 | 43) => Anchor::Added,
+            (Side::Deleted, _) => Anchor::Original,
+            (Side::Added, _) => Anchor::Review,
         };
-        let label = RichText::new(label).color(color).strong();
-        let hint = match target.side {
-            Side::Deleted => "Show original line in Split",
-            Side::Added if start < number => "Highlight added lines",
-            Side::Added => "Highlight review line",
-        };
-        if ui.link(label).on_hover_text(hint).clicked() {
+        if anchor.link(ui, u32::from(start), u32::from(number)) {
             self.reveal = Some((start, target));
         }
     }
@@ -295,6 +266,22 @@ impl Example {
 
     fn new(format: Format) -> Self {
         Self {
+            input: if let Format::Input(intent) = format {
+                let mut draft = crate::shell::ReviewDraft::from_lines(
+                    "src/cache.rs",
+                    42,
+                    REVIEW.line.into(),
+                    1,
+                    crate::shell::LineOrigin::Review,
+                );
+                draft.delivery = crate::shell::Delivery::Ready;
+                if intent == Intent::Ask {
+                    draft.mode = crate::shell::ComposerMode::Ask;
+                }
+                Some(draft)
+            } else {
+                None
+            },
             format,
             view: View::default(),
             diagrams: diagrams::Views::default(),
@@ -328,81 +315,6 @@ impl Conversation {
             },
         });
     }
-}
-
-fn icon_label(ui: &Ui, name: &str, label: &str, color: Color32) -> egui::WidgetText {
-    if let Some((glyph, font)) = kit::phosphor_icon(name) {
-        let mut job = kit::icon_label(ui, glyph, font, color, label);
-        for section in &mut job.sections {
-            section.format.color = color;
-        }
-        job.into()
-    } else {
-        RichText::new(label).color(color).into()
-    }
-}
-
-fn card(ui: &Ui) -> Frame {
-    Frame::new()
-        .fill(ui.visuals().window_fill())
-        .stroke(Stroke::new(1., accent(ui).gamma_multiply(0.55)))
-        .corner_radius(5)
-        .inner_margin(10)
-}
-
-fn collapse_button(ui: &mut Ui, collapsed: &mut bool) {
-    let (icon, tip) = if *collapsed {
-        ("caret-right", "Expand thread")
-    } else {
-        ("caret-down", "Collapse thread")
-    };
-    if kit::icon_button(ui, icon, tip).clicked() {
-        *collapsed = !*collapsed;
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Readiness {
-    Empty,
-    Ready,
-}
-
-fn primary(ui: &mut Ui, icon: &str, label: &str, ready: Readiness) -> bool {
-    let button = egui::Button::new(icon_label(ui, icon, label, ui.visuals().extreme_bg_color))
-        .min_size(vec2(84., 26.))
-        .fill(accent(ui));
-    ui.add_enabled(matches!(ready, Readiness::Ready), button)
-        .clicked()
-}
-
-// Keep the model and actions inside the same border as the editable text.
-fn composer<R>(
-    ui: &mut Ui,
-    draft: &mut String,
-    hint: &str,
-    actions: impl FnOnce(&mut Ui, Readiness) -> R,
-) -> (egui::Response, R) {
-    Frame::new()
-        .fill(ui.visuals().text_edit_bg_color())
-        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-        .corner_radius(6)
-        .inner_margin(8)
-        .show(ui, |ui| {
-            let edit = ui.add(
-                egui::TextEdit::multiline(draft)
-                    .hint_text(hint)
-                    .frame(Frame::NONE)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(2),
-            );
-            let ready = if draft.trim().is_empty() {
-                Readiness::Empty
-            } else {
-                Readiness::Ready
-            };
-            (edit, ui.horizontal(|ui| actions(ui, ready)).inner)
-        })
-        .inner
 }
 
 impl StoryState for Example {
@@ -577,43 +489,26 @@ fn code_line(ui: &mut Ui, number: u8, code: &str, highlight: Option<Color32>) ->
 
 impl Example {
     fn annotation(&mut self, ui: &mut Ui, target: Target, start: u8) {
-        let Format::Input(intent) = &mut self.format else {
+        if !matches!(self.format, Format::Input(_)) {
             self.existing_annotation(ui, target, start);
             return;
-        };
-        card(ui).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 7.;
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(
-                    intent,
-                    Intent::Ask,
-                    icon_label(ui, "sparkle", "Ask agent", ui.visuals().strong_text_color()),
-                );
-                ui.selectable_value(
-                    intent,
-                    Intent::Comment,
-                    icon_label(
+        }
+        if let Some(draft) = &mut self.input {
+            let action = card(ui)
+                .show(ui, |ui| {
+                    crate::ui::review::composer(
                         ui,
-                        "chat-circle",
-                        "Review comment",
-                        ui.visuals().strong_text_color(),
-                    ),
-                );
-                ui.separator();
-                self.view.line_label(ui, target, start);
-            });
-            // Preview the initial input only. Neither action sends anything.
-            match intent {
-                Intent::Ask => {
-                    self.conversations.entry(target).or_default().agent_input(
-                        ui,
-                        "Ask about the selected lines…",
-                        "Ask",
-                    );
-                }
-                Intent::Comment => self.review.comment_input(ui, target),
+                        draft,
+                        &mut false,
+                        &mut None,
+                        crate::ui::review::RangeStatus::Inline,
+                    )
+                })
+                .inner;
+            if action.is_some() {
+                self.input = None;
             }
-        });
+        }
     }
 
     fn existing_annotation(&mut self, ui: &mut Ui, target: Target, start: u8) {

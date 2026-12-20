@@ -9,7 +9,6 @@ use crate::ui::command_panel::CommandPanelProps;
 use crate::ui::command_panel::CommandPanelReport;
 use crate::ui::command_panel::CommandPanelState;
 use crate::ui::command_panel::FileMark;
-use crate::ui::command_panel::NotesGate;
 use crate::ui::command_panel::PanelDiff;
 use crate::ui::command_panel::PanelFile;
 use crate::ui::command_panel::PanelMode;
@@ -173,7 +172,6 @@ impl StoryState for Fixture {
         let gates = CommandGates {
             session: self.session,
             zen: ZenGate::Off,
-            notes: NotesGate::Closed,
             wrap: WrapGate::Scroll,
             tabs: self.tabs,
         };

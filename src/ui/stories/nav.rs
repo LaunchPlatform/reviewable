@@ -72,7 +72,7 @@ pub(super) fn stories() -> Vec<Story> {
                     NavLevel::File,
                     TargetView::Branches,
                     FileView::Unified,
-                    SelectionAction::Comment,
+                    SelectionAction::Review,
                 ))
             },
         },
@@ -84,7 +84,7 @@ pub(super) fn stories() -> Vec<Story> {
                     NavLevel::Hunk,
                     TargetView::Branches,
                     FileView::Unified,
-                    SelectionAction::Comment,
+                    SelectionAction::Review,
                 ))
             },
         },
@@ -96,7 +96,7 @@ pub(super) fn stories() -> Vec<Story> {
                     NavLevel::Hunk,
                     TargetView::Branches,
                     FileView::SplitRight,
-                    SelectionAction::Comment,
+                    SelectionAction::Review,
                 ))
             },
         },
@@ -108,7 +108,7 @@ pub(super) fn stories() -> Vec<Story> {
                     NavLevel::Line,
                     TargetView::Branches,
                     FileView::SplitLeft,
-                    SelectionAction::AskQuestion,
+                    SelectionAction::Ask,
                 );
                 fixture.nav.set_visual_range_for_story(12, 18);
                 Box::new(fixture)
@@ -122,7 +122,7 @@ pub(super) fn stories() -> Vec<Story> {
                     NavLevel::Selection,
                     TargetView::Branches,
                     FileView::SplitRight,
-                    SelectionAction::WaitWhat,
+                    SelectionAction::Idle,
                 );
                 fixture.nav.set_visual_range_for_story(12, 18);
                 Box::new(fixture)
@@ -136,7 +136,7 @@ pub(super) fn stories() -> Vec<Story> {
                     NavLevel::Target,
                     TargetView::Commits,
                     FileView::Unified,
-                    SelectionAction::Comment,
+                    SelectionAction::Review,
                 ))
             },
         },

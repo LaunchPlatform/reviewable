@@ -35,7 +35,7 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Squash with branch cleanup",
             make: || {
                 let mut state = State::sample();
-                state.sync_merge_settings(&crate::settings::UserSettings {
+                state.sync_pull_settings(&crate::settings::UserSettings {
                     delete_branch_after_merge: true,
                     delete_local_branch: true,
                     ..Default::default()
@@ -51,6 +51,11 @@ pub(super) fn stories() -> Vec<Story> {
             group: "Pull requests",
             name: "Checked out branch cleanup",
             make: || Box::new(Fixture(State::cleanup_sample(), Layout::Page)),
+        },
+        Story {
+            group: "Pull requests",
+            name: "Pending GitHub review",
+            make: || Box::new(Fixture(State::review_sample(), Layout::Workspace)),
         },
         Story {
             group: "Pull requests",

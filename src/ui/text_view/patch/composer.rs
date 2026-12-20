@@ -1,43 +1,112 @@
-//! Local review notes belong to the PR and exact comparison that supplied the lines.
+//! GitHub comments belong to the PR and exact comparison that supplied the lines.
 use super::{DiffMode, PatchState};
-use crate::shell::{LineOrigin, Note, NoteDraft};
-use crate::ui::{
-    Cmd, GutterDrag, NoteFlags,
-    notes::{NoteUi, NotesEvent},
-};
+use crate::shell::{LineOrigin, ReviewComment, ReviewDraft};
+use crate::ui::{GutterDrag, ReviewFlags, review::ReviewUi};
 
 #[derive(Default)]
 pub(super) struct Book {
-    notes: Vec<Note>,
+    pub(super) threads: crate::ui::review::Threads,
+    pub(super) comments: Vec<ReviewComment>,
+    upstream: std::collections::HashMap<String, usize>,
     owner: Option<crate::settings::PrAuthor>,
-    parked: std::collections::HashMap<String, NoteDraft>,
-    pub(super) draft: Option<NoteDraft>,
+    parked: std::collections::HashMap<String, ReviewDraft>,
+    pub(super) draft: Option<ReviewDraft>,
     edit_id: Option<egui::Id>,
-    flags: NoteFlags,
+    flags: ReviewFlags,
 }
 
 pub(super) struct Source<'a> {
     pub path: &'a str,
     pub before: &'a str,
     pub base: &'a str,
-    pub deleted: bool,
+
     pub head: &'a str,
 }
 
 impl Book {
-    pub(super) fn ui(&mut self) -> NoteUi<'_> {
-        NoteUi {
-            notes: &mut self.notes,
+    pub(super) fn annotation_jump(&mut self) -> Option<super::Jump> {
+        let comment = self.comments.get(self.threads.jump.take()?)?;
+        Some(super::Jump {
+            pane: if comment.lines.is_base() {
+                super::ExplainPane::Before
+            } else {
+                super::ExplainPane::Current
+            },
+            line: comment.start_line,
+            span: None,
+        })
+    }
+    pub(super) fn set_delivery(&mut self, access: super::ReviewAccess) {
+        self.threads.read_only = access == super::ReviewAccess::ReadOnly;
+        if let Some(draft) = &mut self.draft {
+            if access == super::ReviewAccess::ReadOnly {
+                draft.delivery = crate::shell::Delivery::Unavailable;
+            } else if draft.delivery == crate::shell::Delivery::Unavailable {
+                draft.delivery = crate::shell::Delivery::Ready;
+            }
+        }
+    }
+
+    pub(super) fn start_visual(&mut self) {
+        if let Some(d) = &mut self.draft
+            && !d.has_text()
+        {
+            d.source = crate::shell::DraftSource::Zen;
+            d.mode = crate::shell::ComposerMode::Idle;
+            self.flags.draft_focus = false;
+        }
+    }
+
+    fn shortcut(&mut self, key: crate::ui::nav::NavKey) -> bool {
+        use crate::shell::{ComposerMode, DraftSource};
+        use crate::ui::nav::{NavKey, ViewStep};
+        let Some(d) = self.draft.as_mut().filter(|d| d.source == DraftSource::Zen) else {
+            return false;
+        };
+        if d.delivery == crate::shell::Delivery::Sending {
+            return true;
+        }
+        match key {
+            NavKey::Tab | NavKey::ShiftTab => {
+                d.mode = d.mode.step(if key == NavKey::Tab {
+                    ViewStep::Next
+                } else {
+                    ViewStep::Prev
+                });
+                if d.mode == ComposerMode::Idle && d.has_text() {
+                    d.mode = if key == NavKey::Tab {
+                        ComposerMode::Ask
+                    } else {
+                        ComposerMode::Review
+                    };
+                }
+                self.flags.draft_focus = d.mode != ComposerMode::Idle;
+                self.flags.draft_scroll = true;
+            }
+            NavKey::Enter if d.mode != ComposerMode::Idle => self.flags.draft_focus = true,
+            NavKey::Escape if !d.has_text() => self.draft = None,
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn ui<'a>(
+        &'a mut self,
+        mapped: &'a crate::ui::viewer::MappedRows,
+        avatar: &'a dyn Fn(&str) -> Option<egui::TextureId>,
+    ) -> ReviewUi<'a> {
+        ReviewUi {
+            threads: &mut self.threads,
+            mapped: Some(mapped),
+            avatar,
+            comments: &self.comments,
             draft: &mut self.draft,
             edit_id: &mut self.edit_id,
             draft_scroll: &mut self.flags.draft_scroll,
             draft_focus: &mut self.flags.draft_focus,
-            open_list: &mut self.flags.open,
         }
     }
-    pub(super) fn count(&self) -> usize {
-        self.notes.len()
-    }
+
     pub(super) fn span(
         &self,
         path: &str,
@@ -48,10 +117,17 @@ impl Book {
             let (a, b) = crate::shell::ordered_lines(drag.anchor, drag.head);
             return Some((drag.side, a, b));
         }
-        let draft = self
-            .draft
-            .as_ref()
-            .filter(|d| !d.file_level && d.path == path)?;
+        let Some(draft) = self.draft.as_ref().filter(|d| d.path == path) else {
+            let c = self
+                .comments
+                .get(self.threads.highlight?)
+                .filter(|c| c.path == path)?;
+            return Some((
+                if mode == DiffMode::Unified { 0 } else { c.side },
+                c.start_line,
+                c.end_line,
+            ));
+        };
         if mode == DiffMode::Unified && draft.lines.is_base() {
             return None;
         }
@@ -69,24 +145,32 @@ impl Book {
         drag: Option<GutterDrag>,
         source: &Source<'_>,
         mode: DiffMode,
+        zen: crate::ui::NavMode,
     ) -> Option<(u8, u32, u32)> {
-        self.select(drag, source, mode);
+        self.select(drag, source, mode, zen);
         let visual = nav
             .visual_line_range()
             .map(|(a, b)| (nav.file_view().active_side(), a, b));
         if let Some(action) = compose.take()
             && let Some((side, anchor, head)) = visual
         {
-            self.select(Some(GutterDrag { anchor, head, side }), source, mode);
+            self.select(Some(GutterDrag { anchor, head, side }), source, mode, zen);
             if let Some(draft) = &mut self.draft {
-                draft.set_mode(action);
+                draft.mode = action;
+                self.flags.draft_focus = action != crate::shell::ComposerMode::Idle;
             }
             nav.clear_visual_lines();
         }
         visual
     }
 
-    pub(super) fn select(&mut self, drag: Option<GutterDrag>, source: &Source<'_>, mode: DiffMode) {
+    pub(super) fn select(
+        &mut self,
+        drag: Option<GutterDrag>,
+        source: &Source<'_>,
+        mode: DiffMode,
+        nav: crate::ui::NavMode,
+    ) {
         if self.draft.as_ref().is_some_and(|d| d.path != source.path)
             && let Some(draft) = self.draft.take()
         {
@@ -97,14 +181,35 @@ impl Book {
         if self.draft.is_none() {
             self.draft = self.parked.remove(source.path);
         }
+        if nav == crate::ui::NavMode::Off
+            && let Some(d) = &mut self.draft
+        {
+            if d.mode == crate::shell::ComposerMode::Idle {
+                self.draft = None;
+            } else {
+                d.source = crate::shell::DraftSource::Pointer;
+            }
+        }
         if let Some(drag) = drag {
+            self.threads.highlight = None;
+            let retry = self.draft.take_if(|d| {
+                d.reply_to.is_none()
+                    && (matches!(d.delivery, crate::shell::Delivery::Failed(_))
+                        || (self.threads.range_status == crate::ui::review::RangeStatus::Outside
+                            && d.delivery == crate::shell::Delivery::Ready))
+            });
+            if self.draft.as_ref().is_some_and(ReviewDraft::has_text) {
+                self.flags.draft_scroll = true;
+                self.flags.draft_focus = true;
+                return;
+            }
             let origin = if mode == DiffMode::Split && drag.side == 0 {
                 LineOrigin::Base
             } else {
                 LineOrigin::Review
             };
             self.open(
-                NoteDraft::from_lines(
+                ReviewDraft::from_lines(
                     source.path,
                     drag.anchor,
                     drag.head,
@@ -113,13 +218,21 @@ impl Book {
                 ),
                 source,
             );
+            if let (Some(prior), Some(d)) = (retry, self.draft.as_mut()) {
+                d.mode = prior.mode;
+                d.body = prior.body;
+                d.question = prior.question;
+                d.editor = prior.editor;
+                d.source = prior.source;
+                d.delivery = crate::shell::Delivery::Ready;
+            }
+            if nav == crate::ui::NavMode::Zen {
+                self.start_visual();
+            }
         }
     }
 
-    fn open(&mut self, mut draft: NoteDraft, source: &Source<'_>) {
-        if draft.file_level && source.deleted {
-            draft.lines = LineOrigin::Base;
-        }
+    fn open(&mut self, mut draft: ReviewDraft, source: &Source<'_>) {
         let (oid, path) = if draft.lines.is_base() {
             (source.base, source.before)
         } else {
@@ -131,29 +244,192 @@ impl Book {
         self.flags.draft_scroll = true;
         self.flags.draft_focus = true;
     }
-    pub(super) fn finish(&mut self, ui: &egui::Ui, source: &Source<'_>, cmds: &[Cmd]) {
-        for cmd in cmds {
-            match cmd {
-                Cmd::FileNote => self.open(NoteDraft::on_file(source.path), source),
-                Cmd::ToggleNotes => self.flags.open = !self.flags.open,
-                _ => continue,
-            }
-            ui.ctx().request_repaint();
-        }
-        if self.flags.open {
-            for event in crate::ui::notes::notes_window(ui, &self.notes) {
-                match event {
-                    NotesEvent::Close => self.flags.open = false,
-                    NotesEvent::MarkSubmitted(i) => {
-                        crate::shell::mark_submitted_on_this_machine(&mut self.notes[i]);
-                    }
-                }
-            }
-        }
-    }
 }
 
 impl PatchState {
+    // Keep reply drafts attached across refreshes even if GitHub
+    // changes the order of threads. Retire missing slots without renumbering.
+    pub(in crate::ui) fn update_threads(
+        &mut self,
+        pull: u64,
+        base: &str,
+        head: &str,
+        incoming: Vec<(String, ReviewComment)>,
+    ) {
+        let book = self
+            .books
+            .entry((pull, base.into(), head.into()))
+            .or_default();
+        let mut positions = Vec::with_capacity(incoming.len());
+        for &index in book.upstream.values() {
+            book.comments[index].path.clear();
+            book.comments[index].body.clear();
+        }
+        for (id, mut comment) in incoming {
+            comment.reply_to = comment.reply_to.and_then(|i| positions.get(i).copied());
+            let index = *book.upstream.entry(id).or_insert(book.comments.len());
+            if comment.reply_to.is_none()
+                && book
+                    .comments
+                    .get(index)
+                    .is_none_or(|old| old.resolved != comment.resolved)
+            {
+                if comment.resolved {
+                    book.threads.collapsed.insert(index);
+                } else {
+                    book.threads.collapsed.remove(&index);
+                }
+            }
+            if index == book.comments.len() {
+                book.comments.push(comment);
+            } else {
+                book.comments[index] = comment;
+            }
+            positions.push(index);
+        }
+    }
+
+    pub(in crate::ui) fn review_suggestion(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+        before: Option<&str>,
+        suggest: impl FnOnce(&ReviewDraft) -> (crate::ui::review::RangeStatus, Option<(u32, u32)>),
+    ) {
+        let Some(key) = self.active_book.as_ref() else {
+            return;
+        };
+        let Some(book) = self.books.get_mut(key) else {
+            return;
+        };
+        let requested = std::mem::take(&mut book.threads.use_suggestion);
+        let (status, next) = book
+            .draft
+            .as_ref()
+            .filter(|d| !book.threads.read_only && d.path == path && d.reply_to.is_none())
+            .map(|d| {
+                let (status, range) = suggest(d);
+                (status, range.map(|(start, end)| (d.editor, start, end)))
+            })
+            .unwrap_or_default();
+        if book.threads.suggestion != next || book.threads.range_status != status {
+            book.threads.range_status = status;
+            book.threads.suggestion = next;
+            ctx.request_repaint();
+        } else if requested
+            && let Some((_, start, end)) = next
+            && let Some(mut draft) = book.draft.take()
+        {
+            self.gutter = None;
+            self.code.selection = None;
+            if self.nav.visual_line_range().is_some() {
+                self.nav.adopt_line_selection(start, end);
+            } else {
+                self.nav.set_line_cursor(end);
+            }
+            book.threads.range_status = crate::ui::review::RangeStatus::Inline;
+            draft.start_line = start;
+            draft.end_line = end;
+            draft.delivery = crate::shell::Delivery::Ready;
+            book.threads.suggestion = None;
+            book.open(
+                draft,
+                &Source {
+                    path,
+                    before: before.unwrap_or(path),
+                    base: &key.1,
+                    head: &key.2,
+                },
+            );
+            ctx.request_repaint();
+        }
+    }
+
+    pub(in crate::ui) fn take_delete(&mut self) -> Option<usize> {
+        self.books
+            .get_mut(self.active_book.as_ref()?)?
+            .threads
+            .delete
+            .take()
+    }
+
+    pub(in crate::ui) fn take_toggle(&mut self) -> Option<usize> {
+        self.books
+            .get_mut(self.active_book.as_ref()?)?
+            .threads
+            .toggle
+            .take()
+    }
+
+    pub(in crate::ui) fn thread(&self, index: usize) -> Option<&ReviewComment> {
+        self.books
+            .get(self.active_book.as_ref()?)?
+            .comments
+            .get(index)
+    }
+
+    pub(in crate::ui) fn thread_delivery(
+        &mut self,
+        busy: Option<usize>,
+        error: Option<(usize, String)>,
+    ) {
+        if let Some(book) = self
+            .active_book
+            .as_ref()
+            .and_then(|k| self.books.get_mut(k))
+        {
+            book.threads.busy = busy;
+            if let Some((index, _)) = error.as_ref() {
+                book.threads.collapsed.remove(index);
+            }
+            book.threads.error = error;
+        }
+    }
+
+    pub(in crate::ui) fn outgoing(&self) -> Option<(&ReviewDraft, Option<&ReviewComment>)> {
+        let book = self.books.get(self.active_book.as_ref()?)?;
+        let draft = book.draft.as_ref()?;
+        if !matches!(
+            draft.delivery,
+            crate::shell::Delivery::Queue | crate::shell::Delivery::Publish
+        ) {
+            return None;
+        }
+        Some((
+            draft,
+            draft.reply_to.and_then(|index| book.comments.get(index)),
+        ))
+    }
+
+    pub(in crate::ui) fn delivery(&mut self, editor: u64, status: Option<crate::shell::Delivery>) {
+        let Some(book) = self
+            .active_book
+            .as_ref()
+            .and_then(|key| self.books.get_mut(key))
+        else {
+            return;
+        };
+        let Some(draft) = book.draft.as_mut().filter(|d| d.editor == editor) else {
+            return;
+        };
+        if let Some(status) = status {
+            draft.delivery = status;
+        } else if draft.question.is_empty() {
+            book.draft = None;
+        } else {
+            draft.body.clear();
+            draft.mode = crate::shell::ComposerMode::Ask;
+            draft.delivery = crate::shell::Delivery::Ready;
+        }
+    }
+
+    pub(in crate::ui) fn annotation_key(&mut self, key: crate::ui::nav::NavKey) -> bool {
+        self.active_book
+            .as_ref()
+            .and_then(|id| self.books.get_mut(id))
+            .is_some_and(|book| book.shortcut(key))
+    }
+
     pub(super) fn pointer(&mut self, ui: &egui::Ui) -> Option<GutterDrag> {
         let input = super::super::pointer_frame(ui.ctx());
         self.code.frame.pressed_inside = false;
@@ -206,7 +482,7 @@ impl PatchState {
             .retain(|(n, _, _), book| book.owner.take().is_some_and(|owner| allowed(*n, &owner)));
     }
 
-    pub(in crate::ui) fn forget_notes(&mut self, pull: u64) {
+    pub(in crate::ui) fn forget_reviews(&mut self, pull: u64) {
         if self.pull == pull {
             self.clear_document();
         }
@@ -223,14 +499,12 @@ fn review_drafts_follow_the_file_and_revision() {
         before: "old.rs",
         base: "abc",
         head: "def",
-        deleted: false,
     };
     let b = Source {
         path: "b.rs",
         before: "b.rs",
         base: "abc",
         head: "def",
-        deleted: false,
     };
     let drag = || {
         Some(GutterDrag {
@@ -239,11 +513,122 @@ fn review_drafts_follow_the_file_and_revision() {
             side: 0,
         })
     };
-    book.select(drag(), &a, DiffMode::Unified);
+    book.select(drag(), &a, DiffMode::Unified, crate::ui::NavMode::Off);
     let draft = book.draft.as_mut().unwrap();
     assert_eq!(draft.side, 1);
     draft.body = "unfinished".into();
-    book.select(drag(), &b, DiffMode::Split);
-    book.select(None, &a, DiffMode::Split);
+    book.select(drag(), &b, DiffMode::Split, crate::ui::NavMode::Off);
+    book.select(None, &a, DiffMode::Split, crate::ui::NavMode::Off);
     assert_eq!(book.draft.as_ref().unwrap().body, "unfinished");
+}
+
+#[cfg(test)]
+impl PatchState {
+    pub(in crate::ui) fn review_root(
+        &self,
+        pull: u64,
+        base: &str,
+        head: &str,
+    ) -> Option<&ReviewComment> {
+        self.books
+            .get(&(pull, base.into(), head.into()))?
+            .comments
+            .first()
+    }
+}
+
+#[test]
+fn zen_tabs_never_hide_a_typed_pr_draft() {
+    use crate::shell::ComposerMode;
+    use crate::ui::{NavMode, nav::NavKey};
+    let mut book = Book::default();
+    let source = Source {
+        path: "a.rs",
+        before: "a.rs",
+        base: "base",
+        head: "head",
+    };
+    let drag = GutterDrag {
+        anchor: 5,
+        head: 2,
+        side: 0,
+    };
+    book.select(Some(drag), &source, DiffMode::Split, NavMode::Zen);
+    assert_eq!(book.draft.as_ref().unwrap().mode, ComposerMode::Idle);
+    assert!(book.shortcut(NavKey::Tab));
+    assert_eq!(book.draft.as_ref().unwrap().mode, ComposerMode::Ask);
+    assert!(book.shortcut(NavKey::Tab));
+    assert_eq!(book.draft.as_ref().unwrap().mode, ComposerMode::Review);
+    book.draft.as_mut().unwrap().body = "keep".into();
+    assert!(book.shortcut(NavKey::Tab));
+    book.select(None, &source, DiffMode::Split, NavMode::Off);
+    let draft = book.draft.unwrap();
+    assert_ne!(draft.mode, ComposerMode::Idle);
+    assert_eq!(draft.body, "keep");
+    assert_eq!((draft.start_line, draft.end_line), (2, 5));
+}
+
+#[test]
+fn reselect_after_failed_line_comment_preserves_the_review_draft() {
+    let mut book = Book::default();
+    let source = Source {
+        path: "nav.rs",
+        before: "nav.rs",
+        base: "base",
+        head: "head",
+    };
+    let select = |book: &mut Book, anchor, head| {
+        book.select(
+            Some(GutterDrag {
+                anchor,
+                head,
+                side: 0,
+            }),
+            &source,
+            DiffMode::Split,
+            crate::ui::NavMode::Off,
+        );
+    };
+    select(&mut book, 818, 831);
+    let draft = book.draft.as_mut().unwrap();
+    draft.body = "test".into();
+    draft.delivery = crate::shell::Delivery::Failed("Select just the deletion".into());
+    select(&mut book, 828, 823);
+    let draft = book.draft.unwrap();
+    assert_eq!(draft.body, "test");
+    assert_eq!((draft.start_line, draft.end_line), (823, 828));
+    assert_eq!(draft.delivery, crate::shell::Delivery::Ready);
+}
+
+#[test]
+fn accepting_a_suggestion_reanchors_the_text_without_sending_it() {
+    let mut viewer = PatchState::default();
+    let key = (122, "base".to_string(), "head".to_string());
+    let path = "src/ui/app/nav.rs";
+    viewer.active_book = Some(key.clone());
+    let mut draft = ReviewDraft::from_lines(path, 1943, 1955, 1, LineOrigin::Review);
+    draft.body = "abc".into();
+    draft.delivery = crate::shell::Delivery::Failed("could not be resolved".into());
+    viewer.books.entry(key.clone()).or_default().draft = Some(draft);
+    let ctx = egui::Context::default();
+    viewer.review_suggestion(&ctx, path, None, |_| {
+        (crate::ui::review::RangeStatus::Outside, Some((1944, 1953)))
+    });
+    let book = viewer.books.get_mut(&key).unwrap();
+    assert_eq!(book.draft.as_ref().unwrap().start_line, 1943);
+    viewer.nav.adopt_line_selection(1943, 1955);
+    book.threads.use_suggestion = true;
+    viewer.review_suggestion(&ctx, path, None, |_| {
+        (crate::ui::review::RangeStatus::Outside, Some((1944, 1953)))
+    });
+    assert_eq!(viewer.nav.visual_line_range(), Some((1944, 1953)));
+    let draft = viewer.books[&key].draft.as_ref().unwrap();
+    assert_eq!((draft.start_line, draft.end_line), (1944, 1953));
+    assert_eq!(
+        draft.address,
+        crate::symbols::line_note_address(Some("head"), path, 1944, 1953)
+    );
+    assert_eq!(draft.body, "abc");
+    assert_eq!(draft.delivery, crate::shell::Delivery::Ready);
+    assert!(viewer.outgoing().is_none());
 }

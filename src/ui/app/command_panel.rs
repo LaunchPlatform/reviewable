@@ -9,7 +9,6 @@ use std::collections::HashSet;
 use crate::ui::command_panel::CommandGates;
 use crate::ui::command_panel::CommandPanelProps;
 use crate::ui::command_panel::FileMark;
-use crate::ui::command_panel::NotesGate;
 use crate::ui::command_panel::PanelDiff;
 use crate::ui::command_panel::PanelFile;
 use crate::ui::command_panel::PanelMode;
@@ -201,11 +200,7 @@ fn command_gates(app: &crate::ui::ReviewApp) -> CommandGates {
     } else {
         ZenGate::Off
     };
-    let notes = if app.note_flags.open {
-        NotesGate::Open
-    } else {
-        NotesGate::Closed
-    };
+
     let wrap = if app.line_wrap == crate::ui::text_view::LineWrap::Wrap {
         crate::ui::command_panel::WrapGate::Wrap
     } else {
@@ -214,7 +209,6 @@ fn command_gates(app: &crate::ui::ReviewApp) -> CommandGates {
     CommandGates {
         session,
         zen,
-        notes,
         wrap,
         tabs: tab_gate(app.tabs.tabs().len(), app.tabs.active_index()),
     }

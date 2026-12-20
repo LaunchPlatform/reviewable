@@ -1,0 +1,277 @@
+//! Shared line annotation frame and conversation layout for PRs and Storybook.
+use crate::ui::kit;
+use egui::{Align, Color32, Frame, Layout, RichText, Stroke, Ui};
+
+pub(in crate::ui) fn accent(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(143, 195, 255)
+    } else {
+        Color32::from_rgb(22, 85, 164)
+    }
+}
+
+pub(in crate::ui) fn icon_label(
+    ui: &Ui,
+    name: &str,
+    label: &str,
+    color: Color32,
+) -> egui::WidgetText {
+    if let Some((glyph, font)) = kit::phosphor_icon(name) {
+        let mut job = kit::icon_label(ui, glyph, font, color, label);
+        for section in &mut job.sections {
+            section.format.color = color;
+        }
+        job.into()
+    } else {
+        RichText::new(label).color(color).into()
+    }
+}
+
+pub(in crate::ui) fn card(ui: &Ui) -> Frame {
+    Frame::new()
+        .fill(ui.visuals().window_fill())
+        .stroke(Stroke::new(1., accent(ui).gamma_multiply(0.55)))
+        .corner_radius(5)
+        .inner_margin(10)
+}
+
+pub(in crate::ui) fn collapse_button(ui: &mut Ui, collapsed: &mut bool) {
+    let (icon, tip) = if *collapsed {
+        ("caret-right", "Expand thread")
+    } else {
+        ("caret-down", "Collapse thread")
+    };
+    if kit::icon_button(ui, icon, tip).clicked() {
+        *collapsed = !*collapsed;
+    }
+}
+
+pub(in crate::ui) enum Part {
+    Header,
+    Replies,
+}
+
+pub(in crate::ui) enum Action {
+    Hidden,
+    Available,
+    Busy,
+}
+
+pub(in crate::ui) struct Controls {
+    pub collapsed: bool,
+    pub resolved: bool,
+    pub action: Action,
+}
+
+/// The caller owns the resolution state until its provider confirms the change.
+pub(in crate::ui) fn show(
+    ui: &mut Ui,
+    controls: &mut Controls,
+    body: &str,
+    mut content: impl FnMut(&mut Ui, Part),
+) -> bool {
+    let mut toggle = false;
+    card(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 7.;
+        let actions = |ui: &mut Ui| {
+            collapse_button(ui, &mut controls.collapsed);
+            if matches!(controls.action, Action::Busy) {
+                ui.spinner();
+            } else if matches!(controls.action, Action::Available) {
+                let (icon, label) = if controls.resolved {
+                    ("arrow-counter-clockwise", "Reopen")
+                } else {
+                    ("check-circle", "Resolve")
+                };
+                toggle = if ui.available_width() < 92. {
+                    kit::icon_button(ui, icon, label).clicked()
+                } else {
+                    ui.button(icon_label(
+                        ui,
+                        icon,
+                        label,
+                        ui.visuals().strong_text_color(),
+                    ))
+                    .clicked()
+                };
+            } else if controls.resolved {
+                ui.weak("Resolved");
+            }
+        };
+        if ui.available_width() >= 510. {
+            ui.horizontal(|ui| {
+                content(ui, Part::Header);
+                ui.with_layout(Layout::right_to_left(Align::Center), actions);
+            });
+        } else {
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(64., 24.),
+                    Layout::right_to_left(Align::Center),
+                    actions,
+                );
+                ui.vertical(|ui| {
+                    ui.horizontal_wrapped(|ui| content(ui, Part::Header));
+                });
+            });
+        }
+        if !controls.collapsed {
+            ui.label(body);
+            ui.indent("thread", |ui| content(ui, Part::Replies));
+        }
+    });
+    toggle
+}
+
+pub(in crate::ui) fn provider(ui: &mut Ui, icon: &str, name: &str, kind: &str) {
+    ui.label(icon_label(ui, icon, name, ui.visuals().strong_text_color()));
+    ui.label(kind);
+}
+
+pub(in crate::ui) fn author(
+    ui: &mut Ui,
+    handle: &str,
+    link: Option<&str>,
+    texture: Option<egui::TextureId>,
+) {
+    avatar(ui, handle, texture);
+    if let Some(link) = link {
+        ui.hyperlink_to(handle, link);
+    } else {
+        ui.strong(handle);
+    }
+}
+
+pub(in crate::ui) fn avatar(ui: &mut Ui, handle: &str, texture: Option<egui::TextureId>) {
+    let size = egui::Vec2::splat(24.);
+    if let Some(id) = texture {
+        ui.add(egui::Image::new((id, size)).corner_radius(12.))
+            .on_hover_text(handle);
+    } else {
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let center = rect.center();
+        ui.painter()
+            .circle_filled(center, 12., ui.visuals().faint_bg_color);
+        let color = ui.visuals().weak_text_color();
+        ui.painter()
+            .circle_filled(center - egui::vec2(0., 4.), 3.5, color);
+        ui.painter().rect_filled(
+            egui::Rect::from_center_size(center + egui::vec2(0., 4.), egui::vec2(13., 6.)),
+            3.,
+            color,
+        );
+        response.on_hover_text(handle);
+    }
+}
+#[derive(Clone, Copy)]
+pub(in crate::ui) enum Readiness {
+    Empty,
+    Ready,
+}
+
+pub(in crate::ui) fn primary(ui: &mut Ui, icon: &str, label: &str, ready: Readiness) -> bool {
+    let button = egui::Button::new(icon_label(ui, icon, label, ui.visuals().extreme_bg_color))
+        .min_size(egui::vec2(84., 26.))
+        .fill(accent(ui));
+    ui.add_enabled(matches!(ready, Readiness::Ready), button)
+        .clicked()
+}
+
+// Keep the model and actions inside the same border as the editable text.
+pub(in crate::ui) fn composer<R>(
+    ui: &mut Ui,
+    draft: &mut String,
+    hint: &str,
+    actions: impl FnOnce(&mut Ui, Readiness) -> R,
+) -> (egui::Response, R) {
+    Frame::new()
+        .fill(ui.visuals().text_edit_bg_color())
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .corner_radius(6)
+        .inner_margin(8)
+        .show(ui, |ui| {
+            let edit = ui.add(
+                egui::TextEdit::multiline(draft)
+                    .hint_text(hint)
+                    .frame(Frame::NONE)
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(2),
+            );
+            let ready = if draft.trim().is_empty() {
+                Readiness::Empty
+            } else {
+                Readiness::Ready
+            };
+            (edit, ui.horizontal(|ui| actions(ui, ready)).inner)
+        })
+        .inner
+}
+
+pub(in crate::ui) fn actions(ui: &mut Ui, single: &str, ready: Readiness) -> Option<super::Action> {
+    ui.with_layout(
+        Layout::right_to_left(Align::Center).with_main_wrap(true),
+        |ui| {
+            if primary(ui, "plus", "Add to review", ready) {
+                return Some(super::Action::Pending);
+            }
+            if ui
+                .add_enabled(
+                    matches!(ready, Readiness::Ready),
+                    egui::Button::new(icon_label(
+                        ui,
+                        "paper-plane-tilt",
+                        single,
+                        ui.visuals().text_color(),
+                    )),
+                )
+                .clicked()
+            {
+                return Some(super::Action::Direct);
+            }
+            None
+        },
+    )
+    .inner
+}
+pub(in crate::ui) fn green(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(113, 221, 185)
+    } else {
+        Color32::from_rgb(11, 110, 83)
+    }
+}
+
+pub(in crate::ui) fn red(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(255, 160, 156)
+    } else {
+        Color32::from_rgb(168, 50, 54)
+    }
+}
+
+pub(in crate::ui) enum Anchor {
+    Deleted,
+    Added,
+    Original,
+    Review,
+}
+
+impl Anchor {
+    pub(in crate::ui) fn link(self, ui: &mut Ui, start: u32, end: u32) -> bool {
+        let (prefix, color, hint) = match self {
+            Self::Added => ("Added line", green(ui), "Highlight added lines"),
+            Self::Deleted => ("Deleted line", red(ui), "Show original line in Split"),
+            Self::Original => ("Original line", accent(ui), "Show original line in Split"),
+            Self::Review => ("Line", accent(ui), "Highlight review line"),
+        };
+        let label = if start < end {
+            format!("{prefix}s {start}–{end}")
+        } else {
+            format!("{prefix} {end}")
+        };
+        ui.link(RichText::new(label).strong().color(color))
+            .on_hover_text(hint)
+            .clicked()
+    }
+}

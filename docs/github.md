@@ -1,6 +1,6 @@
 # Connect GitHub to Reviewable
 
-Reviewable connects one GitHub.com account on this computer. Local review works offline and requires no account. The connection reads your profile and lists the repositories available to both you and the installed app. The PRs tab uses this same account to read reviews and changes, post comments, and confirm merges and source branch deletions. Local files, review notes and Git credentials stay on this computer.
+Reviewable connects one GitHub.com account on this computer. Local review works offline and requires no account. The connection reads your profile and lists the repositories available to both you and the installed app. The PRs tab uses this same account to read reviews and changes, post comments, and confirm merges and source branch deletions. Local files and Git credentials stay on this computer.
 
 ## Sign in and select repositories
 
@@ -44,7 +44,35 @@ Repeat on Windows, macOS, and Linux with a test account. Start signed out, cance
 
 ## Pull request permissions
 
-Existing installations must approve increased permissions. Reading PRs and individual commits requires **Pull requests** and **Contents** read access. The overview uses **Checks** and **Commit statuses** to display results. Posting conversation comments requires **Pull requests** write access. Confirmed merges and branch deletions require **Contents** write access and remain subject to the user's permissions and repository rules. Reviewable rechecks the target branch, draft status and head SHA before requesting a merge. It submits the reviewed head SHA so GitHub can reject a merge if the branch has advanced. See [GitHub App permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps).
+Existing installations must approve increased permissions. Reading PRs and individual commits requires **Pull requests** and **Contents** read access. The overview uses **Checks** and **Commit statuses** to display results. Posting comments, replies and reviews requires **Pull requests** write access. Confirmed merges and branch deletions require **Contents** write access and remain subject to the user's permissions and repository rules. Reviewable rechecks the target branch, draft status and head SHA before requesting a merge. It submits the reviewed head SHA so GitHub can reject a merge if the branch has advanced. See [GitHub App permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps).
+
+### Submitting a review
+
+In split view, **Original** uses the left file’s line numbers and **Current** uses the right file’s. Unified view uses the current file. A selection covering both deleted and unchanged lines stays on the original side. Reviewable translates a selection entirely within one unchanged patch segment to its corresponding current lines. After a failed line comment, you can select a new range in the same file without losing your text. Replies use the existing thread.
+
+**Add to review** and Shift+Enter create or extend your pending GitHub review using [GitHub GraphQL mutations](https://docs.github.com/en/graphql/reference/mutations#addpullrequestreview). You can reopen it on GitHub. The PR list shows the number of pending comments. The overview loads every page, including replies and outdated comments. **Submit review** publishes them with your verdict. Before submitting, Reviewable checks the current revisions, pending review ID, saved summary, comment IDs and text. **Request changes** requires a summary. On your own PR, GitHub only allows **Comment**. You can submit pending comments without adding a summary.
+
+Use the trash icon on an inline comment or reply, or in the pending list, to delete that comment from GitHub. The icon appears when GitHub grants delete permission. Confirming the deletion rechecks the comment text, publication state and permissions before sending the request. Reviewable then reloads the PR and pending count.
+
+**Comment now** and **Reply now** use the [review comments REST API](https://docs.github.com/en/rest/pulls/comments#create-a-review-comment-for-a-pull-request) immediately. If you have a pending review, Reviewable stops both direct actions before posting. Choose **Add to review** to include the draft or submit the pending review in **Overview** first. GitHub’s API can reject lines outside the original patch even when the web interface accepts them. GitHub validates diff locations and permissions. A failed submission keeps your input available for retry. If a write succeeds but refresh fails, choose **Reload PR** to fetch the saved changes without resubmitting.
+
+### Comments outside the GitHub diff
+
+Reviewable shows the whole file. GitHub’s API accepts a narrower set of lines. For a new comment, Reviewable checks the selected side against the patch returned by GitHub for the PR. A range within one hunk uses a native line thread, including unchanged context in that hunk. Replies always use their existing thread.
+
+**Settings → Pull requests → Use file comments for lines outside the GitHub diff** is on by default. If the selection extends outside one hunk, spans multiple hunks, or GitHub omits the patch, the composer tells you it will post a file comment. The comment includes your text, a GitHub permalink, the selected source as a code block and a short note linking to [Reviewable](https://github.com/LaunchPlatform/reviewable) and [issue #140](https://github.com/LaunchPlatform/reviewable/issues/140). Original lines link to the merge base and use the old path for renamed files. Current lines link to the PR head. If the complete quote is unavailable or too long, narrow the selection and retry.
+
+- **Comment now** sends REST `subject_type: "file"` without line coordinates.
+- **Add to review** uses GraphQL `addPullRequestReviewThread` with `subjectType: FILE`. The initial draft thread input lacks that field, so Reviewable creates a pending review first if needed. If attaching the thread fails, retrying checks GitHub again and reuses the pending review.
+- On reload, Reviewable recognizes its versioned marker on file threads and displays the text and replies at the recorded lines. The path and PR head must still match. Original lines also require the recorded base branch revision. Other file comments remain on GitHub. Turning the setting off does not change existing comments.
+
+With the setting off, **Use L3–6** is an example of the correction offered when exactly one hunk overlaps the selection. It updates the highlighted lines and draft together, keeps your text and waits for you to submit. If there is no unambiguous correction, select a range within one hunk. Reviewable blocks submission until the range is valid.
+
+#### What we reproduced
+
+On [PR #122](https://github.com/LaunchPlatform/reviewable/pull/122) at `8b97399`, the first hunk of `docs/github.md` ended at current line 6. Both REST direct comments and GraphQL pending comments accepted L3–6 and rejected L3–7. REST returned HTTP 422 with `pull_request_review_thread.line could not be resolved`. The [GitHub web interface](https://github.blog/changelog/2025-09-25-pull-request-files-changed-public-preview-now-supports-commenting-on-unchanged-lines/) accepted the longer range and marked it outdated. With a pending review, both direct requests failed with a separate pending-review conflict. [Issue #140](https://github.com/LaunchPlatform/reviewable/issues/140) collects related reports and tracks when to retire the workaround.
+
+### Merge and cleanup
 
 The merge menu lists the methods enabled by the repository (merge commit, squash, or rebase). The confirmation shows the method and any requested cleanup. **Delete source branch after merge** applies to this merge in Reviewable. Use **Settings → Pull requests** to select it by default.
 
