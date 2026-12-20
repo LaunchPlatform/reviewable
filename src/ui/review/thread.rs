@@ -63,6 +63,17 @@ pub(in crate::ui) struct Controls {
     pub action: Action,
 }
 
+pub(super) fn annotation(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+    card(ui)
+        .outer_margin(egui::Margin::symmetric(4, 2))
+        .inner_margin(egui::Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 8.;
+            content(ui);
+        });
+}
+
 /// The caller owns the resolution state until its provider confirms the change.
 pub(in crate::ui) fn show(
     ui: &mut Ui,
@@ -71,9 +82,7 @@ pub(in crate::ui) fn show(
     mut content: impl FnMut(&mut Ui, Part),
 ) -> bool {
     let mut toggle = false;
-    card(ui).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 7.;
+    annotation(ui, |ui| {
         let actions = |ui: &mut Ui| {
             collapse_button(ui, &mut controls.collapsed);
             if matches!(controls.action, Action::Busy) {
@@ -256,7 +265,7 @@ pub(in crate::ui) enum Anchor {
 }
 
 impl Anchor {
-    pub(in crate::ui) fn link(self, ui: &mut Ui, start: u32, end: u32) -> bool {
+    pub(super) fn label(self, ui: &Ui, start: u32, end: u32) -> (RichText, &'static str) {
         let (prefix, color, hint) = match self {
             Self::Added => ("Added line", green(ui), "Highlight added lines"),
             Self::Deleted => ("Deleted line", red(ui), "Show original line in Split"),
@@ -268,8 +277,11 @@ impl Anchor {
         } else {
             format!("{prefix} {end}")
         };
-        ui.link(RichText::new(label).strong().color(color))
-            .on_hover_text(hint)
-            .clicked()
+        (RichText::new(label).strong().color(color), hint)
+    }
+
+    pub(in crate::ui) fn link(self, ui: &mut Ui, start: u32, end: u32) -> bool {
+        let (label, hint) = self.label(ui, start, end);
+        ui.link(label).on_hover_text(hint).clicked()
     }
 }

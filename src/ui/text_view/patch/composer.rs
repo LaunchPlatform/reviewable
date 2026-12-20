@@ -254,12 +254,14 @@ impl PatchState {
         pull: u64,
         base: &str,
         head: &str,
+        viewer_handle: Option<String>,
         incoming: Vec<(String, ReviewComment)>,
     ) {
         let book = self
             .books
             .entry((pull, base.into(), head.into()))
             .or_default();
+        book.threads.viewer_handle = viewer_handle;
         let mut positions = Vec::with_capacity(incoming.len());
         for &index in book.upstream.values() {
             book.comments[index].path.clear();

@@ -18,6 +18,7 @@ pub(super) enum RangeStatus {
 
 #[derive(Default)]
 pub(super) struct Threads {
+    pub viewer_handle: Option<String>,
     pub collapsed: std::collections::HashSet<usize>,
     pub highlight: Option<usize>,
     pub jump: Option<usize>,
@@ -297,10 +298,18 @@ pub(super) fn paint_inline_block(
                 .max_height(rect.height())
                 .show(ui, |ui| {
                     if key == DRAFT_KEY {
-                        thread::card(ui).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            edit(ui, state);
-                        });
+                        if let Some(draft) = state
+                            .draft
+                            .as_ref()
+                            .filter(|d| d.delivery == Delivery::Sending)
+                        {
+                            thread::annotation(ui, |ui| saved::sending(ui, draft, state));
+                        } else {
+                            thread::card(ui).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                edit(ui, state);
+                            });
+                        }
                     } else if let Ok(index) = usize::try_from(key) {
                         saved::show(ui, index, state);
                     }
@@ -313,14 +322,6 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
     let Some(draft) = state.draft.as_mut() else {
         return;
     };
-    if draft.delivery == Delivery::Sending {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label("Sending to GitHub…");
-        });
-        ui.label(&draft.body);
-        return;
-    }
     let action = composer(
         ui,
         draft,
@@ -617,6 +618,52 @@ mod tests {
     }
 
     #[test]
+    fn sending_review_keeps_annotation_header_and_body() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut draft = ReviewDraft::from_lines("f", 8, 5, 0, LineOrigin::Base);
+        draft.delivery = crate::shell::Delivery::Sending;
+        draft.body = "Check the return value".into();
+        let mut state = ReviewUi {
+            threads: &mut crate::ui::review::Threads::default(),
+            mapped: None,
+            avatar: &|_| None,
+            comments: &[],
+            draft: &mut Some(draft),
+            edit_id: &mut None,
+            draft_scroll: &mut false,
+            draft_focus: &mut false,
+        };
+        let out = frame(&ctx, &mut state, vec![]);
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Path(path) if !path.closed && path.points.len() > 4)), "missing loading indicator");
+        let labels: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect();
+        for expected in [
+            "GitHub",
+            "Review",
+            "Original lines 5–8",
+            "You",
+            "Check the return value",
+        ] {
+            assert!(
+                labels.iter().any(|t| t.ends_with(expected)),
+                "missing {expected} in {labels:?}"
+            );
+        }
+        assert!(
+            !labels
+                .iter()
+                .any(|t| matches!(*t, "Pending" | "Comment now" | "Sending to GitHub…"))
+        );
+    }
+
+    #[test]
     fn keyboard_submission_keeps_replies_on_their_root() {
         let ctx = egui::Context::default();
         let mut state = ReviewUi {
@@ -654,9 +701,10 @@ mod tests {
         assert_eq!(reply.address, state.comments[0].address);
         assert_eq!(reply.body, "An answer");
         assert_eq!(state.comments.len(), 1);
+        state.threads.viewer_handle = Some("@reviewer".into());
         state.draft.as_mut().unwrap().delivery = crate::shell::Delivery::Sending;
         let output = frame(&ctx, &mut state, vec![]);
-        for label in ["An answer", "Sending to GitHub…"] {
+        for label in ["An answer", "@reviewer"] {
             assert!(
                 output
                     .shapes
@@ -779,8 +827,8 @@ fn review_time_switches_from_relative_to_calendar_dates() {
 fn timestamp_hover_and_click_use_the_exact_comment() {
     let ctx = egui::Context::default();
     super::kit::install_fonts(&ctx);
-    let clock = super::kit::phosphor_icon("clock").unwrap().0;
-    let expected = format!("{clock}Jan 2, 2020");
+    let glyph = super::kit::phosphor_icon("clock").unwrap().0;
+    let expected = format!("{glyph}Jan 2, 2020");
     let time = crate::shell::ReviewTime {
         created: "2020-01-02T03:04:05Z".parse().unwrap(),
         url: "https://github.com/o/r/pull/1#discussion_r42".into(),
@@ -860,8 +908,8 @@ fn dated_thread_keeps_the_collapse_control_inside_the_card() {
         .unwrap()
         .0
         .to_string();
-    let clock = super::kit::phosphor_icon("clock").unwrap().0;
-    for label in [format!("{clock}Jan 2, 2020"), collapse] {
+    let glyph = super::kit::phosphor_icon("clock").unwrap().0;
+    for label in [format!("{glyph}Jan 2, 2020"), collapse] {
         assert!(
             output
                 .shapes

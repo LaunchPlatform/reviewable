@@ -103,6 +103,7 @@ pub(super) struct Details {
     pub source: Option<Branch>,
     pub deletable: Option<Branch>,
     pub review: super::reviews::Review,
+    pub viewer_handle: Option<String>,
     pub inline: Option<Vec<(String, crate::shell::ReviewComment)>>,
     pub avatars: std::collections::HashMap<String, String>,
     pub body: Markdown,
@@ -848,7 +849,7 @@ const BRANCH: &str = "query($owner:String!,$name:String!,$number:Int!,$branch:St
     }}}";
 
 const DETAILS: &str = "query($owner:String!,$name:String!,$number:Int!){
-      viewer{avatarUrl}
+      viewer{login avatarUrl}
       repository(owner:$owner,name:$name){pullRequest(number:$number){
         id viewerDidAuthor body createdAt url mergeable mergeStateStatus number title author{login avatarUrl ... on User{id}}
         isCrossRepository repository{id nameWithOwner viewerPermission defaultBranchRef{name}
@@ -1107,6 +1108,10 @@ fn details(
         source: source(v),
         deletable: manual_cleanup(api, repo, &current, cancel),
         review: super::reviews::load(api, repo, v, cancel)?,
+        viewer_handle: page.data["data"]["viewer"]["login"]
+            .as_str()
+            .filter(|login| !login.is_empty())
+            .map(|login| format!("@{login}")),
         inline: Some(inline_comments(v)),
         avatars: avatars(v)
             .into_iter()
