@@ -43,6 +43,46 @@ fn sticky_covers(rects: &[Option<egui::Rect>; 2], pos: egui::Pos2) -> bool {
     rects.iter().flatten().any(|rect| rect.contains(pos))
 }
 
+impl crate::ui::CodeState {
+    pub(super) fn sync_input_view(
+        &mut self,
+        center: &crate::ui::Center,
+        mode: crate::ui::DiffMode,
+        deletion: &mut Option<usize>,
+        popup: &mut Option<egui::Rect>,
+    ) {
+        let key = super::document_key(center, mode);
+        if self.view_key == key {
+            return;
+        }
+        let pending = self.remap_pending(center, mode);
+        *popup = None;
+        super::reset_code_for_view(self, key, deletion);
+        self.pending_minimap_scroll = pending;
+    }
+
+    pub(super) fn handle_divider(&mut self, input: PointerFrame, ratio: &mut f32) {
+        let on_divider = !self.frame.suppress_press
+            && input.pos.is_some_and(|pos| {
+                self.split_divider
+                    .is_some_and(|divider| divider.contains(pos))
+            });
+        if input.button.pressed && on_divider {
+            self.divider_drag = input.click != ClickKind::Double;
+            if !self.divider_drag {
+                *ratio = 0.5;
+            }
+        }
+        self.frame.suppress_press |= on_divider || self.divider_drag;
+        if self.divider_drag
+            && let (Some(pos), Some(track)) = (input.pos, self.split_track)
+        {
+            *ratio = dragged_split_ratio(track.left(), track.width(), pos.x);
+        }
+        self.divider_drag &= input.button.down;
+    }
+}
+
 impl crate::ui::ReviewApp {
     fn open_gutter_draft(&mut self) {
         let Some(drag) = self.gutter.take() else {
@@ -56,7 +96,7 @@ impl crate::ui::ReviewApp {
         else {
             return;
         };
-        let split = self.diff_mode == crate::ui::DiffMode::Split
+        let split = self.painted_diff_mode() == crate::ui::DiffMode::Split
             && self
                 .session
                 .as_ref()
@@ -83,19 +123,17 @@ impl crate::ui::ReviewApp {
     fn sync_code_view_key(&mut self) {
         // While the left pane is closing, the rows on screen are still split.
         // Keying off the target mode would clear the selection every frame.
-        let key = match &self.session {
-            Some(session) => view_key(session, self.painted_diff_mode()),
-            None => "none".to_owned(),
-        };
-        if self.code.view_key != key {
-            self.code.view_key = key;
-            self.code.selection = None;
-            self.code.geoms.clear();
-            self.code.deletion_marks.clear();
-            self.code.focused = false;
-            self.open_deletion = None;
-            self.deletion_popup = None;
-        }
+        let center = self
+            .session
+            .as_ref()
+            .map_or(&crate::ui::Center::None, |s| &s.center);
+        let mode = self.painted_diff_mode();
+        self.code.sync_input_view(
+            center,
+            mode,
+            &mut self.open_deletion,
+            &mut self.deletion_popup,
+        );
     }
 
     fn update_split_divider_drag(&mut self, input: PointerFrame) {
@@ -108,40 +146,14 @@ impl crate::ui::ReviewApp {
             .pos
             .is_some_and(|pos| sticky_covers(&self.code.sticky_rects, pos));
         self.code.frame.suppress_press = over_toolbar || over_find || over_pins;
+        self.code.handle_divider(input, &mut self.split_ratio);
         if let Some(pos) = input.pos {
             let near_left =
                 self.left_handle_x.is_finite() && (pos.x - self.left_handle_x).abs() <= 4.0;
             let near_explain = self
                 .explain_handle_x
                 .is_some_and(|handle| (pos.x - handle).abs() <= 4.0);
-            let on_divider = !over_toolbar
-                && !over_find
-                && !over_pins
-                && self
-                    .split_divider
-                    .is_some_and(|divider| divider.contains(pos));
-            if near_left || near_explain || on_divider {
-                self.code.frame.suppress_press = true;
-            }
-            if input.button.pressed && on_divider {
-                if input.click == ClickKind::Double {
-                    self.split_ratio = 0.5;
-                    self.divider_drag = false;
-                } else {
-                    self.divider_drag = true;
-                }
-            }
-        }
-        if self.divider_drag {
-            self.code.frame.suppress_press = true;
-            if let Some(pos) = input.pos
-                && let Some(track) = self.split_track
-            {
-                self.split_ratio = dragged_split_ratio(track.left(), track.width(), pos.x);
-            }
-        }
-        if !input.button.down {
-            self.divider_drag = false;
+            self.code.frame.suppress_press |= near_left || near_explain;
         }
     }
 
@@ -274,7 +286,7 @@ impl crate::ui::ReviewApp {
         let Some(selection) = self.code.selection else {
             return;
         };
-        let text = selected_text(session, self.diff_mode, selection);
+        let text = selected_text(session, self.painted_diff_mode(), selection);
         if text.is_empty() {
             return;
         }

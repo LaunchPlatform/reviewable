@@ -139,12 +139,8 @@ impl super::ReviewApp {
             git_split_ratio: 0.5,
             explain_width: 360.0,
             split_ratio: 0.5,
-            split_reveal: super::text_view::SplitReveal::default(),
             deferred_layout_scroll: None,
             split_path: String::new(),
-            split_divider: None,
-            split_track: None,
-            divider_drag: false,
             left_handle_x: f32::NAN,
             explain_handle_x: None,
             jump_span: None,
@@ -852,7 +848,7 @@ struct TakenJump {
 
 impl super::ReviewApp {
     fn paints_split(&self) -> bool {
-        self.diff_mode == DiffMode::Split || self.split_reveal.shown() > 0.0
+        self.code.painted_mode(self.diff_mode) == DiffMode::Split
     }
 
     /// Layout whose rows are on screen, including while the left pane is closing.
@@ -866,19 +862,6 @@ impl super::ReviewApp {
 
     fn layouts_differ(&self) -> bool {
         self.paints_split() != (self.diff_mode == DiffMode::Split)
-    }
-
-    fn advance_split_reveal(&mut self, ctx: &egui::Context) {
-        let now = ctx.input(|input| input.time);
-        let target = if self.diff_mode == DiffMode::Split {
-            1.0
-        } else {
-            0.0
-        };
-        self.split_reveal.advance(now, target);
-        if self.split_reveal.moving(now) {
-            ctx.request_repaint();
-        }
     }
 
     /// While the left pane is shrinking, the rows on screen are still the split
@@ -1280,14 +1263,7 @@ impl super::ReviewApp {
     ) -> (Option<super::IdentHit>, Option<String>) {
         let mut mode = self.diff_mode;
         let mut hit = None;
-        let mut divider = None;
-        let mut track = None;
         let ratio = self.split_ratio;
-        let divider_drag = if self.divider_drag {
-            super::text_view::SplitDividerState::Dragging
-        } else {
-            super::text_view::SplitDividerState::Idle
-        };
         let occurrence = self.occurrence.clone();
         let symbol_marks = self.symbol_occurrence_marks();
         let pin_washes = self.pin_washes();
@@ -1308,7 +1284,6 @@ impl super::ReviewApp {
         }
         let scroll = scroll.or(find_scroll);
         let scroll = self.scroll_for_open_layout(scroll);
-        self.code.split_reveal = Some(self.split_reveal.shown());
         let nav_line_pulse = self.active_nav_line_pulse(ui.ctx());
         let pulse = pulse.max(self.line_border_arrival(ui.ctx()));
         let nav_split_focus = self.nav_split_focus();
@@ -1331,9 +1306,6 @@ impl super::ReviewApp {
                     zen_level: (self.nav_mode == super::NavMode::Zen).then(|| self.nav.level()),
                     code: &mut self.code,
                     split_ratio: ratio,
-                    divider_drag,
-                    divider: &mut divider,
-                    track: &mut track,
                     cmds,
                     tab_id,
                     occurrence: occurrence.as_deref(),
@@ -1367,9 +1339,13 @@ impl super::ReviewApp {
             && mode == self.diff_mode
             && scroll_input.is_some_and(|input| input.moved(ui, &self.code))
         {
+            self.deferred_layout_scroll = None;
             self.sync_code_position(None);
         }
-        self.keep_split_layout(mode, divider, track);
+        if self.diff_mode != mode {
+            self.preserve_position_after_mode_button(mode);
+            ui.ctx().request_repaint();
+        }
         let editor_symbol = hit.as_ref().and_then(|hit| self.editor_symbol(hit));
         (hit, editor_symbol)
     }
@@ -1381,25 +1357,6 @@ impl super::ReviewApp {
         let index = session.index_for(pane)?;
         let file = session.source_path(pane, &hit.file);
         index.symbol_address(file, hit.line?, hit.column?, &hit.name)
-    }
-
-    fn keep_split_layout(
-        &mut self,
-        mode: DiffMode,
-        divider: Option<egui::Rect>,
-        track: Option<egui::Rect>,
-    ) {
-        if self.diff_mode != mode {
-            self.preserve_position_after_mode_button(mode);
-            self.sync_minimap();
-        }
-        if mode == DiffMode::Split {
-            self.split_divider = divider;
-            self.split_track = track;
-        } else {
-            self.split_divider = None;
-            self.split_track = None;
-        }
     }
 
     /// Zen Fullscreen is the code rows alone. Every other layout keeps the tabs and diff header.
@@ -1477,7 +1434,6 @@ impl super::ReviewApp {
         open_path: Option<&str>,
         cmds: &mut Vec<Cmd>,
     ) {
-        self.search.finish(ui, &self.code);
         self.finish_frame_selection(ui.ctx());
         place_hover(&self.code, &mut self.hover, open_path);
         let dragging = self
@@ -1723,8 +1679,8 @@ impl super::ReviewApp {
         self.column_shade = super::appearance::Shade::current(ui);
         self.frame_time = ui.ctx().input(|input| input.time);
         self.observe_zen_fullscreen_viewport(ui.ctx());
+        self.code.begin_layout(ui.ctx(), self.diff_mode);
         self.sync_find_view();
-        self.advance_split_reveal(ui.ctx());
         self.sync_minimap();
         self.pulls.set_zen(self.nav_mode);
         self.take_command_panel_shortcut(ui.ctx());
@@ -2234,8 +2190,6 @@ fn paint_washes(
         ui.ctx().set_visuals(egui::Visuals::dark());
         app.begin_frame_selection(ui.ctx());
         let mut mode = app.diff_mode;
-        let mut divider = None;
-        let mut track = None;
         let mut cmds = Vec::new();
 
         hit = super::text_view::paint_center(
@@ -2251,9 +2205,6 @@ fn paint_washes(
                 zen_level: None,
                 code: &mut app.code,
                 split_ratio: app.split_ratio,
-                divider_drag: super::text_view::SplitDividerState::Idle,
-                divider: &mut divider,
-                track: &mut track,
                 cmds: &mut cmds,
                 tab_id: app.tabs.active().id,
                 occurrence: None,

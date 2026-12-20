@@ -34,6 +34,34 @@ pub(super) fn note_layout(
     {
         return std::sync::Arc::clone(&cached.layout);
     }
+    // Keep the other endpoint for this document. Switching back reuses
+    // measured wraps and note heights if all of the layout inputs match.
+    if env
+        .code
+        .alternate_layout
+        .as_ref()
+        .is_some_and(|other| other.key == key)
+    {
+        std::mem::swap(&mut env.code.viewer_layout, &mut env.code.alternate_layout);
+        if let Some(cached) = &env.code.viewer_layout {
+            return std::sync::Arc::clone(&cached.layout);
+        }
+    }
+    if env
+        .code
+        .viewer_layout
+        .as_ref()
+        .is_some_and(|prev| prev.key.center_id != center_id)
+    {
+        env.code.alternate_layout = None;
+    } else if env
+        .code
+        .viewer_layout
+        .as_ref()
+        .is_some_and(|prev| prev.key.kind != kind)
+    {
+        env.code.alternate_layout = env.code.viewer_layout.take();
+    }
     let plan = env.wrap;
     let layout = std::sync::Arc::new(crate::ui::viewer::layout_rows(
         mapped,
@@ -411,7 +439,7 @@ pub(super) fn document_y_for_fraction(
     let exact = clamped * rows_f32(total_rows);
     let floor = exact.floor();
     let max_idx = total_rows.saturating_sub(1);
-    let target_row = clamped_usize(floor).min(max_idx);
+    let target_row = crate::ui::kit::clamped_usize(floor).min(max_idx);
     let rem = (exact - floor).clamp(0.0, 1.0);
     find_code_strip(layout, target_row).map_or(clamped * layout.height, |placed| {
         placed.y + rem * placed.height
@@ -420,20 +448,6 @@ pub(super) fn document_y_for_fraction(
 
 fn rows_f32(count: usize) -> f32 {
     crate::ui::kit::narrow_f32(f64::from(u32::try_from(count).unwrap_or(u32::MAX)))
-}
-
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "clamped to finite 0.0..=u32::MAX before narrowing to usize"
-)]
-fn clamped_usize(value: f32) -> usize {
-    if !value.is_finite() || value <= 0.0 {
-        return 0;
-    }
-    let capped = f64::from(value).floor().min(f64::from(u32::MAX));
-    crate::idx(capped as u32)
 }
 
 fn ease_to_code_range(

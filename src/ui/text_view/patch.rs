@@ -2,8 +2,7 @@
 mod composer;
 mod inspection;
 use super::{
-    Center, CenterChrome, CenterPaint, Cmd, CodeState, DiffMode, LineWrap, SplitDividerState,
-    paint_document,
+    Center, CenterChrome, CenterPaint, Cmd, CodeState, DiffMode, LineWrap, paint_document,
 };
 use crate::symbols::SymbolIndex;
 use crate::ui::{
@@ -63,6 +62,7 @@ pub(in crate::ui) struct PatchState {
     pub(in crate::ui) compose_selection: Option<crate::shell::ComposerMode>,
     nav_line: Option<u32>,
     last_reveal: Option<f64>,
+    hunk_policy: Option<ScrollPolicy>,
     gutter: Option<crate::ui::GutterDrag>,
     pub(in crate::ui) pull: u64,
     pub(in crate::ui) deleted: bool,
@@ -86,7 +86,8 @@ pub(in crate::ui) struct PatchState {
 
 impl PatchState {
     pub(in crate::ui) fn open_find(&mut self, center: &Center) {
-        self.search.open(self.mode(), Some(center), &mut self.code);
+        self.search
+            .open(self.painted_mode(), Some(center), &mut self.code);
     }
     pub(in crate::ui) fn reset_navigation(&mut self) {
         self.nav
@@ -130,7 +131,7 @@ impl PatchState {
             parsed,
             &cache.unified,
             line,
-            self.mode(),
+            self.painted_mode(),
             self.nav.file_view().pulse_side(),
         )?;
         Some(ScrollRequest::range(
@@ -202,14 +203,13 @@ impl PatchState {
             head,
         };
         let jump = self.prepare_document(ui, center, &source);
-        let mode = self.mode();
-        let mut next_mode = mode;
+        let target = self.mode();
+        let mode = self.painted_mode();
+        let mut next_mode = target;
         let mark = index.and_then(|i| cache.hunk_marks.get(i));
         let (find_active, scroll) = self.prepare_scroll(ui, center, mode, mark, jump);
         let input = self.patch_scroll_input(ui, scroll);
         let mut cmds = Vec::new();
-        let mut divider = None;
-        let mut track = None;
         let drag = self.pointer(ui);
         let chrome = self.chrome;
         let book = self
@@ -245,9 +245,6 @@ impl PatchState {
                 zen_line: Some(self.nav.line_cursor()).filter(|&line| line > 0),
                 code: &mut self.code,
                 split_ratio: self.ratio.unwrap_or(0.5),
-                divider_drag: SplitDividerState::Idle,
-                divider: &mut divider,
-                track: &mut track,
                 cmds: &mut cmds,
                 tab_id: *id,
                 occurrence: self.interactions.occurrence.as_deref(),
@@ -271,13 +268,9 @@ impl PatchState {
         );
         book.finish(ui, &source, &cmds);
         self.interact(ui, center, path, hit, &mut cmds);
-        self.finish(ui, center, mode, divider, track);
-        self.search.finish(ui, &self.code);
-        self.finish_mode(next_mode);
-        if mode != next_mode {
-            ui.ctx().request_repaint();
-            self.reveal = index.is_some();
-            return index;
+        self.finish(ui, center, mode);
+        if target != next_mode {
+            self.switch_header(ui.ctx(), parsed, next_mode);
         }
         self.hunk_after_paint(ui, cache, index, input, cmds)
     }
@@ -309,6 +302,12 @@ impl PatchState {
         else {
             return None;
         };
+        if self.document != Some(*id) {
+            self.code.split_reveal = super::SplitReveal::default();
+        }
+        let mode = self.code.begin_layout(ui.ctx(), self.mode());
+        self.code
+            .sync_input_view(center, mode, &mut self.deletion, &mut self.popup);
         self.sync_document(ui.ctx(), *id, source, parsed);
         self.apply_context();
         self.sync_navigation();
@@ -373,6 +372,7 @@ impl PatchState {
                     ..
                 } => {
                     self.reset_navigation();
+                    self.hunk_policy = Some(ScrollPolicy::IfOffscreen);
                     self.reveal = true;
                     ui.ctx().request_repaint();
                     return Some(target);
@@ -391,7 +391,7 @@ impl PatchState {
                         .code
                         .visible_hunk(
                             &cache.hunk_marks,
-                            self.mode(),
+                            self.painted_mode(),
                             Some(crate::idx(row.saturating_sub(1))),
                         )
                         .filter(|&i| Some(i) != index);
@@ -409,7 +409,7 @@ impl PatchState {
             return None;
         }
         self.code
-            .visible_hunk(&cache.hunk_marks, self.mode(), None)
+            .visible_hunk(&cache.hunk_marks, self.painted_mode(), None)
             .filter(|&i| Some(i) != index)
     }
 
@@ -463,10 +463,40 @@ impl PatchState {
         self.chrome = CenterChrome::Patch;
     }
 
+    fn switch_header(
+        &mut self,
+        ctx: &egui::Context,
+        parsed: &crate::diff::ParsedDiff,
+        mode: DiffMode,
+    ) {
+        let from = self.nav.file_view();
+        self.finish_mode(mode);
+        self.sync_navigation();
+        let to = self.nav.file_view();
+        if matches!(
+            self.nav.level(),
+            crate::ui::nav::NavLevel::Line | crate::ui::nav::NavLevel::Selection
+        ) && let Some(line) =
+            crate::ui::app::nav::map_line_between_views(parsed, from, to, self.nav.line_cursor())
+        {
+            self.nav.set_line_cursor(line);
+            self.pulse = Some(crate::ui::NavLinePulse::new(
+                to.pulse_side(),
+                line,
+                ctx.input(|i| i.time),
+            ));
+        }
+        ctx.request_repaint();
+    }
+
     fn finish_mode(&mut self, mode: DiffMode) {
         if self.chrome != CenterChrome::ReviewFile {
             self.split = mode == DiffMode::Split;
         }
+    }
+
+    fn painted_mode(&self) -> DiffMode {
+        self.code.painted_mode(self.mode())
     }
 
     fn mode(&self) -> DiffMode {
@@ -479,8 +509,9 @@ impl PatchState {
 
     fn hunk_scroll(&mut self, mark: Option<&crate::diff::HunkMark>) -> Option<ScrollRequest> {
         let reveal = std::mem::take(&mut self.reveal);
+        let policy = self.hunk_policy.take().unwrap_or(ScrollPolicy::Center);
         let mark = mark.filter(|_| reveal)?;
-        let layout = if self.split {
+        let layout = if self.painted_mode() == DiffMode::Split {
             crate::diff::DiffLayout::Split
         } else {
             crate::diff::DiffLayout::Unified
@@ -488,7 +519,7 @@ impl PatchState {
         Some(ScrollRequest::range(
             crate::diff::hunk_scroll_row(mark, layout),
             crate::diff::hunk_scroll_end_row(mark, layout),
-            ScrollPolicy::Center,
+            policy,
         ))
     }
 
@@ -502,28 +533,24 @@ impl PatchState {
         let Jump { pane, line, span } = self.jump.take()?;
         let side = Some(u8::from(pane == ExplainPane::Current));
         let find = |mode| super::diff_row_for_side_line(parsed, &cache.unified, line, mode, side);
-        let row = if self.mode() == DiffMode::Unified
-            && let Some(row) = find(DiffMode::Unified)
-        {
-            row
-        } else {
-            // A removed definition has no row in the unified file.
-            let row = find(DiffMode::Split)?;
+        if self.mode() == DiffMode::Unified && find(DiffMode::Unified).is_none() {
+            // Only a removed definition should reverse a closing pane.
+            find(DiffMode::Split)?;
             self.split = true;
-            row
-        };
+        }
+        let row = find(self.painted_mode())?;
         self.pulse = Some(crate::ui::NavLinePulse::new(
             side,
             line,
             ui.input(|i| i.time),
         ));
-        let key = super::document_key(center, self.mode());
+        let key = super::document_key(center, self.painted_mode());
         super::reset_code_for_view(&mut self.code, key, &mut self.deletion);
         self.code.selection = span.map(|range| {
             super::selection::jump_caret(
                 parsed,
                 &cache.unified,
-                self.mode(),
+                self.painted_mode(),
                 crate::idx(row - 1),
                 "",
                 Some(range),
@@ -644,34 +671,7 @@ impl PatchState {
         }
     }
 
-    fn finish(
-        &mut self,
-        ui: &mut egui::Ui,
-        center: &Center,
-        mode: DiffMode,
-        divider: Option<egui::Rect>,
-        track: Option<egui::Rect>,
-    ) {
-        if let (Some(rect), Some(track)) = (divider, track) {
-            let response = ui
-                .interact(
-                    rect,
-                    ui.scope_id().with("patch-divider"),
-                    egui::Sense::click_and_drag(),
-                )
-                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-            if response.double_clicked() {
-                self.ratio = None;
-            } else if response.dragged()
-                && let Some(pos) = response.interact_pointer_pos()
-            {
-                self.ratio = Some(super::dragged_split_ratio(
-                    track.left(),
-                    track.width(),
-                    pos.x,
-                ));
-            }
-        }
+    fn finish(&mut self, ui: &mut egui::Ui, center: &Center, mode: DiffMode) {
         if (std::mem::take(&mut self.code.copy_menu)
             || !ui.ctx().egui_wants_keyboard_input()
                 && ui.input(|i| i.events.contains(&egui::Event::Copy)))
@@ -1341,3 +1341,6 @@ fn github_sticky_scopes_use_contiguous_source_on_each_side() {
             .any(|s| s.label.contains("old_name"))
     );
 }
+
+#[cfg(test)]
+mod transitions;

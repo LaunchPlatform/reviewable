@@ -53,7 +53,7 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | Git view (`commits::show`) | `CommitsProps` | `CommitsEvent::{SelectBranch, Refresh, Pull, Fetch, ClickCommit, SwapSelection, ClearSelection, LoadMore, Change, StepHunk, SplitRatio}` | Default branch diff; Single commit selected; Two commits compared; Many searchable branches; Narrow sidebar; More commits available; Empty history |
 | Global search (`global_search::show`) | `GlobalSearchProps`, `GlobalSearchRepo` | `GlobalSearchReport` (`GlobalSearchEvent::{QueryChanged, ToggleCase, ToggleWord, ToggleFilters, IncludeChanged, ExcludeChanged, Submit, Clear, Cancel, ToggleFileCollapsed, CollapseAll, ExpandAll, OpenHit}`) | No repository; Empty query; Matches across files; Searching in progress; No results found; With include and exclude filters; Capped results |
 | Tab bar (`tab_bar::show`) | `TabBarProps`, built by `TabBarLabels::of(&TabStrip)` | `TabBarEvent::{Back, Forward, Earlier, Later, Select, Close}` | One tab, no history; Several tabs; Back and forward menus |
-| Mini-map (`minimap::show`) | `MinimapProps { reveal, data, load_state, viewport, active_hunk_line, hunk_flash }` | `MinimapEvent::{JumpToHunk, ScrollToRow, ScrubFraction, Cancel}` | Unified diff; Split diff (two bars); Large file with tiny hunks; Read-only file; Loading |
+| Mini-map (`minimap::show`) | `MinimapProps { reveal, data, alternate, unified_to_split, load_state, viewport, active_hunk_line, hunk_flash }` | `MinimapEvent::{JumpToHunk, ScrollToRow, ScrubFraction, Cancel}` | Unified and Split transition; Unified diff; Split diff (two bars); Large file with tiny hunks; Read-only file; Loading |
 | Find bar (`find::show`) | `FindModel` from `FindState::model` | `FindReport` (`FindEvent`s, chrome) | Empty query; Current match; Two matches on a line; Split view; Next and previous; Close |
 | Command panel (`command_panel::show`) | `CommandPanelProps` | `CommandPanelReport` (`CommandPanelEvent::{Query, Mode, Select, Accept, Close}`) | Files; Diffs; Commands; No workspace; No matches |
 | Navigation map (`nav::show`) | `NavMapModel` from `NavState::model` | `NavMapReport` (`NavMapEvent::Key`, rect, hover) | Interactive sandbox; Hunk view; Visual line selection; Selection actions; Branches and commits |
@@ -72,6 +72,16 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | Settings (`settings::show`) | `SettingsProps` | `SettingsEvent::{Theme, InterfaceSize, CodeSize, InterfaceFont, CodeFont, ZenHud, RestoreDefaults}` | Defaults; Large code, map hidden |
 
 The storybook lists the groups in that order, top to bottom of the review window.
+
+## Diff viewport
+
+Git and pull requests both draw through `text_view::paint_document`. Put new viewport behavior there or on its `CodeState`. The Git host supplies checkout navigation, history and session state. The PR host supplies reviewed revisions, sparse source, comparison-specific notes and the mapping between file hunks and review-wide navigation.
+
+A layout change has two different times. The header changes the target immediately. The painted rows switch to Split at the start of opening and back to Unified at the end of closing. Use `CodeState::begin_layout` before interpreting input and `painted_mode` for row coordinates. The shared painter samples the same clock, so a host cannot accidentally skip animation. A navigation request can override the default viewport anchor.
+
+The minimap worker prepares both layouts in one generation. The rail uses the same reveal as the panes, including reversals. Keep hit testing and the viewport lens in the same coordinates as the visible bars. A change of layout alone should never start a worker or replace a texture.
+
+Run `cargo run --features storybook --bin storybook -- --story "Unified and Split transition"` to see a deletion that changes the rail height. Disable repetition to test manual reversals. The shared frame tests live in `src/ui/text_view/patch/transitions.rs`.
 
 ## Fixtures
 

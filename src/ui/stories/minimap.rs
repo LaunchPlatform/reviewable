@@ -25,6 +25,11 @@ pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
             group: GROUP,
+            name: "Unified and Split transition",
+            make: || Box::new(Transition::new()),
+        },
+        Story {
+            group: GROUP,
             name: "Unified diff",
             make: || Box::new(Fixture::diff(DiffLayout::Unified, DiffSize::Medium)),
         },
@@ -158,6 +163,8 @@ impl StoryState for Fixture {
             );
             let mut rail_ui = ui.new_child(egui::UiBuilder::new().max_rect(frame_rect));
             let props = MinimapProps {
+                alternate: None,
+                unified_to_split: None,
                 reveal: self.mode.resting_reveal(),
                 data: self.data.as_ref(),
                 load_state: self.load_state,
@@ -280,4 +287,67 @@ fn reconstructed_sides(parsed: &crate::diff::ParsedDiff) -> (String, String) {
         }
     }
     (old, new)
+}
+
+/// Exercise the full viewport, including the async bitmap pair. The long
+/// deletion changes both the natural rail height and the review gutter.
+struct Transition {
+    viewer: crate::ui::text_view::PatchState,
+    center: crate::ui::Center,
+    repeat: bool,
+    next: f64,
+    hunk: usize,
+}
+
+impl Transition {
+    fn new() -> Self {
+        let mut patch = String::from("@@ -1,92 +1,62 @@\n");
+        for i in 0..62 {
+            if i == 8 {
+                for j in 0..30 {
+                    let _ = writeln!(patch, "-let obsolete_{j} = old_value();");
+                }
+            }
+            if i == 36 {
+                patch.push_str("-let value = old_value();\n+let value = new_value();\n");
+            } else {
+                let _ = writeln!(patch, " let item_{i} = load({i});");
+            }
+        }
+        Self {
+            viewer: crate::ui::text_view::PatchState::default(),
+            center: crate::ui::Center::diff(
+                "src/items.rs".into(),
+                parse_unified(&patch),
+                crate::ui::DiffOrigin::GitHub,
+            ),
+            repeat: true,
+            next: 0.,
+            hunk: 0,
+        }
+    }
+}
+
+impl StoryState for Transition {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.repeat, "Repeat layout changes");
+        if self.repeat {
+            let now = ui.input(|i| i.time);
+            if now >= self.next {
+                if self.next > 0. {
+                    self.viewer.split = !self.viewer.split;
+                }
+                self.next = now + 1.3;
+            }
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(self.next - now));
+        }
+        self.viewer.poll(ui.ctx());
+        if let Some(index) =
+            self.viewer
+                .show(ui, &self.center, Some(self.hunk), None, "base", "head")
+        {
+            self.hunk = index;
+        }
+    }
 }

@@ -744,6 +744,7 @@ impl crate::ui::ReviewApp {
 
     /// Update progress without revealing the hunk or changing normal-mode selection.
     pub(super) fn sync_code_position(&mut self, clicked: Option<usize>) {
+        let mode = self.painted_diff_mode();
         let follow_line = self.follows_zen_line();
         if !follow_line && self.nav_mode != NavMode::Off {
             return;
@@ -752,9 +753,7 @@ impl crate::ui::ReviewApp {
             return;
         };
         if let Center::Diff { cache, .. } = &session.center
-            && let Some(index) = self
-                .code
-                .visible_hunk(&cache.hunk_marks, self.diff_mode, clicked)
+            && let Some(index) = self.code.visible_hunk(&cache.hunk_marks, mode, clicked)
         {
             self.hunk_index = Some(index);
             self.hunk_at = cache.hunk_marks[index].line;
@@ -965,35 +964,13 @@ impl crate::ui::ReviewApp {
             },
         );
         let to_view = self.nav.file_view();
-        let had_line = self
-            .session
-            .as_ref()
-            .and_then(|session| session.highlight_line)
-            .is_some();
-        if !had_line && let Some(anchor_line) = self.line_at_viewport_top(from_view) {
-            self.land_viewport_row(from_view, to_view, anchor_line);
+        // The viewport owns the ordinary scroll anchor, including a
+        // reversal or wheel movement during closing. Only a focused
+        // source line needs the explicit navigation landing and pulse.
+        self.deferred_layout_scroll = None;
+        let Some(anchor_line) = self.session.as_ref().and_then(|s| s.highlight_line) else {
             return;
-        }
-        let anchor_line = self
-            .session
-            .as_ref()
-            .and_then(|session| {
-                if let Some(line) = session.highlight_line {
-                    return Some(line);
-                }
-                let Center::Diff { parsed, .. } = &session.center else {
-                    return None;
-                };
-                let marks = crate::diff::hunk_marks(&parsed.lines);
-                let mark = self
-                    .hunk_index
-                    .and_then(|idx| marks.get(idx))
-                    .or_else(|| marks.iter().find(|mark| mark.line == self.hunk_at))?;
-                let unified = (from_view == FileView::Unified)
-                    .then(|| crate::diff::unified_model(&parsed.lines));
-                super::events::hunk_line_for_view(parsed, mark, from_view, unified.as_ref())
-            })
-            .unwrap_or(0);
+        };
         let focus_hunk = self.session.as_ref().and_then(|session| {
             let Center::Diff { parsed, cache, .. } = &session.center else {
                 return None;
@@ -1674,71 +1651,6 @@ impl crate::ui::ReviewApp {
             mode,
             from_view.pulse_side(),
         )
-    }
-
-    /// Lands the open row in the new layout without selecting or flashing a line.
-    ///
-    /// The header button is not navigation. A reviewer scrolled into a function
-    /// has no current line, and inventing line 1 jumps the file to the top and
-    /// paints the arrival wash where the floating scope was.
-    fn land_viewport_row(&mut self, from_view: FileView, to_view: FileView, anchor_line: u32) {
-        let row = self.view_switch_row(from_view, anchor_line, None);
-        let from_top = row.and_then(|row| self.row_viewport_offset(from_view, row));
-        if let Some(session) = &mut self.session {
-            session.scroll_motion = crate::ui::ScrollMotion::Land { from_top };
-            session.scroll_line = None;
-            session.scroll_name.clear();
-            session.land_name.clear();
-        }
-        if let Some(dest) = self.row_in_destination(from_view, to_view, anchor_line) {
-            self.assign_land_row(dest);
-        }
-    }
-
-    /// Source line of the code row at the top of the layout just painted.
-    fn line_at_viewport_top(&self, from_view: FileView) -> Option<u32> {
-        let cached = self.code.viewer_layout.as_ref()?;
-        let kind_matches = matches!(
-            (cached.key.kind, from_view),
-            (crate::ui::LayoutKind::Unified, FileView::Unified)
-                | (
-                    crate::ui::LayoutKind::Split,
-                    FileView::SplitLeft | FileView::SplitRight
-                )
-        );
-        if !kind_matches {
-            return None;
-        }
-        let scroll_y = self.code.scroll_offset.map_or(0.0, |offset| offset.y);
-        let session = self.session.as_ref()?;
-        let Center::Diff { cache, .. } = &session.center else {
-            return None;
-        };
-        let mapped = if from_view == FileView::Unified {
-            &cache.mapped_unified
-        } else {
-            &cache.mapped_split
-        };
-        for placed in &cached.layout.strips {
-            let crate::ui::viewer::Strip::Code { row, .. } = placed.strip else {
-                continue;
-            };
-            if placed.y + placed.height <= scroll_y + 1.0 {
-                continue;
-            }
-            let Some(code) = mapped.rows.get(row) else {
-                continue;
-            };
-            let line = match from_view {
-                FileView::SplitLeft => code.side0,
-                FileView::SplitRight => code.side1,
-                FileView::Unified => code.side0.or(code.base_line),
-            };
-            if line.is_some() {
-                return line;
-            }
-        }
-        None
     }
 
     /// Pixels from the viewport top to `row_1based` in the layout just painted.
@@ -2885,7 +2797,7 @@ mod tests {
             let mut app = diff_test_app(&diff);
             app.toggle_zen_without_ctx();
             app.preserve_position_after_mode_button(mode);
-            app.split_reveal.advance(0.1, 1.0);
+            app.code.split_reveal.advance(0.1, 1.0);
             run_sized_frame(&ctx, &mut app, 720., Vec::new(), 1.0);
             let cursor = app.nav.line_cursor();
             let highlight = app.session.as_ref().unwrap().highlight_line;
@@ -2922,7 +2834,7 @@ mod tests {
         let diff = format!("@@ -101,120 +1,120 @@\n-old\n+new\n{context}");
         let mut app = diff_test_app(&diff);
         app.apply_nav_key(NavKey::ShiftTab, 0.1);
-        app.split_reveal.advance(0.1, 1.0);
+        app.code.split_reveal.advance(0.1, 1.0);
         app.apply_nav_key(NavKey::L, 1.0);
         app.apply_nav_key(NavKey::L, 1.1);
         wheel_down(&egui::Context::default(), &mut app);
@@ -2977,7 +2889,7 @@ mod tests {
             "@@ -101,3 +1,103 @@\n-old\n+new\n kept\n{additions} tail\n"
         ));
         app.apply_nav_key(NavKey::ShiftTab, 0.1);
-        app.split_reveal.advance(0.1, 1.0);
+        app.code.split_reveal.advance(0.1, 1.0);
         app.apply_nav_key(NavKey::L, 1.0);
         app.apply_nav_key(NavKey::L, 1.1);
         wheel_down(&egui::Context::default(), &mut app);
@@ -5127,8 +5039,8 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = split_test_app();
         let _ = paint_split_frame(&ctx, &mut app, 1.0, Vec::new());
-        let divider = app.split_divider.expect("split divider measured");
-        let track = app.split_track.expect("split track measured");
+        let divider = app.code.split_divider.expect("split divider measured");
+        let track = app.code.split_track.expect("split track measured");
         assert!(
             divider.width() >= 10.0,
             "divider grab target is comfortable to hit, got {}",
@@ -5189,7 +5101,7 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             }],
         );
-        assert!(!app.divider_drag);
+        assert!(!app.code.divider_drag);
     }
 
     #[test]
@@ -5432,7 +5344,7 @@ mod tests {
             let mut app = diff_test_app(diff);
             if mode == DiffMode::Split {
                 app.apply_nav_key(NavKey::Tab, 0.1);
-                app.split_reveal.advance(0.1, 1.0);
+                app.code.split_reveal.advance(0.1, 1.0);
             }
             let ctx = egui::Context::default();
             for (level, height) in [(NavLevel::Hunk, rows), (NavLevel::Line, 1.0)] {

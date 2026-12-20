@@ -77,13 +77,17 @@ impl crate::ui::DocumentMinimap {
         self.source = None;
         self.cancelled_doc = None;
         self.data = None;
+        self.alternate = None;
     }
 
     pub(in crate::ui) fn cancel_by_user(&mut self) {
         self.stop();
         self.cancelled_doc = self.source.clone();
-        // A layout transition keeps the previous bitmap while its replacement
-        // builds. Never leave that stale row mapping interactive after cancel.
+    }
+
+    // A layout toggle changes hit testing immediately, even if a highlight
+    // refresh is in flight. Both layouts belong to one worker generation.
+    fn select_layout(&mut self) {
         let split = matches!(
             self.source,
             Some(crate::ui::MinimapSourceKey::Diff {
@@ -96,7 +100,7 @@ impl crate::ui::DocumentMinimap {
             .as_ref()
             .is_some_and(|data| (data.mode == super::MinimapMode::Split) != split)
         {
-            self.data = None;
+            std::mem::swap(&mut self.data, &mut self.alternate);
         }
     }
 
@@ -133,8 +137,11 @@ impl crate::ui::DocumentMinimap {
         if self
             .source
             .as_ref()
-            .is_some_and(|current| current.same_source(&next))
+            .is_some_and(|current| current.same_raster_inputs(&next))
+            && (self.wait.is_some() || self.data.is_some())
         {
+            self.source = Some(next);
+            self.select_layout();
             return;
         }
         let keep_existing = self
@@ -143,8 +150,10 @@ impl crate::ui::DocumentMinimap {
             .is_some_and(|current| current.same_body(&next));
         if !keep_existing {
             self.data = None;
+            self.alternate = None;
         }
         self.source = Some(next.clone());
+        self.select_layout();
         self.start_minimap(next, ctx);
     }
 
@@ -189,14 +198,14 @@ impl crate::ui::DocumentMinimap {
                         progress_notify.request_repaint();
                     }
                 };
-                let msg = match crate::ui::minimap::build_minimap_with_tick(
+                let msg = match super::build_minimap_with_tick(
                     generation,
                     &input,
                     &worker_cancel,
                     &mut on_tick,
                     shade,
                 ) {
-                    Some(data) => crate::ui::MinimapUpdate::Done(data),
+                    Some((data, alternate)) => crate::ui::MinimapUpdate::Done(data, alternate),
                     None => crate::ui::MinimapUpdate::Cancelled,
                 };
                 let _ = tx.send(msg);
@@ -247,10 +256,12 @@ impl crate::ui::DocumentMinimap {
                         woke = true;
                     }
                 }
-                crate::ui::MinimapUpdate::Done(data) => {
+                crate::ui::MinimapUpdate::Done(data, alternate) => {
                     self.wait = None;
                     if generation == self.generation {
                         self.data = Some(data);
+                        self.alternate = alternate;
+                        self.select_layout();
                     }
                     ctx.request_repaint();
                     return;

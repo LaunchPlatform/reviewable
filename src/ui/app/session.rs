@@ -1394,9 +1394,9 @@ impl crate::ui::ReviewApp {
         if self.split_path != path {
             path.clone_into(&mut self.split_path);
             if !self.restoring {
-                self.divider_drag = false;
-                self.split_divider = None;
-                self.split_track = None;
+                self.code.divider_drag = false;
+                self.code.split_divider = None;
+                self.code.split_track = None;
             }
         }
     }

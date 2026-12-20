@@ -17,6 +17,97 @@ impl ScrollInput {
 }
 
 impl CodeState {
+    /// A rail action from the last split frame is consumed on the first
+    /// unified frame. Preserve its source position across that boundary.
+    pub(super) fn remap_pending(
+        &self,
+        center: &super::Center,
+        mode: DiffMode,
+    ) -> Option<crate::ui::PendingMinimapScroll> {
+        use crate::ui::PendingMinimapScroll::{Fraction, Row};
+        let pending = self.pending_minimap_scroll?;
+        let super::Center::Diff { id, cache, .. } = center else {
+            return None;
+        };
+        let previous = &self.viewer_layout.as_ref()?.key;
+        let rows = &cache.unified_to_split;
+        if previous.center_id != *id || rows.is_empty() {
+            return None;
+        }
+        let (count, dest) = (
+            crate::count_f32(cache.mapped_split.rows.len()),
+            crate::count_f32(rows.len()),
+        );
+        let convert = |i: usize| match (previous.kind, mode) {
+            (LayoutKind::Split, DiffMode::Unified) => {
+                Some(rows.partition_point(|&r| r < i).min(rows.len() - 1))
+            }
+            (LayoutKind::Unified, DiffMode::Split) => rows.get(i).copied(),
+            _ => None,
+        };
+        Some(match pending {
+            Row(row) => Row(u32::try_from(convert(crate::idx(row.saturating_sub(1)))? + 1).ok()?),
+            Fraction(f) if f >= 1. => Fraction(1.),
+            Fraction(f) => {
+                let (from, to) = if mode == DiffMode::Unified {
+                    (count, dest)
+                } else {
+                    (dest, count)
+                };
+                let exact = f * from;
+                let row = convert(crate::ui::kit::clamped_usize(exact))?;
+                Fraction((crate::count_f32(row) + exact.fract()) / to)
+            }
+        })
+    }
+
+    /// Default handoff for both hosts. Keep the first visible row at its
+    /// sub-row offset, including wraps. Explicit navigation takes precedence.
+    pub(super) fn layout_land(
+        &self,
+        center: &super::Center,
+        mode: DiffMode,
+    ) -> Option<crate::ui::ScrollRequest> {
+        use crate::ui::{ScrollMotion, ScrollPolicy, ScrollRequest, viewer::Strip};
+        let super::Center::Diff { id, cache, .. } = center else {
+            return None;
+        };
+        let previous = self.viewer_layout.as_ref()?;
+        if self.pending_minimap_scroll.is_some()
+            || previous.key.center_id != *id
+            || !matches!(
+                (previous.key.kind, mode),
+                (LayoutKind::Unified, DiffMode::Split) | (LayoutKind::Split, DiffMode::Unified)
+            )
+        {
+            return None;
+        }
+        let rows = &cache.unified_to_split;
+        let y = self.scroll_offset?.y;
+        let strips = &previous.layout.strips;
+        let first = strips.partition_point(|s| s.y + s.height <= y);
+        let placed = strips[first..]
+            .iter()
+            .find(|s| matches!(s.strip, Strip::Code { .. }))?;
+        let Strip::Code { row, .. } = placed.strip else {
+            return None;
+        };
+        let dest = match (previous.key.kind, mode) {
+            (LayoutKind::Unified, DiffMode::Split) => *rows.get(row)?,
+            (LayoutKind::Split, DiffMode::Unified) => rows
+                .partition_point(|&r| r < row)
+                .min(rows.len().saturating_sub(1)),
+            _ => return None,
+        };
+        Some(
+            ScrollRequest::row(u32::try_from(dest + 1).ok()?, ScrollPolicy::Center).with_motion(
+                ScrollMotion::Land {
+                    from_top: Some(placed.y - y),
+                },
+            ),
+        )
+    }
+
     pub(in crate::ui) fn scroll_input(
         &self,
         ui: &egui::Ui,

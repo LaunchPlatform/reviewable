@@ -156,6 +156,8 @@ pub(in crate::ui) struct MinimapProps<'a> {
     /// `0.0` is one bar. `1.0` is the resting split pair. The open curve may pass `1.0`.
     pub(in crate::ui) reveal: f32,
     pub(in crate::ui) data: Option<&'a MinimapData>,
+    pub(in crate::ui) unified_to_split: Option<&'a [usize]>,
+    pub(in crate::ui) alternate: Option<&'a MinimapData>,
     pub(in crate::ui) load_state: MinimapLoadState,
     pub(in crate::ui) viewport: Option<MinimapViewport>,
     pub(in crate::ui) active_hunk_line: u32,
@@ -185,24 +187,32 @@ pub(in crate::ui) enum MinimapEvent {
 #[derive(Default)]
 pub(in crate::ui) struct MinimapTextureCache {
     revision: Option<u64>,
-    handles: Vec<egui::TextureHandle>,
+    handles: [Vec<egui::TextureHandle>; 2],
 }
 
 impl std::fmt::Debug for MinimapTextureCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MinimapTextureCache")
             .field("revision", &self.revision)
-            .field("textures", &self.handles.len())
+            .field(
+                "textures",
+                &self.handles.iter().map(Vec::len).sum::<usize>(),
+            )
             .finish()
     }
 }
 
 impl MinimapTextureCache {
     fn sync(&mut self, ui: &egui::Ui, data: &MinimapData) {
-        if self.revision == Some(data.revision) && self.handles.len() == data.bars.len() {
+        if self.revision != Some(data.revision) {
+            self.handles = Default::default();
+            self.revision = Some(data.revision);
+        }
+        let handles = &mut self.handles[usize::from(data.mode == MinimapMode::Split)];
+        if handles.len() == data.bars.len() {
             return;
         }
-        self.handles.clear();
+        handles.clear();
         let options = egui::TextureOptions {
             magnification: egui::TextureFilter::Linear,
             minification: egui::TextureFilter::Linear,
@@ -212,10 +222,11 @@ impl MinimapTextureCache {
         let base_id = ui.make_persistent_id(("minimap-tex", data.revision));
         for (index, bar) in data.bars.iter().enumerate() {
             let name = format!("minimap-{base_id:?}-{index}");
-            let handle = ui.ctx().load_texture(name, bar.image.clone(), options);
-            self.handles.push(handle);
+            let handle = ui
+                .ctx()
+                .load_texture(name, std::sync::Arc::clone(&bar.image), options);
+            handles.push(handle);
         }
-        self.revision = Some(data.revision);
     }
 }
 
@@ -242,24 +253,20 @@ pub(in crate::ui) fn show(
     );
 
     let mut event = None;
-    let mut track_top = rail_rect.top();
-    if props.load_state == MinimapLoadState::Loading {
-        let header_h = 18.0f32.min(rail_rect.height());
-        let header_rect = egui::Rect::from_min_size(
-            rail_rect.left_top(),
-            egui::vec2(rail_rect.width(), header_h),
-        );
-        if paint_loading_slot(ui, header_rect) {
-            event = Some(MinimapEvent::Cancel);
-        }
-        track_top = header_rect.bottom();
-    }
-
+    let track_top = rail_rect.top();
+    let loading = props.load_state == MinimapLoadState::Loading;
+    let header = egui::Rect::from_min_size(
+        rail_rect.left_top(),
+        egui::vec2(rail_rect.width(), rail_rect.height().min(18.)),
+    );
     let track_rect = egui::Rect::from_min_max(
         egui::pos2(rail_rect.left() + OUTER_PAD_X, track_top + 2.0),
         egui::pos2(rail_rect.right() - OUTER_PAD_X, rail_rect.bottom() - 2.0),
     );
 
+    if loading && props.data.is_none() && paint_loading_slot(ui, header) {
+        event = Some(MinimapEvent::Cancel);
+    }
     let Some(data) = props.data else {
         ui.advance_cursor_after_rect(rail_rect);
         return event;
@@ -270,8 +277,14 @@ pub(in crate::ui) fn show(
     }
 
     cache.sync(ui, data);
+    if let Some(other) = props.alternate {
+        cache.sync(ui, other);
+    }
     let track_event = paint_minimap_content(ui, &painter, track_rect, props, data, cache);
     ui.advance_cursor_after_rect(rail_rect);
+    if loading && paint_loading_slot(ui, header) {
+        return Some(MinimapEvent::Cancel);
+    }
     event.or(track_event)
 }
 
@@ -283,79 +296,44 @@ fn paint_minimap_content(
     data: &MinimapData,
     cache: &MinimapTextureCache,
 ) -> Option<MinimapEvent> {
-    let content_h = minimap_content_height(data.total_rows, track_rect.height());
+    // Keep the two endpoint images in the same moving rectangle. In
+    // particular, removed rows only occupy vertical space in Split.
+    let unified = props
+        .alternate
+        .filter(|map| map.mode == MinimapMode::Single && props.reveal < 1.);
+    let mix = if unified.is_some() {
+        props.reveal.clamp(0., 1.)
+    } else {
+        1.
+    };
+    let height = |map: &MinimapData| minimap_content_height(map.total_rows, track_rect.height());
+    let content_h = egui::lerp(height(unified.unwrap_or(data))..=height(data), mix);
     let content_rect = egui::Rect::from_min_size(
         track_rect.left_top(),
         egui::vec2(track_rect.width(), content_h),
     );
-
-    let bar_count = match data.mode {
-        MinimapMode::Single => 1,
-        MinimapMode::Split => 2,
-    };
-    let bar_rects = bar_rects(content_rect, props.reveal, bar_count);
-    if bar_rects.len() == 2 && bar_rects[0].width() > 0.5 {
-        let divider_x = f32::midpoint(bar_rects[0].right(), bar_rects[1].left());
-        painter.vline(
-            divider_x,
-            content_rect.y_range(),
-            egui::Stroke::new(1.0, rail_border(crate::ui::appearance::Shade::current(ui))),
-        );
-    }
 
     let response = ui.interact(
         content_rect,
         ui.make_persistent_id("minimap-track"),
         egui::Sense::click_and_drag(),
     );
-    let hover_pos = response.hover_pos();
     let click_pos = response.interact_pointer_pos();
     let clicked = response.clicked();
     let decidedly_dragging = response.dragged()
         && ui
             .ctx()
             .input(|input| input.pointer.is_decidedly_dragging());
-
-    let mut hovered_hunk: Option<(usize, &MinimapHunk)> = None;
-    let mut clicked_hunk: Option<&MinimapHunk> = None;
-    let laid_bars = laid_bar_rects(data, content_rect);
-
-    for (bar_index, (bar_rect, bar)) in bar_rects.iter().zip(&data.bars).enumerate() {
-        if bar_rect.width() < 1.0 {
-            continue;
-        }
-        let Some(laid) = laid_bars.get(bar_index) else {
-            continue;
-        };
-        if let Some(pos) = hover_pos
-            && bar_rect.contains(pos)
-            && let Some(found) = hunk_at_y(laid, &bar.hunks, pos.y)
-        {
-            hovered_hunk = Some((bar_index, found));
-        }
-        if clicked
-            && !decidedly_dragging
-            && let Some(pos) = click_pos
-            && bar_rect.contains(pos)
-            && let Some(found) = hunk_at_y(laid, &bar.hunks, pos.y)
-        {
-            clicked_hunk = Some(found);
-        }
-        paint_bar(
-            painter,
-            *bar_rect,
-            bar,
-            cache.handles.get(bar_index),
-            laid,
-            hovered_hunk
-                .filter(|(idx, _)| *idx == bar_index)
-                .map(|(_, hunk)| hunk.index),
-            HunkArrival {
-                line: props.active_hunk_line,
-                flash: props.hunk_flash,
-            },
-        );
+    let mut hits = BarHits {
+        border: rail_border(crate::ui::appearance::Shade::current(ui)),
+        hover: response.hover_pos(),
+        click: click_pos.filter(|_| clicked && !decidedly_dragging),
+        ..BarHits::default()
+    };
+    if let Some(single) = unified {
+        hits.paint(painter, content_rect, props, single, cache, 1. - mix);
     }
+    hits.paint(painter, content_rect, props, data, cache, mix);
 
     paint_viewport_lens(painter, content_rect, props.viewport, props.hunk_flash);
 
@@ -363,25 +341,130 @@ fn paint_minimap_content(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
-    if let Some((bar_index, hunk)) = hovered_hunk {
-        let side_label = if data.mode == MinimapMode::Split {
-            if bar_index == 0 {
-                "Base · "
-            } else {
-                "Change · "
-            }
-        } else {
-            ""
-        };
-        response.on_hover_text(format_hunk_tooltip(side_label, hunk));
+    if let Some((side, hunk)) = hits.hovered {
+        response.on_hover_text(format_hunk_tooltip(side, hunk));
     }
-
     let pointer_action = match (decidedly_dragging, clicked, click_pos) {
         (true, _, Some(pos)) => TrackPointerAction::Dragged(pos),
         (false, true, Some(pos)) => TrackPointerAction::Clicked(pos),
         _ => TrackPointerAction::Idle,
     };
-    resolve_track_event(clicked_hunk, pointer_action, content_rect, data.total_rows)
+    if mix < 0.5
+        && let Some(rows) = props.unified_to_split.filter(|rows| !rows.is_empty())
+    {
+        let event = resolve_track_event(hits.clicked, pointer_action, content_rect, rows.len())?;
+        return Some(split_event(event, rows, data.total_rows));
+    }
+    resolve_track_event(hits.clicked, pointer_action, content_rect, data.total_rows)
+}
+
+// When the unified layer dominates, map its pointer back to painted rows.
+fn split_event(event: MinimapEvent, rows: &[usize], count: usize) -> MinimapEvent {
+    match event {
+        MinimapEvent::ScrollToRow(row) => {
+            let i = crate::idx(row.saturating_sub(1)).min(rows.len() - 1);
+            MinimapEvent::ScrollToRow(u32::try_from(rows[i] + 1).unwrap_or(u32::MAX))
+        }
+        MinimapEvent::ScrubFraction(f) if f < 1. => {
+            let exact = f * crate::count_f32(rows.len());
+            let row = rows
+                .get(crate::ui::kit::clamped_usize(exact))
+                .copied()
+                .unwrap_or(count);
+            MinimapEvent::ScrubFraction(
+                ((crate::count_f32(row) + exact.fract()) / crate::count_f32(count)).min(1.),
+            )
+        }
+        other => other,
+    }
+}
+
+#[derive(Default)]
+struct BarHits<'a> {
+    border: egui::Color32,
+    hover: Option<egui::Pos2>,
+    click: Option<egui::Pos2>,
+    hovered: Option<(&'static str, &'a MinimapHunk)>,
+    clicked: Option<&'a MinimapHunk>,
+}
+
+impl<'a> BarHits<'a> {
+    fn paint(
+        &mut self,
+        painter: &egui::Painter,
+        content: egui::Rect,
+        props: &MinimapProps<'a>,
+        data: &'a MinimapData,
+        cache: &MinimapTextureCache,
+        opacity: f32,
+    ) {
+        if opacity <= 0. {
+            return;
+        }
+        let mut painter = painter.clone();
+        painter.multiply_opacity(opacity);
+        let rects = bar_rects(content, props.reveal, data.bars.len());
+        if rects.len() == 2 && rects[0].width() > 0.5 {
+            let x = f32::midpoint(rects[0].right(), rects[1].left());
+            painter.vline(x, content.y_range(), egui::Stroke::new(1., self.border));
+        }
+        let laid = laid_bar_rects(data, content);
+        let split = data.mode == MinimapMode::Split;
+        let handles = &cache.handles[usize::from(split)];
+        let arrival = HunkArrival {
+            line: props.active_hunk_line,
+            flash: props.hunk_flash,
+        };
+        for (i, (rect, bar)) in rects.iter().zip(&data.bars).enumerate() {
+            if rect.width() < 1. {
+                continue;
+            }
+            let hit = |pos: egui::Pos2| {
+                if rect.contains(pos) && (opacity >= 0.5 || (split && i == 0)) {
+                    hunk_at_y(&laid[i], &bar.hunks, pos.y)
+                } else {
+                    None
+                }
+            };
+            let hover = self.hover.and_then(hit);
+            if let Some(hunk) = hover {
+                let label = if !split {
+                    ""
+                } else if i == 0 {
+                    "Base · "
+                } else {
+                    "Change · "
+                };
+                self.hovered = Some((label, hunk));
+            }
+            if let Some(hunk) = self.click.and_then(hit) {
+                self.clicked = if data.mode == MinimapMode::Single
+                    && props.data.is_some_and(|d| d.mode == MinimapMode::Split)
+                {
+                    props.data.and_then(|map| {
+                        map.bars.iter().find_map(|b| {
+                            let j = b
+                                .hunks
+                                .binary_search_by_key(&hunk.index, |h| h.index)
+                                .ok()?;
+                            b.hunks.get(j)
+                        })
+                    })
+                } else {
+                    Some(hunk)
+                };
+            }
+            paint_bar(
+                &painter,
+                *rect,
+                bar,
+                handles.get(i),
+                &laid[i],
+                hover.map(|h| h.index),
+                arrival,
+            );
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -923,6 +1006,19 @@ mod tests {
     }
 
     #[test]
+    fn unified_pointer_tracks_review_rows_during_close() {
+        let rows = [0, 1, 4, 5];
+        assert_eq!(
+            super::split_event(MinimapEvent::ScrollToRow(3), &rows, 6),
+            MinimapEvent::ScrollToRow(5)
+        );
+        assert_eq!(
+            super::split_event(MinimapEvent::ScrubFraction(0.5), &rows, 6),
+            MinimapEvent::ScrubFraction(4. / 6.)
+        );
+    }
+
+    #[test]
     fn bar_columns_follow_the_split_reveal() {
         let closed = bar_columns(0.0);
         assert_eq!(closed.left, 0.0);
@@ -1016,6 +1112,8 @@ mod tests {
         );
 
         let props = MinimapProps {
+            alternate: None,
+            unified_to_split: None,
             reveal: MinimapMode::Single.resting_reveal(),
             data: Some(&data),
             load_state: MinimapLoadState::Idle,
@@ -1081,6 +1179,8 @@ mod tests {
         );
 
         let props = MinimapProps {
+            alternate: None,
+            unified_to_split: None,
             reveal: MinimapMode::Split.resting_reveal(),
             data: Some(&data),
             load_state: MinimapLoadState::Idle,
@@ -1142,6 +1242,8 @@ mod tests {
             egui::vec2(widget_width(MinimapMode::Single), 500.0),
         );
         let props = MinimapProps {
+            alternate: None,
+            unified_to_split: None,
             reveal: MinimapMode::Single.resting_reveal(),
             data: Some(&data),
             load_state: MinimapLoadState::Idle,
@@ -1163,6 +1265,8 @@ mod tests {
         let width = widget_width(MinimapMode::Single);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 300.0));
         let props = MinimapProps {
+            alternate: None,
+            unified_to_split: None,
             reveal: MinimapMode::Single.resting_reveal(),
             data: None,
             load_state: MinimapLoadState::Loading,

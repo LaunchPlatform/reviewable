@@ -237,6 +237,20 @@ pub(super) fn icon(ui: &mut egui::Ui, name: &str, size: f32) {
     }
 }
 
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped to finite 0.0..=u32::MAX before narrowing to usize"
+)]
+pub(in crate::ui) fn clamped_usize(value: f32) -> usize {
+    if !value.is_finite() || value <= 0.0 {
+        return 0;
+    }
+    let capped = f64::from(value).floor().min(f64::from(u32::MAX));
+    crate::idx(capped as u32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::clamped_u8;

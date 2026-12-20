@@ -1053,8 +1053,6 @@ fn open_file_app() -> crate::ui::ReviewApp {
 
 fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
     let mut mode = app.diff_mode;
-    let mut divider = None;
-    let mut track = None;
     let mut cmds = Vec::new();
 
     let gutter_span = app.gutter.as_ref().map(|drag| {
@@ -1080,9 +1078,6 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
             zen_level: None,
             code: &mut app.code,
             split_ratio: ratio,
-            divider_drag: super::SplitDividerState::Idle,
-            divider: &mut divider,
-            track: &mut track,
             cmds: &mut cmds,
             tab_id,
             occurrence: occurrence.as_deref(),
@@ -2212,8 +2207,6 @@ fn paint_marked_row(
     let mut draft_scroll = false;
     let mut draft_focus = false;
     let mut open_list = false;
-    let mut divider = None;
-    let mut track = None;
     let mut find_frame = None;
     let mut open_deletion = None;
     let mut deletion_popup = None;
@@ -2239,9 +2232,6 @@ fn paint_marked_row(
         scroll: None,
         split_ratio: 0.5,
         split_reveal: 1.0,
-        divider_drag: super::SplitDividerState::Idle,
-        divider: &mut divider,
-        track: &mut track,
         find_hits: &[],
         find_active: None,
         find_frame: &mut find_frame,
@@ -2707,8 +2697,6 @@ fn paint_with_pulse(
     let mut draft_scroll = false;
     let mut draft_focus = false;
     let mut open_list = false;
-    let mut divider = None;
-    let mut track = None;
     let mut find_frame = None;
     let mut open_deletion = None;
     let mut deletion_popup = None;
@@ -2734,9 +2722,6 @@ fn paint_with_pulse(
         scroll: None,
         split_ratio: 0.5,
         split_reveal: 1.0,
-        divider_drag: super::SplitDividerState::Idle,
-        divider: &mut divider,
-        track: &mut track,
         find_hits: &[],
         find_active: None,
         find_frame: &mut find_frame,
@@ -2895,8 +2880,6 @@ fn paint_center_cmds(
         },
         |ui| {
             let mut mode = app.diff_mode;
-            let mut divider = None;
-            let mut track = None;
 
             let tab_id = app.tabs.active().id;
             let hunk_at = app.hunk_at;
@@ -2915,9 +2898,6 @@ fn paint_center_cmds(
                     zen_level: None,
                     code: &mut app.code,
                     split_ratio: ratio,
-                    divider_drag: super::SplitDividerState::Idle,
-                    divider: &mut divider,
-                    track: &mut track,
                     cmds: &mut cmds,
                     tab_id,
                     occurrence: None,
@@ -2997,10 +2977,11 @@ fn minimap_renders_next_to_scrollbar_and_clicking_hunk_jumps_in_unified_and_spli
         "minimap must sit to the right of the code viewport/scrollbar"
     );
 
-    // 2. Switch to Split mode: async mini-map generates 2 bars and widens the right rail.
+    // 2. Sample the opening and then the resting pair before clicking.
     app.diff_mode = crate::ui::DiffMode::Split;
     wait_for_minimap(&mut app, &ctx);
     let _ = paint_center_cmds(&mut app, &ctx, screen, Vec::new(), 0.2);
+    let _ = paint_center_cmds(&mut app, &ctx, screen, Vec::new(), 0.7);
     let split_vp = app.code.viewport.expect("split code viewport");
     let split_w = crate::ui::minimap::widget_width(crate::ui::minimap::MinimapMode::Split);
     assert!(
@@ -3035,7 +3016,7 @@ fn minimap_renders_next_to_scrollbar_and_clicking_hunk_jumps_in_unified_and_spli
                 modifiers: egui::Modifiers::NONE,
             },
         ],
-        0.3,
+        0.8,
     );
     assert!(
         cmds.iter()
@@ -3892,4 +3873,16 @@ fn assert_deleted_copy(output: egui::FullOutput) {
         .collect();
     assert_eq!(copies, ["βeta\n\n    final"]);
     output.drop_without_applying_deltas();
+}
+
+#[test]
+fn narrow_diff_never_drops_a_rail_mid_move() {
+    for width in [228., 238.] {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 500.));
+        for reveal in [0., 0.25, 0.5, 0.75, 1.] {
+            let (_, pane, rail) = super::diff_rail(rect, reveal);
+            assert_eq!(rail.is_some(), width >= 238.);
+            assert!(pane.width() >= crate::ui::minimap::MIN_CODE_WIDTH);
+        }
+    }
 }

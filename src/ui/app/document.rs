@@ -733,7 +733,8 @@ mod tests {
             cancel: Arc::new(AtomicBool::new(false)),
             rx,
         });
-        tx.send(MinimapUpdate::Done(unified_mm.clone())).unwrap();
+        tx.send(MinimapUpdate::Done(unified_mm.clone(), None))
+            .unwrap();
         app.poll_minimap(&ctx);
         assert!(app.code.minimap.wait.is_none());
         assert_eq!(
@@ -742,18 +743,14 @@ mod tests {
             "stale minimap generation must be dropped"
         );
 
-        // Switching to Split mode keeps the unified bitmap until the two-bar map arrives.
+        // Layout changes reuse the matching map from the same generation.
         app.diff_mode = DiffMode::Split;
         app.sync_minimap();
-        assert!(app.code.minimap.wait.is_some());
-        let held = app.code.minimap.data.as_ref();
-        assert_eq!(held.map(|map| map.mode), Some(MinimapMode::Single));
-        assert_eq!(held.map(|map| map.revision), Some(unified_rev));
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while app.code.minimap.wait.is_some() && Instant::now() < deadline {
-            app.poll_minimap(&ctx);
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        assert!(app.code.minimap.wait.is_none());
+        assert_eq!(
+            app.code.minimap.data.as_ref().unwrap().revision,
+            unified_rev
+        );
         let split_mm = app
             .code
             .minimap

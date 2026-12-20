@@ -142,7 +142,7 @@ pub(in crate::ui) struct MinimapHunk {
 #[derive(Clone, Debug)]
 pub(in crate::ui) struct MinimapBarData {
     /// Rasterized miniature code image (RGB line colors).
-    pub(in crate::ui) image: egui::ColorImage,
+    pub(in crate::ui) image: Arc<egui::ColorImage>,
     /// Clickable hunk entries on this bar, ordered top to bottom.
     pub(in crate::ui) hunks: Vec<MinimapHunk>,
 }
@@ -198,10 +198,10 @@ pub(in crate::ui) fn build_minimap(
     input: &MinimapInput,
     cancel: &AtomicBool,
 ) -> Option<MinimapData> {
-    build_minimap_with_tick(revision, input, cancel, &mut || {}, Shade::Dark)
+    build_minimap_with_tick(revision, input, cancel, &mut || {}, Shade::Dark).map(|pair| pair.0)
 }
 
-/// Builds a [`MinimapData`] off the UI thread, invoking `on_tick` periodically so the
+/// Builds both layouts from the same hunk regions. Calls `on_tick` so the
 /// caller can signal slow-progress state without polling on the UI thread.
 pub(in crate::ui) fn build_minimap_with_tick<T>(
     revision: u64,
@@ -209,7 +209,7 @@ pub(in crate::ui) fn build_minimap_with_tick<T>(
     cancel: &AtomicBool,
     on_tick: &mut T,
     shade: Shade,
-) -> Option<MinimapData>
+) -> Option<(MinimapData, Option<MinimapData>)>
 where
     T: FnMut(),
 {
@@ -220,33 +220,30 @@ where
     match input {
         MinimapInput::Diff {
             parsed,
-            layout: DiffLayout::Unified,
-            new_side,
-            ..
-        } => build_unified(
-            revision,
-            parsed,
-            new_side.as_deref(),
-            shade,
-            cancel,
-            on_tick,
-        ),
-        MinimapInput::Diff {
-            parsed,
-            layout: DiffLayout::Split,
+            layout,
             new_side,
             old_side,
-        } => build_split(
-            revision,
-            parsed,
-            new_side.as_deref(),
-            old_side.as_deref(),
-            shade,
-            cancel,
-            on_tick,
-        ),
+        } => {
+            let regions = hunk_regions_cancellable(&parsed.lines, cancel, on_tick)?;
+            let new = new_side.as_deref();
+            let unified = build_unified(revision, parsed, &regions, new, shade, cancel, on_tick)?;
+            let split = build_split(
+                revision,
+                parsed,
+                &regions,
+                (new, old_side.as_deref()),
+                shade,
+                cancel,
+                on_tick,
+            )?;
+            Some(match layout {
+                DiffLayout::Unified => (unified, Some(split)),
+                DiffLayout::Split => (split, Some(unified)),
+            })
+        }
         MinimapInput::File { lines, colored } => {
             build_file(revision, lines, colored.as_deref(), shade, cancel, on_tick)
+                .map(|file| (file, None))
         }
     }
 }
@@ -258,14 +255,14 @@ fn is_cancelled(cancel: &AtomicBool) -> bool {
 fn build_unified<T: FnMut()>(
     revision: u64,
     parsed: &ParsedDiff,
+    regions: &[HunkRegion],
     new_side: Option<&Highlighted>,
     shade: Shade,
     cancel: &AtomicBool,
     on_tick: &mut T,
 ) -> Option<MinimapData> {
     let model = unified_model_cancellable(&parsed.lines, cancel, on_tick)?;
-    let regions = hunk_regions_cancellable(&parsed.lines, cancel, on_tick)?;
-    let hunks = unified_hunks(&regions, &model);
+    let hunks = unified_hunks(regions, &model);
     let image = rasterize_rows(
         model.rows.len(),
         SINGLE_TEX_WIDTH,
@@ -293,21 +290,24 @@ fn build_unified<T: FnMut()>(
         revision,
         mode: MinimapMode::Single,
         total_rows: model.rows.len(),
-        bars: vec![MinimapBarData { image, hunks }],
+        bars: vec![MinimapBarData {
+            image: image.into(),
+            hunks,
+        }],
     })
 }
 
 fn build_split<T: FnMut()>(
     revision: u64,
     parsed: &ParsedDiff,
-    new_side: Option<&Highlighted>,
-    old_side: Option<&Highlighted>,
+    regions: &[HunkRegion],
+    sides: (Option<&Highlighted>, Option<&Highlighted>),
     shade: Shade,
     cancel: &AtomicBool,
     on_tick: &mut T,
 ) -> Option<MinimapData> {
-    let regions = hunk_regions_cancellable(&parsed.lines, cancel, on_tick)?;
-    let (left_hunks, right_hunks) = split_hunks(&regions);
+    let (new_side, old_side) = sides;
+    let (left_hunks, right_hunks) = split_hunks(regions);
     let left_image = rasterize_rows(
         parsed.rows.len(),
         SPLIT_TEX_WIDTH,
@@ -363,11 +363,11 @@ fn build_split<T: FnMut()>(
         total_rows: parsed.rows.len(),
         bars: vec![
             MinimapBarData {
-                image: left_image,
+                image: left_image.into(),
                 hunks: left_hunks,
             },
             MinimapBarData {
-                image: right_image,
+                image: right_image.into(),
                 hunks: right_hunks,
             },
         ],
@@ -403,7 +403,7 @@ fn build_file<T: FnMut()>(
         mode: MinimapMode::Single,
         total_rows: lines.len(),
         bars: vec![MinimapBarData {
-            image,
+            image: image.into(),
             hunks: Vec::new(),
         }],
     })
@@ -1449,7 +1449,7 @@ mod tests {
 ";
         let parsed = Arc::new(parse_unified(diff));
         let cancel = AtomicBool::new(false);
-        let data = super::build_minimap_with_tick(
+        let (data, _) = super::build_minimap_with_tick(
             3,
             &MinimapInput::Diff {
                 parsed,
