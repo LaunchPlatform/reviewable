@@ -55,9 +55,7 @@ impl State {
         };
         // Keep already painted documents, but requeue a read that raced
         // fetching a missing blob in a partial clone.
-        if self.document.error.is_some() {
-            self.document = super::document::Load::default();
-        }
+        self.document = super::document::Load::default();
         details.changes = Arc::new(changes);
     }
 }
@@ -125,4 +123,13 @@ mod tests {
         assert!(state.preview.changes.is_none());
         assert!(state.changes().unwrap().patches.is_empty());
     }
+}
+
+#[test]
+fn preview_follows_backward_navigation() {
+    let mut state = State::sample();
+    state.preview.changes = Some((*state.details.take().unwrap().changes).clone());
+    state.select_file(1);
+    state.select_file(0);
+    assert!(state.changes().unwrap().direction < 0);
 }
