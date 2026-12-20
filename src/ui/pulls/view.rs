@@ -109,10 +109,8 @@ fn prompt_body(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
     ui.add_space(18.);
     ui.separator();
     ui.add_space(10.);
-    ui.strong("Local Git access is supported.");
-    ui.add_space(10.);
     ui.label(
-        RichText::new("We recommend connecting GitHub for the best review experience.")
+        RichText::new("We recommend connecting GitHub for the best review experience, but local Git access is also supported.")
             .color(muted)
             .line_height(Some(line_height)),
     );
@@ -382,6 +380,22 @@ fn patch(ui: &mut Ui, s: &State, i: usize) {
     });
 }
 
+fn profile(ui: &mut Ui, s: &State, login: &str) {
+    avatar(ui, s, login);
+    // Live data uses GitHub logins. Offline stories may only have a display name.
+    if login.is_empty() {
+        ui.weak("Unknown user");
+    } else if login
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        let label = RichText::new(format!("@{login}"));
+        ui.hyperlink_to(label.strong(), format!("https://github.com/{login}"));
+    } else {
+        ui.strong(login);
+    }
+}
+
 fn avatar(ui: &mut Ui, s: &State, user: &str) {
     let size = egui::Vec2::splat(23.);
     if let Some(texture) = s.pictures.textures.get(user) {
@@ -473,8 +487,7 @@ fn message_card(
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    avatar(ui, s, user);
-                    ui.strong(user);
+                    profile(ui, s, user);
                     ui.weak(when);
                     if let Some(role) = role {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -703,8 +716,7 @@ fn reviewers(ui: &mut Ui, s: &State, d: &Details) {
     }
     for (name, state) in &d.reviews {
         ui.horizontal_wrapped(|ui| {
-            avatar(ui, s, name);
-            ui.label(name);
+            profile(ui, s, name);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.scope(|ui| {
                     status_icon(
@@ -832,8 +844,7 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
                 }
                 ui.label(label);
             });
-        avatar(ui, s, &p.author);
-        ui.strong(&p.author);
+        profile(ui, s, &p.author);
         let commits = if p.commits.len() == 1 {
             "commit"
         } else {
@@ -1001,6 +1012,25 @@ mod tests {
     }
 
     #[test]
+    fn overview_links_github_handles_in_each_user_role() {
+        let mut state = State::sample();
+        state.list[0].author = "octocat".into();
+        let details = state.details.as_mut().unwrap();
+        details.comments[0].0 = "octo-comment".into();
+        details.reviews[0].0 = "octo-review".into();
+        let texts = labels(960., |ui| {
+            page(ui, &state);
+        });
+        for (handle, count) in [("@octocat", 2), ("@octo-comment", 1), ("@octo-review", 1)] {
+            assert_eq!(
+                texts.iter().filter(|text| *text == handle).count(),
+                count,
+                "{handle}"
+            );
+        }
+    }
+
+    #[test]
     fn overview_shows_author_metadata_and_merge_summary() {
         let state = State::sample();
         let texts = labels(960., |ui| {
@@ -1106,7 +1136,8 @@ mod tests {
         assert_eq!(rows[1].0, "Connect GitHub");
         let link = crate::ui::kit::phosphor_icon("link").unwrap().0;
         assert_eq!(rows[3].0, format!("{link}Connect GitHub"));
-        assert!(rows[4].0.contains("Local Git"));
+        assert!(rows[4].0.starts_with("We recommend connecting GitHub"));
+        assert!(rows[4].0.ends_with("local Git access is also supported."));
         let last = rows.last().unwrap();
         assert!(last.0.contains(branch) && last.0.contains("Switch to Git view"));
         assert!((f32::midpoint(rows[0].1, last.1) - 380.).abs() < 12.);
