@@ -859,7 +859,7 @@ mod tests {
         use crate::ui::file_icons::{FileIcon, icon_glyph_and_color};
         use crate::ui::fixtures::view;
 
-        let _ = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+        let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
             for (snapshot, icon, label) in [
                 (
                     view("src/lib.rs", ViewKind::Diff, 42, "run"),
@@ -892,6 +892,7 @@ mod tests {
                 page.title()
             );
         });
+        output.textures_delta.clear();
     }
 
     #[test]
