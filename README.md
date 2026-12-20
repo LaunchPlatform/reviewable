@@ -24,9 +24,11 @@ Makes code review so enjoyable, you'll beg for more.
 
 Select a PR or expand its commits, then choose a changed file. Before downloading a patch, Reviewable asks whether to review once or trust the PR author for this repository on GitHub. Revoke access in **Settings → Trusted PR authors**. This choice leaves local project trust unchanged.
 
-Opening a changed file loads the full source at the reviewed revisions. **Unified** shows the complete review file with additions in green and deletion markers. **Split** shows both versions. Ctrl/Cmd-click or middle-click a file to open it in a new tab. Back and Forward revisit files within a PR, commit or range. Hover over a symbol to see its definition in **Explain** or choose **Call path to here** or **References**. Right-click a variable to keep its uses highlighted. PR inspection covers the open file at both revisions. Repository-wide symbol navigation, notes and the minimap stay with the local checkout.
+Opening a changed file loads the full source at the reviewed revisions. **Unified** shows the complete review file with additions in green and deletion markers. **Split** shows both versions. Ctrl/Cmd-click or middle-click a file to open it in a new tab. Back and Forward revisit files within a PR, commit or range. Hover over a symbol to see its definition in **Explain** or choose **Call path to here** or **References**. Right-click a variable to keep its uses highlighted. PR inspection covers the open file at both revisions. Repository-wide symbol navigation and the minimap stay with the local checkout.
 
-Click a commit and Shift-click another to compare them. Ctrl/Cmd-click toggles a comparison endpoint. Reopening a PR shows its cached content while Reviewable checks GitHub for updates.
+Click or drag line numbers to open **Ask question** or leave a note. PR notes and drafts stay in memory for the current comparison. They are cleared when you close the app, sign out or revoke trust. For **Review once**, they last only for that visit.
+
+Click a commit and Shift-click another to compare them. Ctrl/Cmd-click toggles a comparison endpoint. Reopening a PR shows its cached content while Reviewable checks GitHub for updates. Reviewable preloads nearby files and keeps recent files and commit comparisons in memory.
 
 In Zen, Tab switches between PRs and the selected PR’s commits. J/K move through either list. In commits, press V to anchor a range, move to the other endpoint, then press L to open the comparison. In a diff, J/K move between highlighted hunks, Tab switches layouts and H returns to the list.
 

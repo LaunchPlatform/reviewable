@@ -1037,19 +1037,28 @@ fn review_prompt(ui: &mut Ui, s: &State, p: &Pull) -> Option<Event> {
     event
 }
 
+fn pending_file(ui: &mut Ui, path: &str, started: Option<std::time::Instant>) {
+    ui.horizontal_wrapped(|ui| {
+        ui.monospace(path);
+        ui.label("diff");
+        if started.is_some_and(|t| t.elapsed() >= crate::ui::app::PROGRESS_SHOW_DELAY) {
+            crate::ui::progress::paint_spinner(ui, 14.);
+        }
+    });
+}
+
 fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
     let mut event = None;
     if let Some(changes) = s.changes()
         && let Some(center) = changes.patches.get(i)
     {
         if matches!(center, super::Center::None) {
+            pending_file(ui, &changes.files[i].path, s.document.started_for(i));
             if let Some(message) = &s.document.error {
                 ui.weak(message);
                 if ui.button("Retry").clicked() {
                     event = Some(Event::File(i));
                 }
-            } else if s.document.visible() {
-                ui.weak("Loading full file…");
             }
             return event;
         }
@@ -1057,7 +1066,10 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
             .hunk
             .and_then(|h| changes.hunks.get(h))
             .map(|&(_, index)| index);
-        if let Some(target) = s.viewer.borrow_mut().show(
+        let mut viewer = s.viewer.borrow_mut();
+        viewer.pull = s.number().unwrap_or_default();
+        viewer.deleted = changes.files[i].status == "D";
+        if let Some(target) = viewer.show(
             ui,
             center,
             local,
@@ -1079,11 +1091,10 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
             .show(ui, |ui| review_prompt(ui, s, p))
             .inner;
     }
-    if s.visit.pending.is_some() {
+    if let Some(view) = &s.visit.pending {
+        pending_file(ui, &view.path, s.started.filter(|_| s.worker.is_some()));
         if let Some(Failure::Message(msg)) = &s.error {
             ui.weak(msg);
-        } else if s.progress_visible() {
-            ui.weak("Loading full file…");
         }
         return None;
     }
@@ -1095,7 +1106,9 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
         if let Some(Failure::Message(msg)) = &s.error {
             ui.colored_label(ui.visuals().error_fg_color, msg);
         } else if s.worker.is_some() {
-            ui.weak("Loading commit changes…");
+            if s.progress_visible() {
+                crate::ui::progress::paint_spinner(ui, 14.);
+            }
         } else {
             ui.weak("No changed files.");
         }
@@ -1171,7 +1184,7 @@ mod tests {
             page(ui, &state);
         });
         assert!(!rows.iter().any(|s| s.contains("Add keyboard shortcuts")));
-        assert!(rows.iter().any(|s| s.contains("Loading commit")));
+        assert!(!rows.iter().any(|s| s.contains("Loading commit")));
     }
 
     #[test]
@@ -1299,7 +1312,7 @@ mod tests {
     }
 
     #[test]
-    fn split_patch_paints_both_sides_without_local_note_controls() {
+    fn split_patch_paints_both_sides_with_shared_note_controls() {
         let mut state = State::sample();
         state.select_file(0);
         state.viewer.get_mut().split = true;
@@ -1317,7 +1330,7 @@ mod tests {
                 "{label} missing: {texts:?}"
             );
         }
-        assert!(!texts.iter().any(|s| s.contains("Note on this file")));
+        assert!(texts.iter().any(|s| s.contains("Note on this file")));
     }
 
     fn labels(width: f32, paint: impl Fn(&mut egui::Ui)) -> Vec<String> {

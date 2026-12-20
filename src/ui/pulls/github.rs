@@ -720,6 +720,47 @@ mod tests {
     }
 
     #[test]
+    fn overview_prepares_full_file_while_review_refresh_is_pending() {
+        use super::{Repositories, Request, Response, execute};
+        use crate::ui::pulls::{Event, State};
+        let api = std::sync::Arc::new(Repositories::fixture(OfflineGitHub));
+        let Ok(Response::Commit(changes)) = execute(
+            Some(&api),
+            Request::Compare("org/main".into(), "abc".into(), "def".into()),
+            &std::sync::atomic::AtomicBool::default(),
+        ) else {
+            panic!("missing changes")
+        };
+        let mut state = State::sample();
+        state.repo = "org/main".into();
+        state.repositories = Some(api);
+        state.details.as_mut().unwrap().changes = std::sync::Arc::new(changes);
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(".");
+        let (_tx, rx) = std::sync::mpsc::channel();
+        state.worker = Some(crate::ui::worker::Worker::fixture(
+            std::sync::Arc::default(),
+            rx,
+        ));
+        for _ in 0..100 {
+            state.poll(&ctx, root, &[]);
+            if matches!(
+                state.changes().unwrap().patches[0],
+                crate::ui::Center::Diff { .. }
+            ) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(state.file.is_none() && state.hunk.is_none());
+        state.handle(Event::File(0), &ctx, root);
+        assert!(state.worker.is_some());
+        assert!(
+            matches!(state.review_document(),Some(crate::ui::Center::Diff{cache,..}) if cache.unified.rows.len()==4)
+        );
+    }
+
+    #[test]
     fn comparison_opens_the_whole_file_with_only_the_edit_marked() {
         use super::{Repositories, Request, Response, execute};
         use crate::diff::LineKind::{Added, Context};

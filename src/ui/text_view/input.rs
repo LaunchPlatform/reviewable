@@ -143,86 +143,6 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    fn handle_deletion_click(&mut self, input: PointerFrame, origin: DeletionClickOrigin) {
-        let plain_press = input.button.pressed
-            && input.click == ClickKind::Single
-            && !input.modifiers.jump
-            && !input.modifiers.alt
-            && !self.code.frame.suppress_press;
-        if !plain_press {
-            return;
-        }
-        let Some(pos) = input.pos else {
-            return;
-        };
-        let Some(target) = deletion_target(
-            &self.code.deletion_marks,
-            self.deletion_popup,
-            self.open_deletion,
-            pos,
-        ) else {
-            return;
-        };
-        let on_gutter = if matches!(origin, DeletionClickOrigin::Code)
-            && matches!(target, DeletionClick::Outside)
-        {
-            gutter_line_at(&self.code.geoms, pos)
-        } else {
-            None
-        };
-        let swallow = !matches!(target, DeletionClick::Outside);
-        deletion_click(&mut self.open_deletion, target);
-        if swallow || on_gutter.is_some() {
-            self.code.frame.suppress_press = true;
-        }
-        if let Some((side, line)) = on_gutter {
-            self.gutter = Some(GutterDrag {
-                anchor: line,
-                head: line,
-                side,
-            });
-            self.find.focus_side(side);
-        }
-    }
-
-    fn pointer_claim_for(&self, input: PointerFrame, ownership: PointerOwnership) -> PointerClaim {
-        let target = if input
-            .pos
-            .is_some_and(|pos| gutter_line_at(&self.code.geoms, pos).is_some())
-        {
-            PointerTarget::Gutter
-        } else if input
-            .pos
-            .is_some_and(|pos| loc_at(&self.code.geoms, pos).is_some())
-        {
-            PointerTarget::Text
-        } else {
-            PointerTarget::None
-        };
-        let activity = if self
-            .code
-            .selection
-            .as_ref()
-            .is_some_and(|selection| selection.dragging)
-        {
-            CodeActivity::Selecting
-        } else if self.gutter.is_some() {
-            CodeActivity::Noting
-        } else {
-            CodeActivity::Idle
-        };
-        PointerClaim {
-            button: input.button,
-            ownership,
-            target,
-            activity,
-            click: input.click,
-            jump: input.modifiers.jump,
-            alt: input.modifiers.alt,
-            suppress: self.code.frame.suppress_press,
-        }
-    }
-
     pub(in crate::ui) fn begin_frame_selection(&mut self, ctx: &egui::Context) {
         self.sync_code_view_key();
         self.code.frame.pressed_inside = false;
@@ -234,94 +154,18 @@ impl crate::ui::ReviewApp {
         {
             jump.place_caret = false;
         }
-        let row_owns = code_row_owns_pointer(ctx, &self.code.geoms, input.pos);
-        let mark_owns = deletion_mark_owns_pointer(ctx, &self.code.deletion_marks, input.pos);
-        let owner = if row_owns {
-            CodePointerOwner::CodeRow
-        } else if mark_owns {
-            CodePointerOwner::DeletionMark
-        } else {
-            CodePointerOwner::None
-        };
-        let other_owns = other_widget_owns(ctx, owner);
-        let fallback = if input.button.pressed || input.click == ClickKind::Double {
-            OriginFallback::UsePos
-        } else {
-            OriginFallback::Strict
-        };
-        let press_in_code =
-            press_started_in_code(input.press_origin, input.pos, fallback, self.code.viewport);
-        let origin = if press_in_code && !other_owns {
-            DeletionClickOrigin::Code
-        } else {
-            DeletionClickOrigin::Foreign
-        };
-        self.handle_deletion_click(input, origin);
-        let ownership = PointerOwnership {
-            press_in_code,
-            code_owns_pointer: row_owns,
-            other_owns_pointer: other_owns,
-        };
-        let intent = pointer_intent(self.pointer_claim_for(input, ownership));
-        match intent {
-            PointerIntent::None | PointerIntent::OpenNote => {}
-            PointerIntent::SelectText => {
-                if let Some(pos) = input.pos
-                    && let Some(hit) = loc_at(&self.code.geoms, pos)
-                {
-                    let extend = if input.modifiers.shift {
-                        SelectionExtend::Extend
-                    } else {
-                        SelectionExtend::Replace
-                    };
-                    apply_press(&mut self.code.selection, hit, extend);
-                    self.code.focused = true;
-                    self.code.frame.pressed_inside = true;
-                    ctx.memory_mut(egui::Memory::stop_text_input);
-                }
-            }
-            PointerIntent::DragText => {
-                if let Some(pos) = input.pos {
-                    let side = self.code.selection.map(|selection| selection.side);
-                    if let Some(side) = side
-                        && let Some(loc) = loc_on_side(&self.code.geoms, pos, side)
-                        && let Some(selection) = &mut self.code.selection
-                    {
-                        selection.head = loc;
-                    }
-                }
-            }
-            PointerIntent::StartNote => {
-                if let Some(pos) = input.pos
-                    && let Some((side, line)) = gutter_line_at(&self.code.geoms, pos)
-                {
-                    self.gutter = Some(GutterDrag {
-                        anchor: line,
-                        head: line,
-                        side,
-                    });
-                    self.find.focus_side(side);
-                    self.code.frame.suppress_press = true;
-                }
-            }
+        let open = SelectionInput {
+            code: &mut self.code,
+            gutter: &mut self.gutter,
+            deletion_popup: self.deletion_popup,
+            open_deletion: &mut self.open_deletion,
         }
-        if let Some(pos) = input.pos
-            && let Some(drag) = &mut self.gutter
-            && let Some((side, line)) = gutter_line_at(&self.code.geoms, pos)
-            && side == drag.side
-        {
-            drag.head = line;
+        .begin(ctx, input);
+        if let Some(drag) = &self.gutter {
+            self.find.focus_side(drag.side);
         }
-        if matches!(intent, PointerIntent::OpenNote)
-            || (matches!(intent, PointerIntent::StartNote) && !input.button.down)
-        {
+        if open {
             self.open_gutter_draft();
-        }
-        // A missed release must not leave the toolbar hidden.
-        if !input.button.down
-            && let Some(selection) = &mut self.code.selection
-        {
-            selection.dragging = false;
         }
     }
 
@@ -433,5 +277,182 @@ impl crate::ui::ReviewApp {
             return;
         }
         ctx.copy_text(text);
+    }
+}
+
+/// Both Git and PR documents own the same text, deletion and line drag gestures.
+pub(super) struct SelectionInput<'a> {
+    pub(super) code: &'a mut crate::ui::CodeState,
+    pub(super) gutter: &'a mut Option<GutterDrag>,
+    pub(super) deletion_popup: Option<egui::Rect>,
+    pub(super) open_deletion: &'a mut Option<usize>,
+}
+
+impl SelectionInput<'_> {
+    fn handle_deletion_click(&mut self, input: PointerFrame, origin: DeletionClickOrigin) {
+        let plain_press = input.button.pressed
+            && input.click == ClickKind::Single
+            && !input.modifiers.jump
+            && !input.modifiers.alt
+            && !self.code.frame.suppress_press;
+        if !plain_press {
+            return;
+        }
+        let Some(pos) = input.pos else {
+            return;
+        };
+        let Some(target) = deletion_target(
+            &self.code.deletion_marks,
+            self.deletion_popup,
+            *self.open_deletion,
+            pos,
+        ) else {
+            return;
+        };
+        let on_gutter = if matches!(origin, DeletionClickOrigin::Code)
+            && matches!(target, DeletionClick::Outside)
+        {
+            gutter_line_at(&self.code.geoms, pos)
+        } else {
+            None
+        };
+        let swallow = !matches!(target, DeletionClick::Outside);
+        deletion_click(self.open_deletion, target);
+        if swallow || on_gutter.is_some() {
+            self.code.frame.suppress_press = true;
+        }
+        if let Some((side, line)) = on_gutter {
+            *self.gutter = Some(GutterDrag {
+                anchor: line,
+                head: line,
+                side,
+            });
+        }
+    }
+
+    fn pointer_claim_for(&self, input: PointerFrame, ownership: PointerOwnership) -> PointerClaim {
+        let target = if input
+            .pos
+            .is_some_and(|pos| gutter_line_at(&self.code.geoms, pos).is_some())
+        {
+            PointerTarget::Gutter
+        } else if input
+            .pos
+            .is_some_and(|pos| loc_at(&self.code.geoms, pos).is_some())
+        {
+            PointerTarget::Text
+        } else {
+            PointerTarget::None
+        };
+        let activity = if self
+            .code
+            .selection
+            .as_ref()
+            .is_some_and(|selection| selection.dragging)
+        {
+            CodeActivity::Selecting
+        } else if self.gutter.is_some() {
+            CodeActivity::Noting
+        } else {
+            CodeActivity::Idle
+        };
+        PointerClaim {
+            button: input.button,
+            ownership,
+            target,
+            activity,
+            click: input.click,
+            jump: input.modifiers.jump,
+            alt: input.modifiers.alt,
+            suppress: self.code.frame.suppress_press,
+        }
+    }
+
+    pub(super) fn begin(&mut self, ctx: &egui::Context, input: PointerFrame) -> bool {
+        let row_owns = code_row_owns_pointer(ctx, &self.code.geoms, input.pos);
+        let mark_owns = deletion_mark_owns_pointer(ctx, &self.code.deletion_marks, input.pos);
+        let owner = if row_owns {
+            CodePointerOwner::CodeRow
+        } else if mark_owns {
+            CodePointerOwner::DeletionMark
+        } else {
+            CodePointerOwner::None
+        };
+        let other_owns = other_widget_owns(ctx, owner);
+        let fallback = if input.button.pressed || input.click == ClickKind::Double {
+            OriginFallback::UsePos
+        } else {
+            OriginFallback::Strict
+        };
+        let press_in_code =
+            press_started_in_code(input.press_origin, input.pos, fallback, self.code.viewport);
+        let origin = if press_in_code && !other_owns {
+            DeletionClickOrigin::Code
+        } else {
+            DeletionClickOrigin::Foreign
+        };
+        self.handle_deletion_click(input, origin);
+        let ownership = PointerOwnership {
+            press_in_code,
+            code_owns_pointer: row_owns,
+            other_owns_pointer: other_owns,
+        };
+        let intent = pointer_intent(self.pointer_claim_for(input, ownership));
+        match intent {
+            PointerIntent::None | PointerIntent::OpenNote => {}
+            PointerIntent::SelectText => {
+                if let Some(pos) = input.pos
+                    && let Some(hit) = loc_at(&self.code.geoms, pos)
+                {
+                    let extend = if input.modifiers.shift {
+                        SelectionExtend::Extend
+                    } else {
+                        SelectionExtend::Replace
+                    };
+                    apply_press(&mut self.code.selection, hit, extend);
+                    self.code.focused = true;
+                    self.code.frame.pressed_inside = true;
+                    ctx.memory_mut(egui::Memory::stop_text_input);
+                }
+            }
+            PointerIntent::DragText => {
+                if let Some(pos) = input.pos {
+                    let side = self.code.selection.map(|selection| selection.side);
+                    if let Some(side) = side
+                        && let Some(loc) = loc_on_side(&self.code.geoms, pos, side)
+                        && let Some(selection) = &mut self.code.selection
+                    {
+                        selection.head = loc;
+                    }
+                }
+            }
+            PointerIntent::StartNote => {
+                if let Some(pos) = input.pos
+                    && let Some((side, line)) = gutter_line_at(&self.code.geoms, pos)
+                {
+                    *self.gutter = Some(GutterDrag {
+                        anchor: line,
+                        head: line,
+                        side,
+                    });
+
+                    self.code.frame.suppress_press = true;
+                }
+            }
+        }
+        if let Some(pos) = input.pos
+            && let Some(drag) = self.gutter.as_mut()
+            && let Some((side, line)) = gutter_line_at(&self.code.geoms, pos)
+            && side == drag.side
+        {
+            drag.head = line;
+        }
+        // A missed release must not leave the toolbar hidden.
+        if !input.button.down
+            && let Some(selection) = &mut self.code.selection
+        {
+            selection.dragging = false;
+        }
+        self.gutter.is_some() && !input.button.down
     }
 }

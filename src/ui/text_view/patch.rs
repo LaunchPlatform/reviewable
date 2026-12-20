@@ -1,4 +1,5 @@
 //! Isolated input state for a diff that has no local checkout.
+mod composer;
 mod inspection;
 use super::{
     Center, CenterChrome, CenterPaint, Cmd, CodeState, DiffMode, LineWrap, SplitDividerState,
@@ -37,10 +38,22 @@ impl Jump {
     }
 }
 
+struct CachedReview {
+    pull: u64,
+    id: u64,
+    colors: FileHighlights,
+    reviewed: Reviewed,
+}
+
 #[derive(Default)]
 pub(in crate::ui) struct PatchState {
     code: CodeState,
+    gutter: Option<crate::ui::GutterDrag>,
+    pub(in crate::ui) pull: u64,
+    pub(in crate::ui) deleted: bool,
+    books: std::collections::HashMap<(u64, String, String), composer::Book>,
     document: Option<u64>,
+    recent: std::collections::VecDeque<CachedReview>,
     job: Option<Worker<(FileHighlights, Reviewed)>>,
     reviewed: Reviewed,
     panes: explain::ExplainPanes,
@@ -56,8 +69,23 @@ pub(in crate::ui) struct PatchState {
 }
 
 impl PatchState {
+    fn park_review(&mut self) {
+        if let (Some(id), Some(colors)) = (self.document.take(), self.colors.take()) {
+            self.recent.push_front(CachedReview {
+                pull: self.pull,
+                id,
+                colors,
+                reviewed: std::mem::take(&mut self.reviewed),
+            });
+            self.recent.truncate(3);
+        }
+    }
+
     pub(in crate::ui) fn clear_document(&mut self) {
+        self.park_review();
         *self = Self {
+            recent: std::mem::take(&mut self.recent),
+            books: std::mem::take(&mut self.books),
             split: self.split,
             ratio: self.ratio,
             wrap: self.wrap,
@@ -90,14 +118,14 @@ impl PatchState {
             ui.weak(crate::diff::empty_diff_message(parsed).unwrap_or_default());
             return None;
         }
-        self.sync_document(
-            ui.ctx(),
-            *id,
+        let source = composer::Source {
+            deleted: self.deleted,
             path,
-            old_path.unwrap_or(path),
-            parsed,
-            (base, head),
-        );
+            before: old_path.unwrap_or(path),
+            base,
+            head,
+        };
+        self.sync_document(ui.ctx(), *id, &source, parsed);
         let jump = self.jump_scroll(center, parsed, cache);
         let mode = self.mode();
         let mut next_mode = mode;
@@ -106,7 +134,12 @@ impl PatchState {
         let mut cmds = Vec::new();
         let mut divider = None;
         let mut track = None;
-        self.pointer(ui);
+        let drag = self.pointer(ui);
+        let book = self
+            .books
+            .entry((self.pull, base.to_owned(), head.to_owned()))
+            .or_default();
+        book.select(drag, &source, mode);
         let marks = self.interactions.marks(&self.reviewed);
         let washes = crate::ui::app::pin_washes(&self.interactions.pins, path, |pane| {
             Some(self.reviewed.source(pane, path))
@@ -136,23 +169,16 @@ impl PatchState {
                 symbol_marks: &marks,
                 pin_washes: &washes,
                 pins: &self.interactions.pins,
-                gutter_span: None,
+                gutter_span: book.span(path, self.gutter.as_ref(), mode),
                 hunk_at: mark.map_or(0, |m| m.line),
                 hunk_index: index,
-                note_count: 0,
+                note_count: book.count(),
                 find_hits: &[],
                 find_active: None,
                 find_frame: &mut None,
                 open_deletion: &mut self.deletion,
                 deletion_popup: &mut self.popup,
-                notes: crate::ui::notes::NoteUi {
-                    notes: &mut vec![],
-                    draft: &mut None,
-                    edit_id: &mut None,
-                    draft_scroll: &mut false,
-                    draft_focus: &mut false,
-                    open_list: &mut false,
-                },
+                notes: book.ui(),
                 hover_bar: self.interactions.hover.as_ref().and_then(|h| h.bar),
                 find_bar: None,
                 minimap_load_state: crate::ui::minimap::MinimapLoadState::Idle,
@@ -162,6 +188,7 @@ impl PatchState {
                 line_wrap: self.wrap,
             },
         );
+        book.finish(ui, &source, &cmds);
         self.interact(ui, center, path, hit, &mut cmds);
         self.finish(ui, center, mode, divider, track);
         self.split = next_mode == DiffMode::Split;
@@ -322,12 +349,14 @@ impl PatchState {
         &mut self,
         ctx: &egui::Context,
         id: u64,
-        path: &str,
-        old_path: &str,
+        source: &composer::Source<'_>,
         parsed: &Arc<crate::diff::ParsedDiff>,
-        revisions: (&str, &str),
     ) {
         if self.document != Some(id) {
+            self.park_review();
+            self.gutter = None;
+            self.code.geoms.clear();
+            self.code.deletion_marks.clear();
             self.document = Some(id);
             self.colors = None;
             self.reviewed = Reviewed::default();
@@ -335,8 +364,19 @@ impl PatchState {
             self.interactions = inspection::Interactions::default();
             self.jump = None;
             self.job = None;
-            if crate::highlight::can_highlight(path) || crate::highlight::can_highlight(old_path) {
-                let (base, head) = (revisions.0.to_owned(), revisions.1.to_owned());
+            let (path, old_path) = (source.path, source.before);
+            if let Some(i) = self
+                .recent
+                .iter()
+                .position(|e| e.id == id && e.pull == self.pull)
+                && let Some(entry) = self.recent.remove(i)
+            {
+                self.reviewed = entry.reviewed;
+                self.colors = Some(entry.colors);
+            } else if crate::highlight::can_highlight(path)
+                || crate::highlight::can_highlight(old_path)
+            {
+                let (base, head) = (source.base.to_owned(), source.head.to_owned());
                 let old_path = old_path.to_owned();
                 let parsed = Arc::clone(parsed);
                 let path = path.to_owned();
@@ -352,31 +392,6 @@ impl PatchState {
         }
     }
 
-    fn pointer(&mut self, ui: &egui::Ui) {
-        let input = super::pointer_frame(ui.ctx());
-        self.code.frame.suppress_press = false;
-        if input.button.pressed
-            && let Some(pos) = input.pos
-            && let Some(target) = super::deletions::deletion_target(
-                &self.code.deletion_marks,
-                self.popup,
-                self.deletion,
-                pos,
-            )
-        {
-            crate::diff::deletion_click(&mut self.deletion, target);
-        }
-        if let Some(sel) = &mut self.code.selection
-            && sel.dragging
-        {
-            if let Some(pos) = input.pos
-                && let Some(loc) = super::selection::loc_on_side(&self.code.geoms, pos, sel.side)
-            {
-                sel.head = loc;
-            }
-            sel.dragging = input.button.down;
-        }
-    }
     fn finish(
         &mut self,
         ui: &mut egui::Ui,
@@ -700,4 +715,74 @@ fn pr_reference_selects_the_exact_occurrence_in_the_before_pane() {
         (selected.side, selected.anchor.col, selected.head.col),
         (0, 15, 17)
     );
+}
+
+#[test]
+fn pr_gutter_opens_the_shared_review_composer() {
+    let parsed = crate::diff::parse_unified("@@ -1,2 +1,2 @@\n-one\n-two\n+three\n+four");
+    let center = Center::diff("new.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let ctx = egui::Context::default();
+    let mut viewer = PatchState {
+        split: true,
+        ..Default::default()
+    };
+    let frame = |viewer: &mut PatchState, events| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100., 600.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                viewer.show(ui, &center, Some(0), Some("old.rs"), "abc", "def");
+            },
+        );
+        out.textures_delta.clear();
+        out.shapes.iter().any(
+            |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("Ask question")),
+        )
+    };
+    frame(&mut viewer, vec![]);
+    let point = |line| {
+        let g = viewer
+            .code
+            .geoms
+            .iter()
+            .find(|g| g.side == 0 && g.line_no == Some(line))
+            .unwrap();
+        egui::pos2(g.rect.left() + 12., g.rect.center().y)
+    };
+    let (start, end) = (point(1), point(2));
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut viewer, vec![egui::Event::PointerMoved(start)]);
+    frame(&mut viewer, vec![press(start, true)]);
+    frame(&mut viewer, vec![egui::Event::PointerMoved(end)]);
+    frame(&mut viewer, vec![press(end, false)]);
+    assert!(
+        frame(&mut viewer, vec![]),
+        "the PR gutter should open Ask question"
+    );
+    let draft = viewer
+        .books
+        .values()
+        .next()
+        .unwrap()
+        .draft
+        .as_ref()
+        .unwrap();
+    assert_eq!((draft.start_line, draft.end_line), (1, 2));
+    assert_eq!(
+        draft.address,
+        crate::symbols::line_note_address(Some("abc"), "old.rs", 1, 2)
+    );
+    viewer.clear_document();
+    assert!(frame(&mut viewer, vec![]));
 }

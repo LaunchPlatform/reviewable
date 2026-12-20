@@ -203,7 +203,7 @@ pub(super) enum SplitDividerState {
 pub(super) enum CenterChrome {
     /// Path, view buttons, and notes.
     Full,
-    /// Remote changes have no checkout for notes, symbol actions or a mini-map.
+    /// Remote changes have their own revision state and no local mini-map.
     Patch,
     /// Diff or file rows alone. Zen Fullscreen uses this.
     Code,
@@ -269,7 +269,7 @@ fn paint_center_header(
     ui: &mut egui::Ui,
     center: &Center,
     mode: &mut DiffMode,
-    note_count: Option<usize>,
+    note_count: usize,
     cmds: &mut Vec<Cmd>,
 ) {
     ui.horizontal_wrapped(|ui| match center {
@@ -281,7 +281,7 @@ fn paint_center_header(
             }
             ui.selectable_value(mode, DiffMode::Unified, "Unified");
             ui.selectable_value(mode, DiffMode::Split, "Split");
-            if note_count.is_some() && ui.button("Note on this file").clicked() {
+            if ui.button("Note on this file").clicked() {
                 cmds.push(Cmd::FileNote);
             }
         }
@@ -293,7 +293,7 @@ fn paint_center_header(
             if *truncated {
                 ui.label("Showing the first 1 MB.");
             }
-            if note_count.is_some() && ui.button("Note on this file").clicked() {
+            if ui.button("Note on this file").clicked() {
                 cmds.push(Cmd::FileNote);
             }
         }
@@ -301,9 +301,7 @@ fn paint_center_header(
             ui.label("No file selected");
         }
     });
-    if let Some(note_count) = note_count
-        && ui.button(format!("Notes ({note_count})")).clicked()
-    {
+    if ui.button(format!("Notes ({note_count})")).clicked() {
         cmds.push(Cmd::ToggleNotes);
     }
 }
@@ -428,7 +426,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
     paint_document(ui, &session.center, session.highlights.as_ref(), None, view)
 }
 
-// A remote patch has a normal diff document, but no local indexes or notes.
+// Both local and remote documents use the same editor and review controls.
 fn paint_document(
     ui: &mut egui::Ui,
     center: &Center,
@@ -460,13 +458,7 @@ fn paint_document(
     // left pane, or close it, while the scroll lands on the same row.
     let (paint_mode, reveal) = painted_split(*view.mode, code.split_reveal);
     if chrome != CenterChrome::Code {
-        paint_center_header(
-            ui,
-            center,
-            view.mode,
-            session.map(|_| view.note_count),
-            cmds,
-        );
+        paint_center_header(ui, center, view.mode, view.note_count, cmds);
     }
     reset_code_for_view(code, document_key(center, paint_mode), open_deletion);
     let mut env = PaintEnv {

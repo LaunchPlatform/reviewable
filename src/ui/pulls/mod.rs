@@ -116,6 +116,7 @@ pub(super) struct State {
     details: Option<Box<Details>>,
     cache: std::collections::VecDeque<(u64, Box<Details>)>,
     commit: Option<(CommitSelection, Changes)>,
+    commit_cache: std::collections::VecDeque<(u64, CommitSelection, Changes)>,
     cursor: usize,
     anchor: Option<usize>,
     file: Option<usize>,
@@ -264,6 +265,7 @@ impl State {
                 && self.file != Some(file)
                 && matches!(changes.patches.get(file), Some(Center::None)))
             .then_some(usize::MAX);
+            self.document.select(file);
             self.file = Some(file);
             self.hunk = Some(i);
             self.viewer.get_mut().reveal = true;
@@ -292,7 +294,7 @@ impl State {
 
     fn select_file(&mut self, i: usize) {
         self.visit.requested_hunk = None;
-        self.document = document::Load::default();
+        self.document.select(i);
         self.hunk = self
             .changes()
             .and_then(|c| c.hunks.iter().position(|&(f, _)| f == i));
@@ -312,7 +314,9 @@ impl State {
                 .as_ref()
                 .is_some_and(|key| grants.contains(key));
             if pull.trusted && !trusted {
+                self.viewer.get_mut().forget_notes(pull.number);
                 self.cache.retain(|(n, _)| *n != pull.number);
+                self.commit_cache.retain(|(n, _, _)| *n != pull.number);
             }
             pull.trusted = trusted;
         }
@@ -426,6 +430,11 @@ impl State {
                 self.repo = repo;
                 self.list = list;
                 self.sync_trust(grants);
+                self.viewer.get_mut().validate_books(|n, owner| {
+                    self.list
+                        .iter()
+                        .any(|p| p.number == n && p.trusted && p.identity.as_ref() == Some(owner))
+                });
             }
             Ok(Response::Details(pull, details)) => self.install_details(ctx, *pull, details),
             Ok(Response::Commit(changes)) => {
@@ -495,6 +504,9 @@ impl State {
 
     fn end_visit(&mut self) {
         if self.approved_once {
+            if let Some(n) = self.number() {
+                self.viewer.get_mut().forget_notes(n);
+            }
             self.approved_once = false;
             self.details = None;
             self.pictures.stop();
@@ -503,7 +515,7 @@ impl State {
 
     fn park_details(&mut self) {
         self.pending_review = None;
-        self.approved_once = false;
+        self.end_visit();
         if !self.current().is_some_and(|p| p.trusted) {
             self.details = None;
         }
@@ -551,11 +563,22 @@ impl State {
         }
     }
 
+    fn park_commit(&mut self) {
+        if let Some((selection, changes)) = self.commit.take()
+            && !changes.files.is_empty()
+            && let Some(pull) = self.current().filter(|p| p.trusted)
+        {
+            self.commit_cache
+                .push_front((pull.number, selection, changes));
+            self.commit_cache.truncate(4);
+        }
+    }
+
     fn reset_page(&mut self) {
         self.document = document::Load::default();
         self.visit.pending = None;
         self.visit.requested_hunk = None;
-        self.commit = None;
+        self.park_commit();
         self.file = None;
         self.hunk = None;
         self.confirm = false;
@@ -608,12 +631,28 @@ impl State {
     }
 
     fn load_commit(&mut self, index: usize, selection: CommitSelection, ctx: &egui::Context) {
+        self.reset_page();
         self.select_pull(index);
         let n = self.list[index].number;
         self.expanded.insert(n);
-        self.reset_page();
         self.tab = Tab::Commits;
         self.anchor = None;
+        // Commit and range endpoints are immutable. Cache only approved reviews.
+        if self.list[index].trusted
+            && let Some(slot) = self
+                .commit_cache
+                .iter()
+                .position(|(number, sel, _)| *number == n && *sel == selection)
+            && let Some((_, _, changes)) = self.commit_cache.remove(slot)
+        {
+            self.worker = None;
+            self.error = None;
+            self.pending_review = None;
+            self.commit = Some((selection, changes));
+            self.select_file(0);
+            self.visit.changed = true;
+            return;
+        }
         let request = match &selection {
             CommitSelection::None => self.details_request(index),
             CommitSelection::One { oid } => Request::Commit(self.repo.clone(), oid.clone()),
@@ -663,6 +702,29 @@ impl State {
             )
     }
 
+    fn refresh_list(&mut self, ctx: &egui::Context, root: &Path) {
+        self.save_draft();
+        *self = Self {
+            viewer: self
+                .viewer
+                .get_mut()
+                .for_refresh(|n| {
+                    self.list
+                        .iter()
+                        .find(|p| p.number == n && p.trusted)?
+                        .identity
+                        .clone()
+                })
+                .into(),
+            drafts: std::mem::take(&mut self.drafts),
+            draft_repo: std::mem::take(&mut self.draft_repo),
+            generation: self.generation,
+            repositories: self.repositories.clone(),
+            ..Self::default()
+        };
+        self.start(ctx, Request::List(root.to_owned()));
+    }
+
     pub(super) fn handle(&mut self, event: Event, ctx: &egui::Context, root: &Path) {
         if self.writing {
             return;
@@ -677,17 +739,7 @@ impl State {
                     self.start(ctx, request);
                 }
             }
-            Event::Refresh => {
-                self.save_draft();
-                *self = Self {
-                    drafts: std::mem::take(&mut self.drafts),
-                    draft_repo: std::mem::take(&mut self.draft_repo),
-                    generation: self.generation,
-                    repositories: self.repositories.clone(),
-                    ..Self::default()
-                };
-                self.start(ctx, Request::List(root.to_owned()));
-            }
+            Event::Refresh => self.refresh_list(ctx, root),
             Event::Expand(n) => {
                 if !self.expanded.insert(n) {
                     self.expanded.remove(&n);
@@ -750,6 +802,7 @@ impl State {
             Event::Close => {
                 self.save_draft();
                 self.worker = None;
+                self.park_commit();
                 self.park_details();
                 self.selected = None;
                 self.tab = Tab::Overview;
