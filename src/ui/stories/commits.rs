@@ -20,7 +20,7 @@ pub(super) fn stories() -> Vec<Story> {
             make: || {
                 Box::new(Fixture::new(
                     CommitSelection::None,
-                    300.0,
+                    None,
                     HistoryTail::Complete,
                 ))
             },
@@ -33,7 +33,7 @@ pub(super) fn stories() -> Vec<Story> {
                 let oid = commits[0].oid.clone();
                 Box::new(Fixture::new(
                     CommitSelection::One { oid },
-                    300.0,
+                    None,
                     HistoryTail::Complete,
                 ))
             },
@@ -49,7 +49,7 @@ pub(super) fn stories() -> Vec<Story> {
                         base_oid: commits[3].oid.clone(),
                         review_oid: commits[0].oid.clone(),
                     },
-                    300.0,
+                    None,
                     HistoryTail::Complete,
                 ))
             },
@@ -70,7 +70,7 @@ pub(super) fn stories() -> Vec<Story> {
                         base_oid: commits[2].oid.clone(),
                         review_oid: commits[0].oid.clone(),
                     },
-                    210.0,
+                    Some(210.0),
                     HistoryTail::Complete,
                 ))
             },
@@ -81,7 +81,7 @@ pub(super) fn stories() -> Vec<Story> {
             make: || {
                 Box::new(Fixture::new(
                     CommitSelection::None,
-                    300.0,
+                    None,
                     HistoryTail::HasMore,
                 ))
             },
@@ -92,7 +92,7 @@ pub(super) fn stories() -> Vec<Story> {
             make: || {
                 Box::new(Fixture::new(
                     CommitSelection::None,
-                    300.0,
+                    None,
                     HistoryTail::Loading,
                 ))
             },
@@ -115,12 +115,12 @@ struct Fixture {
     changes: Vec<ChangedFile>,
     selected_path: Option<String>,
     split_ratio: f32,
-    width: f32,
+    width: Option<f32>,
     last: String,
 }
 
 impl Fixture {
-    fn new(selection: CommitSelection, width: f32, tail: HistoryTail) -> Self {
+    fn new(selection: CommitSelection, width: Option<f32>, tail: HistoryTail) -> Self {
         let changes = fixtures::changes();
         let selected_path = changes.first().map(|file| file.path.clone());
         let mut commits = fixtures::commits();
@@ -160,7 +160,7 @@ impl Fixture {
     }
 
     fn many_branches() -> Self {
-        let mut fixture = Self::new(CommitSelection::None, 300.0, HistoryTail::Complete);
+        let mut fixture = Self::new(CommitSelection::None, None, HistoryTail::Complete);
         let mut branches = vec!["main".to_owned(), "feature/commits".to_owned()];
         for n in 1..=25 {
             branches.push(format!("feature/issue-{n:03}-sidebar-polish"));
@@ -181,7 +181,7 @@ impl Fixture {
             changes: Vec::new(),
             selected_path: None,
             split_ratio: 0.5,
-            width: 300.0,
+            width: None,
             last: "none".to_owned(),
         }
     }
@@ -189,12 +189,7 @@ impl Fixture {
 
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(format!("Last event: {}", self.last));
-            ui.separator();
-            ui.add(egui::Slider::new(&mut self.width, 180.0..=520.0).text("Width"));
-        });
-        ui.separator();
+        let width = super::preview_width(ui, &mut self.width, &self.last);
         let branch_diff_range = (self.current_branch != "main" && self.commits.len() >= 3)
             .then(|| (self.commits[2].oid.as_str(), self.commits[0].oid.as_str()));
         let props = CommitsProps {
@@ -213,7 +208,7 @@ impl StoryState for Fixture {
             split_ratio: self.split_ratio,
         };
         let event = ui
-            .allocate_ui(egui::vec2(self.width, ui.available_height()), |ui| {
+            .allocate_ui(egui::vec2(width, ui.available_height()), |ui| {
                 crate::ui::commits::show(ui, &props)
             })
             .inner;

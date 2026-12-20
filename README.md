@@ -98,7 +98,13 @@ The storybook draws each component alone, with no repository and no review windo
 
 ```bash
 cargo run --features storybook --bin storybook
+cargo run --features storybook --bin storybook -- --list
+cargo run --features storybook --bin storybook -- --component "Pull requests"
+cargo run --features storybook --bin storybook -- --story "Two commits compared"
+cargo run --features storybook --bin storybook -- --component "Pull requests" --story "Overview and changed files"
 ```
+
+Use the sidebar labels, ignoring capitalization. A component alone opens its first story. If several components share a story name, specify both flags. **Fit** follows the window width and **Fixed** lets you test a narrow sidebar.
 
 The stories live in `src/ui/stories/`. [docs/ui-components.md](docs/ui-components.md) explains how to add one.
 

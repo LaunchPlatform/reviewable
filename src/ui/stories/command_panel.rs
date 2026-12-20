@@ -19,7 +19,7 @@ use crate::ui::command_panel::TreeCap;
 use crate::ui::command_panel::WrapGate;
 use crate::ui::command_panel::ZenGate;
 use crate::ui::command_panel::commands_for;
-use crate::ui::command_panel::show;
+use crate::ui::command_panel::show_in;
 use crate::ui::shortcut::CommandKey;
 
 const GROUP: &str = "Command panel";
@@ -193,7 +193,7 @@ impl StoryState for Fixture {
             session: self.session,
             tree: TreeCap::Full,
         };
-        let report = show(ui, &props);
+        let report = show_in(ui, &props, ui.available_rect_before_wrap());
         if let Some(event) = report.events.last() {
             self.last = format!("{event:?}");
         }
