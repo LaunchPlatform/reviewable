@@ -4,6 +4,7 @@ use crate::github::{Operation, Repositories};
 use crate::shell::{Delivery, ReviewDraft};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,8 +25,16 @@ impl Verdict {
     }
 }
 
+#[derive(Default, PartialEq, Eq)]
+struct Snapshot {
+    summary: String,
+    comments: Vec<(String, String)>,
+}
+
 #[derive(Default)]
 pub(super) struct Review {
+    snapshot: Arc<Snapshot>,
+    pub stale: bool,
     pub pull_id: String,
     pub id: Option<String>,
     pub comments: Vec<(String, String)>,
@@ -37,6 +46,9 @@ pub(super) struct Review {
 
 impl Review {
     pub(super) fn can_submit(&self) -> bool {
+        if self.stale {
+            return false;
+        }
         !self.summary.trim().is_empty()
             || self.verdict == Verdict::Approve
             || (self.verdict == Verdict::Comment && !self.comments.is_empty())
@@ -81,6 +93,10 @@ pub(super) fn load(
     let id = node["id"].as_str().ok_or_else(invalid)?;
     review.id = Some(id.into());
     review.summary = node["body"].as_str().unwrap_or_default().into();
+    let mut snapshot = Snapshot {
+        summary: review.summary.clone(),
+        comments: Vec::new(),
+    };
     let mut page = &node["comments"];
     let mut next;
     let mut cursor = String::new();
@@ -102,9 +118,11 @@ pub(super) fn load(
             if c["outdated"] == true {
                 label.push_str(" · Outdated");
             }
-            review
+            let body = c["body"].as_str().ok_or_else(invalid)?;
+            snapshot
                 .comments
-                .push((label, c["body"].as_str().ok_or_else(invalid)?.into()));
+                .push((c["id"].as_str().ok_or_else(invalid)?.into(), body.into()));
+            review.comments.push((label, body.into()));
         }
         if page["pageInfo"]["hasNextPage"] != true {
             break;
@@ -124,6 +142,7 @@ pub(super) fn load(
     if review.comments.len() != pending_count(pr) {
         return Err(invalid());
     }
+    review.snapshot = Arc::new(snapshot);
     Ok(review)
 }
 
@@ -147,7 +166,7 @@ pub(super) struct Write {
     base: String,
     pull_id: String,
     pending: Option<String>,
-    count: usize,
+    snapshot: Arc<Snapshot>,
     action: Action,
 }
 
@@ -156,7 +175,12 @@ enum Action {
     Submit(Verdict, String),
 }
 
-const CHECK:&str="query($owner:String!,$name:String!,$number:Int!){
+const VERIFY: &str = "query($owner:String!,$name:String!,$number:Int!){
+    repository(owner:$owner,name:$name){pullRequest(number:$number){id state headRefOid baseRefOid
+    pending:reviews(first:1,states:[PENDING]){nodes{id viewerDidAuthor body comments(first:100){
+        totalCount pageInfo{hasNextPage endCursor}
+        nodes{id path line startLine originalLine body replyTo{id} outdated}}}}}}}";
+const CHECK: &str = "query($owner:String!,$name:String!,$number:Int!){
     repository(owner:$owner,name:$name){pullRequest(number:$number){id state headRefOid baseRefOid
     pending:reviews(first:1,states:[PENDING]){nodes{id viewerDidAuthor comments(first:1){totalCount}}}}}}";
 const CREATE: &str = "mutation($input:AddPullRequestReviewInput!){result:addPullRequestReview(input:$input){item:pullRequestReview{id}}}";
@@ -174,35 +198,39 @@ fn line_input(d: &ReviewDraft) -> Value {
     input
 }
 
+fn direct_input(
+    d: &ReviewDraft,
+    head: &str,
+    reply: Option<&(String, Option<u64>)>,
+) -> Result<Value, Failure> {
+    Ok(if let Some((_, root)) = reply {
+        json!({"body":d.body,"in_reply_to":root.ok_or_else(invalid)?})
+    } else {
+        let mut input = line_input(d);
+        input["commit_id"] = json!(head);
+        input["start_line"] = input["startLine"].take();
+        input["start_side"] = input["startSide"].take();
+        input
+            .as_object_mut()
+            .ok_or_else(invalid)?
+            .retain(|_, v| !v.is_null());
+        input
+    })
+}
+
 impl Write {
     pub(super) fn send(&self, api: &Repositories, cancel: &AtomicBool) -> Result<(), Failure> {
-        if let Action::Line(d, reply) = &self.action
-            && d.delivery == Delivery::Publish
-        {
-            let body = if let Some((_, root)) = reply {
-                json!({"body":d.body,"in_reply_to":root.ok_or_else(invalid)?})
-            } else {
-                let mut input = line_input(d);
-                input["commit_id"] = json!(self.head);
-                input["start_line"] = input["startLine"].take();
-                input["start_side"] = input["startSide"].take();
-                input
-                    .as_object_mut()
-                    .ok_or_else(invalid)?
-                    .retain(|_, v| !v.is_null());
-                input
-            };
-            let response = api.request(
-                &self.repo,
-                Operation::LineComment(self.number, &body),
-                cancel,
-            )?;
-            return response.data["id"].as_u64().map(|_| ()).ok_or_else(invalid);
-        }
         // Do not approve an unseen head or submit a different pending batch.
         let snapshot = api.request(
             &self.repo,
-            Operation::Graph(CHECK, Some(self.number)),
+            Operation::Graph(
+                if matches!(self.action, Action::Submit(..)) {
+                    VERIFY
+                } else {
+                    CHECK
+                },
+                Some(self.number),
+            ),
             cancel,
         )?;
         let pr = &snapshot.data["data"]["repository"]["pullRequest"];
@@ -215,6 +243,17 @@ impl Write {
             return Err(Failure::Message(
                 "PR changed. Refresh and review the latest version.".into(),
             ));
+        }
+        if let Action::Line(d, reply) = &self.action
+            && d.delivery == Delivery::Publish
+        {
+            let body = direct_input(d, &self.head, reply.as_ref())?;
+            let response = api.request(
+                &self.repo,
+                Operation::LineComment(self.number, &body),
+                cancel,
+            )?;
+            return response.data["id"].as_u64().map(|_| ()).ok_or_else(invalid);
         }
         let mutation = |query, input: Value| -> Result<String, Failure> {
             let page = api.request(
@@ -230,7 +269,9 @@ impl Write {
         let mut create = json!({"pullRequestId":self.pull_id,"commitOID":self.head});
         match &self.action {
             Action::Submit(verdict, body) => {
-                if self.pending.as_deref() != existing || pending_count(pr) != self.count {
+                if self.pending.as_deref() != existing
+                    || load(api, &self.repo, pr, cancel)?.snapshot != self.snapshot
+                {
                     return Err(Failure::Message(
                         "Pending review changed. Reopen the PR before submitting.".into(),
                     ));
@@ -278,6 +319,7 @@ impl State {
         };
         if !pull.trusted && !self.approved_once
             || self.pending_review.is_some()
+            || details.review.stale
             || !pull.status.is_open()
         {
             return;
@@ -333,7 +375,7 @@ impl State {
             base: pull.base_oid.clone(),
             pull_id: review.pull_id.clone(),
             pending: review.id.clone(),
-            count: review.comments.len(),
+            snapshot: Arc::clone(&review.snapshot),
             action,
         };
         if let Kind::Line(editor) = kind {

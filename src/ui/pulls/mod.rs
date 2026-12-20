@@ -139,6 +139,7 @@ pub(super) enum Event {
     SetVerdict(reviews::Verdict),
     Summary(String),
     SubmitReview,
+    ReloadReview,
     Close,
 }
 
@@ -599,9 +600,7 @@ impl State {
         if std::mem::take(&mut self.review_stage) == reviews::Stage::Refreshing {
             self.finish_write(None);
             if result.is_err() {
-                self.error = Some(Failure::Message(
-                    "Saved on GitHub. Refresh the PR to load the changes.".into(),
-                ));
+                self.mark_review_stale();
                 return;
             }
         } else if self.review_write.is_some()
@@ -614,6 +613,15 @@ impl State {
             self.finish_write(Some(message));
             return;
         }
+        self.apply_response(ctx, grants, result);
+    }
+
+    fn apply_response(
+        &mut self,
+        ctx: &egui::Context,
+        grants: &[crate::settings::PrAuthor],
+        result: Result<Response, Failure>,
+    ) {
         match result {
             Err(Failure::SignIn) => {
                 *self = Self {
@@ -701,6 +709,12 @@ impl State {
         }
     }
 
+    fn mark_review_stale(&mut self) {
+        if let Some(d) = &mut self.details {
+            d.review.stale = true;
+        }
+    }
+
     fn refresh_after_review(&mut self, ctx: &egui::Context) {
         if let Some(i) = self.selected {
             self.start(ctx, self.details_request(i));
@@ -710,7 +724,7 @@ impl State {
             self.writing = true;
         } else {
             self.finish_write(None);
-            self.error = Some(Failure::Message("Saved on GitHub. Refresh the PR.".into()));
+            self.mark_review_stale();
         }
     }
 
@@ -1137,6 +1151,20 @@ impl State {
         }
     }
 
+    fn edit_review(&mut self, event: Event) {
+        let Some(details) = &mut self.details else {
+            return;
+        };
+        let review = &mut details.review;
+        match event {
+            Event::Summary(text) => review.summary = text,
+            Event::SetVerdict(choice) => review.verdict = choice,
+            _ => return,
+        }
+        review.edited = true;
+        review.error = None;
+    }
+
     pub(super) fn handle(&mut self, event: Event, ctx: &egui::Context, root: &Path) {
         if (self.writing && event != Event::CancelMerge) || self.blocked(&event) {
             return;
@@ -1149,6 +1177,7 @@ impl State {
                 }
             }
             Event::RetryReview => self.retry_review(ctx),
+            Event::ReloadReview => self.refresh_after_review(ctx),
             Event::RetryTree => self.context = context::Context::default(),
             Event::Browse(file, _) => self.browse(file),
             Event::Refresh => self.refresh_list(ctx, root),
@@ -1210,17 +1239,7 @@ impl State {
             Event::Merge => self.merge(ctx, root),
             Event::LeaveReview | Event::Connect | Event::Back | Event::Settings => {}
             Event::SendLine | Event::SubmitReview => self.send_review(ctx, &event),
-            Event::Summary(_) | Event::SetVerdict(_) => {
-                if let Some(d) = &mut self.details {
-                    if let Event::Summary(text) = event {
-                        d.review.summary = text;
-                    } else if let Event::SetVerdict(choice) = event {
-                        d.review.verdict = choice;
-                    }
-                    d.review.edited = true;
-                    d.review.error = None;
-                }
-            }
+            Event::Summary(_) | Event::SetVerdict(_) => self.edit_review(event),
             Event::Edit(body) => self.draft = body,
             Event::Comment => {
                 if let Some(p) = self.current()
@@ -1232,20 +1251,22 @@ impl State {
                     );
                 }
             }
-            Event::Close => {
-                self.context = context::Context::default();
-                self.save_draft();
-                self.worker = None;
-                self.park_commit();
-                self.park_details();
-                self.selected = None;
-                self.tab = Tab::Overview;
-                self.anchor = None;
-                self.reset_page();
-                self.details = None;
-                self.pictures.stop();
-            }
+            Event::Close => self.close_review(),
         }
+    }
+
+    fn close_review(&mut self) {
+        self.context = context::Context::default();
+        self.save_draft();
+        self.worker = None;
+        self.park_commit();
+        self.park_details();
+        self.selected = None;
+        self.tab = Tab::Overview;
+        self.anchor = None;
+        self.reset_page();
+        self.details = None;
+        self.pictures.stop();
     }
 }
 

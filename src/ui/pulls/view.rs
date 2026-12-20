@@ -1202,7 +1202,9 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
 }
 
 fn overview(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
-    if p.status.is_open() && (d.review.id.is_some() || review_expanded(ui, s)) {
+    if d.review.stale {
+        reload_review(ui, event);
+    } else if p.status.is_open() && (d.review.id.is_some() || review_expanded(ui, s)) {
         review_panel(ui, s, d, event);
     }
     let description =
@@ -1409,7 +1411,9 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
         }
         if s.tab == Tab::Overview
             && p.status.is_open()
-            && s.details.as_ref().is_some_and(|d| d.review.id.is_none())
+            && s.details
+                .as_ref()
+                .is_some_and(|d| !d.review.stale && d.review.id.is_none())
         {
             let expanded = review_expanded(ui, s);
             if ui.selectable_label(expanded, "Review").clicked() {
@@ -1497,14 +1501,28 @@ fn pending_file(ui: &mut Ui, path: &str, started: Option<std::time::Instant>) {
     });
 }
 
+fn reload_review(ui: &mut Ui, event: &mut Option<Event>) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Saved on GitHub. Reload to see the changes.");
+        if ui.button("Reload PR").clicked() {
+            *event = Some(Event::ReloadReview);
+        }
+    });
+}
+
 fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
     let mut event = None;
-    if let Some(Failure::Message(message)) = &s.error {
+    let stale = s.details.as_ref().is_some_and(|d| d.review.stale);
+    if stale || matches!(s.error, Some(Failure::Message(_))) {
         egui::Area::new(egui::Id::unique("review-error"))
             .fixed_pos(ui.cursor().min)
             .show(ui.ctx(), |ui| {
                 Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.colored_label(ui.visuals().error_fg_color, message);
+                    if stale {
+                        ui.add_enabled_ui(!s.writing, |ui| reload_review(ui, &mut event));
+                    } else if let Some(Failure::Message(message)) = &s.error {
+                        ui.colored_label(ui.visuals().error_fg_color, message);
+                    }
                 });
             });
     }
@@ -1530,6 +1548,7 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
         viewer.diff_mode();
         viewer.project = s.project_index();
         viewer.access = if s.commit.is_none()
+            && !stale
             && s.details.is_some()
             && s.current().is_some_and(|p| p.status.is_open())
         {

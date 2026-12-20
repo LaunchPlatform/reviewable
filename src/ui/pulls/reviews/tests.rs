@@ -55,7 +55,7 @@ fn snapshot(pending: &[Value]) -> Value {
 }
 
 fn pending() -> Value {
-    json!({"id":"pending","viewerDidAuthor":true,"comments":{"totalCount":1,"nodes":[{"path":"lib.rs","line":3,"body":"first"}]}})
+    json!({"id":"pending","viewerDidAuthor":true,"comments":{"totalCount":1,"nodes":[{"id":"c1","path":"lib.rs","line":3,"body":"first"}]}})
 }
 
 fn write(delivery: Delivery) -> Write {
@@ -69,7 +69,7 @@ fn write(delivery: Delivery) -> Write {
         base: "base".into(),
         pull_id: "pr".into(),
         pending: None,
-        count: 0,
+        snapshot: Arc::default(),
         action: Action::Line(draft, None),
     }
 }
@@ -80,7 +80,12 @@ fn ok() -> Value {
 
 #[test]
 fn direct_comments_and_replies_publish_without_touching_a_pending_review() {
-    let (api, calls) = fixture(vec![json!({"id":1}), json!({"id":2})]);
+    let (api, calls) = fixture(vec![
+        snapshot(&[]),
+        json!({"id":1}),
+        snapshot(&[]),
+        json!({"id":2}),
+    ]);
     let mut request = write(Delivery::Publish);
     request.send(&api, &AtomicBool::default()).unwrap();
     if let Action::Line(_, reply) = &mut request.action {
@@ -88,13 +93,13 @@ fn direct_comments_and_replies_publish_without_touching_a_pending_review() {
     }
     request.send(&api, &AtomicBool::default()).unwrap();
     let calls = calls.lock().unwrap();
-    assert_eq!(calls[0].0, "/repos/org/main/pulls/248/comments");
+    assert_eq!(calls[1].0, "/repos/org/main/pulls/248/comments");
     assert_eq!(
-        calls[0].1,
+        calls[1].1,
         json!({"body":"Why?","path":"lib.rs","commit_id":"head","line":8,"side":"LEFT","start_line":3,"start_side":"LEFT"})
     );
     assert_eq!(
-        calls[1].1,
+        calls[3].1,
         json!({"body":"Why?","in_reply_to":9_876_543_210_u64})
     );
 }
@@ -141,7 +146,7 @@ fn pending_pages_include_replies_and_outdated_comments() {
     let pr = snapshot(&[node]);
     let pr = &pr["data"]["repository"]["pullRequest"];
     let (api, calls) = fixture(vec![
-        json!({"data":{"node":{"comments":{"nodes":[{"path":"a","originalLine":9,"body":"second","replyTo":{"id":"root"},"outdated":true}]}}}}),
+        json!({"data":{"node":{"comments":{"nodes":[{"id":"c2","path":"a","originalLine":9,"body":"second","replyTo":{"id":"root"},"outdated":true}]}}}}),
     ]);
     assert_eq!(pending_count(pr), 2);
     let review = load(&api, "org/main", pr, &AtomicBool::default()).unwrap();
@@ -182,7 +187,8 @@ fn failed_verdict_preserves_content_for_retry_then_refreshes() {
     let review = &mut state.details.as_mut().unwrap().review;
     review.pull_id = "pr".into();
     review.id = Some("pending".into());
-    review.comments.push(("a".into(), "body".into()));
+    review.comments.push(("lib.rs · L3".into(), "first".into()));
+    review.snapshot = original_snapshot();
     let ctx = egui::Context::default();
     let root = std::path::Path::new(".");
     let wait = |state: &mut State| {
@@ -214,4 +220,72 @@ fn failed_verdict_preserves_content_for_retry_then_refreshes() {
         calls[3].1["variables"]["input"],
         json!({"pullRequestReviewId":"pending","body":"needs work","event":"REQUEST_CHANGES"})
     );
+}
+
+#[test]
+fn stale_direct_comment_never_reaches_the_public_endpoint() {
+    let (api, calls) = fixture(vec![snapshot(&[])]);
+    let mut request = write(Delivery::Publish);
+    request.head = "old".into();
+    assert!(request.send(&api, &AtomicBool::default()).is_err());
+    assert_eq!(calls.lock().unwrap()[0].0, "/graphql");
+}
+
+#[test]
+fn edited_pending_text_blocks_submission_even_when_count_matches() {
+    let mut edited = pending();
+    edited["comments"]["nodes"][0]["body"] = json!("changed elsewhere");
+    let (api, calls) = fixture(vec![snapshot(&[edited]), ok()]);
+    let mut request = write(Delivery::Queue);
+    request.pending = Some("pending".into());
+    request.snapshot = original_snapshot();
+    request.action = Action::Submit(Verdict::Approve, String::new());
+    assert!(request.send(&api, &AtomicBool::default()).is_err());
+    assert_eq!(calls.lock().unwrap().len(), 1);
+}
+
+fn original_snapshot() -> Arc<super::Snapshot> {
+    Arc::new(super::Snapshot {
+        summary: String::new(),
+        comments: vec![("c1".into(), "first".into())],
+    })
+}
+
+#[test]
+fn saved_verdict_with_failed_refresh_disables_resubmission() {
+    let (api, calls) = fixture(vec![
+        snapshot(&[]),
+        ok(),
+        json!({"errors":[{"message":"unavailable"}]}),
+        snapshot(&[]),
+    ]);
+    let mut state = State::sample();
+    state.repo = "org/main".into();
+    state.repositories = Some(Arc::new(api));
+    state.list[0].head = "head".into();
+    state.list[0].base_oid = "base".into();
+    state.details.as_mut().unwrap().review.pull_id = "pr".into();
+    let ctx = egui::Context::default();
+    let root = std::path::Path::new(".");
+    let wait = |state: &mut State| {
+        for _ in 0..200 {
+            state.poll_review(&ctx, &[]);
+            if state.worker.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("review worker timed out");
+    };
+    state.handle(Event::SetVerdict(Verdict::Approve), &ctx, root);
+    state.handle(Event::SubmitReview, &ctx, root);
+    wait(&mut state);
+    assert!(state.details.as_ref().unwrap().review.stale);
+    state.handle(Event::SetVerdict(Verdict::Approve), &ctx, root);
+    state.handle(Event::SubmitReview, &ctx, root);
+    assert!(!state.writing);
+    state.handle(Event::ReloadReview, &ctx, root);
+    wait(&mut state);
+    assert!(!state.details.as_ref().unwrap().review.stale);
+    assert_eq!(calls.lock().unwrap().len(), 4);
 }

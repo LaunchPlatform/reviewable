@@ -13,7 +13,7 @@ const SETI_NOTICE: &str = include_str!("../../assets/icons/seti/NOTICE");
 
 /// Short description shown in the About dialog explaining what Reviewable is for.
 const APP_OVERVIEW: &str = "\
-Open a local Git repository to read unified or split diffs, browse files, and inspect \
+Reviewable is a desktop code review tool. Open a local Git repository to read unified or split diffs, browse files, and inspect \
 definitions and call paths offline. Connect GitHub to comment on pull requests, reply \
 to threads, and submit reviews.";
 
