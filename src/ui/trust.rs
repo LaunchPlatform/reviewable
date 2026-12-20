@@ -1,5 +1,6 @@
 //! View-only defaults and explicit, snapshot-scoped analysis choices.
 
+use super::kit::labeled_icon;
 use super::kit::phosphor_icon;
 use crate::analysis::TrustChoice;
 
@@ -134,21 +135,29 @@ pub(in crate::ui) fn show(
                         );
                     }
                 });
-                if ui.button(SYNTAX_ONLY).clicked() {
+                if ui.button(labeled_icon("eye", SYNTAX_ONLY)).clicked() {
                     event = TrustBannerEvent::Syntax;
                 }
-                if ui.button("Settings").clicked() {
+                if ui.button(labeled_icon("gear", "Settings")).clicked() {
                     event = TrustBannerEvent::Settings;
                 }
-                if ui.button("Logs").clicked() {
+                if ui.button(labeled_icon(super::logs::ICON, "Logs")).clicked() {
                     event = TrustBannerEvent::Logs;
                 }
                 for (choice, label, help) in CHOICES {
                     if !mode.allows(choice) {
                         continue;
                     }
+                    let icon = if mode == crate::settings::LspMode::Container {
+                        "cube"
+                    } else {
+                        "desktop"
+                    };
                     if ui
-                        .add_enabled(available.contains(&choice), egui::Button::new(label))
+                        .add_enabled(
+                            available.contains(&choice),
+                            egui::Button::new(labeled_icon(icon, label)),
+                        )
                         .on_hover_text(help)
                         .on_disabled_hover_text(
                             "Requires an indexed project with matching sources and build support.",

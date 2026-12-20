@@ -426,6 +426,7 @@ fn hud_button(
 }
 
 fn analysis_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<SettingsEvent>) {
+    use super::kit::labeled_icon;
     use crate::settings::{LspMode, TrustPolicy};
     section(
         ui,
@@ -436,11 +437,15 @@ fn analysis_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Ve
     let mode = settings.lsp_mode;
     let policy = settings.lsp_trust;
     ui.horizontal_wrapped(|ui| {
-        for (value, label) in [
-            (LspMode::Container, "Podman / Docker"),
-            (LspMode::Host, "Host"),
+        for (value, icon, label) in [
+            (LspMode::Container, "cube", "Podman / Docker"),
+            (LspMode::Host, "desktop", "Host"),
         ] {
-            if ui.selectable_label(mode == value, label).clicked() && mode != value {
+            if ui
+                .selectable_label(mode == value, labeled_icon(icon, label))
+                .clicked()
+                && mode != value
+            {
                 events.push(SettingsEvent::Analysis(value, TrustPolicy::Ask));
             }
         }
@@ -453,7 +458,7 @@ fn analysis_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Ve
     } else {
         ui.label("Rust only. Prefers rootless Podman. First use downloads tools and builds a local image. Analysis runs offline.");
         if ui
-            .button("Edit Containerfile…")
+            .button(labeled_icon("note-pencil", "Edit Containerfile…"))
             .on_hover_text("Open the recipe in your config folder. Existing edits are preserved.")
             .clicked()
         {
@@ -463,7 +468,10 @@ fn analysis_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Ve
     }
     ui.horizontal_wrapped(|ui| {
         if ui
-            .selectable_label(policy == TrustPolicy::Ask, "Ask every time")
+            .selectable_label(
+                policy == TrustPolicy::Ask,
+                labeled_icon("question", "Ask every time"),
+            )
             .clicked()
             && policy != TrustPolicy::Ask
         {
@@ -471,7 +479,10 @@ fn analysis_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Ve
         }
         if mode == LspMode::Container
             && ui
-                .selectable_label(policy == TrustPolicy::Always, "Always trust")
+                .selectable_label(
+                    policy == TrustPolicy::Always,
+                    labeled_icon("shield-check", "Always trust"),
+                )
                 .clicked()
             && policy != TrustPolicy::Always
         {
@@ -486,7 +497,10 @@ fn analysis_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Ve
         if policy == TrustPolicy::Always {
             ui.strong("Always trust on host is enabled.");
         } else if ui
-            .button("I accept the risk — always trust on host")
+            .button(labeled_icon(
+                "shield-warning",
+                "I accept the risk — always trust on host",
+            ))
             .clicked()
         {
             events.push(SettingsEvent::Analysis(mode, TrustPolicy::Always));

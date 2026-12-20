@@ -452,7 +452,9 @@ impl super::ReviewApp {
                         ui.add(egui::Label::new(status).truncate());
                     }
                     if (analysis_running || !self.analysis_note.is_empty())
-                        && ui.small_button("Logs").clicked()
+                        && ui
+                            .small_button(super::kit::labeled_icon(super::logs::ICON, "Logs"))
+                            .clicked()
                     {
                         cmd = Some(Cmd::Palette(super::command_panel::CommandId::Logs));
                     }

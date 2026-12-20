@@ -1439,6 +1439,10 @@ fn command_label(ui: &egui::Ui, command: &CommandSpec) -> egui::text::LayoutJob 
         && let Some(icon) = super::page_icon::PageIcon::internal(page)
     {
         icon.label(ui, command.title)
+    } else if command.id == CommandId::Logs
+        && let Some((glyph, font)) = super::kit::phosphor_icon(super::logs::ICON)
+    {
+        super::kit::icon_label(ui, glyph, font, ui.visuals().text_color(), command.title)
     } else {
         let mut label = egui::text::LayoutJob::default();
         append_text(&mut label, command.title, &font, ui.visuals().text_color());
