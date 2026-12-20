@@ -49,7 +49,7 @@ protocol and stub servers.
 
 Workers resolve branch labels before loading a comparison. The original path
 of a rename is used on the left. Gitoxide reads regular files from the pinned
-tree without a system Git fallback. A missing blob never authorizes a checkout read.
+tree with Git as fallback. A missing blob never authorizes a checkout read.
 The indexer collects Cargo manifests alongside source files. Raw UTF-8 byte
 offsets identify names in Git objects. Display selections use character
 columns. LSP requests use UTF-16 positions. The CR in CRLF belongs to the raw
@@ -103,8 +103,8 @@ resolution and the UI consume those facts for any snapshot without starting
 a server. Rust adds a module walk, receiver types and enum qualification.
 Swift and Rust can request semantic enrichment of the current index.
 
-A host grant permits one provider to run on this index. The optional [Docker worker](isolated-analysis.md) uses only the indexed Rust snapshot.
-The host provider worker checks indexed sources for its language and known build
+Trust permits execution. It does not establish compatibility or readiness.
+The provider worker checks indexed sources for its language and known build
 inputs such as Cargo.lock and Package.resolved against the checkout before
 and after a successful run. Tracked language inputs under skipped directories
 in the review or checkout commit disable the affected provider. Untracked
@@ -112,10 +112,10 @@ files in skipped directories, external dependencies and transitive build
 state remain outside this check. Only a unique indexed declaration matching the
 target path, name and line can receive a link. Same-line overloads may
 remain unresolved. A missing, incompatible, cancelled or untrusted
-provider leaves syntax available. Rust and Swift require separate consent.
+provider leaves syntax available. Rust and Swift can finish independently.
 Each publication replaces the provider's own links, including empty results.
 The session generation, root, active revision and trust guard installation.
-Switching to View only cancels analysis and clears semantic links, the
+Switching to syntax only cancels analysis and clears semantic links, the
 current cursor target and transient hover actions. A pending refresh cannot
 restore a trust grant revoked while the repository was opening.
 The original pane uses syntax. Reviewable does not prepare or execute a

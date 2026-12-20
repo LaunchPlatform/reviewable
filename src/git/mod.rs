@@ -1,7 +1,7 @@
-//! Viewing uses gitoxide only. Explicit fetch and pull actions may invoke Git.
+//! Local Git state. gitoxide (`gix`) is tried first. The system `git` binary
+//! runs only for the call gitoxide could not finish.
 
 mod cli;
-#[cfg(test)]
 mod cli_output;
 mod oxide;
 mod read;
@@ -246,6 +246,28 @@ pub(crate) struct GitText {
     pub(crate) used_binary: bool,
 }
 
+/// Try gitoxide, then the system `git` binary if that call returns an error.
+fn prefer_gix<T>(
+    native: impl FnOnce() -> Result<T, GitError>,
+    binary: impl FnOnce() -> Result<T, GitError>,
+) -> Result<GitTextSlot<T>, GitError> {
+    match native() {
+        Ok(value) => Ok(GitTextSlot {
+            value,
+            used_binary: false,
+        }),
+        Err(_) => binary().map(|value| GitTextSlot {
+            value,
+            used_binary: true,
+        }),
+    }
+}
+
+struct GitTextSlot<T> {
+    value: T,
+    used_binary: bool,
+}
+
 pub(crate) fn open_repo(path: &Path) -> Result<Repo, GitError> {
     let start = if path.is_file() {
         path.parent().unwrap_or(path)
@@ -258,8 +280,8 @@ pub(crate) fn open_repo(path: &Path) -> Result<Repo, GitError> {
             start.display()
         )));
     }
-    let root = oxide::toplevel(start)?;
-    let catalog = oxide::catalog(&root)?;
+    let root = prefer_gix(|| oxide::toplevel(start), || cli::toplevel(start))?.value;
+    let catalog = prefer_gix(|| oxide::catalog(&root), || cli::catalog(&root))?.value;
     let branches = catalog.names;
     let remote_tips = catalog.remote_tips;
     if branches.is_empty() {
@@ -267,8 +289,16 @@ pub(crate) fn open_repo(path: &Path) -> Result<Repo, GitError> {
             "This repository has no branches yet.".to_owned(),
         ));
     }
-    let default_branch = oxide::default_branch(&root, &branches)?;
-    let checked_out_branch = oxide::current_branch(&root)?;
+    let default_branch = prefer_gix(
+        || oxide::default_branch(&root, &branches),
+        || Ok(cli::default_branch(&root, &branches)),
+    )?
+    .value;
+    let checked_out_branch = prefer_gix(
+        || oxide::current_branch(&root),
+        || Ok(cli::current_branch(&root)),
+    )?
+    .value;
     let review_branch = match &checked_out_branch {
         Some(name) if branches.iter().any(|branch| branch == name) => name.clone(),
         _ => default_branch.clone(),
@@ -349,7 +379,12 @@ pub(crate) fn compare_branches(
             ),
         });
     }
-    let (three_dot, files) = oxide::name_status(root, base, review, DiffRange::ThreeDot)?;
+    let listed = prefer_gix(
+        || oxide::name_status(root, base, review, DiffRange::ThreeDot),
+        || cli::name_status(root, base, review, DiffRange::ThreeDot),
+    )?;
+    let three_dot = listed.value.0;
+    let files = listed.value.1;
     let note = if three_dot {
         format!("Changes on {review_label} since the merge base with {base_label}.")
     } else {
@@ -377,7 +412,11 @@ pub(crate) fn compare_commits(root: &Path, base: &str, review: &str) -> Result<C
             note: format!("Both selected commits are {short_base}, so there is no diff."),
         });
     }
-    let (_, files) = oxide::name_status(root, base, review, DiffRange::TwoDot)?;
+    let listed = prefer_gix(
+        || oxide::name_status(root, base, review, DiffRange::TwoDot),
+        || cli::name_status(root, base, review, DiffRange::TwoDot),
+    )?;
+    let files = listed.value.1;
     let note = if is_empty_tree(base) {
         format!("Changes in root commit {short_review}.")
     } else {
@@ -431,7 +470,7 @@ impl CommitStream {
         std::thread::Builder::new()
             .name("reviewable-commits".to_owned())
             .spawn(move || {
-                if let Err(error) = oxide::stream_commits(
+                if oxide::stream_commits(
                     &root_owned,
                     &rev_owned,
                     initial_limit,
@@ -439,9 +478,19 @@ impl CommitStream {
                     &page_tx,
                     &worker_cancel,
                     &on_page,
-                ) && !worker_cancel.load(std::sync::atomic::Ordering::Relaxed)
+                )
+                .is_err()
+                    && !worker_cancel.load(std::sync::atomic::Ordering::Relaxed)
                 {
-                    let _ = page_tx.send(Err(error));
+                    cli::stream_commits(
+                        &root_owned,
+                        &rev_owned,
+                        initial_limit,
+                        &req_rx,
+                        &page_tx,
+                        &worker_cancel,
+                        &on_page,
+                    );
                 }
                 drop(page_tx);
                 on_page();
@@ -524,7 +573,11 @@ impl CommitStream {
 #[cfg(test)]
 pub(crate) fn commits(root: &Path, rev: &str, limit: usize) -> Result<CommitPage, GitError> {
     check_rev_name(rev)?;
-    oxide::commits(root, rev, limit)
+    Ok(prefer_gix(
+        || oxide::commits(root, rev, limit),
+        || cli::commits(root, rev, limit),
+    )?
+    .value)
 }
 
 /// First 7 characters of a commit id, or the whole string when shorter.
@@ -595,9 +648,13 @@ pub(crate) fn file_diff_with_context(
             "Refusing to diff a path outside the repository.".to_owned(),
         ));
     }
+    let loaded = prefer_gix(
+        || oxide::file_diff(root, base, review, paths, range, context),
+        || cli::file_diff(root, base, review, paths, range, context),
+    )?;
     Ok(GitText {
-        text: oxide::file_diff(root, base, review, paths, range, context)?,
-        used_binary: false,
+        text: loaded.value,
+        used_binary: loaded.used_binary,
     })
 }
 
@@ -607,20 +664,30 @@ pub(crate) fn show_blob(root: &Path, rev: &str, path: &str) -> Option<String> {
     if check_rev_name(rev).is_err() || !safe_rel(path) {
         return None;
     }
-    oxide::blob_text(root, rev, path).ok()?
+    prefer_gix(
+        || oxide::blob_text(root, rev, path),
+        || cli::blob_text(root, rev, path),
+    )
+    .ok()?
+    .value
 }
 
 pub(crate) fn merge_base_commit(root: &Path, base: &str, review: &str) -> Option<String> {
     if check_rev_name(base).is_err() || check_rev_name(review).is_err() {
         return None;
     }
-    oxide::merge_base(root, base, review).ok()?
+    prefer_gix(
+        || oxide::merge_base(root, base, review),
+        || cli::merge_base(root, base, review),
+    )
+    .ok()?
+    .value
 }
 
 /// Full lowercase commit id for `rev`, or `None` when it does not resolve.
 pub(crate) fn commit_id(root: &Path, rev: &str) -> Option<String> {
     check_rev_name(rev).ok()?;
-    oxide::commit_id(root, rev)
+    oxide::commit_id(root, rev).or_else(|| cli::commit_id(root, rev))
 }
 
 /// Find the highest-priority regular file in a revision, in order of `names`.
@@ -637,13 +704,23 @@ pub(crate) fn revision_file<'a>(
     {
         return None;
     }
-    let found = oxide::revision_file(root, rev, names, skip_dir, cancel).ok()?;
-    names.get(found).copied()
+    let found = prefer_gix(
+        || oxide::revision_file(root, rev, names, skip_dir, cancel),
+        || cli::revision_file(root, rev, names, skip_dir, cancel),
+    )
+    .ok()?;
+    names.get(found.value).copied()
 }
 
-/// Object hash of the repository, if available locally.
+/// Object hash of the repository at `root`, or `None` when it is not a repository.
+///
+/// `extensions.objectFormat = sha256` selects SHA-256. The hash is part of the
+/// cache key, so the two formats never share an archive. This gitoxide build
+/// only opens SHA-1 repositories, so a SHA-256 one is read by the binary.
 pub(crate) fn object_hash(root: &Path) -> Option<reviewable_model::ObjectHash> {
-    oxide::object_hash(root).ok()
+    prefer_gix(|| oxide::object_hash(root), || cli::object_hash(root))
+        .ok()
+        .map(|found| found.value)
 }
 
 fn check_rev_name(name: &str) -> Result<(), GitError> {
@@ -707,7 +784,6 @@ fn is_remote_head(short: &str, remotes: &[String]) -> bool {
 }
 
 /// Host of a Git fetch or push URL. An empty string means the URL has no host.
-#[cfg(test)]
 pub(super) fn url_host(url: &str) -> String {
     let trimmed = url.trim();
     if trimmed.is_empty() {

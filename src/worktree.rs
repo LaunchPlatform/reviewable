@@ -79,42 +79,9 @@ pub(crate) enum ReadFileOutcome {
     Cancelled,
 }
 
-/// Resolve each directory relative to an open handle. Never reopen a
-/// previously validated path by name, even when the checkout changes.
-pub(crate) fn open_regular(root: &Path, rel: &str) -> std::io::Result<fs::File> {
-    use cap_fs_ext::DirExt;
-    use cap_fs_ext::FollowSymlinks;
-    use cap_fs_ext::OpenOptionsFollowExt;
-    use cap_std::fs::Dir;
-    use cap_std::fs::OpenOptions;
-    let rejected = || std::io::Error::other("expected a regular file in the checkout");
-    let mut dir = Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
-    let mut parts = Path::new(rel).components().peekable();
-    while let Some(part) = parts.next() {
-        let Component::Normal(name) = part else {
-            return Err(rejected());
-        };
-        if parts.peek().is_some() {
-            dir = dir.open_dir_nofollow(name)?;
-            continue;
-        }
-        if !dir.symlink_metadata(name)?.is_file() {
-            return Err(rejected());
-        }
-        let mut options = OpenOptions::new();
-        options.read(true).follow(FollowSymlinks::No);
-        let file = dir.open_with(name, &options)?;
-        if !file.metadata()?.is_file() {
-            return Err(rejected());
-        }
-        return Ok(file.into_std());
-    }
-    Err(rejected())
-}
-
 /// Reads up to [`FILE_BYTE_CAP`] bytes of `rel`, checking `cancel` between I/O steps.
 ///
-/// Links and special files are skipped.
+/// `rel` must stay inside `root` after symlinks resolve.
 pub(crate) fn read_worktree_file_cancellable(
     root: &Path,
     rel: &str,
@@ -128,17 +95,30 @@ pub(crate) fn read_worktree_file_cancellable(
     if !safe_rel(rel) {
         return Err(WorktreeError::OutsideRepo);
     }
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    if is_cancelled() {
+        return Ok(ReadFileOutcome::Cancelled);
+    }
     let path = root.join(rel);
-    let file = open_regular(root, rel).map_err(read_error(&path))?;
-    let truncated = file.metadata().map_err(read_error(&path))?.len() > FILE_BYTE_CAP;
-    let mut reader = file.take(FILE_BYTE_CAP);
+    let canon = path.canonicalize().map_err(read_error(&path))?;
+    if !canon.starts_with(&root) {
+        return Err(WorktreeError::OutsideRepo);
+    }
+    if is_cancelled() {
+        return Ok(ReadFileOutcome::Cancelled);
+    }
+    let meta = fs::metadata(&canon).map_err(read_error(&canon))?;
+    let truncated = meta.len() > FILE_BYTE_CAP;
+    let mut reader = fs::File::open(&canon)
+        .map_err(read_error(&canon))?
+        .take(FILE_BYTE_CAP);
     let mut bytes = Vec::new();
     let mut chunk = [0u8; 8 * 1024];
     loop {
         if is_cancelled() {
             return Ok(ReadFileOutcome::Cancelled);
         }
-        let read = reader.read(&mut chunk).map_err(read_error(&path))?;
+        let read = reader.read(&mut chunk).map_err(read_error(&canon))?;
         if read == 0 {
             break;
         }
@@ -376,19 +356,6 @@ mod tests {
         assert!(error.to_string().contains("outside"));
         let missing = read_worktree_file(&temp, "missing.txt").unwrap_err();
         assert!(missing.to_string().starts_with("Could not read"));
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn view_and_index_refuse_links_and_directories() {
-        use std::os::unix::fs::symlink;
-        let dir = TempDir::with_files("links", &[("src/lib.rs", "fn demo() {}")]);
-        symlink("src", dir.join("alias")).unwrap();
-        symlink("src/lib.rs", dir.join("other.rs")).unwrap();
-        for rel in ["alias/lib.rs", "other.rs", "src", "../lib.rs"] {
-            assert!(super::open_regular(&dir, rel).is_err(), "{rel}");
-        }
-        assert!(super::open_regular(&dir, "src/lib.rs").is_ok());
     }
 
     #[test]

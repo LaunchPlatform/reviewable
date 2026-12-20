@@ -773,10 +773,38 @@ fn a_nul_in_the_middle_of_a_buffer_is_binary() {
 }
 
 #[test]
-fn unsupported_local_reads_return_the_native_error() {
-    let dir = temp_git();
-    let error = super::open_repo(&dir).unwrap_err();
-    assert!(matches!(error, super::GitError::Message(_)), "{error}");
+fn gitoxide_is_attempted_before_the_binary() {
+    let order = std::cell::RefCell::new(Vec::new());
+    let failed = super::prefer_gix(
+        || {
+            order.borrow_mut().push("gix");
+            Err::<&str, _>(super::GitError::Message("gitoxide failed".to_owned()))
+        },
+        || {
+            order.borrow_mut().push("git");
+            Ok("from-git")
+        },
+    )
+    .unwrap();
+    assert_eq!(order.borrow().as_slice(), ["gix", "git"]);
+    assert!(failed.used_binary);
+    assert_eq!(failed.value, "from-git");
+
+    order.borrow_mut().clear();
+    let native = super::prefer_gix(
+        || {
+            order.borrow_mut().push("gix");
+            Ok::<_, super::GitError>("from-gix")
+        },
+        || {
+            order.borrow_mut().push("git");
+            Ok("from-git")
+        },
+    )
+    .unwrap();
+    assert_eq!(order.borrow().as_slice(), ["gix"]);
+    assert!(!native.used_binary);
+    assert_eq!(native.value, "from-gix");
 }
 
 #[test]
