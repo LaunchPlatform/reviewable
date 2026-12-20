@@ -82,6 +82,15 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: GROUP,
+            name: "Focused annotation",
+            make: || {
+                let mut story = Example::new(Format::Brief);
+                story.conversations.entry(REVIEW).or_default().mode = Mode::Focus;
+                Box::new(story)
+            },
+        },
+        Story {
+            group: GROUP,
             name: "Collapsed annotation",
             make: || {
                 let mut story = Example::new(Format::Article);
@@ -248,7 +257,15 @@ impl View {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mode {
+    Read,
+    Focus,
+    Editing,
+}
+
 struct Conversation {
+    mode: Mode,
     dismissed: bool,
     collapsed: bool,
     model: &'static str,
@@ -271,6 +288,7 @@ impl Example {
 impl Default for Conversation {
     fn default() -> Self {
         Self {
+            mode: Mode::Read,
             dismissed: false,
             collapsed: false,
             model: MODELS[0],
@@ -344,14 +362,14 @@ fn composer<R>(
     draft: &mut String,
     hint: &str,
     actions: impl FnOnce(&mut Ui, Readiness) -> R,
-) -> R {
+) -> (egui::Response, R) {
     Frame::new()
         .fill(ui.visuals().text_edit_bg_color())
         .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
         .corner_radius(6)
         .inner_margin(8)
         .show(ui, |ui| {
-            ui.add(
+            let edit = ui.add(
                 egui::TextEdit::multiline(draft)
                     .hint_text(hint)
                     .frame(Frame::NONE)
@@ -363,7 +381,7 @@ fn composer<R>(
             } else {
                 Readiness::Ready
             };
-            ui.horizontal(|ui| actions(ui, ready)).inner
+            (edit, ui.horizontal(|ui| actions(ui, ready)).inner)
         })
         .inner
 }
@@ -546,7 +564,9 @@ impl Example {
         }
         let color = target.side.color(ui);
         let frame = card(ui).stroke(Stroke::new(1., color.gamma_multiply(0.65)));
-        frame.show(ui, |ui| {
+        let previous = conversation.mode;
+        let mut reply = None;
+        let block = frame.show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 7.0;
             ui.horizontal(|ui| {
                 self.view.header(ui, Source::Agent, target, start);
@@ -555,6 +575,23 @@ impl Example {
                         conversation.dismissed = true;
                     }
                     collapse_button(ui, &mut conversation.collapsed);
+                    if conversation.collapsed || conversation.dismissed {
+                        conversation.mode = Mode::Read;
+                    } else if previous == Mode::Editing {
+                        if ui.button("Close reply").on_hover_text("Keep draft and return to reading (Esc)").clicked() {
+                            conversation.mode = Mode::Focus;
+                        }
+                    } else {
+                        let button = conversation.reply_button(ui);
+                        if button.clicked() || (ui.memory(|m| m.had_focus_last_frame(button.id))
+                            && ui.input_mut(|i| i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))) {
+                            conversation.mode = Mode::Editing;
+                        }
+                        if button.has_focus() && ui.available_width() > 155. {
+                            ui.small("Tab");
+                        }
+                        reply = Some(button);
+                    }
                     if ui.available_width() > 115. {
                         ui.label(MODELS[0]).on_hover_text("Explanation model");
                     } else {
@@ -569,20 +606,55 @@ impl Example {
                 }
                 Side::Added => explanation(ui, &self.format, &mut self.diagrams),
             }
-            conversation.show(ui, target);
+            conversation.show(ui, target, previous);
         });
+        if let Some(button) = reply
+            && conversation.mode != Mode::Editing
+        {
+            let clicked =
+                block.response.contains_pointer() && ui.input(|i| i.pointer.primary_clicked());
+            if conversation.mode == Mode::Focus || clicked {
+                button.request_focus();
+                conversation.mode = Mode::Read;
+            }
+            if button.has_focus() {
+                ui.painter().rect_stroke(
+                    block.response.rect,
+                    5,
+                    Stroke::new(2., accent(ui)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
     }
 }
 
 impl Conversation {
-    fn show(&mut self, ui: &mut Ui, target: Target) {
+    fn reply_button(&self, ui: &mut Ui) -> egui::Response {
+        let label = if self.draft.is_empty() {
+            "Reply"
+        } else {
+            "Resume draft"
+        };
+        let button = if ui.available_width() > 195. {
+            ui.button(icon_label(ui, "chat-circle", label, accent(ui)))
+        } else {
+            kit::icon_button(ui, "chat-circle", label)
+        };
+        button.on_hover_text("Ask a follow-up (Tab when focused)")
+    }
+
+    fn show(&mut self, ui: &mut Ui, target: Target, previous: Mode) {
         for turn in &self.turns {
             ui.separator();
             ui.colored_label(accent(ui), format!("You    {}", turn.question));
             ui.colored_label(green(ui), turn.model);
             ui.label(turn.answer);
         }
-        let send = composer(
+        if self.mode != Mode::Editing {
+            return;
+        }
+        let (edit, send) = composer(
             ui,
             &mut self.draft,
             "Ask a follow-up about this code…",
@@ -603,8 +675,18 @@ impl Conversation {
                 .inner
             },
         );
+        if previous != Mode::Editing {
+            edit.request_focus();
+            edit.scroll_to_me(None);
+        }
+        let escape = ui.memory(|m| m.had_focus_last_frame(edit.id))
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         if send {
             self.ask(target);
+        }
+        if send || escape {
+            self.mode = Mode::Focus;
+            ui.ctx().request_repaint();
         }
     }
 }
@@ -704,6 +786,81 @@ mod tests {
                     .expect("visible control or code line");
             }
         }
+    }
+
+    #[test]
+    fn reply_is_opt_in_and_close_keeps_the_draft() {
+        let mut story = Example::new(Format::Brief);
+        click(&mut story, "Reply");
+        let chat = story.conversations.get_mut(&REVIEW).unwrap();
+        assert_eq!(chat.mode, super::Mode::Editing);
+        chat.draft = "What changes?".into();
+        click(&mut story, "Close reply");
+        click(&mut story, "Resume draft");
+        assert_eq!(story.conversations[&REVIEW].draft, "What changes?");
+    }
+
+    #[test]
+    fn focused_annotation_accepts_tab_and_escape_without_sending() {
+        use super::{Mode, StoryState};
+        use egui::{Event, Key};
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut story = Example::new(Format::Brief);
+        let key = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let frame = |story: &mut Example, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(680., 740.),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| story.ui(ui));
+            out.textures_delta.clear();
+            out.shapes
+        };
+        let initial = frame(&mut story, vec![]);
+        assert_eq!(story.conversations[&REVIEW].mode, Mode::Read);
+        let pos = initial
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("Cloning gives") => {
+                    Some(t.pos + egui::vec2(8., 5.))
+                }
+                _ => None,
+            })
+            .unwrap();
+        frame(&mut story, vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(
+                &mut story,
+                vec![Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        let focused = frame(&mut story, vec![]);
+        assert!(focused.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke.width >= 2. && r.rect.width() > 600.)));
+        frame(&mut story, vec![key(Key::Tab)]);
+        assert_eq!(story.conversations[&REVIEW].mode, Mode::Editing);
+        frame(&mut story, vec![Event::Text("Why?".into())]);
+        frame(&mut story, vec![key(Key::Escape)]);
+        frame(&mut story, vec![]);
+        let chat = &story.conversations[&REVIEW];
+        assert_eq!(chat.mode, Mode::Read);
+        assert_eq!(chat.draft, "Why?");
+        assert!(chat.turns.is_empty());
     }
 
     #[test]

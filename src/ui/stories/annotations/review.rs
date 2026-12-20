@@ -201,6 +201,7 @@ fn editor(ui: &mut Ui, draft: &mut String, provider: Source, kind: Kind) -> Opti
                 })
                 .inner
             })
+            .1
         })
         .inner
     })
