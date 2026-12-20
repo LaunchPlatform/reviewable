@@ -1156,7 +1156,7 @@ fn title_row(ui: &mut Ui, s: &State, p: &Pull) {
             icon_label(ui, "arrow-square-out", "View on GitHub"),
             format!("https://github.com/{}/pull/{}", s.repo, p.number),
         );
-        if s.progress_visible() {
+        if s.merge_gate.is_none() && s.progress_visible() {
             crate::ui::progress::paint_spinner(ui, 14.);
         }
     };
@@ -1398,6 +1398,34 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
     event
 }
 
+fn merge_progress(ui: &Ui, page: egui::Rect, gate: &super::github::MergeGate) -> Option<Event> {
+    let mut event = None;
+    egui::Area::new(ui.make_persistent_id("merge-progress"))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .fixed_pos(page.center())
+        .constrain_to(page)
+        .show(ui.ctx(), |ui| {
+            Frame::popup(ui.style()).inner_margin(16).show(ui, |ui| {
+                ui.set_width((page.width() - 36.).clamp(0., 200.));
+                ui.vertical_centered(|ui| {
+                    crate::ui::progress::paint_spinner(ui, 32.);
+                    ui.add_space(6.);
+                    if gate.available() {
+                        ui.strong("Checking pull request…");
+                        ui.add_space(6.);
+                        if ui.button("Cancel").clicked() {
+                            event = Some(Event::CancelMerge);
+                        }
+                    } else {
+                        ui.strong("Merging pull request…");
+                    }
+                });
+            });
+        });
+    event
+}
+
 pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
     let p = s.current()?;
     if s.pending_review.is_some() {
@@ -1446,6 +1474,7 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
         return back.then_some(Event::Tab(Tab::Commits));
     }
     let mut event = None;
+    let page = ui.available_rect_before_wrap().intersect(ui.clip_rect());
     ui.add_enabled_ui(!s.writing, |ui| {
         if let Some(Failure::Message(message)) = &s.error {
             ui.colored_label(ui.visuals().error_fg_color, message);
@@ -1468,6 +1497,11 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
                 });
             });
     });
+    if let Some(gate) = &s.merge_gate
+        && s.progress_due()
+    {
+        return merge_progress(ui, page, gate);
+    }
     event
 }
 
@@ -1932,6 +1966,63 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn merge_overlay_centers_on_the_page_and_only_offers_cancel_before_submission() {
+        let ctx = egui::Context::default();
+        let state = State::merging_sample();
+        let frame = |events| {
+            let mut event = None;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(960., 640.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.add_space(240.);
+                        ui.vertical(|ui| event = page(ui, &state));
+                    });
+                },
+            );
+            let position = |label: &str| {
+                out.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.rect.center().to_vec2())
+                    }
+                    _ => None,
+                })
+            };
+            let result = (position("Cancel"), position("Merging pull request…"), event);
+            out.drop_without_applying_deltas();
+            result
+        };
+        frame(vec![]);
+        let pos = frame(vec![]).0.expect("Cancel in the merge overlay");
+        assert!(
+            (pos.x - 600.).abs() < 10. && (pos.y - 320.).abs() < 60.,
+            "{pos:?}"
+        );
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let clicked = frame(vec![
+            egui::Event::PointerMoved(pos),
+            click(true),
+            click(false),
+        ]);
+        assert_eq!(clicked.2, Some(super::Event::CancelMerge));
+        assert!(state.merge_gate.as_ref().unwrap().claim());
+        let submitted = frame(vec![]);
+        assert!(submitted.0.is_none() && submitted.1.is_some());
     }
 
     #[test]

@@ -223,7 +223,7 @@ impl crate::ui::ReviewApp {
 
     fn apply_pull_request(&mut self, event: crate::ui::pulls::Event) {
         use crate::ui::pulls::Event;
-        if self.pulls.writing() {
+        if self.pulls.writing() && event != Event::CancelMerge {
             return;
         }
         if matches!(event, Event::LeaveReview) {
