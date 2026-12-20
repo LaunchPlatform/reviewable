@@ -47,6 +47,7 @@ pub(crate) enum Phase {
     #[default]
     Starting,
     Metadata,
+    Setup,
     Checking,
     Fetch,
     MergeBase,
@@ -66,6 +67,7 @@ impl Progress {
         Stage::worker(match phase {
             Phase::Starting => "review-open",
             Phase::Metadata => "review-metadata",
+            Phase::Setup => "open-store",
             Phase::Checking => "check-revisions",
             Phase::Fetch => "fetch",
             Phase::MergeBase => "resolve-base",

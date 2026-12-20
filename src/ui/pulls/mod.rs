@@ -517,7 +517,7 @@ impl State {
                 Request::Details(..) | Request::Commit(..) | Request::Compare(..)
             )
             .then(|| checkout.progress.enter(crate::timing::Phase::Starting));
-            github::execute_with(api.as_deref(), request, &checkout, cancel)
+            github::execute_with(api.as_ref(), request, &checkout, cancel)
         }) {
             Ok(worker) => Some(worker),
             Err(err) => {

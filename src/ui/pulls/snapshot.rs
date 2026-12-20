@@ -42,11 +42,13 @@ impl Checkout {
         selection: Option<(Option<&str>, &str)>,
         cancel: &AtomicBool,
     ) -> Result<Changes, Failure> {
+        let setup = self.progress.enter(Phase::Setup);
         let url = github::fetch_url(&self.root, repo).ok_or(Failure::NoRemote)?;
         let store = match &self.store {
             Some(s) if s.retention() == self.retention => Arc::clone(s),
             _ => Arc::new(Store::open(&self.root, self.retention).map_err(error)?),
         };
+        drop(setup);
         store
             .ensure(&url, target, cancel, &self.progress)
             .map_err(error)?;
@@ -140,6 +142,7 @@ fn local_target_prepares_and_paints_with_no_api_or_checkout_reads() {
         assert_eq!(
             rx.try_iter().collect::<Vec<_>>(),
             [
+                Phase::Setup,
                 Phase::Checking,
                 Phase::MergeBase,
                 Phase::Objects,

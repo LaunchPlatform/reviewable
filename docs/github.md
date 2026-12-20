@@ -110,7 +110,7 @@ When the Changed files pane has no cached list to show, it displays the active s
 Set `REVIEWABLE_CACHE_DIAGNOSTICS=1` before launching Reviewable. Compare the first open with a repeat using the same revisions. The timings use fixed names and omit paths.
 
 - `review-open` measures the whole details or comparison request on its worker. `review-metadata` includes PR details and pending review data.
-- `check-revisions` checks the pinned commits. `fetch` appears when Git needs history or missing objects. `resolve-base`, `prepare-objects` and `changed-files` measure base selection, scanning for missing blobs and computing the file list.
+- `open-store` covers local repository setup. `check-revisions` checks the pinned commits. `fetch` appears when Git needs history or missing objects. `resolve-base`, `prepare-objects` and `changed-files` measure base selection, scanning for missing blobs and computing the file list.
 - On open PRs, `download-ranges` overlaps Git work. GitHub provides patch context for comment placement. After Git finishes, `review-ranges` includes any remaining download time and the final `validate-ranges` check that both revisions still match. These intervals overlap, so use `review-open` for the total.
 - A cached comparison can skip the Git and range steps. Opening an individual file has separate timings.
 

@@ -44,6 +44,18 @@ impl<T: Send + 'static> Worker<T> {
         Self { cancel, rx }
     }
 
+    /// Only for a parent worker awaiting a parallel step. Never block the UI.
+    pub(super) fn wait_on_worker(self, parent_cancel: &AtomicBool) -> Option<T> {
+        while !parent_cancel.load(Ordering::Relaxed) {
+            match self.rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                Ok(result) => return Some(result),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+        None
+    }
+
     pub(super) fn poll(slot: &mut Option<Self>) -> Option<Result<T, mpsc::TryRecvError>> {
         let result = slot.as_ref()?.rx.try_recv();
         if matches!(result, Err(mpsc::TryRecvError::Empty)) {

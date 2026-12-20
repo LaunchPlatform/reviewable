@@ -351,6 +351,7 @@ fn loading_changes(ui: &mut Ui, s: &State) -> Option<Event> {
     let label = match s.phase {
         Phase::Starting => "Loading changed files…",
         Phase::Metadata => "Loading PR details…",
+        Phase::Setup => "Opening Git store…",
         Phase::Checking => "Checking revisions…",
         Phase::Fetch => "Fetching Git objects…",
         Phase::MergeBase => "Finding base commit…",
