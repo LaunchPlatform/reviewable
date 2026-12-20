@@ -2,9 +2,9 @@
 //!
 //! `pub(in crate::ui)` is a path, and the parse already has the segments. This
 //! walk is the part a name lookup cannot do: `crate`, `self`, and `super`
-//! plus `mod` items and `#[path]`. It does not expand macros, honor `#[cfg]`,
-//! or follow a `use` alias. Those stay with rust-analyzer, and only after the
-//! project is trusted.
+//! plus `mod` items and `#[path]`. Scoped calls also follow named function
+//! re-exports. Macros, conditional compilation and glob imports stay with
+//! rust-analyzer, and only after the project is trusted.
 //!
 //! Each file is parsed once. Tree-sitter drops the previous tree when the same
 //! parser runs again, so declarations are copied out before any other file is
@@ -569,6 +569,7 @@ enum TypeTarget {
 
 #[derive(Default)]
 struct FileInfo {
+    exports: Vec<(u32, Export)>,
     bindings: HashMap<String, Vec<TypeBinding>>,
     source_len: u32,
     mods: Vec<Decl>,
@@ -715,6 +716,91 @@ fn build_modules(
     }
 }
 
+// Preserve grouped paths as a tree so a long shared prefix is stored and
+// walked only once, even when it introduces thousands of names.
+struct Export {
+    prefix: Vec<Seg>,
+    item: ExportItem,
+}
+
+enum ExportItem {
+    Group(Vec<Export>),
+    Name { original: String, exposed: String },
+}
+
+type FunctionKey<'a> = (usize, &'a str);
+type Exports<'a> = HashMap<FunctionKey<'a>, Vec<FunctionKey<'a>>>;
+
+impl Export {
+    fn register<'a>(&'a self, mods: &[Mod], owner: usize, start: usize, exports: &mut Exports<'a>) {
+        let Some(module) = self
+            .prefix
+            .iter()
+            .try_fold(start, |cursor, seg| step_module(mods, cursor, seg))
+        else {
+            return;
+        };
+        match &self.item {
+            ExportItem::Group(children) => {
+                for child in children {
+                    child.register(mods, owner, module, exports);
+                }
+            }
+            ExportItem::Name { original, exposed } => {
+                exports
+                    .entry((module, original))
+                    .or_default()
+                    .push((owner, exposed));
+            }
+        }
+    }
+}
+
+fn add_exports<'a>(
+    functions: &mut HashMap<FunctionKey<'a>, Option<usize>>,
+    mods: &[Mod],
+    infos: &'a BTreeMap<String, FileInfo>,
+    cancel: &AtomicBool,
+) {
+    let mut exports = Exports::new();
+    for (file, info) in infos {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        for (at, export) in &info.exports {
+            if let Some(owner) = module_at(mods, file, *at) {
+                export.register(mods, owner, owner, &mut exports);
+            }
+        }
+    }
+    // Only propagate from actual functions. Types can legally be exported
+    // under the same name. Each binding can become unique, then ambiguous
+    // at most once, so even cyclic re-exports terminate.
+    let mut pending: Vec<_> = exports
+        .keys()
+        .filter(|key| functions.contains_key(*key))
+        .copied()
+        .collect();
+    while let Some(key) = pending.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(aliases) = exports.get(&key) else {
+            continue;
+        };
+        let target = functions[&key];
+        for &alias in aliases {
+            let next = match functions.get(&alias) {
+                None => target,
+                Some(Some(old)) if Some(*old) != target => None,
+                _ => continue,
+            };
+            functions.insert(alias, next);
+            pending.push(alias);
+        }
+    }
+}
+
 /// A scoped call can appear to be a local call in a single blob. Once
 /// the qualifier names a module, only a unique free function there can win.
 fn module_calls(
@@ -743,6 +829,7 @@ fn module_calls(
                 .or_insert(Some(slot));
         }
     }
+    add_exports(&mut functions, mods, infos, cancel);
     let mut sites = HashMap::new();
     for (slot, call) in index.tree.calls.iter().enumerate() {
         if call.form == CALL_SCOPED
@@ -770,16 +857,31 @@ fn module_calls(
             let Some(start) = module_at(mods, &raw.file, raw.at) else {
                 continue;
             };
-            if let Some(module) = prefix
+            let Some(module) = prefix
                 .iter()
                 .try_fold(start, |cursor, seg| step_module(mods, cursor, seg))
+            else {
+                continue;
+            };
+            // A block-local import can hide a child module of the same name.
+            if let Some(first) = prefix.first()
+                && matches!(first.kind, SegKind::Name)
+                && info.bindings.get(&first.name).is_some_and(|bindings| {
+                    bindings.iter().any(|binding| {
+                        matches!(binding.target, TypeTarget::Import(_))
+                            && binding.scope.contains(&raw.at)
+                            && module_at(mods, &raw.file, binding.at) == Some(start)
+                    })
+                })
             {
-                let target = functions
-                    .get(&(module, name.name.as_str()))
-                    .copied()
-                    .flatten();
-                bindings.push((slot, target));
+                bindings.push((slot, None));
+                continue;
             }
+            let target = functions
+                .get(&(module, name.name.as_str()))
+                .copied()
+                .flatten();
+            bindings.push((slot, target));
         }
     }
     bindings
@@ -1054,6 +1156,64 @@ fn type_binding(node: Node<'_>, src: &str) -> Option<(String, TypeBinding)> {
     ))
 }
 
+fn module_item(mut node: Node<'_>) -> bool {
+    while let Some(parent) = node.parent() {
+        match parent.kind() {
+            "source_file" => return true,
+            "declaration_list" | "mod_item" => node = parent,
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn named_export(node: Node<'_>, src: &str) -> Option<Export> {
+    if node_text(src, node).starts_with("::") {
+        return None;
+    }
+    if matches!(node.kind(), "scoped_use_list" | "use_list") {
+        let (prefix, list) = if node.kind() == "use_list" {
+            (Vec::new(), node)
+        } else {
+            (
+                segments_of(node.child_by_field_name("path")?, src)?,
+                node.child_by_field_name("list")?,
+            )
+        };
+        let mut cursor = list.walk();
+        let children = list
+            .named_children(&mut cursor)
+            .filter_map(|child| named_export(child, src))
+            .collect();
+        return Some(Export {
+            prefix,
+            item: ExportItem::Group(children),
+        });
+    }
+    let alias = node.child_by_field_name("alias");
+    let path = if alias.is_some() {
+        node.child_by_field_name("path")?
+    } else {
+        node
+    };
+    let mut prefix = segments_of(path, src)?;
+    let original = prefix.pop()?;
+    if !matches!(original.kind, SegKind::Name) {
+        return None;
+    }
+    let exposed = alias.map_or_else(
+        || original.name.clone(),
+        |name| node_text(src, name).to_owned(),
+    );
+    (exposed != "_").then_some(Export {
+        prefix,
+        item: ExportItem::Name {
+            original: original.name,
+            exposed,
+        },
+    })
+}
+
 fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
     if let Some((name, binding)) = type_binding(node, src) {
         info.bindings.entry(name).or_default().push(binding);
@@ -1081,6 +1241,15 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
     }
     if node.kind() == "use_declaration" {
         collect_use_idents(node, src, file, &mut info.uses);
+        if module_item(node)
+            && node
+                .named_child(0)
+                .is_some_and(|child| child.kind() == "visibility_modifier")
+            && let Some(arg) = node.child_by_field_name("argument")
+            && let Some(export) = named_export(arg, src)
+        {
+            info.exports.push((node_start(node), export));
+        }
     }
     if node.kind() == "field_identifier"
         && let Some(parent) = node.parent()
