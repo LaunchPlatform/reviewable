@@ -39,6 +39,8 @@ mod patch;
 mod pointer;
 pub(super) use patch::PatchState;
 mod row;
+mod scroll;
+pub(super) use scroll::ScrollInput;
 mod selection;
 mod sticky;
 #[cfg(test)]

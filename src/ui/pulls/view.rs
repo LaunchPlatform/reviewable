@@ -1341,7 +1341,10 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
             &changes.revisions.head,
         ) {
             let start = changes.hunks.partition_point(|&(file, _)| file < i);
-            event = Some(Event::Hunk(start + target));
+            event = Some(Event::Hunk {
+                from: s.hunk,
+                to: start + target,
+            });
         }
     }
     event
@@ -1580,6 +1583,76 @@ mod tests {
             starts.iter().all(|x| (x - starts[0]).abs() < 1.),
             "{starts:?}"
         );
+    }
+
+    #[test]
+    fn changed_files_scroll_tracks_global_pull_hunk_without_revealing_it() {
+        let mut s = State::sample();
+        let changes = std::sync::Arc::get_mut(&mut s.details.as_mut().unwrap().changes).unwrap();
+        changes.patches.pop();
+        changes.hunks.retain(|&(file, _)| file == 0);
+        let context = " kept\n".repeat(54);
+        changes.add_patch(&format!(
+            "@@ -1,111 +1,111 @@\n-old\n+first\n{context}-old\n+middle\n{context}-old\n+last\n"
+        ));
+        s.select_file(1);
+        assert_eq!(s.hunk, Some(2));
+        let ctx = egui::Context::default();
+        for frame in 0..24 {
+            if frame == 12 {
+                assert_eq!(s.hunk, Some(3));
+            }
+            if frame == 13 {
+                // Next wins over the remaining smooth wheel motion.
+                s.step(crate::ui::nav::NavKey::J);
+                assert_eq!(s.hunk, Some(4));
+            }
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 720.),
+                )),
+                time: Some(f64::from(frame) * 0.05),
+                ..Default::default()
+            };
+            if frame == 2 || frame == 12 {
+                input
+                    .events
+                    .push(egui::Event::PointerMoved(egui::pos2(200., 300.)));
+                input.events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., if frame == 2 { -720. } else { 180. }),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            ctx.run_ui(input, |ui| {
+                if let Some(event) = super::file_page(ui, &s, 1) {
+                    s.handle(event, &ctx, std::path::Path::new("."));
+                    assert!(!s.viewer.borrow().reveal);
+                }
+            })
+            .drop_without_applying_deltas();
+        }
+        assert_eq!(s.hunk, Some(4));
+    }
+
+    #[test]
+    fn queued_hunk_update_yields_to_navigation_across_files() {
+        let mut s = State::sample();
+        s.select_file(1);
+        let delayed = super::Event::Hunk {
+            from: s.hunk,
+            to: 3,
+        };
+        s.step(crate::ui::nav::NavKey::K);
+        s.handle(
+            delayed,
+            &egui::Context::default(),
+            std::path::Path::new("."),
+        );
+        assert_eq!((s.file, s.hunk), (Some(0), Some(1)));
     }
 
     #[test]

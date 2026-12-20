@@ -1366,7 +1366,7 @@ impl super::ReviewApp {
             .map_or(&[][..], |cached| cached.matches.hits.as_slice());
         let minimap_load_state = self.minimap_load_state();
         let chrome = self.center_chrome();
-        let scroll_input = self.zen_scroll_input(ui);
+        let scroll_input = self.code_scroll_input(ui);
         column_ui(ui, rect, "col-center", |ui| {
             if chrome == super::text_view::CenterChrome::Full {
                 events::tab_bar(ui, &self.tabs, cmds);
@@ -1422,9 +1422,9 @@ impl super::ReviewApp {
         });
         if scroll.is_none()
             && mode == self.diff_mode
-            && let Some(input) = scroll_input
+            && scroll_input.is_some_and(|input| input.moved(ui, &self.code))
         {
-            self.sync_zen_scroll(ui, input);
+            self.sync_code_position(None);
         }
         self.keep_split_layout(mode, divider, track);
         let editor_symbol = hit.as_ref().and_then(|hit| self.editor_symbol(hit));
