@@ -1767,8 +1767,7 @@ enum Cmd {
     ScrubMinimap(f32),
     /// Cancel in-flight asynchronous mini-map generation.
     CancelMinimap,
-
-    TrustProject,
+    ChooseAnalysis(crate::analysis::TrustChoice),
     SyntaxOnly,
     GlobalSearch(GlobalSearchCmd),
     ToggleZen,

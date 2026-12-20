@@ -90,7 +90,7 @@ impl crate::ui::ReviewApp {
             Cmd::RevealScope { row, line, side } => self.apply_reveal_scope(row, line, side),
             Cmd::ScrubMinimap(fraction) => self.apply_scrub_minimap(fraction),
             Cmd::CancelMinimap => self.cancel_minimap_by_user(),
-            Cmd::TrustProject => self.choose_trust(crate::analysis::TrustChoice::Trusted),
+            Cmd::ChooseAnalysis(choice) => self.choose_trust(choice),
             Cmd::SyntaxOnly => self.choose_trust(crate::analysis::TrustChoice::Syntax),
             Cmd::GlobalSearch(action) => self.apply_global_search(action),
             Cmd::ToggleZen => self.toggle_zen_without_ctx(),

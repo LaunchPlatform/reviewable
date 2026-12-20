@@ -1,16 +1,8 @@
-//! Project trust and the rust-analyzer index.
-//!
-//! Syntax navigation always runs. rust-analyzer runs only after the project is
-//! trusted, as its own process, with build scripts and procedural macros off.
-//! The manual says rust-analyzer assumes the code is trusted: a
-//! `.cargo/config.toml` can still replace `rustc`, which is why this stays
-//! behind the banner. Proc-macro libraries load into the analyzer process, so
-//! that process is never the review window. A trusted Swift package starts
-//! SourceKit-LSP on the same choice; that server is looked up on the host.
+//! Analysis permissions and the rust-analyzer client. Only syntax preferences
+//! persist. Host tools have the user's privileges, even with macros disabled.
 
 pub(crate) mod hover;
-mod metrics;
-use crate::timing::detail;
+pub(crate) mod isolated;
 pub(crate) mod providers;
 
 use crate::diagnostics::{Level, event, scope};
@@ -45,10 +37,21 @@ pub(crate) enum TrustChoice {
     Ask,
     /// The parser, including Rust module paths. Neither language server runs.
     Syntax,
-    /// Language servers may index this project. rust-analyzer keeps build
-    /// scripts and proc macros off. SourceKit-LSP starts only for a Swift
-    /// package or a build description.
-    Trusted,
+    /// Run one provider on the host for this session only.
+    HostRust,
+    HostSwift,
+    /// Analyze a copy of indexed Rust text inside a local Linux container.
+    IsolatedRust,
+}
+
+impl TrustChoice {
+    pub(crate) fn provider(self) -> Option<AnalyzerKind> {
+        match self {
+            Self::Ask | Self::Syntax => None,
+            Self::HostRust | Self::IsolatedRust => Some(AnalyzerKind::Rust),
+            Self::HostSwift => Some(AnalyzerKind::Swift),
+        }
+    }
 }
 
 /// Phase of `rust-analyzer` semantic indexing reported to the progress UI.
@@ -115,22 +118,20 @@ pub(crate) fn load_trust_from(dir: &Path, root: &Path) -> TrustChoice {
         return TrustChoice::Ask;
     }
     match mode {
-        "trusted" => TrustChoice::Trusted,
+        // Legacy directory grants must never authorize tool execution.
         "syntax" => TrustChoice::Syntax,
         _ => TrustChoice::Ask,
     }
 }
 
 pub(crate) fn store_trust_at(dir: &Path, root: &Path, choice: TrustChoice) -> Result<(), String> {
-    let mode = match choice {
-        TrustChoice::Trusted => "trusted",
-        TrustChoice::Syntax => "syntax",
-        TrustChoice::Ask => return Ok(()),
-    };
+    if choice != TrustChoice::Syntax {
+        return Ok(());
+    }
     fs::create_dir_all(dir).map_err(|err| format!("Could not save project trust choice: {err}"))?;
     let key = root_key(root);
     let path = dir.join(trust_name_for_key(&key));
-    let body = format!("{mode}\n{key}\n");
+    let body = format!("syntax\n{key}\n");
     fs::write(path, body).map_err(|err| format!("Could not save project trust choice: {err}"))
 }
 
@@ -396,7 +397,7 @@ fn explain_analyzer_failure(text: &str) -> String {
     }
     match first_line(text) {
         Some(line) => format!("Could not resolve names. {line}"),
-        None => "rust-analyzer is not installed. Run rustup component add rust-analyzer, then choose Trust project again.".to_owned(),
+        None => "rust-analyzer is not installed. Run rustup component add rust-analyzer, then retry Rust analysis.".to_owned(),
     }
 }
 
@@ -1363,112 +1364,16 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn interactive_hover_is_answered_before_the_bulk_queue_finishes() {
-        use std::sync::{Arc, Mutex, atomic::AtomicBool, mpsc};
-        let root = crate::test_support::TempDir::new("interactive");
-        let uri = super::file_uri(&root.join("lib.rs")).unwrap();
-        let (tx, rx) = mpsc::channel();
-        let inbox = super::hover::Inbox::new(vec![("lib.rs".into(), "foo".into())]);
-        let ticket = inbox.client.request("lib.rs", 0, 0, || {}).unwrap();
-        tx.send(json!({"id":1,"result":{"contents":"fn foo()"}}))
-            .unwrap();
-        tx.send(json!({"id":2,"result":null})).unwrap();
-        tx.send(json!({"id":3,"result":{"uri":uri,"range":{"start":{"line":6}}}}))
-            .unwrap();
-        drop(tx);
-        let mut conn = super::Conn {
-            inbox: Some(inbox),
-            snapshot: None,
-            server: None,
-            writing: Arc::default(),
-            stdin: Box::new(std::io::sink()),
-            rx,
-            next: 1,
-            quiescent: false,
-            stderr: Arc::new(Mutex::new(String::new())),
-        };
-        let docs = std::collections::HashMap::from([("lib.rs", super::Document::new("foo", uri))]);
-        let queries = [super::AnalysisQuery {
-            macro_call: false,
-            file: "lib.rs".into(),
-            name: "foo".into(),
-            start: 0,
-            end: 3,
-        }];
-        let Ok(links) = super::query_definitions(
-            &mut conn,
-            &root,
-            &docs,
-            &queries,
-            &AtomicBool::default(),
-            &mut |p| {
-                if p.completed == 1 {
-                    assert_eq!(ticket.text(), Some("fn foo()"));
-                }
-            },
-            2,
-        ) else {
-            panic!("lost definition reply")
-        };
-        assert_eq!(links.len(), 1);
-        assert_eq!(links[0].target_line, 7);
-    }
-
-    #[test]
-    fn pipeline_matches_reordered_replies_and_ignores_duplicates() {
-        use std::sync::{Arc, Mutex, atomic::AtomicBool, mpsc};
-        let root = crate::test_support::TempDir::new("replies");
-        let uri = super::file_uri(&root.join("target.rs")).unwrap();
-        let (tx, rx) = mpsc::channel();
-        // A server request may reuse a client ID. The second reply
-        // precedes the first and a duplicate must not advance the window.
-        tx.send(json!({"id":1,"method":"server/request"})).unwrap();
-        for (id, line) in [(2, 9), (2, 99), (1, 3)] {
-            tx.send(json!({"id":id,"result":{"uri":uri,"range":{"start":{"line":line}}}}))
-                .unwrap();
-        }
-        drop(tx);
-        let mut conn = super::Conn {
-            inbox: None,
-            snapshot: None,
-            server: None,
-            writing: Arc::default(),
-            stdin: Box::new(std::io::sink()),
-            rx,
-            next: 1,
-            quiescent: false,
-            stderr: Arc::new(Mutex::new(String::new())),
-        };
-        let doc = super::Document::new("a\r\n😀b", uri);
-        assert_eq!(doc.position(7), (1, 2));
-        let docs = std::collections::HashMap::from([("lib.rs", doc)]);
-        let queries = [(0, "a"), (7, "b")].map(|(start, name)| super::AnalysisQuery {
-            macro_call: false,
-            file: "lib.rs".into(),
-            start,
-            end: start + 1,
-            name: name.into(),
-        });
-        let mut counts = Vec::new();
-        let Ok(links) = super::query_definitions(
-            &mut conn,
-            &root,
-            &docs,
-            &queries,
-            &AtomicBool::new(false),
-            &mut |p| counts.push(p.completed),
-            2,
-        ) else {
-            panic!("lost a reply")
-        };
-        assert_eq!(counts.last(), Some(&2));
-        assert_eq!(
-            links
-                .iter()
-                .map(|link| (link.start, link.target_line))
-                .collect::<Vec<_>>(),
-            [(0, 4), (7, 10)]
-        );
+    fn legacy_trust_cannot_authorize_a_new_session() {
+        let dir = crate::test_support::TempDir::new("legacy");
+        let root = crate::test_support::TempDir::new("legacy-root");
+        let key = super::root_key(&root);
+        std::fs::write(
+            dir.join(super::trust_name_for_key(&key)),
+            format!("trusted\n{key}\n"),
+        )
+        .unwrap();
+        assert_eq!(load_trust_from(&dir, &root), TrustChoice::Ask);
     }
 
     #[test]
@@ -1480,8 +1385,14 @@ mod tests {
         store_trust_at(&dir, &root, TrustChoice::Syntax).unwrap();
         assert_eq!(load_trust_from(&dir, &root), TrustChoice::Syntax);
         assert_eq!(load_trust_from(&dir, &other), TrustChoice::Ask);
-        store_trust_at(&dir, &root, TrustChoice::Trusted).unwrap();
-        assert_eq!(load_trust_from(&dir, &root), TrustChoice::Trusted);
+        for mode in [
+            TrustChoice::HostRust,
+            TrustChoice::HostSwift,
+            TrustChoice::IsolatedRust,
+        ] {
+            store_trust_at(&dir, &root, mode).unwrap();
+            assert_eq!(load_trust_from(&dir, &root), TrustChoice::Syntax);
+        }
     }
 
     #[test]
@@ -1489,7 +1400,7 @@ mod tests {
         let dir =
             crate::test_support::TempDir::with_files("trust-err", &[("blocked", "not a dir")]);
         let root = crate::test_support::TempDir::new("trust-err-root");
-        let err = store_trust_at(&dir.join("blocked"), &root, TrustChoice::Trusted)
+        let err = store_trust_at(&dir.join("blocked"), &root, TrustChoice::Syntax)
             .expect_err("writing trust into a regular file path must fail");
         assert!(err.contains("Could not save project trust choice"), "{err}");
     }

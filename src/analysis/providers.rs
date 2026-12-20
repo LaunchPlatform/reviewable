@@ -115,39 +115,42 @@ impl AnalyzerKind {
 }
 
 impl Provider {
-    /// Cheap eligibility check for the status bar. Materialize the provider
-    /// inputs only on the worker, after a successful trust check.
-    pub(crate) fn first(
+    pub(crate) fn eligible(
+        kind: AnalyzerKind,
         index: &SymbolIndex,
-        swift_build: SwiftBuildDescription,
-    ) -> Option<AnalyzerKind> {
-        if index.has_rust_sources() {
-            Some(AnalyzerKind::Rust)
-        } else if swift_build == SwiftBuildDescription::Present && index.has_swift_sources() {
-            Some(AnalyzerKind::Swift)
-        } else {
-            None
+        swift: SwiftBuildDescription,
+    ) -> bool {
+        match kind {
+            AnalyzerKind::Rust => index.has_rust_sources(),
+            AnalyzerKind::Swift => {
+                swift == SwiftBuildDescription::Present && index.has_swift_sources()
+            }
         }
     }
 
-    pub(crate) fn available(index: &SymbolIndex, swift_build: SwiftBuildDescription) -> Vec<Self> {
-        let mut jobs = Vec::new();
-        let files = index.rust_sources();
-        if !files.is_empty() {
-            jobs.push(Self {
-                kind: AnalyzerKind::Rust,
-                files,
-                queries: index.semantic_queries().to_vec(),
-            });
+    pub(crate) fn new(kind: AnalyzerKind, index: &SymbolIndex) -> Self {
+        let (files, queries) = match kind {
+            AnalyzerKind::Rust => (index.rust_sources(), index.semantic_queries()),
+            AnalyzerKind::Swift => (index.swift_sources(), index.swift_queries()),
+        };
+        Self {
+            kind,
+            files,
+            queries: queries.to_vec(),
         }
-        if swift_build == SwiftBuildDescription::Present && index.has_swift_sources() {
-            jobs.push(Self {
-                kind: AnalyzerKind::Swift,
-                files: index.swift_sources(),
-                queries: index.swift_queries().to_vec(),
-            });
-        }
-        jobs
+    }
+
+    #[cfg(test)]
+    fn available(index: &SymbolIndex, swift: SwiftBuildDescription) -> Vec<Self> {
+        [AnalyzerKind::Rust, AnalyzerKind::Swift]
+            .into_iter()
+            .filter(|&kind| Self::eligible(kind, index, swift))
+            .map(|kind| Self::new(kind, index))
+            .collect()
+    }
+
+    pub(crate) fn run_isolated(&self, cancel: &AtomicBool) -> AnalysisOutcome {
+        super::isolated::run(&self.files, &self.queries, cancel)
     }
 
     pub(crate) fn run(

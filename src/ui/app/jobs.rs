@@ -399,9 +399,9 @@ fn run_trust_persist_worker(
 
 /// Each provider publishes its own complete set as soon as it finishes.
 /// Results share the session cancellation token but never share link storage.
-fn run_trusted_analysis(
+fn run_selected_analysis(
     index: Arc<crate::symbols::SymbolIndex>,
-    swift_build: crate::analysis::providers::SwiftBuildDescription,
+    choice: crate::analysis::TrustChoice,
     root: &std::path::Path,
     oid: Option<&str>,
     cancel: &AtomicBool,
@@ -414,76 +414,40 @@ fn run_trusted_analysis(
     if cancel.load(Ordering::Relaxed) {
         return String::new();
     }
-    let providers = crate::analysis::providers::Provider::available(&index, swift_build);
-    let cumulative = std::sync::Mutex::new(index);
-    let run = |provider: &crate::analysis::providers::Provider| {
-        let (outcome, hover) = provider.run(
-            crate::analysis::providers::Workspace::Checkout(root, oid),
-            cancel,
-            |progress| {
-                let _ = tx.send(AnalysisUpdate::Progress(progress));
-                wake_ui(notify);
-            },
-        );
-        if cancel.load(Ordering::Relaxed) {
-            return None;
-        }
-        let (links, note) = match outcome {
-            AnalysisOutcome::Ready(found) => (found, None),
-            AnalysisOutcome::Cancelled => return None,
-            AnalysisOutcome::Failed(message) => (Vec::new(), Some(message)),
-        };
-        // Keep the rebuild and send in one critical section. The two
-        // servers can finish in either order, but the later publication
-        // must always contain the other provider's completed changes.
-        let Ok(mut guard) = cumulative.lock() else {
-            return Some("Name resolution stopped.".to_owned());
-        };
-        let index: &mut Arc<crate::symbols::SymbolIndex> = &mut guard;
-        if cancel.load(Ordering::Relaxed)
-            || (links.is_empty() && hover.is_none() && !index.has_semantic(provider.kind))
-        {
-            return note;
-        }
-        if provider.kind == crate::analysis::AnalyzerKind::Rust {
-            Arc::make_mut(index).rust_hover = hover;
-        }
-        Arc::make_mut(index).replace_semantic_cancellable(provider.kind, links, cancel);
-        if cancel.load(Ordering::Relaxed) {
-            return None;
-        }
-        let _ = tx.send(AnalysisUpdate::Provider {
-            root: root.to_path_buf(),
-            oid: oid.map(str::to_owned),
-            index: Arc::clone(index),
-        });
-        drop(guard);
-        wake_ui(notify);
-        note
+    let Some(kind) = choice.provider() else {
+        return String::new();
     };
-    if let [provider] = providers.as_slice() {
-        return run(provider).unwrap_or_default();
+    let provider = crate::analysis::providers::Provider::new(kind, &index);
+    let report = |progress| {
+        let _ = tx.send(AnalysisUpdate::Progress(progress));
+        wake_ui(notify);
+    };
+    let outcome = if choice == crate::analysis::TrustChoice::IsolatedRust {
+        provider.run_isolated(cancel)
+    } else {
+        provider.run(root, oid, cancel, report)
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return String::new();
     }
-    std::thread::scope(|scope| {
-        let workers: Vec<_> = providers
-            .iter()
-            .map(|provider| {
-                std::thread::Builder::new()
-                    .name(provider.kind.server().to_owned())
-                    .spawn_scoped(scope, move || run(provider))
-            })
-            .collect();
-        workers
-            .into_iter()
-            .filter_map(|worker| match worker {
-                Ok(handle) => handle
-                    .join()
-                    .unwrap_or_else(|_| Some("Name resolution stopped.".to_owned())),
-                Err(error) => Some(format!("Could not resolve names: {error}")),
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
-    })
+    let (links, note) = match outcome {
+        AnalysisOutcome::Ready(found) => (found, String::new()),
+        AnalysisOutcome::Cancelled => return String::new(),
+        AnalysisOutcome::Failed(message) => (Vec::new(), message),
+    };
+    if !links.is_empty() || index.has_semantic(kind) {
+        let mut index = index;
+        Arc::make_mut(&mut index).replace_semantic_cancellable(kind, links, cancel);
+        if !cancel.load(Ordering::Relaxed) {
+            let _ = tx.send(AnalysisUpdate::Provider {
+                root: root.to_path_buf(),
+                oid: oid.map(str::to_owned),
+                index,
+            });
+            wake_ui(notify);
+        }
+    }
+    note
 }
 
 impl crate::ui::ReviewApp {
@@ -1112,18 +1076,13 @@ impl crate::ui::ReviewApp {
         if let Some(session) = &mut self.session {
             session.trust = choice;
         }
-        if choice == crate::analysis::TrustChoice::Trusted {
-            self.trust_restrictions.remove(&root);
-        } else {
+        self.cancel_analysis();
+        self.restore_syntax_index();
+        if choice == crate::analysis::TrustChoice::Syntax {
             self.trust_restrictions.insert(root.clone(), choice);
-        }
-        self.enqueue_trust_persist(root, choice, dir);
-        match choice {
-            crate::analysis::TrustChoice::Trusted => self.maybe_start_analysis(),
-            crate::analysis::TrustChoice::Syntax | crate::analysis::TrustChoice::Ask => {
-                self.cancel_analysis();
-                self.restore_syntax_index();
-            }
+            self.enqueue_trust_persist(root, choice, dir);
+        } else if choice.provider().is_some() {
+            self.maybe_start_analysis();
         }
     }
 
@@ -1275,9 +1234,10 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn maybe_start_analysis(&mut self) {
-        let ready = self.session.as_ref().is_some_and(|session| {
-            session.trust == crate::analysis::TrustChoice::Trusted && session.index_ready
-        });
+        let ready = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.trust.provider().is_some() && session.index_ready);
         if !ready || self.analysis_wait.is_some() {
             return;
         }
@@ -1287,13 +1247,23 @@ impl crate::ui::ReviewApp {
         let Some(session) = &self.session else {
             return;
         };
-        let swift_build = session.swift_build_description;
-        let Some(first) = crate::analysis::providers::Provider::first(&session.index, swift_build)
-        else {
+        let choice = session.trust;
+        let Some(first) = choice.provider() else {
             return;
         };
+        if !crate::analysis::providers::Provider::eligible(
+            first,
+            &session.index,
+            session.swift_build_description,
+        ) {
+            return;
+        }
         let index = Arc::clone(&session.index);
-        let initial = format!("Finding {}…", first.server());
+        let initial = if choice == crate::analysis::TrustChoice::IsolatedRust {
+            "Analyzing Rust in Docker…".to_owned()
+        } else {
+            format!("Finding {}…", first.server())
+        };
         let oid = session.index_oid().map(str::to_owned);
         let root = session.root.clone();
         self.analysis_generation = self.analysis_generation.saturating_add(1);
@@ -1306,9 +1276,9 @@ impl crate::ui::ReviewApp {
         match std::thread::Builder::new()
             .name("reviewable-analysis".to_owned())
             .spawn(move || {
-                let outcome = run_trusted_analysis(
+                let outcome = run_selected_analysis(
                     index,
-                    swift_build,
+                    choice,
                     &root,
                     oid.as_deref(),
                     &worker_cancel,
@@ -1357,9 +1327,10 @@ impl crate::ui::ReviewApp {
         };
 
         if generation != self.analysis_generation
-            || !self.session.as_ref().is_some_and(|session| {
-                session.trust == crate::analysis::TrustChoice::Trusted && session.index_ready
-            })
+            || !self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.trust.provider().is_some() && session.index_ready)
         {
             if let Some(wait) = self.analysis_wait.take() {
                 wait.cancel.store(true, Ordering::Relaxed);
@@ -1394,6 +1365,12 @@ impl crate::ui::ReviewApp {
                 }
                 crate::ui::AnalysisUpdate::Done(note) => {
                     self.analysis_wait = None;
+                    if !note.is_empty()
+                        && let Some(session) = &mut self.session
+                        && session.trust == crate::analysis::TrustChoice::IsolatedRust
+                    {
+                        session.trust = crate::analysis::TrustChoice::Syntax;
+                    }
                     self.analysis_note = note;
                     ctx.request_repaint();
                     return;
@@ -1454,7 +1431,6 @@ impl crate::ui::ReviewApp {
                     if let Some(session) = &mut self.session {
                         session.index = Arc::from(index);
                         session.index_ready = true;
-                        self.maybe_start_analysis();
                     }
                     ctx.request_repaint();
                 }
@@ -1484,7 +1460,6 @@ impl crate::ui::ReviewApp {
                         } else {
                             session.index = Arc::from(index);
                             session.index_ready = true;
-                            self.maybe_start_analysis();
                         }
                     }
                     ctx.request_repaint();
@@ -2114,7 +2089,7 @@ mod tests {
             "src/lib.rs",
             "pub fn alpha() {}\n",
         );
-        session.trust = TrustChoice::Trusted;
+        session.trust = TrustChoice::HostRust;
         app.session = Some(session);
 
         // Stale analysis generation is ignored.
@@ -2138,7 +2113,7 @@ mod tests {
             "stale analysis error must not overwrite analysis_note"
         );
 
-        // Non-destructive cancel stops worker, clears progress, and preserves TrustChoice::Trusted.
+        // Non-destructive cancel stops worker, clears progress, and preserves TrustChoice::HostRust.
         let (_tx2, rx2) = mpsc::channel();
         let cancel_flag = Arc::new(AtomicBool::new(false));
         app.analysis_wait = Some(AnalysisWait {
@@ -2159,18 +2134,17 @@ mod tests {
         assert_eq!(app.analysis_note, "");
         assert_eq!(
             app.session.as_ref().expect("session").trust,
-            TrustChoice::Trusted,
+            TrustChoice::HostRust,
             "cancelling in-flight analysis must not forcibly demote TrustChoice to Syntax"
         );
     }
 
     #[test]
-    fn concurrent_provider_restarts_publish_cumulative_immutable_indexes() {
+    fn one_host_grant_only_updates_the_requested_provider() {
         use std::sync::OnceLock;
         use std::sync::mpsc;
 
         use crate::analysis::AnalyzerKind;
-        use crate::analysis::providers::SwiftBuildDescription;
         use crate::ui::AnalysisUpdate;
 
         let dir = TempDir::with_files(
@@ -2201,9 +2175,9 @@ mod tests {
         }
         let original = Arc::new(index);
         let (tx, rx) = mpsc::channel();
-        super::run_trusted_analysis(
+        super::run_selected_analysis(
             Arc::clone(&original),
-            SwiftBuildDescription::Present,
+            crate::analysis::TrustChoice::HostRust,
             &dir,
             None,
             &AtomicBool::new(false),
@@ -2224,7 +2198,7 @@ mod tests {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        assert_eq!(publications, [1, 0]);
+        assert_eq!(publications, [1]);
     }
 
     #[test]
@@ -2248,7 +2222,7 @@ mod tests {
             "main.swift",
             text,
         );
-        session.trust = TrustChoice::Trusted;
+        session.trust = TrustChoice::HostRust;
         app.session = Some(session);
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -2499,7 +2473,7 @@ mod tests {
             "Sources/Demo/main.swift",
             "func ping() {}\n",
         );
-        session.trust = TrustChoice::Trusted;
+        session.trust = TrustChoice::HostSwift;
         session.index_ready = true;
         session.swift_build_description = crate::ui::trust::SwiftBuildDescription::Present;
         app.session = Some(session);
@@ -2597,7 +2571,7 @@ mod tests {
             "Sources/Demo/main.swift",
             "func ping() {}\n",
         );
-        session.trust = TrustChoice::Trusted;
+        session.trust = TrustChoice::HostSwift;
         session.index_ready = true;
         session.swift_build_description = crate::ui::trust::SwiftBuildDescription::Present;
         app.session = Some(session);
@@ -2618,7 +2592,7 @@ mod tests {
         );
         assert_eq!(
             app.session.as_ref().expect("session").trust,
-            TrustChoice::Trusted
+            TrustChoice::HostSwift
         );
     }
 
@@ -2642,7 +2616,7 @@ mod tests {
             "main.swift",
             "func ping() {}\n",
         );
-        session.trust = TrustChoice::Trusted;
+        session.trust = TrustChoice::HostSwift;
         session.index_ready = true;
         session.swift_build_description = crate::ui::trust::SwiftBuildDescription::Absent;
         // The previous run had a provider. A restart without one must

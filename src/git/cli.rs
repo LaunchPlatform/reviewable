@@ -1,8 +1,10 @@
-//! The system `git` binary. It runs only for a call gitoxide could not finish.
+//! System Git for explicit sync actions. Read-only CLI implementations are test oracles only.
 
+#[cfg(test)]
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
+#[cfg(test)]
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
@@ -11,27 +13,43 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
 
+#[cfg(test)]
 use reviewable_model::ObjectHash;
 
+#[cfg(test)]
 use super::ChangedFile;
+#[cfg(test)]
 use super::CommitPage;
+#[cfg(test)]
 use super::CommitSummary;
+#[cfg(test)]
 use super::DiffRange;
+#[cfg(test)]
 use super::EMPTY_TREE_SHA1;
+#[cfg(test)]
 use super::EMPTY_TREE_SHA256;
 use super::GitError;
+#[cfg(test)]
 use super::cli_output::parse_name_status_z;
+#[cfg(test)]
 use super::cli_output::with_numstat;
+#[cfg(test)]
 use super::commit_subject;
+#[cfg(test)]
 use super::fallback_default;
+#[cfg(test)]
 use super::is_empty_tree;
 use super::read::configured_label;
 use super::read::tracking_refspec;
 use super::read::tracking_tip;
+#[cfg(test)]
 use super::short_oid;
+#[cfg(test)]
 use super::unified::cap_diff;
+#[cfg(test)]
 use super::unified::identical_unified;
 
+#[cfg(test)]
 fn run(root: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
     let output = Command::new("git")
         .arg("-C")
@@ -61,6 +79,7 @@ fn run(root: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
     })
 }
 
+#[cfg(test)]
 pub(super) fn toplevel(path: &Path) -> Result<PathBuf, GitError> {
     let bytes = match run(path, &["rev-parse", "--show-toplevel"]) {
         Ok(bytes) => bytes,
@@ -90,6 +109,7 @@ pub(super) fn branches(root: &Path) -> Result<Vec<String>, GitError> {
     Ok(catalog(root)?.names)
 }
 
+#[cfg(test)]
 pub(super) fn catalog(root: &Path) -> Result<super::BranchCatalog, GitError> {
     let hosts = remote_hosts(root);
     let (local, remote) = local_and_remote(root)?;
@@ -103,6 +123,7 @@ pub(super) fn catalog(root: &Path) -> Result<super::BranchCatalog, GitError> {
     Ok(super::assemble_catalog(local, remote))
 }
 
+#[cfg(test)]
 fn remote_hosts(root: &Path) -> Vec<(String, String)> {
     let Ok(bytes) = run(root, &["remote", "-v"]) else {
         return Vec::new();
@@ -129,6 +150,7 @@ fn remote_hosts(root: &Path) -> Vec<(String, String)> {
     fetch
 }
 
+#[cfg(test)]
 fn local_and_remote(root: &Path) -> Result<(Vec<String>, Vec<String>), GitError> {
     let remotes = configured_remotes(root);
     let bytes = run(
@@ -156,6 +178,7 @@ fn local_and_remote(root: &Path) -> Result<(Vec<String>, Vec<String>), GitError>
     Ok((local, remote))
 }
 
+#[cfg(test)]
 fn configured_remotes(root: &Path) -> Vec<String> {
     let Ok(bytes) = run(root, &["remote"]) else {
         return Vec::new();
@@ -168,6 +191,7 @@ fn configured_remotes(root: &Path) -> Vec<String> {
         .collect()
 }
 
+#[cfg(test)]
 pub(super) fn default_branch(root: &Path, branches: &[String]) -> String {
     if let Ok(bytes) = run(
         root,
@@ -184,16 +208,19 @@ pub(super) fn default_branch(root: &Path, branches: &[String]) -> String {
     fallback_default(&local, branches)
 }
 
+#[cfg(test)]
 pub(super) fn current_branch(root: &Path) -> Option<String> {
     let bytes = run(root, &["branch", "--show-current"]).ok()?;
     let name = String::from_utf8_lossy(&bytes).trim().to_owned();
     if name.is_empty() { None } else { Some(name) }
 }
 
+#[cfg(test)]
 fn merge_base_exists(root: &Path, base: &str, review: &str) -> bool {
     run(root, &["merge-base", base, review]).is_ok()
 }
 
+#[cfg(test)]
 pub(super) fn merge_base(
     root: &Path,
     base: &str,
@@ -213,6 +240,7 @@ pub(super) fn merge_base(
     }
 }
 
+#[cfg(test)]
 fn empty_tree_for(root: &Path) -> &'static str {
     match object_hash(root) {
         Ok(ObjectHash::Sha256) => EMPTY_TREE_SHA256,
@@ -220,6 +248,7 @@ fn empty_tree_for(root: &Path) -> &'static str {
     }
 }
 
+#[cfg(test)]
 pub(super) fn name_status(
     root: &Path,
     base: &str,
@@ -289,12 +318,7 @@ pub(super) fn name_status(
     Ok((three_dot, files))
 }
 
-pub(super) fn commit_id(root: &Path, rev: &str) -> Option<String> {
-    let spec = format!("{rev}^{{commit}}");
-    let bytes = run(root, &["rev-parse", "--verify", "--end-of-options", &spec]).ok()?;
-    Some(std::str::from_utf8(&bytes).ok()?.trim().to_owned())
-}
-
+#[cfg(test)]
 pub(super) fn file_diff(
     root: &Path,
     base: &str,
@@ -369,6 +393,7 @@ pub(super) fn file_diff(
     Ok(cap_diff(text))
 }
 
+#[cfg(test)]
 pub(super) fn revision_file(
     root: &Path,
     rev: &str,
@@ -387,6 +412,7 @@ pub(super) fn revision_file(
     Ok(best)
 }
 
+#[cfg(test)]
 pub(super) fn visit_revision_files(
     root: &Path,
     rev: &str,
@@ -429,6 +455,7 @@ pub(super) fn visit_revision_files(
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn blob_text(root: &Path, rev: &str, path: &str) -> Result<Option<String>, GitError> {
     let spec = format!("{rev}:{path}");
     let Ok(size) = run(root, &["cat-file", "-s", &spec]) else {
@@ -449,6 +476,7 @@ pub(super) fn blob_text(root: &Path, rev: &str, path: &str) -> Result<Option<Str
     )?))
 }
 
+#[cfg(test)]
 pub(super) fn object_hash(root: &Path) -> Result<ObjectHash, GitError> {
     let bytes = run(root, &["rev-parse", "--show-object-format"])?;
     match String::from_utf8_lossy(&bytes).trim() {
@@ -466,6 +494,7 @@ pub(super) fn commits(root: &Path, rev: &str, limit: usize) -> Result<CommitPage
     commits_page(root, rev, 0, limit, &branch_heads)
 }
 
+#[cfg(test)]
 pub(super) fn stream_commits(
     root: &Path,
     rev: &str,
@@ -532,6 +561,7 @@ pub(super) fn stream_commits(
     }
 }
 
+#[cfg(test)]
 fn commits_page(
     root: &Path,
     rev: &str,
@@ -594,6 +624,7 @@ fn commits_page(
     Ok(CommitPage { commits, has_more })
 }
 
+#[cfg(test)]
 fn commit_branch_names(root: &Path) -> Result<HashMap<String, Vec<String>>, GitError> {
     let remotes = configured_remotes(root);
     let bytes = run(
