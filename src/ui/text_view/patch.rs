@@ -717,11 +717,25 @@ fn review_document(
                 scopes: &mut Vec<crate::scope_headers::Scope>| {
         let mut source = String::new();
         let mut numbers: Vec<u32> = Vec::new();
-        let mut lines = Vec::new();
-        // A missing region may close a comment or string opened in an earlier hunk.
-        let flush = |source: &mut String, lines: &mut Vec<_>| {
-            let fragment = crate::highlight::highlight_source(path, source)?;
-            lines.extend(fragment.lines);
+        let mut lines = crate::highlight::can_highlight(path).then(Vec::new);
+        let mut start = 0;
+        // A gap can close a scope, comment or string. Scan each contiguous fragment
+        // independently and translate its one-based lines back to source coordinates.
+        let mut flush = |source: &mut String, first: u32| {
+            let fragment = crate::scope_headers::scan_file_with(path, source, cancel)?;
+            let offset = first.saturating_sub(1);
+            scopes.extend(fragment.into_iter().map(|mut scope| {
+                scope.start_line = scope.start_line.saturating_add(offset);
+                scope.end_line = scope.end_line.saturating_add(offset);
+                scope
+            }));
+            if let Some(tokens) = &mut lines {
+                if let Some(fragment) = crate::highlight::highlight_source(path, source) {
+                    tokens.extend(fragment.lines);
+                } else {
+                    lines = None;
+                }
+            }
             source.clear();
             Some(())
         };
@@ -734,7 +748,8 @@ fn review_document(
                     .last()
                     .is_some_and(|n| n.checked_add(1) != Some(number))
                 {
-                    flush(&mut source, &mut lines)?;
+                    flush(&mut source, numbers[start])?;
+                    start = numbers.len();
                 }
                 numbers.push(number);
                 source.push_str(&line.text);
@@ -745,17 +760,13 @@ fn review_document(
             return None;
         }
         // Only a full, contiguous side has source coordinates suitable for Explain.
-        if numbers.first() == Some(&1) && lines.is_empty() {
-            *scopes = crate::scope_headers::scan_file_with(path, &source, cancel)?;
-            if !crate::highlight::can_highlight(path) {
-                return None;
-            }
+        if numbers.first() == Some(&1) && start == 0 && crate::highlight::can_highlight(path) {
             *index =
                 SymbolIndex::reviewed_file(path, &source, if old { base } else { head }, cancel);
         }
-        flush(&mut source, &mut lines)?;
+        flush(&mut source, numbers[start])?;
         Some(Arc::new(crate::highlight::Highlighted {
-            lines,
+            lines: lines?,
             source_lines: Some(numbers),
         }))
     };
@@ -1455,4 +1466,120 @@ fn a_cached_document_does_not_keep_the_previous_project_index() {
     assert!(!Arc::ptr_eq(&patch.reviewed.current, &file));
     patch.park_review();
     assert!(Arc::ptr_eq(&patch.reviewed.current, &file));
+}
+
+#[test]
+fn pr_pins_offscreen_functions_in_unified_and_split_views() {
+    let diff = format!(
+        "@@ -1,83 +1,82 @@\n-// removed\n-fn before() {{\n+fn after() {{\n{} }}",
+        "     work();\n".repeat(80)
+    );
+    let center = Center::diff(
+        "code.rs".into(),
+        crate::diff::parse_unified(&diff),
+        crate::ui::DiffOrigin::GitHub,
+    );
+    let Center::Diff { id, parsed, .. } = &center else {
+        unreachable!()
+    };
+    for split in [false, true] {
+        let ctx = egui::Context::default();
+        let (colors, reviewed) = review_document(
+            "code.rs".into(),
+            "code.rs".into(),
+            "abc",
+            "def",
+            parsed,
+            &AtomicBool::new(false),
+        );
+        let mut viewer = PatchState {
+            document: Some(*id),
+            colors: Some(colors),
+            reviewed,
+            split,
+            initial_line: Some((45, None)),
+            ..Default::default()
+        };
+        let frame = |viewer: &mut PatchState, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000., 300.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    viewer.show(ui, &center, None, None, "abc", "def");
+                },
+            );
+            output.textures_delta.clear();
+        };
+        for _ in 0..24 {
+            frame(&mut viewer, vec![]);
+        }
+        assert!(viewer.code.geoms.iter().any(|g| g.line_no == Some(45)));
+        assert!(!viewer.code.geoms.iter().any(|g| g.line_no == Some(1)));
+        assert_eq!(viewer.code.sticky_rects.map(|r| r.is_some()), [true, split]);
+
+        let pos = viewer.code.sticky_rects[0].unwrap().center();
+        frame(&mut viewer, vec![egui::Event::PointerMoved(pos)]);
+        if !split {
+            // A deletion marker on the row behind the pin must not receive its click.
+            viewer.code.deletion_marks.push(crate::ui::DeletionGeom {
+                gutter_left: pos.x - 6.,
+                id: egui::Id::unique("covered-marker"),
+                index: 0,
+                rect: egui::Rect::from_center_size(pos, egui::vec2(12., 12.)),
+            });
+        }
+        for pressed in [true, false] {
+            frame(
+                &mut viewer,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        let pulse = viewer
+            .pulse
+            .as_ref()
+            .expect("clicking a pin reveals its definition");
+        assert_eq!(viewer.deletion, None);
+        assert_eq!(pulse.line, if split { 2 } else { 1 });
+        assert_eq!(pulse.side, Some(u8::from(!split)));
+        for _ in 0..24 {
+            frame(&mut viewer, vec![]);
+        }
+        assert!(viewer.code.geoms.iter().any(|g| g.line_no == Some(1)));
+        assert_eq!(viewer.code.sticky_rects, [None, None]);
+    }
+}
+
+#[test]
+fn pr_scopes_follow_renames_and_stop_at_patch_gaps_without_highlighting() {
+    let parsed = crate::diff::parse_unified(
+        "@@ -20,2 +30,2 @@\n-def previous():\n-    work()\n+class First {\n+    work();\n@@ -200,0 +300,3 @@\n+class Second {\n+    work();\n+}",
+    );
+    let (colors, reviewed) = review_document(
+        "new.unknown".into(),
+        "old.py".into(),
+        "abc",
+        "def",
+        &parsed,
+        &AtomicBool::new(false),
+    );
+    assert!(colors.new_side.is_none());
+    let ranges = |scopes: &[crate::scope_headers::Scope]| {
+        scopes
+            .iter()
+            .map(|s| (s.start_line, s.end_line))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ranges(&reviewed.scopes.old), [(20, 21)]);
+    assert_eq!(ranges(&reviewed.scopes.new), [(30, 31), (300, 302)]);
 }
