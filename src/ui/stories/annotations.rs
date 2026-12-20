@@ -188,7 +188,8 @@ enum Source {
 #[derive(Default)]
 struct View {
     split: bool,
-    reveal: Option<Target>,
+    reveal: Option<(u8, Target)>,
+    highlight_start: u8,
     highlighted: Option<Target>,
 }
 
@@ -216,16 +217,33 @@ impl View {
             (Side::Added, _) => (format!("Line {number}"), accent(ui)),
         };
         let label = RichText::new(label).color(color).strong();
-        if target.side == Side::Deleted {
-            if ui
-                .link(label.underline())
-                .on_hover_text("Show original line in Split")
-                .clicked()
-            {
-                self.reveal = Some(target);
+        let hint = match target.side {
+            Side::Deleted => "Show original line in Split",
+            Side::Added if start < number => "Highlight added lines",
+            Side::Added => "Highlight review line",
+        };
+        if ui.link(label).on_hover_text(hint).clicked() {
+            self.reveal = Some((start, target));
+        }
+    }
+
+    fn highlights(&self, target: Target) -> bool {
+        self.highlighted.is_some_and(|end| {
+            target.side == end.side && (self.highlight_start..=end.line).contains(&target.line)
+        })
+    }
+
+    fn mark_row(&self, ui: &Ui, row: egui::Rect, target: Target, jump: Option<Target>) {
+        if self.highlights(target) {
+            if jump == self.highlighted && target.line == self.highlight_start {
+                ui.scroll_to_rect(row, None);
             }
-        } else {
-            ui.label(label);
+            ui.painter().rect_stroke(
+                row,
+                3,
+                Stroke::new(2., target.side.color(ui)),
+                egui::StrokeKind::Inside,
+            );
         }
     }
 }
@@ -352,7 +370,7 @@ fn composer<R>(
 
 impl StoryState for Example {
     fn ui(&mut self, ui: &mut Ui) {
-        let jump = self.view.reveal.take();
+        let jump = self.view.reveal.take().map(|(_, target)| target);
         egui::ScrollArea::both()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -414,6 +432,7 @@ impl StoryState for Example {
                         };
                         let color = if line == 46 { accent(ui) } else { green(ui) };
                         let row = code_line(ui, line, code, active.then_some(color));
+                        self.view.mark_row(ui, row, added, jump);
                         if upstream {
                             self.review.line(ui, row, added);
                         }
@@ -432,8 +451,9 @@ impl StoryState for Example {
                         }
                     }
                 }
-                if let Some(target) = self.view.reveal {
-                    self.view.split = true;
+                if let Some((start, target)) = self.view.reveal {
+                    self.view.highlight_start = start;
+                    self.view.split |= target.side == Side::Deleted;
                     self.view.highlighted = Some(target);
                     ui.ctx().request_repaint();
                 }
@@ -459,17 +479,7 @@ impl Example {
                 if matches!(self.format, Format::Upstream) {
                     self.review.line(col, row, target);
                 }
-                if jump == Some(target) {
-                    col.scroll_to_rect(row, None);
-                }
-                if self.view.highlighted == Some(target) {
-                    col.painter().rect_stroke(
-                        row,
-                        3,
-                        Stroke::new(2., color),
-                        egui::StrokeKind::Inside,
-                    );
-                }
+                self.view.mark_row(col, row, target, jump);
             }
         });
     }
@@ -736,6 +746,34 @@ mod tests {
         );
         click(&mut story, "Deleted line 43");
         assert_eq!(story.view.highlighted, Some(DELETED));
+    }
+
+    #[test]
+    fn added_links_highlight_the_review_side_in_the_current_view() {
+        for format in [Format::Diff(&[REVIEW]), Format::Upstream] {
+            let mut story = Example::new(format);
+            click(&mut story, "Added line 43");
+            assert_eq!(story.view.highlighted, Some(REVIEW));
+            assert!(!story.view.split);
+            click(&mut story, "Split");
+            story.view.highlighted = None;
+            click(&mut story, "Added line 43");
+            assert_eq!(story.view.highlighted, Some(REVIEW));
+            assert!(story.view.split);
+        }
+    }
+
+    #[test]
+    fn added_range_highlights_only_the_linked_review_lines() {
+        let mut story = Example::new(Format::Article);
+        click(&mut story, "Added lines 42–43");
+        for line in 41..=44 {
+            assert_eq!(
+                story.view.highlights(super::Target { line, ..REVIEW }),
+                (42..=43).contains(&line)
+            );
+        }
+        assert!(!story.view.highlights(super::DELETED));
     }
 
     #[test]
