@@ -129,17 +129,28 @@ pub(super) fn paint_block_strip(
 ) {
     let width = ui.available_width().max(1.0);
     let (_, rect) = ui.allocate_space(egui::vec2(width, placed.height));
-    let visual = block_rect(rect, span, layout, env.split_ratio, env.split_reveal);
+    let visual = block_rect(
+        rect,
+        ui.clip_rect(),
+        span,
+        layout,
+        env.split_ratio,
+        env.split_reveal,
+    );
     crate::ui::review::paint_inline_block(ui, visual, key, &mut env.review);
 }
 
 fn block_rect(
-    full: egui::Rect,
+    row: egui::Rect,
+    viewport: egui::Rect,
     span: crate::ui::viewer::BlockSpan,
     layout: crate::diff::DiffLayout,
     ratio: f32,
     reveal: f32,
 ) -> egui::Rect {
+    // Code can be wider than the scroll area. Keep annotations in the visible
+    // columns while letting their full height scroll vertically with the row.
+    let full = egui::Rect::from_x_y_ranges(viewport.x_range(), row.y_range());
     let crate::ui::viewer::BlockSpan::Pane(side) = span else {
         return inset_block(full);
     };
@@ -626,4 +637,39 @@ pub(super) fn scrolled_row(row: u32, rows: usize) -> Option<usize> {
 pub(super) fn review_line_band(row: egui::Rect, text_x: f32) -> egui::Rect {
     let right = row.right().max(text_x);
     egui::Rect::from_min_max(row.left_top(), egui::pos2(right, row.bottom()))
+}
+
+#[test]
+fn long_lines_keep_review_blocks_in_the_visible_pane_while_scrolling() {
+    use crate::diff::DiffLayout;
+    use crate::ui::viewer::BlockSpan;
+    use egui::Rect;
+    let viewport = Rect::from_x_y_ranges(56.0..=1870.0, 0.0..=600.0);
+    for offset in [0.0, 1030.0, 4186.0] {
+        let row = Rect::from_x_y_ranges((56.0 - offset)..=(6056.0 - offset), -60.0..=120.0);
+        let unified = block_rect(
+            row,
+            viewport,
+            BlockSpan::Full,
+            DiffLayout::Unified,
+            0.5,
+            1.0,
+        );
+        assert_eq!(unified, Rect::from_x_y_ranges(58.0..=1868.0, -58.0..=118.0));
+        let split = |side| {
+            block_rect(
+                row,
+                viewport,
+                BlockSpan::Pane(side),
+                DiffLayout::Split,
+                0.35,
+                1.0,
+            )
+        };
+        let (left, right) = (split(0), split(1));
+        assert_eq!(left.left(), unified.left());
+        assert!((right.right() - unified.right()).abs() < 0.01);
+        assert!(left.right() < right.left());
+        assert!((left.right() - (viewport.left() + viewport.width() * 0.35)).abs() < 15.0);
+    }
 }
