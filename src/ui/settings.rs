@@ -37,6 +37,8 @@ pub(in crate::ui) struct SettingsProps<'a> {
     pub(in crate::ui) code_fonts: &'a [Face],
     pub(in crate::ui) interface_font: egui::FontId,
     pub(in crate::ui) code_font: egui::FontId,
+    pub(in crate::ui) pending_action: Option<crate::diagnostics::Action>,
+    pub(in crate::ui) diagnostic_status: Option<&'static str>,
     pub(in crate::ui) notice: Option<&'a str>,
 }
 
@@ -138,7 +140,7 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
         });
     }
     ui.separator();
-    diagnostics(ui, events);
+    diagnostics(ui, events, props.pending_action, props.diagnostic_status);
     ui.separator();
     let mut restore = egui::Button::new("Restore defaults");
     if let Some((glyph, font)) = super::kit::phosphor_icon("arrow-counter-clockwise") {
@@ -153,7 +155,12 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
     }
 }
 
-pub(in crate::ui) fn diagnostics(ui: &mut egui::Ui, events: &mut Vec<SettingsEvent>) {
+pub(in crate::ui) fn diagnostics(
+    ui: &mut egui::Ui,
+    events: &mut Vec<SettingsEvent>,
+    pending: Option<crate::diagnostics::Action>,
+    status: Option<&str>,
+) {
     use crate::diagnostics;
     section(
         ui,
@@ -176,24 +183,36 @@ pub(in crate::ui) fn diagnostics(ui: &mut egui::Ui, events: &mut Vec<SettingsEve
         {
             events.push(SettingsEvent::ToggleDiagnostics);
         }
-        if ui.button("Open logs folder").clicked() {
+        if ui
+            .add_enabled(pending.is_none(), egui::Button::new("Open logs folder"))
+            .clicked()
+        {
             events.push(SettingsEvent::OpenLogs);
         }
         if ui.button("Copy diagnostic info").clicked() {
             ui.ctx().copy_text(summary);
         }
         if confirming {
-            if ui.button("Delete all logs now").clicked() {
+            if ui
+                .add_enabled(pending.is_none(), egui::Button::new("Delete all logs now"))
+                .clicked()
+            {
                 events.push(SettingsEvent::ClearLogs);
                 ui.data_mut(|d| d.remove::<bool>(id));
             }
             if ui.button("Cancel").clicked() {
                 ui.data_mut(|d| d.remove::<bool>(id));
             }
-        } else if ui.button("Clear logs…").clicked() {
+        } else if ui
+            .add_enabled(pending.is_none(), egui::Button::new("Clear logs…"))
+            .clicked()
+        {
             ui.data_mut(|d| d.insert_temp(id, true));
         }
     });
+    if let Some(status) = status {
+        ui.label(status);
+    }
 }
 
 fn pull_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<SettingsEvent>) {

@@ -476,10 +476,7 @@ fn delete_branch(
                 branch: &branch.name,
                 head: &branch.head,
             };
-            let reply = api.request(repo, operation, cancel)?;
-            if !reply.data["data"]["updateRefs"].is_object() {
-                return Err(message("GitHub did not confirm branch deletion."));
-            }
+            api.request(repo, operation, cancel)?;
             if cleanup.local.is_some()
                 && !matches!(check(), Ok(BranchState::Gone(b)) if &b == branch)
             {
@@ -1732,7 +1729,7 @@ mod tests {
             ("POST", "/repos/org/main/issues/7/comments") => {
                 assert_eq!(body(), json!({"body":"Hello"}));
                 response = response.status(201);
-                json!({"user":{"login":"maya"}})
+                json!({"id":1,"user":{"login":"maya"}})
             }
             _ => unreachable!("unexpected GitHub request"),
         };

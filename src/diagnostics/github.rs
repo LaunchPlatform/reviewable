@@ -97,29 +97,35 @@ fn label(v: &Value) -> Option<&'static str> {
 
 fn message(v: &Value) -> Option<&'static str> {
     let s = v.as_str()?.to_ascii_lowercase();
-    Some(if s.contains("pending") && s.contains("review") {
-        "pending review already exists"
-    } else if s.contains("diff hunk")
-        || s.contains("diff_hunk")
-        || s.contains("could not resolve to a line")
-        || s.contains("line must be part of the diff")
-    {
-        "line outside diff hunk"
-    } else if s.contains("line")
-        && (s.contains("invalid")
-            || s.contains("could not resolve")
-            || s.contains("could not be resolved"))
-    {
-        "unresolvable line"
-    } else if s.contains("validation failed") {
-        "validation failed"
-    } else if s.contains("resource not accessible") {
-        "resource not accessible"
-    } else if s.contains("bad credentials") {
-        "bad credentials"
-    } else {
-        "redacted"
-    })
+    Some(
+        if s.contains("only have one pending review")
+            || s.contains("pending review already exists")
+            || s.contains("already have a pending review")
+            || s.contains("already has a pending review")
+        {
+            "pending review already exists"
+        } else if s.contains("diff hunk")
+            || s.contains("diff_hunk")
+            || s.contains("could not resolve to a line")
+            || s.contains("line must be part of the diff")
+        {
+            "line outside diff hunk"
+        } else if s.contains("line")
+            && (s.contains("invalid")
+                || s.contains("could not resolve")
+                || s.contains("could not be resolved"))
+        {
+            "unresolvable line"
+        } else if s.contains("validation failed") {
+            "validation failed"
+        } else if s.contains("resource not accessible") {
+            "resource not accessible"
+        } else if s.contains("bad credentials") {
+            "bad credentials"
+        } else {
+            "redacted"
+        },
+    )
 }
 
 impl Validation {
@@ -234,61 +240,39 @@ impl Request {
         fields.validation = validation;
         emit(level, "github", event, Some(fields));
     }
-    pub(crate) fn response(&self, data: &Value) -> bool {
-        let status = self.fields.status.unwrap_or_default();
-        let errors = &data["errors"];
-        if !(200..300).contains(&status)
-            || (!errors.is_null() && !errors.as_array().is_some_and(Vec::is_empty))
-        {
-            let reason = match status {
-                401 | 403 => "authorization",
-                429 => "rate_limited",
-                422 => "validation",
-                200..=299 => "graphql_error",
-                _ => "http_error",
-            };
-            self.record(
-                Error,
-                reason,
-                data.get("message").map(|_| Validation::from_error(data)),
-            );
-            for error in errors.as_array().into_iter().flatten() {
+    pub(crate) fn cancelled(&self) {
+        self.record(Info, "cancelled_after_response", None);
+    }
+    pub(crate) fn received_data(&self) {
+        self.record(Debug, "response", None);
+    }
+    pub(crate) fn submitted(&self) {
+        self.record(Info, "submitted", None);
+    }
+    pub(crate) fn merged(&self) {
+        self.record(Info, "merged", None);
+    }
+    pub(crate) fn rejection(&self, data: &Value) {
+        let reason = match self.fields.status {
+            Some(401 | 403) => "authorization",
+            Some(429) => "rate_limited",
+            Some(422) => "validation",
+            Some(200..=299) => "graphql_error",
+            _ => "http_error",
+        };
+        self.record(
+            Error,
+            reason,
+            data.get("message").map(|_| Validation::from_error(data)),
+        );
+        if let Some(errors) = data.get("errors") {
+            for error in errors
+                .as_array()
+                .map_or_else(|| std::slice::from_ref(errors), Vec::as_slice)
+            {
                 self.record(Error, "api_error", Some(Validation::from_error(error)));
             }
-            return false;
         }
-        let name = self.fields.endpoint;
-        let mutation = matches!(
-            name,
-            "updateRefs"
-                | "addPullRequestReviewThread"
-                | "submitPullRequestReview"
-                | "addPullRequestReview"
-                | "addPullRequestReviewComment"
-        );
-        if (mutation && !data["data"][name].is_object())
-            || (matches!(name, "issues.comments.create" | "pulls.comments.create")
-                && !data.is_object())
-        {
-            self.failed("missing_mutation_result");
-            return false;
-        }
-        if name == "pulls.merge" {
-            if data["merged"] == true {
-                self.record(Info, "merged", None);
-            } else {
-                self.failed("merge_declined");
-            }
-            return true;
-        }
-        let submitted =
-            mutation || matches!(name, "issues.comments.create" | "pulls.comments.create");
-        if submitted {
-            self.record(Info, "submitted", None);
-        } else {
-            self.record(Debug, "response", None);
-        }
-        true
     }
 }
 
@@ -375,7 +359,7 @@ mod tests {
                     }),
                 );
                 request.received(&reply(422, &data));
-                assert!(!request.response(&data));
+                request.rejection(&data);
             });
             let errors: Vec<_> = records
                 .iter()
@@ -390,6 +374,37 @@ mod tests {
             assert_eq!(fields["comment"]["inside_hunk"], end <= 15);
             assert_eq!(errors[1]["github"]["validation"]["message"], "redacted");
         }
+    }
+
+    struct CancelOnReply(std::sync::Arc<AtomicBool>);
+    impl ureq::middleware::Middleware for CancelOnReply {
+        fn handle(
+            &self,
+            _: ureq::http::Request<ureq::SendBody<'_>>,
+            _: ureq::middleware::MiddlewareNext<'_>,
+        ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok(reply(201, &json!({"id":1,"body":"PRIVATE"})))
+        }
+    }
+    #[test]
+    fn cancelled_write_keeps_status_without_assuming_success() {
+        let records = collect(|| {
+            let cancel = std::sync::Arc::new(AtomicBool::new(false));
+            let api = Repositories::fixture(CancelOnReply(std::sync::Arc::clone(&cancel)));
+            assert!(matches!(
+                api.request("org/main", COMMENT, &cancel),
+                Err(Error::Cancelled)
+            ));
+        });
+        let cancelled = records
+            .iter()
+            .find(|r| r["event"] == "cancelled_after_response")
+            .unwrap();
+        assert_eq!(cancelled["level"], "INFO");
+        assert_eq!(cancelled["github"]["status"], 201);
+        assert_eq!(cancelled["github"]["request_id"], "ABCD:1234:56:78:90");
+        assert!(!records.iter().any(|r| r["event"] == "submitted"));
     }
 
     struct Offline(u16, Value);
@@ -421,14 +436,14 @@ mod tests {
     #[test]
     fn graphql_http_success_can_hide_rejection_or_missing_data() {
         let records = collect(|| {
-            assert_eq!(
+            assert!(matches!(
                 send(
                     200,
                     json!({"errors":[{"type":"UNPROCESSABLE","path":["updateRefs",0,"PRIVATE"],"message":"PRIVATE"}]}),
                     MUTATION
                 ),
-                Err(Error::Denied)
-            );
+                Err(Error::Api(_))
+            ));
             for data in [json!({"data":{"updateRefs":null}}), json!({"data":{}})] {
                 assert_eq!(send(200, data, MUTATION), Err(Error::Invalid));
             }
@@ -452,22 +467,26 @@ mod tests {
     #[test]
     fn successful_submissions_are_separate_from_refresh_failure() {
         let records = collect(|| {
-            let _job = scope("pulls", "job");
+            let job = scope("pulls", "comment");
             send(201, json!({"id":1,"body":"PRIVATE"}), COMMENT).unwrap();
+            drop(job);
+            let mutation = scope("pulls", "delete_branch");
             send(
                 200,
                 json!({"data":{"updateRefs":{"clientMutationId":null}}}),
                 MUTATION,
             )
             .unwrap();
-            assert_eq!(
+            drop(mutation);
+            let _refresh = scope("pulls", "refresh");
+            assert!(matches!(
                 send(
                     403,
                     json!({"message":"PRIVATE"}),
                     Operation::Graph("PRIVATE", Some(122))
                 ),
-                Err(Error::Restricted)
-            );
+                Err(Error::Api(_))
+            ));
         });
         let outcomes: Vec<_> = records
             .iter()
@@ -477,7 +496,13 @@ mod tests {
         assert_eq!(outcomes[0]["event"], "submitted");
         assert_eq!(outcomes[1]["event"], "submitted");
         assert_eq!(outcomes[2]["event"], "authorization");
-        assert_eq!(outcomes[0]["operation"], outcomes[2]["operation"]);
+        assert_ne!(outcomes[0]["operation"], outcomes[2]["operation"]);
+        for outcome in &outcomes {
+            assert_eq!(outcome["github"]["pr"], 122);
+            assert!(records.iter().any(|r| r["event"] == "send"
+                && r["operation"] == outcome["operation"]
+                && r["github"]["request"] == outcome["github"]["request"]));
+        }
         assert_ne!(
             outcomes[0]["github"]["request"],
             outcomes[2]["github"]["request"]
@@ -485,10 +510,61 @@ mod tests {
     }
 
     #[test]
+    fn empty_comment_response_cannot_be_reported_as_submitted() {
+        let records = collect(|| {
+            for body in [json!({}), json!({"id":null}), json!({"id":0})] {
+                assert_eq!(send(201, body, COMMENT), Err(Error::Invalid));
+            }
+        });
+        assert!(
+            records
+                .iter()
+                .any(|r| r["event"] == "missing_mutation_result")
+        );
+        assert!(!records.iter().any(|r| r["event"] == "submitted"));
+    }
+
+    #[test]
+    fn pending_review_classifier_requires_a_positive_match() {
+        for message in ["No pending review found", "Review is not pending"] {
+            assert_eq!(super::message(&json!(message)), Some("redacted"));
+        }
+        let records = collect(|| {
+            let body = json!({"errors":["User can only have one pending review per pull request PRIVATE"]});
+            assert!(matches!(send(422, body, COMMENT), Err(Error::Api(_))));
+        });
+        assert!(
+            records
+                .iter()
+                .any(|r| r["github"]["validation"]["message"] == "pending review already exists")
+        );
+    }
+
+    #[test]
+    fn mutation_result_is_checked_independently_of_error_format() {
+        assert_eq!(
+            send(
+                200,
+                json!({"data":{"updateRefs":null},"errors":[]}),
+                MUTATION
+            ),
+            Err(Error::Invalid)
+        );
+        assert!(matches!(
+            send(
+                200,
+                json!({"errors":[{"message":"PRIVATE"},{"extensions":{"code":"UNPROCESSABLE"}}]}),
+                MUTATION
+            ),
+            Err(Error::Api(_))
+        ));
+    }
+
+    #[test]
     fn rest_error_uses_only_reviewed_metadata() {
         let records = collect(|| {
             let data = json!({"message":"Validation failed","errors":[{"resource":"PullRequestReviewComment","field":"line","message":"line must be part of the diff ghp_PRIVATE","code":"custom","value":"PRIVATE"}],"body":"PRIVATE"});
-            assert_eq!(send(422, data, COMMENT), Err(Error::Denied));
+            assert!(matches!(send(422, data, COMMENT), Err(Error::Api(_))));
             let mut request = Request::new("pullRequest", None, Some("https://PRIVATE"));
             let mut response = reply(401, &Value::Null);
             response

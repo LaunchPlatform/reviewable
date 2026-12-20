@@ -1,4 +1,4 @@
-use super::{AVAILABLE, Command, DROPPED, Relaxed};
+use super::{AVAILABLE, Action, Command, DROPPED, Relaxed};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -33,7 +33,7 @@ fn serve(rx: &Receiver<Command>, dir: &Path) {
     while let Ok(command) = rx.recv() {
         let result = match command {
             Command::Stop => break,
-            Command::Open => {
+            Command::Manage(Action::Open, reply) => {
                 let path = dir.to_owned();
                 let _ = std::thread::Builder::new()
                     .name("open-logs".into())
@@ -45,8 +45,21 @@ fn serve(rx: &Receiver<Command>, dir: &Path) {
                         } else {
                             "xdg-open"
                         };
-                        let _ = std::process::Command::new(tool).arg(path).status();
+                        let result = prepare(&path)
+                            .and_then(|()| std::process::Command::new(tool).arg(path).status())
+                            .and_then(|status| {
+                                if status.success() || cfg!(windows) && status.code() == Some(1) {
+                                    Ok(())
+                                } else {
+                                    Err(io::Error::other("folder opener failed"))
+                                }
+                            });
+                        reply.finish(&result);
                     });
+                continue;
+            }
+            Command::Manage(Action::Clear, reply) => {
+                reply.finish(&update(dir, None, LIMIT));
                 continue;
             }
             Command::Write(record) => serde_json::to_vec(&record)
@@ -55,7 +68,6 @@ fn serve(rx: &Receiver<Command>, dir: &Path) {
                     line.push(b'\n');
                     update(dir, Some(&line), LIMIT)
                 }),
-            Command::Clear => update(dir, None, LIMIT),
         };
         AVAILABLE.store(result.is_ok(), Relaxed);
         if result.is_err() {
@@ -163,6 +175,29 @@ mod tests {
     }
 
     #[test]
+    fn clear_acknowledges_success_and_storage_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        update(dir, Some(b"row"), 3).unwrap();
+        for path in [dir, &dir.join(".lock")] {
+            let (tx, rx) = std::sync::mpsc::sync_channel(2);
+            let (done, receipt) = std::sync::mpsc::channel();
+            tx.send(Command::Manage(
+                super::Action::Clear,
+                super::super::Reply {
+                    tx: done,
+                    notify: None,
+                },
+            ))
+            .unwrap();
+            tx.send(Command::Stop).unwrap();
+            serve(&rx, path);
+            assert_eq!(receipt.recv().unwrap(), path == dir);
+            assert!(!dir.join("reviewable-0.jsonl").exists());
+        }
+    }
+
+    #[test]
     fn bounded_queue_and_background_drain() {
         let temp = tempfile::tempdir().unwrap();
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -179,7 +214,7 @@ mod tests {
         };
         assert!(tx.try_send(Command::Write(Box::new(record))).is_ok());
         assert!(matches!(
-            tx.try_send(Command::Clear),
+            tx.try_send(Command::Stop),
             Err(std::sync::mpsc::TrySendError::Full(_))
         ));
         let dir = temp.path();

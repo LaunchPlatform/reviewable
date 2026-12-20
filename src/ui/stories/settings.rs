@@ -55,7 +55,7 @@ pub(super) fn stories() -> Vec<Story> {
 struct Diagnostics(Vec<SettingsEvent>);
 impl StoryState for Diagnostics {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        crate::ui::settings::diagnostics(ui, &mut self.0);
+        crate::ui::settings::diagnostics(ui, &mut self.0, None, None);
         ui.label(format!("Last event: {:?}", self.0.last()));
     }
 }
@@ -78,6 +78,8 @@ impl StoryState for SettingsFixture {
             interface_font: interface_font(&self.settings, &[]),
             code_font: CodeMetrics::from_settings(&self.settings, &[]).font,
             notice: self.notice.as_deref(),
+            diagnostic_status: None,
+            pending_action: None,
         };
         for event in crate::ui::settings::show(ui, &props) {
             self.last = format!("{event:?}");

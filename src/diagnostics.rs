@@ -61,7 +61,7 @@ fn build() -> String {
     format!(
         "Reviewable {} ({}, {}, {}-{})",
         env!("CARGO_PKG_VERSION"),
-        option_env!("BUILD_REVISION").unwrap_or("unknown"),
+        env!("REVIEWABLE_BUILD_REVISION"),
         if cfg!(debug_assertions) {
             "debug"
         } else {
@@ -111,8 +111,7 @@ struct Record {
 }
 enum Command {
     Write(Box<Record>),
-    Open,
-    Clear,
+    Manage(Action, Reply),
     Stop,
 }
 
@@ -123,12 +122,41 @@ fn enqueue(command: Command) {
         DROPPED.fetch_add(1, Relaxed);
     }
 }
-pub(crate) fn open() {
-    enqueue(Command::Open);
+#[derive(Clone, Copy)]
+pub(crate) enum Action {
+    Open,
+    Clear,
 }
-pub(crate) fn clear() {
-    enqueue(Command::Clear);
+impl Action {
+    pub(crate) fn failure(self) -> &'static str {
+        match self {
+            Self::Open => "Could not open the logs folder.",
+            Self::Clear => "Could not clear logs. Check storage and try again.",
+        }
+    }
+    pub(crate) fn submit(self, notify: Option<egui::Context>) -> Option<mpsc::Receiver<bool>> {
+        let (tx, rx) = mpsc::channel();
+        CHANNEL
+            .get()?
+            .try_send(Command::Manage(self, Reply { tx, notify }))
+            .ok()?;
+        Some(rx)
+    }
 }
+
+struct Reply {
+    tx: mpsc::Sender<bool>,
+    notify: Option<egui::Context>,
+}
+impl Reply {
+    fn finish(self, result: &std::io::Result<()>) {
+        let _ = self.tx.send(result.is_ok());
+        if let Some(ctx) = self.notify {
+            ctx.request_repaint();
+        }
+    }
+}
+
 pub(crate) fn event(level: Level, component: &'static str, event: &'static str) {
     emit(level, component, event, None);
 }
@@ -205,8 +233,16 @@ impl Drop for Guard {
         if let Some(handle) = self.0.take()
             && let Some(tx) = CHANNEL.get()
         {
-            let _ = tx.send(Command::Stop);
-            let _ = handle.join();
+            // The event loop has exited. Bound both queue admission and the
+            // drain itself, even when the filesystem stops responding.
+            let deadline = Instant::now() + std::time::Duration::from_millis(250);
+            let mut stopping = false;
+            while !handle.is_finished() && Instant::now() < deadline {
+                if !stopping {
+                    stopping = tx.try_send(Command::Stop).is_ok();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
         }
     }
 }
@@ -233,6 +269,33 @@ pub fn start() -> Guard {
 #[cfg(test)]
 mod tests {
     use super::{Debug, Info, Trace, configured};
+
+    #[test]
+    fn stalled_writer_cannot_block_exit() {
+        if std::env::var_os("REVIEWABLE_STALL_TEST").is_some() {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            assert!(super::CHANNEL.set(tx).is_ok());
+            let handle = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                drop(rx);
+            });
+            let now = std::time::Instant::now();
+            super::event(Info, "app", "startup");
+            assert!(super::Action::Clear.submit(None).is_none());
+            drop(super::Guard(Some(handle)));
+            assert!(now.elapsed() < std::time::Duration::from_secs(1));
+            return;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "diagnostics::tests::stalled_writer_cannot_block_exit",
+            ])
+            .env("REVIEWABLE_STALL_TEST", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
 
     #[test]
     fn developer_filter_accepts_only_a_single_level() {

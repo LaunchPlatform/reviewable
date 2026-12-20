@@ -189,41 +189,31 @@ impl Repositories {
                 .header("Authorization", auth)
                 .send_json(serde_json::json!({"body":body})),
         };
-        let mut response = response.map_err(|_| {
+        let response = response.map_err(|_| {
             diagnostic.failed("network");
             Error::Network
         })?;
         diagnostic.received(&response);
-        super::check(cancel)?;
-        decode_page(&diagnostic, &mut response)
+        super::check(cancel).inspect_err(|_| diagnostic.cancelled())?;
+        decode_page(operation, &diagnostic, response, &self.token)
     }
 }
 
 fn decode_page(
+    operation: Operation<'_>,
     diagnostic: &Request,
-    response: &mut ureq::http::Response<ureq::Body>,
+    mut response: ureq::http::Response<ureq::Body>,
+    token: &str,
 ) -> Result<Page> {
     let status = response.status().as_u16();
     if !matches!(status, 200 | 201) {
-        let data = response
-            .body_mut()
-            .with_config()
-            .limit(256 * 1024)
-            .read_json()
-            .unwrap_or_default();
-        if (200..300).contains(&status) {
-            diagnostic.failed("unexpected_status");
-        } else {
-            diagnostic.response(&data);
-        }
-        return Err(match status {
-            401 => Error::Expired,
-            403 | 404 | 429 => Error::Restricted,
-            405 | 409 | 422 => Error::Denied,
-            _ => Error::Network,
-        });
+        return Err(http_error(response, token, operation, diagnostic));
     }
-    let more = response.headers().get("link").and_then(|h|h.to_str().ok()).is_some_and(|h|h.contains("rel=\"next\""));
+    let more = response
+        .headers()
+        .get("link")
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|h| h.contains("rel=\"next\""));
     let data: serde_json::Value = response
         .body_mut()
         .with_config()
@@ -233,14 +223,50 @@ fn decode_page(
             diagnostic.failed("invalid_response");
             Error::Invalid
         })?;
-    if !diagnostic.response(&data) {
-        return Err(if data.get("errors").is_none() {
-            Error::Invalid
-        } else if data["errors"][0]["type"] == "UNPROCESSABLE" {
-            Error::Denied
-        } else {
-            Error::Restricted
-        });
+    let errors = &data["errors"];
+    if !errors.is_null() && !errors.as_array().is_some_and(Vec::is_empty) {
+        diagnostic.rejection(&data);
+        if let Operation::GraphInput(_, variables) = operation {
+            let input = &variables["input"];
+            let location = input["threads"].get(0).unwrap_or(input);
+            if let Some(error) = range_error(&data, location) {
+                return Err(error);
+            }
+        }
+        return Err(api_error("GitHub GraphQL", &data, token));
+    }
+    match operation {
+        Operation::Comment(..) | Operation::LineComment(..)
+            if data["id"].as_u64().is_none_or(|id| id == 0) =>
+        {
+            diagnostic.failed("missing_mutation_result");
+            return Err(Error::Invalid);
+        }
+        Operation::DeleteBranch { .. } if !data["data"]["updateRefs"].is_object() => {
+            diagnostic.failed("missing_mutation_result");
+            return Err(Error::Invalid);
+        }
+        Operation::Comment(..) | Operation::LineComment(..) | Operation::DeleteBranch { .. } => {
+            diagnostic.submitted()
+        }
+        Operation::Merge(..) if data["merged"] == true => diagnostic.merged(),
+        Operation::Merge(..) => diagnostic.failed("merge_declined"),
+        Operation::GraphInput(query, vars) if query.starts_with("mutation") => {
+            let result = &data["data"]["result"];
+            let valid = if let Some(id) = vars["input"]["clientMutationId"].as_str() {
+                result["clientMutationId"] == id
+            } else {
+                result["item"]["id"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty())
+            };
+            if !valid {
+                diagnostic.failed("missing_mutation_result");
+                return Err(Error::Invalid);
+            }
+            diagnostic.submitted();
+        }
+        _ => diagnostic.received_data(),
     }
     Ok(Page { more, data })
 }
@@ -284,9 +310,9 @@ impl Operation<'_> {
                 n,
                 None,
             ),
-            Self::GraphInput(..)=>Request::new("review",None,None),
-            Self::ReviewFiles(n,_)=>Request::new("pulls.files",Some(n),None),
-            Self::LineComment(n,_)=>Request::new("pulls.comments.create",Some(n),None),
+            Self::GraphInput(..) => Request::new("review", None, None),
+            Self::ReviewFiles(n, _) => Request::new("pulls.files", Some(n), None),
+            Self::LineComment(n, _) => Request::new("pulls.comments.create", Some(n), None),
             Self::Branch(_, n, _) => Request::new("branch", n, None),
             Self::DeleteBranch { number, head, .. } => {
                 Request::new("updateRefs", Some(number), Some(head))
@@ -326,17 +352,20 @@ fn http_error(
     mut response: ureq::http::Response<ureq::Body>,
     token: &str,
     operation: Operation<'_>,
+    diagnostic: &Request,
 ) -> Error {
     let status = response.status();
     if status.as_u16() == 401 {
+        diagnostic.failed("authorization");
         return Error::Expired;
     }
     let data: serde_json::Value = response
         .body_mut()
         .with_config()
-        .limit(64 * 1024)
+        .limit(256 * 1024)
         .read_json()
         .unwrap_or_default();
+    diagnostic.rejection(&data);
     if status.as_u16() == 422
         && let Operation::LineComment(_, body) = operation
     {

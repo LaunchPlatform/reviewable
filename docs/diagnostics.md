@@ -4,7 +4,7 @@
 
 1. Open **Settings → Diagnostics**. Use **Copy diagnostic info** to capture the version, build revision, debug or release profile, platform, effective level, storage availability and dropped count. The copy contains no log entries or local path. A source archive without Git metadata may show `unknown`. Packagers can supply a full Git object ID through `REVIEWABLE_REVISION` at build time.
 2. Choose **Enable debug until exit**, record the time and reproduce once. **Restore startup level** ends the override early. No preference file changes. For a developer launch use `RUST_LOG=reviewable=debug` or a single level such as `RUST_LOG=trace`. The supported levels are ERROR, WARN, INFO (default), DEBUG and TRACE. Other directives fall back to INFO. TRACE adds worker flow and uses the same privacy rules.
-3. Choose **Open logs folder**. Read `reviewable-0.jsonl` first. Files 1 through 3 are progressively older. Each holds up to 1 MiB. Rotation depends on size, with no time expiry. **Clear logs…** requires confirmation and removes all four files across launches. New events can immediately start another file.
+3. Choose **Open logs folder**. Read `reviewable-0.jsonl` first. Files 1 through 3 are progressively older. Each holds up to 1 MiB. Rotation depends on size, with no time expiry. **Clear logs…** requires confirmation and removes all four files across launches. Wait for confirmation that the logs were cleared. If the queue is busy or storage is unavailable, Settings reports failure and you can retry. New events can immediately start another file.
 4. Locate the failure by time and component. Within a launch, group by `pid` and `operation`, then match `github.request` to its response and each `api_error`. IDs are process-local. Check the nearest `startup` record if a PID was reused. Timestamps are Unix milliseconds in UTC. `elapsed_ms` measures time since the enclosing job began and `github.request_ms` measures the individual request. A later independent refresh can have a new operation ID. Match the PR number and timing.
 5. Review the selected lines locally before sharing. Even sanitized metadata can reveal work times, PR numbers, revision prefixes and GitHub request IDs. Share the minimum needed with the intended recipient. Avoid attaching the whole folder, settings, terminal output, screenshots of a private review, or raw HTTP traffic. There is no automatic upload.
 
@@ -28,6 +28,7 @@ jq -c 'select(.pid == 1234 and .operation == 17)' reviewable-0.jsonl > operation
 | REST 422, `validation` | Read every `api_error` with the same request number. Inspect resource, field, code and normalized message. |
 | HTTP 200, `graphql_error` | Check `validation.error_type` and `validation.path`. `UNPROCESSABLE` indicates rejection even though the transport succeeded. |
 | HTTP 200, `missing_mutation_result` | The mutation object was absent or null. Verify remote state before retrying. |
+| `cancelled_after_response` | Cancellation raced a server response. Check GitHub before repeating a write, even if the status was 201. |
 | `submitted` or `merged` followed by another failure | The write succeeded. Inspect the next request, including refresh or cleanup. Avoid duplicate publication. |
 | `authorization`, `access_restricted`, `FORBIDDEN` | Check sign-in, installation scope, SSO and permissions. A 403 can also indicate throttling. Check `rate_limited` for HTTP 429. |
 | `network` without HTTP status | Check connectivity and timeouts. An interrupted write can have an unknown outcome. |
@@ -44,7 +45,7 @@ These are abbreviated, synthetic projections of two error records. Both have the
 {"event":"api_error","github":{"endpoint":"pulls.comments.create","pr":122,"status":422,"comment":{"delivery":"direct","start_line":12,"start_side":"RIGHT","line":14,"side":"RIGHT","inside_hunk":true,"pending_review":true},"validation":{"message":"pending review already exists"}}}
 ```
 
-This checkout ships conversation comments through `issues.comments.create` and a GraphQL branch mutation through `updateRefs`. Inline review delivery exists in the component stories only. The offline fixtures supply the inline context. For conversation comments, range and pending-review fields are null, meaning unknown or inapplicable. The revision is the displayed PR head when available. No additional API requests are made for logging.
+This checkout ships conversation comments through `issues.comments.create` and a GraphQL branch mutation through `updateRefs`. Inline review delivery exists in the component stories only. The offline fixtures supply the inline context to the serializer. Separate transport tests exercise both 422 messages through the existing comment client and simulate a refresh as a new job. For conversation comments, range and pending-review fields are null, meaning unknown or inapplicable. The revision is the displayed PR head when available. No additional API requests are made for logging.
 
 ## Design and limits
 
@@ -52,7 +53,7 @@ Reviewable already depends indirectly on `tracing`. Spans and subscriber filters
 
 Only static labels and selected metadata enter the writer. Server messages are mapped to known categories. Unknown strings become `redacted`. The classifier keeps up to 32 GraphQL path segments and reads at most 256 KiB for non-success response bodies. It omits arbitrary values and raw payloads. Never add formatted errors, request URLs, query text, headers, panic payloads or source snippets to event fields.
 
-The writer handles serialization, directory creation, locking, rotation and clearing away from egui. A busy file lock, full queue or storage error can drop events. Check the dropped count, disk space and directory permissions. Normal shutdown drains the queue after the event loop. An abrupt termination may lose the final events. Run `cargo test --locked --lib diagnostics` for offline checks.
+The writer handles serialization, directory creation, locking, rotation and clearing away from egui. A busy file lock, full queue or storage error can drop events. Check the dropped count, disk space and directory permissions. After the event loop closes, shutdown waits up to 250 ms for the writer. A slow filesystem or abrupt termination may lose the final events. Run `cargo test --locked --lib diagnostics` for offline checks.
 
 ## Follow-up
 

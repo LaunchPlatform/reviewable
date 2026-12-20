@@ -15,9 +15,9 @@ fn main() {
             .success()
             .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
     });
-    if let Some(id) = revision
+    let id = revision
+        .as_deref()
         .filter(|id| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()))
-    {
-        println!("cargo:rustc-env=BUILD_REVISION={}", &id[..12]);
-    }
+        .map_or("unknown", |id| &id[..12]);
+    println!("cargo:rustc-env=REVIEWABLE_BUILD_REVISION={id}");
 }
