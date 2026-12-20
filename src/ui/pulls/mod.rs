@@ -11,6 +11,7 @@ use github::{Details, Failure, Request, Response};
 use markdown::Markdown;
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
 pub(super) use view::{column, page};
 
 #[derive(Default)]
@@ -94,7 +95,7 @@ pub(super) struct State {
     error: Option<Failure>,
     writing: bool,
     confirm: bool,
-    connect: bool,
+    repositories: Option<Arc<crate::github::Repositories>>,
     draft: String,
     generation: u64,
     started: Option<std::time::Instant>,
@@ -108,12 +109,18 @@ struct Pictures {
 }
 
 impl Pictures {
-    fn start(&mut self, ctx: &egui::Context, repo: String, number: u64) {
+    fn start(
+        &mut self,
+        ctx: &egui::Context,
+        repo: String,
+        number: u64,
+        api: Arc<crate::github::Repositories>,
+    ) {
         let (send, receive) = std::sync::mpsc::channel();
         self.pending = Some(receive);
         let wake = ctx.clone();
         self.worker = Worker::start("pull-avatars", ctx.clone(), move |cancel| {
-            let _ = github::pictures(&repo, number, cancel, |login, image| {
+            let _ = github::pictures(&api, &repo, number, cancel, |login, image| {
                 if send.send((login, image)).is_ok() {
                     wake.request_repaint();
                 }
@@ -149,7 +156,7 @@ impl State {
     pub(super) fn zen(&self, key: NavKey) -> Option<Event> {
         match key {
             NavKey::Enter if self.unavailable() => Some(
-                if matches!(self.error, Some(Failure::SignIn)) && !self.connect {
+                if matches!(self.error, Some(Failure::SignIn | Failure::Access(_))) {
                     Event::Connect
                 } else {
                     Event::Refresh
@@ -228,6 +235,7 @@ impl State {
     }
 
     fn start(&mut self, ctx: &egui::Context, request: Request) {
+        let api = self.repositories.clone();
         self.error = None;
         self.generation += 1;
         self.started = Some(std::time::Instant::now());
@@ -235,7 +243,7 @@ impl State {
         self.writing = matches!(request, Request::Merge(..) | Request::Comment(..));
         // Replacing the worker drops its receiver and cancels the old generation.
         self.worker = match Worker::start("pull-request", ctx.clone(), move |cancel| {
-            github::execute(request, cancel)
+            github::execute(api.as_deref(), request, cancel)
         }) {
             Ok(worker) => Some(worker),
             Err(err) => {
@@ -246,6 +254,30 @@ impl State {
         };
     }
 
+    pub(super) fn sync_access(
+        &mut self,
+        api: Option<&Arc<crate::github::Repositories>>,
+        ctx: &egui::Context,
+        root: &Path,
+    ) {
+        match (&self.repositories, api) {
+            (None, None) => return,
+            (Some(old), Some(new)) if Arc::ptr_eq(old, new) => return,
+            _ => {}
+        }
+        // Token rotation for an unchanged installation should preserve the review.
+        if !self.repo.is_empty() && api.is_some_and(|a| a.allows(&self.repo)) {
+            self.repositories = api.cloned();
+            return;
+        }
+        // Dropping both workers prevents an old account's replies reaching this view.
+        *self = Self {
+            repositories: api.cloned(),
+            ..Self::default()
+        };
+        self.start(ctx, Request::List(root.to_owned()));
+    }
+
     pub(super) fn poll(&mut self, ctx: &egui::Context, root: &Path) -> bool {
         self.pictures.poll(ctx);
         let Some(reply) = Worker::poll(&mut self.worker) else {
@@ -253,6 +285,14 @@ impl State {
         };
         self.writing = false;
         match reply.unwrap_or_else(|_| Err(Failure::Message("GitHub worker stopped.".into()))) {
+            Err(Failure::SignIn) => {
+                *self = Self {
+                    error: Some(Failure::SignIn),
+                    generation: self.generation,
+                    repositories: self.repositories.clone(),
+                    ..Self::default()
+                };
+            }
             Err(error) => self.error = Some(error),
             Ok(Response::List(repo, list)) => {
                 self.repo = repo;
@@ -261,8 +301,8 @@ impl State {
             }
             Ok(Response::Details(details)) => {
                 self.details = Some(details);
-                if let Some(number) = self.number() {
-                    self.pictures.start(ctx, self.repo.clone(), number);
+                if let (Some(number), Some(api)) = (self.number(), self.repositories.clone()) {
+                    self.pictures.start(ctx, self.repo.clone(), number, api);
                 }
             }
             Ok(Response::Commit(changes)) => {
@@ -274,12 +314,10 @@ impl State {
                 }
             }
             Ok(Response::Merged) => self.handle(Event::Refresh, ctx, root),
-            Ok(Response::Commented(body)) => {
+            Ok(Response::Commented(login, body)) => {
                 self.draft.clear();
                 if let Some(details) = &mut self.details {
-                    details
-                        .comments
-                        .push(("You".into(), "Just now".into(), body));
+                    details.comments.push((login, "Just now".into(), body));
                 }
             }
         }
@@ -302,11 +340,11 @@ impl State {
             Event::Refresh => {
                 *self = Self {
                     generation: self.generation,
+                    repositories: self.repositories.clone(),
                     ..Self::default()
                 };
                 self.start(ctx, Request::List(root.to_owned()));
             }
-            Event::Connect => self.connect = true,
             Event::Expand(n) => {
                 if !self.expanded.insert(n) {
                     self.expanded.remove(&n);
@@ -374,7 +412,7 @@ impl State {
                     );
                 }
             }
-            Event::Merge => {}
+            Event::Merge | Event::Connect => {}
             Event::Edit(body) => self.draft = body,
             Event::Comment => {
                 if let Some(p) = self.current()

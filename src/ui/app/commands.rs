@@ -218,6 +218,13 @@ impl crate::ui::ReviewApp {
 
     fn apply_pull_request(&mut self, event: crate::ui::pulls::Event) {
         use crate::ui::pulls::Event;
+        if matches!(event, Event::Connect) {
+            self.navigate(
+                &crate::shell::InternalPage::GitHub.snapshot(),
+                TabTarget::Current,
+            );
+            return;
+        }
         let target = match event {
             Event::OpenTab(_) => Some(TabTarget::NewTab),
             Event::Open(_) | Event::Commit(..) | Event::Step(_) | Event::File(_) => {

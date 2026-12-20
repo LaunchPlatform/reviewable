@@ -1,11 +1,9 @@
-//! GitHub CLI transport. Only validated github.com coordinates leave the repository.
+//! Pull requests for repositories selected in the desktop GitHub App.
 use super::{Changes, Markdown, Pull};
 use crate::git::{ChangedFile, FileStat};
+use crate::github::{Error, Operation, Repositories};
 use serde_json::Value;
-use std::io::Read;
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
 
 pub(super) enum Request {
     List(std::path::PathBuf),
@@ -20,7 +18,7 @@ pub(super) enum Response {
     Details(Box<Details>),
     Commit(Changes),
     Merged,
-    Commented(Markdown),
+    Commented(String, Markdown),
 }
 
 #[derive(Default)]
@@ -81,47 +79,20 @@ fn message(s: &str) -> Failure {
     Failure::Message(s.to_owned())
 }
 
-fn gh(args: &[&str], cancel: &AtomicBool) -> Result<Vec<u8>, Failure> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err(message("Cancelled"));
-    }
-    let mut child = Command::new("gh")
-        .args(args)
-        .env("GH_HOST", "github.com")
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_PAGER", "cat")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| Failure::SignIn)?;
-    let pipe = child.stdout.take().expect("piped stdout");
-    let output = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        pipe.take(64 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
-        Ok::<_, std::io::Error>(bytes)
-    });
-    let start = Instant::now();
-    loop {
-        if cancel.load(Ordering::Relaxed) || start.elapsed() > Duration::from_secs(60) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(message(
-                "Request cancelled or timed out. Refresh to check GitHub.",
-            ));
-        }
-        match child.try_wait() {
-            Ok(None) => std::thread::sleep(Duration::from_millis(30)),
-            Ok(Some(status)) if status.success() => break,
-            _ => return Err(message("GitHub request failed. Check access and refresh.")),
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Expired => Self::SignIn,
+            Error::Restricted => message(
+                "GitHub denied this request. Check the app permissions, repository access and rate limit.",
+            ),
+            Error::Denied => {
+                message("GitHub declined the change. Refresh and check the pull request.")
+            }
+            Error::Invalid => message("Could not read the GitHub response."),
+            other => Self::Message(other.to_string()),
         }
     }
-    output
-        .join()
-        .ok()
-        .and_then(Result::ok)
-        .filter(|b| b.len() <= 64 * 1024 * 1024)
-        .ok_or_else(|| message("GitHub response is too large."))
 }
 
 fn string(v: &Value) -> String {
@@ -130,10 +101,6 @@ fn string(v: &Value) -> String {
 fn items(v: &Value) -> impl Iterator<Item = &Value> {
     v.as_array().into_iter().flatten()
 }
-fn json(bytes: &[u8]) -> Result<Value, Failure> {
-    serde_json::from_slice(bytes).map_err(|_| message("Invalid GitHub response."))
-}
-
 fn list(v: &Value) -> Vec<Pull> {
     items(v)
         .filter_map(|p| {
@@ -145,7 +112,8 @@ fn list(v: &Value) -> Vec<Pull> {
                 branch: string(&p["headRefName"]),
                 head: p["headRefOid"].as_str()?.to_owned(),
                 draft: p["isDraft"].as_bool().unwrap_or_default(),
-                commits: items(&p["commits"])
+                commits: items(&p["commits"]["nodes"])
+                    .map(|c| &c["commit"])
                     .map(|c| (string(&c["oid"]), string(&c["messageHeadline"])))
                     .collect(),
             })
@@ -153,15 +121,19 @@ fn list(v: &Value) -> Vec<Pull> {
         .collect()
 }
 
-fn changes(endpoint: &str, cancel: &AtomicBool) -> Result<Changes, Failure> {
-    let bytes = gh(
-        &["api", "--hostname", "github.com", "--paginate", endpoint],
-        cancel,
-    )?;
+fn changes(
+    api: &Repositories,
+    repo: &str,
+    path: &str,
+    cancel: &AtomicBool,
+) -> Result<Changes, Failure> {
     let mut out = Changes::default();
-    for page in serde_json::Deserializer::from_slice(&bytes).into_iter::<Value>() {
-        let page = page.map_err(|_| message("Could not read changed files."))?;
-        let files = page.get("files").unwrap_or(&page);
+    for number in 1..=30 {
+        let page = api.request(repo, Operation::Files(path, number), cancel)?;
+        let files = page.data.get("files").unwrap_or(&page.data);
+        if !files.is_array() {
+            return Err(message("Could not read changed files."));
+        }
         for f in items(files) {
             if cancel.load(Ordering::Relaxed) {
                 return Err(message("Cancelled"));
@@ -187,52 +159,51 @@ fn changes(endpoint: &str, cancel: &AtomicBool) -> Result<Changes, Failure> {
             });
             out.add_patch(f["patch"].as_str().unwrap_or_default());
         }
+        if !page.more {
+            break;
+        }
     }
     Ok(out)
 }
 
-pub(super) fn execute(req: Request, cancel: &AtomicBool) -> Result<Response, Failure> {
+const LIST: &str = "query($owner:String!,$name:String!){
+  repository(owner:$owner,name:$name){
+    pullRequests(first:100,states:[OPEN],orderBy:{field:CREATED_AT,direction:DESC}){
+      nodes{number title author{login} isDraft baseRefName headRefName headRefOid
+        commits(first:100){nodes{commit{oid messageHeadline}}}}
+    }
+  }
+}";
+
+pub(super) fn execute(
+    api: Option<&Repositories>,
+    req: Request,
+    cancel: &AtomicBool,
+) -> Result<Response, Failure> {
+    let api = api.ok_or(Failure::SignIn)?;
     match req {
         Request::List(root) => {
             let repo = repository(&root).ok_or(Failure::NoRemote)?;
-            gh(&["auth", "status", "--hostname", "github.com"], cancel)
-                .map_err(|_| Failure::SignIn)?;
-            let bytes = gh(
-                &[
-                    "pr",
-                    "list",
-                    "--repo",
-                    &repo,
-                    "--limit",
-                    "100",
-                    "--json",
-                    "number,title,author,isDraft,baseRefName,headRefName,headRefOid,commits",
-                ],
-                cancel,
-            )
-            .map_err(|_| Failure::Access(repo.clone()))?;
-            Ok(Response::List(repo, list(&json(&bytes)?)))
+            if !api.allows(&repo) {
+                return Err(Failure::Access(repo));
+            }
+            let page = api.request(&repo, Operation::Graph(LIST, None), cancel)?;
+            let nodes = &page.data["data"]["repository"]["pullRequests"]["nodes"];
+            if !nodes.is_array() {
+                return Err(Failure::Access(repo));
+            }
+            Ok(Response::List(repo, list(nodes)))
         }
-        Request::Details(repo, n) => details(&repo, n, cancel),
+        Request::Details(repo, n) => details(api, &repo, n, cancel),
         Request::Commit(repo, sha) => Ok(Response::Commit(changes(
-            &format!("repos/{repo}/commits/{sha}?per_page=100"),
+            api,
+            &repo,
+            &format!("commits/{sha}"),
             cancel,
         )?)),
         Request::Merge(repo, n, head) => {
-            let reply = json(&gh(
-                &[
-                    "api",
-                    "--hostname",
-                    "github.com",
-                    "--method",
-                    "PUT",
-                    &format!("repos/{repo}/pulls/{n}/merge"),
-                    "-f",
-                    &format!("sha={head}"),
-                ],
-                cancel,
-            )?)?;
-            if reply["merged"] != true {
+            let reply = api.request(&repo, Operation::Merge(n, &head), cancel)?;
+            if reply.data["merged"] != true {
                 return Err(message(
                     "Merge declined. Refresh to review the latest checks.",
                 ));
@@ -240,55 +211,32 @@ pub(super) fn execute(req: Request, cancel: &AtomicBool) -> Result<Response, Fai
             Ok(Response::Merged)
         }
         Request::Comment(repo, n, body) => {
-            gh(
-                &[
-                    "api",
-                    "--hostname",
-                    "github.com",
-                    "--method",
-                    "POST",
-                    &format!("repos/{repo}/issues/{n}/comments"),
-                    "-f",
-                    &format!("body={body}"),
-                ],
-                cancel,
-            )?;
-            Ok(Response::Commented(Markdown::parse(&body)))
+            let reply = api.request(&repo, Operation::Comment(n, &body), cancel)?;
+            Ok(Response::Commented(
+                string(&reply.data["user"]["login"]),
+                Markdown::parse(&body),
+            ))
         }
     }
 }
 
 /// Read avatar URLs separately so unavailable pictures never delay the review.
 pub(super) fn pictures(
+    api: &Repositories,
     repo: &str,
     number: u64,
     cancel: &AtomicBool,
     mut publish: impl FnMut(String, egui::ColorImage),
 ) -> Result<(), Failure> {
-    let Some((owner, name)) = repo.split_once('/') else {
-        return Ok(());
-    };
-    let query = "query=query($owner:String!,$name:String!,$number:Int!){
+    let query = "query($owner:String!,$name:String!,$number:Int!){
       repository(owner:$owner,name:$name){pullRequest(number:$number){
         author{login avatarUrl}
         comments(first:100){nodes{author{login avatarUrl}}}
         latestReviews(first:100){nodes{author{login avatarUrl}}}
       }}}";
-    let value = json(&gh(
-        &[
-            "api",
-            "graphql",
-            "-f",
-            query,
-            "-f",
-            &format!("owner={owner}"),
-            "-f",
-            &format!("name={name}"),
-            "-F",
-            &format!("number={number}"),
-        ],
-        cancel,
-    )?)?;
+    let value = api
+        .request(repo, Operation::Graph(query, Some(number)), cancel)?
+        .data;
     let pr = &value["data"]["repository"]["pullRequest"];
     let mut seen = std::collections::HashSet::new();
 
@@ -326,28 +274,38 @@ fn date(value: &Value) -> String {
         .to_owned()
 }
 
-fn details(repo: &str, n: u64, cancel: &AtomicBool) -> Result<Response, Failure> {
-    let v = json(&gh(
-        &[
-            "pr",
-            "view",
-            &n.to_string(),
-            "--repo",
-            repo,
-            "--json",
-            "body,comments,statusCheckRollup,latestReviews,mergeable,mergeStateStatus,labels,createdAt",
-        ],
-        cancel,
-    )?)?;
+fn details(
+    api: &Repositories,
+    repo: &str,
+    n: u64,
+    cancel: &AtomicBool,
+) -> Result<Response, Failure> {
+    let query = "query($owner:String!,$name:String!,$number:Int!){
+      repository(owner:$owner,name:$name){pullRequest(number:$number){
+        body createdAt mergeable mergeStateStatus
+        labels(first:100){nodes{name}}
+        comments(first:100){nodes{author{login} createdAt body}}
+        latestReviews(first:100){nodes{author{login} state}}
+        commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{
+          ... on CheckRun{name conclusion status}
+          ... on StatusContext{context state}
+        }}}}}}
+      }}}";
+    let page = api.request(repo, Operation::Graph(query, Some(n)), cancel)?;
+    let v = &page.data["data"]["repository"]["pullRequest"];
+    if !v.is_object() {
+        return Err(message("Pull request unavailable."));
+    }
+    let rollup = &v["commits"]["nodes"][0]["commit"]["statusCheckRollup"];
     let details = Details {
         body: Markdown::parse(&string(&v["body"])),
         created: date(&v["createdAt"]),
-        labels: items(&v["labels"])
+        labels: items(&v["labels"]["nodes"])
             .map(|label| string(&label["name"]))
             .collect(),
         merge_state: string(&v["mergeStateStatus"]),
         mergeable: v["mergeable"] == "MERGEABLE",
-        comments: items(&v["comments"])
+        comments: items(&v["comments"]["nodes"])
             .map(|c| {
                 (
                     string(&c["author"]["login"]),
@@ -356,7 +314,7 @@ fn details(repo: &str, n: u64, cancel: &AtomicBool) -> Result<Response, Failure>
                 )
             })
             .collect(),
-        checks: items(&v["statusCheckRollup"])
+        checks: items(&rollup["contexts"]["nodes"])
             .map(|c| {
                 let field = |keys: &[&str]| {
                     keys.iter()
@@ -370,14 +328,11 @@ fn details(repo: &str, n: u64, cancel: &AtomicBool) -> Result<Response, Failure>
                 )
             })
             .collect(),
-        reviews: items(&v["latestReviews"])
+        reviews: items(&v["latestReviews"]["nodes"])
             .map(|r| (string(&r["author"]["login"]), string(&r["state"])))
             .collect(),
         conflict: v["mergeable"] == "CONFLICTING",
-        changes: changes(
-            &format!("repos/{repo}/pulls/{n}/files?per_page=100"),
-            cancel,
-        )?,
+        changes: changes(api, repo, &format!("pulls/{n}/files"), cancel)?,
     };
     Ok(Response::Details(Box::new(details)))
 }
@@ -385,6 +340,123 @@ fn details(repo: &str, n: u64, cancel: &AtomicBool) -> Result<Response, Failure>
 #[cfg(test)]
 mod tests {
     use super::{coordinates, list};
+
+    struct OfflineGitHub;
+    impl ureq::middleware::Middleware for OfflineGitHub {
+        fn handle(
+            &self,
+            req: ureq::http::Request<ureq::SendBody<'_>>,
+            _: ureq::middleware::MiddlewareNext<'_>,
+        ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+            Ok(github_reply(req))
+        }
+    }
+
+    fn github_reply(
+        req: ureq::http::Request<ureq::SendBody<'_>>,
+    ) -> ureq::http::Response<ureq::Body> {
+        use serde_json::{Value, json};
+        assert_eq!(req.uri().host(), Some("api.github.com"));
+        assert_eq!(req.headers()["Authorization"], "Bearer fixture");
+        let (parts, body) = req.into_parts();
+        let mut response = ureq::http::Response::builder();
+        let body = || serde_json::from_reader::<_, Value>(body.into_reader()).unwrap();
+        let reply = match (parts.method.as_str(), parts.uri.path()) {
+            ("POST", "/graphql") => {
+                let payload = body();
+                assert_eq!(payload["variables"]["owner"], "org");
+                assert_eq!(payload["variables"]["name"], "main");
+                if payload["variables"]["number"].is_null() {
+                    assert!(payload["query"].as_str().unwrap().contains("pullRequests("));
+                    json!({"data":{"repository":{"pullRequests":{"nodes":[{"number":7,"headRefOid":"abc"}]}}}})
+                } else {
+                    assert_eq!(payload["variables"]["number"], 7);
+                    json!({"data":{"repository":{"pullRequest":{"mergeable":"MERGEABLE","comments":{"nodes":[{"author":{"login":"maya"},"body":"ok"}]},"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":[{"name":"CI","conclusion":"SUCCESS"}]}}}}]}}}}})
+                }
+            }
+            ("GET", "/repos/org/main/pulls/7/files") => {
+                if parts.uri.query() == Some("per_page=100&page=1") {
+                    response =
+                        response.header("Link", "<https://api.github.com/next>; rel=\"next\"");
+                    json!([{"filename":"one"}])
+                } else {
+                    assert_eq!(parts.uri.query(), Some("per_page=100&page=2"));
+                    json!([{"filename":"two"}])
+                }
+            }
+            ("PUT", "/repos/org/main/pulls/7/merge") => {
+                assert_eq!(body(), json!({"sha":"abc"}));
+                json!({"merged":true})
+            }
+            ("POST", "/repos/org/main/issues/7/comments") => {
+                assert_eq!(body(), json!({"body":"Hello"}));
+                response = response.status(201);
+                json!({"user":{"login":"maya"}})
+            }
+            _ => unreachable!("unexpected GitHub request"),
+        };
+        response
+            .body(ureq::Body::builder().data(reply.to_string()))
+            .unwrap()
+    }
+
+    #[test]
+    fn disconnect_clears_the_review_and_draft() {
+        let mut state = super::super::State::sample();
+        state.repositories = Some(std::sync::Arc::new(super::Repositories::fixture(
+            OfflineGitHub,
+        )));
+        state.draft = "private draft".into();
+        state.sync_access(None, &egui::Context::default(), std::path::Path::new("."));
+        assert!(state.unavailable());
+        assert!(state.list.is_empty() && state.details.is_none() && state.draft.is_empty());
+    }
+
+    #[test]
+    fn app_connection_handles_selected_repos_and_review_actions() {
+        use super::{Failure, Repositories, Request, Response, execute};
+        use crate::test_support::{TempDir, git};
+        let root = TempDir::new("app-pulls");
+        git(&root, &["init"]);
+        git(
+            &root,
+            &["remote", "add", "origin", "git@github.com:org/main.git"],
+        );
+        let cancel = std::sync::atomic::AtomicBool::default();
+        let list = || Request::List(root.to_path_buf());
+        assert!(matches!(
+            execute(None, list(), &cancel),
+            Err(Failure::SignIn)
+        ));
+        let api = Repositories::fixture(OfflineGitHub);
+        assert!(api.allows("Org/Main"));
+        let run = |req| execute(Some(&api), req, &cancel);
+        assert!(matches!(run(list()), Ok(Response::List(_, pulls)) if pulls[0].number==7));
+        let Ok(Response::Details(details)) = run(Request::Details("org/main".into(), 7)) else {
+            panic!("expected details")
+        };
+        assert_eq!(details.comments[0].0, "maya");
+        assert_eq!(details.checks[0].1, "SUCCESS");
+        assert_eq!(details.changes.files[1].path, "two");
+        assert!(
+            matches!(run(Request::Comment("org/main".into(),7,"Hello".into())),Ok(Response::Commented(login,_)) if login=="maya")
+        );
+        assert!(matches!(
+            run(Request::Merge("org/main".into(), 7, "abc".into())),
+            Ok(Response::Merged)
+        ));
+        git(
+            &root,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "git@github.com:org/other.git",
+            ],
+        );
+        assert!(matches!(run(list()), Err(Failure::Access(repo)) if repo=="org/other"));
+        assert!(run(Request::Merge("org/other".into(), 7, "abc".into())).is_err());
+    }
 
     #[test]
     fn resolves_ssh_and_https_github_remotes_without_contacting_them() {
@@ -422,8 +494,8 @@ mod tests {
         }
     }
     #[test]
-    fn maps_cli_commit_and_draft_fields() {
-        let input = serde_json::json!([{"number":14,"isDraft":true,"author":{"login":"maya"},"headRefOid":"eafc412","commits":[{"oid":"eafc412","messageHeadline":"Fix"}]}]);
+    fn maps_graphql_commit_and_draft_fields() {
+        let input = serde_json::json!([{"number":14,"isDraft":true,"author":{"login":"maya"},"headRefOid":"eafc412","commits":{"nodes":[{"commit":{"oid":"eafc412","messageHeadline":"Fix"}}]}}]);
         let rows = list(&input);
         assert!(rows[0].draft);
         assert_eq!(rows[0].author, "maya");

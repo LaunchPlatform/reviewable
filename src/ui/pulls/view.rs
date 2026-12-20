@@ -72,27 +72,16 @@ fn prompt_body(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
             {
                 event = Some(SidebarEvent::PullRequest(Event::Connect));
             }
-            if s.connect {
-                ui.add_space(8.);
-                ui.hyperlink_to("Install GitHub CLI", "https://cli.github.com/");
-                ui.label("Run this in a terminal, then refresh.");
-                ui.code("gh auth login --hostname github.com --web");
-            }
         }
         Some(Failure::Access(name)) => {
             ui.colored_label(
                 muted,
-                format!("Could not access {name}. Check repository selection and network access."),
+                format!("Select {name} in your GitHub App installation to review pull requests."),
             );
             ui.add_space(14.);
-            ui.hyperlink_to(
-                "Manage repository selection",
-                "https://github.com/settings/installations",
-            );
-            ui.hyperlink_to(
-                "GitHub CLI permissions",
-                "https://github.com/settings/applications",
-            );
+            if ui.button("Manage repository selection").clicked() {
+                event = Some(SidebarEvent::PullRequest(Event::Connect));
+            }
         }
         Some(Failure::Message(msg)) => {
             ui.label(msg);
@@ -103,7 +92,7 @@ fn prompt_body(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
             }
         }
     }
-    if (!sign_in || s.connect) && s.worker.is_none() && ui.button("Refresh").clicked() {
+    if !sign_in && s.worker.is_none() && ui.button("Refresh").clicked() {
         event = Some(SidebarEvent::PullRequest(Event::Refresh));
     }
     ui.add_space(18.);

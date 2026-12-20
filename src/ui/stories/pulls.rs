@@ -26,12 +26,17 @@ pub(super) fn stories() -> Vec<Story> {
 enum Layout {
     Workspace,
     Page,
+    Connection,
 }
 struct Fixture(State, Layout);
 
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
         let mut event = None;
+        if matches!(self.1, Layout::Connection) {
+            let _ = crate::ui::github::show(ui, &crate::ui::github::View::default());
+            return;
+        }
         if matches!(self.1, Layout::Page) {
             event = pulls::page(ui, &self.0);
         } else {
@@ -58,9 +63,10 @@ impl StoryState for Fixture {
                 });
             });
         }
-        if let Some(
+        if matches!(event, Some(Event::Connect)) {
+            self.1 = Layout::Connection;
+        } else if let Some(
             action @ (Event::Expand(_)
-            | Event::Connect
             | Event::Step(_)
             | Event::Tab(_)
             | Event::Edit(_)

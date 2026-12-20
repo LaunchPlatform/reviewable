@@ -1605,6 +1605,8 @@ impl super::ReviewApp {
         self.poll_open(ctx);
         if let Some(session) = &self.session {
             let page = self.internal_page();
+            self.pulls
+                .sync_access(self.github.repositories.as_ref(), ctx, &session.root);
             let initial = self.pulls.poll(ctx, &session.root);
             if let Some(crate::shell::InternalPage::PullRequest(n)) = page {
                 self.pulls.restore(n, ctx, &session.root);
@@ -1786,9 +1788,9 @@ impl super::ReviewApp {
 
 impl eframe::App for super::ReviewApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll_background(ctx);
         self.github.sync_pages(&self.tabs);
         self.github.poll(ctx);
+        self.poll_background(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -2625,6 +2627,19 @@ mod status_bar_about_tests {
             !failed_texts.contains(&crate::ui::trust::NO_SWIFT_LINKS),
             "{failed_texts:?}"
         );
+    }
+
+    #[test]
+    fn pull_connect_opens_existing_github_page() {
+        let mut app = ReviewApp::new(None);
+        app.apply(crate::ui::Cmd::PullRequest(
+            crate::ui::pulls::Event::Connect,
+        ));
+        assert_eq!(
+            app.tabs.active().view.address,
+            "reviewable://settings/github"
+        );
+        assert!(app.tabs.can_back());
     }
 
     #[test]
