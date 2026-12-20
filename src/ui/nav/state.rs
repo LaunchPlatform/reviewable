@@ -41,7 +41,7 @@ pub(in crate::ui) enum NavLevel {
     Project,
     /// PR(s)/Branches or Commits (switched with `Tab`; `V` selects a commit range in Commits).
     Target,
-    /// Changed files under the active branch or commit.
+    /// File browsing outside a hunk review.
     #[default]
     File,
     /// Change hunks inside the selected file (`J`/`K` step hunks across files).
@@ -228,6 +228,8 @@ pub(in crate::ui) enum NavKey {
     V,
     Enter,
     Escape,
+    NextFile,
+    PrevFile,
     HalfPageDown,
     HalfPageUp,
     PageDown,
@@ -249,10 +251,12 @@ impl NavKey {
             Self::V => "V",
             Self::Enter => "ENTER",
             Self::Escape => "ESC",
+            Self::NextFile => "C-F",
+            Self::PrevFile => "C-B",
             Self::HalfPageDown => "C-D",
             Self::HalfPageUp => "C-U",
-            Self::PageDown => "C-F",
-            Self::PageUp => "C-B",
+            Self::PageDown => "PgDn",
+            Self::PageUp => "PgUp",
             Self::Top => "gg",
             Self::Bottom => "G",
         }
@@ -825,6 +829,12 @@ impl NavState {
             NavKey::V => self.toggle_visual(ctx),
             NavKey::Enter => self.confirm(ctx, now),
             NavKey::Escape => self.cancel(ctx, now),
+            NavKey::NextFile => {
+                self.change_file(SiblingDir::Next, ctx, now, FileLanding::FirstHunk)
+            }
+            NavKey::PrevFile => {
+                self.change_file(SiblingDir::Prev, ctx, now, FileLanding::FirstHunk)
+            }
             NavKey::HalfPageDown => self.jump_list(ListJump::HalfPageDown, ctx, now),
             NavKey::HalfPageUp => self.jump_list(ListJump::HalfPageUp, ctx, now),
             NavKey::PageDown => self.jump_list(ListJump::PageDown, ctx, now),
@@ -877,7 +887,7 @@ impl NavState {
     /// Builds the borrowed HUD view model for `now`, or `None` when completely faded out.
     pub(in crate::ui) fn model<'a>(
         &self,
-        ctx: &NavContext<'a>,
+        ctx: &NavContext<'_>,
         now: f64,
         anchor: egui::Rect,
         notice: Option<&'a str>,
@@ -1020,8 +1030,7 @@ impl NavState {
                 self.visual_commit_anchor = None;
                 NavLevel::Project
             }
-            NavLevel::File => NavLevel::Target,
-            NavLevel::Hunk => NavLevel::File,
+            NavLevel::File | NavLevel::Hunk => NavLevel::Target,
             NavLevel::Line => {
                 self.visual_anchor = None;
                 if ctx.hunks.is_empty() {
@@ -1049,18 +1058,17 @@ impl NavState {
                     return None;
                 }
                 self.visual_commit_anchor = None;
-                self.level = NavLevel::File;
+                self.level = NavLevel::Hunk;
                 self.start_transition(TransitionKind::LevelIn, now);
-                if self.shown_file(ctx).is_none()
-                    && let Some(first) = ctx.files.first()
-                {
+                let first = ctx.files.first()?;
+                if self.shown_file(ctx) != Some(first.path) {
                     self.preview_file(first.path);
                     return Some(NavEffect::OpenFile {
                         path: first.path.to_owned(),
-                        landing: FileLanding::Keep,
+                        landing: FileLanding::FirstHunk,
                     });
                 }
-                None
+                (!ctx.hunks.is_empty()).then_some(NavEffect::RevealHunk(0))
             }
             NavLevel::File => {
                 if self.shown_file(ctx).is_none() && ctx.files.is_empty() {
@@ -1197,10 +1205,24 @@ impl NavState {
                 }
             }
         }
-        let current = self.shown_file(ctx).unwrap_or("");
         let landing = match dir {
             SiblingDir::Next => FileLanding::FirstHunk,
             SiblingDir::Prev => FileLanding::LastHunk,
+        };
+        self.change_file(dir, ctx, now, landing)
+    }
+
+    fn change_file(
+        &mut self,
+        dir: SiblingDir,
+        ctx: &NavContext<'_>,
+        now: f64,
+        landing: FileLanding,
+    ) -> Option<NavEffect> {
+        let current = self.shown_file(ctx).unwrap_or("");
+        let tr = match dir {
+            SiblingDir::Next => TransitionKind::SiblingNext,
+            SiblingDir::Prev => TransitionKind::SiblingPrev,
         };
         let next_file = step_slice(ctx.files, |f| f.path == current, dir)?;
         self.preview_file(next_file.path);
@@ -1571,34 +1593,20 @@ impl NavState {
             key_hint: None,
         };
         let file_name = self.shown_file(ctx).map_or("No file", short_file_name);
-        let file = NavNodeLabel {
-            title: file_name.to_owned(),
-            detail: Some(
-                self.file_view
-                    .nav_label(ctx.split_left_oid, ctx.split_right_oid),
-            ),
-            stat: None,
-            key_hint: None,
-        };
         let mut chain = Vec::new();
         match self.level {
             NavLevel::Project => {}
             NavLevel::Target => {
                 chain.push(project);
             }
-            NavLevel::File => {
+            NavLevel::File | NavLevel::Hunk => {
                 chain.push(project);
                 chain.push(target);
-            }
-            NavLevel::Hunk => {
-                chain.push(project);
-                chain.push(target);
-                chain.push(file);
             }
             NavLevel::Line => {
                 chain.push(project);
                 chain.push(target);
-                chain.push(file);
+
                 let active_idx = ctx.active_hunk.unwrap_or(0);
                 if let Some(hunk) = ctx.hunks.get(active_idx) {
                     chain.push(NavNodeLabel {
@@ -1612,7 +1620,7 @@ impl NavState {
             NavLevel::Selection => {
                 chain.push(project);
                 chain.push(target);
-                chain.push(file);
+
                 let range_text = self.visual_line_range().map_or_else(
                     || format!("L{}", self.line_cursor.max(1)),
                     |(s, e)| {
@@ -1911,14 +1919,33 @@ impl NavState {
         (above, more_above, cur, below, more_below)
     }
 
-    /// Layout name on the Zen map. Line level leads with `Lines` so the card no longer
-    /// reads as the file layout you stepped in from.
-    fn layout_stack_label(&self, ctx: &NavContext<'_>, view: FileView) -> String {
-        let layout = view.nav_label(ctx.split_left_oid, ctx.split_right_oid);
-        if self.level == NavLevel::Line {
-            format!("Lines · {layout}")
-        } else {
-            layout
+    pub(in crate::ui) fn layout_stack(
+        &self,
+        context: Option<String>,
+        left: &str,
+        right: &str,
+    ) -> ViewStack {
+        let label = |view: FileView| {
+            let layout = view.nav_label(left, right);
+            if self.level == NavLevel::Line {
+                format!("Lines · {layout}")
+            } else {
+                layout
+            }
+        };
+        ViewStack {
+            current: label(self.file_view),
+            context,
+            behind: vec![
+                StackedViewTab {
+                    label: label(self.file_view.step(ViewStep::Next)),
+                    key: NavKey::Tab,
+                },
+                StackedViewTab {
+                    label: label(self.file_view.step(ViewStep::Prev)),
+                    key: NavKey::ShiftTab,
+                },
+            ],
         }
     }
 
@@ -1935,20 +1962,9 @@ impl NavState {
                 }],
             }),
             NavLevel::Line if self.visual_anchor.is_some() => Some(self.mode_stack(context)),
-            NavLevel::File | NavLevel::Hunk | NavLevel::Line => Some(ViewStack {
-                current: self.layout_stack_label(ctx, self.file_view),
-                context,
-                behind: vec![
-                    StackedViewTab {
-                        label: self.layout_stack_label(ctx, self.file_view.step(ViewStep::Next)),
-                        key: NavKey::Tab,
-                    },
-                    StackedViewTab {
-                        label: self.layout_stack_label(ctx, self.file_view.step(ViewStep::Prev)),
-                        key: NavKey::ShiftTab,
-                    },
-                ],
-            }),
+            NavLevel::File | NavLevel::Hunk | NavLevel::Line => {
+                Some(self.layout_stack(context, ctx.split_left_oid, ctx.split_right_oid))
+            }
             NavLevel::Selection => Some(self.mode_stack(context)),
         }
     }
@@ -2187,6 +2203,7 @@ impl NavState {
                     Some((NavKey::V, "select range".to_owned()))
                 }
             }
+            NavLevel::Hunk => Some((NavKey::NextFile, "next file · C-B previous".into())),
             NavLevel::Line => {
                 if ctx.line_count == 0 {
                     None
@@ -2559,7 +2576,7 @@ mod tests {
             subject: "Add nav",
         }];
         let files = plain_files(&["src/lib.rs", "src/main.rs", "src/nav.rs"]);
-        let ctx = sample_ctx(&branches, &commits, &files);
+        let mut ctx = sample_ctx(&branches, &commits, &files);
         let mut nav = NavState::new();
         assert_eq!(nav.level(), NavLevel::File, "starts at File level");
 
@@ -2576,23 +2593,19 @@ mod tests {
         assert_eq!(nav.on_key(NavKey::H, &ctx, 1.3), None);
         assert_eq!(nav.level(), NavLevel::Project);
 
-        // L drills back in: Project -> Target -> File -> Hunk -> Line.
+        // L drills back in: Project -> Target -> Hunk -> Line.
         assert_eq!(nav.on_key(NavKey::L, &ctx, 1.4), None);
         assert_eq!(nav.level(), NavLevel::Target);
-        assert_eq!(nav.on_key(NavKey::L, &ctx, 1.5), None);
-        assert_eq!(nav.level(), NavLevel::File);
         assert_eq!(
-            nav.on_key(NavKey::J, &ctx, 1.6),
+            nav.on_key(NavKey::L, &ctx, 1.5),
             Some(NavEffect::OpenFile {
-                path: "src/nav.rs".to_owned(),
-                landing: FileLanding::Keep,
+                path: "src/lib.rs".into(),
+                landing: FileLanding::FirstHunk
             })
         );
-        assert_eq!(
-            nav.on_key(NavKey::L, &ctx, 1.7),
-            Some(NavEffect::RevealHunk(0))
-        );
         assert_eq!(nav.level(), NavLevel::Hunk);
+        ctx.active_file = Some("src/lib.rs");
+        nav.settle_file_preview("src/lib.rs");
         assert_eq!(
             nav.on_key(NavKey::L, &ctx, 1.8),
             Some(NavEffect::FocusLine(31))
@@ -2600,6 +2613,39 @@ mod tests {
         assert_eq!(nav.level(), NavLevel::Line);
         assert_eq!(nav.on_key(NavKey::H, &ctx, 1.9), None);
         assert_eq!(nav.level(), NavLevel::Hunk);
+    }
+
+    #[test]
+    fn file_shortcuts_skip_remaining_hunks_and_land_on_the_first_change() {
+        let files = plain_files(&["src/main.rs", "src/next.rs"]);
+        let mut ctx = sample_ctx(&[], &[], &files);
+        let mut nav = NavState::new();
+        nav.sync_to_commit();
+        assert_eq!(
+            nav.on_key(NavKey::L, &ctx, 1.),
+            Some(NavEffect::RevealHunk(0))
+        );
+        assert_eq!(nav.level(), NavLevel::Hunk);
+        assert_eq!(nav.on_key(NavKey::PrevFile, &ctx, 1.1), None);
+        assert_eq!(
+            nav.on_key(NavKey::NextFile, &ctx, 1.2),
+            Some(NavEffect::OpenFile {
+                path: "src/next.rs".into(),
+                landing: FileLanding::FirstHunk
+            })
+        );
+        ctx.active_file = Some("src/next.rs");
+        nav.settle_file_preview("src/next.rs");
+        assert_eq!(nav.on_key(NavKey::NextFile, &ctx, 1.3), None);
+        assert_eq!(
+            nav.on_key(NavKey::PrevFile, &ctx, 1.4),
+            Some(NavEffect::OpenFile {
+                path: "src/main.rs".into(),
+                landing: FileLanding::FirstHunk
+            })
+        );
+        nav.on_key(NavKey::H, &ctx, 1.5);
+        assert_eq!(nav.level(), NavLevel::Target);
     }
 
     #[test]
@@ -2721,11 +2767,6 @@ mod tests {
         bare.split_right_oid = "";
         let bare_model = nav.model(&bare, 1.7, rect, None).unwrap();
         assert_eq!(bare_model.view_stack.unwrap().current, "Split left");
-        // L into Hunk, L into Line under Split left.
-        assert_eq!(
-            nav.on_key(NavKey::L, &ctx, 1.8),
-            Some(NavEffect::RevealHunk(0))
-        );
         assert_eq!(nav.level(), NavLevel::Hunk);
         assert_eq!(
             nav.on_key(NavKey::L, &ctx, 1.9),
@@ -2801,8 +2842,11 @@ mod tests {
         );
 
         // L confirms range and drills straight into changed files, clearing transient anchor.
-        assert_eq!(nav.on_key(NavKey::L, &ctx, 1.5), None);
-        assert_eq!(nav.level(), NavLevel::File);
+        assert_eq!(
+            nav.on_key(NavKey::L, &ctx, 1.5),
+            Some(NavEffect::RevealHunk(0))
+        );
+        assert_eq!(nav.level(), NavLevel::Hunk);
         assert_eq!(nav.visual_commit_anchor(), None);
     }
 
@@ -3226,14 +3270,14 @@ mod tests {
             nav.on_key(NavKey::J, &ctx, 3.1),
             Some(NavEffect::OpenFile {
                 path: "src/b.rs".to_owned(),
-                landing: FileLanding::Keep,
+                landing: FileLanding::FirstHunk,
             })
         );
         assert_eq!(
             nav.on_key(NavKey::J, &ctx, 3.16),
             Some(NavEffect::OpenFile {
                 path: "src/c.rs".to_owned(),
-                landing: FileLanding::Keep,
+                landing: FileLanding::FirstHunk,
             })
         );
         let files_wheel = nav.model(&ctx, 3.2, anchor, None).expect("hud visible");
@@ -3564,7 +3608,7 @@ mod tests {
         // Switching levels clears a pending single g press so it does not leak across levels.
         assert_eq!(nav.on_g_press(&ctx, 2.0), None);
         nav.on_key(NavKey::L, &ctx, 2.1);
-        assert_eq!(nav.level(), NavLevel::File);
+        assert_eq!(nav.level(), NavLevel::Hunk);
         assert_eq!(
             nav.on_g_press(&ctx, 2.2),
             None,
@@ -3800,7 +3844,6 @@ mod tests {
 
         // Target level: Branches shows project name, Commits shows active branch.
         nav.on_key(NavKey::H, &ctx, 1.2);
-        nav.on_key(NavKey::H, &ctx, 1.3);
         let branches_stack = nav
             .model(&ctx, 1.3, anchor, None)
             .unwrap()
@@ -3935,5 +3978,19 @@ mod tests {
                 focus_hunk: Some(1),
             })
         );
+    }
+    #[test]
+    fn zen_diff_enters_hunks_from_target_and_returns_in_one_step() {
+        let files = plain_files(&["src/main.rs", "src/z.rs"]);
+        let ctx = sample_ctx(&[], &[], &files);
+        let mut nav = NavState::new();
+        nav.sync_to_commit();
+        assert_eq!(
+            nav.on_key(NavKey::L, &ctx, 1.),
+            Some(NavEffect::RevealHunk(0))
+        );
+        assert_eq!(nav.level(), NavLevel::Hunk);
+        nav.on_key(NavKey::H, &ctx, 2.);
+        assert_eq!(nav.level(), NavLevel::Target);
     }
 }

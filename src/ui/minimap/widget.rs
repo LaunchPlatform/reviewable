@@ -168,6 +168,7 @@ pub(in crate::ui) struct MinimapProps<'a> {
 pub(in crate::ui) enum MinimapEvent {
     /// Clicked a hunk block in the mini-map: jump to that hunk.
     JumpToHunk {
+        index: usize,
         line: u32,
         row: u32,
         nav: Option<u32>,
@@ -398,6 +399,7 @@ fn resolve_track_event(
 ) -> Option<MinimapEvent> {
     if let Some(hunk) = clicked_hunk {
         return Some(MinimapEvent::JumpToHunk {
+            index: hunk.index,
             line: hunk.target_line,
             row: hunk.target_row,
             nav: hunk.target_nav,
@@ -1028,6 +1030,7 @@ mod tests {
         assert_eq!(
             event,
             Some(MinimapEvent::JumpToHunk {
+                index: hunk.index,
                 line: hunk.target_line,
                 row: hunk.target_row,
                 nav: hunk.target_nav,
@@ -1091,6 +1094,7 @@ mod tests {
         assert_eq!(
             run_click(&props, screen, left_click),
             Some(MinimapEvent::JumpToHunk {
+                index: left_hunk.index,
                 line: left_hunk.target_line,
                 row: left_hunk.target_row,
                 nav: left_hunk.target_nav,
@@ -1105,6 +1109,7 @@ mod tests {
         assert_eq!(
             run_click(&props, screen, right_click),
             Some(MinimapEvent::JumpToHunk {
+                index: right_hunk.index,
                 line: right_hunk.target_line,
                 row: right_hunk.target_row,
                 nav: right_hunk.target_nav,

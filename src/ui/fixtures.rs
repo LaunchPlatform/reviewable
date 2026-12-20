@@ -383,7 +383,6 @@ pub(in crate::ui) fn file_session(
         explain: crate::ui::explain::ExplainPanes::default(),
         highlights: None,
         scope_cache: None,
-        minimap: None,
         highlight_line: None,
         highlight_side: None,
         scroll_line: None,

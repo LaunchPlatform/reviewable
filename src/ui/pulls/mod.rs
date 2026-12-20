@@ -1,5 +1,6 @@
 //! Pull request workspace. Its remote patches never replace the local Git session.
 mod context;
+mod diff_nav;
 mod document;
 mod github;
 mod markdown;
@@ -108,7 +109,6 @@ pub(super) enum Event {
     Commit(usize, usize, CommitClick),
     Cursor(usize),
     Anchor,
-    Layout,
     LeaveReview,
     RetryTree,
     Browse(crate::shell::PullFile, bool),
@@ -336,9 +336,13 @@ impl State {
                 && matches!(changes.patches.get(file), Some(Center::None)))
             .then_some(usize::MAX);
             self.browser = context::Browser::default();
+            if self.file != Some(file) {
+                self.viewer.get_mut().clear_document();
+            }
             self.document.select(file);
             self.file = Some(file);
             self.hunk = Some(i);
+            self.viewer.get_mut().reset_navigation();
             self.viewer.get_mut().reveal = true;
         }
     }
@@ -369,11 +373,15 @@ impl State {
     fn select_file(&mut self, i: usize) {
         self.browser = context::Browser::default();
         self.visit.requested_hunk = None;
+        if self.file != Some(i) {
+            self.viewer.get_mut().clear_document();
+        }
         self.document.select(i);
         self.hunk = self
             .changes()
             .and_then(|c| c.hunks.iter().position(|&(f, _)| f == i));
         self.file = Some(i);
+        self.viewer.get_mut().reset_navigation();
         self.viewer.get_mut().reveal = true;
     }
 
@@ -488,7 +496,12 @@ impl State {
         self.start(ctx, Request::List(root.to_owned()));
     }
 
+    pub(super) fn poll_viewer(&mut self, ctx: &egui::Context) {
+        self.viewer.get_mut().poll(ctx);
+    }
+
     pub(super) fn poll(&mut self, ctx: &egui::Context, grants: &[crate::settings::PrAuthor]) {
+        self.poll_viewer(ctx);
         self.poll_review(ctx, grants);
         self.poll_document(ctx);
     }
@@ -1059,11 +1072,6 @@ impl State {
             }
             Event::Cursor(i) => self.cursor = i,
             Event::Anchor => self.anchor = self.anchor.is_none().then_some(self.cursor),
-            Event::Layout => {
-                let viewer = self.viewer.get_mut();
-                viewer.split = !viewer.split;
-                viewer.reveal = true;
-            }
             Event::File(i) | Event::FileTab(i) => self.select_file(i),
             Event::Step(key) => self.step(key),
             Event::Hunk { from, to } => {
@@ -1397,7 +1405,7 @@ mod tests {
         let mut s = State::sample();
         s.tab = super::Tab::Commits;
         s.cursor = 2;
-        let map = s.map(egui::Rect::ZERO, 1.).unwrap();
+        let map = s.map(egui::Rect::ZERO, 1., 0.).unwrap();
         assert!(
             map.siblings_above
                 .last()
@@ -1445,7 +1453,7 @@ mod tests {
             crate::shell::InternalPage::PullRequest(248),
             crate::ui::tabs::TabTarget::Current,
         ));
-        let press = |app: &mut ReviewApp, key| {
+        let chord = |app: &mut ReviewApp, key, modifiers| {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1456,19 +1464,34 @@ mod tests {
                     physical_key: None,
                     pressed: true,
                     repeat: false,
-                    modifiers: egui::Modifiers::NONE,
+                    modifiers,
                 }],
                 ..Default::default()
             };
             ctx.run_ui(input, |ui| app.paint_ui(ui))
                 .drop_without_applying_deltas();
         };
+        let press = |app: &mut ReviewApp, key| chord(app, key, egui::Modifiers::NONE);
+        press(&mut app, egui::Key::L);
+        assert_eq!((app.pulls.file, app.pulls.hunk), (Some(0), Some(0)));
+        chord(&mut app, egui::Key::F, egui::Modifiers::CTRL);
+        assert_eq!((app.pulls.file, app.pulls.hunk), (Some(1), Some(2)));
+        assert!(!app.pulls.viewer.borrow().search.find.is_open());
+        chord(&mut app, egui::Key::B, egui::Modifiers::CTRL);
+        assert_eq!((app.pulls.file, app.pulls.hunk), (Some(0), Some(0)));
+        press(&mut app, egui::Key::J);
+        assert_eq!(app.pulls.hunk, Some(1));
+        press(&mut app, egui::Key::J);
+        assert_eq!((app.pulls.file, app.pulls.hunk), (Some(1), Some(2)));
+        press(&mut app, egui::Key::K);
+        assert_eq!((app.pulls.file, app.pulls.hunk), (Some(0), Some(1)));
+        press(&mut app, egui::Key::H);
         press(&mut app, egui::Key::Tab);
         assert_eq!(app.pulls.tab, Tab::Commits);
         assert!(app.pulls.expanded.contains(&248));
         assert_eq!(
             app.pulls
-                .map(egui::Rect::EVERYTHING, 1.)
+                .map(egui::Rect::EVERYTHING, 1., 0.)
                 .unwrap()
                 .view_stack
                 .unwrap()
@@ -1854,5 +1877,30 @@ mod tests {
         assert!(flag.load(Ordering::Relaxed));
         assert!(tx.send(Ok(super::Response::Merged(None))).is_err());
         assert!(!state.visible());
+    }
+
+    #[test]
+    fn zen_diff_pages_and_drills_into_lines_on_a_pull() {
+        use crate::ui::nav::NavLevel;
+        let mut state = State::sample();
+        state.select_file(0);
+        assert_eq!(
+            state.zen(NavKey::PageDown),
+            Some(Event::Hunk {
+                from: Some(0),
+                to: 1
+            })
+        );
+        state.zen(NavKey::L);
+        assert_eq!(state.diff_controls().unwrap().level, NavLevel::Line);
+        state.zen(NavKey::V);
+        state.zen(NavKey::J);
+        assert_eq!(state.viewer.borrow().nav.visual_line_range(), Some((1, 2)));
+        state.zen(NavKey::H);
+        assert_eq!(state.diff_controls().unwrap().level, NavLevel::Hunk);
+        assert_eq!(state.zen(NavKey::PrevFile), None);
+        assert_eq!(state.zen(NavKey::NextFile), Some(Event::File(1)));
+        state.select_file(1);
+        assert_eq!(state.zen(NavKey::NextFile), None);
     }
 }

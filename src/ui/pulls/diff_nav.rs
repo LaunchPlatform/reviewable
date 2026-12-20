@@ -1,0 +1,193 @@
+//! Adapt a reviewed comparison to the same keyboard state machine used by local diffs.
+use super::{Center, Event, NavKey, State};
+use crate::ui::{
+    app::nav::{center_metrics, diff_side_for_view, map_line_between_views},
+    nav::{FileItem, HunkItem, NavContext, NavEffect, NavLevel, NavMapModel, NavState},
+    text_view::PatchState,
+};
+
+#[derive(Clone, Copy)]
+pub(in crate::ui) struct Controls {
+    pub(in crate::ui) level: NavLevel,
+    pub(in crate::ui) find_open: bool,
+    pub(in crate::ui) visual: bool,
+    pub(in crate::ui) split: bool,
+    pub(in crate::ui) ratio: f32,
+}
+
+impl State {
+    pub(in crate::ui) fn set_zen(&mut self, enabled: crate::ui::NavMode) {
+        let viewer = self.viewer.get_mut();
+        if viewer.zen != enabled {
+            viewer.zen = enabled;
+            viewer.reset_navigation();
+        }
+    }
+
+    pub(in crate::ui) fn diff_controls(&self) -> Option<Controls> {
+        self.file?;
+        let viewer = self.viewer.borrow();
+        Some(Controls {
+            level: viewer.nav.level(),
+            visual: viewer.nav.visual_line_range().is_some(),
+            split: viewer.split,
+            ratio: viewer.ratio.unwrap_or(0.5),
+            find_open: viewer.search.find.is_open(),
+        })
+    }
+
+    pub(in crate::ui) fn open_find(&self) {
+        if let Some(center) = self.review_document() {
+            self.viewer.borrow_mut().open_find(center);
+        }
+    }
+
+    pub(in crate::ui) fn resize_split(&mut self, ratio: f32) {
+        self.viewer.get_mut().ratio = Some(ratio);
+    }
+
+    fn with_diff<R>(
+        &self,
+        viewer: &mut PatchState,
+        run: impl FnOnce(&mut NavState, &NavContext<'_>) -> R,
+    ) -> Option<R> {
+        let changes = self.changes()?;
+        let i = self.file?;
+        let center = changes.patches.get(i)?;
+        let local = self
+            .hunk
+            .and_then(|h| changes.hunks.get(h))
+            .map(|&(_, n)| n);
+        let view = viewer.nav.file_view();
+        let (marks, active_hunk, line_count) = center_metrics(center, 0, local, view);
+        let hunks: Vec<_> = marks
+            .iter()
+            .map(|(line, label)| HunkItem {
+                line: *line,
+                summary: label,
+            })
+            .collect();
+        let active_line = active_hunk.and_then(|n| hunks.get(n)).map_or(1, |h| h.line);
+        let cursor = viewer.nav.line_cursor();
+        let line_window = match center {
+            Center::Diff { parsed, .. } if line_count > 0 => crate::diff::diff_side_line_window(
+                parsed,
+                if cursor == 0 { active_line } else { cursor }.clamp(1, line_count),
+                diff_side_for_view(view),
+            ),
+            _ => None,
+        };
+        // Only adjacent paths are needed to cross a boundary.
+        let files: Vec<_> = changes.files[i.saturating_sub(1)..(i + 2).min(changes.files.len())]
+            .iter()
+            .map(|f| FileItem {
+                path: &f.path,
+                stat: f.stat,
+            })
+            .collect();
+        let path = &changes.files[i].path;
+
+        let ctx = NavContext {
+            project_name: &self.repo,
+            active_branch: &self.repo,
+            branches: &[],
+            commits: &[],
+            active_commit_oid: None,
+            files: &files,
+            active_file: Some(path),
+            hunks: &hunks,
+            active_hunk,
+            line_count,
+            active_line,
+            line_window,
+            page_lines: viewer.page_lines(),
+            split_left_oid: &changes.revisions.base,
+            split_right_oid: &changes.revisions.head,
+        };
+        Some(run(&mut viewer.nav, &ctx))
+    }
+
+    pub(super) fn diff_key(&self, key: Option<NavKey>, now: f64) -> Option<Event> {
+        let mut viewer = self.viewer.borrow_mut();
+        let i = self.file?;
+        let changes = self.changes()?;
+        let center = changes.patches.get(i)?;
+        viewer.sync_navigation();
+        if viewer.nav.level() == NavLevel::Hunk && matches!(key, Some(NavKey::H | NavKey::Escape)) {
+            return Some(Event::Tab(self.tab));
+        }
+        if matches!(center, Center::None) {
+            match key {
+                Some(k @ (NavKey::J | NavKey::K)) => return Some(Event::Step(k)),
+                Some(NavKey::L | NavKey::Enter) => return None,
+                _ => {}
+            }
+        }
+        let effect = self.with_diff(&mut viewer, |nav, ctx| match key {
+            Some(k) => nav.on_key(k, ctx, now),
+            None => nav.on_g_press(ctx, now),
+        })??;
+        match effect {
+            NavEffect::OpenFile { path, .. } => {
+                if let Some(k @ (NavKey::J | NavKey::K)) = key {
+                    return Some(Event::Step(k));
+                }
+                changes
+                    .files
+                    .iter()
+                    .position(|file| file.path == path)
+                    .map(Event::File)
+            }
+            NavEffect::RevealHunk(local) => {
+                viewer.reveal = true;
+                let start = changes.hunks.partition_point(|&(f, _)| f < i);
+                Some(Event::Hunk {
+                    from: self.hunk,
+                    to: start + local,
+                })
+            }
+            NavEffect::SetFileView {
+                view,
+                from_view,
+                anchor_line,
+                ..
+            } => {
+                viewer.split = view.is_split();
+                viewer.reveal = viewer.nav.level() == NavLevel::Hunk;
+                if !viewer.reveal
+                    && let Center::Diff { parsed, .. } = center
+                    && let Some(line) = map_line_between_views(parsed, from_view, view, anchor_line)
+                {
+                    viewer.focus_line(line);
+                }
+                None
+            }
+            NavEffect::FocusLine(line) => {
+                viewer.focus_line(line);
+                None
+            }
+            NavEffect::FocusComposer => {
+                viewer.compose_selection = Some(viewer.nav.selection_action().composer());
+                None
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn line_map(
+        &self,
+        anchor: egui::Rect,
+        opacity: f32,
+        now: f64,
+    ) -> Option<NavMapModel<'static>> {
+        let mut viewer = self.viewer.borrow_mut();
+        if !matches!(viewer.nav.level(), NavLevel::Line | NavLevel::Selection) {
+            return None;
+        }
+        self.with_diff(&mut viewer, |nav, ctx| {
+            let mut model = nav.model(ctx, now, anchor, None)?;
+            model.opacity = opacity;
+            Some(model)
+        })?
+    }
+}

@@ -1613,10 +1613,15 @@ mod tests {
         assert!(rows.iter().any(|s| s.contains("Head · 807a981")));
     }
     fn shapes(paint: impl Fn(&mut egui::Ui)) -> Vec<egui::epaint::ClippedShape> {
+        shapes_at(0., paint)
+    }
+
+    fn shapes_at(time: f64, paint: impl Fn(&mut egui::Ui)) -> Vec<egui::epaint::ClippedShape> {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let mut out = ctx.run_ui(
             egui::RawInput {
+                time: Some(time),
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
                     egui::vec2(345., 800.),
@@ -1808,11 +1813,21 @@ mod tests {
         s.step(crate::ui::nav::NavKey::J);
         for split in [false, true] {
             s.viewer.get_mut().split = split;
-            let rows = shapes(|ui| {
-                page(ui, &s);
-            });
-            assert!(rows.iter().any(|shape| matches!(&shape.shape,egui::Shape::Rect(r)
-                if r.stroke.color == egui::Color32::from_rgba_unmultiplied(72,148,232,176) && r.rect.width()>200.)), "missing hunk border, split={split}");
+            s.viewer.get_mut().reveal = true;
+            for (time, color) in [
+                (0., egui::Color32::from_rgb(130, 210, 255)),
+                (5., egui::Color32::from_rgba_unmultiplied(72, 148, 232, 176)),
+            ] {
+                let rows = shapes_at(time, |ui| {
+                    page(ui, &s);
+                });
+                assert!(
+                    rows.iter()
+                        .any(|shape| matches!(&shape.shape,egui::Shape::Rect(r)
+                    if r.stroke.color==color && r.rect.width()>200.)),
+                    "missing hunk border, split={split}, time={time}"
+                );
+            }
         }
     }
     #[test]

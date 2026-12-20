@@ -21,6 +21,12 @@ pub(super) enum TabTarget {
     NewTab,
 }
 
+impl From<bool> for TabTarget {
+    fn from(new_tab: bool) -> Self {
+        if new_tab { Self::NewTab } else { Self::Current }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum RestoreScroll {
     Keep,
@@ -846,8 +852,8 @@ mod tests {
             Arc::clone(&scope),
             mpsc::channel().1,
         ));
-        app.minimap_wait = Some(crate::ui::MinimapWait {
-            generation: app.minimap_generation,
+        app.code.minimap.wait = Some(crate::ui::MinimapWait {
+            generation: app.code.minimap.generation,
             progress_visible: false,
             cancel: Arc::clone(&minimap),
             rx: mpsc::channel().1,
@@ -875,7 +881,7 @@ mod tests {
         assert!(minimap.load(Ordering::Relaxed));
         assert!(app.highlight_wait.is_none());
         assert!(app.scope_wait.is_none());
-        assert!(app.minimap_wait.is_none());
+        assert!(app.code.minimap.wait.is_none());
     }
 
     #[test]

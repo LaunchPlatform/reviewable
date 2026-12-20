@@ -174,7 +174,9 @@ impl crate::ui::ReviewApp {
         }
     }
     fn open_command_panel(&mut self, mode: PanelMode) {
-        self.find.on_event(&crate::ui::find::FindEvent::Close, 0);
+        self.search
+            .find
+            .on_event(&crate::ui::find::FindEvent::Close, 0);
         self.command_panel.open(mode);
     }
 
@@ -532,6 +534,44 @@ mod tests {
         };
         let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn command_panel_keeps_focus_over_pr_find() {
+        use crate::ui::{Cmd, fixtures, pulls};
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut app = ReviewApp::new(None);
+        app.session = Some(fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "local",
+        ));
+        app.apply(Cmd::OpenPage(
+            crate::shell::InternalPage::PullRequest(248),
+            crate::ui::tabs::TabTarget::Current,
+        ));
+        app.pulls = pulls::State::sample();
+        app.pulls
+            .handle(pulls::Event::File(0), &ctx, std::path::Path::new("."));
+        run_frame(&ctx, &mut app, vec![], 0.1);
+        assert!(app.pulls.review_document().is_some());
+        run_frame(
+            &ctx,
+            &mut app,
+            vec![key(egui::Key::P, egui::Modifiers::COMMAND)],
+            0.2,
+        );
+        run_frame(&ctx, &mut app, vec![release(egui::Key::P)], 0.3);
+        let panel = ctx.memory(egui::Memory::focused).expect("command field");
+        run_frame(
+            &ctx,
+            &mut app,
+            vec![key(egui::Key::F, egui::Modifiers::CTRL)],
+            0.4,
+        );
+        assert_eq!(ctx.memory(egui::Memory::focused), Some(panel));
     }
 
     #[test]

@@ -108,7 +108,6 @@ pub(in crate::ui) fn painted_cells(
 }
 
 /// Text of one painted cell. Borrows the center in O(1) without copying.
-#[cfg(test)]
 pub(in crate::ui) fn line_at(center: &Center, mode: DiffMode, row: usize, side: u8) -> &str {
     match center {
         Center::None => "",

@@ -3,7 +3,6 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc;
 
 use super::jobs::wake_ui;
 use crate::ui::Center;
@@ -217,235 +216,34 @@ impl crate::ui::ReviewApp {
     }
 
     fn cancel_minimap(&mut self) {
-        if let Some(wait) = self.minimap_wait.take() {
-            wait.cancel.store(true, Ordering::Relaxed);
-        }
-        self.minimap_generation = self.minimap_generation.saturating_add(1);
-        self.minimap_source = None;
-        self.minimap_cancelled_doc = None;
-        if let Some(session) = &mut self.session {
-            session.minimap = None;
-        }
+        self.code.minimap.cancel_minimap();
     }
 
     pub(super) fn cancel_minimap_by_user(&mut self) {
-        if let Some(wait) = self.minimap_wait.take() {
-            wait.cancel.store(true, Ordering::Relaxed);
-        }
-        self.minimap_generation = self.minimap_generation.saturating_add(1);
-        self.minimap_cancelled_doc = self
-            .current_minimap_source()
-            .or_else(|| self.minimap_source.clone());
+        self.code.minimap.source = self.current_minimap_source();
+        self.code.minimap.cancel_by_user();
     }
 
     fn current_minimap_source(&self) -> Option<crate::ui::MinimapSourceKey> {
-        let session = self.session.as_ref()?;
-        match &session.center {
-            Center::None => None,
-            Center::Diff { path, parsed, .. } => {
-                if crate::diff::empty_diff_message(parsed).is_some() {
-                    return None;
-                }
-                let layout = if self.paints_split() {
-                    crate::diff::DiffLayout::Split
-                } else {
-                    crate::diff::DiffLayout::Unified
-                };
-                let (new_side, old_side) = session
-                    .highlights
-                    .as_ref()
-                    .filter(|hl| hl.path == *path)
-                    .map_or((None, None), |hl| {
-                        (
-                            hl.new_side.as_ref().map(Arc::clone),
-                            hl.old_side.as_ref().map(Arc::clone),
-                        )
-                    });
-                Some(crate::ui::MinimapSourceKey::Diff {
-                    shade: self.column_shade,
-                    parsed: Arc::clone(parsed),
-                    layout,
-                    new_side,
-                    old_side,
-                })
-            }
-            Center::File { path, lines, .. } => {
-                if lines.is_empty() {
-                    return None;
-                }
-                let colored = session
-                    .highlights
-                    .as_ref()
-                    .filter(|hl| hl.path == *path)
-                    .and_then(|hl| hl.new_side.as_ref().map(Arc::clone));
-                Some(crate::ui::MinimapSourceKey::File {
-                    shade: self.column_shade,
-                    lines: Arc::clone(lines),
-                    colored,
-                })
-            }
-        }
+        self.session.as_ref().and_then(|session| {
+            crate::ui::MinimapSourceKey::for_document(
+                &session.center,
+                session.highlights.as_ref(),
+                self.painted_diff_mode(),
+                self.column_shade,
+            )
+        })
     }
 
     pub(in crate::ui) fn sync_minimap(&mut self) {
-        let Some(next) = self.current_minimap_source() else {
-            self.cancel_minimap();
-            return;
-        };
-        if self
-            .minimap_cancelled_doc
-            .as_ref()
-            .is_some_and(|cancelled| cancelled.same_document(&next))
-        {
-            self.minimap_source = Some(next);
-            return;
-        }
-        self.minimap_cancelled_doc = None;
-        if self
-            .minimap_source
-            .as_ref()
-            .is_some_and(|current| current.same_source(&next))
-        {
-            return;
-        }
-        let keep_existing = self
-            .minimap_source
-            .as_ref()
-            .is_some_and(|current| current.same_body(&next));
-        if !keep_existing && let Some(session) = &mut self.session {
-            session.minimap = None;
-        }
-        self.minimap_source = Some(next.clone());
-        self.start_minimap(next);
-    }
-
-    fn start_minimap(&mut self, source: crate::ui::MinimapSourceKey) {
-        if let Some(previous) = self.minimap_wait.take() {
-            previous.cancel.store(true, Ordering::Relaxed);
-        }
-        self.minimap_generation = self.minimap_generation.saturating_add(1);
-        let generation = self.minimap_generation;
-        let shade = source.shade();
-        let input = match source {
-            crate::ui::MinimapSourceKey::Diff {
-                shade: _,
-                parsed,
-                layout,
-                new_side,
-                old_side,
-            } => crate::ui::minimap::MinimapInput::Diff {
-                parsed,
-                layout,
-                new_side,
-                old_side,
-            },
-            crate::ui::MinimapSourceKey::File { lines, colored, .. } => {
-                crate::ui::minimap::MinimapInput::File { lines, colored }
-            }
-        };
-        let cancel = Arc::new(AtomicBool::new(false));
-        let worker_cancel = Arc::clone(&cancel);
-        let (tx, rx) = mpsc::channel();
-        let notify = Arc::clone(&self.repaint_ctx);
-        match std::thread::Builder::new()
-            .name("reviewable-minimap".to_owned())
-            .spawn(move || {
-                let started_at = std::time::Instant::now();
-                let mut notified_slow = false;
-                let progress_tx = tx.clone();
-                let progress_notify = Arc::clone(&notify);
-                let mut on_tick = || {
-                    if !notified_slow && started_at.elapsed() >= super::MINIMAP_PROGRESS_DELAY {
-                        notified_slow = true;
-                        let _ = progress_tx.send(crate::ui::MinimapUpdate::Slow);
-                        wake_ui(&progress_notify);
-                    }
-                };
-                let msg = match crate::ui::minimap::build_minimap_with_tick(
-                    generation,
-                    &input,
-                    &worker_cancel,
-                    &mut on_tick,
-                    shade,
-                ) {
-                    Some(data) => crate::ui::MinimapUpdate::Done(data),
-                    None => crate::ui::MinimapUpdate::Cancelled,
-                };
-                let _ = tx.send(msg);
-                wake_ui(&notify);
-            }) {
-            Ok(_) => {
-                self.minimap_wait = Some(crate::ui::MinimapWait {
-                    generation,
-                    progress_visible: false,
-                    cancel,
-                    rx,
-                });
-            }
-            Err(_) => {
-                self.minimap_wait = None;
-            }
-        }
+        let next = self.current_minimap_source();
+        self.code
+            .minimap
+            .sync(next, &self.repaint_ctx.get().cloned().unwrap_or_default());
     }
 
     pub(in crate::ui) fn poll_minimap(&mut self, ctx: &egui::Context) {
-        let mut updates = Vec::new();
-        let mut disconnected = false;
-        let generation = {
-            let Some(wait) = &self.minimap_wait else {
-                return;
-            };
-            loop {
-                match wait.rx.try_recv() {
-                    Ok(update) => updates.push(update),
-                    Err(mpsc::TryRecvError::Empty) => break,
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        disconnected = true;
-                        break;
-                    }
-                }
-            }
-            wait.generation
-        };
-
-        let mut woke = false;
-        for update in updates {
-            match update {
-                crate::ui::MinimapUpdate::Slow => {
-                    if let Some(wait) = &mut self.minimap_wait
-                        && wait.generation == generation
-                    {
-                        wait.progress_visible = true;
-                        woke = true;
-                    }
-                }
-                crate::ui::MinimapUpdate::Done(data) => {
-                    self.minimap_wait = None;
-                    if generation == self.minimap_generation
-                        && let Some(session) = &mut self.session
-                    {
-                        session.minimap = Some(data);
-                    }
-                    ctx.request_repaint();
-                    return;
-                }
-                crate::ui::MinimapUpdate::Cancelled => {
-                    self.minimap_wait = None;
-                    ctx.request_repaint();
-                    return;
-                }
-            }
-        }
-
-        if disconnected {
-            self.minimap_wait = None;
-            ctx.request_repaint();
-            return;
-        }
-
-        if woke {
-            ctx.request_repaint();
-        }
+        self.code.minimap.poll_minimap(ctx);
     }
 
     pub(super) fn poll_scopes(&mut self, ctx: &egui::Context) {
@@ -910,25 +708,26 @@ mod tests {
         // Unified mode spawns an async worker and delivers a 1-bar mini-map.
         app.diff_mode = DiffMode::Unified;
         app.sync_minimap();
-        assert!(app.minimap_wait.is_some());
+        assert!(app.code.minimap.wait.is_some());
         let deadline = Instant::now() + Duration::from_secs(2);
-        while app.minimap_wait.is_some() && Instant::now() < deadline {
+        while app.code.minimap.wait.is_some() && Instant::now() < deadline {
             app.poll_minimap(&ctx);
             std::thread::sleep(Duration::from_millis(5));
         }
         let unified_mm = app
-            .session
+            .code
+            .minimap
+            .data
             .as_ref()
-            .and_then(|s| s.minimap.as_ref())
             .expect("unified minimap completed");
         assert_eq!(unified_mm.mode, MinimapMode::Single);
         assert_eq!(unified_mm.bars.len(), 1);
         let unified_rev = unified_mm.revision;
 
         // Stale generation is ignored.
-        app.minimap_generation = unified_rev + 10;
+        app.code.minimap.generation = unified_rev + 10;
         let (tx, rx) = mpsc::channel();
-        app.minimap_wait = Some(MinimapWait {
+        app.code.minimap.wait = Some(MinimapWait {
             generation: unified_rev + 9,
             progress_visible: false,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -936,12 +735,9 @@ mod tests {
         });
         tx.send(MinimapUpdate::Done(unified_mm.clone())).unwrap();
         app.poll_minimap(&ctx);
-        assert!(app.minimap_wait.is_none());
+        assert!(app.code.minimap.wait.is_none());
         assert_eq!(
-            app.session
-                .as_ref()
-                .and_then(|s| s.minimap.as_ref())
-                .map(|m| m.revision),
+            app.code.minimap.data.as_ref().map(|m| m.revision),
             Some(unified_rev),
             "stale minimap generation must be dropped"
         );
@@ -949,22 +745,20 @@ mod tests {
         // Switching to Split mode keeps the unified bitmap until the two-bar map arrives.
         app.diff_mode = DiffMode::Split;
         app.sync_minimap();
-        assert!(app.minimap_wait.is_some());
-        let held = app
-            .session
-            .as_ref()
-            .and_then(|session| session.minimap.as_ref());
+        assert!(app.code.minimap.wait.is_some());
+        let held = app.code.minimap.data.as_ref();
         assert_eq!(held.map(|map| map.mode), Some(MinimapMode::Single));
         assert_eq!(held.map(|map| map.revision), Some(unified_rev));
         let deadline = Instant::now() + Duration::from_secs(2);
-        while app.minimap_wait.is_some() && Instant::now() < deadline {
+        while app.code.minimap.wait.is_some() && Instant::now() < deadline {
             app.poll_minimap(&ctx);
             std::thread::sleep(Duration::from_millis(5));
         }
         let split_mm = app
-            .session
+            .code
+            .minimap
+            .data
             .as_ref()
-            .and_then(|s| s.minimap.as_ref())
             .expect("split minimap completed");
         assert_eq!(split_mm.mode, MinimapMode::Split);
         assert_eq!(split_mm.bars.len(), 2);
@@ -1000,18 +794,18 @@ mod tests {
 
         let (_tx, rx) = mpsc::channel();
         let cancel_flag = Arc::new(AtomicBool::new(false));
-        app.minimap_wait = Some(MinimapWait {
-            generation: app.minimap_generation,
+        app.code.minimap.wait = Some(MinimapWait {
+            generation: app.code.minimap.generation,
             progress_visible: false,
             cancel: Arc::clone(&cancel_flag),
             rx,
         });
         app.cancel_minimap_by_user();
         assert!(cancel_flag.load(Ordering::Relaxed));
-        assert!(app.minimap_wait.is_none());
+        assert!(app.code.minimap.wait.is_none());
         app.sync_minimap();
         assert!(
-            app.minimap_wait.is_none(),
+            app.code.minimap.wait.is_none(),
             "manual cancel must not immediately respawn for the same unchanged source"
         );
 
@@ -1027,7 +821,7 @@ mod tests {
         }
         app.sync_minimap();
         assert!(
-            app.minimap_wait.is_none(),
+            app.code.minimap.wait.is_none(),
             "late syntax highlighting must not respawn a user-cancelled mini-map on the same document"
         );
 
@@ -1035,7 +829,7 @@ mod tests {
         app.diff_mode = DiffMode::Unified;
         app.sync_minimap();
         assert!(
-            app.minimap_wait.is_some(),
+            app.code.minimap.wait.is_some(),
             "switching diff layout must clear manual cancel and spawn a fresh mini-map"
         );
     }

@@ -15,8 +15,21 @@ impl State {
         index.map(Event::Open)
     }
 
+    #[cfg(test)]
     pub(in crate::ui) fn zen(&self, key: NavKey) -> Option<Event> {
+        self.zen_at(Some(key), 1.)
+    }
+
+    pub(in crate::ui) fn zen_at(&self, pressed: Option<NavKey>, now: f64) -> Option<Event> {
         use NavKey::{Bottom, Enter, Escape, H, J, K, L, ShiftTab, Top, V};
+        if self.file.is_some()
+            && !self.unavailable()
+            && self.pending_review.is_none()
+            && self.browser.target.is_none()
+        {
+            return self.diff_key(pressed, now);
+        }
+        let key = pressed?;
         if self.unavailable() {
             return (key == Enter).then_some(
                 if matches!(self.error, Some(Failure::SignIn | Failure::Access(_))) {
@@ -37,14 +50,6 @@ impl State {
         }
         if self.commit.is_some() && self.file.is_none() {
             return matches!(key, H | Escape).then_some(Event::Tab(Tab::Commits));
-        }
-        if self.file.is_some() {
-            return match key {
-                J | K => Some(Event::Step(key)),
-                H | Escape => Some(Event::Tab(self.tab)),
-                NavKey::Tab | ShiftTab => Some(Event::Layout),
-                _ => None,
-            };
         }
         if matches!(key, NavKey::Tab | ShiftTab) && (self.visible() || self.has_pulls()) {
             return Some(Event::Tab(if self.tab == Tab::Overview {
@@ -97,6 +102,7 @@ impl State {
         &self,
         anchor: egui::Rect,
         opacity: f32,
+        now: f64,
     ) -> Option<NavMapModel<'static>> {
         if self.pending_review.is_some() || opacity <= 0. || self.list.is_empty() {
             return None;
@@ -104,35 +110,17 @@ impl State {
         let (_, p) = self.map_rows().nth(self.map_index())?;
         let pr = || format!("#{} {}", p.number, p.title);
         if let Some(file) = &self.browser.target {
-            return Some(NavMapModel {
-                anchor,
-                opacity,
-                ancestors: vec![node(pr(), Some(NavKey::H))],
-                current: node(file.path.clone(), None),
-                siblings_above: vec![],
-                siblings_below: vec![],
-                child: None,
-                view_stack: None,
-                extra_hint: None,
-                visual_banner: None,
-                wheel_boundaries: vec![],
-                overflow: crate::ui::nav::MapOverflow::default(),
-                notice: None,
-                transition: None,
-                key_flash: None,
-            });
+            return Some(browser_map(anchor, opacity, pr(), &file.path));
         }
         let in_diff = self.file.is_some();
+        if in_diff && let Some(model) = self.line_map(anchor, opacity, now) {
+            return Some(model);
+        }
         let commits = self.tab == Tab::Commits;
         let (title, other, index, count) = if in_diff {
-            let split = self.viewer.borrow().split;
             (
-                if split {
-                    "Hunks · Split"
-                } else {
-                    "Hunks · Unified"
-                },
-                if split { "Unified" } else { "Split" },
+                "Hunks",
+                "",
                 self.hunk.unwrap_or(0),
                 self.changes()?.hunks.len(),
             )
@@ -173,16 +161,34 @@ impl State {
             siblings_above: above,
             siblings_below: below,
             current: row(index, None).unwrap_or_else(|| node(format!("No {title}"), None)),
-            child: (!in_diff && count > 0).then(|| node("Changes".into(), Some(NavKey::L))),
-            view_stack: Some(ViewStack {
-                current: title.into(),
-                context: Some(self.repo.clone()),
-                behind: vec![StackedViewTab {
-                    label: other.into(),
-                    key: NavKey::Tab,
-                }],
+            child: (count > 0).then(|| {
+                node(
+                    if in_diff { "Lines" } else { "Changes" }.into(),
+                    Some(NavKey::L),
+                )
             }),
-            extra_hint: (commits && !in_diff).then(|| (NavKey::V, "Range".into())),
+            view_stack: if in_diff {
+                let revisions = &self.changes()?.revisions;
+                Some(self.viewer.borrow().nav.layout_stack(
+                    Some(self.repo.clone()),
+                    &revisions.base,
+                    &revisions.head,
+                ))
+            } else {
+                Some(ViewStack {
+                    current: title.into(),
+                    context: Some(self.repo.clone()),
+                    behind: vec![StackedViewTab {
+                        label: other.into(),
+                        key: NavKey::Tab,
+                    }],
+                })
+            },
+            extra_hint: if in_diff {
+                Some((NavKey::NextFile, "next file · C-B previous".into()))
+            } else {
+                commits.then(|| (NavKey::V, "Range".into()))
+            },
             visual_banner: self
                 .anchor
                 .and_then(|i| p.commits.get(i))
@@ -214,4 +220,29 @@ fn move_index(key: NavKey, current: Option<usize>, len: usize) -> Option<usize> 
         _ => return None,
     };
     (index < len).then_some(index)
+}
+
+fn browser_map(
+    anchor: egui::Rect,
+    opacity: f32,
+    title: String,
+    path: &str,
+) -> NavMapModel<'static> {
+    NavMapModel {
+        anchor,
+        opacity,
+        ancestors: vec![node(title, Some(NavKey::H))],
+        current: node(path.into(), None),
+        siblings_above: vec![],
+        siblings_below: vec![],
+        child: None,
+        view_stack: None,
+        extra_hint: None,
+        visual_banner: None,
+        wheel_boundaries: vec![],
+        overflow: crate::ui::nav::MapOverflow::default(),
+        notice: None,
+        transition: None,
+        key_flash: None,
+    }
 }

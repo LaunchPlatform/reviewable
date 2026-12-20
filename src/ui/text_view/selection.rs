@@ -28,7 +28,7 @@ pub(super) struct SelPaint<'a> {
     pub(super) focused: bool,
 }
 
-pub(super) fn ordered_locs(anchor: TextLoc, head: TextLoc) -> (TextLoc, TextLoc) {
+pub(in crate::ui) fn ordered_locs(anchor: TextLoc, head: TextLoc) -> (TextLoc, TextLoc) {
     if (anchor.row, anchor.col) <= (head.row, head.col) {
         (anchor, head)
     } else {
@@ -36,7 +36,7 @@ pub(super) fn ordered_locs(anchor: TextLoc, head: TextLoc) -> (TextLoc, TextLoc)
     }
 }
 
-pub(super) fn slice_chars(text: &str, start: usize, end: usize) -> String {
+pub(in crate::ui) fn slice_chars(text: &str, start: usize, end: usize) -> String {
     if end <= start {
         return String::new();
     }

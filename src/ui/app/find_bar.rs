@@ -13,7 +13,7 @@ use crate::ui::text_view::painted_cells;
 use crate::ui::worker::Worker;
 
 #[derive(Default)]
-pub(in crate::ui) struct PendingFind {
+struct PendingFind {
     key: Option<FindCacheKey>,
     generation: u64,
     steps: Vec<crate::ui::find::FindEvent>,
@@ -21,15 +21,26 @@ pub(in crate::ui) struct PendingFind {
     worker: Option<Worker<(u64, FindCache)>>,
 }
 
-impl crate::ui::ReviewApp {
-    fn find_key(&self) -> Option<FindCacheKey> {
+#[derive(Default)]
+pub(in crate::ui) struct DocumentFind {
+    pub(in crate::ui) find: crate::ui::find::FindState,
+    pub(in crate::ui) find_cache: Option<FindCache>,
+    find_job: PendingFind,
+    #[cfg(test)]
+    find_recomputes: u64,
+    pub(in crate::ui) find_frame: Option<crate::ui::text_view::PaneFrame>,
+    pub(in crate::ui) error: Option<String>,
+}
+
+impl DocumentFind {
+    fn find_key(&self, center: Option<&Center>, mode: DiffMode) -> Option<FindCacheKey> {
         if !self.find.is_open() {
             return None;
         }
         let place = self.find.bar_place();
         Some(FindCacheKey {
-            center_id: self.session.as_ref()?.center.id(),
-            mode: self.painted_diff_mode(),
+            center_id: center?.id(),
+            mode,
             place,
             query: self.find.query_on(place).to_owned(),
             case: if self.find.case_on(place) {
@@ -40,7 +51,7 @@ impl crate::ui::ReviewApp {
         })
     }
 
-    pub(super) fn poll_find(&mut self) {
+    pub(in crate::ui) fn poll_find(&mut self) {
         let Some(result) = Worker::poll(&mut self.find_job.worker) else {
             return;
         };
@@ -49,7 +60,8 @@ impl crate::ui::ReviewApp {
             self.error = Some("Find worker stopped unexpectedly.".into());
             return;
         };
-        if generation == self.find_job.generation && self.find_key().as_ref() == Some(&cache.key) {
+        if generation == self.find_job.generation && self.find_job.key.as_ref() == Some(&cache.key)
+        {
             for step in self.find_job.steps.drain(..) {
                 self.find.on_event(&step, cache.matches.hits.len());
             }
@@ -58,8 +70,13 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    pub(super) fn ensure_find_cache(&mut self) -> bool {
-        let Some(key) = self.find_key() else {
+    fn ensure_find_cache(
+        &mut self,
+        center: Option<&Center>,
+        mode: DiffMode,
+        ctx: &egui::Context,
+    ) -> bool {
+        let Some(key) = self.find_key(center, mode) else {
             self.find_job = PendingFind::default();
             self.find_cache = None;
             return false;
@@ -73,7 +90,7 @@ impl crate::ui::ReviewApp {
         }
         self.find_cache = None;
         let job = &mut self.find_job;
-        let ctx = self.repaint_ctx.get().cloned().unwrap_or_default();
+
         if job.key.as_ref() != Some(&key) {
             job.steps.clear();
             job.worker = None;
@@ -101,12 +118,11 @@ impl crate::ui::ReviewApp {
             ctx.request_repaint_after(remaining);
             return false;
         }
-        let Some(session) = &self.session else {
+        let Some(center) = center.cloned() else {
             return false;
         };
-        let center = session.center.clone();
         let generation = job.generation;
-        match Worker::start("reviewable-find", ctx, move |cancel| {
+        match Worker::start("reviewable-find", ctx.clone(), move |cancel| {
             let matches = search_cancellable(
                 &center,
                 key.mode,
@@ -130,65 +146,40 @@ impl crate::ui::ReviewApp {
         false
     }
 
-    pub(super) fn sync_find_view(&mut self) {
-        let mode = self.painted_diff_mode();
+    pub(in crate::ui) fn sync_view(&mut self, center: Option<&Center>, mode: DiffMode) {
         let split = mode == DiffMode::Split;
-        let key = self.session.as_ref().map_or_else(String::new, |session| {
-            crate::ui::text_view::view_key(session, mode)
-        });
+        let key = center.map_or_else(String::new, |c| crate::ui::text_view::document_key(c, mode));
         if !self.find.same_view(&key) {
             self.find.on_action(&FindAction::View { key, split });
         }
     }
 
-    pub(super) fn take_global_search_shortcut(&mut self, ctx: &egui::Context) {
-        let shift_cmd = egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT);
-        let shift_ctrl = egui::Modifiers::CTRL.plus(egui::Modifiers::SHIFT);
-        let pressed = ctx.input_mut(|input| {
-            input.consume_key(shift_cmd, egui::Key::F)
-                || input.consume_key(shift_ctrl, egui::Key::F)
-        });
-        if !pressed {
-            return;
-        }
-        self.open_project_search();
-    }
-
-    pub(super) fn open_project_search(&mut self) {
-        self.side_tab = crate::ui::sidebar::SideTab::Search;
-        self.explain_ui.expanded = false;
-        self.zen_fullscreen = crate::ui::ZenFullscreen::Off;
-        self.global_search.focus = crate::ui::global_search::FocusRequest::Query;
-        self.code.focused = false;
-        if let Some(selection) = self.find_selection_query()
-            && self.global_search.query != selection
-        {
-            self.global_search.query = selection;
-            self.start_global_search();
-        } else if !self.global_search.query.is_empty()
-            && self.global_search.searched_query != self.global_search.query
-            && self.global_search.wait.is_none()
-        {
-            self.start_global_search();
+    pub(in crate::ui) fn shortcut(
+        &mut self,
+        ctx: &egui::Context,
+        mode: DiffMode,
+        center: Option<&Center>,
+        code: &mut crate::ui::CodeState,
+    ) {
+        if Self::consume_shortcut(ctx) {
+            self.open(mode, center, code);
         }
     }
 
-    pub(super) fn take_find_shortcut(&mut self, ctx: &egui::Context) {
-        if self.internal_page().is_some() {
-            return;
-        }
-        let pressed = ctx.input_mut(|input| {
+    pub(super) fn consume_shortcut(ctx: &egui::Context) -> bool {
+        ctx.input_mut(|input| {
             input.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
                 || input.consume_key(egui::Modifiers::CTRL, egui::Key::F)
-        });
-        if !pressed {
-            return;
-        }
-        self.open_find_here();
+        })
     }
 
-    pub(super) fn open_find_here(&mut self) {
-        let place = if self.diff_mode == DiffMode::Split {
+    pub(in crate::ui) fn open(
+        &mut self,
+        mode: DiffMode,
+        center: Option<&Center>,
+        code: &mut crate::ui::CodeState,
+    ) {
+        let place = if mode == DiffMode::Split {
             if self.find.focused() == FindPlace::Right {
                 FindPlace::Right
             } else {
@@ -197,34 +188,18 @@ impl crate::ui::ReviewApp {
         } else {
             FindPlace::Single
         };
-        let selection = self.find_selection_query();
+        let selection = selection_query(center, mode, code);
         self.find.on_action(&FindAction::Open { place, selection });
-        self.code.focused = false;
-    }
-
-    /// Selected code for the find shortcut. A caret with no range leaves the query alone.
-    fn find_selection_query(&self) -> Option<String> {
-        let selection = self.code.selection?;
-        if !crate::ui::text_view::selection_nonempty(Some(selection)) {
-            return None;
-        }
-        let session = self.session.as_ref()?;
-        let text = crate::ui::text_view::selected_text(session, self.diff_mode, selection);
-        let line = text.split(['\n', '\r']).next().unwrap_or("");
-        if line.is_empty() {
-            None
-        } else {
-            Some(line.to_owned())
-        }
+        code.focused = false;
     }
 
     /// Paints the open bar over its pane and applies what it reports.
-    pub(super) fn show_find_bar(&mut self, ui: &mut egui::Ui) {
-        if !self.find.is_open() || self.session.is_none() {
+    fn show_find_bar(&mut self, ui: &mut egui::Ui, center: Option<&Center>, mode: DiffMode) {
+        if !self.find.is_open() || center.is_none() {
             self.find.on_report(&FindReport::default(), 0);
             return;
         }
-        self.ensure_find_cache();
+        self.ensure_find_cache(center, mode, ui.ctx());
         let (mut report, count) = {
             let place = self.find.bar_place();
             let count = self
@@ -243,8 +218,7 @@ impl crate::ui::ReviewApp {
                     active_label: label,
                     pending: self.find_job.started,
                 };
-                model.clear_scrollbar =
-                    self.painted_diff_mode() != DiffMode::Split || model.place == FindPlace::Right;
+                model.clear_scrollbar = mode != DiffMode::Split || model.place == FindPlace::Right;
                 ui.push_id(model.place, |ui| {
                     crate::ui::find::bar::show_summary(ui, &model, summary)
                 })
@@ -268,12 +242,14 @@ impl crate::ui::ReviewApp {
         self.find.on_report(&report, count);
     }
 
-    /// Next and previous update the cursor through `apply`. Scroll uses the row
-    /// the text view already takes. Callers borrow `self.find_cache` for hits.
-    pub(super) fn prepare_find_scroll(
+    /// Apply navigation against the same cache that supplies the painted matches.
+    fn prepare_find_scroll(
         &mut self,
+        center: Option<&Center>,
+        mode: DiffMode,
+        ctx: &egui::Context,
     ) -> (Option<usize>, Option<crate::ui::find::FindAnchor>) {
-        if !self.ensure_find_cache() {
+        if !self.ensure_find_cache(center, mode, ctx) {
             if self.find_job.started.is_none() {
                 self.find.clamp_cursor(0);
             }
@@ -290,9 +266,158 @@ impl crate::ui::ReviewApp {
         (active, scroll_row)
     }
 
+    fn scroll_to_find(
+        &self,
+        code: &crate::ui::CodeState,
+        anchor: crate::ui::find::FindAnchor,
+    ) -> crate::ui::ScrollRequest {
+        let mut request =
+            crate::ui::ScrollRequest::row(anchor.line, crate::ui::ScrollPolicy::IfOffscreen);
+        request.inner = self.find_inner(code, anchor);
+        request
+    }
+
+    fn find_inner(&self, code: &crate::ui::CodeState, anchor: crate::ui::find::FindAnchor) -> f32 {
+        let Some(cached) = &code.viewer_layout else {
+            return 0.0;
+        };
+        if cached.key.wrap_mode == 0 {
+            return 0.0;
+        }
+        let Some(text) = self
+            .find_cache
+            .as_ref()
+            .map(|cached| cached.matches.label(anchor.index))
+        else {
+            return 0.0;
+        };
+        let columns = match cached.key.kind {
+            crate::ui::LayoutKind::Split if anchor.side == 0 => cached.key.wrap_left,
+            crate::ui::LayoutKind::Split => cached.key.wrap_right,
+            _ => cached.key.wrap_full,
+        };
+        crate::ui::text_view::wrap_scroll_offset(
+            text,
+            columns,
+            f32::from_bits(cached.key.wrap_pitch_bits),
+            anchor.start,
+        )
+    }
+
+    pub(in crate::ui) fn finish(&mut self, ui: &egui::Ui, code: &crate::ui::CodeState) {
+        if let Some(icon) = self.find.hover_cursor() {
+            ui.ctx().set_cursor_icon(icon);
+        }
+        if code.frame.pressed_inside
+            && let Some(selection) = code.selection
+        {
+            self.find.focus_side(selection.side);
+        }
+    }
+
+    pub(in crate::ui) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        center: Option<&Center>,
+        mode: DiffMode,
+        code: &crate::ui::CodeState,
+    ) -> (Option<usize>, Option<crate::ui::ScrollRequest>) {
+        self.show_find_bar(ui, center, mode);
+        let (active, anchor) = self.prepare_find_scroll(center, mode, ui.ctx());
+        (active, anchor.map(|a| self.scroll_to_find(code, a)))
+    }
+}
+
+fn selection_query(
+    center: Option<&Center>,
+    mode: DiffMode,
+    code: &crate::ui::CodeState,
+) -> Option<String> {
+    let selection = code.selection?;
+    let (start, end) = crate::ui::text_view::ordered_locs(selection.anchor, selection.head);
+    let text = crate::ui::text_view::line_at(center?, mode, start.row, selection.side);
+    let line = crate::ui::text_view::slice_chars(
+        text,
+        start.col,
+        if start.row == end.row {
+            end.col
+        } else {
+            text.len()
+        },
+    );
+    (!line.is_empty()).then_some(line)
+}
+
+impl crate::ui::ReviewApp {
+    pub(super) fn take_global_search_shortcut(&mut self, ctx: &egui::Context) {
+        let shift_cmd = egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT);
+        let shift_ctrl = egui::Modifiers::CTRL.plus(egui::Modifiers::SHIFT);
+        let pressed = ctx.input_mut(|input| {
+            input.consume_key(shift_cmd, egui::Key::F)
+                || input.consume_key(shift_ctrl, egui::Key::F)
+        });
+        if !pressed {
+            return;
+        }
+        self.open_project_search();
+    }
+
+    pub(super) fn open_project_search(&mut self) {
+        self.side_tab = crate::ui::sidebar::SideTab::Search;
+        self.explain_ui.expanded = false;
+        self.zen_fullscreen = crate::ui::ZenFullscreen::Off;
+        self.global_search.focus = crate::ui::global_search::FocusRequest::Query;
+        self.code.focused = false;
+        if let Some(selection) = selection_query(
+            self.session.as_ref().map(|s| &s.center),
+            self.diff_mode,
+            &self.code,
+        ) && self.global_search.query != selection
+        {
+            self.global_search.query = selection;
+            self.start_global_search();
+        } else if !self.global_search.query.is_empty()
+            && self.global_search.searched_query != self.global_search.query
+            && self.global_search.wait.is_none()
+        {
+            self.start_global_search();
+        }
+    }
+
+    pub(super) fn sync_find_view(&mut self) {
+        self.search.sync_view(
+            self.session.as_ref().map(|s| &s.center),
+            self.painted_diff_mode(),
+        );
+    }
+
+    pub(super) fn poll_find(&mut self) {
+        self.search.poll_find();
+    }
+
+    pub(super) fn take_find_shortcut(&mut self, ctx: &egui::Context) {
+        if self.internal_page().is_none() {
+            self.search.shortcut(
+                ctx,
+                self.diff_mode,
+                self.session.as_ref().map(|s| &s.center),
+                &mut self.code,
+            );
+        }
+    }
+
+    pub(super) fn open_find_here(&mut self) {
+        self.search.open(
+            self.diff_mode,
+            self.session.as_ref().map(|s| &s.center),
+            &mut self.code,
+        );
+    }
+
     pub(in crate::ui) fn find_has_focus(&self, ctx: &egui::Context) -> bool {
-        self.find.is_open()
+        self.search.find.is_open()
             && self
+                .search
                 .find
                 .edit_id()
                 .is_some_and(|id| ctx.memory(|mem| mem.has_focus(id)))
@@ -554,9 +679,27 @@ mod tests {
         );
     }
 
+    fn hit_count(app: &crate::ui::ReviewApp) -> usize {
+        app.search
+            .find_cache
+            .as_ref()
+            .expect("cached")
+            .matches
+            .hits
+            .len()
+    }
+
+    fn ensure(app: &mut crate::ui::ReviewApp) -> bool {
+        app.search.ensure_find_cache(
+            app.session.as_ref().map(|s| &s.center),
+            app.painted_diff_mode(),
+            &egui::Context::default(),
+        )
+    }
+
     fn wait(app: &mut crate::ui::ReviewApp) {
         let start = std::time::Instant::now();
-        while !app.ensure_find_cache() {
+        while !ensure(app) {
             app.poll_find();
             assert!(start.elapsed() < std::time::Duration::from_secs(5));
             std::thread::sleep(std::time::Duration::from_millis(2));
@@ -572,18 +715,20 @@ mod tests {
             "lib.rs",
             "alpha beta beta",
         ));
-        app.find.on_action(&FindAction::Open {
+        app.search.find.on_action(&FindAction::Open {
             place: FindPlace::Single,
             selection: Some("alpha".into()),
         });
-        assert!(!app.ensure_find_cache());
-        app.find_job.started =
+        assert!(!ensure(&mut app));
+        app.search.find_job.started =
             std::time::Instant::now().checked_sub(std::time::Duration::from_secs(1));
-        assert!(!app.ensure_find_cache());
-        assert!(app.find_job.worker.is_some());
-        app.find.on_event(&FindEvent::Query("beta".into()), 0);
+        assert!(!ensure(&mut app));
+        assert!(app.search.find_job.worker.is_some());
+        app.search
+            .find
+            .on_event(&FindEvent::Query("beta".into()), 0);
         wait(&mut app);
-        let cache = app.find_cache.expect("cached");
+        let cache = app.search.find_cache.expect("cached");
         assert_eq!(cache.key.query, "beta");
         assert_eq!(cache.matches.hits.len(), 2);
     }
@@ -616,91 +761,80 @@ mod tests {
 
         // Closed find bar never runs a search.
         app.sync_find_view();
-        let _ = app.prepare_find_scroll();
-        assert_eq!(app.find_recomputes, 0);
+        let _ = ensure(&mut app);
+        assert_eq!(app.search.find_recomputes, 0);
 
         // Open find bar and enter a query: first frame computes once, subsequent
         // frames reuse the cached result across sync_find_view + prepare_find_scroll.
-        app.find.on_action(&FindAction::Open {
+        app.search.find.on_action(&FindAction::Open {
             place: FindPlace::Single,
             selection: Some("alpha".to_owned()),
         });
         app.sync_find_view();
         wait(&mut app);
-        assert_eq!(app.find_recomputes, 1);
+        assert_eq!(app.search.find_recomputes, 1);
 
-        let expected_unified = app.find_cache.as_ref().expect("cached").matches.hits.len();
+        let expected_unified = hit_count(&app);
         assert_eq!(expected_unified, 3);
 
         for _ in 0..5 {
             app.sync_find_view();
             wait(&mut app);
         }
-        assert_eq!(app.find_recomputes, 1);
+        assert_eq!(app.search.find_recomputes, 1);
 
         // Case-sensitivity toggle invalidates cache once.
-        app.find.on_event(&FindEvent::Case(true), expected_unified);
+        app.search
+            .find
+            .on_event(&FindEvent::Case(true), expected_unified);
         wait(&mut app);
-        assert_eq!(app.find_recomputes, 2);
-        assert_eq!(
-            app.find_cache.as_ref().expect("cached").matches.hits.len(),
-            2
-        );
+        assert_eq!(app.search.find_recomputes, 2);
+        assert_eq!(hit_count(&app), 2);
 
         // Query edit invalidates cache once.
-        app.find.on_event(&FindEvent::Query("Alpha".to_owned()), 2);
+        app.search
+            .find
+            .on_event(&FindEvent::Query("Alpha".to_owned()), 2);
         wait(&mut app);
-        assert_eq!(app.find_recomputes, 3);
-        assert_eq!(
-            app.find_cache.as_ref().expect("cached").matches.hits.len(),
-            1
-        );
+        assert_eq!(app.search.find_recomputes, 3);
+        assert_eq!(hit_count(&app), 1);
 
         // Switching to split mode and searching each pane invalidates cleanly.
         app.diff_mode = DiffMode::Split;
         app.sync_find_view();
-        app.find.on_action(&FindAction::Open {
+        app.search.find.on_action(&FindAction::Open {
             place: FindPlace::Left,
             selection: Some("left".to_owned()),
         });
         wait(&mut app);
-        assert_eq!(app.find_recomputes, 4);
-        assert_eq!(
-            app.find_cache.as_ref().expect("cached").matches.hits.len(),
-            1
-        );
-        app.find.on_action(&FindAction::Open {
+        assert_eq!(app.search.find_recomputes, 4);
+        assert_eq!(hit_count(&app), 1);
+        app.search.find.on_action(&FindAction::Open {
             place: FindPlace::Right,
             selection: Some("left".to_owned()),
         });
         wait(&mut app);
-        assert_eq!(app.find_recomputes, 5);
-        assert_eq!(
-            app.find_cache.as_ref().expect("cached").matches.hits.len(),
-            0
-        );
+        assert_eq!(app.search.find_recomputes, 5);
+        assert_eq!(hit_count(&app), 0);
 
         // Replacing center content on the same path bumps center_id and invalidates.
         app.diff_mode = DiffMode::Unified;
         app.sync_find_view();
-        app.find.on_action(&FindAction::Open {
+        app.search.find.on_action(&FindAction::Open {
             place: FindPlace::Single,
             selection: Some("alpha".to_owned()),
         });
         wait(&mut app);
-        let before_reload = app.find_recomputes;
+        let before_reload = app.search.find_recomputes;
         app.session.as_mut().expect("session").center = diff(diff_b);
         wait(&mut app);
-        assert_eq!(app.find_recomputes, before_reload + 1);
-        assert_eq!(
-            app.find_cache.as_ref().expect("cached").matches.hits.len(),
-            1
-        );
+        assert_eq!(app.search.find_recomputes, before_reload + 1);
+        assert_eq!(hit_count(&app), 1);
 
         // Closing find clears the cache and stops recomputing.
-        app.find.on_event(&FindEvent::Close, 1);
-        let _ = app.prepare_find_scroll();
-        assert!(app.find_cache.is_none());
-        assert_eq!(app.find_recomputes, before_reload + 1);
+        app.search.find.on_event(&FindEvent::Close, 1);
+        let _ = ensure(&mut app);
+        assert!(app.search.find_cache.is_none());
+        assert_eq!(app.search.find_recomputes, before_reload + 1);
     }
 }

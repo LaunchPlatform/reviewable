@@ -49,7 +49,6 @@ mod wheel;
 mod wrap;
 
 pub(super) use cells::PaneFrame;
-#[cfg(test)]
 pub(super) use cells::line_at;
 pub(super) use cells::painted_cells;
 pub(super) use hover::DragState;
@@ -76,10 +75,11 @@ pub(in crate::ui) use row::code_job;
 pub(in crate::ui) use row::token_color;
 #[cfg(test)]
 pub(super) use selection::range_text;
+#[cfg(test)]
 pub(super) use selection::selected_text;
-pub(super) use selection::selection_nonempty;
 #[cfg(test)]
 pub(super) use selection::span_selection;
+pub(super) use selection::{ordered_locs, slice_chars};
 pub(super) use wrap::CodeWrap;
 pub(in crate::ui) use wrap::LineWrap;
 pub(in crate::ui) use wrap::wrap_scroll_offset;
@@ -183,8 +183,6 @@ pub(super) struct PaintEnv<'a> {
     find_bar: Option<egui::Rect>,
     /// Code viewport from the previous frame, used to recognize the scrollbars.
     prior_viewport: Option<egui::Rect>,
-    minimap: Option<&'a super::minimap::MinimapData>,
-    minimap_load_state: super::minimap::MinimapLoadState,
     active_hunk_line: u32,
     /// `0.0..=1.0` arrival highlight on `active_hunk_line`. Zero means the flash has faded.
     hunk_flash: f32,
@@ -205,18 +203,12 @@ pub(super) enum SplitDividerState {
 pub(super) enum CenterChrome {
     /// Path, view buttons, and notes.
     Full,
-    /// Remote changes have their own revision state and no local mini-map.
+    /// Remote changes have their own revision state.
     #[default]
     Patch,
     ReviewFile,
     /// Diff or file rows alone. Zen Fullscreen uses this.
     Code,
-}
-
-impl CenterChrome {
-    fn remote(self) -> bool {
-        matches!(self, Self::Patch | Self::ReviewFile)
-    }
 }
 
 pub(super) struct CenterPaint<'a> {
@@ -226,6 +218,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) pulse: f32,
     pub(super) nav_line_pulse: Option<(Option<u8>, u32, f32)>,
     pub(super) nav_split_focus: Option<u8>,
+    pub(super) zen_line: Option<u32>,
     pub(super) zen_level: Option<super::nav::NavLevel>,
     pub(super) code: &'a mut CodeState,
     pub(super) split_ratio: f32,
@@ -243,20 +236,13 @@ pub(super) struct CenterPaint<'a> {
     pub(super) hunk_at: u32,
     pub(super) hunk_index: Option<usize>,
     pub(super) note_count: usize,
-    pub(super) find_hits: &'a [super::find::TextHit],
+    pub(super) search: &'a mut super::app::find_bar::DocumentFind,
     pub(super) find_active: Option<usize>,
-    pub(super) find_frame: &'a mut Option<PaneFrame>,
     pub(super) open_deletion: &'a mut Option<usize>,
     pub(super) deletion_popup: &'a mut Option<egui::Rect>,
     pub(super) notes: super::notes::NoteUi<'a>,
     /// Hover toolbar rect. The wheel over it belongs to the code scroll.
     pub(super) hover_bar: Option<egui::Rect>,
-    /// Find bar painted this frame, so pins sit below it.
-    pub(super) find_bar: Option<egui::Rect>,
-    pub(super) minimap_load_state: super::minimap::MinimapLoadState,
-    pub(super) hunk_flash: f32,
-    /// Hunk source line the mini-map flash is lighting. Ignored when `hunk_flash` is zero.
-    pub(super) minimap_flash_line: u32,
     pub(super) chrome: CenterChrome,
     pub(super) line_wrap: LineWrap,
 }
@@ -326,12 +312,16 @@ fn paint_center_header(
 
 fn paint_center_body(
     ui: &mut egui::Ui,
-    source: (&Center, Option<&Session>, Option<&FileHighlights>),
+    source: (
+        &Center,
+        &crate::scope_headers::SideScopes,
+        Option<&FileHighlights>,
+    ),
     mode: DiffMode,
     cmds: &mut Vec<Cmd>,
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
-    let (center, session, highlights) = source;
+    let (center, scopes, highlights) = source;
     match center {
         Center::None => {
             env.code.viewport = None;
@@ -363,8 +353,6 @@ fn paint_center_body(
             } else {
                 crate::diff::DiffLayout::Unified
             };
-            let empty_scopes = crate::scope_headers::SideScopes::default();
-            let scopes = session.map_or(&empty_scopes, |s| open_scopes(s, path, &empty_scopes));
             show_diff(
                 ui,
                 *id,
@@ -387,21 +375,17 @@ fn paint_center_body(
             lines,
             cache,
             ..
-        } => {
-            let empty_scopes = crate::scope_headers::SideScopes::default();
-            let scopes = session.map_or(&empty_scopes, |s| open_scopes(s, path, &empty_scopes));
-            show_file(
-                ui,
-                *id,
-                path,
-                lines,
-                cache,
-                side(highlights, path, HighlightSide::New),
-                scopes,
-                cmds,
-                env,
-            )
-        }
+        } => show_file(
+            ui,
+            *id,
+            path,
+            lines,
+            cache,
+            side(highlights, path, HighlightSide::New),
+            scopes,
+            cmds,
+            env,
+        ),
     }
 }
 
@@ -424,7 +408,9 @@ fn clear_row_geometry(code: &mut CodeState) {
 impl CenterPaint<'_> {
     fn focused_hunk<'a>(&self, center: &'a Center) -> Option<&'a crate::diff::HunkMark> {
         if self.zen_level != Some(super::nav::NavLevel::Hunk)
-            && !(self.chrome == CenterChrome::Patch && self.hunk_index.is_some())
+            && !(self.chrome == CenterChrome::Patch
+                && self.zen_level.is_none()
+                && self.hunk_index.is_some())
         {
             return None;
         }
@@ -457,12 +443,10 @@ fn paint_document(
         session,
         code,
         cmds,
-        find_frame,
+        search,
         open_deletion,
         deletion_popup,
         notes,
-        hunk_flash,
-        minimap_flash_line,
         chrome,
         ..
     } = view;
@@ -472,7 +456,7 @@ fn paint_document(
         code.deletion_selection = None;
     }
     *deletion_popup = None;
-    *find_frame = None;
+    search.find_frame = None;
     clear_row_geometry(code);
     // The header can switch Unified / Split before this column returns.
     // Keep this frame on the layout already on screen. Later frames open the
@@ -482,12 +466,26 @@ fn paint_document(
         paint_center_header(ui, center, view.mode, chrome, view.note_count, cmds);
     }
     reset_code_for_view(code, document_key(center, paint_mode), open_deletion);
+    let source = super::MinimapSourceKey::for_document(
+        center,
+        highlights,
+        paint_mode,
+        super::appearance::Shade::current(ui),
+    );
+    code.minimap.sync(source, ui.ctx());
+    let (active_hunk_line, hunk_flash) = code.minimap.active_minimap_hunk_flash(ui.ctx());
+    let zen_line = view.zen_line.filter(|_| {
+        matches!(
+            view.zen_level,
+            Some(super::nav::NavLevel::Line | super::nav::NavLevel::Selection)
+        )
+    });
     let mut env = PaintEnv {
         nav_hunk,
         code,
         pointer: pointer_frame(ui.ctx()),
-        line: session.and_then(|s| s.highlight_line),
-        line_side: session.and_then(|s| s.highlight_side),
+        line: zen_line.or_else(|| session.and_then(|s| s.highlight_line)),
+        line_side: session.map_or(view.nav_split_focus, |s| s.highlight_side),
         index: session
             .and_then(|s| s.index_for(super::explain::ExplainPane::Current))
             .or_else(|| reviewed.map(|r| r.current.as_ref())),
@@ -513,36 +511,34 @@ fn paint_document(
         pin_washes: view.pin_washes,
         pins: view.pins,
         gutter_span: view.gutter_span,
-        find_hits: view.find_hits,
+        find_hits: search
+            .find_cache
+            .as_ref()
+            .map_or(&[][..], |c| c.matches.hits.as_slice()),
         find_active: view.find_active,
-        find_frame,
+        find_frame: &mut search.find_frame,
         gutter_extra: 0.0,
         open_deletion,
         deletion_popup,
         notes,
         hover_bar: view.hover_bar,
-        find_bar: view.find_bar,
+        find_bar: search.find.bar_rect(),
         prior_viewport,
-        minimap: session.and_then(|s| s.minimap.as_ref()),
-        minimap_load_state: view.minimap_load_state,
-        active_hunk_line: if hunk_flash > 0.0 {
-            minimap_flash_line
-        } else {
-            0
-        },
+        active_hunk_line,
         hunk_flash,
         chrome,
         line_wrap: view.line_wrap,
         wrap: wrap::WrapPlan::scroll(),
         metrics: crate::ui::appearance::code_metrics(ui.ctx()),
     };
-    paint_center_body(
-        ui,
-        (center, session, highlights),
-        paint_mode,
-        cmds,
-        &mut env,
-    )
+    let empty = crate::scope_headers::SideScopes::default();
+    let scopes = match (session, center) {
+        (Some(s), Center::Diff { path, .. } | Center::File { path, .. }) => {
+            open_scopes(s, path, &empty)
+        }
+        _ => reviewed.map_or(&empty, |r| &r.scopes),
+    };
+    paint_center_body(ui, (center, scopes, highlights), paint_mode, cmds, &mut env)
 }
 
 /// Layout to paint, and how far the left pane is open.
@@ -914,18 +910,9 @@ fn diff_code_rects<'a>(
     wrap::WrapLines<'a>,
 ) {
     let available = ui.available_rect_before_wrap();
-    let (full_rect, code_rect, map_rect, pane) = if env.chrome.remote() {
-        (available, available, None, available.width())
-    } else {
-        let (full, code, map) =
-            split_code_and_minimap(available, super::minimap::rail_width(env.split_reveal));
-        (
-            full,
-            code,
-            map,
-            wrap_pane_width(available, layout, code.width()),
-        )
-    };
+    let (full_rect, code_rect, map_rect) =
+        split_code_and_minimap(available, super::minimap::rail_width(env.split_reveal));
+    let pane = wrap_pane_width(available, layout, code_rect.width());
     let lines = diff_wrap_lines(ui, env, layout, parsed, cache, pane);
     env.wrap = env.wrap.paint_in(code_rect.width());
     (full_rect, code_rect, map_rect, lines)
@@ -1359,8 +1346,8 @@ fn paint_minimap_rail(
     });
     let props = super::minimap::MinimapProps {
         reveal: geom.reveal,
-        data: env.minimap,
-        load_state: env.minimap_load_state,
+        data: env.code.minimap.data.as_ref(),
+        load_state: env.code.minimap.minimap_load_state(),
         viewport: minimap_vp,
         active_hunk_line: env.active_hunk_line,
         hunk_flash: env.hunk_flash,
@@ -1484,7 +1471,7 @@ pub(super) fn view_key(session: &Session, mode: DiffMode) -> String {
     document_key(&session.center, mode)
 }
 
-fn document_key(center: &Center, mode: DiffMode) -> String {
+pub(super) fn document_key(center: &Center, mode: DiffMode) -> String {
     match center {
         Center::None => "none".to_owned(),
         Center::Diff { path, .. } => {

@@ -62,6 +62,30 @@ impl Book {
         };
         Some((side, draft.start_line, draft.end_line))
     }
+    pub(super) fn select_navigation(
+        &mut self,
+        nav: &mut crate::ui::nav::NavState,
+        compose: &mut Option<crate::shell::ComposerMode>,
+        drag: Option<GutterDrag>,
+        source: &Source<'_>,
+        mode: DiffMode,
+    ) -> Option<(u8, u32, u32)> {
+        self.select(drag, source, mode);
+        let visual = nav
+            .visual_line_range()
+            .map(|(a, b)| (nav.file_view().active_side(), a, b));
+        if let Some(action) = compose.take()
+            && let Some((side, anchor, head)) = visual
+        {
+            self.select(Some(GutterDrag { anchor, head, side }), source, mode);
+            if let Some(draft) = &mut self.draft {
+                draft.set_mode(action);
+            }
+            nav.clear_visual_lines();
+        }
+        visual
+    }
+
     pub(super) fn select(&mut self, drag: Option<GutterDrag>, source: &Source<'_>, mode: DiffMode) {
         if self.draft.as_ref().is_some_and(|d| d.path != source.path)
             && let Some(draft) = self.draft.take()
@@ -134,7 +158,16 @@ impl PatchState {
         let input = super::super::pointer_frame(ui.ctx());
         self.code.frame.pressed_inside = false;
         self.code.frame.suppress_press =
-            super::super::hover::pointer_over_toolbar(self.interactions.hover.as_ref(), input.pos);
+            super::super::hover::pointer_over_toolbar(self.interactions.hover.as_ref(), input.pos)
+                || input.pos.is_some_and(|pos| {
+                    self.search.find.covers_pointer(pos)
+                        || self
+                            .code
+                            .sticky_rects
+                            .iter()
+                            .flatten()
+                            .any(|r| r.contains(pos))
+                });
         let open = super::super::input::SelectionInput {
             code: &mut self.code,
             gutter: &mut self.gutter,

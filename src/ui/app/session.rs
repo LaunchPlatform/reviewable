@@ -937,7 +937,6 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         explain: crate::ui::explain::ExplainPanes::default(),
         highlights: None,
         scope_cache: None,
-        minimap: None,
         highlight_line: None,
         highlight_side: None,
         scroll_line: None,
@@ -1535,6 +1534,7 @@ impl crate::ui::ReviewApp {
                 self.restoring = false;
             }
         }
+        self.sync_loaded_nav_level();
         self.refresh_sources(previous.as_ref());
     }
 
@@ -2367,6 +2367,27 @@ mod tests {
             &app.session.as_ref().unwrap().center,
             Center::Diff { path, .. } if path == "feat.rs"
         ));
+    }
+
+    #[test]
+    fn zen_tracks_the_loaded_document_when_switching_between_files_and_diffs() {
+        use crate::ui::nav::NavLevel;
+        let dir = repo_with_branches_and_commits();
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::open_sync_for_test(dir.display().to_string());
+        app.toggle_zen_without_ctx();
+        app.apply(Cmd::File {
+            path: "app.rs".into(),
+            new_tab: false,
+        });
+        wait_for_view(&mut app, &ctx);
+        assert_eq!(app.nav.level(), NavLevel::File);
+        app.apply(Cmd::Change {
+            path: "feat.rs".into(),
+            new_tab: false,
+        });
+        wait_for_view(&mut app, &ctx);
+        assert_eq!(app.nav.level(), NavLevel::Hunk);
     }
 
     #[test]

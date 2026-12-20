@@ -65,13 +65,18 @@ pub(in crate::ui) fn minimap(
         return;
     };
     cmds.push(match event {
-        MinimapEvent::JumpToHunk { line, row, nav } => Cmd::RevealHunk {
+        MinimapEvent::JumpToHunk {
+            index,
+            line,
+            row,
+            nav,
+        } => Cmd::RevealHunk {
             line,
             row,
             end_row: row,
             nav,
             side: None,
-            index: None,
+            index: Some(index),
         },
         MinimapEvent::ScrollToRow(row) => Cmd::ScrollToRow(row),
         MinimapEvent::ScrubFraction(fraction) => Cmd::ScrubMinimap(fraction),

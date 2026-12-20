@@ -29,24 +29,12 @@ impl crate::ui::ReviewApp {
             Cmd::GitRead(kind) => self.start_git_read(kind),
             Cmd::CancelGitRead => self.cancel_git_read(),
             Cmd::SelectBranch(branch) => self.apply_select_branch(branch),
-            Cmd::Change { path, new_tab } => self.open_from_sidebar(
-                &path,
-                JumpSource::Diff,
-                if new_tab {
-                    TabTarget::NewTab
-                } else {
-                    TabTarget::Current
-                },
-            ),
-            Cmd::File { path, new_tab } => self.open_from_sidebar(
-                &path,
-                JumpSource::File,
-                if new_tab {
-                    TabTarget::NewTab
-                } else {
-                    TabTarget::Current
-                },
-            ),
+            Cmd::Change { path, new_tab } => {
+                self.open_from_sidebar(&path, JumpSource::Diff, new_tab.into());
+            }
+            Cmd::File { path, new_tab } => {
+                self.open_from_sidebar(&path, JumpSource::File, new_tab.into());
+            }
             Cmd::Focus { .. }
             | Cmd::Goto { .. }
             | Cmd::CallPath { .. }
@@ -70,6 +58,9 @@ impl crate::ui::ReviewApp {
             Cmd::ClearCommitSelection => self.apply_clear_commit_selection(),
             Cmd::LoadMoreCommits => self.load_more_commits(),
             Cmd::GitSplitRatio(ratio) => self.git_split_ratio = ratio,
+            Cmd::SetSplitRatio(ratio) if self.in_review() => {
+                self.pulls.resize_split(ratio.clamp(0.15, 0.85));
+            }
             Cmd::SetSplitRatio(ratio) => self.split_ratio = ratio.clamp(0.15, 0.85),
             Cmd::Back => self.go_back_tab(),
             Cmd::Forward => self.go_forward_tab(),
@@ -123,6 +114,7 @@ impl crate::ui::ReviewApp {
             CommandId::EnterZenFullscreen | CommandId::ExitZenFullscreen => {
                 self.toggle_zen_fullscreen();
             }
+            CommandId::FindInFile if self.in_review() => self.pulls.open_find(),
             CommandId::FindInFile => self.open_find_here(),
             CommandId::SearchProject => self.open_project_search(),
             CommandId::ShowNotes | CommandId::HideNotes => {
@@ -171,11 +163,7 @@ impl crate::ui::ReviewApp {
                     } else {
                         JumpSource::File
                     },
-                    target: if new_tab {
-                        TabTarget::NewTab
-                    } else {
-                        TabTarget::Current
-                    },
+                    target: new_tab.into(),
                     role,
                     explain,
                 });

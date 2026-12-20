@@ -101,7 +101,9 @@ impl crate::ui::ReviewApp {
     fn update_split_divider_drag(&mut self, input: PointerFrame) {
         // The bars sit on top of a code row. That press is the toolbar or find control, not a drag.
         let over_toolbar = pointer_over_toolbar(self.hover.as_ref(), input.pos);
-        let over_find = input.pos.is_some_and(|pos| self.find.covers_pointer(pos));
+        let over_find = input
+            .pos
+            .is_some_and(|pos| self.search.find.covers_pointer(pos));
         let over_pins = input
             .pos
             .is_some_and(|pos| sticky_covers(&self.code.sticky_rects, pos));
@@ -162,7 +164,7 @@ impl crate::ui::ReviewApp {
         }
         .begin(ctx, input);
         if let Some(drag) = &self.gutter {
-            self.find.focus_side(drag.side);
+            self.search.find.focus_side(drag.side);
         }
         if open {
             self.open_gutter_draft();
@@ -172,7 +174,7 @@ impl crate::ui::ReviewApp {
     pub(in crate::ui) fn finish_frame_selection(&mut self, ctx: &egui::Context) {
         let input = pointer_frame(ctx);
         let over_pin_or_find = input.pos.is_some_and(|pos| {
-            sticky_covers(&self.code.sticky_rects, pos) || self.find.covers_pointer(pos)
+            sticky_covers(&self.code.sticky_rects, pos) || self.search.find.covers_pointer(pos)
         });
         if input.button.pressed
             && !input.modifiers.jump
