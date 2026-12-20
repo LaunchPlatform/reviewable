@@ -530,6 +530,7 @@ fn drag_maps_to_source_range() {
 #[test]
 fn deletion_press_hits_the_mark_then_the_frame_then_outside() {
     let marks = [crate::ui::DeletionGeom {
+        gutter_left: 42.0,
         id: egui::Id::NULL,
         index: 0,
         rect: egui::Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(40.0, 38.0)),
@@ -3677,4 +3678,232 @@ fn wrap_holds_still_while_split_and_unified_panes_move() {
         closed, unified,
         "unified wrap returns after the close finishes, got {closed:?}"
     );
+}
+
+#[test]
+fn deletion_frame_aligns_with_added_row_and_colors_old_source() {
+    let mut app = open_file_app();
+    let session = app.session.as_mut().expect("session");
+    let old = "    let (center, session, highlights) = source;";
+    let new = "    let (center, scopes, highlights) = source;";
+    let diff = format!("@@ -332 +333 @@\n-{old}\n+{new}\n");
+    session.center = crate::ui::Center::diff(
+        "lib.rs".to_owned(),
+        crate::diff::parse_unified(&diff),
+        crate::ui::DiffOrigin::Gitoxide,
+    );
+    app.diff_mode = crate::ui::DiffMode::Unified;
+    let ctx = egui::Context::default();
+    let paint = |app: &mut crate::ui::ReviewApp| {
+        ctx.run_ui(egui::RawInput::default(), |ui| paint_open_file(app, ui))
+    };
+    paint(&mut app).drop_without_applying_deltas();
+    app.open_deletion = Some(0);
+    paint(&mut app).drop_without_applying_deltas();
+    for colored in [false, true] {
+        if colored {
+            let source = format!("{}{old}\n", "\n".repeat(331));
+            app.session.as_mut().expect("session").highlights = Some(crate::ui::FileHighlights {
+                path: "lib.rs".to_owned(),
+                old_side: crate::highlight::highlight_source("lib.rs", &source)
+                    .map(std::sync::Arc::new),
+                new_side: None,
+            });
+        }
+        let mut output = paint(&mut app);
+        output.textures_delta.clear();
+        let text = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing painted text {label:?}"))
+        };
+        assert!((text("- 332").pos.x - text("+ 333").pos.x).abs() < 0.5);
+        let removed = text(old);
+        let pane = app.code.viewport.expect("code viewport");
+        let popup = app.deletion_popup.expect("popup");
+        assert!((popup.left() - pane.left()).abs() < 1.0);
+        assert!((popup.right() - pane.right()).abs() < 1.0);
+        assert!((removed.pos.x - text(new).pos.x).abs() < 0.5);
+        let sections = &removed.galley.job.sections;
+        assert_eq!(
+            sections
+                .iter()
+                .any(|s| s.format.color != sections[0].format.color),
+            colored
+        );
+        output.drop_without_applying_deltas();
+    }
+}
+
+#[test]
+fn deletion_frame_keeps_a_narrow_gutter_aligned_and_skips_offscreen_lines() {
+    let ctx = egui::Context::default();
+    let anchor = crate::ui::DeletionGeom {
+        id: egui::Id::NULL,
+        index: 0,
+        rect: egui::Rect::from_min_size(egui::pos2(240.0, 10.0), egui::vec2(36.0, 18.0)),
+        gutter_left: 280.0,
+    };
+    let mark = crate::diff::DeletionMark {
+        row: 0,
+        anchor: Some(1),
+        lines: (1..=40)
+            .map(|number| crate::diff::DeletedLine {
+                old_no: Some(number),
+                text: format!("let value = {number};"),
+            })
+            .collect(),
+    };
+    let paint = || {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 500.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                super::show_deletion_frame(
+                    ui,
+                    &anchor,
+                    &mark,
+                    0,
+                    "lib.rs",
+                    None,
+                    &mut super::CodeState::default(),
+                );
+            },
+        )
+    };
+    paint().drop_without_applying_deltas();
+    let output = paint();
+    let painted_x = |label: &str| {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos.x),
+            _ => None,
+        })
+    };
+    assert_eq!(painted_x("let value = 40;"), None);
+    assert_eq!(
+        painted_x("-   1"),
+        Some(anchor.gutter_left + super::GUTTER_MARK_X)
+    );
+    output.drop_without_applying_deltas();
+}
+
+#[test]
+fn deletion_frame_copies_only_dragged_source_across_rows() {
+    use egui::{Event, PointerButton};
+    let mut app = open_file_app();
+    app.session.as_mut().expect("session").center = crate::ui::Center::diff(
+        "lib.rs".to_owned(),
+        crate::diff::parse_unified(
+            "@@ -1,3 +1 @@\n-alpha βeta\n-\n-    final();\n+replacement();\n",
+        ),
+        crate::ui::DiffOrigin::Gitoxide,
+    );
+    app.diff_mode = crate::ui::DiffMode::Unified;
+    let ctx = egui::Context::default();
+    let paint = |app: &mut crate::ui::ReviewApp, events| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                app.begin_frame_selection(ui.ctx());
+                paint_open_file(app, ui);
+                app.finish_frame_selection(ui.ctx());
+                app.copy_selection(ui.ctx());
+            },
+        )
+    };
+    paint(&mut app, vec![]).drop_without_applying_deltas();
+    app.open_deletion = Some(0);
+    paint(&mut app, vec![]).drop_without_applying_deltas();
+    let output = paint(&mut app, vec![]);
+    let at = |label: &str, col| {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(
+                    t.pos
+                        + t.galley
+                            .pos_from_cursor(egui::text::CCursor::new(col))
+                            .center()
+                            .to_vec2(),
+                ),
+                _ => None,
+            })
+            .expect("painted deletion")
+    };
+    let start = at("alpha βeta", 6);
+    let end = at("    final();", 9);
+    output.drop_without_applying_deltas();
+    let button = |pos, button, pressed| Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for events in [
+        vec![Event::PointerMoved(start)],
+        vec![button(start, PointerButton::Primary, true)],
+        vec![Event::PointerMoved(end)],
+        vec![button(end, PointerButton::Primary, false)],
+    ] {
+        paint(&mut app, events).drop_without_applying_deltas();
+    }
+    assert_deleted_copy(paint(&mut app, vec![Event::Copy]));
+    for pressed in [true, false] {
+        paint(
+            &mut app,
+            vec![button(end, PointerButton::Secondary, pressed)],
+        )
+        .drop_without_applying_deltas();
+    }
+    let mut menu = paint(&mut app, vec![]);
+    menu.textures_delta.clear();
+    let copy = menu
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Copy" => {
+                Some(t.pos + t.galley.size() * 0.5)
+            }
+            _ => None,
+        })
+        .expect("Copy menu item");
+    paint(&mut app, vec![Event::PointerMoved(copy)]).drop_without_applying_deltas();
+    paint(&mut app, vec![button(copy, PointerButton::Primary, true)])
+        .drop_without_applying_deltas();
+    assert_deleted_copy(paint(
+        &mut app,
+        vec![button(copy, PointerButton::Primary, false)],
+    ));
+}
+
+fn assert_deleted_copy(output: egui::FullOutput) {
+    let copies: Vec<_> = output
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(copies, ["βeta\n\n    final"]);
+    output.drop_without_applying_deltas();
 }

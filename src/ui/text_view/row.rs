@@ -1516,7 +1516,7 @@ fn gutter_color(shade: crate::ui::appearance::Shade) -> egui::Color32 {
 /// The pane clip shears glyphs. While a split pane is closing, "28" cut down
 /// to "2" sits in the left margin beside the other pane's number, then pops
 /// off when the pane is gone. That pop reads as the frame bouncing back.
-fn paint_gutter_label(
+pub(super) fn paint_gutter_label(
     painter: &egui::Painter,
     span_rect: egui::Rect,
     gutter_extra: f32,

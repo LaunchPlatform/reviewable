@@ -466,6 +466,9 @@ fn paint_document(
     } = view;
     let prior_viewport = code.viewport;
     *notes.edit_id = None;
+    if deletion_popup.is_none() || open_deletion.is_none() {
+        code.deletion_selection = None;
+    }
     *deletion_popup = None;
     *find_frame = None;
     clear_row_geometry(code);
@@ -1067,7 +1070,7 @@ pub(super) fn show_diff(
         );
     }
     ui.advance_cursor_after_rect(full_rect);
-    if let Some(deleted) = show_open_deletion_popup(ui, path, unified, env) {
+    if let Some(deleted) = show_open_deletion_popup(ui, path, unified, highlights.old_side, env) {
         return Some(deleted);
     }
     hit
@@ -1171,18 +1174,19 @@ fn show_open_deletion_popup(
     ui: &egui::Ui,
     path: &str,
     unified: Option<&crate::diff::UnifiedModel>,
+    old_side: Option<&Highlighted>,
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
     let model = unified?;
     let index = (*env.open_deletion)?;
-    let anchor = env
+    let anchor = *env
         .code
         .deletion_marks
         .iter()
-        .find(|mark| mark.index == index)
-        .map(|mark| mark.rect)?;
+        .find(|mark| mark.index == index)?;
     let mark = model.marks.get(index)?;
-    let (rect, deleted) = show_deletion_frame(ui, anchor, mark, env.tab_id, index, path);
+    let (rect, deleted) =
+        show_deletion_frame(ui, &anchor, mark, env.tab_id, path, old_side, env.code);
     *env.deletion_popup = Some(rect);
     deleted
 }

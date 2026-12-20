@@ -1,12 +1,17 @@
 //! Deletion marks in the unified gutter and the floating frame they open.
 
 use super::PaintEnv;
+use super::selection;
+use crate::diff::DeletedLine;
 use crate::diff::DeletionClick;
 use crate::diff::DeletionMark;
 use crate::diff::LineKind;
 use crate::diff::UnifiedModel;
+use crate::highlight::Highlighted;
 use crate::symbols::NameRole;
+use crate::ui::CodeSelection;
 use crate::ui::IdentHit;
+use crate::ui::RowGeom;
 
 /// Inset of the review column while split is opening or closing.
 ///
@@ -102,9 +107,12 @@ pub(super) fn paint_deletion_marks(
     if row_marks.is_empty() {
         return;
     }
-    let Some(row_rect) = env.code.geoms.last().map(|geom| geom.rect) else {
+    let Some(row) = env.code.geoms.last() else {
         return;
     };
+    let row_rect = row.rect;
+    // All chips on this row share the same gutter, regardless of chip width.
+    let gutter_left = row.origin.x - env.metrics.gutter_w;
     let paint = deletion_paint(ui);
     let mut x = row_rect.left() + 2.0;
     for &index in row_marks {
@@ -146,6 +154,7 @@ pub(super) fn paint_deletion_marks(
             paint.chip_text,
         );
         env.code.deletion_marks.push(crate::ui::DeletionGeom {
+            gutter_left,
             id: response.id,
             index,
             rect,
@@ -157,29 +166,40 @@ pub(super) fn paint_deletion_marks(
 /// The floating frame of deleted lines. Its id is salted from `ui`, the diff that owns the mark.
 pub(super) fn show_deletion_frame(
     ui: &egui::Ui,
-    anchor: egui::Rect,
+    anchor: &crate::ui::DeletionGeom,
     mark: &DeletionMark,
     tab_id: u64,
-    mark_index: usize,
     file: &str,
+    old_side: Option<&Highlighted>,
+    code: &mut super::CodeState,
 ) -> (egui::Rect, Option<IdentHit>) {
     let ctx = ui.ctx();
     let screen = ctx.viewport_rect();
-    let room_below = screen.bottom() - anchor.bottom();
+    let metrics = active_metrics(ui);
+    let paint = deletion_paint(ui);
+    let mut frame = egui::Frame::popup(ui.style());
+    frame.fill = paint.frame_fill;
+    frame.stroke = egui::Stroke::new(1.0, paint.frame_stroke);
+    let margin = frame.total_margin();
+    let pane = code.viewport.unwrap_or_else(|| ui.max_rect());
+    let left = pane.left();
+    let width = (pane.width() - margin.sum().x).max(1.0);
+    let inset = anchor.gutter_left - left - margin.left;
+    let room_below = screen.bottom() - anchor.rect.bottom();
     let (pos, pivot) = if room_below > 80.0 {
         (
-            anchor.left_bottom() + egui::vec2(0.0, 2.0),
+            egui::pos2(left, anchor.rect.bottom() + 2.0),
             egui::Align2::LEFT_TOP,
         )
     } else {
         (
-            anchor.left_top() + egui::vec2(0.0, -2.0),
+            egui::pos2(left, anchor.rect.top() - 2.0),
             egui::Align2::LEFT_BOTTOM,
         )
     };
     let mut picked = None;
     let shown =
-        egui::Area::new(ui.make_persistent_id(("unified-deletion-frame", tab_id, mark_index)))
+        egui::Area::new(ui.make_persistent_id(("unified-deletion-frame", tab_id, anchor.index)))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .pivot(pivot)
@@ -187,65 +207,199 @@ pub(super) fn show_deletion_frame(
             .interactable(true)
             .constrain(true)
             .show(ctx, |ui| {
-                let paint = deletion_paint(ui);
-                let mut frame = egui::Frame::popup(ui.style());
-                frame.fill = paint.frame_fill;
-                frame.stroke = egui::Stroke::new(1.0, paint.frame_stroke);
                 frame.show(ui, |ui| {
-                    ui.set_min_width(160.0);
-                    ui.set_max_width(680.0);
+                    ui.set_width(width);
                     ui.spacing_mut().item_spacing.y = 0.0;
                     egui::ScrollArea::both()
+                        .min_scrolled_width(1.0)
                         .max_height(240.0)
-                        .auto_shrink([true, true])
+                        .auto_shrink([false, true])
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
-                            for line in &mark.lines {
-                                let body = match line.old_no {
-                                    Some(number) => format!("\u{2212}{number:>4}  {}", line.text),
-                                    None => format!("\u{2212}      {}", line.text),
-                                };
-                                let response = ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(body)
-                                            .font(active_metrics(ui).font)
-                                            .color(paint.frame_text),
-                                    )
-                                    .sense(egui::Sense::click())
-                                    .wrap_mode(egui::TextWrapMode::Extend),
-                                );
-                                if response.clicked()
-                                    && let Some(name) =
-                                        crate::ui::explain::deleted_line_query(&line.text)
+                            let mut rows = DeletedRows {
+                                metrics: &metrics,
+                                visible: Vec::new(),
+                                old_side,
+                                color: paint.frame_text,
+                                inset,
+                            };
+                            for (row, line) in mark.lines.iter().enumerate() {
+                                let response = rows.layout(ui, row, line);
+                                if response.clicked() {
+                                    picked = deleted_hit(file, line, response.rect);
+                                }
+                                if let Some(sel) = code.deletion_selection
+                                    && sel.anchor != sel.head
+                                    && (response.secondary_clicked()
+                                        || response.context_menu_opened())
                                 {
-                                    let byte = line.text.find(&name);
-                                    let start =
-                                        byte.map_or(0, |byte| line.text[..byte].chars().count());
-                                    picked = Some(IdentHit {
-                                        name: name.clone(),
-                                        file: file.to_owned(),
-                                        line: line.old_no,
-                                        column: byte.and_then(|byte| u32::try_from(byte).ok()),
-                                        start,
-                                        end: start + name.chars().count(),
-                                        side: 0,
-                                        token: response.rect,
-                                        role: NameRole::Value,
-                                        jump: false,
-                                        new_tab: false,
-                                        explain: crate::ui::explain::explain_pane_for_span(
-                                            crate::diff::DiffLayout::Unified,
-                                            0,
-                                            Some(LineKind::Removed),
-                                        ),
-                                        removed_line: Some(line.text.clone()),
+                                    response.context_menu(|ui| {
+                                        if ui.button("Copy").clicked() {
+                                            copy_deleted(ui.ctx(), mark, sel);
+                                            ui.close();
+                                        }
                                     });
                                 }
                             }
+                            rows.select(ui, &mut code.deletion_selection);
+                            rows.paint(ui, mark, code.deletion_selection);
                         });
                 });
             });
+    if let Some(sel) = &mut code.deletion_selection {
+        code.selection = None;
+        if !ctx.input(|i| i.pointer.primary_down()) {
+            sel.dragging = false;
+        }
+        if sel.anchor != sel.head
+            && !ctx.text_edit_focused()
+            && ctx.input(|i| i.events.contains(&egui::Event::Copy))
+        {
+            copy_deleted(ctx, mark, *sel);
+        }
+    }
     (shown.response.rect, picked)
+}
+
+fn deleted_hit(file: &str, line: &DeletedLine, token: egui::Rect) -> Option<IdentHit> {
+    let name = crate::ui::explain::deleted_line_query(&line.text)?;
+    let byte = line.text.find(&name);
+    let start = byte.map_or(0, |byte| line.text[..byte].chars().count());
+    Some(IdentHit {
+        name: name.clone(),
+        file: file.to_owned(),
+        line: line.old_no,
+        column: byte.and_then(|byte| u32::try_from(byte).ok()),
+        start,
+        end: start + name.chars().count(),
+        side: 0,
+        token,
+        role: NameRole::Value,
+        jump: false,
+        new_tab: false,
+        explain: crate::ui::explain::explain_pane_for_span(
+            crate::diff::DiffLayout::Unified,
+            0,
+            Some(LineKind::Removed),
+        ),
+        removed_line: Some(line.text.clone()),
+    })
+}
+
+fn copy_deleted(ctx: &egui::Context, mark: &DeletionMark, sel: CodeSelection) {
+    let lines: Vec<_> = mark.lines.iter().map(|line| line.text.as_str()).collect();
+    ctx.copy_text(selection::range_text(&lines, sel.anchor, sel.head));
+}
+
+struct DeletedRows<'a> {
+    visible: Vec<RowGeom>,
+    old_side: Option<&'a Highlighted>,
+    metrics: &'a crate::ui::appearance::CodeMetrics,
+    color: egui::Color32,
+    inset: f32,
+}
+
+impl DeletedRows<'_> {
+    fn layout(&mut self, ui: &mut egui::Ui, row: usize, line: &DeletedLine) -> egui::Response {
+        let metrics = self.metrics;
+        let color = self.color;
+        let span = super::Span {
+            kind: Some(LineKind::Removed),
+            no: line.old_no,
+            text: &line.text,
+            nav_line: None,
+            tokens: super::line_tokens(self.old_side, line.old_no),
+        };
+        let galley = ui.painter().layout_job(super::row::code_job(
+            span.text,
+            span.tokens,
+            color,
+            super::wrap::CodeWrap::Scroll,
+            &metrics.font,
+            crate::ui::appearance::Shade::current(ui),
+        ));
+        let text_x = self.inset + metrics.gutter_w;
+        let width = ui.available_width().max(text_x + galley.size().x);
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(width, metrics.row_h),
+            egui::Sense::click_and_drag(),
+        );
+        let response = response.on_hover_cursor(egui::CursorIcon::Text);
+        response.widget_info(|| {
+            let label = super::row::gutter_label(span.kind, span.no);
+            egui::WidgetInfo::labeled(
+                egui::Role::Label,
+                ui.is_enabled(),
+                format!("{label}  {}", span.text),
+            )
+        });
+        if !ui.is_rect_visible(rect) {
+            return response;
+        }
+        let origin = rect.min + egui::vec2(text_x, 1.0);
+        super::row::paint_gutter_label(ui.painter(), rect, self.inset, &span, &metrics.font, color);
+        self.visible.push(RowGeom {
+            id: response.id,
+            row,
+            side: 0,
+            origin,
+            rect,
+            galley,
+            line_no: line.old_no,
+        });
+        response
+    }
+
+    fn select(&self, ui: &egui::Ui, selection: &mut Option<CodeSelection>) {
+        let pointer = super::pointer_frame(ui.ctx());
+        // The first frame of a drag may already have crossed several lines.
+        // Resolve both endpoints independently, including for upward drags.
+        if pointer.button.pressed
+            && let Some(start) = pointer.press_origin
+            && ui.clip_rect().contains(start)
+            && ui.ctx().layer_id_at(start) == Some(ui.layer_id())
+            && self.visible.iter().any(|g| g.rect.contains(start))
+            && let Some(loc) = selection::loc_on_side(&self.visible, start, 0)
+        {
+            let hit = crate::ui::LocHit { loc, side: 0 };
+            selection::apply_press(selection, hit, selection::SelectionExtend::Replace);
+            ui.memory_mut(egui::Memory::stop_text_input);
+        }
+        if let Some(sel) = selection
+            && sel.dragging
+            && let Some(pos) = pointer.pos
+            && let Some(head) = selection::loc_on_side(&self.visible, pos, 0)
+        {
+            sel.head = head;
+            if pointer.button.down && !ui.clip_rect().contains(pos) {
+                ui.scroll_to_rect(
+                    egui::Rect::from_center_size(pos, egui::Vec2::splat(4.0)),
+                    None,
+                );
+            }
+        }
+    }
+
+    fn paint(&self, ui: &egui::Ui, mark: &DeletionMark, selection: Option<CodeSelection>) {
+        for geom in &self.visible {
+            selection::paint_text_selection(
+                ui.painter(),
+                &selection::SelPaint {
+                    galley: &geom.galley,
+                    origin: geom.origin,
+                    row_rect: geom.rect,
+                    text: &mark.lines[geom.row].text,
+                    row: geom.row,
+                    side: 0,
+                    selection,
+                    focused: false,
+                },
+                crate::ui::appearance::Shade::current(ui),
+            );
+            ui.painter()
+                .galley(geom.origin, std::sync::Arc::clone(&geom.galley), self.color);
+        }
+    }
 }
 
 pub(super) fn deletion_target(
@@ -254,6 +408,10 @@ pub(super) fn deletion_target(
     open: Option<usize>,
     pos: egui::Pos2,
 ) -> Option<DeletionClick> {
+    // The full-width popup can cover other deletion chips in the same gutter.
+    if open.is_some() && popup.is_some_and(|rect| rect.contains(pos)) {
+        return Some(DeletionClick::InsideFrame);
+    }
     if let Some(mark) = marks
         .iter()
         .find(|mark| mark.rect.contains(pos))

@@ -1285,7 +1285,9 @@ struct RowGeom {
     line_no: Option<u32>,
 }
 
+#[derive(Clone, Copy)]
 struct DeletionGeom {
+    gutter_left: f32,
     id: egui::Id,
     index: usize,
     rect: egui::Rect,
@@ -1464,6 +1466,7 @@ enum PendingMinimapScroll {
 
 #[derive(Default)]
 struct CodeState {
+    deletion_selection: Option<CodeSelection>,
     selection: Option<CodeSelection>,
     focused: bool,
     geoms: Vec<RowGeom>,
