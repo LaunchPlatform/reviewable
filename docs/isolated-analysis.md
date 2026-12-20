@@ -4,7 +4,7 @@
 
 ## Language server settings
 
-Open **Settings → Language servers**. The defaults are **Podman / Docker** and **Ask every time**. A fresh snapshot waits for permission before starting tools. After indexing, select **Rust in container** or **View only**. Reviewable remembers an explicit View only restriction for that repository. Use **Analysis…** in the status bar to choose again. Legacy directory grants never authorize execution.
+Open **Settings → Language servers and containers** just below Theme. The defaults are **Podman / Docker** and **Ask every time**. A fresh snapshot waits for permission before starting tools. After indexing, select **Rust in container** or **View only**. Reviewable remembers an explicit View only restriction for that repository. Use **Analysis…** in the status bar to choose again. Legacy directory grants never authorize execution.
 
 - **Podman / Docker** sends indexed Rust text and definition queries to a local Linux container. The worker gets no checkout mount, dependency cache, daemon socket or external network. A missing runtime, unsupported resource policy, timeout or invalid reply leaves syntax navigation available. Reviewable never retries with host tools.
 - **Host** runs Rust or Swift tooling against the live checkout with your account permissions. Project configuration can affect tool selection. Swift preparation can run plugins. Tools can read secrets, modify files or use the network. Switching to View only clears semantic links and cancels analysis. It cannot undo earlier effects.

@@ -101,21 +101,35 @@ pub(in crate::ui) fn show(
     available: &[TrustChoice],
 ) -> TrustBannerEvent {
     let mut event = TrustBannerEvent::None;
-    let fill = ui.visuals().extreme_bg_color;
+    let visuals = ui.visuals();
+    let (title, accent) = match mode {
+        crate::settings::LspMode::Container => (BANNER_TITLE, visuals.warn_fg_color),
+        crate::settings::LspMode::Host => (
+            "Host analysis can run project code",
+            if visuals.dark_mode {
+                egui::Color32::from_rgb(255, 130, 120)
+            } else {
+                visuals.error_fg_color
+            },
+        ),
+    };
+    let fill = visuals.extreme_bg_color.lerp_to_gamma(accent, 0.10);
     egui::Frame::new()
         .fill(fill)
+        .stroke(egui::Stroke::new(1.5, accent))
         .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if let Some((glyph, font)) = phosphor_icon("shield-warning") {
-                    ui.label(egui::RichText::new(glyph.to_string()).font(font));
+                    ui.label(egui::RichText::new(glyph.to_string()).font(font).color(accent));
                 }
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new(BANNER_TITLE).strong());
+                    ui.label(egui::RichText::new(title).strong().color(accent));
                     if mode == crate::settings::LspMode::Host {
-                        ui.colored_label(ui.visuals().error_fg_color, banner_body(package));
+                        ui.colored_label(ui.visuals().strong_text_color(), banner_body(package));
                     } else {
-                        ui.label(
+                        ui.colored_label(
+                            ui.visuals().strong_text_color(),
                             "Rust runs offline in Podman or Docker. First use downloads tools and builds a local image.",
                         );
                     }
@@ -161,6 +175,52 @@ impl crate::settings::LspMode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn trust_banner_has_a_contrasting_warning_border_in_both_themes() {
+        use crate::settings::{LspMode, ThemeChoice, UserSettings};
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            let ctx = egui::Context::default();
+            crate::ui::appearance::apply_style(
+                &ctx,
+                &UserSettings {
+                    theme,
+                    ..Default::default()
+                },
+                &[],
+            );
+            let mut borders = Vec::new();
+            for mode in [LspMode::Container, LspMode::Host] {
+                let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    super::show(ui, super::SwiftPackage::Absent, mode, &[]);
+                });
+                frame.textures_delta.clear();
+                let banner = frame
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Rect(rect)
+                            if rect.rect.height() > 35.0
+                                && rect.stroke.width >= 1.0
+                                && rect.stroke.color.r() > rect.stroke.color.b() =>
+                        {
+                            Some(rect)
+                        }
+                        _ => None,
+                    })
+                    .expect("visible warm-colored warning border");
+                let luminance = |color| {
+                    let c = egui::Rgba::from(color);
+                    c.r() * 0.2126 + c.g() * 0.7152 + c.b() * 0.0722 + 0.05
+                };
+                let fg = luminance(banner.stroke.color);
+                let bg = luminance(banner.fill);
+                assert!(fg.max(bg) / fg.min(bg) >= 4.5);
+                borders.push(banner.stroke.color);
+            }
+            assert_ne!(borders[0], borders[1]);
+        }
+    }
+
     #[test]
     fn banner_explains_host_permissions_and_swift_preparation() {
         for package in [super::SwiftPackage::Absent, super::SwiftPackage::Present] {

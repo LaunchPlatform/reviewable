@@ -68,6 +68,8 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
     section(ui, "palette", "Theme", "The window color.");
     theme_row(ui, props.settings.theme, events);
     ui.separator();
+    analysis_settings(ui, props.settings, events);
+    ui.separator();
     section(ui, "text-aa", "Interface", "Labels, buttons, and lists.");
     let interface_size = size_row(
         ui,
@@ -128,8 +130,6 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
     );
     ui.separator();
     pull_settings(ui, props.settings, events);
-    analysis_settings(ui, props.settings, events);
-    ui.separator();
     section(
         ui,
         "git-pull-request",
@@ -430,7 +430,7 @@ fn analysis_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Ve
     section(
         ui,
         "shield",
-        "Language servers",
+        "Language servers and containers",
         "Changing mode resets trust to Ask every time.",
     );
     let mode = settings.lsp_mode;

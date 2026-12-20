@@ -528,6 +528,28 @@ mod tests {
     }
 
     #[test]
+    fn container_controls_are_visible_without_scrolling() {
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        app.apply(crate::ui::Cmd::OpenSettings);
+        paint(&ctx, &mut app);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.paint_ui(ui));
+        output.textures_delta.clear();
+        for label in [
+            "Podman / Docker",
+            "Edit Containerfile…",
+            "Ask every time",
+            "Always trust",
+        ] {
+            assert!(output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text)
+                    if text.galley.text() == label && text.pos.y < 540.0 && shape.clip_rect.contains(text.pos))
+            }), "missing visible control {label}");
+        }
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
     fn opening_settings_keeps_a_size_that_is_not_on_the_slider_step() {
         let ctx = egui::Context::default();
         let mut app = ReviewApp::new(None);
