@@ -1,7 +1,13 @@
-//! Analysis permissions and the rust-analyzer client. Only syntax preferences
-//! persist. Host tools have the user's privileges, even with macros disabled.
+//! Project trust and the rust-analyzer index.
+//!
+//! Syntax navigation always runs. rust-analyzer runs only after the project is
+//! trusted, as its own process, with build scripts and procedural macros off.
+//! The manual says rust-analyzer assumes the code is trusted: a
+//! `.cargo/config.toml` can still replace `rustc`, which is why this stays
+//! behind the banner. Proc-macro libraries load into the analyzer process, so
+//! that process is never the review window. A trusted Swift package starts
+//! SourceKit-LSP on the same choice; that server is looked up on the host.
 
-pub(crate) mod isolated;
 pub(crate) mod providers;
 
 use std::fmt::Write as _;
@@ -36,21 +42,10 @@ pub(crate) enum TrustChoice {
     Ask,
     /// The parser, including Rust module paths. Neither language server runs.
     Syntax,
-    /// Run one provider on the host for this session only.
-    HostRust,
-    HostSwift,
-    /// Analyze a copy of indexed Rust text inside a local Linux container.
-    IsolatedRust,
-}
-
-impl TrustChoice {
-    pub(crate) fn provider(self) -> Option<AnalyzerKind> {
-        match self {
-            Self::Ask | Self::Syntax => None,
-            Self::HostRust | Self::IsolatedRust => Some(AnalyzerKind::Rust),
-            Self::HostSwift => Some(AnalyzerKind::Swift),
-        }
-    }
+    /// Language servers may index this project. rust-analyzer keeps build
+    /// scripts and proc macros off. SourceKit-LSP starts only for a Swift
+    /// package or a build description.
+    Trusted,
 }
 
 /// Phase of `rust-analyzer` semantic indexing reported to the progress UI.
@@ -117,20 +112,22 @@ pub(crate) fn load_trust_from(dir: &Path, root: &Path) -> TrustChoice {
         return TrustChoice::Ask;
     }
     match mode {
-        // Legacy directory grants must never authorize tool execution.
+        "trusted" => TrustChoice::Trusted,
         "syntax" => TrustChoice::Syntax,
         _ => TrustChoice::Ask,
     }
 }
 
 pub(crate) fn store_trust_at(dir: &Path, root: &Path, choice: TrustChoice) -> Result<(), String> {
-    if choice != TrustChoice::Syntax {
-        return Ok(());
-    }
+    let mode = match choice {
+        TrustChoice::Trusted => "trusted",
+        TrustChoice::Syntax => "syntax",
+        TrustChoice::Ask => return Ok(()),
+    };
     fs::create_dir_all(dir).map_err(|err| format!("Could not save project trust choice: {err}"))?;
     let key = root_key(root);
     let path = dir.join(trust_name_for_key(&key));
-    let body = format!("syntax\n{key}\n");
+    let body = format!("{mode}\n{key}\n");
     fs::write(path, body).map_err(|err| format!("Could not save project trust choice: {err}"))
 }
 
@@ -376,7 +373,7 @@ fn explain_analyzer_failure(text: &str) -> String {
     }
     match first_line(text) {
         Some(line) => format!("Could not resolve names. {line}"),
-        None => "rust-analyzer is not installed. Run rustup component add rust-analyzer, then retry Rust analysis.".to_owned(),
+        None => "rust-analyzer is not installed. Run rustup component add rust-analyzer, then choose Trust project again.".to_owned(),
     }
 }
 
@@ -1065,19 +1062,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn legacy_trust_cannot_authorize_a_new_session() {
-        let dir = crate::test_support::TempDir::new("legacy");
-        let root = crate::test_support::TempDir::new("legacy-root");
-        let key = super::root_key(&root);
-        std::fs::write(
-            dir.join(super::trust_name_for_key(&key)),
-            format!("trusted\n{key}\n"),
-        )
-        .unwrap();
-        assert_eq!(load_trust_from(&dir, &root), TrustChoice::Ask);
-    }
-
-    #[test]
     fn trust_choice_round_trips_and_ignores_a_different_root() {
         let dir = crate::test_support::TempDir::new("trust");
         let root = crate::test_support::TempDir::new("trust-root");
@@ -1086,14 +1070,8 @@ mod tests {
         store_trust_at(&dir, &root, TrustChoice::Syntax).unwrap();
         assert_eq!(load_trust_from(&dir, &root), TrustChoice::Syntax);
         assert_eq!(load_trust_from(&dir, &other), TrustChoice::Ask);
-        for mode in [
-            TrustChoice::HostRust,
-            TrustChoice::HostSwift,
-            TrustChoice::IsolatedRust,
-        ] {
-            store_trust_at(&dir, &root, mode).unwrap();
-            assert_eq!(load_trust_from(&dir, &root), TrustChoice::Syntax);
-        }
+        store_trust_at(&dir, &root, TrustChoice::Trusted).unwrap();
+        assert_eq!(load_trust_from(&dir, &root), TrustChoice::Trusted);
     }
 
     #[test]
@@ -1101,7 +1079,7 @@ mod tests {
         let dir =
             crate::test_support::TempDir::with_files("trust-err", &[("blocked", "not a dir")]);
         let root = crate::test_support::TempDir::new("trust-err-root");
-        let err = store_trust_at(&dir.join("blocked"), &root, TrustChoice::Syntax)
+        let err = store_trust_at(&dir.join("blocked"), &root, TrustChoice::Trusted)
             .expect_err("writing trust into a regular file path must fail");
         assert!(err.contains("Could not save project trust choice"), "{err}");
     }

@@ -109,7 +109,7 @@ where
             text.match_indices('\r')
                 .all(|(at, _)| text.as_bytes().get(at + 1) == Some(&b'\n'))
         }),
-        None => read_source(root, path),
+        None => read_source(&root.join(path)),
     };
     Ok(
         index_files(paths, read, hash, cache, shared, cancel, report).map(|mut index| {
@@ -414,15 +414,12 @@ fn collect(
 
 /// Text of an indexable source file. `None` when it is unreadable, binary,
 /// or over [`MAX_FILE_BYTES`]. Invalid UTF-8 is replaced, not skipped.
-fn read_source(root: &Path, path: &str) -> Option<String> {
-    use std::io::Read;
-    let file = crate::worktree::open_regular(root, path).ok()?;
-    let meta = file.metadata().ok()?;
+fn read_source(path: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
     if meta.len() > MAX_FILE_BYTES {
         return None;
     }
-    let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    let bytes = fs::read(path).ok()?;
     if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_FILE_BYTES) || bytes.contains(&0) {
         return None;
     }

@@ -88,7 +88,6 @@ workspace = true
 [features]
 # Component stories in the library (`ui::stories`) and the `storybook` binary.
 storybook = []
-analysis-worker = []
 
 [[bin]]
 name = "storybook"
@@ -97,12 +96,12 @@ required-features = ["storybook"]
 [dependencies]
 eframe = "0.37"
 egui = "0.37"
-# Local viewing stays in gitoxide. System Git is reserved for explicit sync.
+# gitoxide reads the repo. The system git binary is only the fallback.
 # basic = blob diff, revision (merge-base), and the index. No libgit2.
 # sha1 is required: with default features off, gix does not select a hash.
 # blocking-network-client fetches local and git:// remotes without OpenSSL.
 # https remotes fall back to the system git binary.
-gix = { version = "0.89.0", default-features = false, features = ["basic", "sha1", "sha256", "blocking-network-client"] }
+gix = { version = "0.89.0", default-features = false, features = ["basic", "sha1", "blocking-network-client"] }
 # Phosphor glyphs via iconflow. The crate is MIT; Phosphor Icons are MIT.
 # egui-phosphor 0.14 depends on egui ^0.36 and does not build with egui 0.37.
 iconflow = { version = "2.1.0", default-features = false, features = ["pack-phosphor"] }
@@ -117,9 +116,3 @@ thiserror = "2"
 tree-sitter = "0.27"
 tree-sitter-rust = "0.24"
 reviewable-model = { path = "reviewable-model" }
-cap-std = "4.0.3"
-cap-fs-ext = "4.0.3"
-
-[[example]]
-name = "analysis-worker"
-required-features = ["analysis-worker"]

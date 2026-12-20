@@ -33,7 +33,7 @@ use super::packed::line_of_byte;
 const QUERY_CAP: usize = 2_000;
 const CALL_QUERY_CAP: usize = 2_000;
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug)]
 pub(crate) struct AnalysisQuery {
     pub(crate) file: String,
     pub(crate) start: u32,
@@ -41,8 +41,7 @@ pub(crate) struct AnalysisQuery {
     pub(crate) name: String,
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub(crate) struct SemanticLink {
     pub(crate) file: String,
     pub(crate) start: u32,
