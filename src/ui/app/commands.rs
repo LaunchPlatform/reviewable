@@ -185,8 +185,10 @@ impl crate::ui::ReviewApp {
                 name,
                 file,
                 line,
+                column,
+                role,
                 explain,
-            } => self.store_call_path(&name, &file, line, explain),
+            } => self.store_call_path(&name, &file, line, column, role, explain),
             Cmd::References {
                 name,
                 file,

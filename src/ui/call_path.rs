@@ -1078,6 +1078,29 @@ pub(super) fn dist_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f
     ((px - qx) * (px - qx) + (py - qy) * (py - qy)).sqrt()
 }
 
+pub(super) fn resolve_call_path<'a>(
+    index: &'a crate::symbols::SymbolIndex,
+    name: &str,
+    from_file: &str,
+    at: Option<u32>,
+    column: Option<u32>,
+    role: crate::symbols::NameRole,
+) -> Result<&'a crate::symbols::Symbol, String> {
+    if column.is_none()
+        && let Some(line) = at
+        && let Some(pinned) = index.pin(name, from_file, line)
+        && pinned.best.is_function()
+    {
+        return Ok(pinned.best);
+    }
+    let resolved = index.resolve_at_column(name, from_file, at, column, role);
+    match resolved {
+        Some(resolved) if resolved.unique && resolved.best.is_function() => Ok(resolved.best),
+        Some(resolved) if !resolved.unique => Err("Several symbols share that name.".to_owned()),
+        _ => Err("No function resolved for that name.".to_owned()),
+    }
+}
+
 impl super::ReviewApp {
     pub(super) fn cycle_edge(&mut self, from: &str, to: &str, pane: super::explain::ExplainPane) {
         let sites = self
@@ -1120,6 +1143,8 @@ impl super::ReviewApp {
         name: &str,
         file: &str,
         line: Option<u32>,
+        column: Option<u32>,
+        role: crate::symbols::NameRole,
         explain: Option<super::explain::ExplainPane>,
     ) {
         let pane = explain.unwrap_or(super::explain::ExplainPane::Current);
@@ -1134,24 +1159,8 @@ impl super::ReviewApp {
             };
             let from_file = session.source_path(pane, &from_file);
             let at = line.or(session.highlight_line);
-            if let Some(line) = at
-                && let Some(pinned) = index.pin(name, from_file, line)
-                && pinned.best.is_function()
-            {
-                let symbol = pinned.best.clone();
-                return Ok((index.call_path_for(&symbol.address), Some(symbol)));
-            }
-            let resolved = index.resolve_at(name, from_file, at);
-            match resolved {
-                Some(resolved) if resolved.unique && resolved.best.is_function() => {
-                    let symbol = resolved.best.clone();
-                    Ok((index.call_path_for(&symbol.address), Some(symbol)))
-                }
-                Some(resolved) if !resolved.unique => {
-                    Err("Several symbols share that name.".to_owned())
-                }
-                _ => Err("No function resolved for that name.".to_owned()),
-            }
+            resolve_call_path(index, name, from_file, at, column, role)
+                .map(|symbol| (index.call_path_for(&symbol.address), Some(symbol.clone())))
         });
         match outcome {
             Some(Ok((path, visit))) => {
@@ -1716,6 +1725,8 @@ mod tests {
             name: "target".to_owned(),
             file: target.path.clone(),
             line: Some(target.start_line),
+            column: None,
+            role: crate::symbols::NameRole::Value,
             explain: None,
         });
         assert_eq!(app.tabs.active().view.name, "target");
@@ -1726,6 +1737,8 @@ mod tests {
             name: "target".to_owned(),
             file: target.path.clone(),
             line: Some(target.start_line),
+            column: None,
+            role: crate::symbols::NameRole::Value,
             explain: None,
         });
         assert_eq!(app.tabs.earlier().len(), stacked);

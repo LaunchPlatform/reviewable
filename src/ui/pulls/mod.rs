@@ -280,6 +280,10 @@ impl State {
             .filter(|c| matches!(c, Center::Diff { .. }))
     }
 
+    pub(super) fn take_explain_request(&self) -> bool {
+        self.viewer.borrow_mut().take_explain_request()
+    }
+
     pub(super) fn explain(&self, ui: &mut egui::Ui, state: &mut super::explain::ExplainUiState) {
         if let Some(center) = self.review_document() {
             self.viewer.borrow_mut().explain(ui, center, state);

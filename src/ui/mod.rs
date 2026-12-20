@@ -1314,6 +1314,8 @@ enum MenuPick {
         name: String,
         file: String,
         line: Option<u32>,
+        column: Option<u32>,
+        role: NameRole,
         explain: Option<explain::ExplainPane>,
     },
     References {
@@ -1654,6 +1656,8 @@ enum Cmd {
         name: String,
         file: String,
         line: Option<u32>,
+        column: Option<u32>,
+        role: NameRole,
         /// Diff side. Absent on a plain file, which fills the current pane.
         explain: Option<explain::ExplainPane>,
     },

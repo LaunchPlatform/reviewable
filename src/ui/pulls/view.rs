@@ -855,7 +855,7 @@ fn page_frame(ui: &mut Ui) -> Frame {
     }
 }
 
-fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
+fn title_row(ui: &mut Ui, s: &State, p: &Pull) {
     let mut title = egui::text::LayoutJob::default();
     let font = egui::FontId::proportional(if ui.available_width() > 500. {
         23.
@@ -872,7 +872,33 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
         0.,
         egui::TextFormat::simple(font, ui.visuals().weak_text_color()),
     );
-    ui.add(egui::Label::new(title).wrap());
+    let link = |ui: &mut Ui| {
+        ui.hyperlink_to(
+            icon_label(ui, "arrow-square-out", "View on GitHub"),
+            format!("https://github.com/{}/pull/{}", s.repo, p.number),
+        );
+        if s.progress_visible() {
+            crate::ui::progress::paint_spinner(ui, 14.);
+        }
+    };
+    if ui.available_width() < 360. {
+        ui.add(egui::Label::new(title).wrap());
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), link);
+        });
+    } else {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            link(ui);
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Label::new(title).wrap());
+            });
+        });
+    }
+}
+
+fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
+    title_row(ui, s, p);
     ui.horizontal_wrapped(|ui| {
         let color = if p.draft {
             ui.visuals().weak_text_color()
@@ -1077,41 +1103,6 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
     }
     let mut event = None;
     ui.add_enabled_ui(!s.writing, |ui| {
-        ui.horizontal(|ui| {
-            let mut label = icon_label(ui, "git-pull-request", &format!("#{} Overview", p.number));
-            label.sections[0].format.color = sidebar::added_count_color(ui);
-            let fill = if ui.visuals().dark_mode {
-                Color32::from_rgb(15, 18, 23)
-            } else {
-                Color32::from_rgb(248, 250, 252)
-            };
-            let tab = ui
-                .add(
-                    egui::Button::new(label)
-                        .fill(fill)
-                        .stroke(egui::Stroke::NONE)
-                        .corner_radius(0.)
-                        .min_size(egui::vec2(0., 36.)),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            ui.painter().hline(
-                tab.rect.x_range(),
-                tab.rect.top() + 1.,
-                egui::Stroke::new(2., ui.visuals().hyperlink_color),
-            );
-            if tab.clicked() {
-                event = Some(Event::Tab(Tab::Overview));
-            }
-            if s.progress_visible() {
-                ui.spinner();
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.hyperlink_to(
-                    "View on GitHub",
-                    format!("https://github.com/{}/pull/{}", s.repo, p.number),
-                );
-            });
-        });
         if let Some(Failure::Message(message)) = &s.error {
             ui.colored_label(ui.visuals().error_fg_color, message);
         }
@@ -1382,6 +1373,24 @@ mod tests {
                 .any(|s| s.contains("FAILURE") && s.contains("4 of 101"))
         );
         assert!(!texts.iter().any(|s| s.contains("All 4 checks passed")));
+    }
+
+    #[test]
+    fn overview_has_one_title_and_an_external_link() {
+        let state = State::sample();
+        let (icon, _) = crate::ui::kit::phosphor_icon("arrow-square-out").unwrap();
+        for width in [330., 960.] {
+            let texts = labels(width, |ui| {
+                page(ui, &state);
+            });
+            assert!(!texts.iter().any(|s| s.contains("#248 Overview")));
+            assert!(
+                texts
+                    .iter()
+                    .any(|s| s.contains(icon) && s.contains("View on GitHub"))
+            );
+            assert_eq!(texts.iter().filter(|s| s.contains("#248")).count(), 1);
+        }
     }
 
     #[test]

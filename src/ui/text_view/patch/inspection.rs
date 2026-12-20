@@ -1,0 +1,185 @@
+//! Route shared editor interactions to the two reviewed blobs only.
+use super::{PatchState, Reviewed};
+use crate::symbols::{ReferenceLookup, SymbolIndex, SymbolMark};
+use crate::ui::{
+    Center, Cmd, CursorInfo, EdgeCursor, Hover, IdentHit, SymbolPin, app, call_path,
+    explain::{self, ExplainEvent, ExplainPane, ExplainUiState},
+    text_view::DragState,
+};
+
+#[derive(Default)]
+pub(super) struct Interactions {
+    pub(super) hover: Option<Hover>,
+    pub(super) pins: Vec<SymbolPin>,
+    pub(super) occurrence: Option<String>,
+    pub(super) editor_symbol: Option<String>,
+    edges: [Option<EdgeCursor>; 2],
+    reveal_panel: bool,
+}
+
+impl Reviewed {
+    pub(super) fn source<'a>(
+        &'a self,
+        pane: ExplainPane,
+        path: &'a str,
+    ) -> (&'a SymbolIndex, &'a str) {
+        match pane {
+            ExplainPane::Current => (&self.current, path),
+            ExplainPane::Before => (&self.before, &self.old_path),
+        }
+    }
+}
+
+impl Interactions {
+    pub(super) fn marks(&self, reviewed: &Reviewed) -> Vec<SymbolMark> {
+        let Some(h) = &self.hover else {
+            return Vec::new();
+        };
+        let (Some(line), Some(column)) = (h.line, h.column) else {
+            return Vec::new();
+        };
+        let (index, file) = reviewed.source(h.explain.unwrap_or(ExplainPane::Current), &h.file);
+        index.occurrence_marks(file, line, column, &h.name)
+    }
+}
+
+impl PatchState {
+    pub(in crate::ui) fn take_explain_request(&mut self) -> bool {
+        std::mem::take(&mut self.interactions.reveal_panel)
+    }
+
+    pub(super) fn interact(
+        &mut self,
+        ui: &egui::Ui,
+        center: &Center,
+        path: &str,
+        hit: Option<IdentHit>,
+        cmds: &mut Vec<Cmd>,
+    ) {
+        let actions = &mut self.interactions;
+        app::place_hover(&self.code, &mut actions.hover, Some(path));
+        let pointer = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
+        let drag = if self.code.selection.as_ref().is_some_and(|s| s.dragging) {
+            DragState::Dragging
+        } else {
+            DragState::Idle
+        };
+        let hover_hit = hit.as_ref().map(|h| {
+            let (index, file) = self
+                .reviewed
+                .source(h.explain.unwrap_or(ExplainPane::Current), path);
+            app::hover_hit(h, app::toolbar_offers(index, file, h))
+        });
+        actions.editor_symbol = hit.as_ref().and_then(|h| {
+            let (index, file) = self
+                .reviewed
+                .source(h.explain.unwrap_or(ExplainPane::Current), path);
+            index.symbol_address(file, h.line?, h.column?, &h.name)
+        });
+        app::update_hover_toolbar(
+            ui,
+            &self.code,
+            &mut actions.hover,
+            pointer,
+            hover_hit,
+            drag,
+            cmds,
+        );
+        app::apply_menu(&mut self.code, &mut actions.pins, Some(center), cmds);
+        self.inspect(ui, path, hit);
+        for cmd in cmds.iter() {
+            if self.symbol_action(cmd, path) {
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+
+    fn symbol_action(&mut self, cmd: &Cmd, path: &str) -> bool {
+        let pane = match cmd {
+            Cmd::CallPath { explain, .. }
+            | Cmd::References { explain, .. }
+            | Cmd::Goto { explain, .. } => explain.unwrap_or(ExplainPane::Current),
+            _ => return false,
+        };
+        let (index, file) = self.reviewed.source(pane, path);
+        match cmd {
+            Cmd::CallPath {
+                name,
+                line,
+                column,
+                role,
+                ..
+            } => {
+                let Ok(symbol) =
+                    call_path::resolve_call_path(index, name, file, *line, *column, *role)
+                else {
+                    return false;
+                };
+                let view =
+                    call_path::CallPathView::new(index.call_path_for(&symbol.address), index);
+                explain::place_call_path(&mut self.panes, pane, view);
+            }
+            Cmd::References {
+                name,
+                line,
+                column,
+                role,
+                ..
+            } => {
+                let ReferenceLookup::Ready(list) =
+                    index.references_at(name, file, *line, *column, *role)
+                else {
+                    return false;
+                };
+                explain::place_references(&mut self.panes, pane, list);
+            }
+            Cmd::Goto {
+                name,
+                line,
+                column,
+                role,
+                ..
+            } => {
+                let info = CursorInfo::resolve(index, name, file, *line, *column, *role);
+                if let Some(symbol) = &info.best {
+                    self.jump = Some(super::Jump::definition(pane, symbol.start_line));
+                }
+                explain::place_explain_click(&mut self.panes, pane, info);
+                return true;
+            }
+            _ => return false,
+        }
+        self.interactions.reveal_panel = true;
+        true
+    }
+
+    pub(super) fn follow_link(&mut self, event: &ExplainEvent, state: &mut ExplainUiState) -> bool {
+        let (pane, line, span) = match event {
+            ExplainEvent::OpenReference {
+                pane,
+                line,
+                start,
+                end,
+                ..
+            } => (*pane, *line, (*start, *end)),
+            ExplainEvent::CycleEdge { pane, from, to } => {
+                let (index, _) = self.reviewed.source(*pane, "");
+                let sites = crate::symbols::sites_for_edge(index, from, to);
+                let cursor =
+                    &mut self.interactions.edges[usize::from(*pane == ExplainPane::Before)];
+                let Some(site) = call_path::advance_edge(cursor, from, to, &sites) else {
+                    return false;
+                };
+                (*pane, site.line, (site.start_col, site.end_col))
+            }
+            _ => return false,
+        };
+        self.jump = Some(super::Jump {
+            pane,
+            line,
+            span: Some(span),
+        });
+        state.expanded = false;
+        true
+    }
+}

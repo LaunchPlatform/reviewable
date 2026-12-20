@@ -98,6 +98,8 @@ pub(in crate::ui) fn hover_toolbar(
             name: hover.name.clone(),
             file: hover.file.clone(),
             line: hover.line,
+            column: hover.column,
+            role: hover.role,
             explain: hover.explain,
         }),
         Some(HoverToolbarEvent::References) => cmds.push(Cmd::References {

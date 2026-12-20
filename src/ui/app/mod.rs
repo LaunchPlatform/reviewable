@@ -495,57 +495,10 @@ impl super::ReviewApp {
         cmds.extend(right_cmds);
     }
 
-    /// Move the hover to the symbol's current row, or drop it when that row
-    /// has scrolled out of the pane. The stored screen rect is not reused.
-    fn place_hover(&mut self, path: Option<&str>) {
-        let Some((line, anchor, same_file)) = self.hover.as_ref().map(|hover| {
-            (
-                hover.line,
-                super::text_view::HoverAnchor {
-                    line: hover.line.unwrap_or(0),
-                    side: hover.side,
-                    start: hover.start,
-                    end: hover.end,
-                },
-                path.is_some_and(|path| path == hover.file),
-            )
-        }) else {
-            return;
-        };
-        let next = if same_file && line.is_some() {
-            self.code.viewport.and_then(|viewport| {
-                super::text_view::relocated_token(anchor, &self.code.geoms, viewport)
-            })
-        } else {
-            None
-        };
-        if let Some(token) = next {
-            if let Some(hover) = &mut self.hover {
-                hover.token = token;
-            }
-        } else {
-            self.hover = None;
-        }
-    }
-
     /// The same hover record the frame stores after a pointer hit in the code view.
     fn hover_hit_for(&self, hit: &super::IdentHit) -> super::text_view::HoverHit {
         let (calls, references) = self.toolbar_offers(hit);
-        super::text_view::HoverHit {
-            name: hit.name.clone(),
-            file: hit.file.clone(),
-            line: hit.line,
-            start: hit.start,
-            end: hit.end,
-            side: hit.side,
-            token: hit.token,
-            toolbar_ok: calls || references,
-            calls,
-            references,
-            column: hit.column,
-            role: hit.role,
-            explain: hit.explain,
-        }
+        hover_hit(hit, (calls, references))
     }
 
     /// Call path for a function. References for one resolved symbol.
@@ -558,17 +511,7 @@ impl super::ReviewApp {
             return (false, false);
         };
         let file = session.source_path(pane, &hit.file);
-        if let Some(text) = &hit.removed_line
-            && hit
-                .line
-                .is_none_or(|line| index.line_text(file, line) != Some(text.as_str()))
-        {
-            return (false, false);
-        }
-        (
-            index.shows_toolbar(&hit.name, file, hit.line, hit.column, hit.role),
-            index.offers_references(&hit.name, file, hit.line, hit.column, hit.role),
-        )
+        toolbar_offers(index, file, hit)
     }
 
     /// Occurrences of the settled hover, in the open file.
@@ -606,127 +549,273 @@ impl super::ReviewApp {
 
     /// Kept marks for the file that is open. Another file in the same repository keeps its pins.
     fn pin_washes(&self) -> Vec<super::PinWash> {
-        use super::explain::ExplainPane;
         let Some(session) = &self.session else {
             return Vec::new();
         };
         let Some(path) = session::selected_path(session) else {
             return Vec::new();
         };
-        let mut washes = Vec::new();
-        for pane in [ExplainPane::Current, ExplainPane::Before] {
-            let Some(index) = session.index_for(pane) else {
-                continue;
-            };
-            let file = session.source_path(pane, path);
-            for pin in &self.pins {
-                if pin.file != path && pin.file != file {
-                    continue;
-                }
-                let marks = index.marks_for_address(file, &pin.address);
-                if !marks.is_empty() {
-                    washes.push(super::PinWash {
-                        pane,
-                        color: pin.color,
-                        marks,
-                    });
-                }
-            }
-        }
-        washes
-    }
-
-    fn pin_symbol(&mut self, file: String, address: String, color: super::PinColor) {
-        if file.is_empty() || address.is_empty() {
-            return;
-        }
-        if let Some(pin) = self
-            .pins
-            .iter_mut()
-            .find(|pin| pin.file == file && pin.address == address)
-        {
-            pin.color = color;
-            return;
-        }
-        self.pins.push(super::SymbolPin {
-            file,
-            address,
-            color,
-        });
-    }
-
-    fn clear_symbol_pin(&mut self, file: &str, address: &str) {
-        self.pins
-            .retain(|pin| pin.file != file || pin.address != address);
+        pin_washes(&self.pins, path, |pane| {
+            Some((session.index_for(pane)?, session.source_path(pane, path)))
+        })
     }
 
     fn apply_menu(&mut self, cmds: &mut Vec<Cmd>) {
-        let Some(pick) = self.code.menu_pick.take() else {
-            return;
+        apply_menu(
+            &mut self.code,
+            &mut self.pins,
+            self.session.as_ref().map(|s| &s.center),
+            cmds,
+        );
+    }
+}
+
+/// Move the hover to the symbol's current row, or drop it when that row
+/// has scrolled out of the pane. The stored screen rect is not reused.
+pub(super) fn place_hover(
+    code: &CodeState,
+    current: &mut Option<super::Hover>,
+    path: Option<&str>,
+) {
+    let Some((line, anchor, same_file)) = current.as_ref().map(|hover| {
+        (
+            hover.line,
+            super::text_view::HoverAnchor {
+                line: hover.line.unwrap_or(0),
+                side: hover.side,
+                start: hover.start,
+                end: hover.end,
+            },
+            path.is_some_and(|path| path == hover.file),
+        )
+    }) else {
+        return;
+    };
+    let next = if same_file && line.is_some() {
+        code.viewport
+            .and_then(|viewport| super::text_view::relocated_token(anchor, &code.geoms, viewport))
+    } else {
+        None
+    };
+    if let Some(token) = next {
+        if let Some(hover) = current {
+            hover.token = token;
+        }
+    } else {
+        *current = None;
+    }
+}
+
+pub(super) fn hover_hit(
+    hit: &super::IdentHit,
+    (calls, references): (bool, bool),
+) -> super::text_view::HoverHit {
+    super::text_view::HoverHit {
+        name: hit.name.clone(),
+        file: hit.file.clone(),
+        line: hit.line,
+        start: hit.start,
+        end: hit.end,
+        side: hit.side,
+        token: hit.token,
+        toolbar_ok: calls || references,
+        calls,
+        references,
+        column: hit.column,
+        role: hit.role,
+        explain: hit.explain,
+    }
+}
+
+pub(super) fn toolbar_offers(
+    index: &crate::symbols::SymbolIndex,
+    file: &str,
+    hit: &super::IdentHit,
+) -> (bool, bool) {
+    if let Some(text) = &hit.removed_line
+        && hit
+            .line
+            .is_none_or(|line| index.line_text(file, line) != Some(text.as_str()))
+    {
+        return (false, false);
+    }
+    (
+        index.shows_toolbar(&hit.name, file, hit.line, hit.column, hit.role),
+        index.offers_references(&hit.name, file, hit.line, hit.column, hit.role),
+    )
+}
+
+pub(super) fn update_hover_toolbar(
+    ui: &egui::Ui,
+    code: &CodeState,
+    current: &mut Option<super::Hover>,
+    pointer: Option<egui::Pos2>,
+    hover_hit: Option<super::text_view::HoverHit>,
+    drag: super::text_view::DragState,
+    cmds: &mut Vec<Cmd>,
+) {
+    // A scroll with no pointer move still follows the symbol. A different
+    // name inside the gap does not replace it. Leaving the region closes
+    // the toolbar only once the pane has settled. A binding offers References.
+    // The hover still stays while the pointer is on that name, so its other
+    // occurrences stay marked.
+    let scroll = if code.frame.scrolled {
+        super::text_view::ScrollActivity::Scrolled
+    } else {
+        super::text_view::ScrollActivity::Steady
+    };
+    *current = super::text_view::settle_hover(current.take(), pointer, hover_hit, drag, scroll);
+    let toolbar = if matches!(drag, super::text_view::DragState::Dragging)
+        || current.as_ref().is_some_and(|hover| !hover.toolbar)
+    {
+        None
+    } else {
+        events::hover_toolbar(ui, current.as_ref(), cmds)
+    };
+    *current = super::text_view::finish_hover(current.take(), pointer, toolbar, scroll);
+    if let Some(hover) = current.as_ref() {
+        let state = if hover.toolbar {
+            super::text_view::ToolbarState::Open
+        } else {
+            super::text_view::ToolbarState::Closed
         };
-        match pick {
-            MenuPick::CallPath {
-                name,
-                file,
-                line,
-                explain,
-            } => {
-                cmds.push(Cmd::CallPath {
-                    name,
-                    file,
-                    line,
-                    explain,
+        if super::text_view::toolbar_underline_name(Some(&hover.name), state).is_some() {
+            let segment = super::text_view::anchored_underline(hover.token);
+            ui.painter().line_segment(
+                segment,
+                egui::Stroke::new(1.0, ui.visuals().hyperlink_color),
+            );
+        }
+    }
+}
+
+pub(super) fn pin_washes<'a>(
+    pins: &[super::SymbolPin],
+    path: &str,
+    source: impl Fn(super::explain::ExplainPane) -> Option<(&'a crate::symbols::SymbolIndex, &'a str)>,
+) -> Vec<super::PinWash> {
+    use super::explain::ExplainPane;
+    let mut washes = Vec::new();
+    for pane in [ExplainPane::Current, ExplainPane::Before] {
+        let Some((index, file)) = source(pane) else {
+            continue;
+        };
+        for pin in pins {
+            if pin.file != path && pin.file != file {
+                continue;
+            }
+            let marks = index.marks_for_address(file, &pin.address);
+            if !marks.is_empty() {
+                washes.push(super::PinWash {
+                    pane,
+                    color: pin.color,
+                    marks,
                 });
             }
-            MenuPick::References {
+        }
+    }
+    washes
+}
+
+fn pin_symbol(
+    pins: &mut Vec<super::SymbolPin>,
+    file: String,
+    address: String,
+    color: super::PinColor,
+) {
+    if file.is_empty() || address.is_empty() {
+        return;
+    }
+    if let Some(pin) = pins
+        .iter_mut()
+        .find(|pin| pin.file == file && pin.address == address)
+    {
+        pin.color = color;
+        return;
+    }
+    pins.push(super::SymbolPin {
+        file,
+        address,
+        color,
+    });
+}
+
+fn clear_symbol_pin(pins: &mut Vec<super::SymbolPin>, file: &str, address: &str) {
+    pins.retain(|pin| pin.file != file || pin.address != address);
+}
+
+pub(super) fn apply_menu(
+    code: &mut CodeState,
+    pins: &mut Vec<super::SymbolPin>,
+    center: Option<&Center>,
+    cmds: &mut Vec<Cmd>,
+) {
+    let Some(pick) = code.menu_pick.take() else {
+        return;
+    };
+    match pick {
+        MenuPick::CallPath {
+            name,
+            file,
+            line,
+            column,
+            role,
+            explain,
+        } => {
+            cmds.push(Cmd::CallPath {
                 name,
                 file,
                 line,
                 column,
                 role,
                 explain,
-            } => {
-                cmds.push(Cmd::References {
-                    name,
-                    file,
-                    line,
-                    column,
-                    role,
-                    explain,
-                });
-            }
-            MenuPick::Open {
+            });
+        }
+        MenuPick::References {
+            name,
+            file,
+            line,
+            column,
+            role,
+            explain,
+        } => {
+            cmds.push(Cmd::References {
                 name,
                 file,
                 line,
                 column,
+                role,
+                explain,
+            });
+        }
+        MenuPick::Open {
+            name,
+            file,
+            line,
+            column,
+            new_tab,
+            role,
+            explain,
+        } => {
+            let from_diff = matches!(center, Some(Center::Diff { .. }));
+            cmds.push(Cmd::Goto {
+                name,
+                file,
+                line,
+                column,
+                from_diff,
                 new_tab,
                 role,
                 explain,
-            } => {
-                let from_diff = self
-                    .session
-                    .as_ref()
-                    .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
-                cmds.push(Cmd::Goto {
-                    name,
-                    file,
-                    line,
-                    column,
-                    from_diff,
-                    new_tab,
-                    role,
-                    explain,
-                });
-            }
-            MenuPick::Pin {
-                file,
-                address,
-                color,
-            } => self.pin_symbol(file, address, color),
-            MenuPick::ClearPin { file, address } => self.clear_symbol_pin(&file, &address),
-            MenuPick::ClearPins => self.pins.clear(),
+            });
         }
+        MenuPick::Pin {
+            file,
+            address,
+            color,
+        } => pin_symbol(pins, file, address, color),
+        MenuPick::ClearPin { file, address } => clear_symbol_pin(pins, &file, &address),
+        MenuPick::ClearPins => pins.clear(),
     }
 }
 
@@ -1121,6 +1210,9 @@ impl super::ReviewApp {
             self.tabs.active().view.kind,
             crate::shell::ViewKind::PullDiff(n) if self.pulls.number() == Some(n)
         ) && self.pulls.review_document().is_some();
+        if reviewing_file && self.pulls.take_explain_request() {
+            self.explain_ui.open = true;
+        }
         let explain = if page.is_some() && !reviewing_file {
             layout::ExplainColumn::Collapsed
         } else {
@@ -1447,7 +1539,7 @@ impl super::ReviewApp {
             self.find.focus_side(selection.side);
         }
         self.finish_frame_selection(ui.ctx());
-        self.place_hover(open_path);
+        place_hover(&self.code, &mut self.hover, open_path);
         let dragging = self
             .code
             .selection
@@ -1488,55 +1580,19 @@ impl super::ReviewApp {
         } else {
             super::text_view::DragState::Idle
         };
-        self.update_hover_toolbar(ui, pointer, hit, drag, cmds);
+        let hover_hit = hit.map(|hit| self.hover_hit_for(hit));
+        update_hover_toolbar(
+            ui,
+            &self.code,
+            &mut self.hover,
+            pointer,
+            hover_hit,
+            drag,
+            cmds,
+        );
         self.copy_selection(ui.ctx());
         if dragging {
             ui.ctx().request_repaint();
-        }
-    }
-
-    fn update_hover_toolbar(
-        &mut self,
-        ui: &mut egui::Ui,
-        pointer: Option<egui::Pos2>,
-        hit: Option<&super::IdentHit>,
-        drag: super::text_view::DragState,
-        cmds: &mut Vec<Cmd>,
-    ) {
-        let hover_hit = hit.map(|hit| self.hover_hit_for(hit));
-        // A scroll with no pointer move still follows the symbol. A different
-        // name inside the gap does not replace it. Leaving the region closes
-        // the toolbar only once the pane has settled. A binding offers References.
-        // The hover still stays while the pointer is on that name, so its other
-        // occurrences stay marked.
-        let scroll = if self.code.frame.scrolled {
-            super::text_view::ScrollActivity::Scrolled
-        } else {
-            super::text_view::ScrollActivity::Steady
-        };
-        self.hover =
-            super::text_view::settle_hover(self.hover.take(), pointer, hover_hit, drag, scroll);
-        let toolbar = if matches!(drag, super::text_view::DragState::Dragging)
-            || self.hover.as_ref().is_some_and(|hover| !hover.toolbar)
-        {
-            None
-        } else {
-            events::hover_toolbar(ui, self.hover.as_ref(), cmds)
-        };
-        self.hover = super::text_view::finish_hover(self.hover.take(), pointer, toolbar, scroll);
-        if let Some(hover) = &self.hover {
-            let state = if hover.toolbar {
-                super::text_view::ToolbarState::Open
-            } else {
-                super::text_view::ToolbarState::Closed
-            };
-            if super::text_view::toolbar_underline_name(Some(&hover.name), state).is_some() {
-                let segment = super::text_view::anchored_underline(hover.token);
-                ui.painter().line_segment(
-                    segment,
-                    egui::Stroke::new(1.0, ui.visuals().hyperlink_color),
-                );
-            }
         }
     }
 

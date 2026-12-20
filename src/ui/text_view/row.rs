@@ -509,7 +509,7 @@ fn inspect_span_ident(
     };
     let activation = span_activation(env.pointer, definition);
     let column = span.nav_line.map(|_| byte);
-    if response.secondary_clicked() && env.chrome != super::CenterChrome::Patch {
+    if response.secondary_clicked() {
         env.code.menu_ident = Some(MenuIdent {
             view_key: env.code.view_key.clone(),
             name: name.clone(),
@@ -577,6 +577,8 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
                     name: ident.name.clone(),
                     file: ident.file.clone(),
                     line: ident.line,
+                    column: ident.column,
+                    role: ident.role,
                     explain: ident.explain,
                 });
                 ui.close();
@@ -604,7 +606,7 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
                 });
                 ui.close();
             }
-            if ui.button("Open in new tab").clicked() {
+            if env.chrome != super::CenterChrome::Patch && ui.button("Open in new tab").clicked() {
                 env.code.menu_pick = Some(MenuPick::Open {
                     name: ident.name.clone(),
                     file: ident.file.clone(),
