@@ -18,12 +18,17 @@ Makes code review so enjoyable, you'll beg for more.
 - **Minimap.** On a long file the change is a small mark. Click it to jump there.
 - **User Settings.** Choose a theme, adjust interface and code fonts, and show or hide the Zen navigation map. Open Settings from the toolbar or press Ctrl+, (Cmd+, on macOS). Ctrl/Cmd-click or middle-click Settings to open it in a new tab.
 - **GitHub.** [Connect your GitHub account](docs/github.md) and see which repositories you have granted access to. Local review works without signing in.
+- **Pull Requests.** Review GitHub pull requests, commits, changed files, checks and discussion. Use **Prev hunk** and **Next hunk** to cross file boundaries in either Pull Requests or Git.
+
+The GitHub connection page currently provides metadata access. Pull request operations use a separate login and check the GitHub.com remote (preferring `origin`) through the [GitHub CLI](https://cli.github.com/). Run `gh auth login --hostname github.com --web` and choose **Refresh** in Pull Requests. The list shows up to 100 open PRs. Select **Git** for local review without signing in.
+
+In Zen, J/K move between pull requests. L enters the changes, J/K move between hunks and H returns to the overview. **Comment on GitHub** posts to the PR. **Merge pull request** asks for confirmation and checks the reviewed head SHA.
 
 ## Coming soon
 
 - **Explain code.** Deeper help for a selection. Coming soon.
 - **A language model for Ask question, Wait what, and custom skills.** The composer tabs are in the app. They store a note on this machine. Calling a model is coming soon.
-- **GitHub pull requests, GitLab, and Amendable.** Pull request reviews and merges are planned.
+- **GitLab and Amendable.** Support for additional forges is planned.
 
 This build does not call a language model. Call path and go to definition match identifier names. They are not typechecked. Notes stay on this machine.
 

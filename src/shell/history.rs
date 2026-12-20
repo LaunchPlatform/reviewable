@@ -5,29 +5,32 @@ pub(crate) enum InternalPage {
     Cli,
     Settings,
     GitHub,
+    PullRequest(u64),
 }
 
 impl InternalPage {
-    pub(crate) fn address(self) -> &'static str {
+    pub(crate) fn address(self) -> String {
         match self {
-            Self::Cli => "reviewable://cli",
-            Self::Settings => "reviewable://settings",
-            Self::GitHub => "reviewable://settings/github",
+            Self::Cli => "reviewable://cli".into(),
+            Self::Settings => "reviewable://settings".into(),
+            Self::GitHub => "reviewable://settings/github".into(),
+            Self::PullRequest(n) => format!("reviewable://pull/{n}"),
         }
     }
 
-    pub(crate) fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> String {
         match self {
-            Self::Cli => "Shell command (revw)",
-            Self::Settings => "User Settings",
-            Self::GitHub => "GitHub connection",
+            Self::Cli => "Shell command (revw)".into(),
+            Self::Settings => "User Settings".into(),
+            Self::GitHub => "GitHub connection".into(),
+            Self::PullRequest(n) => format!("Pull request #{n}"),
         }
     }
 
     pub(crate) fn snapshot(self) -> ViewSnapshot {
         ViewSnapshot {
             kind: ViewKind::Internal(self),
-            address: self.address().to_owned(),
+            address: self.address(),
             ..ViewSnapshot::blank()
         }
     }
@@ -158,7 +161,7 @@ impl TabHistory {
 /// Label for one history row: the symbol when the snapshot has one, then the file and line.
 pub(crate) fn history_label(view: &ViewSnapshot) -> String {
     if let ViewKind::Internal(page) = view.kind {
-        return page.title().to_owned();
+        return page.title();
     }
     if view.kind == ViewKind::None || view.path.is_empty() {
         return "New tab".to_owned();
@@ -359,7 +362,7 @@ pub(crate) fn tab_label(view: &ViewSnapshot) -> String {
         .filter(|name| !name.is_empty())
         .unwrap_or("New tab");
     match view.kind {
-        ViewKind::Internal(page) => page.title().to_owned(),
+        ViewKind::Internal(page) => page.title(),
         ViewKind::Diff => format!("{name} diff"),
         ViewKind::File => name.to_owned(),
         ViewKind::None => "New tab".to_owned(),

@@ -234,6 +234,7 @@ pub(in crate::ui) struct CommitsProps<'a> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) enum CommitsEvent {
+    StepHunk(super::nav::NavKey),
     SelectBranch(String),
     Refresh,
     Pull,
@@ -301,6 +302,22 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CommitsProps<'_>) -> Option
         show_commit_list(ui, props, &mut event);
     });
 
+    if let Some(ratio) = split_handle(ui, area, divider, props.split_ratio) {
+        event = Some(CommitsEvent::SplitRatio(ratio));
+    }
+    super::kit::column_ui(ui, lower, "git-lower", |ui| {
+        show_changes_pane(ui, props, &mut event);
+    });
+    ui.advance_cursor_after_rect(area);
+    event
+}
+
+pub(super) fn split_handle(
+    ui: &mut egui::Ui,
+    area: egui::Rect,
+    divider: egui::Rect,
+    ratio: f32,
+) -> Option<f32> {
     let divider_hovered = ui.rect_contains_pointer(divider);
     let stroke = if divider_hovered {
         ui.visuals().widgets.hovered.bg_stroke
@@ -330,19 +347,9 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CommitsProps<'_>) -> Option
         divider,
         egui::CursorIcon::ResizeVertical,
     ) {
-        event = Some(CommitsEvent::SplitRatio(dragged_split_ratio(
-            area,
-            pos.y,
-            props.split_ratio,
-        )));
+        return Some(dragged_split_ratio(area, pos.y, ratio));
     }
-
-    super::kit::column_ui(ui, lower, "git-lower", |ui| {
-        show_changes_pane(ui, props, &mut event);
-    });
-
-    ui.advance_cursor_after_rect(area);
-    event
+    None
 }
 
 fn show_branch_header(
@@ -506,6 +513,42 @@ fn show_hint_line(ui: &mut egui::Ui) {
     );
 }
 
+pub(super) fn hunk_buttons(
+    ui: &mut egui::Ui,
+    changes: &[ChangedFile],
+    counter: Option<(usize, usize)>,
+) -> Option<super::nav::NavKey> {
+    use super::nav::NavKey;
+    let mut step = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.;
+        ui.spacing_mut().button_padding.x = 4.;
+        let enabled = !changes.is_empty();
+        if ui
+            .add_enabled(
+                enabled && counter.is_none_or(|(n, _)| n > 1),
+                egui::Button::new("↑ Prev hunk"),
+            )
+            .clicked()
+        {
+            step = Some(NavKey::K);
+        }
+        if let Some((n, total)) = counter {
+            ui.weak(format!("{n}/{total}"));
+        }
+        if ui
+            .add_enabled(
+                enabled && counter.is_none_or(|(n, total)| n < total),
+                egui::Button::new("Next hunk ↓"),
+            )
+            .clicked()
+        {
+            step = Some(NavKey::J);
+        }
+    });
+    step
+}
+
 fn show_changes_pane(
     ui: &mut egui::Ui,
     props: &CommitsProps<'_>,
@@ -553,6 +596,9 @@ fn show_changes_pane(
     });
 
     paint_single_line_weak(ui, &subtitle);
+    if let Some(key) = hunk_buttons(ui, props.changes, None) {
+        *event = Some(CommitsEvent::StepHunk(key));
+    }
     ui.add_space(2.0);
 
     egui::ScrollArea::vertical()
@@ -634,7 +680,7 @@ fn append_changes_stat(
 /// Paints `Changed files (N)` plus the total `+added −removed` for those files.
 ///
 /// The counts stay visible when the pane is narrow: the label ellipsizes first.
-fn paint_changes_heading(
+pub(super) fn paint_changes_heading(
     ui: &egui::Ui,
     rect: egui::Rect,
     changes: &[ChangedFile],

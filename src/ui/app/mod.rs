@@ -104,7 +104,8 @@ impl super::ReviewApp {
             path_input,
             session: None,
             error: None,
-            side_tab: SideTab::Git,
+            side_tab: SideTab::Pulls,
+            pulls: super::pulls::State::default(),
             diff_mode: DiffMode::Unified,
             explain_ui: super::explain::ExplainUiState::default(),
             path_edit_id: None,
@@ -1147,6 +1148,7 @@ impl super::ReviewApp {
                     ui,
                     self.side_tab,
                     self.git_split_ratio,
+                    &self.pulls,
                     self.session.as_ref(),
                     &self.global_search,
                     cmds,
@@ -1609,6 +1611,31 @@ impl super::ReviewApp {
         let _ = self.repaint_ctx.set(ctx.clone());
         self.poll_deferred_nav_load(ctx);
         self.poll_open(ctx);
+        if let Some(session) = &self.session {
+            let page = self.internal_page();
+            let initial = self.pulls.poll(ctx, &session.root);
+            if let Some(crate::shell::InternalPage::PullRequest(n)) = page {
+                self.pulls.restore(n, ctx, &session.root);
+            } else if initial
+                && page.is_none()
+                && self.side_tab == SideTab::Pulls
+                && self.view_wait.is_none()
+            {
+                self.apply(Cmd::PullRequest(super::pulls::Event::Open(0)));
+            } else if self.pulls.visible()
+                && !self.tabs.tabs().iter().any(|tab| {
+                    matches!(
+                        tab.view.kind,
+                        crate::shell::ViewKind::Internal(crate::shell::InternalPage::PullRequest(
+                            _
+                        ))
+                    )
+                })
+            {
+                self.pulls
+                    .handle(super::pulls::Event::Close, ctx, &session.root);
+            }
+        }
         self.poll_picker(ctx);
         self.poll_trust(ctx);
         self.poll_view(ctx);

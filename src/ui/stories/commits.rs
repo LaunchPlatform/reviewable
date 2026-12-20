@@ -226,7 +226,10 @@ impl StoryState for Fixture {
                 self.current_branch = branch;
                 self.selection = CommitSelection::None;
             }
-            CommitsEvent::Refresh | CommitsEvent::Pull | CommitsEvent::Fetch => {}
+            CommitsEvent::StepHunk(_)
+            | CommitsEvent::Refresh
+            | CommitsEvent::Pull
+            | CommitsEvent::Fetch => {}
             CommitsEvent::ClickCommit { oid, click } => {
                 self.selection =
                     std::mem::take(&mut self.selection).select(&oid, click, &self.commits, None);

@@ -676,6 +676,9 @@ impl crate::ui::ReviewApp {
         match self.nav_mode {
             NavMode::Off => {
                 self.nav_mode = NavMode::Zen;
+                if self.pulls.unavailable() {
+                    self.side_tab = crate::ui::SideTab::Pulls;
+                }
                 if let Some(session) = &self.session
                     && session.highlight_line.is_some()
                 {
@@ -946,7 +949,7 @@ impl crate::ui::ReviewApp {
             return;
         }
 
-        if self.internal_page().is_some() {
+        if self.internal_page().is_some() && !self.pull_navigation() {
             if ctx.input_mut(|input| {
                 input.modifiers.is_none() && input.consume_key(egui::Modifiers::NONE, egui::Key::F)
             }) {
@@ -963,7 +966,7 @@ impl crate::ui::ReviewApp {
 
         let now = ctx.input(|input| input.time);
         let shortcut_ctx = ZenShortcutContext {
-            hud_active: self.nav.opacity(now) > 0.01,
+            hud_active: self.pull_navigation() || self.nav.opacity(now) > 0.01,
             in_list: self.nav.level() != NavLevel::Project,
             in_selection: self.nav.level() == NavLevel::Selection,
             has_visual: self.nav.visual_line_range().is_some()
@@ -996,7 +999,30 @@ impl crate::ui::ReviewApp {
             });
             found
         });
-        cmds.extend(captured);
+        if self.pull_navigation() {
+            for cmd in captured {
+                match cmd {
+                    Cmd::NavKey(key) => {
+                        if let Some(event) = self.pulls.zen(key) {
+                            cmds.push(Cmd::PullRequest(event));
+                        }
+                    }
+                    Cmd::ToggleZenFullscreen => cmds.push(Cmd::ToggleZenFullscreen),
+                    _ => {}
+                }
+            }
+        } else {
+            cmds.extend(captured);
+        }
+    }
+
+    fn pull_navigation(&self) -> bool {
+        matches!(
+            self.internal_page(),
+            Some(crate::shell::InternalPage::PullRequest(_))
+        ) || (self.internal_page().is_none()
+            && self.side_tab == crate::ui::SideTab::Pulls
+            && self.pulls.started())
     }
 
     /// Starts a compare or a file open for the selected row.
@@ -1059,6 +1085,24 @@ impl crate::ui::ReviewApp {
                     self.apply_pending_file_landing(pending);
                 }
             }
+        }
+    }
+
+    /// The keyboard HUD previews the first hunk before any explicit jump.
+    /// The sidebar starts at that first hunk and then follows the same path as J/K.
+    pub(super) fn step_changed_hunk(&mut self, key: NavKey) {
+        let side = self.session.as_ref().and_then(|s| s.highlight_side);
+        self.nav_sync_hunk(side);
+        if key == NavKey::J
+            && self.hunk_index.is_none()
+            && self.hunk_at == 0
+            && self.view_wait.is_none()
+            && self.deferred_nav.is_none()
+            && matches!(self.session.as_ref().map(|s|&s.center),Some(Center::Diff{cache,..}) if !cache.hunk_marks.is_empty())
+        {
+            self.reveal_hunk_index(0);
+        } else {
+            self.apply_nav_key(key, self.frame_time);
         }
     }
 
@@ -1165,6 +1209,9 @@ impl crate::ui::ReviewApp {
         if self.internal_page().is_some()
             || !zen_map_allowed(self.nav_mode, self.preferences.zen_hud())
         {
+            return;
+        }
+        if self.pull_navigation() {
             return;
         }
         let now = ui.ctx().input(|input| input.time);
@@ -4156,6 +4203,19 @@ mod tests {
                 }
             }
             _ => {}
+        }
+    }
+
+    #[test]
+    fn sidebar_hunk_clicks_start_at_first_edit_and_keep_zen_off() {
+        let mut app = diff_test_app("@@ -1,3 +1,3 @@\n-one\n+two\n context\n-old\n+new\n");
+        app.nav_mode = NavMode::Off;
+        app.hunk_at = 0;
+        app.hunk_index = None;
+        for (key, index) in [(NavKey::J, 0), (NavKey::J, 1), (NavKey::K, 0)] {
+            app.apply(Cmd::StepHunk(key));
+            assert_eq!(app.hunk_index, Some(index));
+            assert_eq!(app.nav_mode, NavMode::Off);
         }
     }
 

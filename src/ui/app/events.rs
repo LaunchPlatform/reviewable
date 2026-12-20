@@ -287,11 +287,13 @@ pub(in crate::ui) fn sidebar(
     ui: &mut egui::Ui,
     tab: SideTab,
     git_split_ratio: f32,
+    pulls: &crate::ui::pulls::State,
     session: Option<&Session>,
     search: &GlobalSearchState,
     cmds: &mut Vec<Cmd>,
 ) -> SidebarFocus {
     let props = SidebarProps {
+        pulls,
         tab,
         git_split_ratio,
         repo: session.map(|session| SidebarRepo {
@@ -354,8 +356,16 @@ pub(in crate::ui) fn sidebar(
     }
 }
 
+pub(super) fn pull_page(ui: &mut egui::Ui, state: &crate::ui::pulls::State, cmds: &mut Vec<Cmd>) {
+    if let Some(event) = crate::ui::pulls::page(ui, state) {
+        cmds.push(Cmd::PullRequest(event));
+    }
+}
+
 fn sidebar_event_to_cmd(event: SidebarEvent) -> Cmd {
     match event {
+        SidebarEvent::StepHunk(key) => Cmd::StepHunk(key),
+        SidebarEvent::PullRequest(event) => Cmd::PullRequest(event),
         SidebarEvent::Tab(tab) => Cmd::SideTab(tab),
         SidebarEvent::Change { path, command } => {
             let modifiers = if command {
@@ -834,6 +844,15 @@ pub(super) fn internal_page(
     match page {
         crate::shell::InternalPage::Cli => cli_install(ui, app, cmds),
         crate::shell::InternalPage::Settings => settings_page(ui, &app.preferences, cmds),
+        crate::shell::InternalPage::PullRequest(n) => {
+            if app.pulls.number() == Some(n) {
+                pull_page(ui, &app.pulls, cmds);
+            } else {
+                ui.label(format!(
+                    "Pull request #{n} is unavailable. Refresh the Pull Requests list."
+                ));
+            }
+        }
         crate::shell::InternalPage::GitHub => {
             if let Some(event) = crate::ui::github::show(ui, &app.github.view) {
                 cmds.push(Cmd::Github(event));

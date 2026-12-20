@@ -145,6 +145,7 @@ impl StoryState for Fixture {
         });
         ui.separator();
         let props = SidebarProps {
+            pulls: &crate::ui::pulls::State::default(),
             tab: self.tab,
             git_split_ratio: self.git_split_ratio,
             repo: self.repo.as_ref().map(|(changes, tree)| SidebarRepo {
@@ -196,7 +197,9 @@ impl StoryState for Fixture {
                     self.review = branch;
                     self.commit_selection = CommitSelection::None;
                 }
-                SidebarEvent::Refresh
+                SidebarEvent::StepHunk(_)
+                | SidebarEvent::PullRequest(_)
+                | SidebarEvent::Refresh
                 | SidebarEvent::Pull
                 | SidebarEvent::Fetch
                 | SidebarEvent::LoadMoreCommits => {}

@@ -116,3 +116,4 @@ thiserror = "2"
 tree-sitter = "0.27"
 tree-sitter-rust = "0.24"
 reviewable-model = { path = "reviewable-model" }
+pulldown-cmark = { version = "0.13", default-features = false }

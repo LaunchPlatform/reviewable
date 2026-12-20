@@ -1,0 +1,448 @@
+//! Pull request workspace. Its remote patches never replace the local Git session.
+mod github;
+mod markdown;
+mod view;
+
+use super::nav::NavKey;
+use super::worker::Worker;
+use crate::diff::{DiffLine, LineKind};
+use crate::git::ChangedFile;
+use github::{Details, Failure, Request, Response};
+use markdown::Markdown;
+use std::collections::HashSet;
+use std::path::Path;
+pub(super) use view::{column, page};
+
+#[derive(Default)]
+struct Pull {
+    number: u64,
+    title: String,
+    author: String,
+    base: String,
+    branch: String,
+    head: String,
+    draft: bool,
+    commits: Vec<(String, String)>,
+}
+
+#[derive(Default)]
+struct Changes {
+    files: Vec<ChangedFile>,
+    patches: Vec<Vec<DiffLine>>,
+    hunks: Vec<(usize, usize)>,
+}
+
+impl Changes {
+    fn add_patch(&mut self, patch: &str) {
+        let lines = crate::diff::parse_unified(patch).lines;
+        let mut editing = false;
+        for (row, line) in lines.iter().enumerate() {
+            let edit = matches!(line.kind, LineKind::Added | LineKind::Removed);
+            if edit && (!editing || line.hunk_break) {
+                self.hunks.push((self.patches.len(), row));
+            }
+            editing = edit;
+        }
+        self.patches.push(lines);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Tab {
+    #[default]
+    Overview,
+    Commits,
+    Checks,
+    Discussion,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Event {
+    Refresh,
+    Connect,
+    Expand(u64),
+    Open(usize),
+    OpenTab(usize),
+    Commit(usize, usize),
+    File(usize),
+    Step(NavKey),
+    Tab(Tab),
+    Confirm,
+    Cancel,
+    Merge,
+    Edit(String),
+    Comment,
+    Close,
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    repo: String,
+    list: Vec<Pull>,
+    expanded: HashSet<u64>,
+    selected: Option<usize>,
+    details: Option<Box<Details>>,
+    commit: Option<(usize, Changes)>,
+    file: Option<usize>,
+    hunk: Option<usize>,
+    scroll: std::cell::Cell<Option<usize>>,
+    tab: Tab,
+    worker: Option<Worker<Result<Response, Failure>>>,
+    error: Option<Failure>,
+    writing: bool,
+    confirm: bool,
+    connect: bool,
+    draft: String,
+    generation: u64,
+    started: Option<std::time::Instant>,
+}
+
+impl State {
+    fn progress_visible(&self) -> bool {
+        self.worker.is_some()
+            && self
+                .started
+                .is_some_and(|start| start.elapsed() >= super::app::PROGRESS_SHOW_DELAY)
+    }
+
+    pub(super) fn zen(&self, key: NavKey) -> Option<Event> {
+        match key {
+            NavKey::Enter if self.unavailable() => Some(
+                if matches!(self.error, Some(Failure::SignIn)) && !self.connect {
+                    Event::Connect
+                } else {
+                    Event::Refresh
+                },
+            ),
+            NavKey::J | NavKey::K if self.file.is_some() => Some(Event::Step(key)),
+            NavKey::H | NavKey::Escape if self.file.is_some() => Some(Event::Tab(Tab::Overview)),
+            NavKey::L | NavKey::Enter if self.visible() => Some(Event::Step(NavKey::J)),
+            NavKey::J => Some(Event::Open(self.selected.map_or(0, |i| i + 1))),
+            NavKey::K => self.selected?.checked_sub(1).map(Event::Open),
+            _ => None,
+        }
+    }
+
+    pub(super) fn number(&self) -> Option<u64> {
+        Some(self.current()?.number)
+    }
+    pub(super) fn restore(&mut self, n: u64, ctx: &egui::Context, root: &Path) {
+        if self.number() != Some(n)
+            && let Some(i) = self.list.iter().position(|p| p.number == n)
+        {
+            self.handle(Event::Open(i), ctx, root);
+        }
+    }
+    pub(super) fn visible(&self) -> bool {
+        self.selected.is_some()
+    }
+    pub(super) fn started(&self) -> bool {
+        self.generation > 0
+    }
+    pub(super) fn unavailable(&self) -> bool {
+        self.repo.is_empty()
+    }
+    fn current(&self) -> Option<&Pull> {
+        self.list.get(self.selected?)
+    }
+    fn changes(&self) -> Option<&Changes> {
+        if let Some((_, c)) = &self.commit {
+            return Some(c);
+        }
+        Some(&self.details.as_ref()?.changes)
+    }
+
+    fn step(&mut self, key: NavKey) {
+        let Some(changes) = self.changes() else {
+            return;
+        };
+        let next = match (key, self.hunk) {
+            (NavKey::J, Some(i)) => Some(i + 1),
+            (NavKey::K, Some(i)) => i.checked_sub(1),
+            (NavKey::J, None) => changes
+                .hunks
+                .iter()
+                .position(|&(f, _)| self.file.is_none_or(|file| f >= file)),
+            (NavKey::K, None) => changes
+                .hunks
+                .iter()
+                .rposition(|&(f, _)| self.file.is_some_and(|file| f < file)),
+            _ => None,
+        };
+        if let Some(i) = next
+            && let Some(&(file, row)) = changes.hunks.get(i)
+        {
+            self.file = Some(file);
+            self.hunk = Some(i);
+            self.scroll.set(Some(row));
+        }
+    }
+
+    fn select_file(&mut self, i: usize) {
+        self.hunk = self
+            .changes()
+            .and_then(|c| c.hunks.iter().position(|&(f, _)| f == i));
+        self.file = Some(i);
+        self.scroll.set(Some(0));
+    }
+
+    fn start(&mut self, ctx: &egui::Context, request: Request) {
+        self.error = None;
+        self.generation += 1;
+        self.started = Some(std::time::Instant::now());
+        ctx.request_repaint_after(super::app::PROGRESS_SHOW_DELAY);
+        self.writing = matches!(request, Request::Merge(..) | Request::Comment(..));
+        // Replacing the worker drops its receiver and cancels the old generation.
+        self.worker = match Worker::start("pull-request", ctx.clone(), move |cancel| {
+            github::execute(request, cancel)
+        }) {
+            Ok(worker) => Some(worker),
+            Err(err) => {
+                self.writing = false;
+                self.error = Some(Failure::Message(err.to_string()));
+                None
+            }
+        };
+    }
+
+    pub(super) fn poll(&mut self, ctx: &egui::Context, root: &Path) -> bool {
+        let Some(reply) = Worker::poll(&mut self.worker) else {
+            return false;
+        };
+        self.writing = false;
+        match reply.unwrap_or_else(|_| Err(Failure::Message("GitHub worker stopped.".into()))) {
+            Err(error) => self.error = Some(error),
+            Ok(Response::List(repo, list)) => {
+                self.repo = repo;
+                self.list = list;
+                return !self.list.is_empty();
+            }
+            Ok(Response::Details(details)) => self.details = Some(details),
+            Ok(Response::Commit(changes)) => {
+                if let Some((_, c)) = &mut self.commit {
+                    *c = changes;
+                    if !c.files.is_empty() {
+                        self.select_file(0);
+                    }
+                }
+            }
+            Ok(Response::Merged) => self.handle(Event::Refresh, ctx, root),
+            Ok(Response::Commented(body)) => {
+                self.draft.clear();
+                if let Some(details) = &mut self.details {
+                    details.comments.push(("You".into(), body));
+                }
+            }
+        }
+        false
+    }
+
+    fn reset_page(&mut self) {
+        self.commit = None;
+        self.file = None;
+        self.hunk = None;
+        self.confirm = false;
+        self.scroll.set(None);
+    }
+
+    pub(super) fn handle(&mut self, event: Event, ctx: &egui::Context, root: &Path) {
+        if self.writing {
+            return;
+        }
+        match event {
+            Event::Refresh => {
+                *self = Self {
+                    generation: self.generation,
+                    ..Self::default()
+                };
+                self.start(ctx, Request::List(root.to_owned()));
+            }
+            Event::Connect => self.connect = true,
+            Event::Expand(n) => {
+                if !self.expanded.insert(n) {
+                    self.expanded.remove(&n);
+                }
+            }
+            Event::Open(i) | Event::OpenTab(i) => {
+                let Some(p) = self.list.get(i) else {
+                    return;
+                };
+                let n = p.number;
+                if self.selected != Some(i) {
+                    self.draft.clear();
+                }
+                self.reset_page();
+                self.selected = Some(i);
+                self.details = None;
+                self.tab = Tab::Overview;
+                self.start(ctx, Request::Details(self.repo.clone(), n));
+            }
+            Event::Commit(index, i) => {
+                if self.selected != Some(index) {
+                    if index >= self.list.len() {
+                        return;
+                    }
+                    self.selected = Some(index);
+                    self.details = None;
+                    self.draft.clear();
+                }
+                let Some((sha, _)) = self.current().and_then(|p| p.commits.get(i)) else {
+                    return;
+                };
+                let req = Request::Commit(self.repo.clone(), sha.clone());
+                self.reset_page();
+                self.commit = Some((i, Changes::default()));
+                self.start(ctx, req);
+            }
+            Event::File(i) => self.select_file(i),
+            Event::Step(key) => self.step(key),
+            Event::Tab(tab) => {
+                if self.commit.is_some() {
+                    self.worker = None;
+                    self.error = None;
+                    if self.details.is_none()
+                        && let Some(p) = self.current()
+                    {
+                        self.start(ctx, Request::Details(self.repo.clone(), p.number));
+                    }
+                }
+                self.reset_page();
+                self.tab = tab;
+            }
+            Event::Confirm => self.confirm = true,
+            Event::Cancel => self.confirm = false,
+            Event::Merge if self.confirm => {
+                self.confirm = false;
+                if let Some(p) = self.current()
+                    && !p.draft
+                    && self.details.as_ref().is_some_and(|d| !d.conflict)
+                {
+                    self.start(
+                        ctx,
+                        Request::Merge(self.repo.clone(), p.number, p.head.clone()),
+                    );
+                }
+            }
+            Event::Merge => {}
+            Event::Edit(body) => self.draft = body,
+            Event::Comment => {
+                if let Some(p) = self.current()
+                    && !self.draft.trim().is_empty()
+                {
+                    self.start(
+                        ctx,
+                        Request::Comment(self.repo.clone(), p.number, self.draft.clone()),
+                    );
+                }
+            }
+            Event::Close => {
+                self.worker = None;
+                self.selected = None;
+                self.reset_page();
+                self.details = None;
+            }
+        }
+    }
+}
+
+#[cfg(any(test, feature = "storybook"))]
+impl State {
+    pub(super) fn sample() -> Self {
+        let mut changes = Changes::default();
+        for path in ["src/nav.rs", "src/diff.rs"] {
+            changes.files.push(ChangedFile {
+                path: path.into(),
+                status: "M".into(),
+                old_path: None,
+                stat: crate::git::FileStat::Lines {
+                    added: 2,
+                    removed: 1,
+                },
+            });
+            changes.add_patch("@@ -1,2 +1,3 @@\n-old\n+new\n context\n+next");
+        }
+        Self {
+            repo: "acme/reviewable".into(),
+            list: vec![Pull {
+                number: 248,
+                title: "Add keyboard shortcuts for diff navigation".into(),
+                author: "Maya".into(),
+                base: "main".into(),
+                branch: "diff-shortcuts".into(),
+                commits: vec![("f0f0abc".into(), "Bind navigation keys".into())],
+                ..Pull::default()
+            }],
+            selected: Some(0),
+            details: Some(Box::new(Details {
+                body: Markdown::parse(
+                    "## Summary\nMove **between changes** without leaving the keyboard.\n\n- Use `J` and `K` to navigate.\n- Continue across files.",
+                ),
+                checks: vec![("Unit tests".into(), "SUCCESS".into())],
+                reviews: vec![("Leo".into(), "APPROVED".into())],
+                comments: vec![("Leo".into(), Markdown::parse("Checked in both directions."))],
+                changes,
+                ..Details::default()
+            })),
+            ..Self::default()
+        }
+    }
+    pub(super) fn signed_out() -> Self {
+        Self {
+            error: Some(Failure::SignIn),
+            ..Self::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Event, NavKey, State, Tab};
+    use std::path::Path;
+
+    #[test]
+    fn steps_over_file_boundaries_and_stops_at_edges() {
+        let mut state = State::sample();
+        assert_eq!(state.zen(NavKey::L), Some(Event::Step(NavKey::J)));
+        for expected in [0, 0, 1, 1, 1] {
+            state.step(NavKey::J);
+            assert_eq!(state.file, Some(expected));
+        }
+        for expected in [1, 0, 0, 0] {
+            state.step(NavKey::K);
+            assert_eq!(state.file, Some(expected));
+        }
+        assert_eq!(state.hunk, Some(0));
+        assert_eq!(state.zen(NavKey::H), Some(Event::Tab(Tab::Overview)));
+    }
+
+    #[test]
+    fn expand_does_not_open_a_different_page_or_merge_without_confirmation() {
+        let mut state = State::sample();
+        let ctx = egui::Context::default();
+        let root = Path::new(".");
+        assert!(state.expanded.is_empty());
+        state.handle(Event::Expand(248), &ctx, root);
+        assert!(state.expanded.contains(&248));
+        state.handle(Event::Merge, &ctx, root);
+        assert!(state.worker.is_none());
+        state.handle(Event::Confirm, &ctx, root);
+        state.handle(Event::Tab(Tab::Checks), &ctx, root);
+        assert!(!state.confirm);
+        assert_eq!(state.selected, Some(0));
+        assert_eq!(State::signed_out().zen(NavKey::Enter), Some(Event::Connect));
+    }
+
+    #[test]
+    fn closing_drops_pending_result_and_cancels_worker() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, mpsc};
+        let mut state = State::sample();
+        let flag = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        state.worker = Some(super::Worker::fixture(Arc::clone(&flag), rx));
+        state.handle(Event::Close, &egui::Context::default(), Path::new("."));
+        assert!(flag.load(Ordering::Relaxed));
+        assert!(tx.send(Ok(super::Response::Merged)).is_err());
+        assert!(!state.visible());
+    }
+}

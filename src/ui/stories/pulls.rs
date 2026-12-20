@@ -1,0 +1,58 @@
+//! Offline GitHub states. Story interactions never send requests.
+use super::{Story, StoryState};
+use crate::ui::pulls::{self, Event, State};
+use crate::ui::sidebar::SidebarEvent;
+
+pub(super) fn stories() -> Vec<Story> {
+    vec![
+        Story {
+            group: "Pull requests",
+            name: "Connect GitHub",
+            make: || Box::new(Fixture(State::signed_out())),
+        },
+        Story {
+            group: "Pull requests",
+            name: "Overview and changed files",
+            make: || Box::new(Fixture(State::sample())),
+        },
+    ]
+}
+
+struct Fixture(State);
+
+impl StoryState for Fixture {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        let mut event = None;
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(285., ui.available_height()),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    if let Some(SidebarEvent::PullRequest(action)) = pulls::column(ui, &self.0, 0.5)
+                    {
+                        event = Some(action);
+                    }
+                },
+            );
+            ui.separator();
+            ui.vertical(|ui| {
+                if let Some(action) = pulls::page(ui, &self.0) {
+                    event = Some(action);
+                }
+            });
+        });
+        if let Some(
+            action @ (Event::Expand(_)
+            | Event::Connect
+            | Event::Step(_)
+            | Event::Tab(_)
+            | Event::Edit(_)
+            | Event::File(_)
+            | Event::Confirm
+            | Event::Cancel),
+        ) = event
+        {
+            self.0.handle(action, ui.ctx(), std::path::Path::new("."));
+        }
+    }
+}
