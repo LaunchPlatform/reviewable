@@ -1,6 +1,6 @@
 # Connect GitHub to Reviewable
 
-Reviewable connects one GitHub.com account on this computer. Local review works offline and requires no account. The connection reads your profile and lists the repositories available to both you and the installed app. The PRs tab uses this same account to read reviews and changes, post comments, and merge after confirmation. Local files, review notes and Git credentials stay on this computer.
+Reviewable connects one GitHub.com account on this computer. Local review works offline and requires no account. The connection reads your profile and lists the repositories available to both you and the installed app. The PRs tab uses this same account to read reviews and changes, post comments, and confirm merges and source branch deletions. Local files, review notes and Git credentials stay on this computer.
 
 ## Sign in and select repositories
 
@@ -44,9 +44,11 @@ Repeat on Windows, macOS, and Linux with a test account. Start signed out, cance
 
 ## Pull request permissions
 
-Existing installations must approve increased permissions. Reading PRs and individual commits requires **Pull requests** and **Contents** read access. The overview uses **Checks** and **Commit statuses** to display results. Posting conversation comments requires **Pull requests** write access. Confirmed merges require **Contents** write access and remain subject to the user's permissions and repository rules. Reviewable rechecks the target branch, draft status and head SHA before requesting a merge. It submits the reviewed head SHA so GitHub can reject a merge if the branch has advanced. See [GitHub App permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps).
+Existing installations must approve increased permissions. Reading PRs and individual commits requires **Pull requests** and **Contents** read access. The overview uses **Checks** and **Commit statuses** to display results. Posting conversation comments requires **Pull requests** write access. Confirmed merges and branch deletions require **Contents** write access and remain subject to the user's permissions and repository rules. Reviewable rechecks the target branch, draft status and head SHA before requesting a merge. It submits the reviewed head SHA so GitHub can reject a merge if the branch has advanced. See [GitHub App permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps).
 
-The list shows up to 100 open PRs and 100 commits per PR. The overview loads up to 100 entries each for comments, latest reviews, labels and check contexts. GitHub returns at most 300 files for a commit comparison.
+After a merge, **Delete branch** removes only the remote source branch. Reviewable checks that it belongs to this repository, is neither the base nor the default branch, and has no open PRs using it as a source or target. After confirmation it repeats these checks and asks GitHub to delete the branch only if it still points to the merged head SHA.
+
+The list shows up to 100 open PRs, the 20 most recently updated merged PRs and 100 commits per PR. Older reviews can reopen from tabs and history. The overview loads up to 100 entries each for comments, latest reviews, labels and check contexts. GitHub returns at most 300 files for a commit comparison.
 
 Reviewable keeps the active PR and up to six recently viewed PRs in memory. Reopening a PR refreshes its details in the background and reuses the patch when both base and head revisions match. Refreshing the PR list clears the cache.
 

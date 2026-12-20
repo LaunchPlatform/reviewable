@@ -1696,11 +1696,8 @@ impl super::ReviewApp {
                     self.pulls
                         .handle(super::pulls::Event::Refresh, ctx, &session.root);
                 }
-                self.pulls.poll(
-                    ctx,
-                    &session.root,
-                    &self.preferences.settings().trusted_pr_authors,
-                );
+                self.pulls
+                    .poll(ctx, &self.preferences.settings().trusted_pr_authors);
                 self.pulls.set_wrap(self.line_wrap);
             }
             if let Some(crate::shell::InternalPage::PullRequest(n)) = page {

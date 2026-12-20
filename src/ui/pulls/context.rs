@@ -48,7 +48,10 @@ impl State {
 
     pub(in crate::ui) fn reviewed_oid(&self) -> Option<&str> {
         let p = self.current()?;
-        if p.unavailable || self.pending_review.is_some() || !(p.trusted || self.approved_once) {
+        if p.status == super::PullStatus::Unavailable
+            || self.pending_review.is_some()
+            || !(p.trusted || self.approved_once)
+        {
             return None;
         }
         Some(match self.commit.as_ref().map(|c| &c.0) {

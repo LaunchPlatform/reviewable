@@ -1,4 +1,4 @@
-use super::{CommitSelection, Details, Event, Failure, Pull, State, Tab};
+use super::{CommitSelection, Details, Event, Failure, Pull, PullStatus, State, Tab};
 use crate::ui::sidebar::{self, SideTab, SidebarEvent};
 use crate::ui::{commits, kit};
 use egui::{Color32, Frame, RichText, ScrollArea, Ui};
@@ -199,24 +199,40 @@ fn commit_rows(ui: &mut Ui, s: &State, p: &Pull, index: usize) -> Option<Event> 
     event
 }
 
+fn pull_badge(ui: &Ui, status: PullStatus) -> (&'static str, &'static str, Color32) {
+    let muted = ui.visuals().weak_text_color();
+    match status {
+        PullStatus::Open => ("git-pull-request", "Open", sidebar::added_count_color(ui)),
+        PullStatus::Draft => ("git-pull-request", "Draft", muted),
+        PullStatus::Unavailable => ("git-pull-request", "Unavailable", muted),
+        PullStatus::Merged => {
+            let purple = if ui.visuals().dark_mode {
+                Color32::from_rgb(192, 146, 255)
+            } else {
+                Color32::from_rgb(114, 46, 184)
+            };
+            ("git-merge", "Merged", purple)
+        }
+    }
+}
+
 fn pull_label(ui: &Ui, s: &State, i: usize) -> egui::text::LayoutJob {
     let p = &s.list[i];
     let mut label = egui::text::LayoutJob::default();
     let selected = s.selected == Some(i);
-    let status = if selected {
+    let (icon, status, color) = pull_badge(ui, p.status);
+    let color = if selected {
         ui.visuals().selection.stroke.color
-    } else if p.draft {
-        ui.visuals().weak_text_color()
     } else {
-        sidebar::added_count_color(ui)
+        color
     };
-    if let Some((icon, font)) = kit::phosphor_icon("git-pull-request") {
+    if let Some((icon, font)) = kit::phosphor_icon(icon) {
         label.append(
             &format!("{icon}  "),
             0.,
             egui::TextFormat {
                 font_id: font,
-                color: status,
+                color,
                 ..Default::default()
             },
         );
@@ -227,13 +243,7 @@ fn pull_label(ui: &Ui, s: &State, i: usize) -> egui::text::LayoutJob {
         egui::FontSelection::Default,
         egui::Align::Center,
     );
-    let meta = RichText::new(format!(
-        "\n#{} · {}{}",
-        p.number,
-        p.author,
-        if p.draft { " · Draft" } else { "" }
-    ))
-    .small();
+    let meta = RichText::new(format!("\n#{} · {status} · {}", p.number, p.author)).small();
     let meta = if selected {
         meta.color(ui.visuals().selection.stroke.color)
     } else {
@@ -254,12 +264,12 @@ fn list(ui: &mut Ui, s: &State) -> Option<Event> {
         if kit::icon_button(ui, "arrows-clockwise", "Refresh pull requests").clicked() {
             event = Some(Event::Refresh);
         }
-        ui.strong(format!("Open ({})", s.list.len()));
+        ui.strong(format!("PRs ({})", s.list.len()));
         ui.add(egui::Label::new(RichText::new(&s.repo).weak()).truncate());
     });
     ScrollArea::vertical().id_salt("pull-list").show(ui, |ui| {
         if s.list.is_empty() {
-            ui.weak("No open pull requests.");
+            ui.weak("No open or recently merged pull requests.");
         }
         for (i, p) in s.list.iter().enumerate() {
             let expanded = s.expanded.contains(&p.number);
@@ -306,7 +316,12 @@ fn list(ui: &mut Ui, s: &State) -> Option<Event> {
                 });
             }
         }
-        if s.list.len() == 100 {
+        if s.list
+            .iter()
+            .filter(|p| p.status != PullStatus::Merged)
+            .count()
+            == 100
+        {
             ui.weak("Showing the first 100 open pull requests.");
         }
     });
@@ -750,12 +765,33 @@ fn checks(ui: &mut Ui, p: &Pull, d: &Details) {
     }
 }
 
+fn branch_cleanup(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) {
+    if let Some(branch) = &d.deletable {
+        if s.confirm {
+            ui.label(format!(
+                "Delete branch {} from {} on GitHub?",
+                branch.name, s.repo
+            ));
+            if ui.button("Confirm deletion").clicked() {
+                *event = Some(Event::DeleteBranch);
+            }
+            if ui.button("Cancel").clicked() {
+                *event = Some(Event::Cancel);
+            }
+        } else if ui.button("Delete branch").clicked() {
+            *event = Some(Event::Confirm);
+        }
+    }
+}
+
 fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
     card(ui).inner_margin(14).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 11.;
         ui.label(
-            RichText::new(if p.draft {
+            RichText::new(if p.status == PullStatus::Merged {
+                "Pull request merged"
+            } else if p.status == PullStatus::Draft {
                 "Draft pull request"
             } else if d.conflict {
                 "Resolve conflicts"
@@ -788,6 +824,10 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
                 format!("{approvals} approving reviews")
             });
         });
+        if p.status == PullStatus::Merged {
+            branch_cleanup(ui, s, d, event);
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             status_icon(
                 ui,
@@ -807,7 +847,7 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
                 "Conflict status unknown".into()
             });
         });
-        if p.draft || d.conflict {
+        if p.status == PullStatus::Draft || d.conflict {
             return;
         }
         if s.confirm {
@@ -1020,21 +1060,13 @@ fn branch_badge(ui: &mut Ui, name: &str) {
 fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
     title_row(ui, s, p);
     ui.horizontal_wrapped(|ui| {
-        let color = if p.draft {
-            ui.visuals().weak_text_color()
-        } else {
-            sidebar::added_count_color(ui)
-        };
+        let (icon, status, color) = pull_badge(ui, p.status);
         Frame::NONE
             .fill(color.gamma_multiply(0.14))
             .corner_radius(12.)
             .inner_margin(egui::Margin::symmetric(8, 3))
             .show(ui, |ui| {
-                let mut label = icon_label(
-                    ui,
-                    "git-pull-request",
-                    if p.draft { "Draft" } else { "Open" },
-                );
+                let mut label = icon_label(ui, icon, status);
                 for section in &mut label.sections {
                     section.format.color = color;
                 }
@@ -1046,10 +1078,12 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
         } else {
             "commits"
         };
-        ui.label(format!(
-            "wants to merge {} {commits} into",
-            p.commit_total.max(p.commits.len())
-        ));
+        let count = p.commit_total.max(p.commits.len());
+        ui.label(if p.status == PullStatus::Merged {
+            format!("· {count} {commits} merged into")
+        } else {
+            format!("wants to merge {count} {commits} into")
+        });
         branch_badge(ui, &p.base);
         ui.label("from");
         branch_badge(ui, &p.branch);
@@ -1665,6 +1699,32 @@ mod tests {
             );
         }
         assert!(!texts.iter().any(|s| s == "M" || s == "L"));
+    }
+
+    #[test]
+    fn merged_overview_offers_only_confirmed_branch_cleanup() {
+        let mut state = State::merged_sample();
+        let render = |s: &State| {
+            labels(960., |ui| {
+                page(ui, s);
+            })
+        };
+        let texts = render(&state);
+        assert!(texts.iter().any(|s| s == "Delete branch"));
+        assert!(texts.iter().any(|s| s.contains("Merged")));
+        assert!(
+            !texts
+                .iter()
+                .any(|s| s.contains("Merge pull request") || s.contains("wants to merge"))
+        );
+        state.confirm = true;
+        assert!(render(&state).iter().any(|s| s == "Confirm deletion"));
+        state.details.as_mut().unwrap().deletable = None;
+        assert!(
+            !render(&state)
+                .iter()
+                .any(|s| s.contains("deletion") || s.contains("Delete branch"))
+        );
     }
 
     #[test]

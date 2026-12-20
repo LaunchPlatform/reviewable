@@ -1,5 +1,5 @@
 //! Pull requests for repositories selected in the desktop GitHub App.
-use super::{Changes, Markdown, Pull};
+use super::{Changes, Markdown, Pull, PullStatus};
 use crate::git::{ChangedFile, FileStat};
 use crate::github::{Error, Operation, Repositories};
 use serde_json::Value;
@@ -19,14 +19,15 @@ impl From<&Pull> for Revision {
             number: p.number,
             base: p.base.clone(),
             head: p.head.clone(),
-            draft: p.draft,
+            draft: p.status == PullStatus::Draft,
         }
     }
 }
 
 impl Revision {
     fn verify(&self, pr: &Value) -> Result<(), Failure> {
-        if pr["headRefOid"] != self.head
+        if pr["state"] != "OPEN"
+            || pr["headRefOid"] != self.head
             || pr["baseRefName"] != self.base
             || pr["isDraft"] != self.draft
         {
@@ -46,6 +47,7 @@ pub(super) struct CachedDiff {
 
 pub(super) enum Request {
     List(std::path::PathBuf),
+    Lookup(String, u64),
     Details(
         String,
         u64,
@@ -55,20 +57,24 @@ pub(super) enum Request {
     Commit(String, String),
     Compare(String, String, String),
     Merge(String, Revision),
+    DeleteBranch(String, u64, Branch),
     Comment(String, u64, String),
 }
 
 pub(super) enum Response {
     List(String, Vec<Pull>),
+    Found(Box<Pull>),
     Details(Box<Pull>, Box<Details>),
     Commit(Changes),
     Merged,
+    BranchDeleted,
     Closed,
     Commented(String, Markdown),
 }
 
 #[derive(Default)]
 pub(super) struct Details {
+    pub deletable: Option<Branch>,
     pub avatars: std::collections::HashMap<String, String>,
     pub body: Markdown,
     pub comments: Vec<(String, String, Markdown)>,
@@ -184,12 +190,17 @@ fn pull(p: &Value) -> Option<Pull> {
         avatar_url: avatar_url(&p["author"]),
         identity: author_identity(p),
         trusted: false,
-        unavailable: false,
         base: string(&p["baseRefName"]),
         base_oid: string(&p["baseRefOid"]),
         branch: string(&p["headRefName"]),
         head: p["headRefOid"].as_str()?.to_owned(),
-        draft: p["isDraft"].as_bool().unwrap_or_default(),
+        status: if p["state"] == "MERGED" {
+            PullStatus::Merged
+        } else if p["isDraft"] == true {
+            PullStatus::Draft
+        } else {
+            PullStatus::Open
+        },
         commit_total: count(&p["commits"]),
         commits: items(&p["commits"]["nodes"])
             .map(|c| &c["commit"])
@@ -324,12 +335,16 @@ fn changes(
 
 const LIST: &str = "query($owner:String!,$name:String!){
   repository(owner:$owner,name:$name){
+    merged:pullRequests(first:20,states:[MERGED],orderBy:{field:UPDATED_AT,direction:DESC}){
+      nodes{...summary}
+    }
     pullRequests(first:100,states:[OPEN],orderBy:{field:CREATED_AT,direction:DESC}){
-      nodes{number title author{login avatarUrl ... on User{id}} repository{id nameWithOwner} isDraft baseRefName baseRefOid headRefName headRefOid
-        commits(first:100){totalCount nodes{commit{oid messageHeadline}}}}
+      nodes{...summary}
     }
   }
-}";
+}
+fragment summary on PullRequest {state number title author{login avatarUrl ... on User{id}} repository{id nameWithOwner} isDraft baseRefName baseRefOid headRefName headRefOid
+        commits(first:100){totalCount nodes{commit{oid messageHeadline}}}}";
 
 pub(super) fn execute(
     api: Option<&Repositories>,
@@ -348,7 +363,25 @@ pub(super) fn execute(
             if !nodes.is_array() {
                 return Err(Failure::Access(repo));
             }
-            Ok(Response::List(repo, list(nodes)))
+            let mut pulls = list(nodes);
+            pulls.extend(list(&page.data["data"]["repository"]["merged"]["nodes"]));
+            Ok(Response::List(repo, pulls))
+        }
+        Request::Lookup(repo, n) => {
+            let query = "query($owner:String!,$name:String!,$number:Int!){
+                repository(owner:$owner,name:$name){pullRequest(number:$number){
+                    state number title author{login avatarUrl ... on User{id}} repository{id nameWithOwner}
+                    isDraft baseRefName baseRefOid headRefName headRefOid
+                    commits(first:100){totalCount nodes{commit{oid messageHeadline}}}
+                }}}";
+            let page = api.request(&repo, Operation::Graph(query, Some(n)), cancel)?;
+            let pr = &page.data["data"]["repository"]["pullRequest"];
+            pull(pr)
+                .filter(|p| {
+                    p.number == n && (p.status == PullStatus::Merged || pr["state"] == "OPEN")
+                })
+                .map(|p| Response::Found(Box::new(p)))
+                .ok_or_else(|| message("Pull request unavailable."))
         }
         Request::Details(repo, n, cached, author) => {
             details(api, &repo, n, cached, author.as_deref(), cancel)
@@ -367,11 +400,28 @@ pub(super) fn execute(
             &sha,
             cancel,
         )?)),
+        Request::DeleteBranch(repo, number, branch) => {
+            if check_branch(api, &repo, number, &branch.name, cancel)?.as_ref() != Some(&branch) {
+                return Err(message(
+                    "Branch unavailable or changed. Reopen the pull request to refresh.",
+                ));
+            }
+            let operation = Operation::DeleteBranch {
+                repository_id: &branch.repository_id,
+                branch: &branch.name,
+                head: &branch.head,
+            };
+            let reply = api.request(&repo, operation, cancel)?;
+            if !reply.data["data"]["updateRefs"].is_object() {
+                return Err(message("GitHub did not confirm branch deletion."));
+            }
+            Ok(Response::BranchDeleted)
+        }
         Request::Merge(repo, revision) => {
             // The merge endpoint checks the head SHA, but cannot pin the target branch.
             let query = "query($owner:String!,$name:String!,$number:Int!){
                 repository(owner:$owner,name:$name){pullRequest(number:$number){
-                    headRefOid baseRefName isDraft
+                    state headRefOid baseRefName isDraft
                 }}}";
             let n = revision.number;
             let page = api.request(&repo, Operation::Graph(query, Some(n)), cancel)?;
@@ -413,6 +463,64 @@ fn date(value: &Value) -> String {
         .to_owned()
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Branch {
+    pub repository_id: String,
+    pub name: String,
+    pub head: String,
+}
+
+fn deletable(pr: &Value) -> Option<Branch> {
+    let repo = &pr["repository"];
+    let reference = &pr["headRef"];
+    let name = pr["headRefName"].as_str()?;
+    let head = pr["headRefOid"].as_str()?;
+    let id = repo["id"].as_str()?;
+    (pr["state"] == "MERGED"
+        && pr["isCrossRepository"] == false
+        && matches!(
+            repo["viewerPermission"].as_str(),
+            Some("WRITE" | "MAINTAIN" | "ADMIN")
+        )
+        && reference["repository"]["id"] == id
+        && reference["name"] == name
+        && reference["target"]["oid"] == head
+        && reference["associatedPullRequests"]["totalCount"] == 0
+        && repo["defaultBranchRef"]["name"].as_str()? != name
+        && pr["baseRefName"].as_str()? != name)
+        .then(|| Branch {
+            repository_id: id.into(),
+            name: name.into(),
+            head: head.into(),
+        })
+}
+
+fn check_branch(
+    api: &Repositories,
+    repo: &str,
+    n: u64,
+    name: &str,
+    cancel: &AtomicBool,
+) -> Result<Option<Branch>, Failure> {
+    let page = api.request(repo, Operation::Branch(BRANCH, Some(n), name), cancel)?;
+    let repository = &page.data["data"]["repository"];
+    if repository["dependents"]["totalCount"] != 0
+        || repository["pullRequest"]["headRefName"] != name
+    {
+        return Ok(None);
+    }
+    Ok(deletable(&repository["pullRequest"]))
+}
+
+const BRANCH: &str = "query($owner:String!,$name:String!,$number:Int!,$branch:String!){
+    repository(owner:$owner,name:$name){
+        dependents:pullRequests(first:1,states:[OPEN],baseRefName:$branch){totalCount}
+        pullRequest(number:$number){
+        state headRefOid headRefName baseRefName isCrossRepository
+        repository{id defaultBranchRef{name} viewerPermission}
+        headRef{name target{oid} repository{id} associatedPullRequests(first:1,states:[OPEN]){totalCount}}
+    }}}";
+
 const DETAILS: &str = "query($owner:String!,$name:String!,$number:Int!){
       repository(owner:$owner,name:$name){pullRequest(number:$number){
         body createdAt mergeable mergeStateStatus number title author{login avatarUrl ... on User{id}} repository{id nameWithOwner}
@@ -443,14 +551,22 @@ fn details(
     let current = pull(v)
         .filter(|p| p.number == n)
         .ok_or_else(|| message("Invalid pull request response."))?;
-    if current.identity.as_ref() != author {
-        return Ok(Response::Closed);
-    }
-    if v["state"] != "OPEN" {
+    if current.identity.as_ref() != author
+        || !matches!(v["state"].as_str(), Some("OPEN" | "MERGED"))
+    {
         return Ok(Response::Closed);
     }
     let rollup = &v["latest"]["nodes"][0]["commit"]["statusCheckRollup"];
     let details = Details {
+        // Optional cleanup permissions must never prevent reading the review.
+        deletable: if current.status == PullStatus::Merged {
+            check_branch(api, repo, n, &current.branch, cancel)
+                .ok()
+                .flatten()
+                .filter(|b| b.head == current.head)
+        } else {
+            None
+        },
         avatars: avatars(v),
         body: Markdown::parse(&string(&v["body"])),
         created: date(&v["createdAt"]),
@@ -513,10 +629,11 @@ fn details(
                     }}}";
                 let latest = api.request(repo, Operation::Graph(verify, Some(n)), cancel)?;
                 let revision = &latest.data["data"]["repository"]["pullRequest"];
-                if revision["state"] != "OPEN" {
+                if revision["state"] != "OPEN" && revision["state"] != "MERGED" {
                     return Ok(Response::Closed);
                 }
-                if revision["headRefOid"] != current.head
+                if revision["state"] != v["state"]
+                    || revision["headRefOid"] != current.head
                     || revision["baseRefOid"] != current.base_oid
                 {
                     return Err(message(
@@ -554,6 +671,79 @@ mod tests {
         }
     }
 
+    fn merged_branch() -> serde_json::Value {
+        serde_json::json!({
+            "state":"MERGED","isCrossRepository":false,"headRefName":"topic/work","headRefOid":"tip",
+            "baseRefName":"main","repository":{"id":"repo","defaultBranchRef":{"name":"master"},"viewerPermission":"WRITE"},
+            "headRef":{"name":"topic/work","repository":{"id":"repo"},"target":{"oid":"tip"},"associatedPullRequests":{"totalCount":0}}
+        })
+    }
+
+    #[test]
+    fn cleanup_requires_an_unchanged_same_repo_source_branch() {
+        use serde_json::json;
+        let pr = merged_branch();
+        assert!(super::deletable(&pr).is_some());
+        for (path, value) in [
+            ("/state", json!("OPEN")),
+            ("/headRef", json!(null)),
+            ("/isCrossRepository", json!(true)),
+            ("/repository/viewerPermission", json!("READ")),
+            ("/headRef/repository/id", json!("other")),
+            ("/headRef/target/oid", json!("new")),
+            ("/headRef/associatedPullRequests/totalCount", json!(1)),
+            ("/baseRefName", json!("topic/work")),
+            ("/repository/defaultBranchRef/name", json!("topic/work")),
+        ] {
+            let mut changed = pr.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert!(super::deletable(&changed).is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn deletion_rechecks_open_dependents_and_pins_the_head() {
+        let api = super::Repositories::fixture(OfflineGitHub);
+        let run = |n, branch| {
+            super::execute(
+                Some(&api),
+                super::Request::DeleteBranch("org/main".into(), n, branch),
+                &super::AtomicBool::default(),
+            )
+        };
+        let mut branch = super::deletable(&merged_branch()).unwrap();
+        assert!(matches!(
+            run(121, branch.clone()),
+            Ok(super::Response::BranchDeleted)
+        ));
+        assert!(run(122, branch.clone()).is_err());
+        branch.head = "old".into();
+        assert!(run(121, branch).is_err());
+    }
+
+    fn cleanup_reply(payload: &serde_json::Value) -> Option<serde_json::Value> {
+        use serde_json::json;
+        let vars = &payload["variables"];
+        let query = payload["query"].as_str()?;
+        if query.starts_with("mutation") {
+            assert!(query.contains("updateRefs") && query.contains("beforeOid:$head"));
+            assert!(query.contains("afterOid:\"0000000000000000000000000000000000000000\""));
+            assert_eq!(
+                vars,
+                &json!({"repository":"repo","name":"refs/heads/topic/work","head":"tip"})
+            );
+            return Some(json!({"data":{"updateRefs":{"clientMutationId":null}}}));
+        }
+        if vars["branch"] != "topic/work" {
+            return None;
+        }
+        assert!(query.contains("baseRefName:$branch"));
+        let count = u32::from(vars["number"] == 122);
+        Some(
+            json!({"data":{"repository":{"dependents":{"totalCount":count},"pullRequest":merged_branch()}}}),
+        )
+    }
+
     fn github_reply(
         req: ureq::http::Request<ureq::SendBody<'_>>,
     ) -> ureq::http::Response<ureq::Body> {
@@ -573,6 +763,11 @@ mod tests {
         let reply = match (parts.method.as_str(), parts.uri.path()) {
             ("POST", "/graphql") => {
                 let payload = body();
+                if let Some(reply) = cleanup_reply(&payload) {
+                    return response
+                        .body(ureq::Body::builder().data(reply.to_string()))
+                        .unwrap();
+                }
                 assert_eq!(payload["variables"]["owner"], "org");
                 assert_eq!(payload["variables"]["name"], "main");
                 if let Some(before) = payload["variables"]["before"].as_str() {
@@ -598,8 +793,17 @@ mod tests {
                     }}})
                 } else if payload["variables"]["number"].is_null() {
                     assert!(payload["query"].as_str().unwrap().contains("pullRequests("));
-                    json!({"data":{"repository":{"pullRequests":{"nodes":[{"number":7,"headRefOid":"abc","baseRefName":"main","isDraft":false}]}}}})
+                    json!({"data":{"repository":{
+                        "pullRequests":{"nodes":[{"number":7,"headRefOid":"abc","baseRefName":"main","isDraft":false}]},
+                        "merged":{"nodes":[{"number":120,"headRefOid":"tip","state":"MERGED"}]}
+                    }}})
                 } else {
+                    if payload["variables"]["number"] == 120 {
+                        return response.body(ureq::Body::builder().data(json!({"data":{"repository":{"pullRequest":{
+                            "number":120,"state":"MERGED","title":"Annotation stories","baseRefOid":"base",
+                            "headRefOid":"tip","headRefName":"codex/stories","baseRefName":"master"
+                        }}}}).to_string())).unwrap();
+                    }
                     assert_eq!(payload["variables"]["number"], 7);
                     json!({"data":{"repository":{"pullRequest":{"number":7,"state":"OPEN","title":"Updated","baseRefOid":"base","headRefOid":"abc","baseRefName":"main","isDraft":false,"mergeable":"MERGEABLE","comments":{"nodes":[{"author":{"login":"maya"},"body":"ok"}]},"latest":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":[{"name":"CI","conclusion":"SUCCESS"}]}}}}]}}}}})
                 }
@@ -615,6 +819,7 @@ mod tests {
                 );
                 json!({"merge_base_commit":{"sha":"merge"},"files":[{"filename":"changed.rs","previous_filename":"old.rs","status":"renamed","patch":"@@ -3 +3 @@\n-before\n+after"}]})
             }
+            ("GET", "/repos/org/main/pulls/120/files") => json!([{"filename":"stories.rs"}]),
             ("GET", "/repos/org/main/pulls/7/files") => {
                 if parts.uri.query() == Some("per_page=100&page=1") {
                     response = response.header(
@@ -744,7 +949,7 @@ mod tests {
             rx,
         ));
         for _ in 0..100 {
-            state.poll(&ctx, root, &[]);
+            state.poll(&ctx, &[]);
             if matches!(
                 state.changes().unwrap().patches[0],
                 crate::ui::Center::Diff { .. }
@@ -785,7 +990,7 @@ mod tests {
         let root = std::path::Path::new(".");
         state.handle(Event::File(0), &ctx, root);
         for _ in 0..100 {
-            state.poll(&ctx, root, &[]);
+            state.poll(&ctx, &[]);
             if let crate::ui::Center::Diff { cache, parsed, .. } =
                 &state.changes().unwrap().patches[0]
             {
@@ -816,6 +1021,49 @@ mod tests {
     }
 
     #[test]
+    fn tab_outside_recent_list_restores_metadata_before_approval() {
+        use super::super::{Request, State};
+        let mut state = State {
+            repo: "org/main".into(),
+            repositories: Some(std::sync::Arc::new(super::Repositories::fixture(
+                OfflineGitHub,
+            ))),
+            ..State::default()
+        };
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(".");
+        let view = crate::shell::InternalPage::PullRequest(120).snapshot();
+        state.restore(1, 120, &view, &ctx, root);
+        for _ in 0..200 {
+            state.poll(&ctx, &[]);
+            if state.worker.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        state.restore(1, 120, &view, &ctx, root);
+        assert_eq!(state.number(), Some(120));
+        assert!(matches!(
+            state.pending_review,
+            Some(Request::Details(_, 120, ..))
+        ));
+        assert!(state.details.is_none());
+    }
+
+    #[test]
+    fn merged_pr_remains_viewable_after_branch_removal() {
+        let api = super::Repositories::fixture(OfflineGitHub);
+        let request = super::Request::Details("org/main".into(), 120, None, None);
+        let Ok(super::Response::Details(pull, details)) =
+            super::execute(Some(&api), request, &super::AtomicBool::default())
+        else {
+            panic!("merged PR #120 should still load its details");
+        };
+        assert_eq!(pull.title, "Annotation stories");
+        assert_eq!(details.changes.files[0].path, "stories.rs");
+    }
+
+    #[test]
     fn app_connection_handles_selected_repos_and_review_actions() {
         use super::{Failure, Repositories, Request, Response, execute};
         use crate::test_support::{TempDir, git};
@@ -834,7 +1082,9 @@ mod tests {
         let api = Repositories::fixture(OfflineGitHub);
         assert!(api.allows("Org/Main"));
         let run = |req| execute(Some(&api), req, &cancel);
-        assert!(matches!(run(list()), Ok(Response::List(_, pulls)) if pulls[0].number==7));
+        assert!(
+            matches!(run(list()), Ok(Response::List(_, pulls)) if pulls[0].number==7 && pulls[1].number==120 && pulls[1].status == super::PullStatus::Merged)
+        );
         let Ok(Response::Details(pull, details)) =
             run(Request::Details("org/main".into(), 7, None, None))
         else {
@@ -971,7 +1221,7 @@ mod tests {
     fn maps_graphql_commit_and_draft_fields() {
         let input = serde_json::json!([{"number":14,"isDraft":true,"repository":{"id":"R1","nameWithOwner":"acme/main"},"author":{"id":"U1","login":"maya"},"headRefOid":"eafc412","commits":{"nodes":[{"commit":{"oid":"eafc412","messageHeadline":"Fix"}}]}}]);
         let rows = list(&input);
-        assert!(rows[0].draft);
+        assert!(rows[0].status == super::PullStatus::Draft);
         assert_eq!(rows[0].author, "maya");
         let key = rows[0].identity.as_ref().unwrap();
         assert_eq!(key.handle, "maya");

@@ -20,6 +20,15 @@ use std::path::Path;
 use std::sync::Arc;
 pub(super) use view::{column, context_header, page, review_files, review_git};
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum PullStatus {
+    #[default]
+    Open,
+    Draft,
+    Merged,
+    Unavailable,
+}
+
 #[derive(Default)]
 struct Pull {
     number: u64,
@@ -32,8 +41,7 @@ struct Pull {
     base_oid: String,
     branch: String,
     head: String,
-    unavailable: bool,
-    draft: bool,
+    status: PullStatus,
     commit_total: usize,
     commits: Vec<(String, String)>,
 }
@@ -105,6 +113,7 @@ pub(super) enum Event {
     Confirm,
     Cancel,
     Merge,
+    DeleteBranch,
     Edit(String),
     Comment,
     Close,
@@ -120,6 +129,7 @@ pub(super) struct State {
     visit: visit::Visit,
     repo: String,
     list: Vec<Pull>,
+    lookup: Option<u64>,
     expanded: HashSet<u64>,
     selected: Option<usize>,
     details: Option<Box<Details>>,
@@ -352,23 +362,33 @@ impl State {
     }
 
     fn start(&mut self, ctx: &egui::Context, request: Request) {
-        if !matches!(request, Request::List(_)) && self.current().is_some_and(|p| p.unavailable) {
+        let metadata = matches!(request, Request::List(_) | Request::Lookup(..));
+        self.lookup = if let Request::Lookup(_, n) = &request {
+            Some(*n)
+        } else {
+            None
+        };
+        if !metadata
+            && self
+                .current()
+                .is_some_and(|p| p.status == PullStatus::Unavailable)
+        {
             return;
         }
         let api = self.repositories.clone();
         self.error = None;
         self.generation += 1;
-        if !matches!(request, Request::List(_))
-            && !self.approved_once
-            && !self.current().is_some_and(|p| p.trusted)
-        {
+        if !metadata && !self.approved_once && !self.current().is_some_and(|p| p.trusted) {
             self.worker = None;
             self.pending_review = Some(request);
             return;
         }
         self.started = Some(std::time::Instant::now());
         ctx.request_repaint_after(super::app::PROGRESS_SHOW_DELAY);
-        self.writing = matches!(request, Request::Merge(..) | Request::Comment(..));
+        self.writing = matches!(
+            request,
+            Request::Merge(..) | Request::DeleteBranch(..) | Request::Comment(..)
+        );
         // Replacing the worker drops its receiver and cancels the old generation.
         self.worker = match Worker::start("pull-request", ctx.clone(), move |cancel| {
             github::execute(api.as_deref(), request, cancel)
@@ -409,22 +429,12 @@ impl State {
         self.start(ctx, Request::List(root.to_owned()));
     }
 
-    pub(super) fn poll(
-        &mut self,
-        ctx: &egui::Context,
-        root: &Path,
-        grants: &[crate::settings::PrAuthor],
-    ) {
-        self.poll_review(ctx, root, grants);
+    pub(super) fn poll(&mut self, ctx: &egui::Context, grants: &[crate::settings::PrAuthor]) {
+        self.poll_review(ctx, grants);
         self.poll_document(ctx);
     }
 
-    fn poll_review(
-        &mut self,
-        ctx: &egui::Context,
-        root: &Path,
-        grants: &[crate::settings::PrAuthor],
-    ) {
+    fn poll_review(&mut self, ctx: &egui::Context, grants: &[crate::settings::PrAuthor]) {
         self.pictures.poll(ctx);
         let Some(reply) = Worker::poll(&mut self.worker) else {
             return;
@@ -454,6 +464,10 @@ impl State {
                         .any(|p| p.number == n && p.trusted && p.identity.as_ref() == Some(owner))
                 });
             }
+            Ok(Response::Found(pull)) => {
+                self.list.push(*pull);
+                self.sync_trust(grants);
+            }
             Ok(Response::Details(pull, details)) => self.install_details(ctx, *pull, details),
             Ok(Response::Commit(changes)) => {
                 if let Some((_, c)) = &mut self.commit {
@@ -468,7 +482,7 @@ impl State {
             Ok(Response::Closed) => {
                 self.context = context::Context::default();
                 if let Some(i) = self.selected {
-                    self.list[i].unavailable = true;
+                    self.list[i].status = PullStatus::Unavailable;
                     let n = self.list[i].number;
                     self.viewer.get_mut().forget_notes(n);
                     self.commit_cache.retain(|(num, _, _)| *num != n);
@@ -481,7 +495,17 @@ impl State {
                         .into(),
                 ));
             }
-            Ok(Response::Merged) => self.handle(Event::Refresh, ctx, root),
+            Ok(Response::Merged) => {
+                if let Some(i) = self.selected {
+                    self.list[i].status = PullStatus::Merged;
+                    self.start(ctx, self.details_request(i));
+                }
+            }
+            Ok(Response::BranchDeleted) => {
+                if let Some(details) = &mut self.details {
+                    details.deletable = None;
+                }
+            }
             Ok(Response::Commented(login, body)) => {
                 self.draft.clear();
                 if let Some(details) = &mut self.details {
@@ -496,6 +520,9 @@ impl State {
         let prior = &self.list[index];
         if prior.number != pull.number {
             return;
+        }
+        if prior.status != pull.status || prior.branch != pull.branch {
+            self.confirm = false;
         }
         if prior.head != pull.head || prior.base_oid != pull.base_oid || prior.base != pull.base {
             // A force-push or retarget can reorder files, hunks and commit rows.
@@ -554,7 +581,7 @@ impl State {
     }
 
     pub(super) fn loading_list(&self) -> bool {
-        self.worker.is_some() && self.repo.is_empty()
+        self.worker.is_some() && (self.repo.is_empty() || self.lookup.is_some())
     }
 
     pub(super) fn writing(&self) -> bool {
@@ -759,6 +786,18 @@ impl State {
         self.start(ctx, Request::List(root.to_owned()));
     }
 
+    fn delete_branch(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.confirm)
+            && let Some(p) = self.current().filter(|p| p.status == PullStatus::Merged)
+            && let Some(branch) = self.details.as_ref().and_then(|d| d.deletable.clone())
+        {
+            self.start(
+                ctx,
+                Request::DeleteBranch(self.repo.clone(), p.number, branch),
+            );
+        }
+    }
+
     pub(super) fn handle(&mut self, event: Event, ctx: &egui::Context, root: &Path) {
         if self.writing {
             return;
@@ -814,10 +853,11 @@ impl State {
             Event::Tab(tab) => self.switch_view(tab, ctx),
             Event::Confirm => self.confirm = true,
             Event::Cancel => self.confirm = false,
+            Event::DeleteBranch => self.delete_branch(ctx),
             Event::Merge if self.confirm => {
                 self.confirm = false;
                 if let Some(p) = self.current()
-                    && !p.draft
+                    && p.status == PullStatus::Open
                     && self.details.as_ref().is_some_and(|d| !d.conflict)
                 {
                     self.start(ctx, Request::Merge(self.repo.clone(), p.into()));
@@ -898,7 +938,7 @@ impl State {
                 ));
                 self.select_file(0);
             }
-            Event::Merge | Event::Comment => {
+            Event::Merge | Event::DeleteBranch | Event::Comment => {
                 self.confirm = false;
                 self.error = Some(Failure::Message(
                     "Preview only. No changes were sent to GitHub.".into(),
@@ -906,6 +946,20 @@ impl State {
             }
             other => self.handle(other, ctx, Path::new(".")),
         }
+    }
+
+    pub(super) fn merged_sample() -> Self {
+        let mut state = Self::sample();
+        let p = &mut state.list[0];
+        p.status = PullStatus::Merged;
+        if let Some(d) = &mut state.details {
+            d.deletable = Some(github::Branch {
+                repository_id: "fixture".into(),
+                name: p.branch.clone(),
+                head: p.head.clone(),
+            });
+        }
+        state
     }
 
     pub(super) fn sample() -> Self {
@@ -1420,6 +1474,32 @@ mod tests {
         }
         assert_eq!(state.hunk, Some(0));
         assert_eq!(state.zen(NavKey::H), Some(Event::Tab(Tab::Overview)));
+    }
+
+    #[test]
+    fn successful_merge_preserves_review_and_blocks_unconfirmed_deletion() {
+        let mut state = super::State::sample();
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(".");
+        let (tx, rx) = std::sync::mpsc::channel();
+        state.worker = Some(crate::ui::worker::Worker::fixture(
+            std::sync::Arc::default(),
+            rx,
+        ));
+        assert!(tx.send(Ok(super::Response::Merged)).is_ok());
+        state.poll(&ctx, &[]);
+        assert_eq!(state.number(), Some(248));
+        assert!(state.current().unwrap().status == super::PullStatus::Merged);
+        assert!(state.details.is_some());
+        let mut merged = super::State::merged_sample();
+        merged.handle(Event::DeleteBranch, &ctx, root);
+        assert!(!merged.writing);
+        merged.handle(Event::Confirm, &ctx, root);
+        merged.handle(Event::Merge, &ctx, root);
+        assert!(!merged.writing);
+        merged.handle(Event::Confirm, &ctx, root);
+        merged.handle(Event::DeleteBranch, &ctx, root);
+        assert!(merged.writing);
     }
 
     #[test]

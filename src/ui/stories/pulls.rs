@@ -27,6 +27,11 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: "Pull requests",
+            name: "Merged pull request",
+            make: || Box::new(Fixture(State::merged_sample(), Layout::Workspace)),
+        },
+        Story {
+            group: "Pull requests",
             name: "Commit range",
             make: || {
                 use crate::ui::commits::CommitClick;

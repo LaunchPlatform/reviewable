@@ -118,11 +118,15 @@ impl Repositories {
                         "old":before.is_some(),"new":after.is_some()}
                 }))
             }
-            Operation::Graph(query, number) => {
+            Operation::Graph(query, number) | Operation::Branch(query, number, _) => {
+                let branch = match operation {
+                    Operation::Branch(_, _, branch) => Some(branch),
+                    _ => None,
+                };
                 let (owner, name) = repo.split_once('/').ok_or(Error::Invalid)?;
                 let payload = serde_json::json!({
                     "query": query,
-                    "variables": {"owner":owner,"name":name,"number":number}
+                    "variables": {"owner":owner,"name":name,"number":number,"branch":branch}
                 });
                 graphql().send_json(payload)
             }
@@ -134,6 +138,22 @@ impl Repositories {
                 .get(format!("{base}/{path}?per_page=100&page={page}"))
                 .header("Authorization", auth)
                 .call(),
+            Operation::DeleteBranch {
+                repository_id,
+                branch,
+                head,
+            } => {
+                // Pin the deletion to the reviewed commit even if a push races confirmation.
+                let query = "mutation($repository:ID!, $name:GitRefname!, $head:GitObjectID!) {
+                    updateRefs(input:{repositoryId:$repository,refUpdates:[{
+                        name:$name,beforeOid:$head,afterOid:\"0000000000000000000000000000000000000000\"
+                    }]}) { clientMutationId }
+                }";
+                graphql().send_json(serde_json::json!({
+                    "query": query,
+                    "variables": {"repository":repository_id,"name":format!("refs/heads/{branch}"),"head":head}
+                }))
+            }
             Operation::Merge(n, sha) => agent
                 .put(format!("{base}/pulls/{n}/merge"))
                 .header("Authorization", auth)
@@ -173,9 +193,15 @@ impl Repositories {
 #[derive(Clone, Copy)]
 pub(crate) enum Operation<'a> {
     Graph(&'a str, Option<u64>),
+    Branch(&'a str, Option<u64>, &'a str),
     Sources(Option<&'a str>, Option<&'a str>),
     Tree(&'a str),
     Files(&'a str, u32),
+    DeleteBranch {
+        repository_id: &'a str,
+        branch: &'a str,
+        head: &'a str,
+    },
     Merge(u64, &'a str),
     Comment(u64, &'a str),
 }
