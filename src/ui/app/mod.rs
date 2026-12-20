@@ -1348,7 +1348,7 @@ impl super::ReviewApp {
         }
     }
 
-    /// Zen Fullscreen is the code rows alone. Every other layout keeps the tab and hunk bar.
+    /// Zen Fullscreen is the code rows alone. Every other layout keeps the tabs and diff header.
     fn center_chrome(&self) -> super::text_view::CenterChrome {
         if self.is_zen_fullscreen() {
             super::text_view::CenterChrome::Code

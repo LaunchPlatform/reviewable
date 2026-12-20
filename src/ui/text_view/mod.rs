@@ -1,4 +1,4 @@
-//! Diff and file text: selection, scroll, syntax color, and the hunk bar.
+//! Diff and file text: selection, scrolling, and syntax color.
 
 use super::Center;
 use super::Cmd;
@@ -199,7 +199,7 @@ pub(super) enum SplitDividerState {
 /// Chrome above the code rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CenterChrome {
-    /// Path, view buttons, notes, and the hunk bar.
+    /// Path, view buttons, and notes.
     Full,
     /// Diff or file rows alone. Zen Fullscreen uses this.
     Code,
@@ -306,8 +306,6 @@ fn paint_center_body(
     ui: &mut egui::Ui,
     session: &Session,
     mode: DiffMode,
-    hunk_at: u32,
-    hunk_index: Option<usize>,
     cmds: &mut Vec<Cmd>,
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
@@ -342,20 +340,6 @@ fn paint_center_body(
             } else {
                 crate::diff::DiffLayout::Unified
             };
-            if env.chrome == CenterChrome::Full {
-                crate::ui::app::events::hunk_bar(
-                    ui,
-                    parsed,
-                    cache,
-                    crate::ui::app::events::HunkBarFocus {
-                        current: hunk_at,
-                        index: hunk_index,
-                        layout: diff_layout,
-                        split_focus: env.nav_split_focus,
-                    },
-                    cmds,
-                );
-            }
             let empty_scopes = crate::scope_headers::SideScopes::default();
             let scopes = open_scopes(session, path, &empty_scopes);
             show_diff(
@@ -430,8 +414,6 @@ impl<'a> CenterPaint<'a> {
 pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<IdentHit> {
     let nav_hunk = view.focused_hunk();
     let CenterPaint {
-        hunk_at,
-        hunk_index,
         session,
         scroll,
         pulse,
@@ -530,7 +512,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         wrap: wrap::WrapPlan::scroll(),
         metrics: crate::ui::appearance::code_metrics(ui.ctx()),
     };
-    paint_center_body(ui, session, paint_mode, hunk_at, hunk_index, cmds, &mut env)
+    paint_center_body(ui, session, paint_mode, cmds, &mut env)
 }
 
 /// Layout to paint, and how far the left pane is open.

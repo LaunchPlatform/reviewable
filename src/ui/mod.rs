@@ -22,7 +22,6 @@ mod folder_picker;
 mod github;
 mod global_search;
 mod hover_toolbar;
-mod hunk_bar;
 pub mod kit;
 mod minimap;
 mod nav;

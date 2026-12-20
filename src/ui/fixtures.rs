@@ -8,6 +8,7 @@
 
 use std::fmt::Write as _;
 
+#[cfg(test)]
 use crate::diff::ParsedDiff;
 use crate::git::ChangedFile;
 use crate::git::CommitSummary;
@@ -24,6 +25,7 @@ use crate::worktree::TreeNode;
 
 /// One hunk with `regions` added lines, each after a kept line. Every added
 /// line is its own hunk mark.
+#[cfg(test)]
 pub(in crate::ui) fn regions_diff(regions: usize) -> ParsedDiff {
     let mut diff = format!("@@ -1,{} +1,{} @@\n", regions * 2, regions * 3);
     for region in 1..=regions {
