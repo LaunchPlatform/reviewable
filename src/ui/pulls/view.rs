@@ -396,7 +396,14 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
     let mut action = None;
     let font = egui::TextStyle::Button.resolve(ui.style());
     let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), 22.));
-    commits::paint_changes_heading(ui, rect, &c.files, &font);
+    if s.preview.changes.is_some() {
+        ui.put(
+            rect,
+            egui::Label::new("Cached files · Refreshing…").truncate(),
+        );
+    } else {
+        commits::paint_changes_heading(ui, rect, &c.files, &font);
+    }
     if let Some((selection, _)) = &s.commit {
         use crate::git::short_oid;
         match selection {

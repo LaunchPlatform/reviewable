@@ -208,6 +208,8 @@ impl State {
             changes
         } else if let Some(details) = &mut self.details {
             Arc::make_mut(&mut details.changes)
+        } else if let Some(changes) = &mut self.preview.changes {
+            changes
         } else {
             return;
         };
