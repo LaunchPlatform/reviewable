@@ -148,17 +148,51 @@ fn docker_server(data: &[u8], log: &dyn Fn(&str)) -> bool {
     true
 }
 
-fn ready(runtime: &Runtime, cancel: &AtomicBool, log: &dyn Fn(&str)) -> bool {
+// Use the engine's view. A machine SSH session can be in another cgroup.
+const PODMAN_FORMAT: &str = "{{.Host.Security.Rootless}}|{{.Host.CgroupsVersion}}|{{range .Host.CgroupControllers}}{{.}} {{end}}";
+const DELEGATION: &str = "Rootless Podman needs cgroup v2 delegation for memory, cpu and pids. Check the Podman service hierarchy or start Docker Desktop's Linux engine.";
+
+fn podman_ready(data: &[u8], log: &dyn Fn(&str)) -> Result<bool, &'static str> {
+    let reply = String::from_utf8_lossy(data);
+    let mut fields = reply.trim().split('|');
+    if fields.next() != Some("true") {
+        return Ok(false);
+    }
+    if fields.next() != Some("v2") {
+        log("Podman did not report cgroup v2.");
+        return Err(DELEGATION);
+    }
+    let controllers = fields.next().unwrap_or_default();
+    let missing: Vec<_> = ["memory", "cpu", "pids"]
+        .into_iter()
+        .filter(|required| {
+            !controllers
+                .split_ascii_whitespace()
+                .any(|name| name == *required)
+        })
+        .collect();
+    if !missing.is_empty() {
+        log(&format!(
+            "Podman is missing cgroup v2 controllers ({}). Check cgroup.subtree_control on the ancestors of podman.service inside the Linux host or VM.",
+            missing.join(", ")
+        ));
+        return Err(DELEGATION);
+    }
+    Ok(fields.next().is_none())
+}
+
+fn ready(runtime: &Runtime, cancel: &AtomicBool, log: &dyn Fn(&str)) -> Result<bool, &'static str> {
     let args = match runtime.engine {
-        Engine::Podman => ["info", "--format", "{{.Host.Security.Rootless}}"],
+        Engine::Podman => ["info", "--format", PODMAN_FORMAT],
         Engine::Docker => ["version", "--format", SERVER_FORMAT],
     };
-    exchange(runtime.command().args(args), vec![], 4096, 8, cancel, log).is_some_and(|reply| {
-        match runtime.engine {
-            Engine::Podman => String::from_utf8_lossy(&reply).trim() == "true",
-            Engine::Docker => docker_server(&reply, log),
-        }
-    })
+    let Some(reply) = exchange(runtime.command().args(args), vec![], 4096, 8, cancel, log) else {
+        return Ok(false);
+    };
+    match runtime.engine {
+        Engine::Podman => podman_ready(&reply, log),
+        Engine::Docker => Ok(docker_server(&reply, log)),
+    }
 }
 
 pub(super) fn discover(
@@ -166,13 +200,23 @@ pub(super) fn discover(
     cancel: &AtomicBool,
     log: &dyn Fn(&str),
 ) -> Result<Runtime, &'static str> {
-    let mut installed = false;
-    for (engine, paths) in [(Engine::Podman, PODMAN), (Engine::Docker, DOCKER)] {
+    discover_with(first, cancel, log, PODMAN, DOCKER)
+}
+
+fn discover_with(
+    first: Engine,
+    cancel: &AtomicBool,
+    log: &dyn Fn(&str),
+    podman: &[&str],
+    docker: &[&str],
+) -> Result<Runtime, &'static str> {
+    let mut failure = None;
+    for (engine, paths) in [(Engine::Podman, podman), (Engine::Docker, docker)] {
         if first == Engine::Docker && engine == Engine::Podman {
             continue;
         }
         for binary in paths.iter().map(PathBuf::from).filter(|p| p.is_file()) {
-            installed = true;
+            failure.get_or_insert("Start rootless Podman or Docker with Linux containers.");
             for endpoint in endpoints(engine) {
                 let mut runtime = Runtime {
                     machine_user: None,
@@ -196,27 +240,81 @@ pub(super) fn discover(
                     Engine::Podman => "rootless Podman",
                     Engine::Docker => "Docker (Linux containers)",
                 };
-                if ready(&runtime, cancel, log) {
-                    log(&format!("Selected {name} at {}", binary.display()));
-                    return Ok(runtime);
+                match ready(&runtime, cancel, log) {
+                    Ok(true) => {
+                        log(&format!("Selected {name} at {}", binary.display()));
+                        return Ok(runtime);
+                    }
+                    Ok(false) => log(&format!(
+                        "{} did not report a ready {name} runtime.",
+                        binary.display()
+                    )),
+                    Err(reason) => {
+                        failure = Some(reason);
+                        log(reason);
+                    }
                 }
-                log(&format!(
-                    "{} did not report a ready {name} runtime.",
-                    binary.display()
-                ));
             }
         }
     }
-    Err(if installed {
-        "Start rootless Podman or Docker with Linux containers."
-    } else {
-        INSTALL
-    })
+    Err(failure.unwrap_or(INSTALL))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn podman_requires_rootless_v2_and_each_controller() {
+        let log = |_: &str| {};
+        assert_eq!(
+            podman_ready(b"true|v2|io pids cpu memory cpuset \r\n", &log),
+            Ok(true)
+        );
+        assert_eq!(podman_ready(b"false|v2|memory cpu pids", &log), Ok(false));
+        for reply in [
+            "true|v1|memory cpu pids",
+            "true|v2|",
+            "true|v2|cpuset memory pids",
+            "true|v2|cpu pids",
+            "true|v2|memory cpu",
+        ] {
+            assert_eq!(podman_ready(reply.as_bytes(), &log), Err(DELEGATION));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn missing_controllers_survive_failed_docker_fallback() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("podman");
+        std::fs::write(
+            &binary,
+            r#"#!/bin/sh
+case "$*" in
+    *CgroupControllers*) echo 'true|v2|' ;;
+    *Rootless*) echo true ;;
+    *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let result = discover_with(
+            Engine::Podman,
+            &AtomicBool::new(false),
+            &|_| {},
+            &[binary.to_str().unwrap()],
+            &[],
+        );
+        assert_eq!(
+            result.err(),
+            Some(
+                "Rootless Podman needs cgroup v2 delegation for memory, cpu and pids. Check the Podman service hierarchy or start Docker Desktop's Linux engine."
+            )
+        );
+    }
+
     #[test]
     fn shared_pipe_requires_linux_docker_and_rejects_podman_compatibility_api() {
         assert!(docker_server(b"linux|Engine|containerd|runc|\r\n", &|_| {}));
