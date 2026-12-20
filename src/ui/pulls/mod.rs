@@ -1174,6 +1174,9 @@ mod tests {
         app.select_tab(0);
         app.poll_background(&ctx);
         assert_eq!((app.pulls.file, app.pulls.hunk), (Some(1), Some(3)));
+        // Restoring a cached tab starts a second refresh. The offline fixture
+        // has no account, so discard its sign-out reply before the next poll.
+        app.pulls.worker = None;
         app.select_tab(1);
         app.poll_background(&ctx);
         assert_eq!((app.pulls.file, app.pulls.hunk), (Some(0), Some(0)));
