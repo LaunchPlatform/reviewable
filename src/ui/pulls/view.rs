@@ -346,7 +346,19 @@ fn changes_rect(lower: egui::Rect) -> egui::Rect {
     lower.shrink2(egui::vec2(horizontal, 4.))
 }
 
-fn loading_changes(ui: &mut Ui, generation: u64) -> Option<Event> {
+fn loading_changes(ui: &mut Ui, s: &State) -> Option<Event> {
+    use crate::timing::Phase;
+    let label = match s.phase {
+        Phase::Starting => "Loading changed files…",
+        Phase::Metadata => "Loading PR details…",
+        Phase::Setup => "Opening Git store…",
+        Phase::Checking => "Checking revisions…",
+        Phase::Fetch => "Fetching Git objects…",
+        Phase::MergeBase => "Finding base commit…",
+        Phase::Objects => "Checking Git objects…",
+        Phase::Changes => "Computing changes…",
+        Phase::Ranges => "Checking comment ranges…",
+    };
     let area = ui.available_rect_before_wrap();
     let center = area.center();
     let width = (area.width() - 16.).clamp(0., 200.);
@@ -358,19 +370,19 @@ fn loading_changes(ui: &mut Ui, generation: u64) -> Option<Event> {
     };
     ui.put(
         row(-offset, area.width()),
-        egui::Label::new(RichText::new("Loading changed files…").weak()).truncate(),
+        egui::Label::new(RichText::new(label).weak()).truncate(),
     );
     ui.put(
         row(offset, area.width().min(80.)),
         egui::Button::new("Cancel"),
     )
     .clicked()
-    .then_some(Event::CancelChanges(generation))
+    .then_some(Event::CancelChanges(s.generation))
 }
 
 fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
     if s.loading_changes() {
-        return loading_changes(ui, s.generation);
+        return loading_changes(ui, s);
     }
     if s.needs_changes() && matches!(s.error, Some(Failure::Message(_))) {
         let area = ui.available_rect_before_wrap();
@@ -1908,10 +1920,22 @@ mod tests {
         let mut state = State::sample();
         state.details = None;
         state.generation = 7;
+        let (progress, phases) = std::sync::mpsc::channel();
+        state.phases = Some(phases);
         state.started = std::time::Instant::now().checked_sub(crate::ui::app::PROGRESS_SHOW_DELAY);
         let (tx, rx) = std::sync::mpsc::channel();
         let flag = Arc::default();
         state.worker = Some(crate::ui::worker::Worker::fixture(Arc::clone(&flag), rx));
+        progress.send(crate::timing::Phase::Checking).unwrap();
+        progress.send(crate::timing::Phase::Fetch).unwrap();
+        state.poll_review(&ctx, &[]);
+        assert!(
+            labels(200., |ui| {
+                super::changed(ui, &state);
+            })
+            .iter()
+            .any(|s| s == "Fetching Git objects…")
+        );
         let frame = |events| {
             let mut event = None;
             let input = egui::RawInput {
@@ -1946,6 +1970,7 @@ mod tests {
         state.handle(cancel.clone(), &ctx, root);
         assert!(flag.load(Ordering::Relaxed));
         assert!(tx.send(Err(super::Failure::SignIn)).is_err());
+        assert!(progress.send(crate::timing::Phase::Changes).is_err());
         assert!(!state.progress_visible());
         assert!(
             labels(640., |ui| {

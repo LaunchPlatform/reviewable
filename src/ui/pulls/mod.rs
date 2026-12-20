@@ -218,6 +218,8 @@ pub(super) struct State {
     drafts: HashMap<u64, String>,
     draft_repo: String,
     generation: u64,
+    phase: crate::timing::Phase,
+    phases: Option<std::sync::mpsc::Receiver<crate::timing::Phase>>,
     started: Option<std::time::Instant>,
 }
 
@@ -456,7 +458,9 @@ impl State {
         if let Request::List(root) = &request {
             self.git_root.clone_from(root);
         }
+        let (tx, rx) = std::sync::mpsc::channel();
         let checkout = snapshot::Checkout {
+            progress: crate::timing::Progress(Some(tx)),
             root: self.git_root.clone(),
             retention: if self.approved_once {
                 crate::git::review::Retention::Session
@@ -491,6 +495,8 @@ impl State {
             self.pending_review = Some(request);
             return;
         }
+        self.phase = crate::timing::Phase::Starting;
+        self.phases = Some(rx);
         self.started = Some(std::time::Instant::now());
         self.merge_gate = match &request {
             Request::Merge(_, revision) => Some(revision.gate.clone()),
@@ -506,7 +512,12 @@ impl State {
         );
         // Replacing the worker drops its receiver and cancels the old generation.
         self.worker = match Worker::start("pull-request", ctx.clone(), move |cancel| {
-            github::execute_with(api.as_deref(), request, &checkout, cancel)
+            let _open = matches!(
+                request,
+                Request::Details(..) | Request::Commit(..) | Request::Compare(..)
+            )
+            .then(|| checkout.progress.enter(crate::timing::Phase::Starting));
+            github::execute_with(api.as_ref(), request, &checkout, cancel)
         }) {
             Ok(worker) => Some(worker),
             Err(err) => {
@@ -603,9 +614,17 @@ impl State {
 
     fn poll_review(&mut self, ctx: &egui::Context, grants: &[crate::settings::PrAuthor]) {
         self.pictures.poll(ctx);
+        // The animated bar already schedules repaints. Drain only the active
+        // request and display its latest stage, skipping short-lived steps.
+        if let Some(rx) = &self.phases
+            && let Some(phase) = rx.try_iter().last()
+        {
+            self.phase = phase;
+        }
         let Some(reply) = Worker::poll(&mut self.worker) else {
             return;
         };
+        self.phases = None;
         self.merge_gate = None;
         self.writing = false;
         let result =
@@ -1181,6 +1200,7 @@ impl State {
         if generation == self.generation && self.loading_changes() {
             // Drop signals the fetch and disconnects even a reply already in flight.
             self.worker = None;
+            self.phases = None;
             self.started = None;
             self.generation += 1;
             self.error = Some(Failure::Message(

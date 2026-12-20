@@ -267,7 +267,7 @@ const LIST: &str = "query($owner:String!,$name:String!){
 
 #[cfg(test)]
 fn execute(
-    api: Option<&Repositories>,
+    api: Option<&Arc<Repositories>>,
     req: Request,
     cancel: &AtomicBool,
 ) -> Result<Response, Failure> {
@@ -275,7 +275,7 @@ fn execute(
 }
 
 pub(super) fn execute_with(
-    api: Option<&Repositories>,
+    api: Option<&Arc<Repositories>>,
     req: Request,
     checkout: &Checkout,
     cancel: &AtomicBool,
@@ -933,21 +933,24 @@ fn checks(rollup: &Value) -> Vec<(String, String)> {
 
 // Git owns the documents, file order and hunk navigation. Only GitHub knows
 // which context its review endpoints accept. Match the two lists by path.
-fn review_ranges(
+fn download_ranges(
     api: &Repositories,
     repo: &str,
-    pull: &Pull,
-    changes: &mut Changes,
+    number: u64,
     cancel: &AtomicBool,
-) -> Result<(), Failure> {
+) -> Result<std::collections::HashMap<String, super::ranges::Ranges>, Failure> {
+    let _timer = crate::timing::Stage::worker("download-ranges");
     let mut ranges = std::collections::HashMap::new();
     for page in 1..=30 {
-        let response = api.request(repo, Operation::ReviewFiles(pull.number, page), cancel)?;
+        let response = api.request(repo, Operation::ReviewFiles(number, page), cancel)?;
         for file in response
             .data
             .as_array()
             .ok_or_else(|| message("Could not read GitHub review ranges."))?
         {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(message("Cancelled"));
+            }
             if let (Some(path), Some(patch)) = (file["filename"].as_str(), file["patch"].as_str()) {
                 let parsed = crate::diff::parse_unified(patch);
                 ranges.insert(
@@ -960,6 +963,40 @@ fn review_ranges(
             break;
         }
     }
+    Ok(ranges)
+}
+
+// Overlap the independent REST read with Git only after approval and the
+// metadata identity check. Neither result can be published before validation.
+fn review_ranges(
+    api: &Arc<Repositories>,
+    repo: &str,
+    pull: &Pull,
+    cancel: &AtomicBool,
+    progress: &crate::timing::Progress,
+    compare: impl FnOnce() -> Result<Changes, Failure>,
+) -> Result<Changes, Failure> {
+    let number = pull.number;
+    let download = {
+        let api = Arc::clone(api);
+        let repo = repo.to_owned();
+        super::Worker::spawn(
+            "review-ranges",
+            || {},
+            move |stop| download_ranges(&api, &repo, number, stop),
+        )
+    };
+    // Dropping the range worker disconnects it immediately on Git failure,
+    // including a moved head that needs a fresh metadata request.
+    let mut changes = compare()?;
+    let _wait = progress.enter(crate::timing::Phase::Ranges);
+    let mut ranges = match download {
+        Ok(worker) => worker
+            .wait_on_worker(cancel)
+            .ok_or_else(|| message("Review range worker stopped."))?,
+        Err(_) => download_ranges(api, repo, number, cancel),
+    }?;
+    let _validate = crate::timing::Stage::worker("validate-ranges");
     // REST pages are addressed by PR number, so a push can invalidate them.
     let query = "query($owner:String!,$name:String!,$number:Int!){
         repository(owner:$owner,name:$name){pullRequest(number:$number){state headRefOid baseRefOid}}}";
@@ -978,11 +1015,11 @@ fn review_ranges(
         .iter()
         .map(|file| ranges.remove(&file.path))
         .collect();
-    Ok(())
+    Ok(changes)
 }
 
 fn details(
-    api: &Repositories,
+    api: &Arc<Repositories>,
     repo: &str,
     n: u64,
     cached: Option<CachedDiff>,
@@ -990,6 +1027,7 @@ fn details(
     checkout: &Checkout,
     cancel: &AtomicBool,
 ) -> Result<Response, Failure> {
+    let metadata = checkout.progress.enter(crate::timing::Phase::Metadata);
     let page = api.request(repo, Operation::Graph(DETAILS, Some(n)), cancel)?;
     let v = &page.data["data"]["repository"]["pullRequest"];
     if !v.is_object() {
@@ -1046,11 +1084,13 @@ fn details(
                 diff.changes
             }
             _ => {
-                let mut changes = checkout.changes(repo, &(&current).into(), None, cancel)?;
-                if current.status.is_open() {
-                    review_ranges(api, repo, &current, &mut changes, cancel)?;
-                }
-                Arc::new(changes)
+                drop(metadata);
+                let compare = || checkout.changes(repo, &(&current).into(), None, cancel);
+                Arc::new(if current.status.is_open() {
+                    review_ranges(api, repo, &current, cancel, &checkout.progress, compare)?
+                } else {
+                    compare()?
+                })
             }
         },
     };
@@ -1129,7 +1169,7 @@ mod tests {
 
     #[test]
     fn deletion_rechecks_open_dependents_and_pins_the_head() {
-        let api = super::Repositories::fixture(OfflineGitHub);
+        let api = std::sync::Arc::new(super::Repositories::fixture(OfflineGitHub));
         let run = |n, branch| {
             super::execute(
                 Some(&api),
@@ -1248,11 +1288,11 @@ mod tests {
         let mut branch = super::deletable(&merged_branch()).unwrap();
         branch.head = repo.head_id().unwrap().to_string();
         for remote_still_present in [true, false] {
-            let api = super::Repositories::fixture(CleanupGitHub {
+            let api = std::sync::Arc::new(super::Repositories::fixture(CleanupGitHub {
                 head: branch.head.clone(),
                 deleted: super::AtomicBool::default(),
                 remote_still_present,
-            });
+            }));
             let cleanup = super::Cleanup {
                 branch: branch.clone(),
                 local: Some(root.to_path_buf()),
@@ -1281,7 +1321,7 @@ mod tests {
 
     fn checked_out_source() -> (
         crate::test_support::TempDir,
-        super::Repositories,
+        std::sync::Arc<super::Repositories>,
         super::Cleanup,
     ) {
         use crate::test_support::{TempDir, git};
@@ -1302,11 +1342,11 @@ mod tests {
         let repo = gix::open(&*root).unwrap();
         let mut branch = super::deletable(&merged_branch()).unwrap();
         branch.head = repo.head_id().unwrap().to_string();
-        let api = super::Repositories::fixture(CleanupGitHub {
+        let api = std::sync::Arc::new(super::Repositories::fixture(CleanupGitHub {
             head: branch.head.clone(),
             deleted: super::AtomicBool::default(),
             remote_still_present: false,
-        });
+        }));
         let cleanup = super::Cleanup {
             branch,
             local: Some(root.to_path_buf()),
@@ -1345,11 +1385,11 @@ mod tests {
                 super::Retry::Switch,
             )
         };
-        let recreated = super::Repositories::fixture(CleanupGitHub {
+        let recreated = std::sync::Arc::new(super::Repositories::fixture(CleanupGitHub {
             head: cleanup.branch.head.clone(),
             deleted: super::AtomicBool::default(),
             remote_still_present: true,
-        });
+        }));
         let cancel = super::AtomicBool::default();
         assert!(matches!(
             super::execute(Some(&recreated), retry(), &cancel),
@@ -1532,7 +1572,7 @@ mod tests {
     #[test]
     fn merge_then_cleanup_keeps_merge_success_if_branch_is_unsafe() {
         use super::{MergeMethod, Request, Response};
-        let api = super::Repositories::fixture(OfflineGitHub);
+        let api = std::sync::Arc::new(super::Repositories::fixture(OfflineGitHub));
         for (number, method, skipped) in [
             (121, MergeMethod::Squash, false),
             (122, MergeMethod::Rebase, true),
@@ -1670,7 +1710,7 @@ mod tests {
 
     #[test]
     fn cancelled_merge_stops_after_revision_check() {
-        let api = super::Repositories::fixture(OfflineGitHub);
+        let api = std::sync::Arc::new(super::Repositories::fixture(OfflineGitHub));
         let revision = revision();
         assert!(revision.gate.claim());
         let result = super::execute(
@@ -1683,7 +1723,7 @@ mod tests {
 
     #[test]
     fn refuses_merge_when_reviewed_head_has_changed() {
-        let api = super::Repositories::fixture(OfflineGitHub);
+        let api = std::sync::Arc::new(super::Repositories::fixture(OfflineGitHub));
         let request = super::Request::Merge(
             "org/main".into(),
             super::Revision {
@@ -1701,7 +1741,7 @@ mod tests {
 
     #[test]
     fn refuses_retargeted_pr_even_with_unchanged_head() {
-        let api = super::Repositories::fixture(OfflineGitHub);
+        let api = std::sync::Arc::new(super::Repositories::fixture(OfflineGitHub));
         let changed = || super::Revision {
             base: "release".into(),
             ..revision()
@@ -1757,6 +1797,7 @@ mod tests {
                 base,
                 &head,
                 &super::AtomicBool::default(),
+                &crate::timing::Progress::default(),
             )
             .unwrap()
         };
@@ -1883,14 +1924,113 @@ mod tests {
     }
 
     #[test]
+    fn git_failure_does_not_wait_for_a_stalled_range_request() {
+        use std::sync::{Mutex, mpsc};
+        use std::time::Duration;
+        struct Stalled(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>);
+        impl ureq::middleware::Middleware for Stalled {
+            fn handle(
+                &self,
+                req: ureq::http::Request<ureq::SendBody<'_>>,
+                _: ureq::middleware::MiddlewareNext<'_>,
+            ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+                self.0.send(()).unwrap();
+                let _ = self.1.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                Ok(github_reply(req))
+            }
+        }
+        let (started, ready) = mpsc::channel();
+        let (release, stalled) = mpsc::channel();
+        let (done, result) = mpsc::channel();
+        let api = std::sync::Arc::new(super::Repositories::fixture(Stalled(
+            started,
+            Mutex::new(stalled),
+        )));
+        let pull =
+            super::pull(&serde_json::json!({"number":7,"baseRefOid":"base","headRefOid":"abc"}))
+                .unwrap();
+        let worker = std::thread::spawn(move || {
+            let failure = super::review_ranges(
+                &api,
+                "org/main",
+                &pull,
+                &super::AtomicBool::default(),
+                &crate::timing::Progress::default(),
+                || {
+                    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Err(super::Failure::NoRemote)
+                },
+            );
+            done.send(matches!(failure, Err(super::Failure::NoRemote)))
+                .unwrap();
+        });
+        let early = result.recv_timeout(Duration::from_secs(2));
+        release.send(()).unwrap();
+        worker.join().unwrap();
+        assert_eq!(early, Ok(true));
+    }
+
+    #[test]
+    fn range_download_overlaps_git_and_validation_waits_for_git() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+        struct Probe(mpsc::Sender<Option<bool>>, Arc<AtomicBool>);
+        impl ureq::middleware::Middleware for Probe {
+            fn handle(
+                &self,
+                req: ureq::http::Request<ureq::SendBody<'_>>,
+                _: ureq::middleware::MiddlewareNext<'_>,
+            ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+                if req.uri().path() == "/graphql" {
+                    self.0.send(Some(self.1.load(Ordering::Acquire))).unwrap();
+                } else {
+                    self.0.send(None).unwrap();
+                }
+                Ok(github_reply(req))
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let compared = Arc::new(AtomicBool::default());
+        let api = std::sync::Arc::new(super::Repositories::fixture(Probe(
+            tx,
+            Arc::clone(&compared),
+        )));
+        let pull =
+            super::pull(&serde_json::json!({"number":7,"baseRefOid":"base","headRefOid":"abc"}))
+                .unwrap();
+        let (tx, phases) = mpsc::channel();
+        super::review_ranges(
+            &api,
+            "org/main",
+            &pull,
+            &AtomicBool::default(),
+            &crate::timing::Progress(Some(tx)),
+            || {
+                assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(None));
+                compared.store(true, Ordering::Release);
+                Ok(super::Changes::default())
+            },
+        )
+        .unwrap();
+        assert_eq!(rx.try_recv(), Ok(Some(true)));
+        assert_eq!(phases.try_recv(), Ok(crate::timing::Phase::Ranges));
+    }
+
+    #[test]
     fn github_ranges_follow_git_paths_and_require_the_same_head() {
-        let api = super::Repositories::fixture(OfflineGitHub);
-        let (_dir, mut changes) = local_comparison();
+        let api = std::sync::Arc::new(super::Repositories::fixture(OfflineGitHub));
+        let (_dir, changes) = local_comparison();
         let mut pull =
             super::pull(&serde_json::json!({"number":7,"baseRefOid":"base","headRefOid":"abc"}))
                 .unwrap();
         let cancel = super::AtomicBool::default();
-        super::review_ranges(&api, "org/main", &pull, &mut changes, &cancel).unwrap();
+        let progress = crate::timing::Progress::default();
+        let changes =
+            super::review_ranges(&api, "org/main", &pull, &cancel, &progress, || Ok(changes))
+                .unwrap();
         let draft = crate::shell::ReviewDraft::from_lines(
             "changed.rs",
             2,
@@ -1906,12 +2046,15 @@ mod tests {
             Some((3, 3))
         );
         pull.head = "different".into();
-        assert!(super::review_ranges(&api, "org/main", &pull, &mut changes, &cancel).is_err());
+        assert!(
+            super::review_ranges(&api, "org/main", &pull, &cancel, &progress, || Ok(changes))
+                .is_err()
+        );
     }
 
     #[test]
     fn merged_pr_remains_viewable_after_branch_removal() {
-        let api = super::Repositories::fixture(OfflineGitHub);
+        let api = std::sync::Arc::new(super::Repositories::fixture(OfflineGitHub));
         let (_dir, changes) = local_comparison();
         let cached = super::CachedDiff {
             base: "base".into(),
@@ -1944,7 +2087,7 @@ mod tests {
             execute(None, list(), &cancel),
             Err(Failure::SignIn)
         ));
-        let api = Repositories::fixture(OfflineGitHub);
+        let api = std::sync::Arc::new(Repositories::fixture(OfflineGitHub));
         assert!(api.allows("Org/Main"));
         let run = |req| execute(Some(&api), req, &cancel);
         assert!(
