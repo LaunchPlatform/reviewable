@@ -402,8 +402,7 @@ fn run_trust_persist_worker(
 pub(in crate::ui) fn run_selected_analysis(
     index: Arc<crate::symbols::SymbolIndex>,
     choice: crate::analysis::TrustChoice,
-    root: &std::path::Path,
-    oid: Option<&str>,
+    workspace: crate::analysis::providers::Workspace<'_>,
     cancel: &AtomicBool,
     tx: &mpsc::Sender<crate::ui::AnalysisUpdate>,
     notify: &OnceLock<egui::Context>,
@@ -417,18 +416,25 @@ pub(in crate::ui) fn run_selected_analysis(
     let Some(kind) = choice.provider() else {
         return String::new();
     };
+    let (root, oid) = workspace.checkout();
     let provider = crate::analysis::providers::Provider::new(kind, &index);
     let report = |progress| {
         let _ = tx.send(AnalysisUpdate::Progress(progress));
         wake_ui(notify);
     };
-    let outcome = if choice.isolated() {
-        provider.run_isolated(cancel, &|line| {
-            let _ = tx.send(AnalysisUpdate::Log(line.to_owned()));
+    let (outcome, hover) = if choice.isolated() {
+        (
+            provider.run_isolated(cancel, &|line| {
+                let _ = tx.send(AnalysisUpdate::Log(line.to_owned()));
+                wake_ui(notify);
+            }),
+            None,
+        )
+    } else {
+        provider.run_interactive(workspace, cancel, report, |client| {
+            let _ = tx.send(AnalysisUpdate::Interactive(client));
             wake_ui(notify);
         })
-    } else {
-        provider.run(root, oid, cancel, report)
     };
     if cancel.load(Ordering::Relaxed) {
         return String::new();
@@ -438,8 +444,11 @@ pub(in crate::ui) fn run_selected_analysis(
         AnalysisOutcome::Cancelled => return String::new(),
         AnalysisOutcome::Failed(message) => (Vec::new(), message),
     };
-    if !links.is_empty() || index.has_semantic(kind) {
+    if !links.is_empty() || hover.is_some() || index.has_semantic(kind) {
         let mut index = index;
+        if kind == crate::analysis::AnalyzerKind::Rust {
+            Arc::make_mut(&mut index).rust_hover = hover;
+        }
         Arc::make_mut(&mut index).replace_semantic_cancellable(kind, links, cancel);
         if !cancel.load(Ordering::Relaxed) {
             let _ = tx.send(AnalysisUpdate::Provider {
@@ -1332,8 +1341,7 @@ impl crate::ui::ReviewApp {
                 let outcome = run_selected_analysis(
                     index,
                     choice,
-                    &root,
-                    oid.as_deref(),
+                    crate::analysis::providers::Workspace::Checkout(&root, oid.as_deref()),
                     &worker_cancel,
                     &tx,
                     &notify,
@@ -1397,6 +1405,7 @@ impl crate::ui::ReviewApp {
 
         for update in updates {
             match update {
+                crate::ui::AnalysisUpdate::Interactive(_) => {}
                 crate::ui::AnalysisUpdate::Log(line) => {
                     if let Some(wait) = &mut self.analysis_wait {
                         wait.detail.clone_from(&line);
@@ -2268,8 +2277,7 @@ mod tests {
         super::run_selected_analysis(
             Arc::clone(&original),
             crate::analysis::TrustChoice::HostRust,
-            &dir,
-            None,
+            crate::analysis::providers::Workspace::Checkout(&dir, None),
             &AtomicBool::new(false),
             &tx,
             &OnceLock::new(),

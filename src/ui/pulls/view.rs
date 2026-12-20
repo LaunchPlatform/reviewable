@@ -1683,7 +1683,7 @@ fn review_prompt(ui: &mut Ui, s: &State, p: &Pull) -> Option<Event> {
                     ui.hyperlink_to(&s.repo, repo_url);
                 });
                 ui.add_space(12.);
-                ui.label("Other contributors may have added code. Review once uses syntax only. Trusting this author enables language servers for their PRs when you also trust the local project.");
+                ui.label("Other contributors may have added code. Review once starts with syntax only. Language analysis requires a separate choice. Always trust can start tools automatically for trusted authors.");
                 ui.add_space(16.);
                 ui.spacing_mut().button_padding = egui::vec2(10., 7.);
                 ui.spacing_mut().item_spacing.y = 8.;

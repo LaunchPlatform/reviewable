@@ -24,8 +24,8 @@ mod github;
 mod global_search;
 mod hover_toolbar;
 pub mod kit;
-mod mermaid;
 mod logs;
+mod mermaid;
 mod minimap;
 mod nav;
 mod page_icon;
@@ -666,6 +666,7 @@ impl IndexWait {
 }
 
 enum AnalysisUpdate {
+    Interactive(std::sync::Arc<crate::analysis::hover::Client>),
     Log(String),
     Progress(crate::analysis::AnalysisProgress),
     Provider {

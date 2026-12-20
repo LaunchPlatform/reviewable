@@ -258,4 +258,61 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn banner_clicks_return_the_choice_the_user_saw() {
+        use super::TrustBannerEvent;
+
+        for label in ["Trust the project", super::SYNTAX_ONLY] {
+            let ctx = egui::Context::default();
+            crate::ui::kit::install_fonts(&ctx);
+            let mut event = TrustBannerEvent::None;
+            let mut frame = |events| {
+                ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        event = super::show(
+                            ui,
+                            super::SwiftPackage::Absent,
+                            crate::settings::LspMode::Container,
+                        );
+                    },
+                )
+            };
+            let output = frame(Vec::new());
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text().ends_with(label) => {
+                        Some(text.pos + text.galley.rect.center().to_vec2())
+                    }
+                    _ => None,
+                })
+                .expect("trust choice is visible");
+            output.drop_without_applying_deltas();
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![
+                egui::Event::PointerMoved(pos),
+                button(true),
+                button(false),
+            ])
+            .drop_without_applying_deltas();
+            assert!(
+                matches!(
+                    (label, event),
+                    ("Trust the project", TrustBannerEvent::Trust)
+                        | (super::SYNTAX_ONLY, TrustBannerEvent::Syntax)
+                ),
+                "wrong trust choice for {label}"
+            );
+        }
+    }
 }

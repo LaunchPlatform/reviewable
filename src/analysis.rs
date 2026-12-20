@@ -2,6 +2,8 @@
 //! persist. Host tools have the user's privileges, even with macros disabled.
 
 pub(crate) mod hover;
+mod metrics;
+use crate::timing::detail;
 pub(crate) mod isolated;
 pub(crate) mod providers;
 
@@ -29,6 +31,36 @@ use serde_json::json;
 
 use crate::symbols::AnalysisQuery;
 use crate::symbols::SemanticLink;
+
+/// Phase of `rust-analyzer` semantic indexing reported to the progress UI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AnalysisStage {
+    Locating,
+    Starting,
+    LoadingWorkspace,
+    Querying,
+}
+
+/// Which language server a progress snapshot belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum AnalyzerKind {
+    Rust,
+    Swift,
+}
+
+/// Snapshot of progress emitted by [`index_with_rust_analyzer_with_progress`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AnalysisProgress {
+    pub(crate) stage: AnalysisStage,
+    pub(crate) completed: usize,
+    pub(crate) total: Option<usize>,
+    pub(crate) analyzer: AnalyzerKind,
+}
+
+enum DriveError {
+    Cancelled,
+    Failed(String),
+}
 
 /// How far a project is allowed to go past the parser.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,7 +216,7 @@ where
         analyzer: AnalyzerKind::Rust,
     });
     let root = analyzer_root(root);
-    match drive(
+    match drive_with_hover(
         &bin,
         &root,
         files,
@@ -475,6 +507,19 @@ pub(crate) fn analyzer_root(path: &Path) -> PathBuf {
     crate::paths::strip_verbatim_prefix_always(&absolute.canonicalize().unwrap_or(absolute))
 }
 
+#[cfg(feature = "analysis-worker")]
+fn drive<F: FnMut(AnalysisProgress)>(
+    bin: &Path,
+    root: &Path,
+    files: &[(String, String)],
+    queries: &[AnalysisQuery],
+    cancel: &AtomicBool,
+    report: &mut F,
+) -> Result<Vec<SemanticLink>, DriveError> {
+    drive_with_hover(bin, root, files, queries, cancel, report, Launch::default())
+        .map(|(links, _)| links)
+}
+
 // The pin comes from Reviewable itself. Never read a toolchain override
 // from the reviewed revision, install components or change rustup defaults.
 fn installed_pr_analyzer(root: &Path, cancel: &AtomicBool) -> Option<(PathBuf, &'static str)> {
@@ -511,7 +556,7 @@ struct Launch {
     toolchain: Option<&'static str>,
 }
 
-fn drive<F>(
+fn drive_with_hover<F>(
     bin: &Path,
     root: &Path,
     files: &[(String, String)],
@@ -567,7 +612,6 @@ where
     std::thread::spawn(move || collect_stderr(stderr, &log));
     let mut conn = Conn {
         inbox: launch.inbox,
-        snapshot: None,
         server: None,
         writing: Arc::default(),
         stdin: Box::new(stdin),
@@ -597,9 +641,7 @@ where
 
 struct Conn {
     inbox: Option<hover::Inbox>,
-    // Reap the process before removing its working directory on Windows.
     server: Option<Server>,
-    snapshot: Option<providers::PrSnapshot>,
     writing: Arc<Mutex<Option<Instant>>>,
     stdin: Box<dyn Write + Send>,
     rx: mpsc::Receiver<Value>,
@@ -1341,6 +1383,113 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn interactive_hover_is_answered_before_the_bulk_queue_finishes() {
+        use std::sync::{Arc, Mutex, atomic::AtomicBool, mpsc};
+        let root = crate::test_support::TempDir::new("interactive");
+        let uri = super::file_uri(&root.join("lib.rs")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let inbox = super::hover::Inbox::new(vec![("lib.rs".into(), "foo".into())]);
+        let ticket = inbox.client.request("lib.rs", 0, 0, || {}).unwrap();
+        tx.send(json!({"id":1,"result":{"contents":"fn foo()"}}))
+            .unwrap();
+        tx.send(json!({"id":2,"result":null})).unwrap();
+        tx.send(json!({"id":3,"result":{"uri":uri,"range":{"start":{"line":6}}}}))
+            .unwrap();
+        drop(tx);
+        let mut conn = super::Conn {
+            inbox: Some(inbox),
+            server: None,
+            writing: Arc::default(),
+            stdin: Box::new(std::io::sink()),
+            rx,
+            next: 1,
+            quiescent: false,
+            stderr: Arc::new(Mutex::new(String::new())),
+        };
+        let docs = std::collections::HashMap::from([("lib.rs", super::Document::new("foo", uri))]);
+        let queries = [super::AnalysisQuery {
+            macro_call: false,
+            file: "lib.rs".into(),
+            name: "foo".into(),
+            start: 0,
+            end: 3,
+        }];
+        let Ok(links) = super::query_definitions(
+            &mut conn,
+            &root,
+            &docs,
+            &queries,
+            &AtomicBool::default(),
+            &mut |p| {
+                if p.completed == 1 {
+                    assert_eq!(ticket.text(), Some("fn foo()"));
+                }
+            },
+            2,
+        ) else {
+            panic!("lost definition reply")
+        };
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].target_line, 7);
+    }
+
+    #[test]
+    fn pipeline_matches_reordered_replies_and_ignores_duplicates() {
+        use std::sync::{Arc, Mutex, atomic::AtomicBool, mpsc};
+        let root = crate::test_support::TempDir::new("replies");
+        let uri = super::file_uri(&root.join("target.rs")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        // A server request may reuse a client ID. The second reply
+        // precedes the first and a duplicate must not advance the window.
+        tx.send(json!({"id":1,"method":"server/request"})).unwrap();
+        for (id, line) in [(2, 9), (2, 99), (1, 3)] {
+            tx.send(json!({"id":id,"result":{"uri":uri,"range":{"start":{"line":line}}}}))
+                .unwrap();
+        }
+        drop(tx);
+        let mut conn = super::Conn {
+            inbox: None,
+            server: None,
+            writing: Arc::default(),
+            stdin: Box::new(std::io::sink()),
+            rx,
+            next: 1,
+            quiescent: false,
+            stderr: Arc::new(Mutex::new(String::new())),
+        };
+        let doc = super::Document::new("a\r\n😀b", uri);
+        assert_eq!(doc.position(7), (1, 2));
+        let docs = std::collections::HashMap::from([("lib.rs", doc)]);
+        let queries = [(0, "a"), (7, "b")].map(|(start, name)| super::AnalysisQuery {
+            macro_call: false,
+            file: "lib.rs".into(),
+            start,
+            end: start + 1,
+            name: name.into(),
+        });
+        let mut counts = Vec::new();
+        let Ok(links) = super::query_definitions(
+            &mut conn,
+            &root,
+            &docs,
+            &queries,
+            &AtomicBool::new(false),
+            &mut |p| counts.push(p.completed),
+            2,
+        ) else {
+            panic!("lost a reply")
+        };
+        assert_eq!(counts.last(), Some(&2));
+        assert_eq!(
+            links
+                .iter()
+                .map(|link| (link.start, link.target_line))
+                .collect::<Vec<_>>(),
+            [(0, 4), (7, 10)]
+        );
+    }
+
+    #[test]
     fn legacy_trust_cannot_authorize_a_new_session() {
         let dir = crate::test_support::TempDir::new("legacy");
         let root = crate::test_support::TempDir::new("legacy-root");
@@ -1671,7 +1820,7 @@ fn quoted() { quote_only!(click()); }
                 std::thread::sleep(Duration::from_millis(300));
                 cancel.store(true, Ordering::Relaxed);
             });
-            super::drive(
+            super::drive_with_hover(
                 &bin,
                 &root,
                 &files,

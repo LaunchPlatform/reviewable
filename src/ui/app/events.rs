@@ -375,7 +375,11 @@ pub(super) fn pull_status(
     state: &crate::ui::pulls::State,
     n: u64,
 ) -> Option<Cmd> {
-    crate::ui::pulls::status(ui, state, n).map(Cmd::PullRequest)
+    let action = crate::ui::pulls::status(ui, state, n).map(Cmd::PullRequest);
+    if state.has_cleanup_notice(n) {
+        return action;
+    }
+    state.analysis_status(ui, n).or(action)
 }
 
 pub(super) fn pull_page(ui: &mut egui::Ui, state: &crate::ui::pulls::State, cmds: &mut Vec<Cmd>) {

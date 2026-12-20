@@ -152,6 +152,10 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
     diagnostics(ui, events, props.pending_action, props.diagnostic_status);
     image_settings(ui, props.settings, events);
     ui.separator();
+    restore_defaults(ui, events);
+}
+
+fn restore_defaults(ui: &mut egui::Ui, events: &mut Vec<SettingsEvent>) {
     let mut restore = egui::Button::new("Restore defaults");
     if let Some((glyph, font)) = super::kit::phosphor_icon("arrow-counter-clockwise") {
         restore = restore.left_text(egui::RichText::new(glyph.to_string()).font(font));

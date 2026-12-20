@@ -1,5 +1,5 @@
 //! One rust-analyzer connection per analyzed index. Only the worker owns the
-//! subprocess. The connection owns any PR checkout. Dropping the last
+//! subprocess. Dropping the last
 //! client disconnects the queue without waiting on the UI thread.
 use super::{Conn, file_uri};
 use serde_json::{Value, json};

@@ -813,6 +813,14 @@ fn preferred_default(branches: &[String], origin_head: &str) -> Option<String> {
     None
 }
 
+fn fallback() {
+    crate::diagnostics::event(
+        crate::diagnostics::Level::Warn,
+        "git",
+        "gitoxide_failed_using_cli",
+    );
+}
+
 /// Default branch when `origin/HEAD` is missing.
 ///
 /// `local` is the local branch names. A fetched `origin/main` does not replace

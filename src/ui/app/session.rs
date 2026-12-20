@@ -2074,7 +2074,7 @@ mod tests {
         app.cancel_index();
         let session = app.session.as_mut().unwrap();
         session.index_ready = true;
-        session.trust = crate::analysis::TrustChoice::Trusted;
+        session.trust = crate::analysis::TrustChoice::HostRust;
         let (client, _reply) = fixture();
         Arc::make_mut(&mut session.index).rust_hover = Some(Arc::clone(&client));
         let generation = app.index_generation;

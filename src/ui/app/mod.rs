@@ -31,7 +31,6 @@ pub(super) mod events;
 pub(super) mod find_bar;
 pub(super) mod github;
 mod jobs;
-pub(in crate::ui) use jobs::format_analysis_progress;
 mod layout;
 mod local_reviews;
 pub(super) mod nav;
@@ -445,9 +444,6 @@ impl super::ReviewApp {
                 let mut cmd = None;
                 if let Some(crate::shell::InternalPage::PullRequest(n)) = self.internal_page() {
                     cmd = events::pull_status(ui, &self.pulls, n);
-                    if !self.pulls.has_cleanup_notice(n) {
-                        cmd = self.pulls.analysis_status(ui, n).or(cmd);
-                    }
                 } else if self.error.is_none()
                     && let Some(session) = &self.session
                 {
@@ -455,16 +451,15 @@ impl super::ReviewApp {
                         ui.add(egui::Label::new(status).truncate());
                     }
                     let trust = session.trust;
-                    let truncated = session.tree_truncated;
                     Self::comparison_label(ui, &session.compare_note);
-                    if truncated {
+                    if session.tree_truncated {
                         ui.label("Some folders are not listed.");
                     }
                     match trust {
                         crate::analysis::TrustChoice::Ask => {
                             ui.label(super::trust::SYNTAX_STATUS);
                             if !self.analysis_note.is_empty() {
-                                ui.label(&self.analysis_note);
+                                ui.add(egui::Label::new(&self.analysis_note).truncate());
                             }
                         }
                         crate::analysis::TrustChoice::Syntax => {
@@ -478,7 +473,7 @@ impl super::ReviewApp {
                                 cmd = Some(Cmd::ChooseAnalysis(crate::analysis::TrustChoice::Ask));
                             }
                             if !self.analysis_note.is_empty() {
-                                ui.label(&self.analysis_note);
+                                ui.add(egui::Label::new(&self.analysis_note).truncate());
                             }
                         }
                         crate::analysis::TrustChoice::Pending
@@ -496,7 +491,7 @@ impl super::ReviewApp {
                             }
                             super::trust::show_status(ui, trust);
                             if !analysis_running && !self.analysis_note.is_empty() {
-                                ui.label(&self.analysis_note);
+                                ui.add(egui::Label::new(&self.analysis_note).truncate());
                             } else if !analysis_running
                                 && session.index_ready
                                 && trust == crate::analysis::TrustChoice::HostSwift
@@ -1511,7 +1506,9 @@ impl super::ReviewApp {
 
     fn hover_phase(&self) -> Option<Phase> {
         let session = self.session.as_ref()?;
-        if session.trust != crate::analysis::TrustChoice::Trusted {
+        if session.trust.provider().is_none()
+            && session.trust != crate::analysis::TrustChoice::Pending
+        {
             return Some(Phase::SyntaxOnly);
         }
         if let Some(wait) = &self.analysis_wait {
@@ -1711,14 +1708,14 @@ impl super::ReviewApp {
                 self.pulls.sync_pull_settings(self.preferences.settings());
                 self.pulls.set_view(self.line_wrap, self.nav_mode);
             }
-            self.pulls.sync_parked(&self.tabs, session.trust);
+            self.pulls.sync_parked(&self.tabs);
             if let Some(crate::shell::InternalPage::PullRequest(n)) = page {
                 let tab = self.tabs.active_mut();
                 self.pulls.restore(tab.id, n, &tab.view, ctx, &session.root);
                 self.pulls.update_visit(tab.id, &mut tab.view);
                 self.pulls
                     .poll_images(ctx, n, &self.preferences.settings().image_repos);
-                self.pulls.poll_context(ctx, &session.root);
+                self.pulls.poll_context(ctx);
                 self.pulls.poll_review_analysis(
                     ctx,
                     &session.root,
@@ -1869,7 +1866,7 @@ impl super::ReviewApp {
         if !zen_fullscreen && !self.context_ui.expanded {
             egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &mut cmds));
         }
-        if !zen_fullscreen {
+        if !zen_fullscreen && !self.context_ui.expanded {
             self.paint_analysis_choices(ui, &mut cmds);
             self.paint_status_bar(ui, &mut cmds);
         }
@@ -2786,7 +2783,7 @@ mod status_bar_about_tests {
             .1;
         let trust = syntax
             .iter()
-            .find(|(label, _)| label == "Trust project")
+            .find(|(label, _)| label == "Analysis…")
             .unwrap()
             .1;
         assert!(
@@ -2800,38 +2797,34 @@ mod status_bar_about_tests {
                 .to_string()
         };
         assert!(syntax.iter().any(|(text, _)| text == &glyph("shield")));
-        assert!(
-            syntax
-                .iter()
-                .any(|(text, _)| text == "Trust status: Syntax only")
-        );
-        assert!(!syntax.iter().any(|(text, _)| text == "Use syntax only"));
+        assert!(syntax.iter().any(|(text, _)| text == "Syntax only"));
+        assert!(!syntax.iter().any(|(text, _)| text == "Syntax parse only"));
 
         app.session.as_mut().expect("session").trust = crate::analysis::TrustChoice::HostRust;
         let trusted = run_frame(&ctx, &mut app, 0.1, Vec::new());
         assert!(
             trusted
                 .iter()
-                .any(|(text, _)| text == &glyph("shield-check"))
+                .any(|(text, _)| text == &glyph("shield-warning"))
         );
         let switch = trusted
             .iter()
-            .find(|(text, _)| text == "Use syntax only")
+            .find(|(text, _)| text == "Syntax parse only")
             .map(|(_, rect)| *rect)
-            .expect("Use syntax only is painted");
+            .expect("Syntax parse only is painted");
         let status = trusted
             .iter()
-            .find(|(text, _)| text == "Trust status: Trusted")
+            .find(|(text, _)| text == "Rust on host")
             .map(|(_, rect)| *rect)
             .expect("trusted status is painted");
         assert!(
             switch.right() <= status.left(),
-            "Use syntax only sits before the trusted status, switch {switch:?} status {status:?}"
+            "Syntax parse only sits before the trusted status, switch {switch:?} status {status:?}"
         );
         assert!(
             !trusted
                 .iter()
-                .any(|(text, _)| text == "Trust status: Syntax only" || text == "Names only")
+                .any(|(text, _)| text == "Syntax only" || text == "Names only")
         );
     }
 
@@ -4903,7 +4896,7 @@ mod worker_progress_and_repaint_tests {
         });
 
         let session = app.session.as_mut().unwrap();
-        session.trust = TrustChoice::Trusted;
+        session.trust = TrustChoice::HostRust;
         session.index_ready = false;
         assert_eq!(app.hover_phase(), Some(Phase::Indexing));
         app.session.as_mut().unwrap().index_ready = true;

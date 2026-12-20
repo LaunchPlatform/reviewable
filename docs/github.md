@@ -112,9 +112,9 @@ The viewer considers the first 12 supported image URLs across the description an
 
 The sidebar loads titles, authors and commit summaries before approval. Opening a PR, a commit or a range asks for approval before fetching the review content. **Review once** applies while that PR remains active. Remembering an author stores the platform, repository name and ID, and account handle and ID in your local settings. Accounts without a verified GitHub user ID can only be reviewed once. Revoke individual approvals in **Settings → Trusted PR authors**.
 
-The author is the person who opened the PR. Other people may have pushed commits. **Review once** keeps navigation syntax-only. If you trust both the local project and the PR author for this repository, Reviewable automatically starts language analysis for the reviewed revision. This also applies to previously saved trust settings. Changing the revision or leaving the PR cancels pending analysis. You can cancel analysis in the status bar without revoking either trust setting.
+The author is the person who opened the PR. Other people may have pushed commits. **Review once** starts with syntax navigation. You can explicitly allow analysis of that revision. Automatic analysis requires **Always trust**, a trusted author for this repository, and a known PR head or commit. Changing the revision or leaving the PR cancels pending analysis. You can cancel analysis in the status bar without revoking author trust.
 
-For Rust, Reviewable writes the reviewed Rust sources, Cargo manifests and lockfiles to a temporary directory and runs rust-analyzer offline. It omits PR toolchain overrides, Cargo configuration and symlinks. Build scripts and procedural macros stay disabled. The directory is removed when the worker finishes. Swift package plugins can execute code, so SourceKit-LSP uses the trusted local checkout only when the provider verifies its sources and build inputs against the reviewed revision. If analysis fails or finds no links, syntax navigation remains available. Hover over the status for details.
+[Container mode](isolated-analysis.md) uses the indexed Rust or Swift sources at the reviewed commit. Host mode requires a matching checkout and can execute project code. If analysis fails, syntax navigation remains available. Open **Logs** in the status bar for details.
 
 ## Review context
 

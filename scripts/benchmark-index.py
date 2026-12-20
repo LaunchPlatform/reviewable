@@ -79,7 +79,7 @@ def main():
     parser.add_argument("--trust-rust", action="store_true", help="allow rust-analyzer and Cargo in this trusted checkout")
     parser.add_argument("--debug", action="store_true", help="use an unoptimized test build")
     parser.add_argument("--output", type=Path, help="save per-run JSON")
-    parser.add_argument("--pr-head", help="full trusted commit ID to replay through the PR tree and snapshot")
+    parser.add_argument("--pr-head", help="full PR commit ID to replay (must match HEAD with --trust-rust)")
     parser.add_argument("--timeout", type=int, default=360)
     parser.add_argument("--binary", type=Path, help="use a prebuilt lib test executable")
     args = parser.parse_args()

@@ -12,7 +12,7 @@ Open **Settings → Language servers and containers** just below Theme. The defa
 
 ## Pull requests
 
-Once you approve a PR for viewing or trust its author, the same analysis choices appear for the reviewed revision under **Ask every time**. Author approval alone never grants permission to run tools. A PR choice applies to its active review context, separately from the local checkout. Changing the reviewed commit replaces that context and cancels pending work. **Always trust** also applies to PR revisions.
+Once you approve a PR for viewing or trust its author, the same analysis choices appear for the reviewed revision under **Ask every time**. Author approval alone never grants permission to run tools. A PR choice applies to its active review context, separately from the local checkout. Changing the reviewed commit replaces that context and cancels pending work. **Always trust** starts analysis automatically only for a known PR head or commit from a trusted PR author in this repository. **Review once** requires an explicit analysis choice.
 
 Container mode uses the indexed Rust or Swift sources at the reviewed commit, even if you have a different branch checked out. Host mode requires the reviewed commit to match the checkout’s HEAD. If analysis fails, open **Logs** in the status bar to see the reason.
 
