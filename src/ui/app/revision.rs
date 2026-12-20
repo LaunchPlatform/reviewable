@@ -4,7 +4,7 @@ use crate::ui::Center;
 use crate::ui::Session;
 use crate::ui::explain::ExplainPane;
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Hash)]
 pub(super) struct Sources {
     pub(super) current: Option<String>,
     pub(super) before: Option<String>,
@@ -90,7 +90,7 @@ impl Session {
 impl crate::ui::ReviewApp {
     /// Keep the current path as the UI key for a rename. The address uses
     /// the path as it was spelled in the tree that supplied the lines.
-    pub(in crate::ui) fn pin_note_address(&self, draft: &mut crate::shell::ReviewDraft) {
+    pub(in crate::ui) fn pin_review_address(&self, draft: &mut crate::shell::ReviewDraft) {
         let Some(session) = &self.session else {
             return;
         };

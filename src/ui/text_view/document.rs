@@ -7,7 +7,7 @@ use super::wheel::toolbar_scroll_offset;
 use crate::ui::IdentHit;
 use crate::ui::JUMP_SECS;
 
-pub(super) fn note_layout(
+pub(super) fn review_layout(
     center_id: u64,
     kind: crate::ui::LayoutKind,
     path: &str,
@@ -16,7 +16,7 @@ pub(super) fn note_layout(
     env: &mut PaintEnv<'_>,
 ) -> std::sync::Arc<crate::ui::viewer::ViewerLayout> {
     let attachments =
-        crate::ui::review::inline_attachments(path, env.notes.notes, env.notes.draft.as_ref());
+        crate::ui::review::inline_attachments(path, env.review.comments, env.review.draft.as_ref());
     let wrap_key = env.wrap.key();
     let key = crate::ui::ViewerLayoutKey {
         center_id,
@@ -80,14 +80,14 @@ pub(super) fn draft_target(
     layout: &crate::ui::viewer::ViewerLayout,
     env: &mut PaintEnv<'_>,
 ) -> Option<(f32, f32)> {
-    if !*env.notes.draft_scroll {
+    if !*env.review.draft_scroll {
         return None;
     }
     let found = layout
         .strip_for_key(crate::ui::viewer::DRAFT_KEY)
         .map(|strip| (strip.y, strip.height));
     if found.is_some() {
-        *env.notes.draft_scroll = false;
+        *env.review.draft_scroll = false;
     }
     found
 }
@@ -121,7 +121,7 @@ pub(super) fn paint_block_strip(
     let width = ui.available_width().max(1.0);
     let (_, rect) = ui.allocate_space(egui::vec2(width, placed.height));
     let visual = block_rect(rect, span, layout, env.split_ratio, env.split_reveal);
-    crate::ui::review::paint_inline_block(ui, visual, key, &mut env.notes);
+    crate::ui::review::paint_inline_block(ui, visual, key, &mut env.review);
 }
 
 fn block_rect(
@@ -314,9 +314,7 @@ fn visible_strips(
 fn strip_sort_key(strip: crate::ui::viewer::Strip) -> (usize, u8) {
     match strip {
         crate::ui::viewer::Strip::Code { row, .. } => (row.saturating_add(1), 0),
-        crate::ui::viewer::Strip::Block { after_row, .. } => {
-            (after_row.map_or(0, |row| row.saturating_add(1)), 1)
-        }
+        crate::ui::viewer::Strip::Block { after_row, .. } => (after_row.saturating_add(1), 1),
     }
 }
 
@@ -344,7 +342,7 @@ pub(super) fn find_code_strip(
 }
 
 /// Maps a document Y pixel coordinate into fractional code-row space (`0.0..=1.0`),
-/// ignoring the height of interleaved inline review note blocks.
+/// ignoring the height of interleaved inline review comment blocks.
 pub(super) fn code_row_fraction_at_y(
     layout: &crate::ui::viewer::ViewerLayout,
     total_rows: usize,
@@ -369,15 +367,13 @@ pub(super) fn code_row_fraction_at_y(
             let within = ((y - placed.y) / placed.height.max(1.0)).clamp(0.0, 1.0);
             rows_f32(row) + within
         }
-        crate::ui::viewer::Strip::Block { after_row, .. } => {
-            after_row.map_or(0.0, |row| rows_f32(row.saturating_add(1)))
-        }
+        crate::ui::viewer::Strip::Block { after_row, .. } => rows_f32(after_row.saturating_add(1)),
     };
     (row_pos / rows_f32(total_rows).max(1.0)).clamp(0.0, 1.0)
 }
 
 /// Maps a fractional code-row position (`0.0..=1.0`) back to its document Y pixel offset,
-/// accounting for any interleaved inline review note blocks above that row.
+/// accounting for any interleaved inline review comment blocks above that row.
 pub(super) fn document_y_for_fraction(
     layout: &crate::ui::viewer::ViewerLayout,
     total_rows: usize,
@@ -618,7 +614,7 @@ pub(super) fn scrolled_row(row: u32, rows: usize) -> Option<usize> {
 /// `text_x` is where the source glyphs start. The band does not stop there.
 /// It runs from the left edge of the pane to the right edge, and it is exactly
 /// one row tall so the next selected line meets it with no gap.
-pub(super) fn note_line_band(row: egui::Rect, text_x: f32) -> egui::Rect {
+pub(super) fn review_line_band(row: egui::Rect, text_x: f32) -> egui::Rect {
     let right = row.right().max(text_x);
     egui::Rect::from_min_max(row.left_top(), egui::pos2(right, row.bottom()))
 }

@@ -52,8 +52,8 @@ pub(super) enum PointerIntent {
     SelectText,
     /// A drag that already started in the code viewport.
     DragText,
-    StartNote,
-    OpenNote,
+    StartReview,
+    OpenReview,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -107,7 +107,7 @@ pub(super) fn pointer_intent(claim: PointerClaim) -> PointerIntent {
         return PointerIntent::DragText;
     }
     if claim.activity == CodeActivity::Noting && !claim.button.down {
-        return PointerIntent::OpenNote;
+        return PointerIntent::OpenReview;
     }
     if !pointer_reaches_code(&claim)
         || claim.jump
@@ -118,7 +118,7 @@ pub(super) fn pointer_intent(claim: PointerClaim) -> PointerIntent {
         return PointerIntent::None;
     }
     match claim.target {
-        PointerTarget::Gutter => PointerIntent::StartNote,
+        PointerTarget::Gutter => PointerIntent::StartReview,
         PointerTarget::Text => PointerIntent::SelectText,
         PointerTarget::None => PointerIntent::None,
     }

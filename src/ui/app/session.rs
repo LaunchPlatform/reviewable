@@ -1088,7 +1088,8 @@ impl crate::ui::ReviewApp {
             .is_some_and(|existing| existing.root == root);
         if !same_root {
             self.git_status = None;
-            self.notes.clear();
+            self.local_reviews = super::LocalReviews::default();
+            self.comments.clear();
             self.pins.clear();
             self.open_deletion = None;
             self.deletion_popup = None;

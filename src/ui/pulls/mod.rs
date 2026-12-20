@@ -411,7 +411,7 @@ impl State {
                 .as_ref()
                 .is_some_and(|key| grants.contains(key));
             if pull.trusted && !trusted {
-                self.viewer.get_mut().forget_notes(pull.number);
+                self.viewer.get_mut().forget_reviews(pull.number);
                 self.viewer.get_mut().clear_cached_review();
                 self.cache.retain(|(n, _)| *n != pull.number);
                 self.commit_cache.retain(|(n, _, _)| *n != pull.number);
@@ -634,7 +634,7 @@ impl State {
                 if let Some(i) = self.selected {
                     self.list[i].status = PullStatus::Unavailable;
                     let n = self.list[i].number;
-                    self.viewer.get_mut().forget_notes(n);
+                    self.viewer.get_mut().forget_reviews(n);
                     self.commit_cache.retain(|(num, _, _)| *num != n);
                     self.commit = None;
                 }
@@ -703,17 +703,11 @@ impl State {
             // A file may have finished loading while metadata was being refreshed.
             details.changes = Arc::clone(&previous.changes);
         }
-        let revisions = &details.changes.revisions;
-        self.viewer.get_mut().update_threads(
-            pull.number,
-            &revisions.base,
-            &revisions.head,
-            std::mem::take(&mut details.inline),
-        );
         self.pictures.start(ctx, &pull.author, &details.avatars);
         pull.trusted = self.list[index].trusted;
         self.list[index] = pull;
         self.details = Some(details);
+        self.install_threads();
         self.restore_file();
     }
 
@@ -736,7 +730,7 @@ impl State {
         if self.approved_once {
             self.context = context::Context::default();
             if let Some(n) = self.number() {
-                self.viewer.get_mut().forget_notes(n);
+                self.viewer.get_mut().forget_reviews(n);
             }
             self.viewer.get_mut().clear_cached_review();
             self.visit_store = None;

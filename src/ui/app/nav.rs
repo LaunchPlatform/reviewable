@@ -549,7 +549,7 @@ fn map_zen_shortcut(
         egui::Key::Equals if plain && ctx.is_split && !ctx.find_open => {
             Some(Cmd::SetSplitRatio(0.5))
         }
-        egui::Key::Enter if plain && (ctx.in_selection || ctx.hud_active) => {
+        egui::Key::Enter if plain && (ctx.in_selection || ctx.has_visual || ctx.hud_active) => {
             Some(Cmd::NavKey(NavKey::Enter))
         }
         egui::Key::Escape
@@ -1196,6 +1196,12 @@ impl crate::ui::ReviewApp {
             return;
         };
         let effect = snap.with_ctx(|ctx| self.nav.on_key(key, ctx, now));
+        if matches!(key, NavKey::Tab | NavKey::ShiftTab)
+            && self.nav.visual_line_range().is_some()
+            && self.nav.selection_action() == crate::shell::ComposerMode::Review
+        {
+            self.focus_nav_composer();
+        }
         if let Some(effect) = effect {
             self.apply_nav_effect(effect, now);
         }
@@ -1835,7 +1841,7 @@ impl crate::ui::ReviewApp {
             crate::shell::ReviewDraft::from_lines(&path, start_line, end_line, side, origin);
         draft.source = crate::shell::DraftSource::Zen;
         draft.mode = self.nav.selection_action();
-        self.pin_note_address(&mut draft);
+        self.pin_review_address(&mut draft);
         self.draft = Some(draft);
         self.review_flags.draft_scroll = true;
         self.review_flags.draft_focus = true;
@@ -2189,7 +2195,50 @@ mod tests {
     }
 
     #[test]
-    fn zen_visual_lines_open_the_ask_question_composer() {
+    fn annotations_follow_their_file_and_comparison() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        let frame = |app: &mut ReviewApp| {
+            ctx.run_ui(egui::RawInput::default(), |ui| app.paint_ui(ui))
+                .drop_without_applying_deltas();
+        };
+        frame(&mut app);
+        app.open_nav_comment_draft(1, 2);
+        let draft = app.draft.as_mut().unwrap();
+        draft.mode = crate::shell::ComposerMode::Review;
+        draft.body = "Pending".into();
+        app.comments.push(draft.pending());
+        draft.body = "Still editing".into();
+        let switch = |app: &mut ReviewApp, path: &str| {
+            app.session.as_mut().unwrap().center = Center::diff(
+                path.into(),
+                regions_diff(3),
+                crate::ui::DiffOrigin::Gitoxide,
+            );
+            frame(app);
+        };
+        switch(&mut app, "other.rs");
+        assert!(
+            app.draft.is_none(),
+            "an invisible draft blocks the next file"
+        );
+        assert_eq!(app.comments.len(), 1);
+        switch(&mut app, "src/lib.rs");
+        assert_eq!(app.draft.as_ref().unwrap().body, "Still editing");
+        let original = std::mem::replace(
+            &mut app.session.as_mut().unwrap().review_oid,
+            "b".repeat(40),
+        );
+        frame(&mut app);
+        assert_eq!(app.comments.len(), 0);
+        assert!(app.draft.is_none());
+        app.session.as_mut().unwrap().review_oid = original;
+        frame(&mut app);
+        assert_eq!(app.comments.len(), 1);
+        assert_eq!(app.draft.as_ref().unwrap().body, "Still editing");
+    }
+    #[test]
+    fn zen_visual_lines_start_idle_then_offer_ask_and_review() {
         let mut app = test_app();
         app.apply_nav_key(NavKey::L, 1.0);
         app.apply_nav_key(NavKey::L, 1.1);
@@ -2217,6 +2266,10 @@ mod tests {
         assert_eq!(app.nav.visual_line_range(), Some(range));
         assert_eq!(app.nav.level(), NavLevel::Line);
         assert_eq!(draft.body, "");
+        assert!(
+            app.review_flags.draft_focus,
+            "the second Tab focuses Review"
+        );
 
         app.apply_nav_key(NavKey::Enter, 1.5);
         assert!(app.review_flags.draft_focus);

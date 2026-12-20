@@ -29,6 +29,7 @@ pub(super) mod find_bar;
 pub(super) mod github;
 mod jobs;
 mod layout;
+mod local_reviews;
 pub(super) mod nav;
 mod picker;
 mod project_search;
@@ -41,6 +42,7 @@ mod settings;
 pub(in crate::ui) use settings::Preferences;
 
 pub(super) use jobs::ViewLoadMode;
+pub(super) use local_reviews::LocalReviews;
 pub(super) use nav::DeferredNavLoad;
 pub(super) use picker::FolderBrowse;
 pub(super) use session::ReloadCommits;
@@ -155,14 +157,15 @@ impl super::ReviewApp {
             restoring: false,
             hunk_at: 0,
             hunk_index: None,
-            notes: Vec::new(),
+            local_reviews: LocalReviews::default(),
+            comments: Vec::new(),
             draft: None,
             review_flags: super::ReviewFlags::default(),
             gutter: None,
             open_deletion: None,
             deletion_popup: None,
             occurrence: None,
-            note_edit_id: None,
+            review_edit_id: None,
             search: find_bar::DocumentFind::default(),
             ranking: command_panel::Ranking::default(),
             command_panel: super::command_panel::CommandPanelState::default(),
@@ -1319,10 +1322,10 @@ impl super::ReviewApp {
                     find_active,
                     open_deletion: &mut self.open_deletion,
                     deletion_popup: &mut self.deletion_popup,
-                    notes: super::review::ReviewUi {
-                        notes: &mut self.notes,
+                    review: super::review::ReviewUi {
+                        comments: &mut self.comments,
                         draft: &mut self.draft,
-                        edit_id: &mut self.note_edit_id,
+                        edit_id: &mut self.review_edit_id,
                         draft_scroll: &mut self.review_flags.draft_scroll,
                         draft_focus: &mut self.review_flags.draft_focus,
                     },
@@ -1491,7 +1494,7 @@ impl super::ReviewApp {
         let typing = self.global_search.input_focused
             || ctx.memory(|mem| {
                 self.path_edit_id.is_some_and(|id| mem.has_focus(id))
-                    || self.note_edit_id.is_some_and(|id| mem.has_focus(id))
+                    || self.review_edit_id.is_some_and(|id| mem.has_focus(id))
             });
         let (mouse_back, mouse_forward, alt_left, alt_right) = ctx.input(|input| {
             (
@@ -1694,6 +1697,7 @@ impl super::ReviewApp {
         } else {
             self.take_global_search_shortcut(ui.ctx());
         }
+        self.sync_local_reviews();
         let mut cmds = self.apply_navigation_shortcuts(ui.ctx());
         if self.picker.is_none() && !self.command_panel.is_open() {
             Self::take_settings_shortcut(ui.ctx(), &mut cmds);
@@ -2258,10 +2262,10 @@ fn paint_washes(
                 find_active: None,
                 open_deletion: &mut app.open_deletion,
                 deletion_popup: &mut app.deletion_popup,
-                notes: super::review::ReviewUi {
-                    notes: &mut app.notes,
+                review: super::review::ReviewUi {
+                    comments: &mut app.comments,
                     draft: &mut app.draft,
-                    edit_id: &mut app.note_edit_id,
+                    edit_id: &mut app.review_edit_id,
                     draft_scroll: &mut app.review_flags.draft_scroll,
                     draft_focus: &mut app.review_flags.draft_focus,
                 },

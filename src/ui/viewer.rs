@@ -46,7 +46,7 @@ pub(super) struct MappedRows {
 pub(super) struct LineAttachment {
     pub(super) side: u8,
     pub(super) end_line: u32,
-    pub(super) file_level: bool,
+
     pub(super) lines: crate::shell::LineOrigin,
     pub(super) order: u32,
     pub(super) key: u64,
@@ -72,8 +72,7 @@ pub(super) enum Strip {
         bookmarks: usize,
     },
     Block {
-        /// `None` is the top of the file (a whole-file note).
-        after_row: Option<usize>,
+        after_row: usize,
         span: BlockSpan,
         key: u64,
     },
@@ -87,6 +86,7 @@ pub(super) struct PlacedStrip {
 }
 
 struct BlockSpec {
+    order: u32,
     key: u64,
     span: BlockSpan,
     height: f32,
@@ -185,7 +185,7 @@ pub(super) fn map_file(line_count: usize) -> MappedRows {
 
 /// How many visual rows `body` occupies. An empty body is zero. A trailing
 /// newline is another row, so the editor grows when the cursor moves down.
-pub(super) fn note_text_rows(body: &str) -> usize {
+pub(super) fn comment_text_rows(body: &str) -> usize {
     if body.is_empty() {
         0
     } else {
@@ -218,46 +218,27 @@ pub(super) fn layout_rows(
     mut row_height: impl FnMut(usize) -> f32,
     block_height: impl Fn(&LineAttachment) -> f32,
 ) -> ViewerLayout {
-    let mut top = Vec::new();
     let mut slots = Vec::new();
     slots.resize_with(mapped.rows.len(), || LineSlots {
         below: Vec::new(),
         gutter: Vec::new(),
         fold: None,
     });
-    for note in attachments {
-        match anchor_of(mapped, note) {
-            Anchor::Drop => {}
-            Anchor::Top => top.push(note),
-            Anchor::Row(row) => slots[row].below.push(BlockSpec {
-                key: note.key,
-                span: span_for(mapped, note),
-                height: block_height(note),
-            }),
+    for comment in attachments {
+        if let Some(row) = find_row(mapped, comment) {
+            slots[row].below.push(BlockSpec {
+                order: comment.order,
+                key: comment.key,
+                span: span_for(mapped, comment),
+                height: block_height(comment),
+            });
         }
     }
-    top.sort_by_key(|note| note.order);
     for slot in &mut slots {
-        slot.below.sort_by_key(|block| {
-            attachments
-                .iter()
-                .find(|note| note.key == block.key)
-                .map_or(0, |note| note.order)
-        });
+        slot.below.sort_by_key(|block| block.order);
     }
-
     let mut strips = Vec::new();
     let mut y = 0.0;
-    for note in &top {
-        push_block(
-            &mut strips,
-            &mut y,
-            None,
-            span_for(mapped, note),
-            note.key,
-            block_height(note),
-        );
-    }
     for (row, slot) in slots.iter().enumerate() {
         let height = row_height(row);
         strips.push(PlacedStrip {
@@ -274,7 +255,7 @@ pub(super) fn layout_rows(
             push_block(
                 &mut strips,
                 &mut y,
-                Some(row),
+                row,
                 block.span,
                 block.key,
                 block.height,
@@ -291,7 +272,7 @@ pub(super) fn layout_rows(
 fn push_block(
     strips: &mut Vec<PlacedStrip>,
     y: &mut f32,
-    after_row: Option<usize>,
+    after_row: usize,
     span: BlockSpan,
     key: u64,
     height: f32,
@@ -306,28 +287,6 @@ fn push_block(
         height,
     });
     *y += height;
-}
-
-enum Anchor {
-    Top,
-    Row(usize),
-    Drop,
-}
-
-fn anchor_of(mapped: &MappedRows, note: &LineAttachment) -> Anchor {
-    if note.file_level {
-        return Anchor::Top;
-    }
-    if let Some(row) = find_row(mapped, note) {
-        return Anchor::Row(row);
-    }
-    if mapped.columns >= 2 {
-        return Anchor::Drop;
-    }
-    match mapped.rows.len().checked_sub(1) {
-        Some(row) => Anchor::Row(row),
-        None => Anchor::Top,
-    }
 }
 
 fn find_row(mapped: &MappedRows, note: &LineAttachment) -> Option<usize> {
@@ -362,7 +321,7 @@ fn pane_line(row: &CodeRow, side: u8) -> Option<u32> {
 }
 
 fn span_for(mapped: &MappedRows, note: &LineAttachment) -> BlockSpan {
-    if mapped.columns < 2 || note.file_level {
+    if mapped.columns < 2 {
         BlockSpan::Full
     } else {
         BlockSpan::Pane(note.side)
@@ -393,7 +352,7 @@ mod tests {
         LineAttachment {
             side,
             end_line,
-            file_level: false,
+
             lines,
             order,
             key,
@@ -427,7 +386,7 @@ mod tests {
             matches!(
                 layout.strips[at + 1].strip,
                 Strip::Block {
-                    after_row: Some(100),
+                    after_row: 100,
                     span: BlockSpan::Full,
                     key: 7,
                 }
@@ -467,20 +426,8 @@ mod tests {
         let earlier = layout.strip_for_key(2).expect("line 12");
         let later = layout.strip_for_key(1).expect("line 40");
         assert!(earlier.y < later.y);
-        assert!(matches!(
-            earlier.strip,
-            Strip::Block {
-                after_row: Some(11),
-                ..
-            }
-        ));
-        assert!(matches!(
-            later.strip,
-            Strip::Block {
-                after_row: Some(39),
-                ..
-            }
-        ));
+        assert!(matches!(earlier.strip, Strip::Block { after_row: 11, .. }));
+        assert!(matches!(later.strip, Strip::Block { after_row: 39, .. }));
     }
 
     #[test]
@@ -541,14 +488,14 @@ mod tests {
         assert!(matches!(
             gone.strip,
             Strip::Block {
-                after_row: Some(row),
+                after_row: row,
                 ..
             } if row == new_41
         ));
         assert!(matches!(
             after.strip,
             Strip::Block {
-                after_row: Some(row),
+                after_row: row,
                 ..
             } if row == new_42
         ));
@@ -564,7 +511,7 @@ mod tests {
         assert!(matches!(
             layout.strip_for_key(1).expect("line 40").strip,
             Strip::Block {
-                after_row: Some(row),
+                after_row: row,
                 ..
             } if row == new_40
         ));
@@ -588,28 +535,17 @@ mod tests {
             omitted: Vec::new(),
             columns: 2,
         };
-        let mut file = note(9, 0, 0, 0, crate::shell::LineOrigin::Review);
-        file.file_level = true;
         let notes = [
-            file,
             note(1, 0, 4, 1, crate::shell::LineOrigin::Base),
             note(2, 1, 11, 2, crate::shell::LineOrigin::Review),
             note(3, 1, 4, 3, crate::shell::LineOrigin::Review),
         ];
         let layout = layout_document(&mapped, &notes, 18.0, |_| 24.0);
-        assert_eq!(block_keys(&layout), vec![9, 1, 2]);
-        assert!(matches!(
-            layout.strips[0].strip,
-            Strip::Block {
-                after_row: None,
-                span: BlockSpan::Full,
-                key: 9,
-            }
-        ));
+        assert_eq!(block_keys(&layout), vec![1, 2]);
         assert!(matches!(
             layout.strip_for_key(1).expect("left").strip,
             Strip::Block {
-                after_row: Some(0),
+                after_row: 0,
                 span: BlockSpan::Pane(0),
                 ..
             }
@@ -617,7 +553,7 @@ mod tests {
         assert!(matches!(
             layout.strip_for_key(2).expect("right").strip,
             Strip::Block {
-                after_row: Some(1),
+                after_row: 1,
                 span: BlockSpan::Pane(1),
                 ..
             }

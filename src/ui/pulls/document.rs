@@ -149,6 +149,42 @@ impl State {
         }
     }
 
+    // A fresh PR gets its actual comparison base from the first file job.
+    // Cached changes may already have it when the metadata arrives.
+    pub(super) fn install_threads(&mut self) {
+        let Some(number) = self.number() else { return };
+        let Some(details) = &mut self.details else {
+            return;
+        };
+        let changes = &details.changes;
+        let revisions = &changes.revisions;
+        let Some(mut incoming) = details.inline.take() else {
+            return;
+        };
+        let aliases: std::collections::HashMap<_, _> = changes
+            .files
+            .iter()
+            .filter_map(|file| Some((file.path.as_str(), file.old_path.as_deref()?)))
+            .collect();
+        for (_, comment) in &mut incoming {
+            if comment.lines.is_base() {
+                let before = aliases
+                    .get(comment.path.as_str())
+                    .copied()
+                    .unwrap_or(&comment.path);
+                comment.address = crate::symbols::line_note_address(
+                    Some(&revisions.base),
+                    before,
+                    comment.start_line,
+                    comment.end_line,
+                );
+            }
+        }
+        self.viewer
+            .get_mut()
+            .update_threads(number, &revisions.base, &revisions.head, incoming);
+    }
+
     fn install_document(&mut self, i: usize, center: Center, base: String) {
         let changes = if let Some((_, changes)) = &mut self.commit {
             changes
@@ -162,6 +198,9 @@ impl State {
             .and_then(|h| changes.hunks.get(h))
             .map_or(0, |&(_, h)| h);
         let range = changes.install(i, center, base, self.file);
+        if self.commit.is_none() {
+            self.install_threads();
+        }
         if self.file != Some(i) {
             if let Some(selected) = self.file
                 && i < selected
@@ -279,4 +318,32 @@ fn review_once_keeps_git_store_between_commit_views_until_visit_ends() {
     );
     state.end_visit();
     assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn github_replies_attach_to_the_resolved_comparison() {
+    use crate::shell::{LineOrigin, ReviewDraft};
+    let mut state = State::sample();
+    let details = state.details.as_mut().unwrap();
+    let changes = Arc::make_mut(&mut details.changes);
+    changes.revisions = super::Revisions {
+        base: "branch-point".into(),
+        head: "head".into(),
+        store: None,
+    };
+    let path = changes.files[0].path.clone();
+    changes.files[0].old_path = Some("old.rs".into());
+    let comment = ReviewDraft::from_lines(&path, 1, 1, 0, LineOrigin::Base).pending();
+    details.inline = Some(vec![("root".into(), comment)]);
+    state.install_threads();
+    assert!(state.details.as_ref().unwrap().inline.is_none());
+    let viewer = state.viewer.borrow();
+    let root = viewer
+        .review_root(state.number().unwrap(), "branch-point", "head")
+        .unwrap();
+    assert_eq!(root.path, path);
+    assert_eq!(
+        root.address,
+        crate::symbols::line_note_address(Some("branch-point"), "old.rs", 1, 1)
+    );
 }

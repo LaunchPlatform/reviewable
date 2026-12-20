@@ -1,10 +1,10 @@
 //! Inline annotations shared by local files, PRs and the input stories.
-use super::viewer::{DRAFT_KEY, LineAttachment, note_text_rows};
+use super::viewer::{DRAFT_KEY, LineAttachment, comment_text_rows};
 use crate::shell::{ComposerMode, ReviewComment, ReviewDraft};
 use egui::{Frame, Key, Modifiers, Ui};
 
 pub(super) struct ReviewUi<'a> {
-    pub(super) notes: &'a mut Vec<ReviewComment>,
+    pub(super) comments: &'a mut Vec<ReviewComment>,
     pub(super) draft: &'a mut Option<ReviewDraft>,
     pub(super) edit_id: &'a mut Option<egui::Id>,
     pub(super) draft_scroll: &'a mut bool,
@@ -21,19 +21,17 @@ pub(super) fn inline_attachments(
         blocks.push(LineAttachment {
             side: u8::from(!comment.lines.is_base()),
             end_line: comment.end_line,
-            file_level: false,
             lines: comment.lines,
             order: u32::try_from(comment.reply_to.unwrap_or(index)).unwrap_or(u32::MAX),
             key: u64::try_from(index).unwrap_or(0),
             editing: false,
-            body_lines: note_text_rows(&comment.body),
+            body_lines: comment_text_rows(&comment.body),
         });
     }
     if let Some(d) = draft.filter(|d| d.path == path && d.mode != ComposerMode::Idle) {
         blocks.push(LineAttachment {
             side: u8::from(!d.lines.is_base()),
             end_line: d.end_line,
-            file_level: false,
             lines: d.lines,
             order: d
                 .reply_to
@@ -70,6 +68,26 @@ fn mode_label(ui: &Ui, icon: &str, label: &str) -> egui::WidgetText {
     }
 }
 
+fn mode_header(ui: &mut Ui, draft: &mut ReviewDraft) -> bool {
+    let mut selected = false;
+    ui.horizontal_wrapped(|ui| {
+        if draft.reply_to.is_some() {
+            ui.strong("Reply");
+        } else {
+            for (mode, icon) in [
+                (ComposerMode::Ask, "sparkle"),
+                (ComposerMode::Review, "chat-circle"),
+            ] {
+                selected |= ui
+                    .selectable_value(&mut draft.mode, mode, mode_label(ui, icon, mode.label()))
+                    .clicked();
+            }
+        }
+        ui.weak(range(draft.start_line, draft.end_line));
+    });
+    selected
+}
+
 pub(super) fn composer(
     ui: &mut Ui,
     draft: &mut ReviewDraft,
@@ -77,8 +95,8 @@ pub(super) fn composer(
     edit_id: &mut Option<egui::Id>,
 ) -> Option<Action> {
     let reply = draft.reply_to.is_some();
-    let id = ui.make_persistent_id(("annotation", &draft.address, draft.reply_to));
-    *edit_id = Some(id);
+    let base = egui::Id::unique(("annotation", draft.editor));
+    let id = base.with(draft.mode == ComposerMode::Ask);
     if std::mem::take(focus) {
         ui.memory_mut(|m| m.request_focus(id));
     }
@@ -95,25 +113,13 @@ pub(super) fn composer(
         };
     }
     let mut discard = escape;
-    ui.horizontal_wrapped(|ui| {
-        if reply {
-            ui.strong("Reply");
-        } else {
-            for (mode, icon) in [
-                (ComposerMode::Ask, "sparkle"),
-                (ComposerMode::Review, "chat-circle"),
-            ] {
-                if ui
-                    .selectable_value(&mut draft.mode, mode, mode_label(ui, icon, mode.label()))
-                    .clicked()
-                {
-                    ui.memory_mut(|m| m.request_focus(id));
-                }
-            }
-        }
-        ui.weak(range(draft.start_line, draft.end_line));
-    });
+    let selected = mode_header(ui, draft);
     let ask = draft.mode == ComposerMode::Ask;
+    let id = base.with(ask);
+    *edit_id = Some(id);
+    if selected || tab {
+        ui.memory_mut(|m| m.request_focus(id));
+    }
     let hint = if ask {
         "Ask AI is coming soon…"
     } else if reply {
@@ -204,30 +210,7 @@ pub(super) fn paint_inline_block(
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             if key == DRAFT_KEY {
-                                let Some(draft) = state.draft.as_mut() else {
-                                    return;
-                                };
-                                let action = composer(ui, draft, state.draft_focus, state.edit_id);
-                                if draft.mode == ComposerMode::Review {
-                                    ui.weak("Shift+Enter adds to review · Local only");
-                                }
-                                match action {
-                                    Some(Action::Discard) => *state.draft = None,
-                                    Some(post) => {
-                                        let mut comment = draft.pending();
-                                        comment.submitted = post == Action::Direct;
-                                        state.notes.push(comment);
-                                        if draft.question.is_empty() {
-                                            *state.draft = None;
-                                        } else {
-                                            draft.mode = ComposerMode::Ask;
-                                        }
-                                    }
-                                    None => return,
-                                }
-                                if let Some(id) = *state.edit_id {
-                                    ui.memory_mut(|m| m.surrender_focus(id));
-                                }
+                                edit(ui, state);
                             } else if let Ok(index) = usize::try_from(key) {
                                 saved(ui, index, state);
                             }
@@ -237,8 +220,36 @@ pub(super) fn paint_inline_block(
     );
 }
 
+fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
+    let Some(draft) = state.draft.as_mut() else {
+        return;
+    };
+    let action = composer(ui, draft, state.draft_focus, state.edit_id);
+    if draft.mode == ComposerMode::Review {
+        ui.weak("Shift+Enter adds to review · Local only");
+    }
+    match action {
+        Some(Action::Discard) => *state.draft = None,
+        Some(post) => {
+            let mut comment = draft.pending();
+            comment.submitted = post == Action::Direct;
+            state.comments.push(comment);
+            if draft.question.is_empty() {
+                *state.draft = None;
+            } else {
+                draft.mode = ComposerMode::Ask;
+            }
+        }
+        None => return,
+    }
+    if let Some(id) = *state.edit_id {
+        egui::text_edit::TextEditState::default().store(ui.ctx(), id);
+        ui.memory_mut(|m| m.surrender_focus(id));
+    }
+}
+
 fn saved(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
-    let Some(c) = state.notes.get(index) else {
+    let Some(c) = state.comments.get(index) else {
         return;
     };
     let mut submit = false;
@@ -250,7 +261,7 @@ fn saved(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
         ui.weak(range(c.start_line, c.end_line));
         if !c.submitted {
             ui.colored_label(ui.visuals().hyperlink_color, "Pending");
-            let count = state.notes.iter().filter(|c| !c.submitted).count();
+            let count = state.comments.iter().filter(|c| !c.submitted).count();
             submit = ui.button(format!("Submit locally ({count})")).clicked();
         } else if c.author == "You" {
             ui.weak("Local");
@@ -268,7 +279,7 @@ fn saved(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
     });
     ui.label(&c.body);
     if submit {
-        for c in state.notes.iter_mut() {
+        for c in state.comments.iter_mut() {
             c.submitted = true;
         }
     }
@@ -300,4 +311,118 @@ fn text_field(ui: &mut Ui, draft: &mut ReviewDraft, id: egui::Id, hint: &str) {
                     }),
             );
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ReviewDraft, ReviewUi, inline_attachments, paint_inline_block};
+    use crate::shell::LineOrigin;
+    use egui::{Event, Key, Modifiers, Pos2};
+
+    fn key(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn keyboard_submission_keeps_replies_on_their_root() {
+        let ctx = egui::Context::default();
+        let mut state = ReviewUi {
+            comments: &mut vec![],
+            draft: &mut Some(ReviewDraft::from_lines("f", 8, 5, 0, LineOrigin::Base)),
+            edit_id: &mut None,
+            draft_scroll: &mut false,
+            draft_focus: &mut true,
+        };
+        let frame = |state: &mut ReviewUi<'_>, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut top = 0.;
+                    for block in inline_attachments("f", state.comments, state.draft.as_ref()) {
+                        let h = crate::ui::viewer::review_block_height(&block);
+                        paint_inline_block(
+                            ui,
+                            egui::Rect::from_min_size(egui::pos2(0., top), egui::vec2(640., h)),
+                            block.key,
+                            state,
+                        );
+                        top += h;
+                    }
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let click = |state: &mut ReviewUi<'_>, label: &str| {
+            let out = frame(state, vec![]);
+            let pos = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .expect("visible button");
+            frame(state, vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(
+                    state,
+                    vec![Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: Modifiers::NONE,
+                    }],
+                );
+            }
+            frame(state, vec![Event::PointerMoved(Pos2::ZERO)]);
+        };
+        frame(&mut state, vec![]);
+        frame(&mut state, vec![Event::Text("A question".into())]);
+        frame(&mut state, vec![key(Key::Enter, Modifiers::SHIFT)]);
+        assert_eq!(state.comments.len(), 1);
+        assert_eq!(state.comments[0].body, "A question");
+        assert!(!state.comments[0].submitted);
+        assert!(state.draft.is_none());
+        click(&mut state, "Reply");
+        frame(&mut state, vec![Event::Text("An answer".into())]);
+        click(&mut state, "Reply now");
+        assert_eq!(state.comments.len(), 2);
+        assert_eq!(state.comments[1].reply_to, Some(0));
+        assert_eq!(state.comments[1].address, state.comments[0].address);
+        assert!(state.comments[1].submitted);
+        assert!(!state.comments[0].submitted);
+        click(&mut state, "Submit locally (1)");
+        assert!(state.comments[0].submitted);
+    }
+}
+
+#[test]
+fn editors_keep_separate_undo_histories() {
+    let ctx = egui::Context::default();
+    let mut draft = ReviewDraft::from_lines("f", 2, 2, 0, crate::shell::LineOrigin::Review);
+    let field = |draft: &mut ReviewDraft| {
+        let mut id = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            composer(ui, draft, &mut true, &mut id);
+        })
+        .drop_without_applying_deltas();
+        id.unwrap()
+    };
+    let review = field(&mut draft);
+    draft.mode = ComposerMode::Ask;
+    assert_ne!(review, field(&mut draft));
+    let mut reopened = ReviewDraft::from_lines("f", 2, 2, 0, crate::shell::LineOrigin::Review);
+    assert_ne!(review, field(&mut reopened));
 }

@@ -117,7 +117,7 @@ impl crate::ui::ReviewApp {
         }
         let mut draft =
             crate::shell::ReviewDraft::from_lines(&path, drag.anchor, drag.head, drag.side, origin);
-        self.pin_note_address(&mut draft);
+        self.pin_review_address(&mut draft);
         if self.nav_mode == crate::ui::NavMode::Zen {
             self.nav
                 .sync_diff_layout_for_side(self.diff_mode, Some(drag.side));
@@ -430,7 +430,7 @@ impl SelectionInput<'_> {
         };
         let intent = pointer_intent(self.pointer_claim_for(input, ownership));
         match intent {
-            PointerIntent::None | PointerIntent::OpenNote => {}
+            PointerIntent::None | PointerIntent::OpenReview => {}
             PointerIntent::SelectText => {
                 if let Some(pos) = input.pos
                     && let Some(hit) = loc_at(&self.code.geoms, pos)
@@ -457,7 +457,7 @@ impl SelectionInput<'_> {
                     }
                 }
             }
-            PointerIntent::StartNote => {
+            PointerIntent::StartReview => {
                 if let Some(pos) = input.pos
                     && let Some((side, line)) = gutter_line_at(&self.code.geoms, pos)
                 {

@@ -1,11 +1,11 @@
-//! Local review notes belong to the PR and exact comparison that supplied the lines.
+//! Local comments belong to the PR and exact comparison that supplied the lines.
 use super::{DiffMode, PatchState};
 use crate::shell::{LineOrigin, ReviewComment, ReviewDraft};
 use crate::ui::{GutterDrag, ReviewFlags, review::ReviewUi};
 
 #[derive(Default)]
 pub(super) struct Book {
-    notes: Vec<ReviewComment>,
+    comments: Vec<ReviewComment>,
     upstream: std::collections::HashMap<String, usize>,
     owner: Option<crate::settings::PrAuthor>,
     parked: std::collections::HashMap<String, ReviewDraft>,
@@ -46,6 +46,13 @@ impl Book {
                 } else {
                     ViewStep::Prev
                 });
+                if d.mode == ComposerMode::Idle && d.has_text() {
+                    d.mode = if key == NavKey::Tab {
+                        ComposerMode::Ask
+                    } else {
+                        ComposerMode::Review
+                    };
+                }
                 self.flags.draft_focus = d.mode != ComposerMode::Idle;
                 self.flags.draft_scroll = true;
             }
@@ -58,7 +65,7 @@ impl Book {
 
     pub(super) fn ui(&mut self) -> ReviewUi<'_> {
         ReviewUi {
-            notes: &mut self.notes,
+            comments: &mut self.comments,
             draft: &mut self.draft,
             edit_id: &mut self.edit_id,
             draft_scroll: &mut self.flags.draft_scroll,
@@ -129,9 +136,21 @@ impl Book {
         if self.draft.is_none() {
             self.draft = self.parked.remove(source.path);
         }
-        if let Some(drag) = drag
-            && !self.draft.as_ref().is_some_and(ReviewDraft::has_text)
+        if nav == crate::ui::NavMode::Off
+            && let Some(d) = &mut self.draft
         {
+            if d.mode == crate::shell::ComposerMode::Idle {
+                self.draft = None;
+            } else {
+                d.source = crate::shell::DraftSource::Pointer;
+            }
+        }
+        if let Some(drag) = drag {
+            if self.draft.as_ref().is_some_and(ReviewDraft::has_text) {
+                self.flags.draft_scroll = true;
+                self.flags.draft_focus = true;
+                return;
+            }
             let origin = if mode == DiffMode::Split && drag.side == 0 {
                 LineOrigin::Base
             } else {
@@ -183,16 +202,16 @@ impl PatchState {
             .or_default();
         let mut positions = Vec::with_capacity(incoming.len());
         for &index in book.upstream.values() {
-            book.notes[index].path.clear();
-            book.notes[index].body.clear();
+            book.comments[index].path.clear();
+            book.comments[index].body.clear();
         }
         for (id, mut comment) in incoming {
             comment.reply_to = comment.reply_to.and_then(|i| positions.get(i).copied());
-            let index = *book.upstream.entry(id).or_insert(book.notes.len());
-            if index == book.notes.len() {
-                book.notes.push(comment);
+            let index = *book.upstream.entry(id).or_insert(book.comments.len());
+            if index == book.comments.len() {
+                book.comments.push(comment);
             } else {
-                book.notes[index] = comment;
+                book.comments[index] = comment;
             }
             positions.push(index);
         }
@@ -257,7 +276,7 @@ impl PatchState {
             .retain(|(n, _, _), book| book.owner.take().is_some_and(|owner| allowed(*n, &owner)));
     }
 
-    pub(in crate::ui) fn forget_notes(&mut self, pull: u64) {
+    pub(in crate::ui) fn forget_reviews(&mut self, pull: u64) {
         if self.pull == pull {
             self.clear_document();
         }
@@ -295,4 +314,50 @@ fn review_drafts_follow_the_file_and_revision() {
     book.select(drag(), &b, DiffMode::Split, crate::ui::NavMode::Off);
     book.select(None, &a, DiffMode::Split, crate::ui::NavMode::Off);
     assert_eq!(book.draft.as_ref().unwrap().body, "unfinished");
+}
+
+#[cfg(test)]
+impl PatchState {
+    pub(in crate::ui) fn review_root(
+        &self,
+        pull: u64,
+        base: &str,
+        head: &str,
+    ) -> Option<&ReviewComment> {
+        self.books
+            .get(&(pull, base.into(), head.into()))?
+            .comments
+            .first()
+    }
+}
+
+#[test]
+fn zen_tabs_never_hide_a_typed_pr_draft() {
+    use crate::shell::ComposerMode;
+    use crate::ui::{NavMode, nav::NavKey};
+    let mut book = Book::default();
+    let source = Source {
+        path: "a.rs",
+        before: "a.rs",
+        base: "base",
+        head: "head",
+    };
+    let drag = GutterDrag {
+        anchor: 5,
+        head: 2,
+        side: 0,
+    };
+    book.select(Some(drag), &source, DiffMode::Split, NavMode::Zen);
+    assert_eq!(book.draft.as_ref().unwrap().mode, ComposerMode::Idle);
+    assert!(book.shortcut(NavKey::Tab));
+    assert_eq!(book.draft.as_ref().unwrap().mode, ComposerMode::Ask);
+    assert!(book.shortcut(NavKey::Tab));
+    assert_eq!(book.draft.as_ref().unwrap().mode, ComposerMode::Review);
+    book.draft.as_mut().unwrap().body = "keep".into();
+    assert!(book.shortcut(NavKey::Tab));
+    book.select(None, &source, DiffMode::Split, NavMode::Off);
+    let draft = book.draft.unwrap();
+    assert_ne!(draft.mode, ComposerMode::Idle);
+    assert_eq!(draft.body, "keep");
+    assert_eq!((draft.start_line, draft.end_line), (2, 5));
 }

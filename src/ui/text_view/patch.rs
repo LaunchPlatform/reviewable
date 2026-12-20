@@ -289,7 +289,7 @@ impl PatchState {
                 find_active,
                 open_deletion: &mut self.deletion,
                 deletion_popup: &mut self.popup,
-                notes: book.ui(),
+                review: book.ui(),
                 hover_bar: self.interactions.hover.as_ref().and_then(|h| h.bar),
                 chrome,
                 line_wrap: self.wrap,

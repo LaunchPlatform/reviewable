@@ -19,8 +19,8 @@ use deletions::paint_deletion_marks;
 use deletions::show_deletion_frame;
 use document::code_row_fraction_at_y;
 use document::draft_target;
-use document::note_layout;
 use document::paint_block_strip;
+use document::review_layout;
 
 use document::remember_scroll;
 use document::scroll_document;
@@ -173,7 +173,7 @@ pub(super) struct PaintEnv<'a> {
     gutter_extra: f32,
     open_deletion: &'a mut Option<usize>,
     deletion_popup: &'a mut Option<egui::Rect>,
-    notes: super::review::ReviewUi<'a>,
+    review: super::review::ReviewUi<'a>,
     /// Hover toolbar from the previous frame. A wheel over it still scrolls the code.
     hover_bar: Option<egui::Rect>,
     /// Find bar painted this frame. Pins start below it.
@@ -192,7 +192,7 @@ pub(super) struct PaintEnv<'a> {
 /// Chrome above the code rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(super) enum CenterChrome {
-    /// Path, view buttons, and notes.
+    /// Path, view buttons, and comments.
     Full,
     /// Remote changes have their own revision state.
     #[default]
@@ -227,7 +227,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) find_active: Option<usize>,
     pub(super) open_deletion: &'a mut Option<usize>,
     pub(super) deletion_popup: &'a mut Option<egui::Rect>,
-    pub(super) notes: super::review::ReviewUi<'a>,
+    pub(super) review: super::review::ReviewUi<'a>,
     /// Hover toolbar rect. The wheel over it belongs to the code scroll.
     pub(super) hover_bar: Option<egui::Rect>,
     pub(super) chrome: CenterChrome,
@@ -419,15 +419,15 @@ fn paint_document(
         search,
         open_deletion,
         deletion_popup,
-        notes,
+        review,
         chrome,
         ..
     } = view;
     let prior_viewport = code.viewport;
-    *notes.edit_id = None;
     if deletion_popup.is_none() || open_deletion.is_none() {
         code.deletion_selection = None;
     }
+    *review.edit_id = None;
     *deletion_popup = None;
     search.find_frame = None;
     clear_row_geometry(code);
@@ -485,7 +485,7 @@ fn paint_document(
         gutter_extra: 0.0,
         open_deletion,
         deletion_popup,
-        notes,
+        review,
         hover_bar: view.hover_bar,
         find_bar: search.find.bar_rect(),
         prior_viewport,
@@ -983,7 +983,7 @@ pub(super) fn show_diff(
     let salt = format!("diff:{}:{path}:{split}", env.tab_id);
     let (full_rect, code_rect, map_rect, lines) =
         diff_code_rects(ui, env, diff_layout, parsed, cache);
-    let layout = note_layout(center_id, layout_kind, path, mapped, lines, env);
+    let layout = review_layout(center_id, layout_kind, path, mapped, lines, env);
     let scroll = env.scroll;
     let scroll_target = draft_target(&layout, env);
     let minimap_scroll = env.code.pending_minimap_scroll.take();
@@ -1202,7 +1202,7 @@ pub(super) fn show_file(
         split_code_and_minimap(available, map_w)
     };
     env.wrap = file_wrap(ui, env.line_wrap, code_rect.width());
-    let layout = note_layout(
+    let layout = review_layout(
         center_id,
         super::LayoutKind::File,
         path,

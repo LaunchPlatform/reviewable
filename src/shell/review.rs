@@ -52,6 +52,8 @@ pub(crate) struct ReviewComment {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReviewDraft {
+    /// Reopening a discarded range must never restore its editor undo stack.
+    pub(crate) editor: u64,
     pub(crate) path: String,
     pub(crate) start_line: u32,
     pub(crate) end_line: u32,
@@ -74,8 +76,11 @@ impl ReviewDraft {
         side: u8,
         lines: LineOrigin,
     ) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_EDITOR: AtomicU64 = AtomicU64::new(1);
         let (start_line, end_line) = ordered_lines(anchor, head);
         Self {
+            editor: NEXT_EDITOR.fetch_add(1, Ordering::Relaxed),
             path: path.to_owned(),
             start_line,
             end_line,
