@@ -4,6 +4,7 @@
 //! `sourcekit-lsp`, and it does not download a toolchain. Syntax navigation
 //! stays in place when the server is missing.
 
+use crate::diagnostics::{Level, event, scope};
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
@@ -498,6 +499,7 @@ where
     }
     let scratch = scratch_path(root);
     let _ = fs::create_dir_all(&scratch);
+    let _scope = scope("sourcekit-lsp", "start");
     let stderr_log = Arc::new(Mutex::new(String::new()));
     let mut child = command
         .stdin(Stdio::piped())
@@ -505,6 +507,7 @@ where
         .stderr(Stdio::piped())
         .current_dir(root)
         .spawn()
+        .inspect_err(|_| event(Level::Error, "sourcekit-lsp", "spawn_failed"))
         .map_err(|err| DriveError::Failed(format!("Could not start sourcekit-lsp: {err}")))?;
     let stdin = child
         .stdin
@@ -534,6 +537,17 @@ where
         last_progress_at: None,
     };
     let result = drive_conn(&mut conn, root, files, queries, cancel, report);
+    if matches!(&result, Err(DriveError::Failed(_))) {
+        event(
+            Level::Error,
+            "sourcekit-lsp",
+            if matches!(conn.child.try_wait(), Ok(Some(_))) {
+                "unexpected_exit"
+            } else {
+                "failed"
+            },
+        );
+    }
     let _ = conn.child.kill();
     let _ = conn.child.wait();
     result

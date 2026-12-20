@@ -318,15 +318,26 @@ impl CacheStats {
                 None
             }
             Err(_) => {
+                if self.read_errors == 0 {
+                    crate::diagnostics::event(
+                        crate::diagnostics::Level::Warn,
+                        "cache",
+                        "read_failed",
+                    );
+                }
                 self.read_errors += 1;
                 None
             }
         }
     }
     fn write<E>(&mut self, result: &Result<usize, E>) {
-        match result {
-            Ok(len) => self.bytes_written += len,
-            Err(_) => self.write_errors += 1,
+        if let Ok(len) = result {
+            self.bytes_written += len;
+        } else {
+            if self.write_errors == 0 {
+                crate::diagnostics::event(crate::diagnostics::Level::Warn, "cache", "write_failed");
+            }
+            self.write_errors += 1;
         }
     }
 }

@@ -2,6 +2,8 @@
 
 Reviewable is a desktop prototype. Product intent lives in [docs/design.md](docs/design.md). This tree contains the local review shell and optional GitHub connection.
 
+For local logs, privacy rules and offline GitHub failure triage, see [docs/diagnostics.md](docs/diagnostics.md).
+
 - Edition 2024. The compiler pin is `rust-toolchain.toml` (1.99.1), with clippy and rustfmt.
 - `rustfmt.toml` sets `style_edition`, `edition`, and `newline_style`. Stable rustfmt 1.99.1 rejects `group_imports` and `imports_granularity` (nightly-only), so those keys are omitted.
 - Rust quality configuration follows BeautifulRust: workspace lints live in `[workspace.lints]` in `Cargo.toml`, clippy thresholds live in `clippy.toml` (`max-fn-params-bools = 0`, test allowances), and agent skills live in `.agents/skills/` (`rust-best-practices`, `rust-review`, `rust-port`).

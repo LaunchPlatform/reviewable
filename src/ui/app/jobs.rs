@@ -1,5 +1,8 @@
 //! Background symbol index, language providers, CLI installer, and repository jobs.
 
+use super::session::LoadRepoOutcome;
+use super::session::ViewLoadOutcome;
+use crate::diagnostics::{Level, event, scope};
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
@@ -525,6 +528,8 @@ impl crate::ui::ReviewApp {
         match std::thread::Builder::new()
             .name("reviewable-open".to_owned())
             .spawn(move || {
+                let _scope = scope("repository", "start");
+                event(Level::Info, "repository", "open");
                 let progress_tx = tx.clone();
                 let progress_notify = Arc::clone(&notify);
                 let outcome = super::session::load_repo_bundle_with_progress(
@@ -538,6 +543,11 @@ impl crate::ui::ReviewApp {
                         wake_ui(&progress_notify);
                     },
                 );
+                match &outcome {
+                    LoadRepoOutcome::Ready(_) => event(Level::Info, "repository", "ready"),
+                    LoadRepoOutcome::Cancelled => event(Level::Debug, "repository", "cancelled"),
+                    LoadRepoOutcome::Error(_) => event(Level::Error, "repository", "failed"),
+                }
                 let final_msg = match outcome {
                     super::session::LoadRepoOutcome::Ready(prepared) => {
                         crate::ui::OpenUpdate::Done(Ok(prepared))
@@ -547,7 +557,9 @@ impl crate::ui::ReviewApp {
                     }
                     super::session::LoadRepoOutcome::Cancelled => crate::ui::OpenUpdate::Cancelled,
                 };
-                let _ = tx.send(final_msg);
+                if tx.send(final_msg).is_err() {
+                    event(Level::Debug, "repository", "stale");
+                }
                 wake_ui(&notify);
             }) {
             Ok(_) => {
@@ -565,6 +577,7 @@ impl crate::ui::ReviewApp {
             }
             Err(err) => {
                 self.open_wait = None;
+                event(Level::Error, "repository", "spawn_failed");
                 self.error = Some(format!("Could not start repository loader: {err}"));
             }
         }
@@ -622,6 +635,7 @@ impl crate::ui::ReviewApp {
         if disconnected {
             self.open_wait = None;
             if generation == self.open_generation {
+                event(Level::Error, "repository", "disconnected");
                 self.error = Some("Repository loader stopped unexpectedly.".to_owned());
             }
             ctx.request_repaint();
@@ -718,6 +732,7 @@ impl crate::ui::ReviewApp {
         match std::thread::Builder::new()
             .name("reviewable-view".to_owned())
             .spawn(move || {
+                let _scope = scope("view", "prepare_view");
                 let progress_tx = tx.clone();
                 let progress_notify = Arc::clone(&notify);
                 let outcome = super::session::run_view_job_with_progress(
@@ -730,6 +745,11 @@ impl crate::ui::ReviewApp {
                         wake_ui(&progress_notify);
                     },
                 );
+                match &outcome {
+                    ViewLoadOutcome::Ready(_) => event(Level::Debug, "view", "ready"),
+                    ViewLoadOutcome::Cancelled => event(Level::Debug, "view", "cancelled"),
+                    ViewLoadOutcome::Error(_) => event(Level::Error, "view", "failed"),
+                }
                 let final_msg = match outcome {
                     super::session::ViewLoadOutcome::Ready(prepared) => {
                         crate::ui::ViewUpdate::Done(Ok(prepared))
@@ -739,7 +759,9 @@ impl crate::ui::ReviewApp {
                     }
                     super::session::ViewLoadOutcome::Cancelled => crate::ui::ViewUpdate::Cancelled,
                 };
-                let _ = tx.send(final_msg);
+                if tx.send(final_msg).is_err() {
+                    event(Level::Debug, "view", "stale");
+                }
                 wake_ui(&notify);
             }) {
             Ok(_) => {
@@ -762,6 +784,7 @@ impl crate::ui::ReviewApp {
                 self.view_wait = None;
                 self.note_view_load_failed();
                 self.rollback_pending_tabs();
+                event(Level::Error, "view", "spawn_failed");
                 self.error = Some(format!("Could not start view loader: {err}"));
             }
         }
@@ -837,6 +860,7 @@ impl crate::ui::ReviewApp {
             if generation == self.view_generation {
                 self.rollback_pending_tabs();
                 self.note_view_load_failed();
+                event(Level::Error, "view", "disconnected");
                 self.error = Some("View loader stopped unexpectedly.".to_owned());
             }
             ctx.request_repaint();
@@ -1659,8 +1683,24 @@ impl crate::ui::ReviewApp {
         match std::thread::Builder::new()
             .name("reviewable-git".to_owned())
             .spawn(move || {
+                let _scope = scope("git", "start");
+                event(
+                    Level::Info,
+                    "git",
+                    match kind {
+                        crate::ui::GitReadKind::Fetch => "fetch",
+                        crate::ui::GitReadKind::Pull => "pull",
+                    },
+                );
                 let finish = run_git_read(&worker_claim, &root, kind, &worker_cancel, &tx, &notify);
-                let _ = tx.send(crate::ui::GitUpdate::Finished(finish));
+                match &finish {
+                    crate::ui::GitFinish::Ready { .. } => event(Level::Info, "git", "complete"),
+                    crate::ui::GitFinish::Failed { .. } => event(Level::Error, "git", "failed"),
+                    crate::ui::GitFinish::Cancelled => event(Level::Debug, "git", "cancelled"),
+                }
+                if tx.send(crate::ui::GitUpdate::Finished(finish)).is_err() {
+                    event(Level::Debug, "git", "stale");
+                }
                 wake_ui(&notify);
             }) {
             Ok(_) => {
@@ -1677,6 +1717,7 @@ impl crate::ui::ReviewApp {
             }
             Err(err) => {
                 self.git_wait = None;
+                event(Level::Error, "git", "spawn_failed");
                 self.error = Some(format!("Could not start git worker: {err}"));
             }
         }
@@ -1725,6 +1766,7 @@ impl crate::ui::ReviewApp {
         if disconnected {
             self.git_wait = None;
             if generation == self.git_generation {
+                event(Level::Error, "git", "disconnected");
                 self.error = Some("Git worker stopped unexpectedly.".to_owned());
             }
             ctx.request_repaint();

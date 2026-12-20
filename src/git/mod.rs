@@ -258,16 +258,28 @@ fn prefer_gix<T>(
     native: impl FnOnce() -> Result<T, GitError>,
     binary: impl FnOnce() -> Result<T, GitError>,
 ) -> Result<GitTextSlot<T>, GitError> {
-    match native() {
+    match native().inspect_err(|_| fallback()) {
         Ok(value) => Ok(GitTextSlot {
             value,
             used_binary: false,
         }),
-        Err(_) => binary().map(|value| GitTextSlot {
-            value,
-            used_binary: true,
-        }),
+        Err(_) => binary()
+            .inspect_err(|_| {
+                crate::diagnostics::event(crate::diagnostics::Level::Warn, "git", "cli_failed");
+            })
+            .map(|value| GitTextSlot {
+                value,
+                used_binary: true,
+            }),
     }
+}
+
+fn fallback() {
+    crate::diagnostics::event(
+        crate::diagnostics::Level::Warn,
+        "git",
+        "gitoxide_failed_using_cli",
+    );
 }
 
 struct GitTextSlot<T> {
@@ -493,6 +505,7 @@ impl CommitStream {
                 .is_err()
                     && !worker_cancel.load(std::sync::atomic::Ordering::Relaxed)
                 {
+                    fallback();
                     cli::stream_commits(
                         &root_owned,
                         &rev_owned,
@@ -652,6 +665,7 @@ pub(crate) fn file_diff_with_context(
     range: DiffRange,
     context: u32,
 ) -> Result<GitText, GitError> {
+    let _scope = crate::diagnostics::scope("git", "file_diff");
     check_rev_name(base)?;
     check_rev_name(review)?;
     if !safe_rel(paths.before) || !safe_rel(paths.current) {
@@ -698,7 +712,10 @@ pub(crate) fn merge_base_commit(root: &Path, base: &str, review: &str) -> Option
 /// Full lowercase commit id for `rev`, or `None` when it does not resolve.
 pub(crate) fn commit_id(root: &Path, rev: &str) -> Option<String> {
     check_rev_name(rev).ok()?;
-    oxide::commit_id(root, rev).or_else(|| cli::commit_id(root, rev))
+    oxide::commit_id(root, rev).or_else(|| {
+        fallback();
+        cli::commit_id(root, rev)
+    })
 }
 
 /// Find the highest-priority regular file in a revision, in order of `names`.

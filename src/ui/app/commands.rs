@@ -438,6 +438,7 @@ impl crate::ui::ReviewApp {
 
     fn refresh_if_open(&mut self) {
         if self.session.is_some() {
+            crate::diagnostics::event(crate::diagnostics::Level::Info, "repository", "refresh");
             self.open_input();
         }
     }

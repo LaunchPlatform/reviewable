@@ -56,7 +56,10 @@ pub(crate) fn pull_upstream(
         Ok(setup) => setup,
         Err(GitError::Cancelled) => return Ok(None),
         Err(_) if cancel.load(Ordering::Relaxed) => return Ok(None),
-        Err(_) => cli::upstream_setup(root, cancel)?,
+        Err(_) => {
+            super::fallback();
+            cli::upstream_setup(root, cancel)
+        }?,
     };
     let (remote, full, display) = match setup {
         UpstreamSetup::Detached => {
@@ -124,7 +127,10 @@ pub(crate) fn fetch_remotes(
         Ok(names) => names,
         Err(GitError::Cancelled) => return Ok(None),
         Err(_) if cancel.load(Ordering::Relaxed) => return Ok(None),
-        Err(_) => cli::remote_names(root, cancel)?,
+        Err(_) => {
+            super::fallback();
+            cli::remote_names(root, cancel)
+        }?,
     };
     let (accepted, skipped) = split_remote_names(names);
     if accepted.is_empty() {
@@ -179,12 +185,15 @@ fn fetch_one(root: &Path, name: &str, cancel: &AtomicBool) -> FetchOne {
         Ok(()) => FetchOne::Gitoxide,
         Err(GitError::Cancelled) => FetchOne::Cancelled,
         Err(_) if cancel.load(Ordering::Relaxed) => FetchOne::Cancelled,
-        Err(_) => match cli::fetch_remote(root, name, cancel) {
-            Ok(()) => FetchOne::Binary,
-            Err(GitError::Cancelled) => FetchOne::Cancelled,
-            Err(_) if cancel.load(Ordering::Relaxed) => FetchOne::Cancelled,
-            Err(err) => FetchOne::Failed(err.to_string()),
-        },
+        Err(_) => {
+            super::fallback();
+            match cli::fetch_remote(root, name, cancel) {
+                Ok(()) => FetchOne::Binary,
+                Err(GitError::Cancelled) => FetchOne::Cancelled,
+                Err(_) if cancel.load(Ordering::Relaxed) => FetchOne::Cancelled,
+                Err(err) => FetchOne::Failed(err.to_string()),
+            }
+        }
     }
 }
 

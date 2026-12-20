@@ -86,6 +86,9 @@ impl Preferences {
 
     pub(super) fn apply_event(&mut self, event: SettingsEvent) {
         match event {
+            SettingsEvent::ToggleDiagnostics => return crate::diagnostics::toggle(),
+            SettingsEvent::OpenLogs => return crate::diagnostics::open(),
+            SettingsEvent::ClearLogs => return crate::diagnostics::clear(),
             SettingsEvent::Theme(theme) => self.settings.theme = theme,
             SettingsEvent::InterfaceSize(size) => self.settings.interface_size = size,
             SettingsEvent::CodeSize(size) => self.settings.code_size = size,
@@ -228,6 +231,7 @@ fn save_loop(
         let Some(message) = message else {
             continue;
         };
+        crate::diagnostics::event(crate::diagnostics::Level::Warn, "settings", "save_failed");
         let _ = failures.send(SaveFailure {
             generation: latest.generation,
             message,

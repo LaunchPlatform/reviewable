@@ -208,7 +208,13 @@ pub(crate) struct StartupSettings {
 
 /// Reads the platform settings file. A missing file is the default with no warning.
 pub(crate) fn load_startup() -> StartupSettings {
-    startup_from(settings_path().as_deref())
+    let result = startup_from(settings_path().as_deref());
+    if result.warning.is_some() {
+        crate::diagnostics::event(crate::diagnostics::Level::Warn, "settings", "load_failed");
+    } else {
+        crate::diagnostics::event(crate::diagnostics::Level::Debug, "settings", "loaded");
+    }
+    result
 }
 
 pub(crate) fn settings_path() -> Option<PathBuf> {

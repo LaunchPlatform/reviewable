@@ -24,6 +24,7 @@ fn story(name: &'static str, make: fn() -> Box<dyn StoryState>) -> Story {
 
 pub(super) fn stories() -> Vec<Story> {
     vec![
+        story("Diagnostics", || Box::new(Diagnostics::default())),
         story("Defaults", || {
             Box::new(SettingsFixture {
                 settings: UserSettings::default(),
@@ -48,6 +49,15 @@ pub(super) fn stories() -> Vec<Story> {
             })
         }),
     ]
+}
+
+#[derive(Default)]
+struct Diagnostics(Vec<SettingsEvent>);
+impl StoryState for Diagnostics {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        crate::ui::settings::diagnostics(ui, &mut self.0);
+        ui.label(format!("Last event: {:?}", self.0.last()));
+    }
 }
 
 struct SettingsFixture {
@@ -81,6 +91,7 @@ impl StoryState for SettingsFixture {
 
 fn apply(settings: &mut UserSettings, event: &SettingsEvent) {
     match event {
+        SettingsEvent::ToggleDiagnostics | SettingsEvent::OpenLogs | SettingsEvent::ClearLogs => {}
         SettingsEvent::Theme(theme) => settings.theme = *theme,
         SettingsEvent::InterfaceSize(size) => settings.interface_size = *size,
         SettingsEvent::CodeSize(size) => settings.code_size = *size,

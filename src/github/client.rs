@@ -1,5 +1,6 @@
 //! Only these two GitHub hosts receive credentials. Never follow redirects.
 use super::{API_ORIGIN, Error, Result};
+use crate::diagnostics::github::Request;
 use serde::de::DeserializeOwned;
 use std::time::Duration;
 
@@ -25,12 +26,22 @@ impl Client {
 }
 
 fn decode<T: DeserializeOwned>(
+    mut diagnostic: Request,
     response: std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
 ) -> Result<T> {
-    let mut response = response.map_err(|_| Error::Network)?;
+    let mut response = response.map_err(|_| {
+        diagnostic.failed("network");
+        Error::Network
+    })?;
+    diagnostic.received(&response);
+    // Never pass an OAuth payload to the error classifier.
+    diagnostic.auth_status();
     match response.status().as_u16() {
         // OAuth servers can return a structured error with HTTP 400.
-        200 | 400 => response.body_mut().read_json().map_err(|_| Error::Invalid),
+        200 | 400 => response.body_mut().read_json().map_err(|_| {
+            diagnostic.failed("invalid_response");
+            Error::Invalid
+        }),
         401 => Err(Error::Expired),
         403 | 429 => Err(Error::Restricted),
         _ => Err(Error::Network),
@@ -40,6 +51,15 @@ fn decode<T: DeserializeOwned>(
 impl Transport for Client {
     fn post<T: DeserializeOwned>(&self, path: &str, fields: &[(&str, &str)]) -> Result<T> {
         decode(
+            Request::new(
+                if path == "device/code" {
+                    "oauth.device"
+                } else {
+                    "oauth.token"
+                },
+                None,
+                None,
+            ),
             self.0
                 .post(format!("https://github.com/login/{path}"))
                 .header("Accept", "application/json")
@@ -48,6 +68,15 @@ impl Transport for Client {
     }
     fn get<T: DeserializeOwned>(&self, path: &str, token: &str) -> Result<T> {
         decode(
+            Request::new(
+                if path == "/user" {
+                    "account.user"
+                } else {
+                    "account.installations"
+                },
+                None,
+                None,
+            ),
             self.0
                 .get(format!("{API_ORIGIN}{path}"))
                 .header("Accept", "application/vnd.github+json")
@@ -92,8 +121,14 @@ impl Repositories {
     ) -> Result<Page> {
         super::check(cancel)?;
         if !self.allows(repo) {
+            crate::diagnostics::event(
+                crate::diagnostics::Level::Warn,
+                "github",
+                "access_restricted",
+            );
             return Err(Error::Restricted);
         }
+        let mut diagnostic = operation.diagnostic();
         let auth = format!("Bearer {}", self.token);
         let agent = &self.client.0;
         let base = format!("{API_ORIGIN}/repos/{repo}");
@@ -129,6 +164,7 @@ impl Repositories {
                 graphql().send_json(payload)
             }
             Operation::DeleteBranch {
+                number: _,
                 repository_id,
                 branch,
                 head,
@@ -148,50 +184,65 @@ impl Repositories {
                 .put(format!("{base}/pulls/{n}/merge"))
                 .header("Authorization", auth)
                 .send_json(serde_json::json!({"sha":sha,"merge_method":method})),
-            Operation::Comment(n, body) => agent
+            Operation::Comment(n, _, body) => agent
                 .post(format!("{base}/issues/{n}/comments"))
                 .header("Authorization", auth)
                 .send_json(serde_json::json!({"body":body})),
         };
-        let response = response.map_err(|_| Error::Network)?;
+        let mut response = response.map_err(|_| {
+            diagnostic.failed("network");
+            Error::Network
+        })?;
+        diagnostic.received(&response);
         super::check(cancel)?;
-        self.read_page(response, operation)
+        decode_page(&diagnostic, &mut response)
     }
+}
 
-    fn read_page(
-        &self,
-        mut response: ureq::http::Response<ureq::Body>,
-        operation: Operation<'_>,
-    ) -> Result<Page> {
-        if !matches!(response.status().as_u16(), 200 | 201) {
-            return Err(http_error(response, &self.token, operation));
-        }
-        let more = response
-            .headers()
-            .get("link")
-            .and_then(|h| h.to_str().ok())
-            .is_some_and(|h| h.contains("rel=\"next\""));
-        let data: serde_json::Value = response
+fn decode_page(
+    diagnostic: &Request,
+    response: &mut ureq::http::Response<ureq::Body>,
+) -> Result<Page> {
+    let status = response.status().as_u16();
+    if !matches!(status, 200 | 201) {
+        let data = response
             .body_mut()
             .with_config()
-            .limit(64 * 1024 * 1024)
+            .limit(256 * 1024)
             .read_json()
-            .map_err(|_| Error::Invalid)?;
-        if data["errors"]
-            .as_array()
-            .is_some_and(|errors| !errors.is_empty())
-        {
-            if let Operation::GraphInput(_, variables) = operation {
-                let input = &variables["input"];
-                let location = input["threads"].get(0).unwrap_or(input);
-                if let Some(error) = range_error(&data, location) {
-                    return Err(error);
-                }
-            }
-            return Err(api_error("GitHub GraphQL", &data, &self.token));
+            .unwrap_or_default();
+        if (200..300).contains(&status) {
+            diagnostic.failed("unexpected_status");
+        } else {
+            diagnostic.response(&data);
         }
-        Ok(Page { more, data })
+        return Err(match status {
+            401 => Error::Expired,
+            403 | 404 | 429 => Error::Restricted,
+            405 | 409 | 422 => Error::Denied,
+            _ => Error::Network,
+        });
     }
+    let more = response.headers().get("link").and_then(|h|h.to_str().ok()).is_some_and(|h|h.contains("rel=\"next\""));
+    let data: serde_json::Value = response
+        .body_mut()
+        .with_config()
+        .limit(64 * 1024 * 1024)
+        .read_json()
+        .map_err(|_| {
+            diagnostic.failed("invalid_response");
+            Error::Invalid
+        })?;
+    if !diagnostic.response(&data) {
+        return Err(if data.get("errors").is_none() {
+            Error::Invalid
+        } else if data["errors"][0]["type"] == "UNPROCESSABLE" {
+            Error::Denied
+        } else {
+            Error::Restricted
+        });
+    }
+    Ok(Page { more, data })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -210,12 +261,42 @@ pub(crate) enum Operation<'a> {
     ReviewFiles(u64, u32),
     LineComment(u64, &'a serde_json::Value),
     DeleteBranch {
+        number: u64,
         repository_id: &'a str,
         branch: &'a str,
         head: &'a str,
     },
     Merge(u64, &'a str, MergeMethod),
-    Comment(u64, &'a str),
+    Comment(u64, &'a str, &'a str),
+}
+
+impl Operation<'_> {
+    fn diagnostic(self) -> Request {
+        match self {
+            Self::Graph(query, n) => Request::new(
+                if n.is_none() {
+                    "pullRequests"
+                } else if query.contains("mergeable") {
+                    "pullRequest.details"
+                } else {
+                    "pullRequest"
+                },
+                n,
+                None,
+            ),
+            Self::GraphInput(..)=>Request::new("review",None,None),
+            Self::ReviewFiles(n,_)=>Request::new("pulls.files",Some(n),None),
+            Self::LineComment(n,_)=>Request::new("pulls.comments.create",Some(n),None),
+            Self::Branch(_, n, _) => Request::new("branch", n, None),
+            Self::DeleteBranch { number, head, .. } => {
+                Request::new("updateRefs", Some(number), Some(head))
+            }
+            Self::Merge(n, head, _) => Request::new("pulls.merge", Some(n), Some(head)),
+            Self::Comment(n, head, _) => {
+                Request::new("issues.comments.create", Some(n), Some(head))
+            }
+        }
+    }
 }
 
 pub(crate) struct Page {

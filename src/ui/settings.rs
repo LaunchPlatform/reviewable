@@ -24,6 +24,9 @@ pub(in crate::ui) enum SettingsEvent {
     DeleteBranchAfterMerge(bool),
     DeleteLocalBranch(bool),
     RevokeAuthor(usize),
+    ToggleDiagnostics,
+    OpenLogs,
+    ClearLogs,
     RestoreDefaults,
 }
 
@@ -135,6 +138,8 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
         });
     }
     ui.separator();
+    diagnostics(ui, events);
+    ui.separator();
     let mut restore = egui::Button::new("Restore defaults");
     if let Some((glyph, font)) = super::kit::phosphor_icon("arrow-counter-clockwise") {
         restore = restore.left_text(egui::RichText::new(glyph.to_string()).font(font));
@@ -146,6 +151,49 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
     {
         events.push(SettingsEvent::RestoreDefaults);
     }
+}
+
+pub(in crate::ui) fn diagnostics(ui: &mut egui::Ui, events: &mut Vec<SettingsEvent>) {
+    use crate::diagnostics;
+    section(
+        ui,
+        "pulse",
+        "Diagnostics",
+        "Local operation timing, version, and sanitized error details. Up to four 1 MiB files, replaced as they fill. No code, comments, or credentials.",
+    );
+    let summary = diagnostics::summary();
+    ui.label(&summary);
+    let id = ui.make_persistent_id("confirm-clear-logs");
+    let confirming = ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .button(if diagnostics::verbose() {
+                "Restore startup level"
+            } else {
+                "Enable debug until exit"
+            })
+            .clicked()
+        {
+            events.push(SettingsEvent::ToggleDiagnostics);
+        }
+        if ui.button("Open logs folder").clicked() {
+            events.push(SettingsEvent::OpenLogs);
+        }
+        if ui.button("Copy diagnostic info").clicked() {
+            ui.ctx().copy_text(summary);
+        }
+        if confirming {
+            if ui.button("Delete all logs now").clicked() {
+                events.push(SettingsEvent::ClearLogs);
+                ui.data_mut(|d| d.remove::<bool>(id));
+            }
+            if ui.button("Cancel").clicked() {
+                ui.data_mut(|d| d.remove::<bool>(id));
+            }
+        } else if ui.button("Clear logs…").clicked() {
+            ui.data_mut(|d| d.insert_temp(id, true));
+        }
+    });
 }
 
 fn pull_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<SettingsEvent>) {

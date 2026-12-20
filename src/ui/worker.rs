@@ -1,4 +1,5 @@
 //! One outstanding result per slot. Dropping a slot stops the producer.
+use crate::diagnostics::{Level, event, scope};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -31,11 +32,17 @@ impl<T: Send + 'static> Worker<T> {
                 // Drop the channel before waking on unwind as well as success.
                 let _wake = WakeOnDrop(Some(wake));
                 let sender = tx;
+                let _scope = scope("worker", "start");
                 let result = work(&flag);
-                if !flag.load(Ordering::Relaxed) {
-                    let _ = sender.send(result);
+                if flag.load(Ordering::Relaxed) {
+                    event(Level::Debug, "worker", "cancelled");
+                } else if sender.send(result).is_err() {
+                    event(Level::Debug, "worker", "stale");
+                } else {
+                    event(Level::Trace, "worker", "delivered");
                 }
-            })?;
+            })
+            .inspect_err(|_| event(Level::Error, "worker", "spawn_failed"))?;
         Ok(Self { cancel, rx })
     }
 
