@@ -1132,3 +1132,72 @@ fn commit_id_on_original_review_commit() {
         []
     );
 }
+
+#[test]
+fn rust_status_call_follows_grouped_reexport() {
+    let dir = write_tree(
+        "status-reexport",
+        &[
+            ("src/lib.rs", "mod ui; fn status() {}"),
+            ("src/ui/mod.rs", "mod pulls; mod events;"),
+            (
+                "src/ui/events.rs",
+                "fn pull_status() { crate::ui::pulls::status(); }",
+            ),
+            (
+                "src/ui/pulls/mod.rs",
+                "mod view; pub(super) use view::{page, status};",
+            ),
+            (
+                "src/ui/pulls/view.rs",
+                "pub(in crate::ui) fn status() {} pub(in crate::ui) fn page() {}",
+            ),
+        ],
+    );
+    let index = index_repo(&dir);
+    let defs = functions(&index, "status");
+    let target = require(&defs, "src/ui/pulls/view.rs", "");
+    let other = require(&defs, "src/lib.rs", "");
+    let caller = functions(&index, "pull_status")[0];
+    assert_callers(&index.call_path_for(&target.address), &[caller]);
+    assert_callers(&index.call_path_for(&other.address), &[]);
+    assert_callees(&index.call_path_for(&caller.address), &[target]);
+    assert_eq!(
+        sites_for_edge(&index, &caller.address, &target.address).len(),
+        1
+    );
+}
+
+#[test]
+fn rust_reexport_aliases_follow_chains_but_stop_on_cycles_and_conflicts() {
+    let dir = write_tree(
+        "reexport-alias",
+        &[(
+            "src/lib.rs",
+            "
+mod api {
+    mod inner {
+        pub mod view { pub fn status() {} }
+        pub use self::view::status as render;
+    }
+    pub use inner::{render as show};
+    pub use self::loop_b as loop_a;
+    pub use self::loop_a as loop_b;
+    #[cfg(a)] pub use self::inner::render as choose;
+    #[cfg(b)] pub use crate::other::status as choose;
+    fn local() { use self::inner::render as hidden; }
+}
+mod other { pub fn status() {} }
+fn caller() { api::show(); }
+fn unresolved() { api::loop_a(); api::choose(); api::hidden(); }
+",
+        )],
+    );
+    let index = index_repo(&dir);
+    let target = index.symbol_at("src/lib.rs", 4, "status").unwrap();
+    let caller = functions(&index, "caller")[0];
+    assert_callers(&index.call_path_for(&target.address), &[caller]);
+    assert_callees(&index.call_path_for(&caller.address), &[target]);
+    let unresolved = functions(&index, "unresolved")[0];
+    assert_callees(&index.call_path_for(&unresolved.address), &[]);
+}

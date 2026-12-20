@@ -2,9 +2,9 @@
 //!
 //! `pub(in crate::ui)` is a path, and the parse already has the segments. This
 //! walk is the part a name lookup cannot do: `crate`, `self`, and `super`
-//! plus `mod` items and `#[path]`. It does not expand macros, honor `#[cfg]`,
-//! or follow a `use` alias. Those stay with rust-analyzer, and only after the
-//! project is trusted.
+//! plus `mod` items and `#[path]`. Scoped calls also follow named function
+//! re-exports. Macros, conditional compilation and glob imports stay with
+//! rust-analyzer, and only after the project is trusted.
 //!
 //! Each file is parsed once. Tree-sitter drops the previous tree when the same
 //! parser runs again, so declarations are copied out before any other file is
@@ -540,6 +540,7 @@ struct RawPath {
     segments: Vec<Seg>,
 }
 
+#[derive(Clone)]
 struct Seg {
     kind: SegKind,
     start: u32,
@@ -547,6 +548,7 @@ struct Seg {
     name: String,
 }
 
+#[derive(Clone)]
 enum SegKind {
     Crate,
     SelfKw,
@@ -569,6 +571,7 @@ enum TypeTarget {
 
 #[derive(Default)]
 struct FileInfo {
+    exports: Vec<Export>,
     bindings: HashMap<String, Vec<TypeBinding>>,
     source_len: u32,
     mods: Vec<Decl>,
@@ -715,6 +718,75 @@ fn build_modules(
     }
 }
 
+struct Export {
+    name: String,
+    path: Vec<Seg>,
+}
+
+type FunctionKey<'a> = (usize, &'a str);
+
+#[derive(Clone, Copy)]
+enum FunctionBinding<'a> {
+    Definition(usize),
+    Export(FunctionKey<'a>),
+    Unresolved,
+}
+
+fn add_exports<'a>(
+    functions: &mut HashMap<FunctionKey<'a>, FunctionBinding<'a>>,
+    mods: &[Mod],
+    infos: &'a BTreeMap<String, FileInfo>,
+    cancel: &AtomicBool,
+) {
+    for (file, info) in infos {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        for export in &info.exports {
+            let Some((name, prefix)) = export.path.split_last() else {
+                continue;
+            };
+            let Some(owner) = module_at(mods, file, name.start) else {
+                continue;
+            };
+            let target = prefix
+                .iter()
+                .try_fold(owner, |cursor, seg| step_module(mods, cursor, seg));
+            let binding = target.map_or(FunctionBinding::Unresolved, |module| {
+                FunctionBinding::Export((module, &name.name))
+            });
+            functions
+                .entry((owner, &export.name))
+                .and_modify(|entry| *entry = FunctionBinding::Unresolved)
+                .or_insert(binding);
+        }
+    }
+}
+
+// Mark each hop unresolved while following it so a cycle terminates. Cache
+// the result for all aliases in the chain, independent of declaration order.
+fn function_target<'a>(
+    functions: &mut HashMap<FunctionKey<'a>, FunctionBinding<'a>>,
+    mut key: FunctionKey<'a>,
+) -> Option<usize> {
+    let mut chain = Vec::new();
+    let target = loop {
+        match functions.get(&key).copied() {
+            Some(FunctionBinding::Definition(slot)) => break slot,
+            Some(FunctionBinding::Export(next)) => {
+                functions.insert(key, FunctionBinding::Unresolved);
+                chain.push(key);
+                key = next;
+            }
+            _ => return None,
+        }
+    };
+    for alias in chain {
+        functions.insert(alias, FunctionBinding::Definition(target));
+    }
+    Some(target)
+}
+
 /// A scoped call can appear to be a local call in a single blob. Once
 /// the qualifier names a module, only a unique free function there can win.
 fn module_calls(
@@ -739,10 +811,11 @@ fn module_calls(
         if let Some(module) = module_at(mods, &file.path, symbol.name_byte) {
             functions
                 .entry((module, index.symbols[slot].name.as_str()))
-                .and_modify(|target| *target = None)
-                .or_insert(Some(slot));
+                .and_modify(|target| *target = FunctionBinding::Unresolved)
+                .or_insert(FunctionBinding::Definition(slot));
         }
     }
+    add_exports(&mut functions, mods, infos, cancel);
     let mut sites = HashMap::new();
     for (slot, call) in index.tree.calls.iter().enumerate() {
         if call.form == CALL_SCOPED
@@ -774,10 +847,7 @@ fn module_calls(
                 .iter()
                 .try_fold(start, |cursor, seg| step_module(mods, cursor, seg))
             {
-                let target = functions
-                    .get(&(module, name.name.as_str()))
-                    .copied()
-                    .flatten();
+                let target = function_target(&mut functions, (module, &name.name));
                 bindings.push((slot, target));
             }
         }
@@ -1054,6 +1124,42 @@ fn type_binding(node: Node<'_>, src: &str) -> Option<(String, TypeBinding)> {
     ))
 }
 
+fn collect_exports(node: Node<'_>, src: &str, prefix: &[Seg], out: &mut Vec<Export>) {
+    if node.kind() == "use_list" {
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            collect_exports(child, src, prefix, out);
+        }
+        return;
+    }
+    let path = node
+        .child_by_field_name("path")
+        .filter(|_| matches!(node.kind(), "scoped_use_list" | "use_as_clause"))
+        .unwrap_or(node);
+    if node_text(src, path).starts_with("::") {
+        return;
+    }
+    let Some(segments) = segments_of(path, src) else {
+        return;
+    };
+    let mut full = prefix.to_vec();
+    full.extend(segments);
+    if let Some(list) = node.child_by_field_name("list") {
+        collect_exports(list, src, &full, out);
+    } else if let Some(last) = full.last()
+        && matches!(last.kind, SegKind::Name)
+        && full.len() > 1
+    {
+        let name = node.child_by_field_name("alias").map_or_else(
+            || last.name.clone(),
+            |alias| node_text(src, alias).to_owned(),
+        );
+        if name != "_" {
+            out.push(Export { name, path: full });
+        }
+    }
+}
+
 fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
     if let Some((name, binding)) = type_binding(node, src) {
         info.bindings.entry(name).or_default().push(binding);
@@ -1081,6 +1187,16 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
     }
     if node.kind() == "use_declaration" {
         collect_use_idents(node, src, file, &mut info.uses);
+        if matches!(
+            node.parent().map(|p| p.kind()),
+            Some("source_file" | "declaration_list")
+        ) && node
+            .named_child(0)
+            .is_some_and(|child| child.kind() == "visibility_modifier")
+            && let Some(arg) = node.child_by_field_name("argument")
+        {
+            collect_exports(arg, src, &[], &mut info.exports);
+        }
     }
     if node.kind() == "field_identifier"
         && let Some(parent) = node.parent()
