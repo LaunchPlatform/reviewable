@@ -164,7 +164,7 @@ impl StoryState for Fixture {
                 egui::vec2(crate::ui::minimap::widget_width(self.mode), 460.0),
             );
             let mut rail_ui = ui.new_child(egui::UiBuilder::new().max_rect(frame_rect));
-            let anchor = |key, row, side| ReviewAnchor {
+            let anchor = |key, row: usize, side| ReviewAnchor {
                 strip_index: 0,
                 key,
                 rows_before: row + 1,
