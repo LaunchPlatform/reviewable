@@ -217,128 +217,8 @@ fn pull_badge(ui: &Ui, status: PullStatus) -> (&'static str, &'static str, Color
     }
 }
 
-fn pull_label(ui: &Ui, s: &State, i: usize) -> egui::text::LayoutJob {
-    let p = &s.list[i];
-    let mut label = egui::text::LayoutJob::default();
-    let selected = s.selected == Some(i);
-    let (icon, _, color) = pull_badge(ui, p.status);
-    let color = if selected {
-        ui.visuals().selection.stroke.color
-    } else {
-        color
-    };
-    if let Some((icon, font)) = kit::phosphor_icon(icon) {
-        label.append(
-            &format!("{icon}  "),
-            0.,
-            egui::TextFormat {
-                font_id: font,
-                color,
-                ..Default::default()
-            },
-        );
-    }
-    RichText::new(&p.title).strong().append_to(
-        &mut label,
-        ui.style(),
-        egui::FontSelection::Default,
-        egui::Align::Center,
-    );
-    let meta = RichText::new(format!(
-        "\n#{} · {}{}{}",
-        p.number,
-        p.author,
-        if p.status == PullStatus::Draft {
-            " · Draft"
-        } else {
-            ""
-        },
-        if p.pending_count > 0 {
-            format!(" · {} pending", p.pending_count)
-        } else {
-            String::new()
-        }
-    ))
-    .small();
-    let meta = if selected {
-        meta.color(ui.visuals().selection.stroke.color)
-    } else {
-        meta.weak()
-    };
-    meta.append_to(
-        &mut label,
-        ui.style(),
-        egui::FontSelection::Default,
-        egui::Align::Center,
-    );
-    label
-}
-
-fn list(ui: &mut Ui, s: &State) -> Option<Event> {
-    let count = s.open_pulls().count();
-    let mut event = None;
-    ui.horizontal(|ui| {
-        if kit::icon_button(ui, "arrows-clockwise", "Refresh pull requests").clicked() {
-            event = Some(Event::Refresh);
-        }
-        ui.strong(format!("Open ({count})"));
-        ui.add(egui::Label::new(RichText::new(&s.repo).weak()).truncate());
-    });
-    ScrollArea::vertical().id_salt("pull-list").show(ui, |ui| {
-        if count == 0 {
-            ui.weak("No open pull requests.");
-        }
-        for (i, p) in s.open_pulls() {
-            let expanded = s.expanded.contains(&p.number);
-            ui.horizontal_top(|ui| {
-                if kit::icon_button(
-                    ui,
-                    if expanded {
-                        "caret-down"
-                    } else {
-                        "caret-right"
-                    },
-                    "Toggle commits",
-                )
-                .clicked()
-                {
-                    event = Some(Event::Expand(p.number));
-                }
-                let selected = s.selected == Some(i);
-                let label = pull_label(ui, s, i);
-                let response = ui.add(
-                    egui::Button::selectable(selected, (label, egui::Atom::grow()))
-                        .wrap()
-                        .min_size(egui::vec2(ui.available_width(), 42.)),
-                );
-                if selected
-                    && ui.data_mut(|data| data.get_temp::<u64>(response.id) != Some(s.generation))
-                {
-                    ui.data_mut(|data| data.insert_temp(response.id, s.generation));
-                    response.scroll_to_me(None);
-                }
-                if response.middle_clicked()
-                    || response.clicked() && ui.input(|input| input.modifiers.command)
-                {
-                    event = Some(Event::OpenTab(i));
-                } else if response.clicked() {
-                    event = Some(Event::Open(i));
-                }
-            });
-            if expanded {
-                ui.indent(p.number, |ui| {
-                    if let Some(action) = commit_rows(ui, s, p, i) {
-                        event = Some(action);
-                    }
-                });
-            }
-        }
-        if count == 100 {
-            ui.weak("Showing the first 100 open pull requests.");
-        }
-    });
-    event
-}
+mod list;
+use list::list;
 
 fn changes_rect(lower: egui::Rect) -> egui::Rect {
     // Keep room for both hunk labels at the narrowest sidebar width.
@@ -2160,7 +2040,46 @@ mod tests {
     }
 
     #[test]
-    fn pr_list_aligns_short_and_wrapped_titles() {
+    fn pr_authors_align_across_drafts_numbers_and_filters() {
+        let mut s = State::list_sample();
+        s.list[0].number = 12345;
+        s.list[7].number = 7;
+        let positions = |state: &State| {
+            shapes(|ui| {
+                super::list(ui, state);
+            })
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                egui::Shape::Text(t) if matches!(t.galley.text(), "fangpenlin" | "Draft") => {
+                    Some((
+                        t.galley.text().to_owned(),
+                        t.pos.x,
+                        t.pos.x + t.galley.rect.width(),
+                    ))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+        };
+        let rows = positions(&s);
+        assert_eq!(rows.len(), 9);
+        let x = rows[0].1;
+        assert!(
+            rows[..8]
+                .iter()
+                .all(|(name, left, _)| name == "fangpenlin" && (left - x).abs() < 1.),
+            "{rows:?}"
+        );
+        assert_eq!(rows[8].0, "Draft");
+        assert!(rows[8].1 > rows[7].2);
+        s.set_filter("warm".into());
+        let filtered = positions(&s);
+        assert_eq!(filtered.len(), 2);
+        assert!((filtered[0].1 - x).abs() < 1.);
+    }
+
+    #[test]
+    fn pr_list_aligns_short_and_truncated_titles() {
         let mut s = State::sample();
         s.list[0].title = "Restore #110 — View-only review and isolated Rust analysis".into();
         s.list.push(super::Pull {
@@ -2782,8 +2701,11 @@ mod tests {
     #[test]
     fn pending_review_is_visible_in_list_and_overview() {
         let state = State::review_sample();
+        let rows = labels(320., |ui| {
+            super::list(ui, &state);
+        });
+        assert!(rows.iter().any(|s| s == "2"), "{rows:?}");
         let texts = labels(700., |ui| {
-            assert!(super::pull_label(ui, &state, 0).text.contains("2 pending"));
             page(ui, &state);
         });
         for label in [

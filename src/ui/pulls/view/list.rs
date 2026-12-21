@@ -1,0 +1,691 @@
+//! Open pull requests. Keep the original list indices through filtering.
+use super::{Event, Pull, PullStatus, State, commit_rows, kit, pull_badge};
+use egui::{
+    Align, Align2, Color32, FontId, Layout, Rect, Response, Sense, Stroke, Ui, UiBuilder, vec2,
+};
+
+fn muted(ui: &Ui) -> Color32 {
+    ui.visuals()
+        .text_color()
+        .lerp_to_gamma(ui.visuals().strong_text_color(), 0.55)
+}
+
+fn font(ui: &Ui) -> FontId {
+    egui::TextStyle::Body.resolve(ui.style())
+}
+
+fn icon(ui: &Ui, name: &str, rect: Rect, color: Color32) {
+    if let Some((c, mut face)) = kit::phosphor_icon(name) {
+        face.size = rect.width();
+        ui.painter()
+            .text(rect.center(), Align2::CENTER_CENTER, c, face, color);
+    }
+}
+
+fn focus_on_slash(ui: &Ui, id: egui::Id) {
+    if ui.is_enabled()
+        && !ui.ctx().any_popup_open()
+        && !ui.ctx().egui_wants_keyboard_input()
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Slash))
+    {
+        ui.input_mut(|i| {
+            i.events
+                .retain(|e| !matches!(e, egui::Event::Text(t) if t == "/"));
+        });
+        ui.ctx().memory_mut(|m| m.request_focus(id));
+    }
+}
+
+fn search(ui: &mut Ui, s: &State, count: usize, hits: usize) -> Option<Event> {
+    let id = ui.make_persistent_id("pull-filter");
+    let mut query = s.filter.clone();
+    let mut face = font(ui);
+    let unit = face.size / 13.;
+    face.size = 12. * unit;
+    let shortcut = s.viewer.borrow().zen == crate::ui::NavMode::Off;
+    if shortcut {
+        focus_on_slash(ui, id);
+    }
+    let focused = ui.ctx().memory(|m| m.has_focus(id));
+    // egui releases focus before widgets see Escape.
+    if (focused || ui.ctx().memory(|m| m.had_focus_last_frame(id)))
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        query.clear();
+        ui.ctx().memory_mut(|m| m.surrender_focus(id));
+    }
+    let (outer, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28. * unit), Sense::hover());
+    if focused && !ui.ctx().memory(|m| m.had_focus_last_frame(id)) {
+        ui.scroll_to_rect(outer, Some(Align::Min));
+    }
+    let rect = outer.shrink2(vec2(8., 0.));
+    let color = muted(ui);
+    let border = if focused {
+        ui.visuals().hyperlink_color
+    } else {
+        ui.visuals()
+            .widgets
+            .inactive
+            .fg_stroke
+            .color
+            .gamma_multiply(0.5)
+    };
+    ui.painter().rect(
+        rect,
+        5.,
+        ui.visuals().faint_bg_color,
+        Stroke::new(1., border),
+        egui::StrokeKind::Inside,
+    );
+    icon(
+        ui,
+        "magnifying-glass",
+        Rect::from_center_size(
+            rect.left_center() + vec2(14. * unit, 0.),
+            vec2(14., 14.) * unit,
+        ),
+        color,
+    );
+    let mut field = rect.shrink2(vec2(25. * unit, 0.));
+    let end = rect.right_center() - vec2(13. * unit, 0.);
+    if query.is_empty() {
+        if shortcut {
+            ui.painter()
+                .text(end, Align2::CENTER_CENTER, "/", face.clone(), color);
+        }
+    } else {
+        let clear = Rect::from_center_size(end, vec2(21., 21.) * unit);
+        icon(ui, "x", clear.shrink(4. * unit), color);
+        if ui
+            .interact(clear, id.with("clear"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Clear filter")
+            .clicked()
+        {
+            query.clear();
+            ui.ctx().memory_mut(|m| m.request_focus(id));
+        }
+        if field.width() > 110. * unit {
+            let bounds = ui.painter().text(
+                field.right_center(),
+                Align2::RIGHT_CENTER,
+                format!("{hits} of {count}"),
+                face.clone(),
+                color,
+            );
+            field.max.x = bounds.left() - 5.;
+        }
+    }
+    let hint = if field.width() > 200. * unit {
+        "Filter by title, #number or @author"
+    } else {
+        "Filter PRs"
+    };
+    ui.place(
+        field,
+        egui::TextEdit::singleline(&mut query)
+            .id(id)
+            .align(Align2::LEFT_CENTER)
+            .font(face)
+            .frame(egui::Frame::NONE)
+            .hint_text(hint)
+            .char_limit(256),
+    );
+    (query != s.filter).then_some(Event::Filter(query))
+}
+
+fn title(ui: &Ui, p: &Pull, query: &str, area: Rect) {
+    let mut job = egui::text::LayoutJob::default();
+    let color = ui.visuals().strong_text_color();
+    let mut face = font(ui);
+    face.size *= 1.04;
+    let normal = egui::TextFormat::simple(face, color);
+    let highlighted = egui::TextFormat {
+        background: ui.visuals().selection.bg_fill,
+        ..normal.clone()
+    };
+    let terms: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
+    // Map lowercase matches back to original character boundaries, including
+    // Unicode characters whose lowercase form has a different byte length.
+    let lower = p.title.to_lowercase();
+    let mut offset = 0;
+    let mut end = 0;
+    let mut start = 0;
+    let mut marked = false;
+    for (i, ch) in p.title.char_indices() {
+        if let Some(rest) = lower.get(offset..) {
+            for term in &terms {
+                if rest.starts_with(term) {
+                    end = end.max(offset + term.len());
+                }
+            }
+        }
+        if marked != (offset < end) {
+            job.append(
+                &p.title[start..i],
+                0.,
+                if marked {
+                    highlighted.clone()
+                } else {
+                    normal.clone()
+                },
+            );
+            start = i;
+            marked = !marked;
+        }
+        offset += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+    }
+    job.append(
+        &p.title[start..],
+        0.,
+        if marked { highlighted } else { normal },
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(area.width());
+    let galley = ui.painter().layout_job(job);
+    if galley.elided {
+        ui.interact(
+            area,
+            ui.make_persistent_id(("title", p.number)),
+            Sense::hover(),
+        )
+        .on_hover_text(&p.title);
+    }
+    ui.painter().galley(
+        area.left_center() - vec2(0., galley.size().y / 2.),
+        galley,
+        color,
+    );
+}
+
+fn link(ui: &mut Ui, text: &str, url: Option<String>, face: &FontId, color: Color32) {
+    let sense = if url.is_some() {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let r = ui.add(
+        egui::Label::new(egui::RichText::new(text).font(face.clone()).color(color))
+            .truncate()
+            .selectable(false)
+            .sense(sense),
+    );
+    if let Some(url) = url {
+        let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if r.hovered() || r.has_focus() {
+            ui.painter()
+                .hline(r.rect.x_range(), r.rect.bottom(), Stroke::new(1., color));
+        }
+        if r.clicked() || r.middle_clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+        }
+    }
+}
+
+fn controls(ui: &mut Ui, p: &Pull, face: &FontId, s: &State) -> Response {
+    let expanded = s.expanded.contains(&p.number);
+    let unit = face.size / 12.;
+    let color = muted(ui);
+    let count = p.commit_total.max(p.commits.len()).to_string();
+    let size = ui.painter().layout_no_wrap(count, face.clone(), color);
+    let (area, toggle) =
+        ui.allocate_exact_size(vec2(size.size().x + 36. * unit, 21. * unit), Sense::click());
+    toggle.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            ui.is_enabled(),
+            expanded,
+            format!("Toggle commits for #{}", p.number),
+        )
+    });
+    if toggle.hovered() || toggle.has_focus() {
+        ui.painter()
+            .rect_filled(area, 4., ui.visuals().widgets.hovered.bg_fill);
+    }
+    let square =
+        |x| Rect::from_center_size(area.left_center() + vec2(x, 0.), vec2(14., 14.) * unit);
+    icon(ui, "git-commit", square(9. * unit), color);
+    icon(
+        ui,
+        if expanded {
+            "caret-down"
+        } else {
+            "caret-right"
+        },
+        square(area.width() - 8. * unit).shrink(1.),
+        color,
+    );
+    ui.painter().galley(
+        area.left_center() + vec2(19. * unit, -size.size().y / 2.),
+        size,
+        color,
+    );
+    if p.pending_count > 0 {
+        let (fill, ink) = if ui.visuals().dark_mode {
+            (
+                Color32::from_rgb(69, 52, 28),
+                Color32::from_rgb(255, 218, 136),
+            )
+        } else {
+            (
+                Color32::from_rgb(255, 234, 186),
+                Color32::from_rgb(104, 60, 0),
+            )
+        };
+        let n = ui
+            .painter()
+            .layout_no_wrap(p.pending_count.to_string(), face.clone(), ink);
+        let (badge, r) =
+            ui.allocate_exact_size(vec2(n.size().x + 24. * unit, 18. * unit), Sense::hover());
+        ui.painter().rect(
+            badge,
+            4.,
+            fill,
+            Stroke::new(0.8, Color32::from_rgb(133, 97, 45)),
+            egui::StrokeKind::Inside,
+        );
+        icon(
+            ui,
+            "chat",
+            Rect::from_center_size(
+                badge.left_center() + vec2(10. * unit, 0.),
+                vec2(13., 13.) * unit,
+            ),
+            ink,
+        );
+        ui.painter().galley(
+            badge.left_center() + vec2(19. * unit, -n.size().y / 2.),
+            n,
+            ink,
+        );
+        r.on_hover_text(format!(
+            "Your pending review comments: {} (not submitted)",
+            p.pending_count
+        ));
+    }
+    toggle
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(if expanded {
+            "Hide commits"
+        } else {
+            "Show commits"
+        })
+}
+
+// Measure before filtering so typing never shifts the avatar column.
+fn number_width(ui: &Ui, s: &State) -> f32 {
+    let mut face = font(ui);
+    face.size *= 12. / 13.;
+    let digits = s
+        .open_pulls()
+        .map(|(_, p)| p.number)
+        .max()
+        .unwrap_or_default()
+        .to_string()
+        .len()
+        .max(3);
+    ui.ctx().fonts_mut(|fonts| {
+        let digit = ('0'..='9')
+            .map(|c| fonts.glyph_width(&face, c))
+            .fold(0., f32::max);
+        (0..digits)
+            .fold(fonts.glyph_width(&face, '#'), |width, _| width + digit)
+            .ceil()
+    })
+}
+
+fn metadata(ui: &mut Ui, s: &State, p: &Pull, rect: Rect, number_width: f32) -> Response {
+    let mut face = font(ui);
+    let unit = face.size / 13.;
+    face.size = 12. * unit;
+    let separate = rect.height() > 25. * unit;
+    let mut right = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect.with_min_y(rect.bottom() - 21. * unit))
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    right.spacing_mut().item_spacing.x = 5. * unit;
+    let toggle = controls(&mut right, p, &face, s);
+    let mut left = rect.with_max_y(rect.top() + 21. * unit);
+    if !separate {
+        left.max.x = right.min_rect().left() - 3.;
+    }
+    let mut line = ui.new_child(
+        UiBuilder::new()
+            .max_rect(left)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    line.set_clip_rect(left.intersect(ui.clip_rect()));
+    line.spacing_mut().item_spacing.x = 4. * unit;
+    let draft = (p.status == PullStatus::Draft).then(|| {
+        ui.painter()
+            .layout_no_wrap("Draft".into(), face.clone(), muted(ui))
+    });
+    if let Some(label) = &draft {
+        line.set_max_width((left.width() - label.size().x - 14. * unit).max(0.));
+    }
+    let (glyph, status, mut color) = pull_badge(ui, p.status);
+    if p.status == PullStatus::Draft {
+        color = muted(ui);
+    }
+    let (r, resp) = line.allocate_exact_size(vec2(14., 14.) * unit, Sense::hover());
+    icon(&line, glyph, r, color);
+    resp.on_hover_text(status);
+    let number = format!("#{}", p.number);
+    let target = format!("https://github.com/{}/pull/{}", s.repo, p.number);
+    let avatar_x = line.cursor().left() + number_width + line.spacing().item_spacing.x;
+    link(&mut line, &number, Some(target), &face, color);
+    line.add_space((avatar_x - line.cursor().left()).max(0.));
+    if line.available_width() > 23. * unit {
+        let (avatar, _) = line.allocate_exact_size(vec2(17., 17.) * unit, Sense::hover());
+        if let Some(tex) = p.avatar_url.as_ref().and_then(|url| {
+            s.authors
+                .textures
+                .get(url)
+                .or_else(|| s.pictures.textures.get(url))
+        }) {
+            egui::Image::new((tex.id(), avatar.size()))
+                .corner_radius(255.)
+                .paint_at(&line, avatar);
+        } else {
+            line.painter().circle_filled(
+                avatar.center(),
+                avatar.width() / 2.,
+                Color32::from_rgb(47, 96, 125),
+            );
+            line.painter().text(
+                avatar.center(),
+                Align2::CENTER_CENTER,
+                p.author.chars().next().unwrap_or('?').to_ascii_uppercase(),
+                face.clone(),
+                Color32::WHITE,
+            );
+        }
+        let login = &p.author;
+        let target = (!login.is_empty()
+            && login
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
+        .then(|| format!("https://github.com/{login}"));
+        link(&mut line, login, target, &face, muted(ui));
+    }
+    if let Some(label) = draft {
+        let size = label.size() + vec2(10., 4.) * unit;
+        let badge = Rect::from_min_size(
+            egui::pos2(line.cursor().left(), left.center().y - size.y / 2.),
+            size,
+        );
+        line.painter()
+            .rect_filled(badge, 4., muted(ui).gamma_multiply(0.13));
+        line.painter()
+            .galley(badge.min + vec2(5., 2.) * unit, label, muted(ui));
+    }
+    toggle
+}
+
+fn row(ui: &mut Ui, s: &State, i: usize, p: &Pull, number_width: f32) -> Option<Event> {
+    let unit = font(ui).size / 13.;
+    let selected = s.selected == Some(i);
+    // Move counts below the author when the handle would be reduced to an ellipsis.
+    let minimum = 192.
+        + if p.pending_count > 0 { 40. } else { 0. }
+        + if p.status == PullStatus::Draft {
+            44.
+        } else {
+            0.
+        };
+    let height = if ui.available_width() < minimum * unit {
+        81.
+    } else {
+        60.
+    };
+    let (rect, r) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height * unit), Sense::click());
+    r.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            ui.is_enabled(),
+            selected,
+            format!("#{} {}", p.number, p.title),
+        )
+    });
+    if selected && ui.data_mut(|d| d.get_temp::<u64>(r.id) != Some(s.generation)) {
+        ui.data_mut(|d| d.insert_temp(r.id, s.generation));
+        r.scroll_to_me(None);
+    }
+    if !ui.is_rect_visible(rect) {
+        return None;
+    }
+    if selected {
+        let tint = if ui.visuals().dark_mode {
+            Color32::from_rgb(19, 45, 64)
+        } else {
+            ui.visuals().selection.bg_fill
+        };
+        ui.painter().rect_filled(rect, 0., tint);
+        ui.painter().rect_filled(
+            rect.with_max_x(rect.left() + 2.5),
+            0.,
+            ui.visuals().hyperlink_color,
+        );
+    } else if r.contains_pointer() {
+        ui.painter()
+            .rect_filled(rect, 0., ui.visuals().widgets.hovered.weak_bg_fill);
+    }
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom(),
+        ui.visuals().widgets.noninteractive.bg_stroke,
+    );
+    if r.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            0.,
+            Stroke::new(1., ui.visuals().hyperlink_color),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let inner = rect.shrink2(vec2(12., 6. * unit));
+    title(ui, p, &s.filter, inner.with_max_y(inner.top() + 22. * unit));
+    let toggle = metadata(
+        ui,
+        s,
+        p,
+        inner.with_min_y(inner.top() + 27. * unit),
+        number_width,
+    );
+    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if toggle.clicked() {
+        Some(Event::Expand(p.number))
+    } else if r.middle_clicked() || r.clicked() && ui.input(|i| i.modifiers.command) {
+        Some(Event::OpenTab(i))
+    } else {
+        r.clicked().then_some(Event::Open(i))
+    }
+}
+
+fn header(ui: &mut Ui, s: &State, count: usize, hits: usize) -> Option<Event> {
+    let mut event = None;
+    ui.horizontal(|ui| {
+        ui.set_height(30.);
+        ui.add_space(9.);
+        ui.strong(format!("Open ({count})"));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if kit::icon_button(ui, "arrows-clockwise", "Refresh pull requests").clicked() {
+                event = Some(Event::Refresh);
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&s.repo)
+                            .color(muted(ui))
+                            .size(font(ui).size * 0.91),
+                    )
+                    .truncate(),
+                );
+            });
+        });
+    });
+    event = search(ui, s, count, hits).or(event);
+    ui.add_space(6.);
+    event
+}
+
+pub(super) fn list(ui: &mut Ui, s: &State) -> Option<Event> {
+    let count = s.open_pulls().count();
+    let rows: Vec<_> = s.filtered_pulls().collect();
+    let width = number_width(ui, s);
+    let mut event = None;
+    // In a short split pane the header must scroll too, or it can cover
+    // the entire viewport at large interface font sizes.
+    let compact = ui.available_height() < font(ui).size * 11.;
+    if !compact {
+        event = header(ui, s, count, rows.len());
+    }
+    egui::ScrollArea::vertical()
+        .min_scrolled_height(0.)
+        .id_salt("pull-list")
+        .show(ui, |ui| {
+            if compact {
+                event = header(ui, s, count, rows.len());
+            }
+            if count == 0 {
+                ui.weak("No open pull requests.");
+            } else if rows.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.label("No matching pull requests");
+                    if ui.link("Clear search").clicked() {
+                        event = Some(Event::Filter(String::new()));
+                    }
+                });
+            }
+            ui.spacing_mut().item_spacing.y = 0.;
+            for (i, p) in rows {
+                ui.push_id(p.number, |ui| {
+                    event = row(ui, s, i, p, width).or(event.take());
+                    if s.expanded.contains(&p.number) {
+                        ui.indent(p.number, |ui| {
+                            event = commit_rows(ui, s, p, i).or(event.take());
+                        });
+                    }
+                });
+            }
+            if count == 100 {
+                ui.weak("Showing the first 100 open pull requests.");
+            }
+        });
+    event
+}
+#[cfg(test)]
+mod tests {
+    use super::{Event, State, list};
+    use crate::ui::nav::NavKey;
+    use egui::{Context, Key, Modifiers, OutputCommand, Pos2, Rect, pos2, vec2};
+
+    #[test]
+    fn filter_keeps_original_indices_and_review_selection() {
+        let mut s = State::list_sample();
+        s.list[0].status = super::PullStatus::Merged;
+        s.set_filter("  @Fang comment REVIEW  ".into());
+        assert_eq!(
+            s.filtered_pulls().map(|(i, _)| i).collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert_eq!(s.zen(NavKey::J), Some(Event::Open(2)));
+        s.set_filter("#158".into());
+        assert_eq!(s.zen(NavKey::Top), Some(Event::Open(2)));
+        assert_eq!(s.number(), Some(159));
+        s.set_filter("review #160".into());
+        assert_eq!(s.filtered_pulls().count(), 0);
+        s.set_filter(String::new());
+        assert_eq!(s.filtered_pulls().count(), 7);
+    }
+
+    fn frame(ctx: &Context, s: &State, events: Vec<egui::Event>) -> (Option<Event>, Vec<String>) {
+        let mut event = None;
+        let out = ctx.run_ui(
+            egui::RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(328., 600.))),
+                ..Default::default()
+            },
+            |ui| {
+                event = list(ui, s);
+            },
+        );
+        let urls = out
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                OutputCommand::OpenUrl(url) => Some(url.url.clone()),
+                _ => None,
+            })
+            .collect();
+        out.drop_without_applying_deltas();
+        (event, urls)
+    }
+
+    #[test]
+    fn slash_focuses_filter_and_escape_clears_it() {
+        let ctx = Context::default();
+        super::kit::install_fonts(&ctx);
+        let mut s = State::list_sample();
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &s, vec![]);
+        assert_eq!(
+            frame(
+                &ctx,
+                &s,
+                vec![key(Key::Slash), egui::Event::Text("/".into())]
+            )
+            .0,
+            None
+        );
+        assert_eq!(
+            frame(&ctx, &s, vec![egui::Event::Text("review".into())]).0,
+            Some(Event::Filter("review".into()))
+        );
+        s.set_filter("review".into());
+        assert_eq!(
+            frame(&ctx, &s, vec![key(Key::Escape)]).0,
+            Some(Event::Filter(String::new()))
+        );
+    }
+
+    #[test]
+    fn links_and_commit_toggle_do_not_open_the_row() {
+        let ctx = Context::default();
+        super::kit::install_fonts(&ctx);
+        let s = State::list_sample();
+        frame(&ctx, &s, vec![]);
+        let click = |pos| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(&ctx, &s, vec![egui::Event::PointerMoved(pos), button(true)]);
+            frame(&ctx, &s, vec![button(false)])
+        };
+        assert_eq!(
+            click(pos2(36., 110.)),
+            (
+                None,
+                vec!["https://github.com/LaunchPlatform/reviewable/pull/160".into()]
+            )
+        );
+        assert_eq!(
+            click(pos2(97., 110.)),
+            (None, vec!["https://github.com/fangpenlin".into()])
+        );
+        assert_eq!(click(pos2(300., 110.)), (Some(Event::Expand(160)), vec![]));
+        assert_eq!(click(pos2(120., 86.)), (Some(Event::Open(0)), vec![]));
+    }
+}

@@ -12,6 +12,11 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: "Pull requests",
+            name: "Search open PRs",
+            make: || Box::new(Fixture(State::list_sample(), Layout::List)),
+        },
+        Story {
+            group: "Pull requests",
             name: "Checking GitHub access",
             make: || Box::new(Fixture(State::default(), Layout::Workspace)),
         },
@@ -38,19 +43,7 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             group: "Pull requests",
             name: "Squash with branch cleanup",
-            make: || {
-                let mut state = State::sample();
-                state.sync_pull_settings(&crate::settings::UserSettings {
-                    delete_branch_after_merge: true,
-                    delete_local_branch: true,
-                    ..Default::default()
-                });
-                state.preview(
-                    Event::ChooseMethod(crate::github::MergeMethod::Squash),
-                    &egui::Context::default(),
-                );
-                Box::new(Fixture(state, Layout::Page))
-            },
+            make: cleanup_fixture,
         },
         Story {
             group: "Pull requests",
@@ -107,6 +100,7 @@ pub(super) fn stories() -> Vec<Story> {
 }
 
 enum Layout {
+    List,
     Workspace,
     Page,
     Connection,
@@ -129,6 +123,17 @@ impl StoryState for Fixture {
                 account.access = Some(Vec::new());
             }
             let _ = crate::ui::github::show(ui, &account);
+            return;
+        }
+        if matches!(self.1, Layout::List) {
+            ui.set_max_width(328.);
+            if let Some(SidebarEvent::PullRequest(action)) = pulls::column(ui, &self.0, 0.85) {
+                if action == Event::Refresh {
+                    self.0 = State::list_sample();
+                } else {
+                    self.0.preview(action, ui.ctx());
+                }
+            }
             return;
         }
         if matches!(self.1, Layout::Page) {
@@ -178,4 +183,18 @@ impl StoryState for Fixture {
             _ => {}
         }
     }
+}
+
+fn cleanup_fixture() -> Box<dyn StoryState> {
+    let mut state = State::sample();
+    state.sync_pull_settings(&crate::settings::UserSettings {
+        delete_branch_after_merge: true,
+        delete_local_branch: true,
+        ..Default::default()
+    });
+    state.preview(
+        Event::ChooseMethod(crate::github::MergeMethod::Squash),
+        &egui::Context::default(),
+    );
+    Box::new(Fixture(state, Layout::Page))
 }

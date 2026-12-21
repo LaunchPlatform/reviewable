@@ -1495,7 +1495,8 @@ impl super::ReviewApp {
     }
 
     fn handle_history_shortcuts(&self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
-        let typing = self.global_search.input_focused
+        let typing = ctx.text_edit_focused()
+            || self.global_search.input_focused
             || ctx.memory(|mem| {
                 self.path_edit_id.is_some_and(|id| mem.has_focus(id))
                     || self.review_edit_id.is_some_and(|id| mem.has_focus(id))

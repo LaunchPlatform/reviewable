@@ -330,6 +330,7 @@ fn execute_request(
         Request::Lookup(repo, n) => {
             let query = "query($owner:String!,$name:String!,$number:Int!){
                 repository(owner:$owner,name:$name){pullRequest(number:$number){
+                    pending:reviews(first:1,states:[PENDING]){nodes{viewerDidAuthor comments(first:1){totalCount}}}
                     state number title author{login avatarUrl ... on User{id}} repository{id nameWithOwner}
                     isDraft baseRefName baseRefOid headRefName headRefOid
                     commits(first:100){totalCount nodes{commit{oid messageHeadline}}}

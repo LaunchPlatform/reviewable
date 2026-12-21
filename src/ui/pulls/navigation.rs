@@ -4,7 +4,7 @@ use crate::ui::nav::{NavMapModel, NavNodeLabel, StackedViewTab, ViewStack};
 
 impl State {
     fn open_neighbor(&self, key: NavKey) -> Option<Event> {
-        let mut rows = self.open_pulls().map(|(i, _)| i);
+        let mut rows = self.filtered_pulls().map(|(i, _)| i);
         let index = match key {
             NavKey::Top => rows.next(),
             NavKey::Bottom => rows.next_back(),
@@ -89,10 +89,9 @@ impl State {
 
     // The current merged page can anchor the map, but never appears as a sibling.
     fn map_rows(&self) -> impl Iterator<Item = (usize, &super::Pull)> {
-        self.list
-            .iter()
-            .enumerate()
-            .filter(|(i, p)| Some(*i) == self.selected || p.status.is_open())
+        self.list.iter().enumerate().filter(|(i, p)| {
+            Some(*i) == self.selected || (p.status.is_open() && p.matches(&self.filter))
+        })
     }
 
     fn map_index(&self) -> usize {
