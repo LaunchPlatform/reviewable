@@ -266,6 +266,21 @@ pub(super) fn resolve(
 mod tests {
     use super::*;
     #[test]
+    fn comments_must_not_obscure_the_declared_type_in_a_single_line_hover() {
+        let root = std::env::temp_dir();
+        let uri = crate::analysis::file_uri(&root.join("sample.rs")).unwrap();
+        let loc = serde_json::json!({
+            "uri": uri,
+            "range": {"start": {"line": 0, "character": 5}, "end": {"line": 0, "character": 6}}
+        });
+        for annotation in ["& // Token\n missing::Ui", "Option</* Token */ missing::Ui>"] {
+            let src = format!("fn f(x: {annotation}) {{}}");
+            let sources = Sources::new(vec![("sample.rs".into(), src)]);
+            assert_eq!(sources.declared(&root, &loc, &AtomicBool::default()), None);
+        }
+    }
+
+    #[test]
     fn source_types_require_a_unique_exact_declaration_not_a_pattern_component() {
         let root = std::env::temp_dir();
         let uri = crate::analysis::file_uri(&root.join("sample.rs")).unwrap();
