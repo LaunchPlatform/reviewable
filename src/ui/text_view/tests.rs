@@ -4287,7 +4287,7 @@ fn pending_base_does_not_borrow_a_head_block_comment() {
         .find(|row| row.left_no == Some(1))
         .unwrap();
     let [left, right] = super::split_spans(context, hl.new_side, hl.old_side);
-    assert!(!right.tokens.is_empty());
+    assert_ne!(right.tokens, []);
     assert!(
         left.tokens.is_empty(),
         "base context inherited a head comment"
