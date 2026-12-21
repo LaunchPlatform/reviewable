@@ -18,6 +18,8 @@ use crate::ui::minimap::MinimapProps;
 use crate::ui::minimap::MinimapTextureCache;
 use crate::ui::minimap::MinimapViewport;
 use crate::ui::minimap::build_minimap;
+use crate::ui::viewer::BlockSpan;
+use crate::ui::viewer::ReviewAnchor;
 
 const GROUP: &str = "Mini-map";
 
@@ -162,7 +164,15 @@ impl StoryState for Fixture {
                 egui::vec2(crate::ui::minimap::widget_width(self.mode), 460.0),
             );
             let mut rail_ui = ui.new_child(egui::UiBuilder::new().max_rect(frame_rect));
+            let anchor = |row, side| ReviewAnchor {
+                row,
+                span: match self.mode {
+                    MinimapMode::Single => BlockSpan::Full,
+                    MinimapMode::Split => BlockSpan::Pane(side),
+                },
+            };
             let props = MinimapProps {
+                comments: &[anchor(14, 1), anchor(60, 0)],
                 alternate: None,
                 unified_to_split: None,
                 reveal: self.mode.resting_reveal(),

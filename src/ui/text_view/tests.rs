@@ -3042,6 +3042,71 @@ fn minimap_renders_next_to_scrollbar_and_clicking_hunk_jumps_in_unified_and_spli
 }
 
 #[test]
+fn minimap_comment_click_tracks_live_threads_on_each_side_of_a_replacement() {
+    use crate::ui::Cmd;
+    use crate::ui::fixtures::note;
+
+    let path = "src/lib.rs";
+    let mut app = crate::ui::ReviewApp::new(None);
+    let mut session = crate::ui::fixtures::file_session(
+        std::path::PathBuf::from("/tmp/reviewable-minimap-comment"),
+        crate::symbols::SymbolIndex::default(),
+        path,
+        "fn main() {}\n",
+    );
+    session.center = crate::ui::Center::diff(
+        path.to_owned(),
+        crate::diff::parse_unified("@@ -1,6 +1,6 @@\n a\n b\n-old\n+new\n d\n e\n f\n"),
+        crate::ui::DiffOrigin::Gitoxide,
+    );
+    app.session = Some(session);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 500.));
+    app.diff_mode = crate::ui::DiffMode::Unified;
+    wait_for_minimap(&mut app, &ctx);
+    let _ = paint_center_cmds(&mut app, &ctx, screen, Vec::new(), 0.1);
+
+    // A thread arriving after the bitmap was built should take precedence
+    // over the hunk only inside its marker at the right edge of the bar.
+    let click = |app: &mut crate::ui::ReviewApp, inset: f32, time| {
+        let pos = egui::pos2(
+            screen.right() - inset,
+            app.code.viewport.unwrap().top() + 2. + 2.5 * 3.,
+        );
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        paint_center_cmds(
+            app,
+            &ctx,
+            screen,
+            vec![egui::Event::PointerMoved(pos), button(true), button(false)],
+            time,
+        )
+    };
+    let is_comment = |cmd: &Cmd| matches!(cmd, Cmd::ScrollToRow(3));
+    let is_hunk = |cmd: &Cmd| matches!(cmd, Cmd::RevealHunk { .. });
+    app.comments.push(note(path, 2, 3, "Check this"));
+    assert!(click(&mut app, 7., 0.2).iter().any(is_comment));
+    assert!(click(&mut app, 24., 0.3).iter().any(is_hunk));
+
+    app.diff_mode = crate::ui::DiffMode::Split;
+    wait_for_minimap(&mut app, &ctx);
+    let _ = paint_center_cmds(&mut app, &ctx, screen, Vec::new(), 0.5);
+    let _ = paint_center_cmds(&mut app, &ctx, screen, Vec::new(), 1.);
+    assert!(click(&mut app, 7., 1.1).iter().any(is_comment));
+    assert!(click(&mut app, 45., 1.2).iter().any(is_hunk));
+    app.comments[0].lines = crate::shell::LineOrigin::Base;
+    assert!(click(&mut app, 45., 1.3).iter().any(is_comment));
+    assert!(click(&mut app, 7., 1.4).iter().any(is_hunk));
+    app.comments.clear();
+    assert!(click(&mut app, 45., 1.5).iter().any(is_hunk));
+}
+
+#[test]
 fn inline_comments_keep_minimap_viewport_and_scrub_aligned_with_code_rows() {
     let total_rows = 100usize;
     let mapped = crate::ui::viewer::map_file(total_rows);

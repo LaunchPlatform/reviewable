@@ -102,7 +102,15 @@ pub(super) struct LineSlots {
     pub(super) fold: Option<u64>,
 }
 
+/// Position of an inline thread in code-row coordinates, independent of wrapping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ReviewAnchor {
+    pub(super) row: usize,
+    pub(super) span: BlockSpan,
+}
+
 pub(super) struct ViewerLayout {
+    pub(super) review_anchors: Vec<ReviewAnchor>,
     pub(super) strips: Vec<PlacedStrip>,
     pub(super) height: f32,
     /// Per-row attachments. Review blocks are copied into `strips`. Tests and a
@@ -250,6 +258,7 @@ pub(super) fn layout_rows(
         slot.below.sort_by_key(|block| block.order);
     }
     let mut strips = Vec::new();
+    let mut review_anchors = Vec::new();
     let mut y = 0.0;
     for (row, slot) in slots.iter().enumerate() {
         let height = row_height(row);
@@ -264,6 +273,12 @@ pub(super) fn layout_rows(
         });
         y += height;
         for block in &slot.below {
+            if block.key != DRAFT_KEY {
+                review_anchors.push(ReviewAnchor {
+                    row,
+                    span: block.span,
+                });
+            }
             push_block(
                 &mut strips,
                 &mut y,
@@ -275,6 +290,7 @@ pub(super) fn layout_rows(
         }
     }
     ViewerLayout {
+        review_anchors,
         strips,
         height: y,
         slots,
@@ -497,6 +513,13 @@ mod tests {
         ];
         let layout = layout_document(&mapped, &notes, 18.0, |_| 40.0);
         assert_eq!(block_keys(&layout), vec![1, 2, 3]);
+        assert_eq!(
+            layout.review_anchors[1],
+            super::ReviewAnchor {
+                row: new_41,
+                span: BlockSpan::Full
+            }
+        );
         let gone = layout.strip_for_key(2).expect("deleted line");
         let after = layout.strip_for_key(3).expect("line 42");
         assert!(matches!(
@@ -529,6 +552,17 @@ mod tests {
                 ..
             } if row == new_40
         ));
+    }
+
+    #[test]
+    fn draft_and_unmapped_notes_have_no_review_marker() {
+        let notes = [
+            note(super::DRAFT_KEY, 0, 1, 0, crate::shell::LineOrigin::Review),
+            note(1, 0, 2, 1, crate::shell::LineOrigin::Review),
+        ];
+        let layout = layout_document(&map_file(1), &notes, 18., |_| 40.);
+        assert_eq!(block_keys(&layout), [super::DRAFT_KEY]);
+        assert_eq!(layout.review_anchors, Vec::new());
     }
 
     #[test]
@@ -616,6 +650,7 @@ mod tests {
             height,
         };
         let layout = ViewerLayout {
+            review_anchors: Vec::new(),
             strips: vec![
                 code(0, 0.0, 80.0),
                 code(1, 80.0, 80.0),

@@ -31,7 +31,8 @@ const HUNK_STRIPE_GAP: f32 = 2.0;
 /// Minimum width reserved for the code viewport before hiding the mini-map.
 pub(in crate::ui) const MIN_CODE_WIDTH: f32 = 160.0;
 
-/// Colors for hunk stripes and hover/active overlays.
+/// Colors for comment markers, hunk stripes and hover/active overlays.
+const COLOR_COMMENT: egui::Color32 = egui::Color32::from_rgb(255, 193, 66);
 const COLOR_ADD: egui::Color32 = egui::Color32::from_rgb(56, 186, 98);
 const COLOR_ADD_HOVER: egui::Color32 = egui::Color32::from_rgb(92, 226, 134);
 const COLOR_DELETE: egui::Color32 = egui::Color32::from_rgb(224, 78, 86);
@@ -153,6 +154,7 @@ pub(in crate::ui) struct MinimapViewport {
 
 /// Borrowed inputs for [`show`].
 pub(in crate::ui) struct MinimapProps<'a> {
+    pub(in crate::ui) comments: &'a [crate::ui::viewer::ReviewAnchor],
     /// `0.0` is one bar. `1.0` is the resting split pair. The open curve may pass `1.0`.
     pub(in crate::ui) reveal: f32,
     pub(in crate::ui) data: Option<&'a MinimapData>,
@@ -341,7 +343,19 @@ fn paint_minimap_content(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
-    if let Some((side, hunk)) = hits.hovered {
+    if let Some(row) = paint_comments(
+        painter,
+        content_rect,
+        props,
+        data,
+        hits.click.or(hits.hover),
+    ) {
+        response.on_hover_text("Jump to review comment");
+        if clicked && !decidedly_dragging {
+            // Anchors already use the active document's rows during a layout transition.
+            return Some(MinimapEvent::ScrollToRow(row));
+        }
+    } else if let Some((side, hunk)) = hits.hovered {
         response.on_hover_text(format_hunk_tooltip(side, hunk));
     }
     let pointer_action = match (decidedly_dragging, clicked, click_pos) {
@@ -356,6 +370,55 @@ fn paint_minimap_content(
         return Some(split_event(event, rows, data.total_rows));
     }
     resolve_track_event(hits.clicked, pointer_action, content_rect, data.total_rows)
+}
+
+/// Draw above the viewport lens, opposite the hunk stripes. When several
+/// markers overlap, the closest source row wins the click.
+fn paint_comments(
+    painter: &egui::Painter,
+    content: egui::Rect,
+    props: &MinimapProps<'_>,
+    data: &MinimapData,
+    hit_pos: Option<egui::Pos2>,
+) -> Option<u32> {
+    use crate::ui::viewer::BlockSpan;
+
+    if props.comments.is_empty() {
+        return None;
+    }
+    let bars = bar_rects(content, props.reveal, data.bars.len());
+    let pitch = content.height() / super::model::rows_f32(data.total_rows);
+    let mut nearest = None;
+    let mut distance = f32::INFINITY;
+    for anchor in props.comments {
+        let index = match anchor.span {
+            BlockSpan::Full => 0,
+            BlockSpan::Pane(side) => usize::from(side),
+        };
+        let Some(bar) = bars.get(index) else { continue };
+        if bar.width() < 10. || anchor.row >= data.total_rows {
+            continue;
+        }
+        let y = bar.top() + (super::model::rows_f32(anchor.row) + 0.5) * pitch;
+        let center = egui::pos2(bar.right() - 5., y);
+        let marker = egui::Rect::from_center_size(center, egui::vec2(9., 6.)).intersect(*bar);
+        painter.rect(
+            marker,
+            2.,
+            COLOR_COMMENT,
+            egui::Stroke::new(1., egui::Color32::from_rgb(99, 59, 10)),
+            egui::StrokeKind::Inside,
+        );
+        if let Some(pos) = hit_pos
+            && bar.contains(pos)
+            && marker.expand(1.).contains(pos)
+            && (pos.y - y).abs() < distance
+        {
+            distance = (pos.y - y).abs();
+            nearest = u32::try_from(anchor.row + 1).ok();
+        }
+    }
+    nearest
 }
 
 // When the unified layer dominates, map its pointer back to painted rows.
@@ -1112,6 +1175,7 @@ mod tests {
         );
 
         let props = MinimapProps {
+            comments: &[],
             alternate: None,
             unified_to_split: None,
             reveal: MinimapMode::Single.resting_reveal(),
@@ -1179,6 +1243,7 @@ mod tests {
         );
 
         let props = MinimapProps {
+            comments: &[],
             alternate: None,
             unified_to_split: None,
             reveal: MinimapMode::Split.resting_reveal(),
@@ -1242,6 +1307,7 @@ mod tests {
             egui::vec2(widget_width(MinimapMode::Single), 500.0),
         );
         let props = MinimapProps {
+            comments: &[],
             alternate: None,
             unified_to_split: None,
             reveal: MinimapMode::Single.resting_reveal(),
@@ -1261,10 +1327,80 @@ mod tests {
     }
 
     #[test]
+    fn file_comments_paint_above_the_lens_and_snap_to_the_nearest_thread() {
+        use crate::ui::viewer::{BlockSpan, ReviewAnchor};
+
+        let data = build_minimap(
+            1,
+            &MinimapInput::File {
+                lines: vec![String::new(); 100].into(),
+                colored: None,
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let comments = [10, 12].map(|row| ReviewAnchor {
+            row,
+            span: BlockSpan::Full,
+        });
+        let props = MinimapProps {
+            comments: &comments,
+            alternate: None,
+            unified_to_split: None,
+            reveal: 0.,
+            data: Some(&data),
+            load_state: MinimapLoadState::Idle,
+            viewport: Some(super::MinimapViewport {
+                top_frac: 0.,
+                bottom_frac: 1.,
+            }),
+            active_hunk_line: 0,
+            hunk_flash: 0.,
+        };
+        let screen = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(widget_width(MinimapMode::Single), 104.),
+        );
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = show(ui, &props, &mut MinimapTextureCache::default());
+            },
+        );
+        let centers: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.fill == super::COLOR_COMMENT => {
+                    Some(rect.rect.center())
+                }
+                _ => None,
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        let x = screen.right() - super::OUTER_PAD_X - 5.;
+        assert_eq!(centers, [egui::pos2(x, 12.5), egui::pos2(x, 14.5)]);
+        // The pointer is on row 12, inside both markers.
+        assert_eq!(
+            run_click(&props, screen, egui::pos2(x, 13.25)),
+            Some(MinimapEvent::ScrollToRow(11))
+        );
+        assert_eq!(
+            run_click(&props, screen, egui::pos2(x, 13.75)),
+            Some(MinimapEvent::ScrollToRow(13))
+        );
+    }
+
+    #[test]
     fn loading_state_renders_and_supports_cancel() {
         let width = widget_width(MinimapMode::Single);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 300.0));
         let props = MinimapProps {
+            comments: &[],
             alternate: None,
             unified_to_split: None,
             reveal: MinimapMode::Single.resting_reveal(),

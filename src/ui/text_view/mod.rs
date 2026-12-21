@@ -1385,6 +1385,7 @@ fn paint_minimap_rail(
         }
     });
     let props = super::minimap::MinimapProps {
+        comments: &geom.layout.review_anchors,
         reveal: geom.reveal,
         data: env.code.minimap.data.as_ref(),
         alternate: env.code.minimap.alternate.as_ref(),
