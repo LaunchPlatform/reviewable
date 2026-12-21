@@ -474,8 +474,6 @@ mod tests {
         open(&mut find, None);
         find.on_event(&FindEvent::Query("kept".to_owned()), 0);
         assert!(find.wants_focus());
-        open(&mut find, None);
-        assert!(find.wants_focus());
         find.on_report(
             &super::FindReport {
                 took_focus: true,
@@ -484,6 +482,8 @@ mod tests {
             0,
         );
         assert!(!find.wants_focus());
+        open(&mut find, None);
+        assert!(find.wants_focus());
     }
 
     fn hits() -> Vec<TextHit> {
@@ -512,10 +512,7 @@ mod tests {
         find.on_event(&FindEvent::Query("alpha".to_owned()), 0);
         find.on_event(&FindEvent::Step { backward: false }, 3);
         let hits = hits();
-        assert_eq!(
-            scrolled_line(&mut find, &hits),
-            Some(super::scroll_index(8))
-        );
+        assert_eq!(scrolled_line(&mut find, &hits), Some(9));
         let cursor = find.cursor_on(FindPlace::Single);
         assert_eq!(cursor, 1);
         find.on_event(&FindEvent::Close, 0);
@@ -567,10 +564,7 @@ mod tests {
         assert!(scrolled_line(&mut find, &hits).is_none());
         find.on_event(&FindEvent::Step { backward: false }, 3);
         assert_eq!(find.cursor_on(FindPlace::Single), 1);
-        assert_eq!(
-            scrolled_line(&mut find, &hits),
-            Some(super::scroll_index(8))
-        );
+        assert_eq!(scrolled_line(&mut find, &hits), Some(9));
     }
 
     #[test]

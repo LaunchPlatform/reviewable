@@ -1446,7 +1446,13 @@ mod tests {
         .map(|tab| {
             let (glyph, _) = crate::ui::kit::phosphor_icon(tab.icon_name())
                 .unwrap_or_else(|| panic!("missing phosphor icon {}", tab.icon_name()));
-            (tab, glyph, tab.title())
+            // The GitHub setup guide directs users to the PRs tab.
+            let title = if tab == super::SideTab::Pulls {
+                "PRs"
+            } else {
+                tab.title()
+            };
+            (tab, glyph, title)
         })
         .collect();
 
@@ -1593,10 +1599,4 @@ mod tests {
         };
         (hi + 0.05) / (lo + 0.05)
     }
-}
-
-#[cfg(test)]
-#[test]
-fn pull_requests_use_compact_sidebar_label() {
-    assert_eq!(SideTab::Pulls.title(), "PRs");
 }

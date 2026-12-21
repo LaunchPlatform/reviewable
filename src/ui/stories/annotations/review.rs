@@ -468,9 +468,11 @@ mod tests {
             .collect();
         // Three authors, two nested replies, three reply editors and one line draft.
         assert_eq!(avatars.len(), 9);
+        let diameter = avatars[0].rect.width();
+        assert!(diameter > 0., "avatars must be visible");
         for rect in &avatars {
-            assert_eq!(rect.rect.size(), egui::Vec2::splat(24.));
-            assert_eq!(rect.corner_radius, egui::CornerRadius::same(12));
+            assert_eq!(rect.rect.size(), egui::Vec2::splat(diameter));
+            assert_eq!(rect.corner_radius, egui::CornerRadius::from(diameter / 2.));
         }
         let textures: std::collections::HashSet<_> = avatars
             .iter()

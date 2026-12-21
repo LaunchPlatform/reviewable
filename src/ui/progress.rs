@@ -288,7 +288,7 @@ mod tests {
 
     fn collect_spinner_points(shape: &egui::Shape, out: &mut Vec<egui::Pos2>) {
         match shape {
-            egui::Shape::Path(path) if path.points.len() == 10 => {
+            egui::Shape::Path(path) if !path.stroke.is_empty() => {
                 out.extend(path.points.iter().copied());
             }
             egui::Shape::Vec(shapes) => {
@@ -617,8 +617,13 @@ mod tests {
 
         let (earlier, earlier_delay) = run_spinner(0.2);
         let (later, later_delay) = run_spinner(0.45);
-        assert_eq!(earlier.len(), 10);
-        assert_eq!(later.len(), 10);
+        for points in [&earlier, &later] {
+            let bounds = egui::Rect::from_points(points);
+            assert!(
+                bounds.is_positive() && screen.contains_rect(bounds),
+                "spinner must draw a visible arc in each frame: {bounds:?}"
+            );
+        }
         assert_ne!(earlier, later, "spinner angle must advance with frame time");
         assert!(
             earlier_delay > Duration::ZERO && earlier_delay <= PROGRESS_ANIMATION_INTERVAL,

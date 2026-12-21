@@ -669,17 +669,15 @@ mod tests {
     }
 
     #[test]
-    fn sizes_outside_the_range_clamp_and_scale_the_row() {
+    fn sizes_clamp_and_scale_the_row_and_gutter_with_the_code_font() {
         let settings = parse_settings(r#"{"code_size":100,"interface_size":1}"#).expect("sizes");
-        assert!((settings.code_size - 24.0).abs() < f32::EPSILON);
-        assert!((settings.interface_size - 11.0).abs() < f32::EPSILON);
-        let row = settings.row_height();
-        let expected = 18.0 * (24.0 / 13.0);
-        assert!(
-            (row - expected).abs() < 0.01,
-            "row height {row} should track the clamped code size"
-        );
-        assert!(settings.gutter_width() > 68.0);
+        assert!((settings.code_size - super::MAX_CODE_SIZE).abs() < f32::EPSILON);
+        assert!((settings.interface_size - super::MIN_INTERFACE_SIZE).abs() < f32::EPSILON);
+
+        let defaults = UserSettings::default();
+        let scale = settings.code_size / defaults.code_size;
+        assert!((settings.row_height() / defaults.row_height() - scale).abs() < 0.001);
+        assert!((settings.gutter_width() / defaults.gutter_width() - scale).abs() < 0.001);
     }
 
     #[test]
@@ -750,7 +748,15 @@ mod tests {
     fn an_oversized_file_is_rejected() {
         let dir = temp_dir("huge");
         let path = dir.join("settings.json");
-        std::fs::write(&path, vec![b' '; 70_000]).expect("seed");
+        let mut json = br#"{"theme":"light"}"#.to_vec();
+        json.resize(usize::try_from(super::MAX_SETTINGS_BYTES).unwrap(), b' ');
+        std::fs::write(&path, &json).expect("at limit");
+        let started = startup_from(Some(&path));
+        assert!(started.warning.is_none());
+        assert_eq!(started.settings.theme, ThemeChoice::Light);
+
+        json.push(b' ');
+        std::fs::write(&path, &json).expect("over limit");
         let started = startup_from(Some(&path));
         assert!(started.warning.is_some());
         assert_eq!(started.settings, UserSettings::default());
@@ -759,25 +765,23 @@ mod tests {
 
     #[test]
     fn unknown_font_id_falls_back_until_that_face_exists() {
-        let choices = code_choices(&[]);
+        let loaded = [super::LoadedFace {
+            id: "jetbrains-mono".to_owned(),
+            label: "JetBrains Mono".to_owned(),
+            role: FaceRole::Code,
+            bytes: std::sync::Arc::new(Vec::<u8>::new()),
+        }];
         assert_eq!(
-            resolve_id("jetbrains-mono", &choices, MONOSPACE_FONT),
+            resolve_id("jetbrains-mono", &code_choices(&[]), MONOSPACE_FONT),
             MONOSPACE_FONT
         );
         assert_eq!(
-            resolve_id(MONOSPACE_FONT, &choices, MONOSPACE_FONT),
-            MONOSPACE_FONT
+            resolve_id("jetbrains-mono", &code_choices(&loaded), MONOSPACE_FONT),
+            "jetbrains-mono"
         );
-        assert!(
-            interface_choices(&[])
-                .iter()
-                .any(|face| face.id == PROPORTIONAL_FONT)
-        );
-        assert!(
-            !interface_choices(&[])
-                .iter()
-                .any(|face| face.id == "jetbrains-mono")
-        );
+        let interface = interface_choices(&loaded);
+        assert!(interface.iter().any(|face| face.id == PROPORTIONAL_FONT));
+        assert!(!interface.iter().any(|face| face.id == "jetbrains-mono"));
     }
 
     #[test]

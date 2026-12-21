@@ -115,13 +115,56 @@ mod tests {
     }
 
     #[test]
-    fn banner_buttons_name_the_two_choices() {
-        assert_eq!(super::TRUST_PROJECT, "Trust project");
-        assert_eq!(super::SYNTAX_ONLY, "Syntax only");
-        assert_eq!(super::USE_SYNTAX_ONLY, "Use syntax only");
-        assert_eq!(super::SYNTAX_STATUS, "Trust status: Syntax only");
-        assert_eq!(super::TRUSTED_STATUS, "Trust status: Trusted");
-        assert!(crate::ui::kit::phosphor_icon("shield").is_some());
-        assert!(crate::ui::kit::phosphor_icon("shield-check").is_some());
+    fn banner_clicks_return_the_choice_the_user_saw() {
+        use super::TrustBannerEvent;
+
+        for label in ["Trust project", "Syntax only"] {
+            let ctx = egui::Context::default();
+            crate::ui::kit::install_fonts(&ctx);
+            let mut event = TrustBannerEvent::None;
+            let mut frame = |events| {
+                ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        event = super::show(ui, super::SwiftPackage::Absent);
+                    },
+                )
+            };
+            let output = frame(Vec::new());
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.pos + text.galley.rect.center().to_vec2())
+                    }
+                    _ => None,
+                })
+                .expect("trust choice is visible");
+            output.drop_without_applying_deltas();
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![
+                egui::Event::PointerMoved(pos),
+                button(true),
+                button(false),
+            ])
+            .drop_without_applying_deltas();
+            assert!(
+                matches!(
+                    (label, event),
+                    ("Trust project", TrustBannerEvent::Trust)
+                        | ("Syntax only", TrustBannerEvent::Syntax)
+                ),
+                "wrong trust choice for {label}"
+            );
+        }
     }
 }

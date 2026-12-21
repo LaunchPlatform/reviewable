@@ -331,24 +331,18 @@ mod tests {
     }
 
     #[test]
-    fn a_line_number_drag_stores_a_range_note() {
-        let mut notes = Vec::new();
+    fn a_reverse_line_drag_creates_an_ordered_pending_note() {
         let mut draft = ReviewDraft::from_lines("src/ui.rs", 14, 10, 1, LineOrigin::Review);
         draft.body = "why this range".to_owned();
-        notes.push(draft.pending());
-        assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].path, "src/ui.rs");
-        assert_eq!(notes[0].start_line, 10);
-        assert_eq!(notes[0].end_line, 14);
-
-        assert!(!notes[0].submitted);
-        assert_eq!(notes[0].side, 1);
-        assert_eq!(notes[0].lines, LineOrigin::Review);
-        assert_eq!(notes[0].body, "why this range");
-        assert_eq!(
-            notes[0].address,
-            "reviewable://worktree/src/ui.rs#L10C1-L15C1"
-        );
+        let note = draft.pending();
+        assert_eq!(note.path, "src/ui.rs");
+        assert_eq!(note.start_line, 10);
+        assert_eq!(note.end_line, 14);
+        assert!(!note.submitted);
+        assert_eq!(note.side, 1);
+        assert_eq!(note.lines, LineOrigin::Review);
+        assert_eq!(note.body, "why this range");
+        assert_eq!(note.address, "reviewable://worktree/src/ui.rs#L10C1-L15C1");
     }
 
     #[test]

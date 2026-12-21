@@ -1,21 +1,26 @@
-from reviewable_demo.paths import EXAMPLE_REVIEW
-from reviewable_demo.paths import ROOT
-from reviewable_demo.produce import assert_no_music
+import pytest
 
-_AUDIO = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac"}
-_SKIP = {"work", "output", ".venv", "__pycache__", ".pytest_cache"}
+from reviewable_demo import paths
+from reviewable_demo.paths import EXAMPLE_REVIEW
+from reviewable_demo.produce import assert_no_music
+from reviewable_demo.script import ScriptError
 
 
 def test_the_demo_ships_no_music_file():
-    found = [
-        path
-        for path in ROOT.rglob("*")
-        if path.is_file()
-        and path.suffix.lower() in _AUDIO
-        and _SKIP.isdisjoint(path.relative_to(ROOT).parts)
-    ]
-    assert found == []
     assert_no_music()
+
+
+def test_music_check_distinguishes_shipped_files_from_generated_audio(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "ROOT", tmp_path)
+    for folder in ("work", "output"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "cue.MP3").touch()
+    assert_no_music()
+
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "cue.MP3").touch()
+    with pytest.raises(ScriptError, match=r"cue\.MP3"):
+        assert_no_music()
 
 
 def test_body_calls_row_twice_and_show_reaches_it():

@@ -2268,26 +2268,50 @@ mod tests {
     }
 
     #[test]
-    fn pr_next_hunk_draws_git_focus_border() {
+    fn selected_hunk_keeps_a_visible_border_after_the_flash() {
         let mut s = State::sample();
         s.step(crate::ui::nav::NavKey::J);
         for split in [false, true] {
             s.viewer.get_mut().split = split;
             s.viewer.get_mut().reveal = true;
-            for (time, color) in [
-                (0., egui::Color32::from_rgb(130, 210, 255)),
-                (5., egui::Color32::from_rgba_unmultiplied(72, 148, 232, 176)),
-            ] {
-                let rows = shapes_at(time, |ui| {
+            let border = |time| {
+                let shapes = shapes_at(time, |ui| {
                     page(ui, &s);
                 });
-                assert!(
-                    rows.iter()
-                        .any(|shape| matches!(&shape.shape,egui::Shape::Rect(r)
-                    if r.stroke.color==color && r.rect.width()>200.)),
-                    "missing hunk border, split={split}, time={time}"
-                );
-            }
+                let center = |line: &str| {
+                    shapes
+                        .iter()
+                        .find_map(|shape| match &shape.shape {
+                            egui::Shape::Text(t) if t.galley.text().trim() == line => {
+                                Some(t.pos + t.galley.rect.center().to_vec2())
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("missing {line} in split={split}"))
+                };
+                let selected = center("new");
+                let other = center("next");
+                shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Rect(r)
+                            if !r.stroke.is_empty()
+                                && r.rect.contains(selected)
+                                && !r.rect.contains(other) =>
+                        {
+                            Some((r.rect, r.stroke))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| {
+                        panic!("missing selected hunk border, split={split}, time={time}")
+                    })
+            };
+            let (arrival, flash) = border(0.);
+            let (resting, idle) = border(5.);
+            // The split rail can change width while the same rows stay selected.
+            assert_eq!(arrival.y_range(), resting.y_range());
+            assert!(flash.width > idle.width && flash.color.a() > idle.color.a());
         }
     }
     #[test]
