@@ -21,12 +21,12 @@ struct Rail {
 }
 
 fn change_bitmap(output: &egui::FullOutput, vp: egui::Rect) -> Option<Rail> {
-    let lens = output.shapes.iter().find_map(|s| {
+    // The viewport is the topmost translucent band over the minimap.
+    let lens = output.shapes.iter().rev().find_map(|s| {
         let egui::Shape::Rect(r) = &s.shape else {
             return None;
         };
-        (r.rect.left() >= vp.right() && r.fill == egui::Color32::from_white_alpha(36))
-            .then_some(r.rect)
+        (r.rect.left() >= vp.right() && (1..255).contains(&r.fill.a())).then_some(r.rect)
     })?;
     // Pick the dominant bitmap of the change bar, ignoring the font atlas.
     output
