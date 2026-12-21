@@ -230,7 +230,41 @@ impl<I: Default, M> Sessions<I, M> {
         response
     }
 }
-pub(in crate::ui) fn buttons(ui: &mut Ui, mut mode: Option<&mut DiffMode>) -> bool {
+
+pub(in crate::ui) fn toolbar(
+    ui: &mut Ui,
+    path: &str,
+    notice: &str,
+    mode: Option<&mut DiffMode>,
+) -> bool {
+    let narrow = ui.available_width() < 415.;
+    let label = |ui: &mut Ui| {
+        ui.add(egui::Label::new(RichText::new(path).size(16.)).truncate())
+            .on_hover_text(path);
+        if !notice.is_empty() {
+            ui.weak(notice);
+        }
+    };
+    if narrow {
+        label(ui);
+    }
+    ui.horizontal(|ui| {
+        ui.set_height(30.);
+        if !narrow {
+            let reserved = if mode.is_some() { 270. } else { 104. };
+            let layout = if notice.is_empty() {
+                Layout::left_to_right(Align::Center)
+            } else {
+                Layout::top_down(Align::Min)
+            };
+            ui.allocate_ui_with_layout(vec2(ui.available_width() - reserved, 30.), layout, label);
+        }
+        buttons(ui, mode)
+    })
+    .inner
+}
+
+fn buttons(ui: &mut Ui, mut mode: Option<&mut DiffMode>) -> bool {
     let mut ask = false;
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 4.;

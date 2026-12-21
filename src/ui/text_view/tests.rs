@@ -4358,3 +4358,40 @@ fn opening_a_reply_near_the_bottom_reveals_the_posting_controls() {
     app.draft = None;
     animate(&mut app, 0.5);
 }
+
+#[test]
+fn diff_filename_is_centered_with_mode_controls() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let center = crate::ui::Center::diff(
+        "src/cache.rs".to_owned(),
+        crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new\n"),
+        crate::ui::DiffOrigin::Gitoxide,
+    );
+    for mut mode in [super::DiffMode::Unified, super::DiffMode::Split] {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(780.);
+            super::paint_center_header(ui, &center, &mut mode, super::CenterChrome::Full);
+        });
+        out.textures_delta.clear();
+        let center_y = |label: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().ends_with(label) => {
+                        Some(t.pos.y + t.galley.size().y * 0.5)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"))
+        };
+        let path = center_y("src/cache.rs");
+        for label in ["Unified", "Split"] {
+            let control = center_y(label);
+            assert!(
+                (path - control).abs() <= 1.,
+                "filename center {path}, {label} center {control}"
+            );
+        }
+    }
+}

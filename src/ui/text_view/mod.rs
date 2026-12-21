@@ -320,33 +320,9 @@ fn paint_center_header(
             .inner_margin(egui::Margin::symmetric(8, 4))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.spacing_mut().button_padding.y = 5.;
-                let narrow = ui.available_width() < 415.;
-                let label = |ui: &mut egui::Ui| {
-                    ui.add(egui::Label::new(egui::RichText::new(path).size(16.)).truncate())
-                        .on_hover_text(path);
-                    if !notice.is_empty() {
-                        ui.weak(notice);
-                    }
-                };
-                if narrow {
-                    label(ui);
+                if super::context::widgets::toolbar(ui, path, notice, diff.then_some(mode)) {
+                    super::context::whole(ui.ctx());
                 }
-                ui.horizontal(|ui| {
-                    if !narrow {
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(
-                                (ui.available_width() - if diff { 270. } else { 104. }).max(10.),
-                                30.,
-                            ),
-                            egui::Layout::top_down(egui::Align::Min),
-                            label,
-                        );
-                    }
-                    if super::context::widgets::buttons(ui, diff.then_some(mode)) {
-                        super::context::whole(ui.ctx());
-                    }
-                });
             });
     });
 }
