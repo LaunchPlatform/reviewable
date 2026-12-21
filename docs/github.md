@@ -129,3 +129,38 @@ To measure file-list construction separately from fetching, point `REVIEWABLE_BE
 When a trusted PR has left memory, Reviewable checks the local Git comparison cache while refreshing GitHub details. **Cached files · Refreshing…** identifies a read-only preview pinned to the revisions in the PR list. It can lag behind a push. Matching revisions keep the open document. A changed comparison discards it and looks up the selected path again. A failed refresh closes the preview. This shortcut is unavailable for **Review once**.
 
 In Changed files, resting the pointer over another row for 80 ms gives that file priority over neighboring files for background diff and syntax preparation. This can help when jumping to a distant Rust file. The selected file stays first and the cache still holds at most four documents. Clicking immediately takes the normal foreground path.
+
+### Why the review still requests GitHub patches
+
+Git supplies the file list and source for both panes. The background `ReviewFiles` request supplies hunk boundaries for suggestions and maps unchanged lines on the left to their positions on the right when posting comments. Two edits can produce identical text and identical hunk boundaries but disagree on which repeated line was deleted. That changes where a comment goes. An omitted patch also gives us no mapping. GitHub ultimately decides which comments it accepts.
+
+We compared Reviewable's three-line Git diffs against the GitHub patches using the same parser and range builder for both. Each row counts files. The two difference columns overlap.
+
+| PR | Head | Files | Exact matches | Different hunk bounds | Different context mappings |
+| --- | --- | ---: | ---: | ---: | ---: |
+| #122 | 4538237 | 62 | 45 | 16 | 17 |
+| #139 | cfdb7d0 | 32 | 22 | 8 | 10 |
+| #143 | e96ad1b | 4 | 2 | 2 | 2 |
+| #146 | 5a77429 | 8 | 5 | 3 | 3 |
+| #149 | cae4fe2 | 13 | 10 | 3 | 3 |
+| #150 | 5163153 | 5 | 4 | 1 | 1 |
+| Total | | 124 | 88 | 33 | 36 |
+
+All paths matched and every file had a patch in this sample. Three files had identical bounds but different context mappings. The results apply to these six snapshots and the current diff implementation. Keep the range request off the file-opening path and use its validated result for comment routing. The probe makes no review submissions.
+
+To repeat with a PR in this checkout, ensure both commits and their history are available locally. The following example uses GitHub CLI and jq. Store fixtures privately since they include patches. Discard the capture if either endpoint moves or the file count differs.
+
+```bash
+set -e
+dir=$(mktemp -d)
+pr=149
+endpoint="repos/LaunchPlatform/reviewable/pulls/$pr"
+gh api "$endpoint" --jq '[.base.sha,.head.sha]|@tsv' > "$dir/$pr.ids"
+gh api --paginate "$endpoint/files?per_page=100" > "$dir/pages"
+jq -s 'add' "$dir/pages" > "$dir/$pr.json"
+gh api "$endpoint" > "$dir/after"
+jq -r '[.base.sha,.head.sha]|@tsv' "$dir/after" > "$dir/check"
+cmp "$dir/$pr.ids" "$dir/check"
+test "$(jq length "$dir/$pr.json")" = "$(jq .changed_files "$dir/after")"
+REVIEWABLE_RANGE_FIXTURES="$dir" cargo test --locked --lib review_range_parity -- --ignored --nocapture
+```
