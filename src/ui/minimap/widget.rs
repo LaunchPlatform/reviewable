@@ -16,6 +16,7 @@ use super::model::rail_ground;
 use super::model::row_for_y;
 use super::model::viewport_band;
 use super::track::Track;
+use crate::ui::appearance::Shade;
 
 /// Width of one bar in single-bar mode (unified diff / read-only file).
 const SINGLE_BAR_WIDTH: f32 = 52.0;
@@ -69,14 +70,6 @@ fn color_context_wash() -> egui::Color32 {
 
 fn color_context_wash_hover() -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(144, 178, 232, 76)
-}
-
-fn color_viewport_fill() -> egui::Color32 {
-    egui::Color32::from_rgba_unmultiplied(255, 255, 255, 20)
-}
-
-fn color_viewport_stroke() -> egui::Color32 {
-    egui::Color32::from_rgba_unmultiplied(255, 255, 255, 62)
 }
 
 fn color_active_stroke() -> egui::Color32 {
@@ -250,7 +243,7 @@ pub(in crate::ui) fn show(
     let width = rail_width(props.reveal).min(available.width());
     let rail_rect =
         egui::Rect::from_min_size(available.left_top(), egui::vec2(width, available.height()));
-    let shade = crate::ui::appearance::Shade::current(ui);
+    let shade = Shade::current(ui);
     let painter = ui.painter_at(rail_rect);
     painter.rect_filled(rail_rect, 0.0, rail_ground(shade));
     painter.vline(
@@ -328,8 +321,9 @@ fn paint_minimap_content(
         && ui
             .ctx()
             .input(|input| input.pointer.is_decidedly_dragging());
+    let shade = Shade::current(ui);
     let mut hits = BarHits {
-        border: rail_border(crate::ui::appearance::Shade::current(ui)),
+        border: rail_border(shade),
         hover: response.hover_pos(),
         click: click_pos.filter(|_| clicked && !decidedly_dragging),
         ..BarHits::default()
@@ -344,7 +338,7 @@ fn paint_minimap_content(
         bottom_frac: track.fraction(vp.bottom_frac, vp.comment_extent[1]),
         ..vp
     });
-    paint_viewport_lens(painter, content_rect, viewport, props.hunk_flash);
+    paint_viewport_lens(painter, content_rect, viewport, props.hunk_flash, shade);
 
     if response.hovered() || response.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -588,6 +582,7 @@ fn paint_viewport_lens(
     content_rect: egui::Rect,
     viewport: Option<MinimapViewport>,
     flash: f32,
+    shade: Shade,
 ) {
     let Some(vp) = viewport else {
         return;
@@ -605,26 +600,20 @@ fn paint_viewport_lens(
         egui::pos2(content_rect.right(), lens_bottom),
     );
     let flash = flash.clamp(0.0, 1.0);
-    let fill = if flash <= 0.0 {
-        color_viewport_fill()
-    } else {
-        egui::Color32::from_rgba_unmultiplied(
-            255,
-            255,
-            255,
-            crate::ui::kit::clamped_u8(20.0 + flash * 46.0),
-        )
+    let (ink, highlight) = match shade {
+        Shade::Dark => (
+            egui::Color32::WHITE,
+            egui::Color32::from_rgba_unmultiplied(255, 244, 214, 212),
+        ),
+        Shade::Light => (
+            egui::Color32::BLACK,
+            egui::Color32::from_rgba_unmultiplied(102, 61, 0, 212),
+        ),
     };
-    let stroke = if flash <= 0.0 {
-        color_viewport_stroke()
-    } else {
-        egui::Color32::from_rgba_unmultiplied(
-            255,
-            244,
-            214,
-            crate::ui::kit::clamped_u8(62.0 + flash * 150.0),
-        )
-    };
+    let fill = ink
+        .gamma_multiply_u8(36)
+        .lerp_to_gamma(ink.gamma_multiply_u8(66), flash);
+    let stroke = ink.gamma_multiply_u8(100).lerp_to_gamma(highlight, flash);
     painter.rect_filled(lens_rect, 2.0, fill);
     painter.rect_stroke(
         lens_rect,
@@ -1088,6 +1077,68 @@ mod tests {
         );
         out1.drop_without_applying_deltas();
         emitted
+    }
+
+    #[test]
+    fn viewport_stays_visible_after_the_flash_fades() {
+        fn luminance(color: egui::Color32) -> f32 {
+            let rgb = egui::Rgba::from(color);
+            0.2126 * rgb.r() + 0.7152 * rgb.g() + 0.0722 * rgb.b()
+        }
+
+        use crate::ui::appearance::Shade;
+        let ctx = egui::Context::default();
+
+        let contrast = |shade, flash| {
+            let ground = super::rail_ground(shade);
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                super::paint_viewport_lens(
+                    ui.painter(),
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(40., 400.)),
+                    Some(MinimapViewport {
+                        comment_extent: [0.; 2],
+                        top_frac: 0.25,
+                        bottom_frac: 0.5,
+                    }),
+                    flash,
+                    shade,
+                );
+            });
+            // Composite the lens over an unchanged line, in paint order.
+            let mut inside = ground;
+            let mut edge = ground;
+            for shape in &output.shapes {
+                if let egui::Shape::Rect(rect) = &shape.shape
+                    && rect.rect.contains(egui::pos2(20., 150.))
+                {
+                    inside = inside.blend(rect.fill);
+                    edge = edge.blend(rect.fill).blend(rect.stroke.color);
+                }
+            }
+            output.drop_without_applying_deltas();
+            let ratio = |color| {
+                let a = luminance(color) + 0.05;
+                let b = luminance(ground) + 0.05;
+                a.max(b) / a.min(b)
+            };
+            (ratio(inside), ratio(edge))
+        };
+
+        for shade in [Shade::Dark, Shade::Light] {
+            let (fill, outline) = contrast(shade, 0.);
+            assert!(
+                outline >= 3.,
+                "{shade:?} idle outline contrast is only {outline}:1"
+            );
+            assert!(
+                fill > 1. && fill < outline,
+                "{shade:?} fill should be subtler than the outline"
+            );
+            let (mid_fill, mid_outline) = contrast(shade, 0.5);
+            let (peak_fill, peak_outline) = contrast(shade, 1.);
+            assert!(fill < mid_fill && mid_fill < peak_fill);
+            assert!(outline < mid_outline && mid_outline < peak_outline);
+        }
     }
 
     #[test]
