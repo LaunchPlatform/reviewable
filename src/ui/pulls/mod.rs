@@ -1390,17 +1390,7 @@ impl State {
             Event::Filter(query) => self.set_filter(query),
             Event::Refresh => self.refresh_list(ctx, root),
             Event::Expand(n) => self.toggle_commits(n),
-            Event::Open(i) | Event::OpenTab(i) => {
-                if i >= self.list.len() {
-                    return;
-                }
-                self.end_visit();
-                self.reset_page();
-                self.select_pull(i);
-                self.anchor = None;
-                self.tab = Tab::Overview;
-                self.start(ctx, self.details_request(i));
-            }
+            Event::Open(i) | Event::OpenTab(i) => self.open_review(i, ctx),
             Event::Commit(index, i, click) => {
                 if let Some(selection) = self.pick(index, i, click) {
                     self.load_commit(index, selection.clone(), ctx);
@@ -1473,6 +1463,18 @@ impl State {
             }
             Event::Close => self.close_review(),
         }
+    }
+
+    fn open_review(&mut self, i: usize, ctx: &egui::Context) {
+        if i >= self.list.len() {
+            return;
+        }
+        self.end_visit();
+        self.reset_page();
+        self.select_pull(i);
+        self.anchor = None;
+        self.tab = Tab::Overview;
+        self.start(ctx, self.details_request(i));
     }
 
     fn close_review(&mut self) {

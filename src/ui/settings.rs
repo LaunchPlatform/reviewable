@@ -144,7 +144,6 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
     }
     ui.separator();
     diagnostics(ui, events, props.pending_action, props.diagnostic_status);
-    ui.separator();
     image_settings(ui, props.settings, events);
     ui.separator();
     let mut restore = egui::Button::new("Restore defaults");
@@ -221,6 +220,7 @@ pub(in crate::ui) fn diagnostics(
 }
 
 fn image_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<SettingsEvent>) {
+    ui.separator();
     section(
         ui,
         "image",
