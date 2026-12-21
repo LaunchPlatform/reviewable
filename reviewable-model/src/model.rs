@@ -163,7 +163,7 @@ pub struct PackedSym {
     pub span_start: u32,
     /// Exclusive end byte offset of the symbol's syntax node.
     pub span_end: u32,
-    /// First byte where uses can see this symbol. Conditional bindings
+    /// First byte where uses can see this symbol. Rust pattern bindings
     /// become visible after their initializer, later than their name token.
     pub scope_start: u32,
     /// Exclusive byte where the name stops being visible.
@@ -1329,7 +1329,7 @@ pub fn resolve_kept(
                 best = Some((len, id));
             }
         } else if symbol.kind == KIND_VAR {
-            // A conditional binding cannot be a fallback outside its branch.
+            // A scoped pattern cannot be a fallback outside its visibility range.
             if symbol.scope_start == symbol.span_start {
                 idle_vars.push(id);
             }

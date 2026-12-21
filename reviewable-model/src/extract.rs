@@ -422,19 +422,15 @@ fn apply_binding(node: Node<'_>, ctx: &mut Ctx<'_>, binding: Binding<'_>) -> boo
             walk_children(node, ctx);
             true
         }
-        Binding::Conditional {
-            names,
-            pattern,
-            body,
-        } => {
-            for name in names {
+        Binding::Pattern { names, scope } => {
+            for (name, declaration_end) in names {
                 emit_binding(
                     ctx,
                     name,
                     KIND_VAR,
                     ROLE_LOCAL,
-                    end_byte(body),
-                    Some(end_byte(pattern)..end_byte(node)),
+                    scope.end,
+                    Some(declaration_end..scope.start),
                 );
             }
             walk_children(node, ctx);
@@ -1127,6 +1123,116 @@ mod tests {
             .position(|symbol| std::ptr::eq(symbol, target))
             .expect("symbol present");
         u32::try_from(pos).expect("symbol id fits u32")
+    }
+
+    // A shadowing declaration must not steal reads in its own initializer.
+    // Check both the definition lookup and the published reference targets.
+    fn check_shadowed_reads(src: &str, expected: &[usize]) {
+        let file = crate::model::publish(parse("rust", src));
+        let bindings = named(&file, "item");
+        assert_eq!(bindings.len(), 2);
+        let name = bindings[0].name;
+        let sites: Vec<_> = file.sites.iter().filter(|site| site.name == name).collect();
+        assert_eq!(sites.len(), expected.len());
+        for (site, &binding) in sites.into_iter().zip(expected) {
+            let id = symbol_id(&file, bindings[binding]);
+            assert_eq!(resolve_name(&file, name, site.start), Some(id), "{site:?}");
+            assert_eq!(site.target, id, "{site:?}");
+        }
+    }
+
+    #[test]
+    fn rust_let_initializer_reads_the_previous_binding() {
+        check_shadowed_reads(
+            "fn f(item: Option<u8>) -> Option<u8> { let item = item?; Some(item) }",
+            &[0, 1],
+        );
+    }
+
+    #[test]
+    fn rust_let_else_reads_the_previous_binding_until_success() {
+        check_shadowed_reads(
+            "fn f(item: Option<u8>) { let Some(item) = item else { return failed(item) }; ok(item); }",
+            &[0, 0, 1],
+        );
+    }
+
+    #[test]
+    fn rust_for_pattern_only_shadows_in_the_body() {
+        check_shadowed_reads(
+            "fn f(item: &[u8]) { for item in item { read(item); } after(item); }",
+            &[0, 1, 0],
+        );
+    }
+
+    #[test]
+    fn rust_destructuring_does_not_bind_constructors_or_path_segments() {
+        let src = "fn f(Pair(a, b): Pair) {
+    let Some(c) = a else { return };
+    for module::Item(d) in b { apply(|Wrap(e)| e + d + c); }
+}";
+        let file = parse("rust", src);
+        for name in ["Pair", "Some", "module", "Item", "Wrap"] {
+            assert!(named(&file, name).is_empty(), "spurious binding for {name}");
+        }
+        for name in ["a", "b", "c", "d", "e"] {
+            assert_eq!(named(&file, name).len(), 1, "missing binding for {name}");
+        }
+    }
+
+    #[test]
+    fn rust_explicit_uppercase_bindings_survive_refutable_patterns() {
+        let src = "fn f(item: Option<(u8, u8, Option<u8>)>) {
+    let Some((mut X, ref Y, Z @ None)) = item else { return };
+    X += 1;
+    read(Y, Z);
+}";
+        let file = crate::model::publish(parse("rust", src));
+        for name in ["X", "Y", "Z"] {
+            let bindings = named(&file, name);
+            assert_eq!(bindings.len(), 1, "{name}");
+            let site = file
+                .sites
+                .iter()
+                .find(|s| s.name == bindings[0].name)
+                .unwrap();
+            assert_eq!(site.target, symbol_id(&file, bindings[0]));
+        }
+        assert!(
+            named(&file, "None").is_empty(),
+            "None is the matched variant"
+        );
+    }
+
+    #[test]
+    fn rust_multiline_pattern_keeps_the_binding_span_on_its_name() {
+        let src = "fn f(item: (u8, u8)) {
+    let (first,
+         second) = item;
+}";
+        let file = parse("rust", src);
+        for name in ["first", "second"] {
+            let symbol = named(&file, name)[0];
+            assert_eq!(&src[idx(symbol.span_start)..idx(symbol.span_end)], name);
+        }
+    }
+
+    #[test]
+    fn rust_let_pattern_does_not_capture_a_later_qualifier() {
+        let src = "fn f(pair: (u8, u8)) {
+    let (name, name::ITEM) = pair else { return };
+    read(name);
+}";
+        let file = crate::model::publish(parse("rust", src));
+        let binding = named(&file, "name")[0];
+        let id = symbol_id(&file, binding);
+        let reads: Vec<_> = file
+            .sites
+            .iter()
+            .filter(|s| s.target == id)
+            .map(|s| idx(s.start))
+            .collect();
+        assert_eq!(reads, [src.rfind("name").unwrap()]);
     }
 
     #[test]

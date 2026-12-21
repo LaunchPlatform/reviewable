@@ -73,7 +73,7 @@ impl Language for Rust {
             "closure_parameters" => closure_parameters(node),
             "match_arm" | "last_match_arm" => match_bindings(node, scope.src),
             "let_condition" => conditional_bindings(node, scope.src),
-            "let_declaration" | "parameter" | "for_expression" => binding(node),
+            "let_declaration" | "parameter" | "for_expression" => binding(node, scope),
             _ => None,
         }
     }
@@ -213,7 +213,7 @@ fn closure_parameters(node: Node<'_>) -> Option<Definition<'_>> {
         if child.kind() == "parameter" {
             continue;
         }
-        syntax::collect_idents(child, &mut names, 0);
+        collect_pattern_names(child, None, &mut names, 0);
     }
     if names.is_empty() {
         return None;
@@ -226,23 +226,52 @@ fn closure_parameters(node: Node<'_>) -> Option<Definition<'_>> {
     }))
 }
 
-fn binding(node: Node<'_>) -> Option<Definition<'_>> {
+fn binding<'a>(node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
+    let pattern = node.child_by_field_name("pattern")?;
     let mut names = Vec::new();
-    syntax::pattern_names(node, &mut names);
-    if names.is_empty() {
-        return None;
-    }
-    let role = if node.kind() == "parameter" {
-        ROLE_PARAM
-    } else {
-        ROLE_LOCAL
+    let refutable = node.child_by_field_name("alternative").map(|_| scope.src);
+    collect_pattern_names(pattern, refutable, &mut names, 0);
+    let scope = match node.kind() {
+        "parameter" => {
+            return Some(Definition::Binding(super::Binding::Names {
+                kind: KIND_VAR,
+                role: ROLE_PARAM,
+                names,
+                scope_is_node: false,
+            }));
+        }
+        // The iterator expression still sees the previous binding.
+        "for_expression" => {
+            let body = node.child_by_field_name("body")?;
+            u32::try_from(body.start_byte()).ok()?..syntax::end_byte(body)
+        }
+        // This also excludes a diverging let-else block.
+        _ => syntax::end_byte(node)..scope.scope_end,
     };
-    Some(Definition::Binding(super::Binding::Names {
-        kind: KIND_VAR,
-        role,
-        names,
-        scope_is_node: node.kind() == "for_expression",
+    Some(Definition::Binding(super::Binding::Pattern {
+        names: declarations(pattern, names),
+        scope,
     }))
+}
+
+// Only an or-pattern can repeat a declaration. Extending a binding to the
+// end of a whole tuple would also capture later paths like (name, name::ITEM).
+fn declarations<'a>(pattern: Node<'a>, names: Vec<Node<'a>>) -> Vec<(Node<'a>, u32)> {
+    names
+        .into_iter()
+        .map(|name| {
+            let mut end = syntax::end_byte(name);
+            let mut node = name;
+            while node != pattern {
+                let Some(parent) = node.parent() else { break };
+                if parent.kind() == "or_pattern" {
+                    end = syntax::end_byte(parent);
+                }
+                node = parent;
+            }
+            (name, end)
+        })
+        .collect()
 }
 
 fn conditional_bindings<'a>(node: Node<'a>, src: &str) -> Option<Definition<'a>> {
@@ -258,17 +287,21 @@ fn conditional_bindings<'a>(node: Node<'a>, src: &str) -> Option<Definition<'a>>
     };
     let mut names = Vec::new();
     let pattern = node.child_by_field_name("pattern")?;
-    collect_pattern_names(pattern, src, &mut names, 0);
-    Some(Definition::Binding(super::Binding::Conditional {
-        names,
-        pattern,
-        body,
+    collect_pattern_names(pattern, Some(src), &mut names, 0);
+    Some(Definition::Binding(super::Binding::Pattern {
+        names: declarations(pattern, names),
+        scope: syntax::end_byte(node)..syntax::end_byte(body),
     }))
 }
 
 fn match_bindings<'a>(arm: Node<'a>, src: &str) -> Option<Definition<'a>> {
     let mut names = Vec::new();
-    collect_pattern_names(arm.child_by_field_name("pattern")?, src, &mut names, 0);
+    collect_pattern_names(
+        arm.child_by_field_name("pattern")?,
+        Some(src),
+        &mut names,
+        0,
+    );
     Some(Definition::Binding(super::Binding::Names {
         kind: KIND_VAR,
         role: ROLE_LOCAL,
@@ -277,7 +310,14 @@ fn match_bindings<'a>(arm: Node<'a>, src: &str) -> Option<Definition<'a>> {
     }))
 }
 
-fn collect_pattern_names<'a>(node: Node<'a>, src: &str, names: &mut Vec<Node<'a>>, depth: usize) {
+// Only refutable patterns use the uppercase constant heuristic. An ordinary
+// parameter or let binding can legitimately have an uppercase name.
+fn collect_pattern_names<'a>(
+    node: Node<'a>,
+    refutable_src: Option<&str>,
+    names: &mut Vec<Node<'a>>,
+    depth: usize,
+) {
     if depth > 32 {
         return;
     }
@@ -285,7 +325,9 @@ fn collect_pattern_names<'a>(node: Node<'a>, src: &str, names: &mut Vec<Node<'a>
         "shorthand_field_identifier" => names.push(node),
         "identifier" => {
             // Bare constants and unit variants like None also parse as identifiers.
-            let name = syntax::node_text(node, src).unwrap_or_default();
+            let name = refutable_src
+                .and_then(|src| syntax::node_text(node, src))
+                .unwrap_or_default();
             let bare = name.trim_start_matches("r#").trim_start_matches('_');
             if !bare.starts_with(char::is_uppercase) {
                 names.push(node);
@@ -309,6 +351,15 @@ fn collect_pattern_names<'a>(node: Node<'a>, src: &str, names: &mut Vec<Node<'a>
                 if child.is_extra() || Some(child) == constructor || Some(child) == guard {
                     continue;
                 }
+                // mut X, ref X and X @ pattern explicitly introduce X. Only
+                // the left side of @ is guaranteed to be a binding.
+                let explicit = matches!(node.kind(), "ref_pattern" | "mut_pattern")
+                    || (node.kind() == "captured_pattern" && node.named_child(0) == Some(child));
+                let src = if explicit && child.kind() == "identifier" {
+                    None
+                } else {
+                    refutable_src
+                };
                 collect_pattern_names(child, src, names, depth + 1);
                 // All alternatives must bind the same names. Keep one definition.
                 if node.kind() == "or_pattern" {
