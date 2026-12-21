@@ -21,8 +21,7 @@ mod timing;
 pub mod ui;
 mod worktree;
 
-/// Give detached PR workers time to clean up after the native event loop exits.
-pub fn wait_for_pr_cleanup() {}
+pub use analysis::providers::wait_for_pr_cleanup;
 
 /// Converts a packed `u32` index into a `usize`.
 pub(crate) fn idx(id: u32) -> usize {

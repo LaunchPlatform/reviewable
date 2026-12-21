@@ -3,7 +3,7 @@
 use super::{State, Worker, tree};
 use crate::analysis::{
     AnalysisOutcome, AnalyzerKind, TrustChoice,
-    providers::{Provider, SwiftBuildDescription, Workspace},
+    providers::{PrSnapshot, Provider, SwiftBuildDescription, Workspace},
 };
 use crate::symbols::SymbolIndex;
 use std::{
@@ -205,14 +205,14 @@ fn analyze(
 
 // Only materialize regular Rust sources and Cargo manifests. Do not inherit
 // PR toolchain overrides, Cargo configuration, symlinks or build products.
-fn rust_snapshot(sources: &tree::Sources, cancel: &AtomicBool) -> io::Result<tempfile::TempDir> {
+fn rust_snapshot(sources: &tree::Sources, cancel: &AtomicBool) -> io::Result<PrSnapshot> {
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    let dir = builder.prefix("reviewable-pr-").tempdir()?;
+    let dir = PrSnapshot::new(builder.prefix("reviewable-pr-").tempdir()?);
     for (path, text) in sources {
         if cancel.load(Ordering::Relaxed) {
             return Err(io::ErrorKind::Interrupted.into());
