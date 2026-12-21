@@ -82,22 +82,32 @@ impl State {
         trust: crate::analysis::TrustChoice,
         delay: std::time::Duration,
     ) -> Option<Phase> {
-        if self.preview.changes.is_some() && self.worker.is_some() && self.trusted_review(trust) {
+        let eligible = if self.preview.changes.is_some() {
+            self.trusted_review(trust)
+        } else {
+            self.context.analysis.eligible
+        };
+        if !eligible {
+            return Some(Phase::SyntaxOnly);
+        }
+        self.project_phase(delay)
+    }
+
+    // Syntax indexing also runs when the review cannot start a language server.
+    pub(in crate::ui) fn project_phase(&self, delay: std::time::Duration) -> Option<Phase> {
+        if self.preview.changes.is_some() && self.worker.is_some() {
             return self
                 .started
                 .filter(|t| t.elapsed() >= delay)
                 .map(|_| Phase::Preparing);
         }
         let context = &self.context;
-        if !context.analysis.eligible {
-            return Some(Phase::SyntaxOnly);
-        }
         let phase = if context.loader.is_some() {
             Phase::Preparing
         } else if context.indexing.is_some() {
             Phase::Indexing
-        } else if self.analysis_visible(std::time::Duration::ZERO) {
-            Phase::Analyzing
+        } else if let Some(analyzer) = self.active_analyzer() {
+            Phase::Analyzing(analyzer)
         } else {
             return Some(Phase::SyntaxOnly);
         };
@@ -252,6 +262,50 @@ impl State {
 mod tests {
     use super::*;
     use crate::ui::pulls::{Event, NavKey};
+    #[test]
+    fn review_status_tracks_preparation_and_indexing_without_hover() {
+        use std::time::{Duration, Instant};
+        let mut app = crate::ui::ReviewApp::new(None);
+        app.pulls = State::sample();
+        app.tabs.active_mut().view = app.pulls.snapshot().unwrap();
+        let ctx = egui::Context::default();
+        let labels = |app: &crate::ui::ReviewApp| {
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.status_bar(ui, &mut Vec::new());
+            });
+            let text = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            output.drop_without_applying_deltas();
+            text
+        };
+        app.pulls.context.started = Some(Instant::now());
+        app.pulls.context.loader = Some(Worker::fixture(
+            Arc::default(),
+            std::sync::mpsc::channel().1,
+        ));
+        app.progress_show_delay = Duration::MAX;
+        assert!(!labels(&app).contains("Preparing project"));
+        app.progress_show_delay = Duration::ZERO;
+        assert!(labels(&app).contains("Preparing project"));
+        app.pulls.context.loader = None;
+        app.pulls.context.indexing = Some(Worker::fixture(
+            Arc::default(),
+            std::sync::mpsc::channel().1,
+        ));
+        let text = labels(&app);
+        assert!(text.contains("Indexing symbols"), "{text}");
+        assert!(!text.contains("Cancel"));
+        app.pulls.context.indexing = None;
+        assert!(!labels(&app).contains("Indexing symbols"));
+    }
+
     #[test]
     fn hover_tracks_tree_and_index_workers_without_restarting_the_delay() {
         use crate::analysis::TrustChoice::Trusted;

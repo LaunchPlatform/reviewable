@@ -10,6 +10,7 @@ use super::MenuPick;
 use super::SideTab;
 use crate::ui::hover_toolbar::ToolbarOffer;
 use crate::ui::kit::column_ui;
+use crate::ui::type_hover::Phase;
 use layout::CENTER_MIN;
 use layout::EXPLAIN_MIN;
 use layout::LEFT_MAX;
@@ -328,19 +329,25 @@ impl super::ReviewApp {
                 cancel: events::ProgressCancel::Cli,
             });
         }
-        if self.in_review() && self.pulls.analysis_visible(delay) {
+        if self.in_review() {
+            let phase = self.pulls.project_phase(delay)?;
+            let cancel = match phase {
+                Phase::Preparing | Phase::Indexing => events::ProgressCancel::None,
+                Phase::Analyzing(_) => events::ProgressCancel::ReviewAnalysis,
+                Phase::SyntaxOnly => return None,
+            };
             return Some(events::BackgroundProgress {
-                title: "Resolving PR names",
-                detail: "Analyzing the reviewed revision",
+                title: phase.title(),
+                detail: "",
                 fraction: None,
-                cancel: events::ProgressCancel::ReviewAnalysis,
+                cancel,
             });
         }
         if let Some(wait) = &self.analysis_wait
             && wait.progress_visible(delay)
         {
             return Some(events::BackgroundProgress {
-                title: "Resolving names",
+                title: Phase::Analyzing(wait.analyzer).title(),
                 detail: &wait.detail,
                 fraction: wait.fraction,
                 cancel: events::ProgressCancel::Analysis,
@@ -350,7 +357,7 @@ impl super::ReviewApp {
             && wait.progress_visible(delay)
         {
             return Some(events::BackgroundProgress {
-                title: "Indexing symbols",
+                title: Phase::Indexing.title(),
                 detail: &wait.detail,
                 fraction: wait.fraction,
                 cancel: events::ProgressCancel::None,
@@ -1455,8 +1462,7 @@ impl super::ReviewApp {
         }
     }
 
-    fn hover_phase(&self) -> Option<super::type_hover::Phase> {
-        use super::type_hover::Phase;
+    fn hover_phase(&self) -> Option<Phase> {
         let session = self.session.as_ref()?;
         if session.trust != crate::analysis::TrustChoice::Trusted {
             return Some(Phase::SyntaxOnly);
@@ -1464,7 +1470,7 @@ impl super::ReviewApp {
         if let Some(wait) = &self.analysis_wait {
             return wait
                 .progress_visible(self.progress_show_delay)
-                .then_some(Phase::Analyzing);
+                .then_some(Phase::Analyzing(wait.analyzer));
         }
         // The before-side index may still be running after current-side analysis stops.
         if !session.index_ready
@@ -4714,6 +4720,7 @@ mod worker_progress_and_repaint_tests {
         let (_tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         app.analysis_wait = Some(AnalysisWait {
+            analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: 1,
             started_at: Instant::now(),
             detail: "Loading workspace…".to_owned(),
@@ -4727,7 +4734,7 @@ mod worker_progress_and_repaint_tests {
         }
         let (texts, repaint_delay) = run_frame_with_output(&mut app, &ctx, 0.4);
         assert!(
-            texts.iter().any(|t| t == "Resolving names"),
+            texts.iter().any(|t| t == "Analyzing Rust types"),
             "analysis progress title must paint in status bar, got {texts:?}"
         );
         assert!(
@@ -4743,7 +4750,10 @@ mod worker_progress_and_repaint_tests {
             "visible analysis progress must not tight-loop at 0ms, got {repaint_delay:?}"
         );
 
-        assert_eq!(app.hover_phase(), Some(Phase::Analyzing));
+        assert_eq!(
+            app.hover_phase(),
+            Some(Phase::Analyzing(crate::analysis::AnalyzerKind::Rust))
+        );
         app.apply(Cmd::CancelAnalysis);
         assert_eq!(app.hover_phase(), Some(Phase::SyntaxOnly));
         assert!(cancel.load(Ordering::Relaxed));
@@ -4756,7 +4766,7 @@ mod worker_progress_and_repaint_tests {
 
         let (after, _) = run_frame_with_output(&mut app, &ctx, 0.5);
         assert!(
-            !after.iter().any(|t| t == "Resolving names"),
+            !after.iter().any(|t| t == "Analyzing Rust types"),
             "analysis progress must dismiss immediately after Cancel"
         );
     }
@@ -4962,6 +4972,7 @@ mod worker_progress_and_repaint_tests {
 
         let (_ra_tx, ra_rx) = mpsc::channel();
         app.analysis_wait = Some(AnalysisWait {
+            analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: 1,
             started_at: Instant::now(),
             detail: "Loading workspace…".to_owned(),
@@ -4995,6 +5006,7 @@ mod worker_progress_and_repaint_tests {
 
         let (_ra_tx2, ra_rx2) = mpsc::channel();
         app.analysis_wait = Some(AnalysisWait {
+            analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: 2,
             started_at: Instant::now(),
             detail: "Resolving references…".to_owned(),
@@ -5035,6 +5047,7 @@ mod worker_progress_and_repaint_tests {
         let (_ra_tx, ra_rx) = mpsc::channel();
         let cancel_flag = Arc::new(AtomicBool::new(false));
         app.analysis_wait = Some(AnalysisWait {
+            analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: 1,
             started_at: Instant::now(),
             detail: "Loading workspace…".to_owned(),
@@ -5053,7 +5066,7 @@ mod worker_progress_and_repaint_tests {
         assert!(
             overlay_items
                 .iter()
-                .any(|(text, _)| text == "Resolving names"),
+                .any(|(text, _)| text == "Analyzing Rust types"),
             "Zen Fullscreen must render floating progress overlay, got {overlay_items:?}"
         );
         let cancel_rect = overlay_items
@@ -5085,7 +5098,7 @@ mod worker_progress_and_repaint_tests {
         );
         assert!(app.analysis_wait.is_none());
         let (after_cancel, _) = run_frame_with_output(&mut app, &ctx, 0.8);
-        assert!(!after_cancel.iter().any(|t| t == "Resolving names"));
+        assert!(!after_cancel.iter().any(|t| t == "Analyzing Rust types"));
         assert_eq!(
             app.code.viewport,
             Some(fs_idle_viewport),
@@ -5140,6 +5153,7 @@ mod worker_progress_and_repaint_tests {
         let (_slow_tx, slow_rx) = mpsc::channel();
         app.session.as_mut().expect("session").trust = TrustChoice::Trusted;
         app.analysis_wait = Some(AnalysisWait {
+            analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: app.analysis_generation,
             started_at: Instant::now()
                 .checked_sub(PROGRESS_SHOW_DELAY + Duration::from_millis(25))
@@ -5165,7 +5179,7 @@ mod worker_progress_and_repaint_tests {
         }
         let (slow_texts, slow_delay) = run_frame_with_output(&mut app, &ctx, 1.5);
         assert!(
-            slow_texts.iter().any(|t| t == "Resolving names"),
+            slow_texts.iter().any(|t| t == "Analyzing Rust types"),
             "slow job past grace period must reveal in status bar, got {slow_texts:?}"
         );
         assert!(

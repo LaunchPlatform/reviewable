@@ -32,8 +32,21 @@ pub(super) struct Pending {
 pub(super) enum Phase {
     Preparing,
     Indexing,
-    Analyzing,
+    Analyzing(crate::analysis::AnalyzerKind),
     SyntaxOnly,
+}
+
+impl Phase {
+    pub(super) fn title(self) -> &'static str {
+        use crate::analysis::AnalyzerKind;
+        match self {
+            Self::Preparing => "Preparing project",
+            Self::Indexing => "Indexing symbols",
+            Self::Analyzing(AnalyzerKind::Rust) => "Analyzing Rust types",
+            Self::Analyzing(AnalyzerKind::Swift) => "Resolving names",
+            Self::SyntaxOnly => "Syntax only",
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

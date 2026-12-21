@@ -670,6 +670,7 @@ enum AnalysisUpdate {
 }
 
 struct AnalysisWait {
+    analyzer: crate::analysis::AnalyzerKind,
     generation: u64,
     started_at: std::time::Instant,
     detail: String,

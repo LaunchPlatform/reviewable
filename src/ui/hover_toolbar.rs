@@ -120,9 +120,9 @@ pub(in crate::ui) fn show(
                         Header::Project(phase) => {
                             use super::type_hover::Phase;
                             match phase {
-                                Phase::Preparing => status(ui, "Preparing project…"),
-                                Phase::Indexing => status(ui, "Indexing symbols…"),
-                                Phase::Analyzing => status(ui, "Analyzing Rust types…"),
+                                Phase::Preparing | Phase::Indexing | Phase::Analyzing(_) => {
+                                    status(ui, &format!("{}…", phase.title()));
+                                }
                                 Phase::SyntaxOnly => {
                                     ui.weak("Syntax only").on_hover_text(
                                         "Rust type inference is unavailable for this revision.",
@@ -390,7 +390,10 @@ mod tests {
         for (top, expected) in [
             (Header::Project(Phase::Preparing), "Preparing project"),
             (Header::Project(Phase::Indexing), "Indexing symbols"),
-            (Header::Project(Phase::Analyzing), "Analyzing Rust types"),
+            (
+                Header::Project(Phase::Analyzing(crate::analysis::AnalyzerKind::Rust)),
+                "Analyzing Rust types",
+            ),
             (Header::Project(Phase::SyntaxOnly), "Syntax only"),
             (Header::Loading, "Inferring type"),
             (Header::Ready(&info), "Context"),

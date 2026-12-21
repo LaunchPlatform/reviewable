@@ -30,7 +30,11 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             group: GROUP,
             name: "Analyzing Rust types",
-            make: || Box::new(Fixture::new(Placement::Project(Phase::Analyzing))),
+            make: || {
+                Box::new(Fixture::new(Placement::Project(Phase::Analyzing(
+                    crate::analysis::AnalyzerKind::Rust,
+                ))))
+            },
         },
         Story {
             group: GROUP,

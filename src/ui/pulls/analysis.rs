@@ -13,7 +13,6 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
 };
 
 type ResultIndex = Result<Arc<SymbolIndex>, String>;
@@ -22,7 +21,8 @@ type ResultIndex = Result<Arc<SymbolIndex>, String>;
 pub(super) struct Analysis {
     pub(super) eligible: bool,
     worker: Option<Worker<ResultIndex>>,
-    started: Option<Instant>,
+    analyzer: Option<AnalyzerKind>,
+    stages: Option<std::sync::mpsc::Receiver<AnalyzerKind>>,
     result: Option<ResultIndex>,
 }
 
@@ -58,7 +58,13 @@ impl State {
         }
         let analysis = &mut self.context.analysis;
         analysis.eligible = true;
+        if let Some(stages) = &analysis.stages {
+            for stage in stages.try_iter() {
+                analysis.analyzer = Some(stage);
+            }
+        }
         if let Some(done) = Worker::poll(&mut analysis.worker) {
+            analysis.stages = None;
             analysis.result = Some(done.unwrap_or_else(|_| Err("PR analysis stopped.".into())));
         }
         if analysis.worker.is_some() || analysis.result.is_some() {
@@ -67,22 +73,33 @@ impl State {
         let Some(index) = self.context.index.clone() else {
             return;
         };
-        if !index.has_rust_sources() && !index.has_swift_sources() {
+        let analyzer = if index.has_rust_sources() {
+            AnalyzerKind::Rust
+        } else if index.has_swift_sources() {
+            AnalyzerKind::Swift
+        } else {
             analysis.result = Some(Err("No supported language server for this revision.".into()));
             return;
-        }
+        };
         let Some(tree) = self.reviewed_tree().cloned() else {
             return;
         };
         let oid = self.reviewed_oid().unwrap_or_default().to_owned();
         let root = root.to_owned();
         let analysis = &mut self.context.analysis;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = ctx.clone();
         match Worker::start("review-analysis", ctx.clone(), move |cancel| {
-            analyze(index, &tree.sources, &root, &oid, cancel)
+            analyze(index, &tree.sources, &root, &oid, cancel, |kind| {
+                if tx.send(kind).is_ok() {
+                    wake.request_repaint();
+                }
+            })
         }) {
             Ok(worker) => {
                 analysis.worker = Some(worker);
-                analysis.started = Some(Instant::now());
+                analysis.stages = Some(rx);
+                analysis.analyzer = Some(analyzer);
                 ctx.request_repaint_after(crate::ui::app::PROGRESS_SHOW_DELAY);
             }
             Err(err) => analysis.result = Some(Err(err.to_string())),
@@ -111,14 +128,16 @@ impl State {
         }
     }
 
-    pub(in crate::ui) fn analysis_visible(&self, delay: Duration) -> bool {
+    pub(super) fn active_analyzer(&self) -> Option<AnalyzerKind> {
         let analysis = &self.context.analysis;
-        analysis.worker.is_some() && analysis.started.is_some_and(|t| t.elapsed() >= delay)
+        analysis.worker.as_ref()?;
+        analysis.analyzer
     }
 
     pub(in crate::ui) fn cancel_review_analysis(&mut self) {
         let analysis = &mut self.context.analysis;
         if analysis.worker.take().is_some() {
+            analysis.stages = None;
             analysis.result = Some(Err("PR analysis cancelled.".into()));
         }
     }
@@ -130,6 +149,7 @@ fn analyze(
     root: &Path,
     oid: &str,
     cancel: &AtomicBool,
+    stage: impl Fn(AnalyzerKind),
 ) -> ResultIndex {
     let mut failure = None;
     let mut resolved = false;
@@ -144,6 +164,7 @@ fn analyze(
         if cancel.load(Ordering::Relaxed) {
             break;
         }
+        stage(provider.kind);
         let (outcome, hover) = match provider.kind {
             AnalyzerKind::Rust => match rust_snapshot(sources, cancel) {
                 Ok(dir) => provider.run(Workspace::PullRequest(dir), cancel, |_| {}),
@@ -224,6 +245,7 @@ fn rust_snapshot(sources: &tree::Sources, cancel: &AtomicBool) -> io::Result<tem
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     fn trusted() -> State {
         let mut s = State::sample();
@@ -294,6 +316,30 @@ mod tests {
     }
 
     #[test]
+    fn mixed_review_stops_reporting_rust_when_swift_starts() {
+        use crate::ui::type_hover::Phase;
+        let mut s = trusted();
+        let (_result, rx) = std::sync::mpsc::channel();
+        let (tx, stages) = std::sync::mpsc::channel();
+        s.context.started = Some(Instant::now());
+        s.context.analysis.worker = Some(Worker::fixture(Arc::default(), rx));
+        s.context.analysis.stages = Some(stages);
+        s.context.analysis.analyzer = Some(AnalyzerKind::Rust);
+        tx.send(AnalyzerKind::Swift).unwrap();
+        s.poll_review_analysis(
+            &egui::Context::default(),
+            Path::new("."),
+            TrustChoice::Trusted,
+        );
+        assert_eq!(
+            s.project_phase(Duration::ZERO),
+            Some(Phase::Analyzing(AnalyzerKind::Swift))
+        );
+        s.cancel_review_analysis();
+        assert_eq!(s.project_phase(Duration::ZERO), Some(Phase::SyntaxOnly));
+    }
+
+    #[test]
     fn demoting_either_grant_or_cancelling_drops_even_a_queued_result() {
         use crate::ui::type_hover::Phase;
         for action in ["project", "author", "cancel"] {
@@ -302,11 +348,11 @@ mod tests {
             let (tx, rx) = std::sync::mpsc::channel();
             s.context.analysis.worker = Some(Worker::fixture(Arc::clone(&flag), rx));
             s.context.started = Some(Instant::now());
-            s.context.analysis.started = Some(Instant::now());
+            s.context.analysis.analyzer = Some(AnalyzerKind::Rust);
             s.context.analysis.eligible = true;
             assert_eq!(
                 s.hover_phase(TrustChoice::Trusted, Duration::ZERO),
-                Some(Phase::Analyzing)
+                Some(Phase::Analyzing(AnalyzerKind::Rust))
             );
             tx.send(Ok(Arc::new(SymbolIndex::default()))).ok().unwrap();
             match action {
@@ -385,7 +431,15 @@ mod tests {
         ));
         assert!(index.semantic_queries().iter().any(|q| q.name == "helper"));
         let local = tempfile::tempdir().unwrap();
-        let resolved = analyze(Arc::clone(&index), &files, local.path(), &oid, &cancel).unwrap();
+        let resolved = analyze(
+            Arc::clone(&index),
+            &files,
+            local.path(),
+            &oid,
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
         assert!(resolved.has_semantic(AnalyzerKind::Rust));
         let (tx, rx) = std::sync::mpsc::channel();
         let ticket = resolved
@@ -484,7 +538,8 @@ mod tests {
             &cancel,
         );
         let local = tempfile::tempdir().unwrap();
-        let resolved = analyze(Arc::new(index), &files, local.path(), &oid, &cancel).unwrap();
+        let resolved =
+            analyze(Arc::new(index), &files, local.path(), &oid, &cancel, |_| {}).unwrap();
         let client = resolved.rust_hover.as_ref().unwrap();
         for (line, column, expected, name) in [
             (1, 8, "let ctx: &Context", "Context"),

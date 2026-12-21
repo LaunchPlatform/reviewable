@@ -1318,6 +1318,7 @@ impl crate::ui::ReviewApp {
             }) {
             Ok(_) => {
                 self.analysis_wait = Some(crate::ui::AnalysisWait {
+                    analyzer: first,
                     generation,
                     started_at: std::time::Instant::now(),
                     detail: initial,
@@ -1370,6 +1371,7 @@ impl crate::ui::ReviewApp {
                     if let Some(wait) = &mut self.analysis_wait
                         && wait.generation == generation
                     {
+                        wait.analyzer = progress.analyzer;
                         let (detail, fraction) = format_analysis_progress(progress);
                         self.analysis_note.clone_from(&detail);
                         wait.detail = detail;
@@ -2117,6 +2119,7 @@ mod tests {
         app.analysis_generation = 4;
         let (tx, rx) = mpsc::channel();
         app.analysis_wait = Some(AnalysisWait {
+            analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: 3,
             started_at: std::time::Instant::now(),
             detail: "Loading workspace…".to_owned(),
@@ -2137,6 +2140,7 @@ mod tests {
         let (_tx2, rx2) = mpsc::channel();
         let cancel_flag = Arc::new(AtomicBool::new(false));
         app.analysis_wait = Some(AnalysisWait {
+            analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: app.analysis_generation,
             started_at: std::time::Instant::now(),
             detail: "Resolving references (2 / 10)…".to_owned(),
@@ -2247,6 +2251,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         app.analysis_wait = Some(AnalysisWait {
+            analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: app.analysis_generation,
             started_at: std::time::Instant::now(),
             detail: String::new(),
