@@ -102,21 +102,20 @@ a fourth production caller when tests are hidden.
 
 ## Recheck on the frozen corpus
 
-The recheck used the navigation stack through `57b3bf6` and the second-hop
-warning change. The later test-visibility and same-line display fixes were
-verified separately with the complete suite. The reference and graph checks
+The recheck used the rebased navigation stack through `cf058d1` and the
+caller display fixes through `c8d813b`. The reference and graph checks
 covered the full input again. For jump resolution the repeat pass targeted 3,179
 positions, including the original toolbar file and the 381 initializer sites.
 
 | Comparable measurement | Baseline syntax | Updated syntax | Updated with replayed links |
 | --- | ---: | ---: | ---: |
-| Correct project call or callback edges at 14,997 sites | 12,072 | 12,322 | 12,538 |
-| Missing edges at those sites | 2,860 | 2,675 | 2,459 |
+| Correct project call or callback edges at 14,997 sites | 12,072 | 12,330 | 12,546 |
+| Missing edges at those sites | 2,860 | 2,667 | 2,451 |
 | Different project target at those sites | 65 | 0 | 0 |
-| Spurious local edges at 38,666 external sites | 295 | 1 | 1 |
-| References listed at the server-selected indexed address | 116,791 | 118,735 | Unmeasured |
+| Spurious local edges at 38,666 external sites | 295 | 0 | 0 |
+| References listed at the server-selected indexed address | 116,791 | 118,743 | Unmeasured |
 | References listed only elsewhere | 2,596 | 2,196 | Unmeasured |
-| References absent from the index rows | 31,456 | 29,912 | Unmeasured |
+| References absent from the index rows | 31,456 | 29,904 | Unmeasured |
 | Targets with an unreported second-hop omission | 663 | 0 | Unmeasured |
 
 For the replay, Reviewable selected 4,000 queries. Of these, 1,527 had a unique
@@ -124,6 +123,21 @@ internal server destination. The app accepted 1,166 links. This used captured
 definition replies with the app's normal link publication code. It measures the
 effect of those links without startup delays, timeouts or UI state. The reference
 comparison uses the same 150,843 baseline positions for both columns.
+
+### Adversarial review of qualified paths
+
+The earlier pass left one false external edge. At `src/ui/pulls/tree.rs` 60,
+`Sources` aliases `BTreeMap`. The syntax graph incorrectly linked `Sources::new()`
+to a constructor in the hover worker. #186 now leaves that call unresolved.
+It also restores eight calls through private parent imports, including
+`super::list` at `src/ui/pulls/view.rs` 2224. The graph comparison removed
+only the false constructor edge. All eight additions matched the analyzer.
+
+Nine reduced tests cover these cases, generic parameters hiding modules,
+local type imports hiding modules, absolute imports and variants, and valid
+generic and separate-file implementations. An intermediate change dropped
+301 valid calls. Repeating the comparison caught that regression before push.
+The zero counts above apply only to sites with a comparable server target.
 
 ## Further work
 
@@ -136,9 +150,7 @@ comparison uses the same 150,843 baseline positions for both columns.
 - At 448 in that file, `top.info()` had no syntax caller edge to `Header::info`.
   Unknown receiver types should remain unresolved until there is enough evidence.
   Receiver calls accounted for 2,360 of the 2,860 missing baseline sites.
-- The remaining external collision is `Sources::new()` at `src/ui/pulls/tree.rs`
-  60. This alias means `BTreeMap`, but syntax selected the hover worker's unrelated
-  `Sources` constructor. At `src/github/mod.rs` 154, `store.save` lost its false
+- At `src/github/mod.rs` 154, `store.save` lost its false
   recursive edge but still lacks the intended trait edge. A rejected guess can
   move a site from the wrong-target group to the missing group.
 - Nested source annotations with comments are conservatively skipped by #184.
@@ -166,7 +178,7 @@ and production callers omitted behind tests.
 The combined changes passed formatting, both workspace Clippy configurations
 with warnings denied, default and all-feature workspace tests, rustdoc with
 warnings denied and cargo-deny on Linux. The normal library suites reported
-1,089 and 1,107 passes respectively, with 17 ignored in each. The model suite
+1,098 and 1,116 passes respectively, with 17 ignored in each. The model suite
 passed 45 tests. Four normally ignored PR analysis integration tests were also
 run with the real analyzer and passed. These included dependency method results,
 an offline missing dependency, cleanup and a PR differing from the checkout.
