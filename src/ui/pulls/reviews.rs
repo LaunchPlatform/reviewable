@@ -185,7 +185,10 @@ impl Review {
                 self.errors.insert(comment.id.clone(), error);
             }
         }
-        self.attribution = previous.attribution;
+        // Adding the first pending comment gives the current draft its first ID.
+        if previous.id.is_none() || previous.id == self.id {
+            self.attribution = previous.attribution;
+        }
         self.error = previous.error.take();
     }
 

@@ -217,6 +217,28 @@ fn attribution_is_optional_per_review_and_never_counts_as_feedback() {
 }
 
 #[test]
+fn a_replaced_pending_review_does_not_inherit_a_one_time_opt_in() {
+    let mut state = State::sample();
+    state.sync_pull_settings(&crate::settings::UserSettings {
+        review_attribution: false,
+        ..Default::default()
+    });
+    let mut old = super::Review {
+        id: Some("old".into()),
+        attribution: Some(true),
+        ..Default::default()
+    };
+    for id in [None, Some("replacement".into())] {
+        let mut next = super::Review {
+            id,
+            ..Default::default()
+        };
+        next.restore_edits(&mut old);
+        assert!(!state.includes_attribution(&next));
+    }
+}
+
+#[test]
 fn failed_verdict_preserves_content_for_retry_then_refreshes() {
     let (api, calls) = fixture(vec![
         snapshot(&[pending()]),

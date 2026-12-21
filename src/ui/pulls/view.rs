@@ -1237,14 +1237,16 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
         pending_comments(ui, s, review, event);
         ui.add_enabled_ui(!sending, |ui| {
             let mut summary = review.summary.clone();
-            if ui
-                .add(
-                    egui::TextEdit::multiline(&mut summary)
-                        .id_salt(("verdict-body", s.number()))
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Leave a review summary…"),
-                )
+            let editor = egui::TextEdit::multiline(&mut summary)
+                .id_salt(("verdict-body", s.number()))
+                .desired_rows(2)
+                .desired_width(f32::INFINITY)
+                .hint_text("Leave a review summary…");
+            if egui::ScrollArea::vertical()
+                .id_salt(("verdict-scroll", s.number()))
+                .max_height(120.)
+                .show(ui, |ui| ui.add(editor))
+                .inner
                 .changed()
             {
                 *event = Some(Event::Summary(summary));
@@ -3113,8 +3115,9 @@ mod tests {
     }
 
     #[test]
-    fn review_footer_can_be_disabled_from_the_composer() {
-        let mut state = State::review_sample();
+    fn review_footer_can_be_disabled_below_a_long_summary() {
+        let mut state = State::sample();
+        state.details.as_mut().unwrap().review.summary = "Feedback\n".repeat(100);
         state.tab = super::Tab::Review;
         assert_eq!(
             click_text(|ui| page(ui, &state), "Reviewed with"),
