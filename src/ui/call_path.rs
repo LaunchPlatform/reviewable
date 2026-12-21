@@ -2030,6 +2030,44 @@ mod tests {
     }
 
     #[test]
+    fn call_path_test_grandparents_do_not_hide_a_production_caller() {
+        let temp = crate::test_support::TempDir::new("filtered-callers");
+        temp.write(
+            "lib.rs",
+            "
+fn leaf() {}
+fn middle() { leaf(); }
+#[test] fn a() { middle(); }
+#[test] fn b() { middle(); }
+#[test] fn c() { middle(); }
+fn visible() { middle(); }",
+        );
+        let index = crate::symbols::index_repo(&temp);
+        let path = index.textual_call_path("leaf");
+        assert!(path.truncated);
+        let view = super::CallPathView::new(path, &index);
+        assert!(
+            view.production
+                .nodes
+                .iter()
+                .any(|node| node.name == "visible")
+        );
+        assert!(view.production.nodes.iter().all(|node| !node.test));
+    }
+
+    #[test]
+    fn call_path_keeps_distinct_same_line_callers() {
+        let temp = crate::test_support::TempDir::new("same-line");
+        temp.write("lib.rs", "fn leaf(){} mod a {pub fn run(){crate::leaf();}} mod b {pub fn run(){crate::a::run();}}");
+        let index = crate::symbols::index_repo(&temp);
+        let path = index.textual_call_path("leaf");
+        assert_eq!(path.chains.len(), 1);
+        let chain = &path.chains[0];
+        assert_eq!(chain.len(), 3);
+        assert_ne!(chain[0].address, chain[1].address);
+    }
+
+    #[test]
     fn test_callers_are_marked_and_hidden_until_requested() {
         let temp = crate::test_support::TempDir::new("test-callers");
         std::fs::write(
