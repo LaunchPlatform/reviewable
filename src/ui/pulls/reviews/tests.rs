@@ -208,7 +208,7 @@ fn attribution_is_optional_per_review_and_never_counts_as_feedback() {
     state.handle(Event::SetAttribution(false), &ctx, root);
     assert_eq!(body(&state), "Looks good");
     state.sync_pull_settings(&crate::settings::UserSettings {
-        review_attribution: false,
+        review_attribution: crate::settings::ReviewAttribution::Omit,
         ..Default::default()
     });
     state.handle(Event::SetAttribution(true), &ctx, root);
@@ -220,7 +220,7 @@ fn attribution_is_optional_per_review_and_never_counts_as_feedback() {
 fn a_replaced_pending_review_does_not_inherit_a_one_time_opt_in() {
     let mut state = State::sample();
     state.sync_pull_settings(&crate::settings::UserSettings {
-        review_attribution: false,
+        review_attribution: crate::settings::ReviewAttribution::Omit,
         ..Default::default()
     });
     let mut old = super::Review {

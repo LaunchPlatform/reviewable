@@ -271,7 +271,7 @@ pub(super) struct State {
     review_stage: reviews::Stage,
     confirm: bool,
     file_comments: file_comment::Policy,
-    omit_review_attribution: bool,
+    review_attribution: crate::settings::ReviewAttribution,
     defaults: MergeDefaults,
     pub(super) checkout: Option<Checkout>,
     pub(super) refreshed_branches: Option<crate::git::BranchCatalog>,
@@ -1234,7 +1234,7 @@ impl State {
     }
 
     pub(super) fn sync_pull_settings(&mut self, settings: &crate::settings::UserSettings) {
-        self.omit_review_attribution = !settings.review_attribution;
+        self.review_attribution = settings.review_attribution;
         self.file_comments = if settings.review_file_comments {
             file_comment::Policy::Quote
         } else {
@@ -1524,7 +1524,7 @@ impl State {
             | Event::DeleteInline(_)
             | Event::ToggleThread(_) => self.send_review(ctx, &event),
             Event::Summary(_) | Event::SetVerdict(_) | Event::SetAttribution(_) => {
-                self.edit_review(event)
+                self.edit_review(event);
             }
             Event::AllowRepoImages
             | Event::LeaveReview
@@ -1727,6 +1727,17 @@ impl State {
             ..Pull::default()
         })
         .collect();
+        state
+    }
+
+    #[cfg(feature = "storybook")]
+    pub(super) fn own_review_sample() -> Self {
+        let mut state = Self::sample();
+        state.tab = Tab::Review;
+        if let Some(d) = &mut state.details {
+            d.review.own_pr = true;
+            d.review.summary = "I added a test for Shift+Tab and updated the shortcut list.".into();
+        }
         state
     }
 

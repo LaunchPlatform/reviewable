@@ -1236,43 +1236,60 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
         });
         pending_comments(ui, s, review, event);
         ui.add_enabled_ui(!sending, |ui| {
-            let mut summary = review.summary.clone();
-            let editor = egui::TextEdit::multiline(&mut summary)
-                .id_salt(("verdict-body", s.number()))
-                .desired_rows(2)
-                .desired_width(f32::INFINITY)
-                .hint_text("Leave a review summary…");
-            if egui::ScrollArea::vertical()
-                .id_salt(("verdict-scroll", s.number()))
-                .max_height(120.)
-                .show(ui, |ui| ui.add(editor))
-                .inner
-                .changed()
+            let mut field = Frame::new()
+                .fill(ui.visuals().text_edit_bg_color())
+                .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                .corner_radius(6)
+                .inner_margin(8)
+                .begin(ui);
             {
-                *event = Some(Event::Summary(summary));
-            }
-            ui.horizontal_wrapped(|ui| {
-                let mut include = s.includes_attribution(review);
-                if ui
-                    .checkbox(&mut include, "Reviewed with")
-                    .on_hover_text("Include this footer in this review only")
-                    .changed()
-                {
-                    *event = Some(Event::SetAttribution(include));
+                let ui = &mut field.content_ui;
+                let mut summary = review.summary.clone();
+                let editor = egui::TextEdit::multiline(&mut summary)
+                    .id_salt(("verdict-body", s.number()))
+                    .frame(Frame::NONE)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Leave a review summary…");
+                let input = ScrollArea::vertical()
+                    .id_salt(("verdict-scroll", s.number()))
+                    .max_height(120.)
+                    .show(ui, |ui| ui.add(editor))
+                    .inner;
+                if input.changed() {
+                    *event = Some(Event::Summary(summary));
                 }
-                ui.hyperlink_to("Reviewable", env!("CARGO_PKG_REPOSITORY"));
-            });
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    let mut include = s.includes_attribution(review);
+                    if ui
+                        .checkbox(&mut include, "Reviewed with")
+                        .on_hover_text("Include this footer in this review only")
+                        .changed()
+                    {
+                        *event = Some(Event::SetAttribution(include));
+                    }
+                    ui.hyperlink_to("Reviewable", env!("CARGO_PKG_REPOSITORY"));
+                });
+                if input.has_focus() {
+                    field.frame.stroke = ui.visuals().selection.stroke;
+                }
+            }
+            field.end(ui);
+            ui.add_space(4.);
             ui.horizontal_wrapped(|ui| {
+                ui.strong("Review type");
                 for (choice, label) in [
                     (Verdict::Comment, "Comment"),
                     (Verdict::Approve, "Approve"),
                     (Verdict::RequestChanges, "Request changes"),
                 ] {
-                    if review.own_pr && choice != Verdict::Comment {
-                        continue;
-                    }
+                    let enabled = !review.own_pr || choice == Verdict::Comment;
                     if ui
-                        .selectable_label(review.verdict == choice, label)
+                        .add_enabled(
+                            enabled,
+                            egui::RadioButton::new(review.verdict == choice, label),
+                        )
                         .clicked()
                     {
                         *event = Some(Event::SetVerdict(choice));
@@ -1281,7 +1298,7 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
             });
         });
         if review.own_pr {
-            ui.weak("You can only leave a comment on your own pull request.");
+            ui.weak("GitHub only allows comments on your own pull request.");
         }
         if let Some(message) = &review.error {
             ui.colored_label(ui.visuals().error_fg_color, message);
@@ -3112,6 +3129,39 @@ mod tests {
         assert!(view.split);
         assert_eq!(view.path, "src/nav.rs");
         assert_eq!((view.highlight_side, view.line), (Some(0), 1));
+    }
+
+    #[test]
+    fn review_footer_is_inside_the_summary_field() {
+        use egui::Shape;
+        let mut state = State::sample();
+        state.tab = super::Tab::Review;
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let fill = egui::Color32::from_rgb(21, 43, 65);
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.visuals_mut().text_edit_bg_color = Some(fill);
+            page(ui, &state);
+        });
+        output.textures_delta.clear();
+        let center = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.rect.center().to_vec2())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let summary = center("Leave a review summary…");
+        let footer = center("Reviewed with");
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Rect(r) if r.fill == fill && r.rect.contains(summary) && r.rect.contains(footer)
+        )), "the summary and footer must share one input background");
+        output.drop_without_applying_deltas();
     }
 
     #[test]

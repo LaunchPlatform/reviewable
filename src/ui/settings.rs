@@ -7,6 +7,7 @@ use crate::settings::MAX_CODE_SIZE;
 use crate::settings::MAX_INTERFACE_SIZE;
 use crate::settings::MIN_CODE_SIZE;
 use crate::settings::MIN_INTERFACE_SIZE;
+use crate::settings::ReviewAttribution;
 use crate::settings::ThemeChoice;
 use crate::settings::UserSettings;
 use crate::settings::ZenHud;
@@ -22,7 +23,7 @@ pub(in crate::ui) enum SettingsEvent {
     CodeFont(String),
     ZenHud(ZenHud),
     ReviewFileComments(bool),
-    ReviewAttribution(bool),
+    ReviewAttribution(ReviewAttribution),
     DeleteBranchAfterMerge(bool),
     DeleteLocalBranch(bool),
     RevokeAuthor(usize),
@@ -248,7 +249,7 @@ fn pull_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<Se
         "Pull requests",
         "You can override the defaults for each review or merge.",
     );
-    let mut attribution = settings.review_attribution;
+    let mut attribution = settings.review_attribution == ReviewAttribution::Include;
     if ui
         .checkbox(
             &mut attribution,
@@ -256,7 +257,11 @@ fn pull_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<Se
         )
         .changed()
     {
-        events.push(SettingsEvent::ReviewAttribution(attribution));
+        events.push(SettingsEvent::ReviewAttribution(if attribution {
+            ReviewAttribution::Include
+        } else {
+            ReviewAttribution::Omit
+        }));
     }
     ui.weak("The footer links to Reviewable on GitHub.");
     ui.add_space(8.0);

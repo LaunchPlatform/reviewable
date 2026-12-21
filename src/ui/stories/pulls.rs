@@ -62,6 +62,11 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: "Pull requests",
+            name: "Review your own pull request",
+            make: || Box::new(Fixture(State::own_review_sample(), Layout::Page)),
+        },
+        Story {
+            group: "Pull requests",
             name: "Pending GitHub review",
             make: || Box::new(Fixture(State::review_sample(), Layout::Workspace)),
         },

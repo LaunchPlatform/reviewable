@@ -96,15 +96,24 @@ pub(crate) struct ImageRepo {
     pub id: String,
 }
 
+/// Default footer for GitHub reviews.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReviewAttribution {
+    #[default]
+    Include,
+    Omit,
+}
+
 /// Preferences written to `settings.json`.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct UserSettings {
     #[serde(default)]
     pub(crate) delete_branch_after_merge: bool,
-    #[serde(default = "default_enabled")]
+    #[serde(default = "default_file_comments")]
     pub(crate) review_file_comments: bool,
-    #[serde(default = "default_enabled")]
-    pub(crate) review_attribution: bool,
+    #[serde(default)]
+    pub(crate) review_attribution: ReviewAttribution,
     #[serde(default)]
     pub(crate) delete_local_branch: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -127,7 +136,7 @@ pub(crate) struct UserSettings {
     pub(crate) zen_hud: ZenHud,
 }
 
-fn default_enabled() -> bool {
+fn default_file_comments() -> bool {
     true
 }
 
@@ -156,8 +165,8 @@ impl Default for UserSettings {
         Self {
             image_repos: Vec::new(),
             trusted_pr_authors: Vec::new(),
-            review_file_comments: default_enabled(),
-            review_attribution: default_enabled(),
+            review_file_comments: default_file_comments(),
+            review_attribution: ReviewAttribution::default(),
             delete_branch_after_merge: false,
             delete_local_branch: false,
             theme: ThemeChoice::Dark,
@@ -658,7 +667,10 @@ mod tests {
         assert_eq!(settings.theme, ThemeChoice::Light);
         assert_eq!(settings.zen_hud, ZenHud::Hidden);
         assert!(settings.review_file_comments);
-        assert!(settings.review_attribution);
+        assert_eq!(
+            settings.review_attribution,
+            super::ReviewAttribution::Include
+        );
         assert!(!settings.delete_branch_after_merge && !settings.delete_local_branch);
         assert_eq!(
             settings.interface_size,
@@ -732,7 +744,7 @@ mod tests {
             code_font: "jetbrains-mono".to_owned(),
             zen_hud: ZenHud::Hidden,
             review_file_comments: false,
-            review_attribution: false,
+            review_attribution: super::ReviewAttribution::Omit,
             delete_branch_after_merge: true,
             delete_local_branch: true,
             ..UserSettings::default()
