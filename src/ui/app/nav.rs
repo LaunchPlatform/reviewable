@@ -1187,9 +1187,11 @@ impl crate::ui::ReviewApp {
     pub(super) fn apply_nav_key(&mut self, key: NavKey, now: f64) {
         if self.pull_navigation() {
             self.nav.reveal_at(now);
+            let from = self.pulls.wheel_row();
             if let Some(event) = self.pulls.zen_at(Some(key), now) {
                 self.apply(Cmd::PullRequest(event));
             }
+            self.pulls.finish_wheel_step(from, key, now);
             return;
         }
         let Some(snap) = OwnedNavSnapshot::from_app(self) else {

@@ -1,8 +1,60 @@
 //! The PR and commit lists share a Zen level. Opening either leads to its changes.
 use super::{CommitClick, Event, Failure, NavKey, State, Tab};
-use crate::ui::nav::{NavMapModel, NavNodeLabel, StackedViewTab, ViewStack};
+use crate::ui::nav::{NavMapModel, NavMotion, NavNodeLabel, StackedViewTab, ViewStack};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum List {
+    Pulls,
+    Commits(u64),
+    Hunks(u64),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::ui) struct WheelRow {
+    list: List,
+    index: usize,
+}
+
+#[derive(Default)]
+pub(super) struct Wheel {
+    destination: Option<WheelRow>,
+    motion: NavMotion,
+}
 
 impl State {
+    pub(in crate::ui) fn wheel_row(&self) -> Option<WheelRow> {
+        let number = self.current()?.number;
+        let (list, index) = if self.file.is_some() {
+            (List::Hunks(number), self.hunk?)
+        } else if self.tab == Tab::Commits {
+            (List::Commits(number), self.cursor)
+        } else {
+            (List::Pulls, self.selected?)
+        };
+        Some(WheelRow { list, index })
+    }
+
+    // A command can be rejected, or open a different file and reset the diff viewer.
+    // Only animate a row change that actually happened on this list.
+    pub(in crate::ui) fn finish_wheel_step(
+        &mut self,
+        from: Option<WheelRow>,
+        key: NavKey,
+        now: f64,
+    ) {
+        let to = self.wheel_row();
+        if self.wheel.destination != from || !matches!(key, NavKey::J | NavKey::K) {
+            self.wheel = Wheel::default();
+        }
+        if let (Some(old), Some(new)) = (from, to)
+            && old.list == new.list
+            && old.index != new.index
+        {
+            self.wheel.destination = to;
+            self.wheel.motion.step(key, now);
+        }
+    }
+
     fn open_neighbor(&self, key: NavKey) -> Option<Event> {
         let mut rows = self.filtered_pulls().map(|(i, _)| i);
         let index = match key {
@@ -203,7 +255,11 @@ impl State {
             wheel_boundaries: vec![],
             overflow: crate::ui::nav::MapOverflow::default(),
             notice: None,
-            transition: None,
+            transition: if self.wheel.destination == self.wheel_row() {
+                self.wheel.motion.transition_view(now)
+            } else {
+                None
+            },
             key_flash: None,
         })
     }

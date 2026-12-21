@@ -243,6 +243,7 @@ pub(super) struct State {
     anchor: Option<usize>,
     file: Option<usize>,
     hunk: Option<usize>,
+    wheel: navigation::Wheel,
     viewer: std::cell::RefCell<super::text_view::PatchState>,
     tab: Tab,
     worker: Option<Worker<Result<Response, Failure>>>,
@@ -1893,6 +1894,80 @@ mod tests {
             Path::new("."),
         );
         assert_eq!(s.cursor, 1);
+    }
+
+    fn wheel_app() -> crate::ui::ReviewApp {
+        use crate::ui::{ReviewApp, SideTab, fixtures};
+        let mut app = ReviewApp::new(None);
+        app.side_tab = SideTab::Pulls;
+        app.pulls = State::sample();
+        let _ = app.repaint_ctx.set(egui::Context::default());
+        app.session = Some(fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "local",
+        ));
+        app.nav_mode = crate::ui::NavMode::Zen;
+        app
+    }
+
+    #[test]
+    fn zen_pull_wheel_rolls_on_taps_and_tracks_repeats() {
+        use crate::ui::Cmd;
+        let mut app = wheel_app();
+        app.pulls.tab = Tab::Commits;
+        let mut press = |key, now| {
+            app.frame_time = now;
+            app.apply(Cmd::NavKey(key));
+            app.pulls.map(egui::Rect::ZERO, 1., now + 0.04).unwrap()
+        };
+        let first = press(NavKey::J, 1.);
+        assert!(first.current.title.contains("Continue across files"));
+        let motion = first.transition.expect("a tap starts the wheel");
+        assert!((0.13..0.15).contains(&motion.progress));
+        let repeat = press(NavKey::J, 1.1);
+        assert!(repeat.current.title.contains("Highlight the active hunk"));
+        assert!(repeat.transition.is_none());
+        let back = press(NavKey::K, 2.);
+        assert!(back.current.title.contains("Continue across files"));
+        assert_ne!(back.transition.unwrap().kind, motion.kind);
+        assert!(
+            app.pulls
+                .map(egui::Rect::ZERO, 1., 2.3)
+                .unwrap()
+                .transition
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn zen_pull_wheel_moves_across_files_and_stops_at_the_edge() {
+        use crate::ui::Cmd;
+        let mut app = wheel_app();
+        app.pulls.select_file(0);
+        for (now, index) in [(1., 1), (2., 2), (3., 3)] {
+            app.frame_time = now;
+            app.apply(Cmd::NavKey(NavKey::J));
+            assert_eq!(app.pulls.hunk, Some(index));
+            assert!(
+                app.pulls
+                    .map(egui::Rect::ZERO, 1., now)
+                    .unwrap()
+                    .transition
+                    .is_some()
+            );
+        }
+        app.frame_time = 4.;
+        app.apply(Cmd::NavKey(NavKey::J));
+        assert_eq!(app.pulls.hunk, Some(3));
+        assert!(
+            app.pulls
+                .map(egui::Rect::ZERO, 1., 4.)
+                .unwrap()
+                .transition
+                .is_none()
+        );
     }
 
     #[test]

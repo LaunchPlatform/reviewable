@@ -26,6 +26,7 @@ pub(in crate::ui) use state::NavHover;
 pub(in crate::ui) use state::NavKey;
 pub(in crate::ui) use state::NavLevel;
 pub(in crate::ui) use state::NavMapModel;
+pub(in crate::ui) use state::NavMotion;
 pub(in crate::ui) use state::NavNodeLabel;
 pub(in crate::ui) use state::NavState;
 #[cfg(feature = "storybook")]
