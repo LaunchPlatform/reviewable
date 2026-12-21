@@ -431,7 +431,7 @@ mod tests {
     fn rust_hover_infers_dependency_method_results() {
         let files = tree::Sources::from([
             ("Cargo.toml".into(), "[package]\nname = 'hover_sample'\nversion = '0.1.0'\nedition = '2024'\n[dependencies]\negui = '0.37'\n".into()),
-            ("src/lib.rs".into(), "pub fn show(ui: &egui::Ui) {\n    let ctx = ui.ctx();\n    let pointer = ctx.input(|input| input.pointer.hover_pos());\n}".into()),
+            ("src/lib.rs".into(), "pub fn show(ui: &egui::Ui) {\n    let ctx = ui.ctx();\n    let pointer = ctx.input(|input| input.pointer.hover_pos());\n}\nfn open_documents(files: &[(String, String)]) {\n    for (file, text) in files { drop(file); }\n}".into()),
         ]);
         let cancel = AtomicBool::default();
         let oid = "a".repeat(40);
@@ -444,10 +444,14 @@ mod tests {
         let local = tempfile::tempdir().unwrap();
         let resolved = analyze(Arc::new(index), &files, local.path(), &oid, &cancel).unwrap();
         let client = resolved.rust_hover.as_ref().unwrap();
-        for (line, expected) in [(1, "let ctx: &Context"), (2, "let pointer: Option<Pos2>")] {
+        for (line, column, expected, name) in [
+            (1, 8, "let ctx: &Context", "Context"),
+            (2, 8, "let pointer: Option<Pos2>", "Pos2"),
+            (5, 9, "let file: &String", "String"),
+        ] {
             let (tx, rx) = std::sync::mpsc::channel();
             let ticket = client
-                .request("src/lib.rs", line, 8, move || {
+                .request("src/lib.rs", line, column, move || {
                     let _ = tx.send(());
                 })
                 .unwrap();
@@ -455,8 +459,9 @@ mod tests {
             assert_eq!(ticket.text(), Some(expected));
             let info = ticket.info().unwrap();
             assert!(
-                info.targets.iter().any(|t| t.external.is_some()
-                    && t.name == if line == 1 { "Context" } else { "Pos2" })
+                info.targets
+                    .iter()
+                    .any(|t| t.external.is_some() && t.name == name)
             );
         }
     }

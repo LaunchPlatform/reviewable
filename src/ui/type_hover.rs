@@ -11,6 +11,7 @@ const DELAY: Duration = Duration::from_millis(200);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Hidden,
+    Unavailable,
     Loading,
     Signature,
     Linked,
@@ -139,6 +140,11 @@ pub(super) fn update<'a>(
 }
 
 impl Pending {
+    pub(super) fn retry(&mut self) {
+        self.ticket = None;
+        self.visible = Stage::Loading;
+    }
+
     fn reply(&mut self, ctx: &egui::Context, hover: Option<&Hover>) -> Option<(Header<'_>, bool)> {
         let ticket = self.ticket.as_ref()?;
         if self.jump {
@@ -147,7 +153,7 @@ impl Pending {
             }
             return ticket.info().map(|info| (Header::Ready(info), true));
         }
-        // Keep existing hit targets steady while the pointer is on the bar.
+        // An in-flight click must keep its original hit target through release.
         let over_bar = hover?.bar.is_some_and(|bar| {
             ctx.input(|i| {
                 i.pointer
@@ -155,22 +161,20 @@ impl Pending {
                     .is_some_and(|pos| bar.contains(pos))
             })
         });
-        if !over_bar
-            || (self.visible == Stage::Loading
-                && !ctx.input(|i| i.pointer.primary_down() || i.pointer.primary_released()))
-        {
+        if !over_bar || !ctx.input(|i| i.pointer.primary_down() || i.pointer.primary_released()) {
             self.visible = if ticket.info().is_some() {
                 Stage::Linked
             } else if ticket.preview().is_some() {
                 Stage::Signature
-            } else if !ticket.complete() {
-                Stage::Loading
+            } else if ticket.complete() {
+                Stage::Unavailable
             } else {
-                Stage::Hidden
+                Stage::Loading
             };
         }
         let info = match self.visible {
             Stage::Hidden => return None,
+            Stage::Unavailable => return Some((Header::Unavailable, false)),
             Stage::Loading => return Some((Header::Loading, false)),
             Stage::Signature => ticket.preview()?,
             Stage::Linked => ticket.info()?,
@@ -463,7 +467,8 @@ mod tests {
                         Some(hover),
                         signature.map(|(s, _)| s),
                         &mut cmds,
-                    );
+                    )
+                    .map(|report| report.rect);
                 },
             )
             .drop_without_applying_deltas();

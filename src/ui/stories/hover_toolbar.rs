@@ -13,6 +13,11 @@ pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
             group: GROUP,
+            name: "Type unavailable",
+            make: || Box::new(Fixture::new(Placement::Unavailable)),
+        },
+        Story {
+            group: GROUP,
             name: "Analyzing project",
             make: || Box::new(Fixture::new(Placement::Analyzing)),
         },
@@ -46,6 +51,7 @@ pub(super) fn stories() -> Vec<Story> {
 
 #[derive(Clone, Copy)]
 enum Placement {
+    Unavailable,
     Analyzing,
     Loading,
     Inline,
@@ -146,10 +152,14 @@ impl StoryState for Fixture {
             });
         let status = match self.placement {
             Placement::Analyzing => Some(Header::Analyzing),
+            Placement::Unavailable => Some(Header::Unavailable),
             Placement::Loading => Some(Header::Loading),
             _ => info.as_ref().map(Header::Ready),
         };
         let report = crate::ui::hover_toolbar::show(ui, &props, status);
+        if report.event == Some(HoverToolbarEvent::Retry) {
+            self.placement = Placement::Typed;
+        }
         if report.event == Some(HoverToolbarEvent::CallPath) {
             self.clicks += 1;
         }

@@ -85,13 +85,13 @@ pub(in crate::ui) fn minimap(
     });
 }
 
-/// Draws the toolbar for an open hover and returns its rect for the next frame.
+/// Route navigation commands and return the report for local hover state.
 pub(in crate::ui) fn hover_toolbar(
     ui: &egui::Ui,
     hover: Option<&Hover>,
     signature: Option<crate::ui::hover_toolbar::Header<'_>>,
     cmds: &mut Vec<Cmd>,
-) -> Option<egui::Rect> {
+) -> Option<crate::ui::hover_toolbar::HoverToolbarReport> {
     let hover = hover?;
     let props = HoverToolbarProps {
         token: hover.token,
@@ -131,9 +131,9 @@ pub(in crate::ui) fn hover_toolbar(
             role: hover.role,
             explain: hover.explain,
         }),
-        None => {}
+        Some(HoverToolbarEvent::Retry) | None => {}
     }
-    Some(report.rect)
+    Some(report)
 }
 
 /// Draws the open folder picker. Its listing is loaded on a background thread.

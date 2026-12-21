@@ -169,11 +169,19 @@ fn query(
             contents["value"].as_str().and_then(module_path),
         ))
     };
-    // A newly loaded workspace can briefly give an empty response even for
-    // a primitive binding. Retry once while this generation is still active.
+    // A cold workspace can briefly return no hover even for a primitive.
+    // drain() returns after a single quiet poll, so use an explicit deadline.
+    // Do not retry a full timeout or hold up a newer hover.
+    let started = std::time::Instant::now();
     let (text, module) = read(conn).or_else(|| {
-        if req.cancel.load(Ordering::Relaxed) || !conn.drain(Duration::from_millis(100)) {
+        if started.elapsed() >= Duration::from_secs(30) {
             return None;
+        }
+        let retry_at = std::time::Instant::now() + Duration::from_millis(350);
+        while std::time::Instant::now() < retry_at {
+            if req.cancel.load(Ordering::Relaxed) || !conn.drain(Duration::from_millis(40)) {
+                return None;
+            }
         }
         read(conn)
     })?;
@@ -290,7 +298,9 @@ pub(crate) fn fixture() -> (Arc<Client>, impl Fn(&str) -> (String, u32, u32)) {
     let (tx, rx) = mpsc::sync_channel(2);
     let reply = move |text: &str| {
         let req: Request = rx.try_recv().unwrap();
-        req.result.set(Some(text.into())).unwrap();
+        req.result
+            .set((!text.is_empty()).then(|| text.into()))
+            .unwrap();
         (req.wake)();
         (req.file, req.line, req.column)
     };

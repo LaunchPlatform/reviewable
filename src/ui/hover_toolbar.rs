@@ -27,6 +27,7 @@ pub(in crate::ui) struct HoverToolbarProps {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum HoverToolbarEvent {
+    Retry,
     TypeDefinition(usize),
     CallPath,
     References,
@@ -42,6 +43,7 @@ pub(in crate::ui) struct HoverToolbarReport {
 #[derive(Clone, Copy)]
 pub(in crate::ui) enum Header<'a> {
     Analyzing,
+    Unavailable,
     Loading,
     Ready(&'a crate::analysis::hover::Info),
 }
@@ -56,6 +58,9 @@ impl<'a> Header<'a> {
     }
 }
 
+const UNAVAILABLE_HINT: &str =
+    "Check rust-src and project dependencies if type inference keeps failing.";
+
 pub(in crate::ui) fn show(
     ui: &egui::Ui,
     props: &HoverToolbarProps,
@@ -64,6 +69,13 @@ pub(in crate::ui) fn show(
     let ctx = ui.ctx();
     let pointer = ctx.input(|input| input.pointer.hover_pos());
     let (pos, pivot) = toolbar_pose(props.token, ctx.viewport_rect(), props.previous, pointer);
+    let type_action = match signature {
+        Some(Header::Unavailable) => Some(HoverToolbarEvent::Retry),
+        Some(Header::Ready(info)) if info.targets.first().is_some_and(|t| t.primary) => {
+            Some(HoverToolbarEvent::TypeDefinition(0))
+        }
+        _ => None,
+    };
     let mut event = None;
     let shown = egui::Area::new(ui.make_persistent_id("hover-toolbar"))
         .order(egui::Order::Foreground)
@@ -72,16 +84,24 @@ pub(in crate::ui) fn show(
         .movable(false)
         .interactable(true)
         .show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                let links = signature
-                    .and_then(Header::info)
-                    .is_some_and(|info| info.targets.first().is_some_and(|t| t.primary));
-                let actions = links || !props.offer.is_empty();
+            let frame = egui::Frame::popup(ui.style());
+            frame.show(ui, |ui| {
+                let actions = type_action.is_some() || !props.offer.is_empty();
                 let mut divider = None;
                 // The previous frame's area width may have held only one action.
                 // Size against the viewport, independently of that cached width.
                 let width = (ctx.viewport_rect().width() - 32.).max(80.);
                 ui.set_max_width(width.min(520.));
+                // Keep the pointer inside when a shorter reply replaces the
+                // status row or the Retry action disappears.
+                if let Some(bar) = props
+                    .previous
+                    .filter(|r| pointer.is_some_and(|p| r.contains(p)))
+                {
+                    ui.set_min_size(
+                        bar.size().min(ctx.viewport_rect().size()) - frame.total_margin().sum(),
+                    );
+                }
                 if let Some(top) = signature {
                     match top {
                         Header::Ready(info) => {
@@ -92,6 +112,9 @@ pub(in crate::ui) fn show(
                                         .truncate(),
                                 );
                             }
+                        }
+                        Header::Unavailable => {
+                            ui.weak("Type unavailable").on_hover_text(UNAVAILABLE_HINT);
                         }
                         Header::Loading => status(ui, "Inferring type…"),
                         Header::Analyzing => status(
@@ -106,12 +129,7 @@ pub(in crate::ui) fn show(
                     }
                 }
                 if actions {
-                    let row = action_row(
-                        ui,
-                        props.offer,
-                        links.then_some(HoverToolbarEvent::TypeDefinition(0)),
-                        width,
-                    );
+                    let row = action_row(ui, props.offer, type_action, width);
                     event = event.or(row);
                 }
                 if let Some(y) = divider {
@@ -155,7 +173,11 @@ fn action_row(
             "arrow-square-out",
             "Definition",
         ),
-        (ty, "brackets-angle", "Type definition"),
+        if ty == Some(HoverToolbarEvent::Retry) {
+            (ty, "arrow-clockwise", "Retry")
+        } else {
+            (ty, "brackets-angle", "Type definition")
+        },
     ];
     let font = egui::TextStyle::Button.resolve(ui.style());
     let spacing = ui.spacing();

@@ -689,7 +689,16 @@ pub(super) fn update_hover_toolbar(
     } else {
         events::hover_toolbar(ui, current.as_ref(), signature, cmds)
     };
-    *current = super::text_view::finish_hover(current.take(), pointer, toolbar, scroll);
+    if toolbar
+        .as_ref()
+        .is_some_and(|r| r.event == Some(super::hover_toolbar::HoverToolbarEvent::Retry))
+        && let Some(pending) = &mut code.type_hover
+    {
+        pending.retry();
+        ui.ctx().request_repaint();
+    }
+    *current =
+        super::text_view::finish_hover(current.take(), pointer, toolbar.map(|r| r.rect), scroll);
     if let Some(hover) = current.as_ref() {
         let state = if hover.offer.is_empty() {
             super::text_view::ToolbarState::Closed
