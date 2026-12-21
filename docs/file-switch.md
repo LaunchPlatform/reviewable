@@ -44,3 +44,9 @@ REVIEWABLE_BENCH_REUSE=1 /usr/bin/time -v TEST_BINARY rust_revision_memory --ign
 ```
 
 The latency test times the second parse (including the edit and tree clone), compares spans against an independent parse outside the timed section and reports five-sample medians. The rename row measures the incremental primitive. Actual identical review sides skip the second paint job. The memory test retains two trees in a fresh process. It does not measure the rest of the GUI.
+
+## Adaptive preparation
+
+The four-document target window and 80 ms hover dwell are unchanged. The diff worker delivers text as soon as it can. A separate low-priority slot warms one installed document in target order and checks memory before doing any parsing. Document ids scope the completion list and abandoned workers lose their response channels. A second selection within 160 ms pauses syntax speculation until 160 ms after the last selection. On systems reporting at most two logical CPUs, only diffs are prefetched. These thresholds are policy choices, not measured optima.
+
+Speculative parsing bypasses the normal foreground parse mutex. Complete immutable results can race to fill the same cache entry. Grammar compilation and queued writes also run outside shared initialization gates. This can duplicate CPU work on a race. Compare `syntax-prefetch-finished` and `syntax-prefetch-cancelled` separately from document preparation.

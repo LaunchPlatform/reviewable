@@ -74,15 +74,19 @@ fn highlight_queries(lang: &dyn reviewable_model::Language) -> Arc<[Query]> {
             .entry(lang.id())
             .or_default(),
     );
-    // One compilation per grammar, without blocking unrelated grammars.
-    Arc::clone(slot.get_or_init(|| {
+    // Never hold an initialization gate while a speculative job compiles.
+    if let Some(queries) = slot.get() {
+        return Arc::clone(queries);
+    }
+    let queries = {
         let grammar = lang.grammar();
         lang.highlight_query()
             .into_iter()
             .chain(lang.extra_highlight_queries().iter().copied())
             .filter_map(|source| Query::new(&grammar, source).ok())
             .collect()
-    }))
+    };
+    Arc::clone(slot.get_or_init(|| queries))
 }
 
 /// `None` means the view should stay plain text: unknown language, a file past

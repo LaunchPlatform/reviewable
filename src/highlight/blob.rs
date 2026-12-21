@@ -76,7 +76,13 @@ impl Blob {
             .and_then(|i| recent.remove(i))
             .unwrap_or(entry);
         recent.push_front(Arc::clone(&blob));
-        recent.truncate(12);
+        let evicted = if recent.len() > 12 {
+            recent.pop_back()
+        } else {
+            None
+        };
+        drop(recent);
+        drop(evicted);
         blob
     }
 
@@ -139,6 +145,15 @@ impl Blob {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
+        self.build_tree(lang, cancel, seed.as_ref())
+    }
+
+    fn build_tree(
+        &self,
+        lang: &dyn Language,
+        cancel: &AtomicBool,
+        seed: Option<&tree_sitter::Tree>,
+    ) -> Option<&tree_sitter::Tree> {
         let _timer = crate::timing::Stage::worker(if seed.is_some() {
             "parse-incremental"
         } else {
@@ -156,7 +171,7 @@ impl Blob {
         let options = tree_sitter::ParseOptions::new().progress_callback(&mut stop);
         let tree = parser.parse_with_options(
             &mut |i, _| self.text.as_bytes().get(i..).unwrap_or_default(),
-            seed.as_ref(),
+            seed,
             Some(options),
         )?;
         Some(self.tree.get_or_init(|| tree))
@@ -174,9 +189,33 @@ impl Blob {
         &self,
         path: &str,
         cancel: &AtomicBool,
-        mut publisher: Option<Publisher>,
+        publisher: Option<Publisher>,
         head: Option<&Self>,
     ) -> Option<Arc<Highlighted>> {
+        self.compute(path, cancel, publisher, |lang| {
+            self.parse_from(lang, cancel, head)
+        })
+    }
+
+    // Speculation may race a visible parse but cannot hold its parse lock.
+    pub(crate) fn prefetch(&self, path: &str, cancel: &AtomicBool) {
+        let _ = self.compute(path, cancel, None, |lang| {
+            self.tree
+                .get()
+                .or_else(|| self.build_tree(lang, cancel, None))
+        });
+    }
+
+    fn compute<'a>(
+        &'a self,
+        path: &str,
+        cancel: &AtomicBool,
+        mut publisher: Option<Publisher>,
+        parse: impl FnOnce(&dyn Language) -> Option<&'a tree_sitter::Tree>,
+    ) -> Option<Arc<Highlighted>> {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         let _timer = crate::timing::Stage::worker(if self.colors.get().is_some() {
             "colors-hit"
         } else {
@@ -186,6 +225,9 @@ impl Blob {
             return Some(hit);
         }
         let lang = for_highlight(Path::new(path))?;
+        if Some(lang.id()) != self.grammar {
+            return None;
+        }
         let disk = (self.retention == crate::git::review::Retention::Persistent)
             .then(Cache::project)
             .flatten()
@@ -194,7 +236,7 @@ impl Blob {
             let _hit = crate::timing::Stage::worker("colors-disk-hit");
             return self.colors.get_or_init(|| Some(Arc::new(hit))).clone();
         }
-        let tree = self.parse_from(lang, cancel, head)?;
+        let tree = parse(lang)?;
         let _query = crate::timing::Stage::worker("queries-and-spans");
         let mut progress = || {
             if cancel.load(Ordering::Relaxed) {
@@ -211,14 +253,12 @@ impl Blob {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        self.colors
-            .get_or_init(|| {
-                if let Some(p) = disk {
-                    queue_write(p, Arc::clone(&result));
-                }
-                Some(result)
-            })
-            .clone()
+        if self.colors.set(Some(Arc::clone(&result))).is_ok()
+            && let Some(p) = disk
+        {
+            queue_write(p, result);
+        }
+        self.ready()
     }
 
     pub(crate) fn scopes(&self, cancel: &AtomicBool) -> Option<Vec<Scope>> {
@@ -401,5 +441,17 @@ fn cancelled_small_parse_leaves_tree_uninitialized() {
     );
     let lang = for_highlight(Path::new("a.rs")).unwrap();
     assert!(blob.parse_tree(lang, &AtomicBool::new(true)).is_none());
+    assert!(blob.tree.get().is_none());
+}
+
+#[test]
+fn speculative_lookup_cannot_publish_another_grammar() {
+    let blob = Blob::new(
+        "file.rs",
+        "fn a() {}\n".into(),
+        crate::git::review::Retention::Session,
+    );
+    blob.prefetch("file.py", &AtomicBool::default());
+    assert!(blob.ready().is_none());
     assert!(blob.tree.get().is_none());
 }
