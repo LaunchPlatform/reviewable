@@ -578,6 +578,53 @@ mod tests {
         frame(ctx, state, vec![Event::PointerMoved(Pos2::ZERO)]);
     }
 
+    fn painted_rect(out: &egui::FullOutput, fill: egui::Color32) -> egui::Rect {
+        out.shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(r) if r.fill == fill => Some(r.rect),
+                _ => None,
+            })
+            .expect("painted rectangle")
+    }
+
+    #[test]
+    fn editing_a_lone_comment_does_not_reserve_an_empty_reply_row() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut root = crate::ui::fixtures::note("f", 73, 82, "One comment");
+        root.submitted = true;
+        root.edit_id = Some("root".into());
+        let mut state = ReviewUi {
+            threads: &mut super::Threads::default(),
+            mapped: None,
+            avatar: &|_| None,
+            comments: &[root],
+            draft: &mut None,
+            edit_id: &mut None,
+            draft_scroll: &mut false,
+            draft_focus: &mut false,
+        };
+        let bottom_padding = |out: &egui::FullOutput| {
+            let visuals = &ctx.global_style().visuals;
+            let card = painted_rect(out, visuals.window_fill());
+            let editor = painted_rect(out, visuals.text_edit_bg_color());
+            card.bottom() - editor.bottom()
+        };
+        let reply_padding = bottom_padding(&frame(&ctx, &mut state, vec![]));
+        let pencil = crate::ui::kit::phosphor_icon("pencil-simple")
+            .unwrap()
+            .0
+            .to_string();
+        click(&ctx, &mut state, &pencil);
+        assert!(state.threads.editors.contains_key(&0));
+        let edit_padding = bottom_padding(&frame(&ctx, &mut state, vec![]));
+        assert_eq!(
+            edit_padding, reply_padding,
+            "empty reply row below the editor"
+        );
+    }
+
     #[test]
     fn inline_draft_keeps_header_and_shortcut_clear_of_editor() {
         use super::{ComposerMode, Delivery};
@@ -607,17 +654,8 @@ mod tests {
             let expect_shortcut = delivery == Delivery::Ready;
             draft.delivery = delivery;
             let out = frame(&ctx, &mut state, vec![]);
-            let rect = |fill| {
-                out.shapes
-                    .iter()
-                    .find_map(|shape| match &shape.shape {
-                        egui::Shape::Rect(r) if r.fill == fill => Some(r.rect),
-                        _ => None,
-                    })
-                    .expect("painted rectangle")
-            };
-            let selected = rect(visuals.selection.bg_fill);
-            let editor = rect(visuals.text_edit_bg_color());
+            let selected = painted_rect(&out, visuals.selection.bg_fill);
+            let editor = painted_rect(&out, visuals.text_edit_bg_color());
             assert!(
                 editor.top() > selected.bottom(),
                 "{mode:?} touches the editor"

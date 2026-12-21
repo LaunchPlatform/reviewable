@@ -96,6 +96,11 @@ impl Thread {
             collapsed: self.collapsed,
             resolved: self.resolved,
             action: thread::Action::Available,
+            show_replies: !self.resolved
+                || !self.replies.is_empty()
+                || posts
+                    .iter()
+                    .any(|p| p.kind == Kind::Reply && p.target == self.target),
         };
         let toggle = thread::show(ui, &mut controls, |ui, part| match part {
             Part::Header => {

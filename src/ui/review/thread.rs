@@ -62,6 +62,7 @@ pub(in crate::ui) struct Controls {
     pub collapsed: bool,
     pub resolved: bool,
     pub action: Action,
+    pub show_replies: bool,
 }
 
 pub(in crate::ui) fn annotation<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
@@ -126,7 +127,10 @@ pub(in crate::ui) fn show(
         });
         if !controls.collapsed {
             content(ui, Part::Body);
-            ui.indent("thread", |ui| content(ui, Part::Replies));
+            // Even an empty indent reserves a row gap and paints a short guide.
+            if controls.show_replies {
+                ui.indent("thread", |ui| content(ui, Part::Replies));
+            }
         }
     });
     toggle

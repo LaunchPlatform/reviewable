@@ -128,6 +128,15 @@ fn body(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut ReviewUi
     }
 }
 
+fn show_reply_input(index: usize, c: &ReviewComment, state: &ReviewUi<'_>) -> bool {
+    !state.threads.editors.contains_key(&index)
+        && ((!c.resolved && !state.threads.read_only)
+            || state
+                .draft
+                .as_ref()
+                .is_some_and(|d| d.reply_to == Some(index)))
+}
+
 fn replies(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>) {
     for (i, reply) in state
         .comments
@@ -143,7 +152,7 @@ fn replies(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_
     {
         ui.colored_label(ui.visuals().error_fg_color, error);
     }
-    if state.threads.editors.contains_key(&index) {
+    if !show_reply_input(index, c, state) {
         return;
     }
     let editing = state
@@ -156,9 +165,6 @@ fn replies(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_
         .filter(|d| editing && d.delivery == super::Delivery::Sending)
     {
         sending(ui, draft, state);
-        return;
-    }
-    if !editing && (c.resolved || state.threads.read_only) {
         return;
     }
     ui.horizontal_top(|ui| {
@@ -221,6 +227,16 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
         collapsed: state.threads.collapsed.contains(&index),
         resolved: c.resolved,
         action,
+        show_replies: show_reply_input(index, c, state)
+            || state
+                .threads
+                .error
+                .as_ref()
+                .is_some_and(|(i, _)| *i == index)
+            || state
+                .comments
+                .iter()
+                .any(|r| r.reply_to == Some(index) && r.path == c.path),
     };
     let was_editing = state.threads.editors.contains_key(&index);
     let toggle = thread::show(ui, &mut controls, |ui, part| match part {
