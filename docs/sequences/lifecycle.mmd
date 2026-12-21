@@ -1,0 +1,13 @@
+sequenceDiagram
+    participant UI as Workspace
+    participant Pool as Worker pool
+    UI->>Pool: Submit job
+    create participant W as Temporary worker
+    Pool->>W: Start
+    W->>W: Process job
+    destroy W
+    W-->>UI: Finished
+    create actor A as Guest
+    UI->>A: Invite
+    destroy A
+    UI-xA: Revoke access

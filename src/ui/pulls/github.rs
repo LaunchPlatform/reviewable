@@ -428,7 +428,7 @@ fn execute_request(
             Ok(Response::Commented(
                 string(&reply.data["user"]["login"]),
                 review_time(&reply.data["created_at"], &reply.data["html_url"]),
-                Markdown::parse(&body),
+                Markdown::parse_cancelable(&body, cancel),
             ))
         }
     }
@@ -992,9 +992,9 @@ pub(super) fn inline_comments(
             {
                 comment.github_body = Some(std::mem::replace(&mut comment.body, a.text.to_owned()));
             }
-            comment.markdown = Some(Arc::new(crate::shell::markdown::Markdown::parse(
-                &comment.body,
-            )));
+            comment.markdown = Some(Arc::new(
+                crate::shell::markdown::Markdown::parse_cancelable(&comment.body, cancel),
+            ));
             comment.thread_id = string(&thread["id"]);
             comment.resolved = thread["isResolved"] == true;
             comment.can_toggle = thread[if comment.resolved {
@@ -1194,7 +1194,7 @@ fn details(
             .into_iter()
             .chain(avatar_url(&page.data["data"]["viewer"]).map(|url| (String::new(), url)))
             .collect(),
-        body: Markdown::parse(&string(&v["body"])),
+        body: Markdown::parse_cancelable(&string(&v["body"]), cancel),
         created: review_time(&v["createdAt"], &v["url"]),
         labels: items(&v["labels"]["nodes"])
             .map(|label| string(&label["name"]))
@@ -1207,7 +1207,7 @@ fn details(
                 (
                     string(&c["author"]["login"]),
                     review_time(&c["createdAt"], &c["url"]),
-                    Markdown::parse(&string(&c["body"])),
+                    Markdown::parse_cancelable(&string(&c["body"]), cancel),
                 )
             })
             .collect(),

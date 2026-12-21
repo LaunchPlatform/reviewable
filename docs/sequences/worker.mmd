@@ -1,0 +1,11 @@
+sequenceDiagram
+    participant App
+    participant Diff Worker
+    App->>+Diff Worker: Start
+    loop Changed files
+        App->Diff Worker: Send paths
+        Diff Worker-->App: Status{ready, 1}
+        Diff Worker--)App: Warning: missing base
+    end
+    deactivate Diff Worker
+    note over App,Diff Worker: Refresh complete

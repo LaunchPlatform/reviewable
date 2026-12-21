@@ -1,8 +1,11 @@
 //! Parsed GitHub text shared by pull requests and review comments.
 mod flowchart;
-pub(crate) use flowchart::{Flowchart, LABEL_SIZE};
+mod mermaid;
+pub(crate) mod sequence;
+pub(crate) use mermaid::{Diagram, Drawing, LABEL_SIZE};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Default, Debug, PartialEq)]
 pub(crate) struct Markdown(pub(crate) Vec<Block>);
@@ -10,7 +13,7 @@ pub(crate) struct Markdown(pub(crate) Vec<Block>);
 #[derive(Debug, PartialEq)]
 pub(crate) enum Block {
     Line(Cell),
-    Flowchart(Box<Flowchart>),
+    Diagram(Box<Diagram>),
     Table(Vec<Alignment>, Vec<Vec<Cell>>),
     Plain(String),
 }
@@ -42,6 +45,25 @@ pub(crate) enum Style {
 }
 
 impl Cell {
+    fn finish(
+        &mut self,
+        blocks: &mut Vec<Block>,
+        charts: Option<&mut mermaid::Charts>,
+        cancel: &AtomicBool,
+    ) {
+        if let Some(charts) = charts {
+            let source = self.spans.iter().map(|s| s.text.as_str()).collect();
+            if let Some(chart) = charts.parse(source, &|| cancel.load(Ordering::Relaxed)) {
+                blocks.push(Block::Diagram(Box::new(chart)));
+                *self = Self::default();
+                return;
+            }
+        }
+        if !self.spans.is_empty() {
+            blocks.push(Block::Line(std::mem::take(self)));
+        }
+    }
+
     fn push(&mut self, text: impl Into<String>, style: Style, link: Option<Arc<str>>) {
         self.spans.push(Span {
             text: text.into(),
@@ -51,27 +73,55 @@ impl Cell {
     }
 }
 
+// pulldown-cmark starts a new text span at the LF of each CRLF.
+// Restore the omitted byte without reintroducing quote/list prefixes.
+fn fence_text(
+    source: &str,
+    range: std::ops::Range<usize>,
+    text: pulldown_cmark::CowStr<'_>,
+) -> String {
+    if text.starts_with('\n') && source[..range.start].ends_with('\r') {
+        source[range.start - 1..range.end].to_owned()
+    } else {
+        text.into_string()
+    }
+}
+
 impl Markdown {
-    /// Run on the GitHub request worker, after extracting any file anchor.
+    #[cfg(test)]
     pub(crate) fn parse(source: &str) -> Self {
-        Self::with_images(source, |_| None)
+        Self::parse_cancelable(source, &AtomicBool::new(false))
     }
 
-    pub(crate) fn with_images(source: &str, mut image: impl FnMut(&str) -> Option<usize>) -> Self {
+    /// Run on the GitHub request worker, after extracting any file anchor.
+    pub(crate) fn parse_cancelable(source: &str, cancel: &AtomicBool) -> Self {
+        Self::with_images(source, |_| None, cancel)
+    }
+
+    pub(crate) fn with_images(
+        source: &str,
+        mut image: impl FnMut(&str) -> Option<usize>,
+        cancel: &AtomicBool,
+    ) -> Self {
         let mut blocks = Vec::new();
         let mut cells = 0;
         let mut row = Vec::new();
         let mut header = false;
         let mut cell = Cell::default();
         let mut mermaid = false;
-        let mut charts = flowchart::Charts::default();
+        let mut charts = mermaid::Charts::default();
         let mut strike = false;
         let (mut strong, mut emphasis, mut heading, mut code) = (false, false, false, false);
         let mut destination: Option<Arc<str>> = None;
-        for event in Parser::new_ext(
+        for (event, range) in Parser::new_ext(
             source,
             Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH,
-        ) {
+        )
+        .into_offset_iter()
+        {
+            if cancel.load(Ordering::Relaxed) {
+                return Self::default();
+            }
             let style = if code {
                 Style::Code
             } else {
@@ -132,22 +182,20 @@ impl Markdown {
                 Event::Code(text) => {
                     cell.push(text.into_string(), Style::Code, destination.clone());
                 }
+                Event::Text(text) if mermaid => {
+                    cell.push(fence_text(source, range, text), style, None)
+                }
                 Event::Text(text) => cell.push(text.into_string(), style, destination.clone()),
                 Event::SoftBreak => cell.push(" ", style, destination.clone()),
                 Event::HardBreak
                 | Event::End(
                     TagEnd::Heading(_) | TagEnd::Paragraph | TagEnd::Item | TagEnd::CodeBlock,
                 ) => {
-                    if std::mem::take(&mut mermaid) {
-                        let source = cell.spans.iter().map(|s| s.text.as_str()).collect();
-                        if let Some(chart) = charts.parse(source) {
-                            blocks.push(Block::Flowchart(Box::new(chart)));
-                            cell = Cell::default();
-                        }
-                    }
-                    if !cell.spans.is_empty() {
-                        blocks.push(Block::Line(std::mem::take(&mut cell)));
-                    }
+                    cell.finish(
+                        &mut blocks,
+                        std::mem::take(&mut mermaid).then_some(&mut charts),
+                        cancel,
+                    );
                     heading = false;
                     code = false;
                 }
@@ -168,16 +216,14 @@ mod tests {
     #[test]
     fn mermaid_comments_cannot_inject_edges_after_semicolons() {
         let doc = Markdown::parse("```mermaid\nflowchart LR\n  %% old; C --> D\nA --> B\n```");
-        let [Block::Flowchart(chart)] = doc.0.as_slice() else {
+        let [Block::Diagram(chart)] = doc.0.as_slice() else {
             panic!("expected a chart with one uncommented edge");
         };
-        assert_eq!(chart.flow.edges.len(), 1);
-        let ids: Vec<_> = chart
-            .flow
-            .nodes
-            .iter()
-            .map(|node| node.id.as_str())
-            .collect();
+        let Drawing::Flowchart(flow) = &chart.drawing else {
+            panic!("wrong diagram type")
+        };
+        assert_eq!(flow.edges.len(), 1);
+        let ids: Vec<_> = flow.nodes.iter().map(|node| node.id.as_str()).collect();
         assert_eq!(ids, ["A", "B"]);
     }
 
