@@ -144,7 +144,7 @@ fn body(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut ReviewUi
     }
 }
 
-fn show_reply_input(index: usize, c: &ReviewComment, state: &ReviewUi<'_>) -> bool {
+fn show_reply_controls(index: usize, c: &ReviewComment, state: &ReviewUi<'_>) -> bool {
     !state.threads.editors.contains_key(&index)
         && ((!c.resolved && !state.threads.read_only)
             || state
@@ -166,59 +166,40 @@ fn replies(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_
     if let Some(error) = state.threads.writes.errors.get(&index) {
         ui.colored_label(ui.visuals().error_fg_color, error);
     }
-    if !show_reply_input(index, c, state) {
+    if !show_reply_controls(index, c, state) {
         return;
     }
-    let editing = state
+    if let Some(draft) = state.draft.as_ref().filter(|d| d.reply_to == Some(index)) {
+        if draft.delivery == super::Delivery::Sending {
+            sending(ui, draft, state);
+        } else {
+            ui.horizontal_top(|ui| {
+                thread::avatar(ui, "You", (state.avatar)(""));
+                ui.vertical(|ui| super::edit(ui, state));
+            });
+        }
+        return;
+    }
+
+    let busy = state
         .draft
         .as_ref()
-        .is_some_and(|d| d.reply_to == Some(index));
-    if let Some(draft) = state
-        .draft
-        .as_ref()
-        .filter(|d| editing && d.delivery == super::Delivery::Sending)
+        .is_some_and(|d| d.has_text() && d.delivery != super::Delivery::Sending)
+        || state.threads.writes.busy.contains(&index);
+    if ui
+        .add_enabled_ui(!busy, |ui| thread::reply_button(ui, "Reply"))
+        .inner
+        .on_disabled_hover_text("Finish or discard your draft first")
+        .clicked()
     {
-        sending(ui, draft, state);
-        return;
+        let mut reply = ReviewDraft::reply(index, c);
+        reply.delivery = super::Delivery::Ready;
+        state.threads.writes.park_sending(state.draft);
+        *state.draft = Some(reply);
+        *state.draft_scroll = true;
+        *state.draft_focus = true;
+        ui.ctx().request_repaint();
     }
-    ui.horizontal_top(|ui| {
-        thread::avatar(ui, "You", (state.avatar)(""));
-        ui.vertical(|ui| {
-            if editing {
-                super::edit(ui, state);
-            } else {
-                let busy = state
-                    .draft
-                    .as_ref()
-                    .is_some_and(|d| d.has_text() && d.delivery != super::Delivery::Sending)
-                    || state.threads.writes.busy.contains(&index);
-                ui.add_enabled_ui(!busy, |ui| {
-                    let mut body = String::new();
-                    let (input, _) = thread::composer(
-                        ui,
-                        &mut body,
-                        thread::InputMode::New("Reply to this thread…"),
-                        |ui, ready| thread::actions(ui, "Reply now", ready),
-                    );
-                    if input.changed()
-                        || (input.has_focus() && !ui.input(|i| i.pointer.primary_down()))
-                        || input.clicked()
-                    {
-                        let mut reply = ReviewDraft::reply(index, c);
-                        reply.delivery = super::Delivery::Ready;
-                        reply.body = body;
-                        state.threads.writes.park_sending(state.draft);
-                        *state.draft = Some(reply);
-                        *state.draft_scroll = true;
-                        *state.draft_focus = true;
-                        ui.ctx().request_repaint();
-                    }
-                })
-                .response
-                .on_disabled_hover_text("Finish or discard your draft first");
-            }
-        });
-    });
 }
 
 pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
@@ -244,7 +225,7 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
         collapsed: state.threads.collapsed.contains(&index),
         resolved: c.resolved,
         action,
-        show_replies: show_reply_input(index, c, state)
+        show_replies: show_reply_controls(index, c, state)
             || state.threads.writes.errors.contains_key(&index)
             || state
                 .comments

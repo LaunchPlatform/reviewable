@@ -180,7 +180,7 @@ pub(super) fn inline_attachments(
             order: u32::try_from(index).unwrap_or(u32::MAX),
             key: u64::try_from(index).unwrap_or(0),
             collapsed: threads.collapsed.contains(&index),
-            reply_box: !comment.resolved && !threads.read_only,
+            reply_button: !comment.resolved && !threads.read_only,
             editing: draft.is_some_and(|d| d.path == path && d.reply_to == Some(index)),
             measured_height_bits: None,
             body_lines: comment_text_rows(&comment.body)
@@ -204,7 +204,7 @@ pub(super) fn inline_attachments(
                 .unwrap_or(u32::MAX),
             key: DRAFT_KEY,
             collapsed: false,
-            reply_box: false,
+            reply_button: false,
             editing: true,
             measured_height_bits: None,
             body_lines: 0,
@@ -674,22 +674,18 @@ mod tests {
             draft_scroll: &mut false,
             draft_focus: &mut false,
         };
-        let bottom_padding = |out: &egui::FullOutput| {
-            let visuals = &ctx.global_style().visuals;
-            let card = painted_rect(out, visuals.window_fill());
-            let editor = painted_rect(out, visuals.text_edit_bg_color());
-            card.bottom() - editor.bottom()
-        };
-        let reply_padding = bottom_padding(&frame(&ctx, &mut state, vec![]));
         let pencil = crate::ui::kit::phosphor_icon("pencil-simple")
             .unwrap()
             .0
             .to_string();
         click(&ctx, &mut state, &pencil);
         assert!(state.threads.editors.contains_key(&0));
-        let edit_padding = bottom_padding(&frame(&ctx, &mut state, vec![]));
-        assert_eq!(
-            edit_padding, reply_padding,
+        let out = frame(&ctx, &mut state, vec![]);
+        let visuals = &ctx.global_style().visuals;
+        let card = painted_rect(&out, visuals.window_fill());
+        let editor = painted_rect(&out, visuals.text_edit_bg_color());
+        assert!(
+            card.bottom() - editor.bottom() <= editor.left() - card.left(),
             "empty reply row below the editor"
         );
     }
@@ -768,7 +764,17 @@ mod tests {
             draft_scroll: &mut false,
             draft_focus: &mut false,
         };
-        click(&ctx, &mut state, "Reply to this thread…");
+        let controls = ["Reply to this thread…", "Reply now", "Add to review"];
+        let initial = frame(&ctx, &mut state, vec![]);
+        for label in controls {
+            assert!(
+                !initial.shapes.iter().any(
+                    |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().ends_with(label))
+                ),
+                "visible before clicking Reply: {label}"
+            );
+        }
+        click(&ctx, &mut state, "Reply");
         let out = frame(&ctx, &mut state, vec![]);
         let labels: Vec<_> = out
             .shapes
@@ -778,7 +784,9 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(labels.contains(&"Reply"));
+        for label in controls {
+            assert!(labels.iter().any(|s| s.ends_with(label)), "missing {label}");
+        }
         assert!(
             !labels
                 .iter()
@@ -823,7 +831,7 @@ mod tests {
             "follow up",
             "edited",
             "Resolve",
-            "Reply to this thread…",
+            "Reply",
         ] {
             assert!(
                 out.shapes.iter().any(
@@ -852,7 +860,7 @@ mod tests {
         let editing = frame(&ctx, &mut state, vec![]);
         assert!(!egui::Popup::is_any_open(&ctx));
         assert!(!editing.shapes.iter().any(|shape| matches!(&shape.shape,
-            egui::Shape::Text(t) if t.galley.text().contains("Reply to this thread"))));
+            egui::Shape::Text(t) if t.galley.text().contains("Reply"))));
         frame(&ctx, &mut state, vec![Event::Text("discard".into())]);
         let first = state.threads.editors[&0].opened;
         click(&ctx, &mut state, "Cancel");
@@ -1089,7 +1097,7 @@ mod tests {
         saved.submitted = true;
         let upstream = [saved];
         state.comments = &upstream;
-        click(&ctx, &mut state, "Reply to this thread…");
+        click(&ctx, &mut state, "Reply");
         assert_eq!(
             state.draft.as_ref().unwrap().delivery,
             crate::shell::Delivery::Ready

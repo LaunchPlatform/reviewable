@@ -72,7 +72,7 @@ struct Thread {
     author: Author,
     body: &'static str,
     replies: &'static [(Author, &'static str)],
-    draft: String,
+    draft: Option<String>,
     collapsed: bool,
     resolved: bool,
 }
@@ -85,7 +85,7 @@ impl Thread {
             author,
             body,
             replies: &[],
-            draft: String::new(),
+            draft: None,
             collapsed: false,
             resolved: false,
         }
@@ -121,16 +121,21 @@ impl Thread {
                 {
                     post.show(ui, view, self.provider);
                 }
-                if !self.resolved {
-                    let action = editor(ui, &mut self.draft, self.provider, Kind::Reply);
-                    if let Some(status) = action {
+                if self.resolved {
+                    return;
+                }
+                if let Some(draft) = &mut self.draft {
+                    if let Some(status) = editor(ui, draft, self.provider, Kind::Reply) {
                         posts.push(Post {
                             target: self.target,
                             kind: Kind::Reply,
-                            body: std::mem::take(&mut self.draft),
+                            body: std::mem::take(draft),
                             status,
                         });
+                        self.draft = None;
                     }
+                } else if thread::reply_button(ui, "Reply").clicked() {
+                    self.draft = Some(String::new());
                 }
             }
         });
@@ -482,8 +487,8 @@ mod tests {
                 _ => None,
             })
             .collect();
-        // Three authors, two nested replies, three reply editors and one line draft.
-        assert_eq!(avatars.len(), 9);
+        // Three authors, two nested replies, and one line draft.
+        assert_eq!(avatars.len(), 6);
         let diameter = avatars[0].rect.width();
         assert!(diameter > 0., "avatars must be visible");
         for rect in &avatars {
@@ -517,13 +522,14 @@ mod tests {
             .push_str("Document the ID.");
         click(&mut example, "Add to review");
         assert_eq!(example.review.pending(), 1);
+        click(&mut example, "Reply");
         let root = example
             .review
             .threads
             .iter_mut()
             .find(|t| t.target == ORIGINAL)
             .unwrap();
-        root.draft = "Good point.".into();
+        root.draft.as_mut().unwrap().push_str("Good point.");
         click(&mut example, "Add to review");
         assert_eq!(example.review.pending(), 2);
         assert_eq!(example.review.posts[1].target, ORIGINAL);

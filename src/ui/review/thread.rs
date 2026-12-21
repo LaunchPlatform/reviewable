@@ -35,6 +35,14 @@ pub(in crate::ui) fn card(ui: &Ui) -> Frame {
         .inner_margin(10)
 }
 
+pub(in crate::ui) fn reply_button(ui: &mut Ui, label: &str) -> egui::Response {
+    if ui.available_width() > 195. {
+        ui.button(icon_label(ui, "chat-circle", label, accent(ui)))
+    } else {
+        kit::icon_button(ui, "chat-circle", label)
+    }
+}
+
 pub(in crate::ui) fn collapse_button(ui: &mut Ui, collapsed: &mut bool) {
     let (icon, tip) = if *collapsed {
         ("caret-right", "Expand thread")
@@ -192,8 +200,12 @@ pub(in crate::ui) fn primary(ui: &mut Ui, icon: &str, label: &str, ready: Readin
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) enum InputMode<'a> {
+    #[cfg(feature = "storybook")]
     New(&'a str),
-    Edit { id: egui::Id, original: &'a str },
+    Edit {
+        id: egui::Id,
+        original: &'a str,
+    },
 }
 
 // Keep the model and actions inside the same border as the editable text.
@@ -214,6 +226,7 @@ pub(in crate::ui) fn composer<R>(
                 .desired_width(f32::INFINITY)
                 .desired_rows(2);
             let edit = match mode {
+                #[cfg(feature = "storybook")]
                 InputMode::New(hint) => ui.add(input.hint_text(hint)),
                 InputMode::Edit { id, .. } => {
                     let filter = egui::EventFilter {
