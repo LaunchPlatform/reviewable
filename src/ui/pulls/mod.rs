@@ -1853,7 +1853,7 @@ impl State {
         s.list[0].identity = Some(s.sample_identity());
         if let Some(details) = &mut s.details {
             details.body = Markdown::parse(
-                "| Keys | Action |\n| --- | --- |\n| J / K | Next or previous change |\n\n![Screenshot](https://example.org/demo.png)\n\n",
+                "| Keys | Action |\n| --- | --- |\n| J / K | Next or previous change |\n\n```mermaid\nflowchart LR\nA[Select file] --> B{Cached?}\nB -->|Yes| C[Show diff]\nB -->|No| D[Read blobs] --> C\n```\n\n![Screenshot](https://example.org/demo.png)\n\n",
             );
         }
         s

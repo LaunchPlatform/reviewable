@@ -1,5 +1,7 @@
 //! Parsed GitHub text shared by pull requests and review comments.
-use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd};
+mod flowchart;
+pub(crate) use flowchart::{Flowchart, LABEL_SIZE};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::sync::Arc;
 
 #[derive(Default, Debug, PartialEq)]
@@ -8,6 +10,7 @@ pub(crate) struct Markdown(pub(crate) Vec<Block>);
 #[derive(Debug, PartialEq)]
 pub(crate) enum Block {
     Line(Cell),
+    Flowchart(Box<Flowchart>),
     Table(Vec<Alignment>, Vec<Vec<Cell>>),
     Plain(String),
 }
@@ -60,6 +63,8 @@ impl Markdown {
         let mut row = Vec::new();
         let mut header = false;
         let mut cell = Cell::default();
+        let mut mermaid = false;
+        let mut charts = flowchart::Charts::default();
         let mut strike = false;
         let (mut strong, mut emphasis, mut heading, mut code) = (false, false, false, false);
         let mut destination: Option<Arc<str>> = None;
@@ -101,7 +106,12 @@ impl Markdown {
                 Event::End(TagEnd::Strong) => strong = false,
                 Event::Start(Tag::Emphasis) => emphasis = true,
                 Event::End(TagEnd::Emphasis) => emphasis = false,
-                Event::Start(Tag::CodeBlock(_)) => code = true,
+                Event::Start(Tag::CodeBlock(kind)) => {
+                    code = true;
+                    mermaid = charts.has_capacity()
+                        && cell.spans.is_empty()
+                        && matches!(kind, CodeBlockKind::Fenced(info) if info.split_whitespace().next().is_some_and(|s| s.eq_ignore_ascii_case("mermaid")));
+                }
                 Event::Start(Tag::Link { dest_url, .. }) => {
                     destination = (dest_url.starts_with("https://")
                         || dest_url.starts_with("http://"))
@@ -128,6 +138,13 @@ impl Markdown {
                 | Event::End(
                     TagEnd::Heading(_) | TagEnd::Paragraph | TagEnd::Item | TagEnd::CodeBlock,
                 ) => {
+                    if std::mem::take(&mut mermaid) {
+                        let source = cell.spans.iter().map(|s| s.text.as_str()).collect();
+                        if let Some(chart) = charts.parse(source) {
+                            blocks.push(Block::Flowchart(Box::new(chart)));
+                            cell = Cell::default();
+                        }
+                    }
                     if !cell.spans.is_empty() {
                         blocks.push(Block::Line(std::mem::take(&mut cell)));
                     }
@@ -141,5 +158,42 @@ impl Markdown {
             blocks.push(Block::Line(cell));
         }
         Self(blocks)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mermaid_comments_cannot_inject_edges_after_semicolons() {
+        let doc = Markdown::parse("```mermaid\nflowchart LR\n  %% old; C --> D\nA --> B\n```");
+        let [Block::Flowchart(chart)] = doc.0.as_slice() else {
+            panic!("expected a chart with one uncommented edge");
+        };
+        assert_eq!(chart.flow.edges.len(), 1);
+        let ids: Vec<_> = chart
+            .flow
+            .nodes
+            .iter()
+            .map(|node| node.id.as_str())
+            .collect();
+        assert_eq!(ids, ["A", "B"]);
+    }
+
+    #[test]
+    fn mermaid_malformed_quoted_label_stays_visible_as_source() {
+        let source = "flowchart LR\nA --> B[\"foo]\n";
+        let doc = Markdown::parse(&format!("```mermaid\n{source}```"));
+        let [Block::Line(cell)] = doc.0.as_slice() else {
+            panic!("a partial diagram would hide the malformed label");
+        };
+        assert_eq!(
+            cell.spans
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<String>(),
+            source
+        );
     }
 }
