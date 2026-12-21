@@ -293,6 +293,18 @@ fn signature(contents: &Value) -> Option<String> {
         }
         header.lines().next()?
     };
+    // Rust-analyzer expands fields below a nominal type's declaration.
+    // Keep the complete header when only the body failed to resolve.
+    if let Some((first, fields)) = code.split_once('\n')
+        && fields.contains("{unknown}")
+        && fields.trim_end().ends_with('}')
+        && let Some(header) = first.trim_end().strip_suffix(" {")
+        && header
+            .split_whitespace()
+            .any(|word| matches!(word, "struct" | "enum" | "union"))
+    {
+        return compact(header);
+    }
     compact(code)
 }
 
