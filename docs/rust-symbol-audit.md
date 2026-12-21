@@ -26,10 +26,11 @@ rows. One interrupted hover on `icon_w` was rerun and returned `f32`.
 
 The syntax pass built an uncached Reviewable index from a frozen copy. It queried
 `resolve_at_byte` at every occurrence, enumerated 45,341 indexed symbols, collected
-127,864 reference rows and walked all 5,248 indexed function addresses. The server
+127,864 reference rows and walked all 5,253 indexed function addresses. The server
 pass queried hover and definition separately for each occurrence. These are backend
 measurements. A server reply does not guarantee a visible or correct toolbar action.
-Type-definition links were sampled, including the screenshot's variables.
+Type-definition links were sampled, including the screenshot's variables. For `event`, the server supplied both
+`Option` in the standard library and `HoverToolbarEvent` at line 29.
 
 | Check | Observed before changes |
 | --- | --- |
@@ -79,6 +80,51 @@ source trees. Reads linked to a binding during its own initialization fell from
 locals inside tuple-struct constructor paths fell from 747 to zero. These counts
 measure two specific invalid patterns, not all resolution errors.
 
+At the application layer, 355 of those 381 positions initially selected a
+different unique address from the server. Repeating that check after the scope
+changes yielded 346 exact matches, four ambiguities, three different destinations
+and two missing jumps among those 355. The other 26 positions comprised 14
+module destinations, 11 external names and one without a single server result.
+This is why the model-level zero above is narrower than the user-visible result.
+
+The call-path review found another cause of false recursion. In
+`src/ui/pulls/images.rs` 25, `url.parse::<Uri>()` must reach the string parser.
+Once turbofish calls were indexed, the app linked it to the enclosing function.
+The first ordinary argument was mistaken for the receiver. #186 removes that
+assumption for impl and trait methods. The targeted rerun rejected all nine
+incorrect receiver edges, including the five `.walk()` sites in
+`src/symbols/rust_types.rs` and `painter.image` in `src/ui/minimap/track.rs` 83.
+
+The caller display also needs address identity when two modules define `run`
+on the same source line. #187 now keeps both functions in a chain. It applies
+the production filter before limiting paths so three test callers cannot hide
+a fourth production caller when tests are hidden.
+
+## Recheck on the frozen corpus
+
+The recheck used the navigation stack through `57b3bf6` and the second-hop
+warning change. The later test-visibility and same-line display fixes were
+verified separately with the complete suite. The reference and graph checks
+covered the full input again. For jump resolution the repeat pass targeted 3,179
+positions, including the original toolbar file and the 381 initializer sites.
+
+| Comparable measurement | Baseline syntax | Updated syntax | Updated with replayed links |
+| --- | ---: | ---: | ---: |
+| Correct project call or callback edges at 14,997 sites | 12,072 | 12,322 | 12,538 |
+| Missing edges at those sites | 2,860 | 2,675 | 2,459 |
+| Different project target at those sites | 65 | 0 | 0 |
+| Spurious local edges at 38,666 external sites | 295 | 1 | 1 |
+| References listed at the server-selected indexed address | 116,791 | 118,735 | Unmeasured |
+| References listed only elsewhere | 2,596 | 2,196 | Unmeasured |
+| References absent from the index rows | 31,456 | 29,912 | Unmeasured |
+| Targets with an unreported second-hop omission | 663 | 0 | Unmeasured |
+
+For the replay, Reviewable selected 4,000 queries. Of these, 1,527 had a unique
+internal server destination. The app accepted 1,166 links. This used captured
+definition replies with the app's normal link publication code. It measures the
+effect of those links without startup delays, timeouts or UI state. The reference
+comparison uses the same 150,843 baseline positions for both columns.
+
 ## Further work
 
 - At `reviewable-model/src/address.rs` 201, the syntax lookup on `name` chose
@@ -90,6 +136,11 @@ measure two specific invalid patterns, not all resolution errors.
 - At 448 in that file, `top.info()` had no syntax caller edge to `Header::info`.
   Unknown receiver types should remain unresolved until there is enough evidence.
   Receiver calls accounted for 2,360 of the 2,860 missing baseline sites.
+- The remaining external collision is `Sources::new()` at `src/ui/pulls/tree.rs`
+  60. This alias means `BTreeMap`, but syntax selected the hover worker's unrelated
+  `Sources` constructor. At `src/github/mod.rs` 154, `store.save` lost its false
+  recursive edge but still lacks the intended trait edge. A rejected guess can
+  move a site from the wrong-target group to the missing group.
 - Nested source annotations with comments are conservatively skipped by #184.
   Bare uppercase names in refutable patterns still use a heuristic. An explicit
   binder such as `mut X` is covered by the tests.
@@ -111,3 +162,11 @@ can be reviewed independently. Adversarial review added regressions for uppercas
 bindings, pattern spans, external aliases, qualified constants, annotated types
 containing comments, pending cleanup at exit, block imports, same-line callers
 and production callers omitted behind tests.
+
+The combined changes passed formatting, both workspace Clippy configurations
+with warnings denied, default and all-feature workspace tests, rustdoc with
+warnings denied and cargo-deny on Linux. The normal library suites reported
+1,089 and 1,107 passes respectively, with 17 ignored in each. The model suite
+passed 45 tests. Four normally ignored PR analysis integration tests were also
+run with the real analyzer and passed. These included dependency method results,
+an offline missing dependency, cleanup and a PR differing from the checkout.
