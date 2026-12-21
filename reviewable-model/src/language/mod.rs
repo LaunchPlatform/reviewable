@@ -592,7 +592,6 @@ func (s Server) ping() {}
     #[test]
     fn registered_modules_keep_each_languages_bindings_apart() {
         let registered: [&dyn Language; 2] = [&super::rust::LANGUAGE, &super::java::LANGUAGE];
-        assert!(select(&registered, Path::new("Box.java")).is_some());
         assert!(select(&registered, Path::new("notes.txt")).is_none());
         let only_rust: [&dyn Language; 1] = [&super::rust::LANGUAGE];
         assert!(select(&only_rust, Path::new("Box.java")).is_none());

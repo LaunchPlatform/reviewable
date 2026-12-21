@@ -218,7 +218,7 @@ mod tests {
     }
 
     #[test]
-    fn bounded_queue_and_background_drain() {
+    fn background_writer_drains_queued_records_before_stopping() {
         let temp = tempfile::tempdir().unwrap();
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let record = super::super::Record {
@@ -232,11 +232,7 @@ mod tests {
             build: None,
             github: None,
         };
-        assert!(tx.try_send(Command::Write(Box::new(record))).is_ok());
-        assert!(matches!(
-            tx.try_send(Command::Stop),
-            Err(std::sync::mpsc::TrySendError::Full(_))
-        ));
+        tx.send(Command::Write(Box::new(record))).unwrap();
         let dir = temp.path();
         std::thread::scope(|scope| {
             scope.spawn(move || serve(&rx, dir));

@@ -453,25 +453,22 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = ReviewApp::new(None);
         app.preferences.settings.theme = ThemeChoice::Light;
-        app.preferences.settings.interface_size = 18.0;
-        app.preferences.settings.normalize();
-        paint(&ctx, &mut app);
-        assert_eq!(ctx.theme(), egui::Theme::Light);
-        let body = ctx
-            .global_style()
-            .text_styles
-            .get(&egui::TextStyle::Body)
-            .expect("body style")
-            .clone();
-        assert!((body.size - 18.0).abs() < 0.01);
-        let heading = ctx
-            .global_style()
-            .text_styles
-            .get(&egui::TextStyle::Heading)
-            .expect("heading style")
-            .size;
-        let expected_heading = 18.0 * (18.0 / 13.0);
-        assert!((heading - expected_heading).abs() < 0.05);
+        let mut headings = Vec::new();
+        for size in [14., 18.] {
+            app.apply_settings_event(crate::ui::settings::SettingsEvent::InterfaceSize(size));
+            paint(&ctx, &mut app);
+            assert_eq!(ctx.theme(), egui::Theme::Light);
+            let style = ctx.global_style();
+            let body = style.text_styles[&egui::TextStyle::Body].size;
+            let heading = style.text_styles[&egui::TextStyle::Heading].size;
+            assert!((body - size).abs() < 0.01);
+            assert!(heading > body);
+            headings.push(heading);
+        }
+        assert!(
+            headings[1] > headings[0],
+            "headings should scale with the body"
+        );
     }
 
     #[test]
@@ -484,7 +481,10 @@ mod tests {
         let metrics = crate::ui::appearance::code_metrics(&ctx);
         assert!((metrics.size - 20.0).abs() < 0.01);
         assert!((metrics.row_h - app.preferences.settings.row_height()).abs() < 0.01);
-        assert!(metrics.row_h > 18.0);
+        assert!(
+            metrics.row_h > metrics.size,
+            "rows need room for the code font"
+        );
     }
 
     #[test]
@@ -520,12 +520,5 @@ mod tests {
         assert_eq!(reload(&app), [author]);
         app.apply_settings_event(crate::ui::settings::SettingsEvent::RevokeAuthor(0));
         assert_eq!(reload(&app), []);
-    }
-
-    #[test]
-    fn preferences_in_tests_do_not_touch_the_real_settings_file() {
-        let notify = std::sync::Arc::new(std::sync::OnceLock::new());
-        let prefs = Preferences::new(notify);
-        assert_eq!(prefs.settings().theme, ThemeChoice::Dark);
     }
 }

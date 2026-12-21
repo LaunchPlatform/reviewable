@@ -255,7 +255,6 @@ pub(in crate::ui) fn clamped_usize(value: f32) -> usize {
 mod tests {
     use super::clamped_u8;
     use super::floor_u32;
-    use super::narrow_f32;
 
     #[test]
     fn internal_pages_use_the_tab_width_with_responsive_margins() {
@@ -321,10 +320,5 @@ mod tests {
         assert_eq!(floor_u32(f32::INFINITY), 0);
         assert_eq!(floor_u32(23.9), 23);
         assert_eq!(floor_u32(100_000.0), u32::from(u16::MAX));
-    }
-
-    #[test]
-    fn narrow_f32_preserves_small_ui_coordinates() {
-        assert!((narrow_f32(12.5) - 12.5).abs() < f32::EPSILON);
     }
 }

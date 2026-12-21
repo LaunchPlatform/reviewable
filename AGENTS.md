@@ -28,6 +28,12 @@ For local logs, privacy rules and offline GitHub failure triage, see [docs/diagn
 - Render below the tab strip, including in Zen mode. Restore pages without a repository or Git lookup. Preserve the review destination when switching back. Keep the page's scroll state per tab and shared account state outside the snapshot. Cancel pending sign-in when its last open page disappears.
 - Include component stories and tests for opening with and without a checkout, history round trips, new tabs, closing, and pending navigation. Keep all existing worker and UI-thread rules.
 
+## Test behavior
+
+- Before adding a test, name a plausible regression it would catch. Skip tests that only repeat a constant you just set, read back a value assigned by the test, or check a standard library operation on the fixture.
+- Derive expectations independently from the intended behavior. Calling the same helper to compute both sides or copying its formula can hide the same bug on both sides. For example, check that a minimap outline stays distinguishable from its background when a flash fades instead of asserting the chosen opacity.
+- Keep exact values when they are part of the contract, such as a serialized address, a documented shortcut or the line a search should reveal. Exercise the path that delivers that result.
+
 ## Regression tests for bug fixes
 
 1. Start from the reported failure. Reduce the real example to the smallest self-contained fixture that still reproduces it. Keep the conditions that matter, such as two modules defining the same name or a checkout that differs from the displayed commit.

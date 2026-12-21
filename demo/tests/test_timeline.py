@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 
 import pytest
 
@@ -58,6 +59,22 @@ def test_every_scene_has_a_still_and_the_coming_soon_card_is_included():
     assert frames["08-coming-soon.png"] == coming["still_at_s"]
 
 
+def test_overlay_preserves_caption_breaks_and_emphasizes_titles(tmp_path):
+    timeline = build_timeline(load_script(SCENES))
+    coming = next(scene for scene in timeline["scenes"] if scene["id"] == "coming-soon")
+    coming["caption"] = r"First line\nSecond line"
+    graph = build_filter(timeline, Path("font.ttf"), tmp_path)
+    caption = (tmp_path / "coming-soon-caption.txt").read_text(encoding="utf-8")
+    assert caption == "First line\nSecond line"
+
+    sizes = {
+        Path(filename).name: int(size)
+        for filename, size in re.findall(r"textfile='([^']+)':fontsize=(\d+)", graph)
+    }
+    assert sizes["intro-headline.txt"] > sizes["intro-sub.txt"]
+    assert sizes["zen-nav-name.txt"] > sizes["zen-nav-caption.txt"]
+
+
 def test_zen_keys_are_the_overlay_inputs(tmp_path):
     timeline = build_timeline(load_script(SCENES))
     zen = next(scene for scene in timeline["scenes"] if scene["id"] == "zen-nav")
@@ -73,17 +90,10 @@ def test_zen_keys_are_the_overlay_inputs(tmp_path):
             assert (tmp_path / f"{scene_id}-key-{index}.txt").read_text(encoding="utf-8") == key
             assert f"{scene_id}-key-{index}.txt" in graph
     coming = next(scene for scene in timeline["scenes"] if scene["id"] == "coming-soon")
-    from reviewable_demo.edit import _caption_lines
-
-    assert (tmp_path / "coming-soon-caption.txt").read_text(encoding="utf-8") == "\n".join(
-        _caption_lines(coming["caption"])
-    )
+    assert (tmp_path / "coming-soon-caption.txt").read_text(encoding="utf-8") == coming["caption"]
     intro = next(scene for scene in timeline["scenes"] if scene["id"] == "intro")
     assert intro["intro"] is True
     assert "Reviewable" in (tmp_path / "intro-headline.txt").read_text(encoding="utf-8")
-    assert "fontsize=132" in graph
-    assert "fontsize=44" in graph
-    assert "fontsize=26" in graph
     assert "fade=t=out" in graph
     assert r"between(t\," in graph
     assert "atrim=" not in graph

@@ -480,17 +480,18 @@ fn toolbar_underline_stays_on_the_anchored_symbol() {
     let segment = super::hover::anchored_underline(token);
     assert!((segment[0].x - token.left()).abs() < 0.1);
     assert!((segment[1].x - token.right()).abs() < 0.1);
-    assert!((segment[0].y - (token.bottom() - 1.0)).abs() < 0.1);
-    assert!(segment[0].y > gap.y);
+    assert!((segment[0].y - segment[1].y).abs() < 0.1);
+    assert!(segment[0].y > token.center().y && segment[0].y <= token.bottom());
 }
 #[test]
 fn divider_ratio_changes_when_dragged() {
-    let start = 0.5;
     let next = super::dragged_split_ratio(100.0, 400.0, 400.0);
     assert!((next - 0.75).abs() < 0.001);
-    assert_ne!(next, start);
-    assert!((super::dragged_split_ratio(100.0, 400.0, 0.0) - 0.15).abs() < 0.001);
-    assert!((super::dragged_split_ratio(100.0, 400.0, 10_000.0) - 0.85).abs() < 0.001);
+    // Dragging past either edge leaves the same minimum space for each pane.
+    let left = super::dragged_split_ratio(100.0, 400.0, 0.0);
+    let right = super::dragged_split_ratio(100.0, 400.0, 10_000.0);
+    assert!(left > 0.0 && right < 1.0 && right > next);
+    assert!((left - (1.0 - right)).abs() < 0.001);
 }
 #[test]
 fn copy_text_matches_the_source_range() {
@@ -2018,7 +2019,6 @@ fn assert_doc_comment_washes(
     let quiet = wash_fills(use_split, use_line, from_doc, None);
     assert_eq!(quiet.len(), 1, "the use is washed");
     assert!(quiet[0].0.a() >= 90 && quiet[0].0.a() < super::selection::selection_fill().a());
-    assert_ne!(quiet[0].0, super::selection::selection_fill());
     for skipped in [string_line, comment, other_let] {
         assert!(
             wash_fills(skipped, line_number(source, skipped), from_doc, None).is_empty(),

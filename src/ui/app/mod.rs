@@ -2589,46 +2589,42 @@ mod status_bar_about_tests {
             .1;
         let trust = syntax
             .iter()
-            .find(|(label, _)| label == crate::ui::trust::TRUST_PROJECT)
+            .find(|(label, _)| label == "Trust project")
             .unwrap()
             .1;
         assert!(
             trust.right() < right.left(),
             "trust action overlaps account"
         );
-        let syntax_texts: Vec<&str> = syntax.iter().map(|(text, _)| text.as_str()).collect();
+        let glyph = |name| {
+            crate::ui::kit::phosphor_icon(name)
+                .expect("trust icon")
+                .0
+                .to_string()
+        };
+        assert!(syntax.iter().any(|(text, _)| text == &glyph("shield")));
         assert!(
-            syntax_texts.contains(&crate::ui::trust::SYNTAX_STATUS),
-            "{syntax_texts:?}"
+            syntax
+                .iter()
+                .any(|(text, _)| text == "Trust status: Syntax only")
         );
-        assert!(
-            syntax_texts.contains(&crate::ui::trust::TRUST_PROJECT),
-            "{syntax_texts:?}"
-        );
-        assert!(
-            !syntax_texts.contains(&crate::ui::trust::USE_SYNTAX_ONLY),
-            "{syntax_texts:?}"
-        );
+        assert!(!syntax.iter().any(|(text, _)| text == "Use syntax only"));
 
         app.session.as_mut().expect("session").trust = crate::analysis::TrustChoice::Trusted;
         let trusted = run_frame(&ctx, &mut app, 0.1, Vec::new());
-        let trusted_texts: Vec<&str> = trusted.iter().map(|(text, _)| text.as_str()).collect();
         assert!(
-            trusted_texts.contains(&crate::ui::trust::TRUSTED_STATUS),
-            "{trusted_texts:?}"
-        );
-        assert!(
-            trusted_texts.contains(&crate::ui::trust::USE_SYNTAX_ONLY),
-            "{trusted_texts:?}"
+            trusted
+                .iter()
+                .any(|(text, _)| text == &glyph("shield-check"))
         );
         let switch = trusted
             .iter()
-            .find(|(text, _)| text == crate::ui::trust::USE_SYNTAX_ONLY)
+            .find(|(text, _)| text == "Use syntax only")
             .map(|(_, rect)| *rect)
             .expect("Use syntax only is painted");
         let status = trusted
             .iter()
-            .find(|(text, _)| text == crate::ui::trust::TRUSTED_STATUS)
+            .find(|(text, _)| text == "Trust status: Trusted")
             .map(|(_, rect)| *rect)
             .expect("trusted status is painted");
         assert!(
@@ -2636,10 +2632,10 @@ mod status_bar_about_tests {
             "Use syntax only sits before the trusted status, switch {switch:?} status {status:?}"
         );
         assert!(
-            !trusted_texts.contains(&crate::ui::trust::SYNTAX_STATUS),
-            "{trusted_texts:?}"
+            !trusted
+                .iter()
+                .any(|(text, _)| text == "Trust status: Syntax only" || text == "Names only")
         );
-        assert!(!trusted_texts.contains(&"Names only"));
     }
 
     #[test]
