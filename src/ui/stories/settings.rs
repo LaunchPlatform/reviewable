@@ -36,6 +36,7 @@ pub(super) fn stories() -> Vec<Story> {
             let mut settings = UserSettings {
                 theme: ThemeChoice::Light,
                 code_size: 22.0,
+                deletion_lines: 6,
                 zen_hud: ZenHud::Hidden,
                 ..UserSettings::default()
             };
@@ -96,6 +97,7 @@ fn apply(settings: &mut UserSettings, event: &SettingsEvent) {
         SettingsEvent::ToggleDiagnostics | SettingsEvent::OpenLogs | SettingsEvent::ClearLogs => {}
         SettingsEvent::Theme(theme) => settings.theme = *theme,
         SettingsEvent::InterfaceSize(size) => settings.interface_size = *size,
+        SettingsEvent::DeletionLines(lines) => settings.deletion_lines = *lines,
         SettingsEvent::CodeSize(size) => settings.code_size = *size,
         SettingsEvent::InterfaceFont(id) => settings.interface_font.clone_from(id),
         SettingsEvent::CodeFont(id) => settings.code_font.clone_from(id),

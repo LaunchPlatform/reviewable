@@ -98,6 +98,7 @@ impl Preferences {
             SettingsEvent::ClearLogs => return self.manage(Action::Clear),
             SettingsEvent::Theme(theme) => self.settings.theme = theme,
             SettingsEvent::InterfaceSize(size) => self.settings.interface_size = size,
+            SettingsEvent::DeletionLines(lines) => self.settings.deletion_lines = lines,
             SettingsEvent::CodeSize(size) => self.settings.code_size = size,
             SettingsEvent::InterfaceFont(id) => self.settings.interface_font = id,
             SettingsEvent::CodeFont(id) => self.settings.code_font = id,

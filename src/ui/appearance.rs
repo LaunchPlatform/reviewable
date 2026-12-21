@@ -17,6 +17,7 @@ use crate::settings::resolve_id;
 pub(in crate::ui) struct CodeMetrics {
     pub(in crate::ui) size: f32,
     pub(in crate::ui) row_h: f32,
+    pub(in crate::ui) deletion_lines: u16,
     pub(in crate::ui) gutter_w: f32,
     pub(in crate::ui) font: egui::FontId,
 }
@@ -33,6 +34,7 @@ impl CodeMetrics {
         Self {
             size: settings.code_size,
             row_h: settings.row_height(),
+            deletion_lines: settings.deletion_lines,
             gutter_w: settings.gutter_width(),
             font: egui::FontId::new(settings.code_size, family_for(&id)),
         }

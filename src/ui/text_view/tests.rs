@@ -3799,6 +3799,79 @@ fn paint_deletion_input(
 }
 
 #[test]
+fn deletion_popup_resizes_from_either_edge_and_reopens_at_the_saved_height() {
+    use egui::Event;
+    let mut app = open_file_app();
+    app.session.as_mut().expect("session").center = crate::ui::Center::diff(
+        "lib.rs".to_owned(),
+        crate::diff::parse_unified(&format!("@@ -1,30 +1 @@\n{}+new\n", "-old\n".repeat(30))),
+        crate::ui::DiffOrigin::Gitoxide,
+    );
+    app.diff_mode = crate::ui::DiffMode::Unified;
+    let ctx = egui::Context::default();
+    let settings = crate::settings::parse_settings(r#"{"deletion_lines":8}"#).expect("settings");
+    crate::ui::appearance::apply_style(&ctx, &settings, &[]);
+    let paint = |app: &mut crate::ui::ReviewApp, events| {
+        paint_deletion_input(&ctx, app, events).drop_without_applying_deltas();
+    };
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let drag = |app: &mut crate::ui::ReviewApp, pos, delta| {
+        let end = pos + egui::vec2(45.0, delta);
+        paint(app, vec![Event::PointerMoved(pos)]);
+        paint(app, vec![button(pos, true)]);
+        paint(app, vec![Event::PointerMoved(end)]);
+        paint(app, vec![button(end, false)]);
+        for _ in 0..12 {
+            paint(app, vec![]);
+        }
+        app.deletion_popup.expect("resized popup")
+    };
+    paint(&mut app, vec![]);
+    app.open_deletion = Some(0);
+    for _ in 0..3 {
+        paint(&mut app, vec![]);
+    }
+    let original = app.deletion_popup.expect("popup");
+    let row = crate::ui::appearance::code_metrics(&ctx).row_h;
+    let shorter = drag(
+        &mut app,
+        original.center_bottom() - egui::vec2(0.0, 3.0),
+        -3.0 * row,
+    );
+    assert!((original.height() - shorter.height() - 3.0 * row).abs() < 0.6);
+    assert!((original.top() - shorter.top()).abs() < 0.6);
+    assert_eq!(original.x_range(), shorter.x_range());
+    let tied = drag(
+        &mut app,
+        shorter.center_top() + egui::vec2(0.0, 3.0),
+        1.5 * row,
+    );
+    assert!((shorter.bottom() - tied.bottom()).abs() < 0.6);
+    let tiny = drag(&mut app, tied.center_top() + egui::vec2(0.0, 3.0), 800.0);
+    assert!((shorter.bottom() - tiny.bottom()).abs() < 0.6);
+    assert!((original.height() - tiny.height() - 7.0 * row).abs() < 0.6);
+    let taller = drag(
+        &mut app,
+        tiny.center_bottom() - egui::vec2(0.0, 3.0),
+        4.0 * row,
+    );
+    assert!((taller.height() - tiny.height() - 4.0 * row).abs() < 0.6);
+    assert!(app.code.deletion_selection.is_none());
+    assert!(app.code.selection.is_none());
+    app.open_deletion = None;
+    paint(&mut app, vec![]);
+    app.open_deletion = Some(0);
+    paint(&mut app, vec![]);
+    paint(&mut app, vec![]);
+    assert_eq!(app.deletion_popup, Some(original));
+}
+
+#[test]
 fn deletion_handle_snaps_vertically_and_resets_on_dismissal() {
     use egui::Event;
     let mut app = open_file_app();
