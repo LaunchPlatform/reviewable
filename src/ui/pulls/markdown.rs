@@ -1,9 +1,11 @@
 //! Render worker-parsed Markdown. Only overview images enter the consent flow.
 mod flowchart;
+mod sequence;
 use super::images::{Images, Source};
-use crate::shell::markdown::{Block, Cell, Markdown as Document, Span, Style};
+use crate::shell::markdown::{Block, Cell, Diagram, Drawing, Markdown as Document, Span, Style};
 use egui::{RichText, Ui};
 use pulldown_cmark::Alignment;
+use std::sync::atomic::AtomicBool;
 
 #[derive(Default)]
 pub(super) struct Markdown {
@@ -12,12 +14,21 @@ pub(super) struct Markdown {
 }
 
 impl Markdown {
+    #[cfg(any(test, feature = "storybook"))]
     pub(super) fn parse(source: &str) -> Self {
+        Self::parse_cancelable(source, &AtomicBool::new(false))
+    }
+
+    pub(super) fn parse_cancelable(source: &str, cancel: &AtomicBool) -> Self {
         let mut sources = Vec::new();
-        let document = Document::with_images(source, |url| {
-            sources.push(Source::parse(url)?);
-            Some(sources.len() - 1)
-        });
+        let document = Document::with_images(
+            source,
+            |url| {
+                sources.push(Source::parse(url)?);
+                Some(sources.len() - 1)
+            },
+            cancel,
+        );
         if matches!(document.0.as_slice(), [Block::Plain(_)]) {
             sources.clear();
         }
@@ -32,6 +43,31 @@ impl Markdown {
     }
 }
 
+fn diagram(ui: &mut Ui, chart: &Diagram) {
+    use crate::ui::mermaid::Diagram as View;
+    let id = ui.auto_id_with(("mermaid", &chart.source));
+    let mut view = ui
+        .data(|data| data.get_temp::<View>(id))
+        .unwrap_or_default();
+    let title = match &chart.drawing {
+        Drawing::Flowchart(_) => "Flowchart",
+        Drawing::Sequence(_) => "Sequence diagram",
+    };
+    view.show(ui, title, &chart.source, |ui| {
+        let response = match &chart.drawing {
+            Drawing::Flowchart(flow) => flowchart::draw(ui, flow),
+            Drawing::Sequence(scene) => sequence::draw(ui, scene),
+        };
+        response.context_menu(|ui| {
+            if ui.button("Copy Mermaid source").clicked() {
+                ui.ctx().copy_text(chart.source.clone());
+                ui.close();
+            }
+        });
+    });
+    ui.data_mut(|data| data.insert_temp(id, view));
+}
+
 impl Document {
     pub(in crate::ui) fn show_body(&self, ui: &mut Ui) {
         self.render(ui, None);
@@ -44,7 +80,7 @@ impl Document {
                     ui.weak("Large table shown as plain text.");
                     ui.monospace(source);
                 }
-                Block::Flowchart(chart) => flowchart::show(ui, chart),
+                Block::Diagram(chart) => diagram(ui, chart),
                 Block::Line(cell) => show_cell(ui, cell, images, egui::Align::Min),
                 Block::Table(columns, rows) => {
                     let gap = ui.spacing().item_spacing.x;
@@ -171,8 +207,17 @@ mod tests {
 
     #[test]
     fn mermaid_toolbar_toggles_one_chart_and_copies_its_exact_source() {
+        check_toolbar("flowchart LR\n  A[Select] --> B[Read]\n");
+    }
+
+    #[test]
+    fn sequence_toolbar_preserves_comments_indentation_and_line_endings() {
+        check_toolbar("sequenceDiagram\r\n  %% begin\r\n  A->>B: Select\r\n");
+    }
+
+    fn check_toolbar(source: &str) {
         use egui::{Event, OutputCommand, PointerButton, Shape};
-        let source = "flowchart LR\n  A[Select] --> B[Read]\n";
+        let displayed = source.trim_end().replace("\r\n", "\n");
         let doc = Markdown::parse(&format!(
             "```mermaid\n{source}```\n\n```mermaid\ngraph TD\nC[Other] --> D\n```"
         ));
@@ -213,8 +258,18 @@ mod tests {
         let initial = frame(vec![]);
         click(&initial, "code");
         let code = frame(vec![]);
-        assert!(position(&code, source.trim_end()).is_some());
-        assert!(position(&code, "1\n2").is_some());
+        assert!(position(&code, &displayed).is_some());
+        assert!(
+            position(
+                &code,
+                if source.starts_with("sequence") {
+                    "1\n2\n3"
+                } else {
+                    "1\n2"
+                }
+            )
+            .is_some()
+        );
         assert!(position(&code, "Select").is_none());
         assert!(position(&code, "Other").is_some());
         let copied = click(&code, "copy");
@@ -230,7 +285,7 @@ mod tests {
         click(&feedback, "eye");
         let restored = frame(vec![]);
         assert!(position(&restored, "Select").is_some());
-        assert!(position(&restored, source.trim_end()).is_none());
+        assert!(position(&restored, &displayed).is_none());
     }
 
     #[test]
@@ -238,7 +293,7 @@ mod tests {
         for (language, source) in [
             ("text", "flowchart LR\nA --> B"),
             ("", "graph TD\nA --> B"),
-            ("mermaid", "sequenceDiagram\nA->>B: Hello"),
+            ("mermaid", "sequenceDiagram\nA->>B: Hello\nloop missing end"),
             ("mermaid", "flowchart LR\nA -->"),
             (
                 "mermaid",

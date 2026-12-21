@@ -1,0 +1,15 @@
+sequenceDiagram
+    autonumber
+    participant UI as Diff view
+    participant W as Worker
+    participant G as Git
+    UI->>+W: Open file
+    W->>W: Find cached text
+    alt Cache miss
+        W->>+G: Read blob
+        G-->>-W: Bytes
+        W->>W: Decode UTF-8<br/>and index lines
+    else Cache hit
+        Note over UI,W: Keep the current scroll position
+    end
+    W-->>-UI: Prepared document

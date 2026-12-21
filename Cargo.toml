@@ -94,6 +94,8 @@ name = "storybook"
 required-features = ["storybook"]
 
 [dependencies]
+color = "0.3"
+egui_system_font_provider = "0.37"
 eframe = "0.37"
 egui = "0.37"
 egui-mermaid = { version = "=0.1.6", default-features = false }

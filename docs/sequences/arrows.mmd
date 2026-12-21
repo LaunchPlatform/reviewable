@@ -1,0 +1,14 @@
+sequenceDiagram
+    %% Endpoint style and direction are independent of the line style.
+    App->Server: Stream
+    Server-->App: Response
+    App->>Server: Request
+    Server-->>App: Reply
+    App<<->>Server: Exchange
+    Server<<-->>App: Resynchronize
+    App-xServer: Cancel
+    Server--xApp: Abort
+    App-)Server: Enqueue
+    Server--)App: Notification
+    App--xApp: Discard
+    Server-)Server: Retry

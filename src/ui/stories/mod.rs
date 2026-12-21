@@ -23,6 +23,7 @@ mod nav;
 mod progress;
 mod pulls;
 mod references;
+mod sequences;
 mod settings;
 mod sidebar;
 mod sticky_scope;
@@ -31,6 +32,9 @@ mod trust;
 
 /// What a story keeps between frames. `ui` draws the component and any story controls.
 pub trait StoryState {
+    /// Starts or polls any background work for the selected preview.
+    fn logic(&mut self, _ctx: &egui::Context) {}
+
     /// Paints one frame of the story inside `ui`.
     fn ui(&mut self, ui: &mut egui::Ui);
 }
@@ -60,6 +64,7 @@ pub fn all() -> Vec<Story> {
     [
         sidebar::stories(),
         pulls::stories(),
+        sequences::stories(),
         commits::stories(),
         global_search::stories(),
         tab_bar::stories(),
@@ -133,6 +138,7 @@ pub fn run_story(story: &Story, frames: usize) {
             time: Some(f64::from(u32::try_from(frame).unwrap_or(u32::MAX)) / 60.0),
             ..Default::default()
         };
+        state.logic(&ctx);
         let output = ctx.run_ui(input, |ui| stage(ui, story, state.as_mut()));
         output.drop_without_applying_deltas();
     }
@@ -212,6 +218,10 @@ impl Browser {
 }
 
 impl eframe::App for Browser {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.state.logic(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         egui::Panel::top("storybook-theme")
             .exact_size(36.)
@@ -436,6 +446,46 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn sequence_stories_reach_the_diagram_view_after_loading() {
+        use eframe::App as _;
+        use std::time::{Duration, Instant};
+
+        let mut browser = super::Browser::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let code = crate::ui::kit::phosphor_icon("code").unwrap().0.to_string();
+        for title in [
+            "Sign in",
+            "Cache hit or miss",
+            "Replicate a review",
+            "Wide labels and nested frames",
+        ] {
+            let ctx = egui::Context::default();
+            crate::ui::kit::install_fonts(&ctx);
+            browser
+                .select_story(Some("Mermaid sequences"), Some(title))
+                .unwrap();
+            let start = Instant::now();
+            loop {
+                browser.logic(&ctx, &mut frame);
+                let out = ctx.run_ui(egui::RawInput::default(), |ui| browser.ui(ui, &mut frame));
+                let visible = out
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == code));
+                out.drop_without_applying_deltas();
+                if visible {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "no diagram controls for {title}"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
     #[test]
     fn every_story_paints_a_few_frames() {
         let stories = super::all();

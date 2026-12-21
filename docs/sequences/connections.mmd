@@ -1,0 +1,20 @@
+sequenceDiagram
+    A-|\B: Top
+    A--|\B: Top
+    A-|/B: Bottom
+    A--|/B: Bottom
+    A/|-B: Reverse top
+    A/|--B: Reverse top
+    A\|-B: Reverse bottom
+    A\|--B: Reverse bottom
+    A-\\B: Open top
+    A--\\B: Open top
+    A-//B: Open bottom
+    A--//B: Open bottom
+    A//-B: Reverse open top
+    A//--B: Reverse open top
+    A\\-B: Reverse open bottom
+    A\\--B: Reverse open bottom
+    A->>()B: Central receiver
+    A()->>B: Central sender
+    B()->>()A: Both central

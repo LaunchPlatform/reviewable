@@ -1,0 +1,6 @@
+sequenceDiagram
+    actor U as Reviewer
+    participant A as Reviewable
+    U->>A: Sign in
+    A->>A: Check saved session
+    A-->>U: Open pull requests

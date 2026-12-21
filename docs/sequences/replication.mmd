@@ -1,0 +1,30 @@
+sequenceDiagram
+    actor R as Reviewer
+    box rgb(203, 226, 255) Desktop
+        participant A as App
+        participant Q as Outbox
+    end
+    box rgb(209, 244, 224) Remote
+        participant S as Server
+        participant L as Log
+    end
+    R->>+A: Submit review
+    A->>Q: Save draft
+    loop Until acknowledged
+        Q->>+S: Send pending review
+        critical Check revision
+            par Persist comments
+                S->>L: Append batch
+            and Update index
+                S->>S: Count replies
+            end
+        option Stale revision
+            S-->>Q: Refresh files first
+        end
+        S-->>-Q: Current revision
+        opt Revision accepted
+            Note over A,Q: Safe to remove the local draft
+            Q-->>A: Published
+        end
+    end
+    A-->>-R: Show result

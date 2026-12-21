@@ -1,0 +1,26 @@
+sequenceDiagram
+    participant A as München<br/>客户端
+    participant B as Pending reviews
+    participant C as Repository mirror
+    participant D as Background<br/>worker
+    participant E as Notification service
+    Note left of A: Before refresh<br/>変更あり 👀
+    A->>+B: Refresh every open review since the previous successful background synchronization
+    rect rgba(130, 160, 230, 0.2)
+        loop While a newer revision is available for the current checkout
+            B->>+B: Check lease
+            B->>B: Verify revision
+            B-->>-B: Resume
+            alt New commit
+                B->>C: Read tree
+                C-)D: Schedule indexing
+                D--)E: Notify subscribers
+            else No further changes
+                break Queue empty
+                    B--xD: Cancel pending job
+                end
+            end
+        end
+    end
+    Note right of E: After refresh<br>次の更新
+    B-->>-A: Revision #35;42

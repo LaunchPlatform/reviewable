@@ -1,0 +1,19 @@
+---
+title: Index a new revision
+config:
+  sequence:
+    mirrorActors: false
+    showSequenceNumbers: true
+---
+sequenceDiagram
+    participant API@{ "type": "boundary", "alias": "Public API" }
+    participant Job@{ "type": "control" } as Scheduler
+    participant Queue@{ "type": "queue" } as Tasks
+    participant Rev@{ "type": "entity" } as Revision
+    participant Files@{ "type": "collections" } as File set
+    participant DB@{ "type": "database" } as Index
+    API->>Job: Submit
+    Job-)Queue: Enqueue
+    Queue->>Rev: Snapshot
+    Rev->>Files: Gather
+    Files->>DB: Save
