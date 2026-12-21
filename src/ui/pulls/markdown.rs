@@ -75,6 +75,7 @@ fn diagram(ui: &mut Ui, chart: &Diagram) {
             })
             .inner;
         response.context_menu(|ui| {
+            selection::copy_item(ui, &response);
             if ui.button("Copy Mermaid source").clicked() {
                 ui.ctx().copy_text(chart.source.clone());
                 ui.close();
@@ -119,16 +120,23 @@ impl crate::shell::markdown::diagrams::Chart {
                     for (index, label) in frame.labels.iter().enumerate() {
                         let bounds = label.bounds.translate(rect.min.to_vec2());
                         if ui.is_rect_visible(bounds) {
-                            if label.rotated {
-                                selection::rotated(ui, &mut response, index, bounds, &label.text);
-                                continue;
-                            }
                             let galley = ui.painter().layout_no_wrap(
                                 label.text.clone(),
                                 egui::FontId::proportional(label.size),
                                 egui::Color32::TRANSPARENT,
                             );
-                            selection::label(ui, &mut response, index, bounds.center(), galley);
+                            if let Some(direction) = label.vertical_direction {
+                                selection::vertical(
+                                    ui,
+                                    &mut response,
+                                    index,
+                                    bounds,
+                                    &galley,
+                                    direction,
+                                );
+                            } else {
+                                selection::label(ui, &mut response, index, bounds.center(), galley);
+                            }
                         }
                     }
                 }
@@ -307,9 +315,53 @@ mod tests {
         assert_eq!(texts, [expected]);
     }
 
+    fn check_menu(
+        frame: &impl Fn(Vec<egui::Event>) -> egui::FullOutput,
+        pos: egui::Pos2,
+        expected: &str,
+    ) {
+        use egui::{Event, OutputCommand, PointerButton, Shape};
+        let click = |pos, button| {
+            let event = |pressed| Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![Event::PointerMoved(pos), event(true)]);
+            frame(vec![event(false)])
+        };
+        click(pos, PointerButton::Secondary);
+        let menu = frame(vec![]);
+        let item = |name| {
+            menu.shapes.iter().find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == name => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+        };
+        assert!(
+            item("Copy Mermaid source").is_some(),
+            "missing source action"
+        );
+        let copied = click(
+            item("Copy").expect("missing selection action"),
+            PointerButton::Primary,
+        );
+        assert!(
+            copied
+                .platform_output
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd, OutputCommand::CopyText(text) if text == expected)),
+            "expected {expected}"
+        );
+    }
+
     #[test]
     fn mermaid_drag_copies_rendered_text_without_the_fence_or_neighboring_labels() {
-        use egui::{Event, PointerButton, Shape};
+        use egui::Shape;
         for (source, label) in [
             ("flowchart LR\nA[Select file] --> B[Read]", "Select file"),
             ("flowchart LR\nA -->|Cached| B", "Cached"),
@@ -350,25 +402,12 @@ mod tests {
                 check_drag(&frame, end, text.pos + cursor.center().to_vec2(), "file");
             }
 
-            // Label hit targets must still forward secondary clicks to the canvas.
-            let secondary = |pressed| Event::PointerButton {
-                pos: bounds.center(),
-                button: PointerButton::Secondary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
+            let expected = if label == "Select file" {
+                "file"
+            } else {
+                label
             };
-            frame(vec![
-                Event::PointerMoved(bounds.center()),
-                secondary(true),
-                secondary(false),
-            ]);
-            let menu = frame(vec![]);
-            assert!(
-                menu.shapes.iter().any(|s| {
-                    matches!(&s.shape, Shape::Text(t) if t.galley.text() == "Copy Mermaid source")
-                }),
-                "no source menu over {label}"
-            );
+            check_menu(&frame, bounds.right_center() - egui::vec2(3., 0.), expected);
         }
     }
 
@@ -420,6 +459,11 @@ mod tests {
         let start = bounds.shrink(1.).center_bottom();
         let end = bounds.shrink(1.).center_top();
         check_drag(&frame, start, end, "Count");
+        // The C is at the bottom. Both drag directions must give reading order.
+        let middle = start.lerp(end, 0.45);
+        check_drag(&frame, start, middle, "Co");
+        check_drag(&frame, end, middle, "unt");
+        check_menu(&frame, end + egui::vec2(0., 3.), "unt");
     }
 
     #[test]
