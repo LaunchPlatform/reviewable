@@ -414,6 +414,8 @@ pub(in crate::ui) fn note(
         resolved: false,
         can_toggle: false,
         delete_id: None,
+        edit_id: None,
+        last_edited_at: None,
         thread_id: String::new(),
         database_id: None,
         reply_to: None,

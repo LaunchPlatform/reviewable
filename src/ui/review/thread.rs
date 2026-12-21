@@ -185,11 +185,17 @@ pub(in crate::ui) fn primary(ui: &mut Ui, icon: &str, label: &str, ready: Readin
         .clicked()
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::ui) enum InputMode<'a> {
+    New(&'a str),
+    Edit { id: egui::Id, original: &'a str },
+}
+
 // Keep the model and actions inside the same border as the editable text.
 pub(in crate::ui) fn composer<R>(
     ui: &mut Ui,
     draft: &mut String,
-    hint: &str,
+    mode: InputMode<'_>,
     actions: impl FnOnce(&mut Ui, Readiness) -> R,
 ) -> (egui::Response, R) {
     Frame::new()
@@ -198,14 +204,28 @@ pub(in crate::ui) fn composer<R>(
         .corner_radius(6)
         .inner_margin(8)
         .show(ui, |ui| {
-            let edit = ui.add(
-                egui::TextEdit::multiline(draft)
-                    .hint_text(hint)
-                    .frame(Frame::NONE)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(2),
-            );
-            let ready = if draft.trim().is_empty() {
+            let input = egui::TextEdit::multiline(draft)
+                .frame(Frame::NONE)
+                .desired_width(f32::INFINITY)
+                .desired_rows(2);
+            let edit = match mode {
+                InputMode::New(hint) => ui.add(input.hint_text(hint)),
+                InputMode::Edit { id, .. } => {
+                    let filter = egui::EventFilter {
+                        escape: true,
+                        ..input.get_event_filter()
+                    };
+                    let input = input.id(id).event_filter(filter).hint_text("Edit comment…");
+                    egui::ScrollArea::vertical()
+                        .id_salt(("body", id))
+                        .max_height(120.)
+                        .show(ui, |ui| ui.add(input))
+                        .inner
+                }
+            };
+            let ready = if draft.trim().is_empty()
+                || matches!(mode, InputMode::Edit { original, .. } if draft == original)
+            {
                 Readiness::Empty
             } else {
                 Readiness::Ready

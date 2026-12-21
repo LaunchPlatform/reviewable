@@ -1091,6 +1091,67 @@ fn reviewers(ui: &mut Ui, s: &State, d: &Details) {
     }
 }
 
+fn pending_comments(
+    ui: &mut Ui,
+    s: &State,
+    review: &super::reviews::Review,
+    event: &mut Option<Event>,
+) {
+    use super::reviews::Kind;
+    use crate::ui::review::{CommentEditor, EditAction};
+    let mut editing = review.editor.borrow_mut();
+    if !review.comments.is_empty() {
+        ScrollArea::vertical()
+            .id_salt(("pending-review", s.number()))
+            .max_height(220.)
+            .show(ui, |ui| {
+                for (index, (location, body)) in review.comments.iter().enumerate() {
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.monospace(location);
+                        if s.review_write == Some(Kind::Pending(index)) {
+                            ui.spinner();
+                            ui.label("Updating…");
+                        } else if editing.is_none()
+                            && !review.stale
+                            && s.review_write.is_none()
+                            && s.current().is_some_and(|p| p.status.is_open())
+                        {
+                            if let Some(id) = review.edit_id(index)
+                                && let Some(editor) = CommentEditor::start(ui, id, body)
+                            {
+                                *editing = Some((index, editor));
+                            }
+                            if let Some(id) = review.delete_id(index)
+                                && crate::ui::review::confirm_delete(ui, id)
+                            {
+                                *event = Some(Event::DeletePending(index));
+                            }
+                        }
+                    });
+                    if let Some((i, editor)) = editing.as_mut()
+                        && *i == index
+                    {
+                        let action = ui
+                            .add_enabled_ui(s.review_write.is_none() && !review.stale, |ui| {
+                                editor.show(ui)
+                            })
+                            .inner;
+                        match action {
+                            Some(EditAction::Save) => {
+                                *event = Some(Event::EditPending(index, editor.text.clone()));
+                            }
+                            Some(EditAction::Cancel) => *editing = None,
+                            None => {}
+                        }
+                    } else {
+                        ui.label(body);
+                    }
+                }
+            });
+    }
+}
+
 fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) {
     use super::reviews::{Kind, Verdict};
     let review = &d.review;
@@ -1105,30 +1166,7 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
                 ui.visuals().hyperlink_color,
             );
         });
-        if !review.comments.is_empty() {
-            ScrollArea::vertical()
-                .id_salt(("pending-review", s.number()))
-                .max_height(220.)
-                .show(ui, |ui| {
-                    for (index, (location, body)) in review.comments.iter().enumerate() {
-                        ui.separator();
-                        ui.horizontal_wrapped(|ui| {
-                            ui.monospace(location);
-                            if s.review_write == Some(Kind::DeletePending(index)) {
-                                ui.spinner();
-                                ui.label("Deleting…");
-                            } else if !review.stale
-                                && s.review_write.is_none()
-                                && let Some(id) = review.delete_id(index)
-                                && crate::ui::review::confirm_delete(ui, id)
-                            {
-                                *event = Some(Event::DeletePending(index));
-                            }
-                        });
-                        ui.label(body);
-                    }
-                });
-        }
+        pending_comments(ui, s, review, event);
         let mut summary = review.summary.clone();
         if ui
             .add(
@@ -1525,6 +1563,25 @@ fn reload_review(ui: &mut Ui, event: &mut Option<Event>) {
     });
 }
 
+fn review_event(viewer: &mut crate::ui::text_view::PatchState) -> Option<Event> {
+    if viewer.take_range_retry() {
+        return Some(Event::RetryRanges);
+    }
+    if let Some((index, text)) = viewer.take_edit() {
+        return Some(Event::EditInline(index, text));
+    }
+    if let Some(index) = viewer.take_delete() {
+        return Some(Event::DeleteInline(index));
+    }
+    if let Some(index) = viewer.take_toggle() {
+        return Some(Event::ToggleThread(index));
+    }
+    if viewer.outgoing().is_some() {
+        return Some(Event::SendLine);
+    }
+    None
+}
+
 fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
     let mut event = None;
     let stale = s.details.as_ref().is_some_and(|d| d.review.stale);
@@ -1616,15 +1673,7 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
                 }
             },
         );
-        if viewer.take_range_retry() {
-            event = Some(Event::RetryRanges);
-        } else if let Some(index) = viewer.take_delete() {
-            event = Some(Event::DeleteInline(index));
-        } else if let Some(index) = viewer.take_toggle() {
-            event = Some(Event::ToggleThread(index));
-        } else if viewer.outgoing().is_some() {
-            event = Some(Event::SendLine);
-        }
+        event = review_event(&mut viewer).or(event);
     }
     event
 }
@@ -2738,6 +2787,73 @@ mod tests {
     }
 
     #[test]
+    fn pending_edit_replaces_body_and_cannot_submit_the_review() {
+        let state = State::review_sample();
+        let review = &state.details.as_ref().unwrap().review;
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let pencil = crate::ui::kit::phosphor_icon("pencil-simple")
+            .unwrap()
+            .0
+            .to_string();
+        let frame = |events| {
+            let mut event = None;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    super::pending_comments(ui, &state, review, &mut event);
+                },
+            );
+            let position = out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == pencil => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            });
+            out.drop_without_applying_deltas();
+            (position, event)
+        };
+        let pos = frame(vec![]).0.unwrap();
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![
+            egui::Event::PointerMoved(pos),
+            click(true),
+            click(false),
+        ]);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert!(!review.can_submit());
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            modifiers,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+        };
+        assert_eq!(
+            frame(vec![key(egui::Key::Enter, egui::Modifiers::SHIFT)]).1,
+            None
+        );
+        frame(vec![egui::Event::Text(" More".into())]);
+        assert_eq!(
+            frame(vec![key(egui::Key::Enter, egui::Modifiers::SHIFT)]).1,
+            Some(super::Event::EditPending(
+                0,
+                "Should this also handle Shift+Tab? More".into()
+            ))
+        );
+        frame(vec![key(egui::Key::Escape, egui::Modifiers::NONE)]);
+        assert!(review.can_submit());
+    }
+
+    #[test]
     fn pending_review_is_visible_in_list_and_overview() {
         let state = State::review_sample();
         let rows = labels(320., |ui| {
@@ -2750,6 +2866,7 @@ mod tests {
         for label in [
             "src/nav.rs · L42",
             "Should this also handle Shift+Tab?",
+            "Reply · edited",
             "The new test covers this case.",
             "Approve",
             "Request changes",

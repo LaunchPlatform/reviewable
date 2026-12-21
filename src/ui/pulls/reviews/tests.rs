@@ -57,6 +57,17 @@ fn fixture(replies: Vec<Value>) -> (Repositories, Calls) {
     )
 }
 
+fn wait_for_review(state: &mut State, ctx: &egui::Context) {
+    for _ in 0..200 {
+        state.poll_review(ctx, &[]);
+        if !state.writing {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("review worker timed out");
+}
+
 fn snapshot(pending: &[Value]) -> Value {
     json!({"data":{"repository":{"pullRequest":{"number":248,"id":"pr","state":"OPEN","isDraft":false,"headRefOid":"head","baseRefOid":"base","baseRefName":"main","pending":{"nodes":pending}}}}})
 }
@@ -153,14 +164,17 @@ fn pending_pages_include_replies_and_outdated_comments() {
     let pr = snapshot(&[node]);
     let pr = &pr["data"]["repository"]["pullRequest"];
     let (api, calls) = fixture(vec![
-        json!({"data":{"node":{"comments":{"nodes":[{"id":"c2","path":"a","originalLine":9,"body":"second","replyTo":{"id":"root"},"outdated":true}]}}}}),
+        json!({"data":{"node":{"comments":{"nodes":[{"id":"c2","path":"a","originalLine":9,"body":"second","replyTo":{"id":"root"},"outdated":true,"viewerCanUpdate":true,"lastEditedAt":"2026-01-01T00:00:00Z"}]}}}}),
     ]);
     assert_eq!(pending_count(pr), 2);
     let review = load(&api, "org/main", pr, &AtomicBool::default()).unwrap();
     assert_eq!(
         review.comments[1],
-        ("a · L9 · Reply · Outdated".into(), "second".into())
+        ("a · L9 · Reply · Outdated · edited".into(), "second".into())
     );
+    assert_eq!(review.edit_id(1), Some("c2"));
+    assert_eq!(review.delete_id(1), None);
+    assert_eq!(review.edit_id(0), None);
     assert_eq!(calls.lock().unwrap()[0].1["variables"]["after"], "next");
 }
 
@@ -198,27 +212,17 @@ fn failed_verdict_preserves_content_for_retry_then_refreshes() {
     review.snapshot = original_snapshot();
     let ctx = egui::Context::default();
     let root = std::path::Path::new(".");
-    let wait = |state: &mut State| {
-        for _ in 0..200 {
-            state.poll_review(&ctx, &[]);
-            if !state.writing {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        panic!("review worker timed out");
-    };
     state.handle(Event::SetVerdict(Verdict::RequestChanges), &ctx, root);
     state.handle(Event::Summary("needs work".into()), &ctx, root);
     state.handle(Event::SubmitReview, &ctx, root);
     assert!(state.writing);
     state.handle(Event::SubmitReview, &ctx, root);
-    wait(&mut state);
+    wait_for_review(&mut state, &ctx);
     let review = &state.details.as_ref().unwrap().review;
     assert!(review.error.is_some());
     assert_eq!(review.summary, "needs work");
     state.handle(Event::SubmitReview, &ctx, root);
-    wait(&mut state);
+    wait_for_review(&mut state, &ctx);
     assert_eq!(state.list[0].pending_count, 0);
     assert_eq!(state.details.unwrap().review.comments.len(), 0);
     let calls = calls.lock().unwrap();
@@ -365,6 +369,57 @@ fn own_pull_request_accepts_a_comment_without_a_summary() {
 }
 
 #[test]
+fn edits_recheck_the_exact_comment_and_update_only_its_body() {
+    for state in ["PENDING", "SUBMITTED"] {
+        let current = json!({"data":{"node":{"pullRequest":{"id":"pr"},"viewerCanUpdate":true,"body":"first","state":state}}});
+        let mut request = write(Delivery::Queue);
+        request.action = Action::Edit {
+            id: "c1".into(),
+            body: "first".into(),
+            state,
+            replacement: "revised".into(),
+        };
+        for (key, value) in [
+            ("body", json!("concurrent edit")),
+            (
+                "state",
+                json!(if state == "PENDING" {
+                    "SUBMITTED"
+                } else {
+                    "PENDING"
+                }),
+            ),
+            ("viewerCanUpdate", json!(false)),
+            ("pullRequest", json!({"id":"other"})),
+        ] {
+            let mut changed = current.clone();
+            changed["data"]["node"][key] = value;
+            let (api, calls) = fixture(vec![snapshot(&[]), changed]);
+            assert!(request.send(&api, &AtomicBool::default()).is_err());
+            assert_eq!(calls.lock().unwrap().len(), 2);
+        }
+        for id in ["other", "c1"] {
+            let (api, calls) = fixture(vec![
+                snapshot(&[]),
+                current.clone(),
+                json!({"data":{"result":{"item":{"id":id}}}}),
+            ]);
+            assert_eq!(
+                request.send(&api, &AtomicBool::default()).is_ok(),
+                id == "c1"
+            );
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls[1].1["variables"]["id"], "c1");
+            assert_eq!(calls[2].1["query"], super::EDIT);
+            assert_eq!(
+                calls[2].1["variables"]["input"],
+                json!({"pullRequestReviewCommentId":"c1", "body":"revised"})
+            );
+        }
+    }
+}
+
+#[test]
 fn delete_rechecks_permission_body_and_publication_before_mutating_only_one_comment() {
     for state in ["PENDING", "SUBMITTED"] {
         let current = json!({"data":{"node":{"pullRequest":{"id":"pr"},"viewerCanDelete":true,"body":"first","state":state}}});
@@ -406,7 +461,12 @@ fn delete_rechecks_permission_body_and_publication_before_mutating_only_one_comm
 }
 
 #[test]
-fn deleting_a_pending_comment_refreshes_count_and_keeps_the_remaining_review() {
+fn deleting_then_editing_a_pending_comment_preserves_the_review() {
+    let mut remaining = pending();
+    remaining["comments"]["nodes"][0]["viewerCanUpdate"] = json!(true);
+    let mut edited = remaining.clone();
+    edited["comments"]["nodes"][0]["body"] = json!("revised");
+    edited["comments"]["nodes"][0]["lastEditedAt"] = json!("2026-01-01T00:00:00Z");
     let mut batch = pending();
     batch["comments"]["totalCount"] = json!(2);
     batch["comments"]["nodes"]
@@ -414,11 +474,16 @@ fn deleting_a_pending_comment_refreshes_count_and_keeps_the_remaining_review() {
         .unwrap()
         .push(json!({"id":"c2","viewerCanDelete":true,"path":"lib.rs","line":4,"body":"second"}));
     let before = snapshot(&[batch]);
+    let remaining = snapshot(&[remaining]);
     let (api, calls) = fixture(vec![
         before.clone(),
         json!({"data":{"node":{"pullRequest":{"id":"pr"},"viewerCanDelete":true,"body":"second","state":"PENDING"}}}),
         json!({"data":{"result":{"clientMutationId":"c2"}}}),
-        snapshot(&[pending()]),
+        remaining.clone(),
+        remaining,
+        json!({"data":{"node":{"pullRequest":{"id":"pr"},"viewerCanUpdate":true,"body":"first","state":"PENDING"}}}),
+        json!({"data":{"result":{"item":{"id":"c1"}}}}),
+        snapshot(&[edited]),
     ]);
     let mut state = State::sample();
     state.list[0].head = "head".into();
@@ -436,21 +501,30 @@ fn deleting_a_pending_comment_refreshes_count_and_keeps_the_remaining_review() {
     let ctx = egui::Context::default();
     let root = std::path::Path::new(".");
     state.handle(Event::Summary("keep me".into()), &ctx, root);
+    state.handle(Event::EditPending(1, "no permission".into()), &ctx, root);
+    assert!(!state.writing);
     state.handle(Event::DeletePending(0), &ctx, root);
     assert!(!state.writing);
     state.handle(Event::DeletePending(1), &ctx, root);
     assert!(state.writing);
-    for _ in 0..200 {
-        state.poll_review(&ctx, &[]);
-        if !state.writing {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    wait_for_review(&mut state, &ctx);
     assert_eq!(calls.lock().unwrap().len(), 4);
     assert_eq!(state.list[0].pending_count, 1);
+    assert_eq!(
+        state.details.as_ref().unwrap().review.comments[0].1,
+        "first"
+    );
+    state.handle(Event::EditPending(0, "revised".into()), &ctx, root);
+    assert!(state.writing);
+    wait_for_review(&mut state, &ctx);
+    assert_eq!(calls.lock().unwrap().len(), 8);
+    assert_eq!(state.list[0].pending_count, 1);
     let review = state.details.unwrap().review;
-    assert_eq!(review.comments[0].1, "first");
+    assert_eq!(
+        review.comments[0],
+        ("lib.rs · L3 · edited".into(), "revised".into())
+    );
+    assert_eq!(review.snapshot.comments[0].1, "revised");
     assert_eq!(review.summary, "keep me");
 }
 
@@ -747,7 +821,7 @@ fn off_patch_direct_quotes_the_selected_revision_and_reloads_as_a_thread() {
         let mut pr = json!({"headRefOid":"head","baseRefOid":"base","reviewThreads":{"nodes":[
             {"id":"t","subjectType":"FILE","path":"src/a #.rs","comments":{"nodes":[
               {"id":"root","body":body,"fullDatabaseId":99,"state":"SUBMITTED"},
-              {"id":"reply","body":"answer","state":"PENDING"}]}}
+              {"id":"reply","body":"answer","state":"PENDING","viewerCanUpdate":true,"lastEditedAt":"2026-01-01T00:00:00Z"}]}}
         ]}});
         let threads = super::super::github::inline_comments(&pr);
         let root = &threads[0].1;
@@ -757,6 +831,13 @@ fn off_patch_direct_quotes_the_selected_revision_and_reloads_as_a_thread() {
         assert_eq!(root.database_id, Some(99));
         assert_eq!(threads[1].1.reply_to, Some(0));
         assert_eq!(threads[1].1.body, "answer");
+        assert_eq!(root.last_edited_at, None);
+        assert_eq!(root.edit_id, None);
+        assert_eq!(
+            threads[1].1.last_edited_at.as_deref(),
+            Some("2026-01-01T00:00:00Z")
+        );
+        assert_eq!(threads[1].1.edit_id.as_deref(), Some("reply"));
         pr["headRefOid"] = json!("new");
         assert_eq!(super::super::github::inline_comments(&pr), vec![]);
         pr["headRefOid"] = json!("head");
@@ -794,8 +875,7 @@ fn off_patch_pending_creates_or_extends_a_file_thread_without_publishing() {
         assert_eq!(input["pullRequestReviewId"], id);
         assert_eq!(input.as_object().unwrap().len(), 4);
         let mut batch = pending();
-        batch["comments"]["nodes"][0] =
-            json!({"path":"src/a #.rs","subjectType":"FILE","body":input["body"],"id":"c"});
+        batch["comments"]["nodes"][0] = json!({"path":"src/a #.rs","subjectType":"FILE","body":input["body"],"id":"c","viewerCanUpdate":true});
         let data = snapshot(&[batch]);
         let review = load(
             &api,
@@ -809,6 +889,28 @@ fn off_patch_pending_creates_or_extends_a_file_thread_without_publishing() {
             ("src/a #.rs · Current L2–4".into(), "Why?".into())
         );
         assert_eq!(review.snapshot.comments[0].1, input["body"]);
+        let mut state = State::sample();
+        state.details.as_mut().unwrap().review = review;
+        for text in ["   ", "Why?"] {
+            assert!(
+                state
+                    .comment_action(&Event::EditPending(0, text.into()))
+                    .is_none()
+            );
+        }
+        let (_, Action::Edit { replacement, .. }) = state
+            .comment_action(&Event::EditPending(0, "Revised".into()))
+            .unwrap()
+        else {
+            panic!("expected an edit");
+        };
+        assert_eq!(
+            replacement,
+            input["body"]
+                .as_str()
+                .unwrap()
+                .replacen("Why?", "Revised", 1)
+        );
     }
 }
 

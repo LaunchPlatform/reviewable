@@ -182,6 +182,8 @@ pub(super) enum Event {
     Comment,
     SendLine,
     ToggleThread(usize),
+    EditInline(usize, String),
+    EditPending(usize, String),
     DeleteInline(usize),
     DeletePending(usize),
     SetVerdict(reviews::Verdict),
@@ -1134,6 +1136,8 @@ impl State {
                     | Event::SwitchAndRetry(_)
                     | Event::SendLine
                     | Event::SubmitReview
+                    | Event::EditPending(..)
+                    | Event::EditInline(..)
                     | Event::DeletePending(_)
                     | Event::DeleteInline(_)
                     | Event::ToggleThread(_)
@@ -1441,11 +1445,11 @@ impl State {
             Event::Merge => self.merge(ctx, root),
             Event::SendLine
             | Event::SubmitReview
+            | Event::EditPending(..)
+            | Event::EditInline(..)
             | Event::DeletePending(_)
             | Event::DeleteInline(_)
-            | Event::ToggleThread(_) => {
-                self.send_review(ctx, &event);
-            }
+            | Event::ToggleThread(_) => self.send_review(ctx, &event),
             Event::Summary(_) | Event::SetVerdict(_) => self.edit_review(event),
             Event::AllowRepoImages
             | Event::LeaveReview
@@ -1554,6 +1558,8 @@ impl State {
             | Event::Merge
             | Event::Comment
             | Event::SendLine
+            | Event::EditPending(..)
+            | Event::EditInline(..)
             | Event::DeletePending(_)
             | Event::DeleteInline(_)
             | Event::ToggleThread(_)
@@ -1665,10 +1671,11 @@ impl State {
                     "Should this also handle Shift+Tab?".into(),
                 ),
                 (
-                    "src/diff.rs · L8–12 · Reply".into(),
+                    "src/diff.rs · L8–12 · Reply · edited".into(),
                     "The new test covers this case.".into(),
                 ),
             ];
+            d.review.sample_permissions();
         }
         state
     }

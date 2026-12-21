@@ -62,6 +62,7 @@ fn label(v: &Value) -> Option<&'static str> {
         "item",
         "addPullRequestReviewThreadReply",
         "deletePullRequestReviewComment",
+        "updatePullRequestReviewComment",
         "resolveReviewThread",
         "unresolveReviewThread",
         "user_id",

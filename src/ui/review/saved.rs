@@ -1,5 +1,5 @@
 //! A GitHub thread occupies one inline block, including its reply editor.
-use super::{ReviewComment, ReviewDraft, ReviewUi, thread};
+use super::{CommentEditor, EditAction, ReviewComment, ReviewDraft, ReviewUi, thread};
 use egui::Ui;
 use thread::Anchor;
 
@@ -23,16 +23,29 @@ fn author(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut Review
     if let Some(time) = &comment.time {
         super::timestamp(ui, time);
     }
-    if let Some(id) = &comment.delete_id
-        && !state.threads.read_only
+    if let Some(time) = &comment.last_edited_at {
+        ui.weak("edited").on_hover_text(time);
+    }
+    let root = comment.reply_to.unwrap_or(index);
+    if !state.threads.read_only
+        && !state.threads.editors.contains_key(&root)
         && state.threads.busy.is_none()
         && state
             .draft
             .as_ref()
-            .is_none_or(|d| d.reply_to != Some(index))
-        && super::confirm_delete(ui, id)
+            .is_none_or(|d| d.reply_to != Some(root))
     {
-        state.threads.delete = Some(index);
+        if let Some(id) = &comment.edit_id
+            && let Some(editor) = CommentEditor::start(ui, id, &comment.body)
+        {
+            state.threads.editors.insert(root, editor);
+            ui.ctx().request_repaint();
+        }
+        if let Some(id) = &comment.delete_id
+            && super::confirm_delete(ui, id)
+        {
+            state.threads.delete = Some(index);
+        }
     }
     if !comment.submitted {
         ui.colored_label(thread::accent(ui), "Pending")
@@ -89,7 +102,25 @@ fn header(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>
     author(ui, index, c, state);
 }
 
-fn body(ui: &mut Ui, comment: &ReviewComment) {
+fn body(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut ReviewUi<'_>) {
+    let root = comment.reply_to.unwrap_or(index);
+    if !state.threads.read_only
+        && let Some(editor) = state.threads.editors.get_mut(&root)
+        && editor.matches(comment)
+    {
+        let action = ui
+            .add_enabled_ui(state.threads.busy.is_none(), |ui| editor.show(ui))
+            .inner;
+        match action {
+            Some(EditAction::Save) => state.threads.edit = Some((index, editor.text.clone())),
+            Some(EditAction::Cancel) => {
+                state.threads.editors.remove(&root);
+                ui.ctx().request_repaint();
+            }
+            None => {}
+        }
+        return;
+    }
     if let Some(markdown) = &comment.markdown {
         markdown.show_body(ui);
     } else {
@@ -105,12 +136,15 @@ fn replies(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_
         .filter(|(_, r)| r.reply_to == Some(index) && r.path == c.path)
     {
         ui.horizontal_wrapped(|ui| author(ui, i, reply, state));
-        body(ui, reply);
+        body(ui, i, reply, state);
     }
     if let Some((i, error)) = &state.threads.error
         && *i == index
     {
         ui.colored_label(ui.visuals().error_fg_color, error);
+    }
+    if state.threads.editors.contains_key(&index) {
+        return;
     }
     let editing = state
         .draft
@@ -137,10 +171,12 @@ fn replies(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_
                     || state.threads.busy.is_some();
                 ui.add_enabled_ui(!busy, |ui| {
                     let mut body = String::new();
-                    let (input, _) =
-                        thread::composer(ui, &mut body, "Reply to this thread…", |ui, ready| {
-                            thread::actions(ui, "Reply now", ready)
-                        });
+                    let (input, _) = thread::composer(
+                        ui,
+                        &mut body,
+                        thread::InputMode::New("Reply to this thread…"),
+                        |ui, ready| thread::actions(ui, "Reply now", ready),
+                    );
                     if input.changed()
                         || (input.has_focus() && !ui.input(|i| i.pointer.primary_down()))
                         || input.clicked()
@@ -169,6 +205,7 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
         thread::Action::Busy
     } else if c.can_toggle
         && c.submitted
+        && !state.threads.editors.contains_key(&index)
         && !state.threads.read_only
         && state.threads.busy.is_none()
         && state
@@ -185,12 +222,13 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
         resolved: c.resolved,
         action,
     };
+    let was_editing = state.threads.editors.contains_key(&index);
     let toggle = thread::show(ui, &mut controls, |ui, part| match part {
         thread::Part::Header => header(ui, index, c, state),
-        thread::Part::Body => body(ui, c),
+        thread::Part::Body => body(ui, index, c, state),
         thread::Part::Replies => replies(ui, index, c, state),
     });
-    if controls.collapsed {
+    if controls.collapsed && (was_editing || !state.threads.editors.contains_key(&index)) {
         state.threads.collapsed.insert(index);
     } else {
         state.threads.collapsed.remove(&index);

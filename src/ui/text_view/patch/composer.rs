@@ -290,6 +290,13 @@ impl PatchState {
             }
             positions.push(index);
         }
+        // A refresh may replace or remove a comment while its editor is open.
+        book.threads.editors.retain(|root, editor| {
+            book.upstream.get(&editor.id).is_some_and(|&i| {
+                let c = &book.comments[i];
+                !c.path.is_empty() && c.reply_to.unwrap_or(i) == *root && editor.matches(c)
+            })
+        });
     }
 
     pub(in crate::ui) fn review_suggestion(
@@ -353,6 +360,14 @@ impl PatchState {
             .as_ref()
             .and_then(|key| self.books.get_mut(key))
             .is_some_and(|book| std::mem::take(&mut book.threads.retry_ranges))
+    }
+
+    pub(in crate::ui) fn take_edit(&mut self) -> Option<(usize, String)> {
+        self.books
+            .get_mut(self.active_book.as_ref()?)?
+            .threads
+            .edit
+            .take()
     }
 
     pub(in crate::ui) fn take_delete(&mut self) -> Option<usize> {
