@@ -21,6 +21,9 @@ pub(super) fn label(
         Sense::click_and_drag()
     };
     let response = ui.interact(rect, canvas.id.with(key), sense - Sense::FOCUSABLE);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), galley.text())
+    });
     LabelSelectionState::label_text_selection(
         ui,
         &response,
@@ -30,5 +33,31 @@ pub(super) fn label(
         Stroke::NONE,
     );
     // Keep the source context menu available over the text, too.
+    *canvas |= response;
+}
+
+// egui's text cursors assume horizontal lines. Select a rotated axis title as
+// one unit so a horizontal galley cannot intercept drags over adjacent ticks.
+pub(super) fn rotated(
+    ui: &Ui,
+    canvas: &mut Response,
+    index: usize,
+    bounds: egui::Rect,
+    text: &str,
+) {
+    let response = ui
+        .interact(bounds, canvas.id.with(index), Sense::click_and_drag())
+        .on_hover_and_drag_cursor(egui::CursorIcon::Text);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), text));
+    if response.clicked() || response.drag_started_by(egui::PointerButton::Primary) {
+        response.request_focus();
+    }
+    if response.has_focus() {
+        ui.painter()
+            .rect_filled(bounds, 0., ui.visuals().selection.bg_fill);
+        if ui.input(|i| i.events.contains(&egui::Event::Copy)) {
+            ui.ctx().copy_text(text.to_owned());
+        }
+    }
     *canvas |= response;
 }

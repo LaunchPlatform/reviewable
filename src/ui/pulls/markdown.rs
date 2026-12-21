@@ -119,6 +119,10 @@ impl crate::shell::markdown::diagrams::Chart {
                     for (index, label) in frame.labels.iter().enumerate() {
                         let bounds = label.bounds.translate(rect.min.to_vec2());
                         if ui.is_rect_visible(bounds) {
+                            if label.rotated {
+                                selection::rotated(ui, &mut response, index, bounds, &label.text);
+                                continue;
+                            }
                             let galley = ui.painter().layout_no_wrap(
                                 label.text.clone(),
                                 egui::FontId::proportional(label.size),
@@ -271,9 +275,41 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align) {
 mod tests {
     use super::*;
 
+    fn check_drag(
+        frame: &impl Fn(Vec<egui::Event>) -> egui::FullOutput,
+        start: egui::Pos2,
+        end: egui::Pos2,
+        expected: &str,
+    ) {
+        use egui::{Event, OutputCommand, PointerButton};
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![Event::PointerMoved(start), button(start, true)]);
+        frame(vec![Event::PointerMoved(end)]);
+        frame(vec![button(end, false)]);
+        let copied = frame(vec![Event::Copy]);
+        let texts: Vec<_> = copied
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|cmd| {
+                if let OutputCommand::CopyText(text) = cmd {
+                    Some(text.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(texts, [expected]);
+    }
+
     #[test]
     fn mermaid_drag_copies_rendered_text_without_the_fence_or_neighboring_labels() {
-        use egui::{Event, OutputCommand, PointerButton, Shape};
+        use egui::{Event, PointerButton, Shape};
         for (source, label) in [
             ("flowchart LR\nA[Select file] --> B[Read]", "Select file"),
             ("flowchart LR\nA -->|Cached| B", "Cached"),
@@ -296,41 +332,23 @@ mod tests {
                 out
             };
             let out = frame(vec![]);
-            let bounds = out
+            let text = out
                 .shapes
                 .iter()
                 .find_map(|s| match &s.shape {
-                    Shape::Text(t) if t.galley.text() == label => {
-                        Some(t.galley.rect.translate(t.pos.to_vec2()))
-                    }
+                    Shape::Text(t) if t.galley.text() == label => Some(t),
                     _ => None,
                 })
                 .unwrap_or_else(|| panic!("missing {label} in {source}"));
-            let button = |pos, pressed| Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
+            let bounds = text.galley.rect.translate(text.pos.to_vec2());
             let start = bounds.shrink(0.5).left_center();
             let end = bounds.shrink(0.5).right_center();
-            frame(vec![Event::PointerMoved(start), button(start, true)]);
-            frame(vec![Event::PointerMoved(end)]);
-            frame(vec![button(end, false)]);
-            let copied = frame(vec![Event::Copy]);
-            let texts: Vec<_> = copied
-                .platform_output
-                .commands
-                .iter()
-                .filter_map(|cmd| {
-                    if let OutputCommand::CopyText(text) = cmd {
-                        Some(text.as_str())
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            assert_eq!(texts, [label], "{source}");
+            check_drag(&frame, start, end, label);
+            if label == "Select file" {
+                // A reverse drag should also be able to copy a single word.
+                let cursor = text.galley.pos_from_cursor(egui::text::CCursor::new(7));
+                check_drag(&frame, end, text.pos + cursor.center().to_vec2(), "file");
+            }
 
             // Label hit targets must still forward secondary clicks to the canvas.
             let secondary = |pressed| Event::PointerButton {
@@ -352,6 +370,56 @@ mod tests {
                 "no source menu over {label}"
             );
         }
+    }
+
+    // Derive the drag from the rendered chart and the SVG axis, independently
+    // of any horizontal egui text laid over the image.
+    #[test]
+    fn vertical_axis_drag_copies_the_rotated_label() {
+        use egui::Shape;
+        let source = include_str!("../../../docs/mermaid/xychart.mmd");
+        let doc = Document::parse(&format!("```mermaid\n{source}\n```"));
+        let [Block::Diagram(diagram)] = &doc.0[..] else {
+            panic!("missing chart")
+        };
+        let Drawing::Chart(chart) = &diagram.drawing else {
+            panic!("expected raster chart")
+        };
+        let ctx = egui::Context::default();
+        ctx.set_theme(egui::Theme::Dark);
+        let frame = |events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| doc.show_body(ui),
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let out = frame(vec![]);
+        let image = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                    Some(m.calc_bounds())
+                }
+                _ => None,
+            })
+            .unwrap();
+        let axis = chart
+            .dark
+            .labels
+            .iter()
+            .find(|l| l.text == "Count")
+            .unwrap();
+        let bounds = axis.bounds.translate(image.min.to_vec2());
+        assert!(bounds.height() > bounds.width(), "{bounds:?}");
+        let start = bounds.shrink(1.).center_bottom();
+        let end = bounds.shrink(1.).center_top();
+        check_drag(&frame, start, end, "Count");
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 These [33 original examples](mermaid/) exercise a second flowchart and one representative of each additional diagram family. [Sequence diagrams](mermaid-sequences.md) have a separate corpus. For simple flowcharts, see [Reviewable #179](https://github.com/LaunchPlatform/reviewable/pull/179). The `info` fence reports the version of the renderer running it.
 
-Drag across a rendered label or double-click a word, then press Ctrl+C or Cmd+C to copy the selection. Use **Copy Mermaid source** on the toolbar or in the diagram’s context menu to copy the entire block with its original formatting.
+Drag across a rendered label or double-click a word, then press Ctrl+C or Cmd+C to copy the selection. Click a rotated axis title to select the whole title. Use **Copy Mermaid source** on the toolbar or in the diagram’s context menu to copy the entire block with its original formatting.
 
 ## GitHub and upstream versions
 

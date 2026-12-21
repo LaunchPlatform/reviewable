@@ -9,6 +9,7 @@ pub(crate) struct Label {
     pub(crate) bounds: egui::Rect,
     pub(crate) text: String,
     pub(crate) size: f32,
+    pub(crate) rotated: bool,
 }
 
 /// Keep the text and logical coordinates from the same tree that produced
@@ -41,6 +42,7 @@ pub(super) fn collect(tree: &resvg::usvg::Tree) -> Vec<Label> {
                             egui::vec2(bounds.width(), bounds.height()),
                         ),
                         text,
+                        rotated: t.abs_transform().has_skew(),
                         size: (span.font_size.get() * t.abs_transform().get_scale().1)
                             .clamp(1., 96.),
                     });
