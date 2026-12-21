@@ -3056,7 +3056,7 @@ fn minimap_comment_click_tracks_live_threads_on_each_side_of_a_replacement() {
     );
     session.center = crate::ui::Center::diff(
         path.to_owned(),
-        crate::diff::parse_unified("@@ -1,6 +1,6 @@\n a\n b\n-old\n+new\n d\n e\n f\n"),
+        crate::diff::parse_unified("@@ -1,6 +1,6 @@\n a\n b\n-old\n-old2\n+new\n+new2\n e\n f\n"),
         crate::ui::DiffOrigin::Gitoxide,
     );
     app.session = Some(session);
@@ -3066,12 +3066,11 @@ fn minimap_comment_click_tracks_live_threads_on_each_side_of_a_replacement() {
     wait_for_minimap(&mut app, &ctx);
     let _ = paint_center_cmds(&mut app, &ctx, screen, Vec::new(), 0.1);
 
-    // A thread arriving after the bitmap was built should take precedence
-    // over the hunk only inside its marker at the right edge of the bar.
-    let click = |app: &mut crate::ui::ReviewApp, inset: f32, time| {
+    // The changed row occupies points 6..9. Its thread gets a separate 9..19 slot.
+    let click = |app: &mut crate::ui::ReviewApp, inset: f32, y: f32, time| {
         let pos = egui::pos2(
             screen.right() - inset,
-            app.code.viewport.unwrap().top() + 2. + 2.5 * 3.,
+            app.code.viewport.unwrap().top() + 2. + y,
         );
         let button = |pressed| egui::Event::PointerButton {
             pos,
@@ -3087,23 +3086,77 @@ fn minimap_comment_click_tracks_live_threads_on_each_side_of_a_replacement() {
             time,
         )
     };
-    let is_comment = |cmd: &Cmd| matches!(cmd, Cmd::ScrollToRow(3));
+    let is_comment = |cmd: &Cmd| matches!(cmd, Cmd::ScrollToComment { row: 3, key: 0 });
     let is_hunk = |cmd: &Cmd| matches!(cmd, Cmd::RevealHunk { .. });
     app.comments.push(note(path, 2, 3, "Check this"));
-    assert!(click(&mut app, 7., 0.2).iter().any(is_comment));
-    assert!(click(&mut app, 24., 0.3).iter().any(is_hunk));
+    assert!(click(&mut app, 20., 14., 0.2).iter().any(is_comment));
+    assert!(click(&mut app, 24., 7.5, 0.3).iter().any(is_hunk));
+    assert!(click(&mut app, 24., 20.5, 0.4).iter().any(is_hunk));
 
     app.diff_mode = crate::ui::DiffMode::Split;
     wait_for_minimap(&mut app, &ctx);
     let _ = paint_center_cmds(&mut app, &ctx, screen, Vec::new(), 0.5);
     let _ = paint_center_cmds(&mut app, &ctx, screen, Vec::new(), 1.);
-    assert!(click(&mut app, 7., 1.1).iter().any(is_comment));
-    assert!(click(&mut app, 45., 1.2).iter().any(is_hunk));
+    assert!(click(&mut app, 20., 14., 1.1).iter().any(is_comment));
+    assert!(click(&mut app, 58., 7.5, 1.2).iter().any(is_hunk));
+    assert!(click(&mut app, 58., 20.5, 1.25).iter().any(is_hunk));
+    assert!(
+        !click(&mut app, 58., 14., 1.26)
+            .iter()
+            .any(|cmd| is_hunk(cmd) || is_comment(cmd))
+    );
     app.comments[0].lines = crate::shell::LineOrigin::Base;
-    assert!(click(&mut app, 45., 1.3).iter().any(is_comment));
-    assert!(click(&mut app, 7., 1.4).iter().any(is_hunk));
+    assert!(click(&mut app, 58., 14., 1.3).iter().any(is_comment));
+    assert!(click(&mut app, 20., 7.5, 1.4).iter().any(is_hunk));
     app.comments.clear();
-    assert!(click(&mut app, 45., 1.5).iter().any(is_hunk));
+    assert!(click(&mut app, 58., 7.5, 1.5).iter().any(is_hunk));
+}
+
+#[test]
+fn minimap_click_centers_the_second_thread_on_the_same_line() {
+    let mut app = crate::ui::ReviewApp::new(None);
+    let path = "src/lib.rs";
+    app.session = Some(crate::ui::fixtures::file_session(
+        "/tmp/reviewable-minimap-threads".into(),
+        crate::symbols::SymbolIndex::default(),
+        path,
+        &"let n = 1;\n".repeat(100),
+    ));
+    for body in ["first", "second"] {
+        app.comments
+            .push(crate::ui::fixtures::note(path, 50, 50, body));
+    }
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 500.));
+    wait_for_minimap(&mut app, &ctx);
+    let _ = paint_center_cmds(&mut app, &ctx, screen, vec![], 0.1);
+    let top = app.code.viewport.unwrap().top();
+    let pos = egui::pos2(screen.right() - 29., top + 2. + 50. * 3. + 15.);
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let events = vec![egui::Event::PointerMoved(pos), button(true), button(false)];
+    for cmd in paint_center_cmds(&mut app, &ctx, screen, events, 0.2) {
+        app.apply(cmd);
+    }
+    assert_eq!(
+        app.code.pending_minimap_scroll,
+        Some(crate::ui::PendingMinimapScroll::Comment(1))
+    );
+    for time in [0.3, 0.5, 0.7, 1.] {
+        let _ = paint_center_cmds(&mut app, &ctx, screen, vec![], time);
+    }
+    let layout = &app.code.viewer_layout.as_ref().unwrap().layout;
+    let card = layout.strip_for_key(1).unwrap();
+    let center = app.code.scroll_offset.unwrap().y + app.code.viewport.unwrap().height() * 0.5;
+    assert!(
+        (center - card.y - card.height * 0.5).abs() < 2.,
+        "center={center}, card={card:?}"
+    );
+    assert!((layout.comment_extent(center) - 1.5).abs() < 0.02);
 }
 
 #[test]

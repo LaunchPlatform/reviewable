@@ -77,8 +77,12 @@ impl crate::ui::ReviewApp {
                 side,
                 index,
             } => self.apply_hunk_click(line, row, end_row, nav, side, index),
-            Cmd::ScrollToRow(row) => {
+            Cmd::ScrollToRow(row) | Cmd::ScrollToComment { row, .. } => {
                 self.apply_scroll_to_row(row);
+                if let Cmd::ScrollToComment { key, .. } = cmd {
+                    self.code.pending_minimap_scroll =
+                        Some(crate::ui::PendingMinimapScroll::Comment(key));
+                }
                 self.sync_code_position(Some(crate::idx(row.saturating_sub(1))));
             }
             Cmd::RevealScope { row, line, side } => self.apply_reveal_scope(row, line, side),

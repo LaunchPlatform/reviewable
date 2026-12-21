@@ -105,6 +105,8 @@ pub(super) struct LineSlots {
 /// Position of an inline thread in code-row coordinates, independent of wrapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ReviewAnchor {
+    pub(super) strip_index: usize,
+    pub(super) key: u64,
     pub(super) row: usize,
     pub(super) span: BlockSpan,
 }
@@ -123,10 +125,27 @@ pub(super) struct ViewerLayout {
 }
 
 impl ViewerLayout {
+    /// Number of thread slots above a viewport edge, including a partial card.
+    pub(super) fn comment_extent(&self, y: f32) -> f32 {
+        let i = self.review_anchors.partition_point(|a| {
+            let card = &self.strips[a.strip_index];
+            card.y + card.height <= y
+        });
+        let partial = self.review_anchors.get(i).map_or(0., |a| {
+            let card = &self.strips[a.strip_index];
+            ((y - card.y) / card.height.max(1.)).clamp(0., 1.)
+        });
+        crate::count_f32(i) + partial
+    }
+
     pub(super) fn strip_for_key(&self, key: u64) -> Option<&PlacedStrip> {
+        if key != DRAFT_KEY {
+            let anchor = self.review_anchors.iter().find(|a| a.key == key)?;
+            return self.strips.get(anchor.strip_index);
+        }
         self.strips
             .iter()
-            .find(|placed| matches!(placed.strip, Strip::Block { key: found, .. } if found == key))
+            .find(|placed| matches!(placed.strip, Strip::Block { key: DRAFT_KEY, .. }))
     }
 }
 
@@ -275,6 +294,8 @@ pub(super) fn layout_rows(
         for block in &slot.below {
             if block.key != DRAFT_KEY {
                 review_anchors.push(ReviewAnchor {
+                    strip_index: strips.len(),
+                    key: block.key,
                     row,
                     span: block.span,
                 });
@@ -516,6 +537,8 @@ mod tests {
         assert_eq!(
             layout.review_anchors[1],
             super::ReviewAnchor {
+                strip_index: new_41 + 2,
+                key: 2,
                 row: new_41,
                 span: BlockSpan::Full
             }

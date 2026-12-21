@@ -1347,7 +1347,10 @@ fn paint_minimap_rail(
             geom.total_rows,
             scroll_y + vp.height().max(1.0),
         );
+        let comment_extent =
+            [scroll_y, scroll_y + vp.height()].map(|y| geom.layout.comment_extent(y));
         let current = super::minimap::MinimapViewport {
+            comment_extent,
             top_frac,
             bottom_frac,
         };
@@ -1373,6 +1376,7 @@ fn paint_minimap_rail(
                 (dest.y + scroll_y - src.y).clamp(0., (other.layout.height - vp.height()).max(0.));
             let fraction = |pos| code_row_fraction_at_y(&other.layout, rows.len(), pos);
             return super::minimap::MinimapViewport {
+                comment_extent,
                 top_frac: egui::lerp(fraction(y)..=top_frac, geom.reveal),
                 bottom_frac: egui::lerp(fraction(y + vp.height())..=bottom_frac, geom.reveal),
             };
@@ -1380,6 +1384,7 @@ fn paint_minimap_rail(
         let span = ((bottom_frac - top_frac) * count / unified).min(1.);
         let start = ((crate::count_f32(anchor) + top.fract()) / unified).min(1. - span);
         super::minimap::MinimapViewport {
+            comment_extent,
             top_frac: egui::lerp(start..=top_frac, geom.reveal),
             bottom_frac: egui::lerp((start + span)..=bottom_frac, geom.reveal),
         }

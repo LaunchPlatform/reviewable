@@ -46,6 +46,7 @@ impl CodeState {
             _ => None,
         };
         Some(match pending {
+            crate::ui::PendingMinimapScroll::Comment(_) => pending,
             Row(row) => Row(u32::try_from(convert(crate::idx(row.saturating_sub(1)))? + 1).ok()?),
             Fraction(f) if f >= 1. => Fraction(1.),
             Fraction(f) => {

@@ -433,7 +433,9 @@ impl PatchState {
                     ui.ctx().request_repaint();
                     return Some(target);
                 }
-                Cmd::ScrollToRow(row) | Cmd::RevealScope { row, .. } => {
+                Cmd::ScrollToRow(row)
+                | Cmd::ScrollToComment { row, .. }
+                | Cmd::RevealScope { row, .. } => {
                     if let Cmd::RevealScope { side, line, .. } = cmd {
                         self.pulse = Some(crate::ui::NavLinePulse::new(
                             side,
@@ -441,7 +443,10 @@ impl PatchState {
                             ui.input(|i| i.time),
                         ));
                     }
-                    self.code.pending_minimap_scroll = Some(PendingMinimapScroll::Row(row));
+                    self.code.pending_minimap_scroll = Some(match cmd {
+                        Cmd::ScrollToComment { key, .. } => PendingMinimapScroll::Comment(key),
+                        _ => PendingMinimapScroll::Row(row),
+                    });
                     ui.ctx().request_repaint();
                     return self
                         .code
