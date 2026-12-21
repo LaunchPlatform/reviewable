@@ -415,12 +415,47 @@ pub(in crate::ui) struct WheelBoundary {
     pub(in crate::ui) path_label: String,
 }
 
+/// Position in the full navigable list, independent of the clipped wheel rows.
+pub(in crate::ui) fn list_progress<T: TryInto<u32>>(index: T, count: T) -> Option<f32> {
+    let index = index.try_into().ok()?;
+    let count = count.try_into().ok()?;
+    if count < 2 || index >= count {
+        return None;
+    }
+    Some(narrow_f32(f64::from(index + 1) / f64::from(count)))
+}
+
+struct CenterColumn {
+    above: Vec<NavNodeLabel>,
+    more_above: bool,
+    current: NavNodeLabel,
+    below: Vec<NavNodeLabel>,
+    more_below: bool,
+    boundaries: Vec<WheelBoundary>,
+    progress: Option<f32>,
+}
+
+impl CenterColumn {
+    fn single(current: NavNodeLabel) -> Self {
+        Self {
+            above: Vec::new(),
+            more_above: false,
+            current,
+            below: Vec::new(),
+            more_below: false,
+            boundaries: Vec::new(),
+            progress: None,
+        }
+    }
+}
+
 /// Complete view model painted by [`super::show`].
 #[derive(Clone, Debug)]
 pub(in crate::ui) struct NavMapModel<'a> {
     pub(in crate::ui) anchor: egui::Rect,
     pub(in crate::ui) opacity: f32,
     pub(in crate::ui) ancestors: Vec<NavNodeLabel>,
+    pub(in crate::ui) list_progress: Option<f32>,
     pub(in crate::ui) siblings_above: Vec<NavNodeLabel>,
     pub(in crate::ui) current: NavNodeLabel,
     pub(in crate::ui) siblings_below: Vec<NavNodeLabel>,
@@ -865,14 +900,7 @@ impl NavState {
         } else {
             all_ancestors
         };
-        let (
-            siblings_above,
-            has_more_above,
-            current,
-            siblings_below,
-            has_more_below,
-            wheel_boundaries,
-        ) = self.center_column(ctx);
+        let column = self.center_column(ctx);
         let view_stack = self.view_stack(ctx);
         let (child, has_more_right) = self.child_preview(ctx);
         let extra_hint = self.extra_hint(ctx);
@@ -881,10 +909,11 @@ impl NavState {
             anchor,
             opacity,
             ancestors,
-            siblings_above,
-            current,
-            siblings_below,
-            wheel_boundaries,
+            list_progress: column.progress,
+            siblings_above: column.above,
+            current: column.current,
+            siblings_below: column.below,
+            wheel_boundaries: column.boundaries,
             view_stack,
             child,
             overflow: MapOverflow {
@@ -898,12 +927,12 @@ impl NavState {
                 } else {
                     EdgeOverflow::Exact
                 },
-                top: if has_more_above {
+                top: if column.more_above {
                     EdgeOverflow::Clipped
                 } else {
                     EdgeOverflow::Exact
                 },
-                bottom: if has_more_below {
+                bottom: if column.more_below {
                     EdgeOverflow::Clipped
                 } else {
                     EdgeOverflow::Exact
@@ -1607,74 +1636,51 @@ impl NavState {
         chain
     }
 
-    fn center_column(
-        &self,
-        ctx: &NavContext<'_>,
-    ) -> (
-        Vec<NavNodeLabel>,
-        bool,
-        NavNodeLabel,
-        Vec<NavNodeLabel>,
-        bool,
-        Vec<WheelBoundary>,
-    ) {
+    fn center_column(&self, ctx: &NavContext<'_>) -> CenterColumn {
         match self.level {
-            NavLevel::Project => (
-                Vec::new(),
-                false,
-                NavNodeLabel {
-                    title: short_text(ctx.project_name, 26),
-                    detail: Some("root".to_owned()),
-                    stat: None,
-                    key_hint: None,
-                },
-                Vec::new(),
-                false,
-                Vec::new(),
-            ),
-            NavLevel::Target => {
-                let (above, more_above, cur, below, more_below) = match self.target_view {
-                    TargetView::Branches => {
-                        let items: Vec<WindowItem> = ctx
-                            .branches
-                            .iter()
-                            .map(|b| WindowItem::with_stat(format!("PR {}", b.name), None, b.stat))
-                            .collect();
-                        let focus = self.shown_branch(ctx);
-                        let active = ctx
-                            .branches
-                            .iter()
-                            .position(|b| b.name == focus)
-                            .unwrap_or(0);
-                        slice_window(&items, active, "No branches")
-                    }
-                    TargetView::Commits => {
-                        let items: Vec<WindowItem> = ctx
-                            .commits
-                            .iter()
-                            .map(|c| {
-                                WindowItem::plain(
-                                    c.short_oid.to_owned(),
-                                    Some(short_text(c.subject, 24)),
-                                )
-                            })
-                            .collect();
-                        let active = self
-                            .shown_commit(ctx)
-                            .and_then(|oid| ctx.commits.iter().position(|c| c.oid == oid))
-                            .unwrap_or(0);
-                        slice_window(&items, active, "No commits")
-                    }
-                };
-                (above, more_above, cur, below, more_below, Vec::new())
-            }
+            NavLevel::Project => CenterColumn::single(NavNodeLabel {
+                title: short_text(ctx.project_name, 26),
+                detail: Some("root".to_owned()),
+                stat: None,
+                key_hint: None,
+            }),
+            NavLevel::Target => match self.target_view {
+                TargetView::Branches => {
+                    let items: Vec<WindowItem> = ctx
+                        .branches
+                        .iter()
+                        .map(|b| WindowItem::with_stat(format!("PR {}", b.name), None, b.stat))
+                        .collect();
+                    let focus = self.shown_branch(ctx);
+                    let active = ctx
+                        .branches
+                        .iter()
+                        .position(|b| b.name == focus)
+                        .unwrap_or(0);
+                    slice_window(&items, active, "No branches")
+                }
+                TargetView::Commits => {
+                    let items: Vec<WindowItem> = ctx
+                        .commits
+                        .iter()
+                        .map(|c| {
+                            WindowItem::plain(
+                                c.short_oid.to_owned(),
+                                Some(short_text(c.subject, 24)),
+                            )
+                        })
+                        .collect();
+                    let active = self
+                        .shown_commit(ctx)
+                        .and_then(|oid| ctx.commits.iter().position(|c| c.oid == oid))
+                        .unwrap_or(0);
+                    slice_window(&items, active, "No commits")
+                }
+            },
             NavLevel::File => self.file_column(ctx),
             NavLevel::Hunk if self.crossed_to_pending_file(ctx) => self.file_column(ctx),
             NavLevel::Hunk => Self::center_hunks(ctx, self.shown_file(ctx)),
-            NavLevel::Line => {
-                let (above, more_above, cur, below, more_below) = self.center_lines(ctx);
-                (above, more_above, cur, below, more_below, Vec::new())
-            }
+            NavLevel::Line => self.center_lines(ctx),
             NavLevel::Selection => {
                 let items: Vec<WindowItem> = SelectionAction::ALL
                     .iter()
@@ -1689,24 +1695,12 @@ impl NavState {
                     .iter()
                     .position(|a| *a == self.selection_action)
                     .unwrap_or(0);
-                let (above, more_above, cur, below, more_below) =
-                    slice_window(&items, active, "No actions");
-                (above, more_above, cur, below, more_below, Vec::new())
+                slice_window(&items, active, "No actions")
             }
         }
     }
 
-    fn file_column(
-        &self,
-        ctx: &NavContext<'_>,
-    ) -> (
-        Vec<NavNodeLabel>,
-        bool,
-        NavNodeLabel,
-        Vec<NavNodeLabel>,
-        bool,
-        Vec<WheelBoundary>,
-    ) {
+    fn file_column(&self, ctx: &NavContext<'_>) -> CenterColumn {
         let items: Vec<WindowItem> = ctx
             .files
             .iter()
@@ -1722,22 +1716,10 @@ impl NavState {
             .shown_file(ctx)
             .and_then(|cur| ctx.files.iter().position(|f| f.path == cur))
             .unwrap_or(0);
-        let (above, more_above, cur, below, more_below) =
-            slice_window(&items, active, "No changed files");
-        (above, more_above, cur, below, more_below, Vec::new())
+        slice_window(&items, active, "No changed files")
     }
 
-    fn center_hunks(
-        ctx: &NavContext<'_>,
-        file: Option<&str>,
-    ) -> (
-        Vec<NavNodeLabel>,
-        bool,
-        NavNodeLabel,
-        Vec<NavNodeLabel>,
-        bool,
-        Vec<WheelBoundary>,
-    ) {
+    fn center_hunks(ctx: &NavContext<'_>, file: Option<&str>) -> CenterColumn {
         let file_prefix = file.map(short_file_name);
         let items: Vec<WindowItem> = ctx
             .hunks
@@ -1750,57 +1732,48 @@ impl NavState {
             })
             .collect();
         let active = ctx.active_hunk.unwrap_or(0);
-        let (mut above, more_above, cur, mut below, more_below) =
-            slice_window(&items, active, "No changes");
-        let mut boundaries = Vec::new();
-        if !more_above
-            && above.len() < MAX_SIBLINGS_EACH_SIDE
+        let mut column = slice_window(&items, active, "No changes");
+        if !column.more_above
+            && column.above.len() < MAX_SIBLINGS_EACH_SIDE
             && let Some(prev) = step_slice(ctx.files, |f| Some(f.path) == file, SiblingDir::Prev)
         {
-            let prev_slot = -narrow_f32(f64::from(u32::try_from(above.len()).unwrap_or(3))) - 0.5;
-            boundaries.push(WheelBoundary {
+            let prev_slot =
+                -narrow_f32(f64::from(u32::try_from(column.above.len()).unwrap_or(3))) - 0.5;
+            column.boundaries.push(WheelBoundary {
                 slot: prev_slot,
                 path_label: compact_boundary_path(prev.path),
             });
-            above.insert(
+            column.above.insert(
                 0,
                 NavNodeLabel {
                     title: short_file_name(prev.path).to_owned(),
                     detail: None,
                     stat: Some(prev.stat),
-                    key_hint: above.is_empty().then_some(NavKey::K),
+                    key_hint: column.above.is_empty().then_some(NavKey::K),
                 },
             );
         }
-        if !more_below
-            && below.len() < MAX_SIBLINGS_EACH_SIDE
+        if !column.more_below
+            && column.below.len() < MAX_SIBLINGS_EACH_SIDE
             && let Some(next) = step_slice(ctx.files, |f| Some(f.path) == file, SiblingDir::Next)
         {
-            let next_slot = narrow_f32(f64::from(u32::try_from(below.len()).unwrap_or(3))) + 0.5;
-            boundaries.push(WheelBoundary {
+            let next_slot =
+                narrow_f32(f64::from(u32::try_from(column.below.len()).unwrap_or(3))) + 0.5;
+            column.boundaries.push(WheelBoundary {
                 slot: next_slot,
                 path_label: compact_boundary_path(next.path),
             });
-            below.push(NavNodeLabel {
+            column.below.push(NavNodeLabel {
                 title: short_file_name(next.path).to_owned(),
                 detail: None,
                 stat: Some(next.stat),
-                key_hint: below.is_empty().then_some(NavKey::J),
+                key_hint: column.below.is_empty().then_some(NavKey::J),
             });
         }
-        (above, more_above, cur, below, more_below, boundaries)
+        column
     }
 
-    fn center_lines(
-        &self,
-        ctx: &NavContext<'_>,
-    ) -> (
-        Vec<NavNodeLabel>,
-        bool,
-        NavNodeLabel,
-        Vec<NavNodeLabel>,
-        bool,
-    ) {
+    fn center_lines(&self, ctx: &NavContext<'_>) -> CenterColumn {
         if ctx.line_count == 0 {
             let cur = NavNodeLabel {
                 title: "No lines".to_owned(),
@@ -1808,7 +1781,7 @@ impl NavState {
                 stat: None,
                 key_hint: None,
             };
-            return (Vec::new(), false, cur, Vec::new(), false);
+            return CenterColumn::single(cur);
         }
         let file_prefix = ctx.active_file.map(short_file_name);
         let min_line = ctx.min_line();
@@ -1878,7 +1851,22 @@ impl NavState {
             stat: None,
             key_hint: None,
         };
-        (above, more_above, cur, below, more_below)
+        let progress = if let Some(window) = ctx.line_window {
+            window
+                .index
+                .and_then(|index| list_progress(index, window.count))
+        } else {
+            list_progress(cur_line - 1, max_line)
+        };
+        CenterColumn {
+            above,
+            more_above,
+            current: cur,
+            below,
+            more_below,
+            boundaries: Vec::new(),
+            progress,
+        }
     }
 
     pub(in crate::ui) fn layout_stack(
@@ -2322,30 +2310,14 @@ impl WindowItem {
     }
 }
 
-fn slice_window(
-    items: &[WindowItem],
-    active: usize,
-    empty_label: &str,
-) -> (
-    Vec<NavNodeLabel>,
-    bool,
-    NavNodeLabel,
-    Vec<NavNodeLabel>,
-    bool,
-) {
+fn slice_window(items: &[WindowItem], active: usize, empty_label: &str) -> CenterColumn {
     if items.is_empty() {
-        return (
-            Vec::new(),
-            false,
-            NavNodeLabel {
-                title: empty_label.to_owned(),
-                detail: None,
-                stat: None,
-                key_hint: None,
-            },
-            Vec::new(),
-            false,
-        );
+        return CenterColumn::single(NavNodeLabel {
+            title: empty_label.to_owned(),
+            detail: None,
+            stat: None,
+            key_hint: None,
+        });
     }
     let active = active.min(items.len() - 1);
     let start = active.saturating_sub(MAX_SIBLINGS_EACH_SIDE);
@@ -2376,7 +2348,15 @@ fn slice_window(
             key_hint: (abs == active + 1).then_some(NavKey::J),
         });
     }
-    (above, start > 0, current, below, end < items.len())
+    CenterColumn {
+        above,
+        more_above: start > 0,
+        current,
+        below,
+        more_below: end < items.len(),
+        boundaries: Vec::new(),
+        progress: list_progress(active, items.len()),
+    }
 }
 
 fn short_file_name(path: &str) -> &str {
@@ -2920,6 +2900,7 @@ mod tests {
         nav.reveal_at(5.0);
         let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
         let model = nav.model(&ctx, 5.2, anchor, None).expect("hud visible");
+        assert_eq!(model.list_progress, Some(5.0 / 9.0));
         assert_eq!(model.siblings_above.len(), 3, "at most 3 above");
         assert_eq!(model.siblings_below.len(), 3, "at most 3 below");
         assert_eq!(
@@ -3137,6 +3118,7 @@ mod tests {
         nav.preview_branch("beta");
         let loading = nav.model(&ctx, 1.15, anchor, None).expect("hud visible");
         assert_eq!(loading.current.title, "PR beta");
+        assert_eq!(loading.list_progress, Some(2.0 / 3.0));
         assert_eq!(loading.siblings_above[0].title, "PR alpha");
         assert_eq!(loading.siblings_below[0].title, "PR gamma");
 
@@ -3871,6 +3853,7 @@ mod tests {
         let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
         let hunk_model = nav.model(&ctx, 1.1, anchor, None).expect("hud visible");
         assert_eq!(hunk_model.current.title, "hunk 1");
+        assert_eq!(hunk_model.list_progress, None);
         assert!(
             hunk_model.child.is_none(),
             "empty side must not advertise L -> lines preview"
@@ -3891,6 +3874,7 @@ mod tests {
 
         let empty_line_model = nav.model(&ctx, 1.25, anchor, None).expect("hud visible");
         assert_eq!(empty_line_model.current.title, "No lines");
+        assert_eq!(empty_line_model.list_progress, None);
         assert_eq!(
             empty_line_model.current.detail.as_deref(),
             Some("empty side")

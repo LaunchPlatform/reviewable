@@ -56,6 +56,9 @@ pub(crate) enum ScanScope {
 /// allocating a full line list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DiffLineWindow {
+    /// Zero-based position and total among present lines, excluding gaps between hunks.
+    pub(crate) index: Option<usize>,
+    pub(crate) count: usize,
     pub(crate) min_line: u32,
     pub(crate) above: [u32; 3],
     pub(crate) above_len: usize,
@@ -142,6 +145,8 @@ pub(crate) fn diff_side_line_window(
     target: u32,
     side: DiffSide,
 ) -> Option<DiffLineWindow> {
+    let mut index = None;
+    let mut count = 0;
     let mut min_line: Option<u32> = None;
     let mut above = [0u32; 3];
     let mut above_len = 0usize;
@@ -151,6 +156,10 @@ pub(crate) fn diff_side_line_window(
     let mut more_below = false;
     for no in parsed.rows.iter().filter_map(|row| row.line_no(side)) {
         min_line = Some(min_line.map_or(no, |m| m.min(no)));
+        if no == target {
+            index = Some(count);
+        }
+        count += 1;
         if no < target {
             if above_len < 3 {
                 above[above_len] = no;
@@ -172,6 +181,8 @@ pub(crate) fn diff_side_line_window(
     }
     let min_line = min_line?;
     Some(DiffLineWindow {
+        index,
+        count,
         min_line,
         above,
         above_len,
@@ -1896,6 +1907,8 @@ diff --git a/a.rs b/a.rs
  z
 ";
         let parsed = parse_unified(gapped);
+        let gap = super::diff_side_line_window(&parsed, 4, super::DiffSide::Right).unwrap();
+        assert_eq!((gap.index, gap.count), (None, 6));
         assert_eq!(
             super::diff_side_max_line(&parsed, super::DiffSide::Left),
             Some(32)

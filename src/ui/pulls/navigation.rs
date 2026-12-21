@@ -160,6 +160,11 @@ impl State {
             } else {
                 vec![]
             },
+            list_progress: if in_diff && self.hunk.is_none() {
+                None
+            } else {
+                crate::ui::nav::list_progress(index, count)
+            },
             siblings_above: above,
             siblings_below: below,
             current: row(index, None).unwrap_or_else(|| node(format!("No {title}"), None)),
@@ -235,6 +240,7 @@ fn browser_map(
         opacity,
         ancestors: vec![node(title, Some(NavKey::H))],
         current: node(path.into(), None),
+        list_progress: None,
         siblings_above: vec![],
         siblings_below: vec![],
         child: None,
