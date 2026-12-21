@@ -565,13 +565,15 @@ struct TypeBinding {
 
 enum TypeTarget {
     Declaration(u32),
-    Import(Vec<Seg>),
-    GroupedImport,
+    Import {
+        module: Option<usize>,
+        original: String,
+    },
 }
 
 #[derive(Default)]
 struct FileInfo {
-    exports: Vec<(u32, Export)>,
+    imports: Vec<Import>,
     bindings: HashMap<String, Vec<TypeBinding>>,
     source_len: u32,
     mods: Vec<Decl>,
@@ -613,20 +615,16 @@ fn parse_rust_files(
     Some((present, infos))
 }
 
-fn build_modules(
+type LibraryRoots = HashMap<usize, (String, usize)>;
+
+fn module_tree(
     manifests: &BTreeMap<String, String>,
-    files: &BTreeMap<String, String>,
-    indexed_fn_names: &HashSet<&str>,
-    unresolved_calls: &[AnalysisQuery],
-    index: &super::SymbolIndex,
-    cancel: &AtomicBool,
-) -> Built {
-    let Some((present, infos)) = parse_rust_files(files, cancel) else {
-        return empty_built();
-    };
+    present: &BTreeSet<String>,
+    infos: &BTreeMap<String, FileInfo>,
+) -> (Vec<Mod>, LibraryRoots) {
     let mut mods = Vec::new();
     let mut claimed = HashSet::new();
-    let roots = crate_roots(manifests, &present);
+    let roots = crate_roots(manifests, present);
     let mut root_ids = HashMap::new();
     for root_file in roots.files {
         if !claimed.insert(root_file.clone()) {
@@ -649,9 +647,29 @@ fn build_modules(
             body_end: info.source_len,
             child_dir: child_dir(&root_file, ModuleFileKind::CrateRoot),
         });
-        attach_decls(&mut mods, id, &info.mods, &infos, &present, &mut claimed);
+        attach_decls(&mut mods, id, &info.mods, infos, present, &mut claimed);
     }
 
+    let libraries = roots
+        .libraries
+        .into_iter()
+        .filter_map(|(bin, (name, lib))| Some((*root_ids.get(&bin)?, (name, *root_ids.get(&lib)?))))
+        .collect();
+    (mods, libraries)
+}
+
+fn build_modules(
+    manifests: &BTreeMap<String, String>,
+    files: &BTreeMap<String, String>,
+    indexed_fn_names: &HashSet<&str>,
+    unresolved_calls: &[AnalysisQuery],
+    index: &super::SymbolIndex,
+    cancel: &AtomicBool,
+) -> Built {
+    let Some((present, mut infos)) = parse_rust_files(files, cancel) else {
+        return empty_built();
+    };
+    let (mods, libraries) = module_tree(manifests, &present, &infos);
     let mut symbols = Vec::new();
     let mut spans = Vec::new();
     let mut queries = Vec::new();
@@ -666,9 +684,15 @@ fn build_modules(
     }
     let total_cap = queries.len().saturating_add(QUERY_CAP);
     let enums = EnumPaths::new(index, &mods);
-    for info in infos.values() {
+    for (file, info) in &mut infos {
         if cancel.load(Ordering::Relaxed) {
             return empty_built();
+        }
+        for import in &info.imports {
+            let owner = module_at(&mods, file, import.at);
+            import
+                .tree
+                .bind_types(&mods, owner, None, import, &mut info.bindings);
         }
         for raw in &info.paths {
             if let Some(pair) = enums.resolve(raw, &mods, info) {
@@ -712,11 +736,6 @@ fn build_modules(
         }
         tests.insert(path.clone(), info.tests.iter().copied().collect());
     }
-    let libraries = roots
-        .libraries
-        .into_iter()
-        .filter_map(|(bin, (name, lib))| Some((*root_ids.get(&bin)?, (name, *root_ids.get(&lib)?))))
-        .collect();
     Built {
         module_calls: module_calls(index, &mods, &infos, &libraries, cancel),
         symbols,
@@ -728,12 +747,20 @@ fn build_modules(
 
 // Preserve grouped paths as a tree so a long shared prefix is stored and
 // walked only once, even when it introduces thousands of names.
+struct Import {
+    at: u32,
+    scope: std::ops::Range<u32>,
+    exported: bool,
+    tree: Export,
+}
+
 struct Export {
     prefix: Vec<Seg>,
     item: ExportItem,
 }
 
 enum ExportItem {
+    SelfImport(Option<String>),
     Group(Vec<Export>),
     Name { original: String, exposed: String },
 }
@@ -742,6 +769,50 @@ type FunctionKey<'a> = (usize, &'a str);
 type Exports<'a> = HashMap<FunctionKey<'a>, Vec<FunctionKey<'a>>>;
 
 impl Export {
+    // Walk shared prefixes once. An unresolved import still shadows outer names.
+    fn bind_types(
+        &self,
+        mods: &[Mod],
+        start: Option<usize>,
+        parent: Option<(Option<usize>, &str)>,
+        import: &Import,
+        bindings: &mut HashMap<String, Vec<TypeBinding>>,
+    ) {
+        let mut parent = parent;
+        let mut module = start;
+        for seg in &self.prefix {
+            // For `a::Event::{self as E, Stop}`, E binds Event in a even
+            // though Event is a type and cannot be walked as a module.
+            parent = Some((module, &seg.name));
+            module = module.and_then(|cursor| step_module(mods, cursor, seg));
+        }
+        let (module, original, exposed) = match &self.item {
+            ExportItem::Group(children) => {
+                for child in children {
+                    child.bind_types(mods, module, parent, import, bindings);
+                }
+                return;
+            }
+            ExportItem::SelfImport(alias) => {
+                let Some((owner, name)) = parent else { return };
+                (owner, name, alias.as_deref().unwrap_or(name))
+            }
+            ExportItem::Name { original, exposed } => (module, original.as_str(), exposed.as_str()),
+        };
+        bindings
+            .entry(exposed.to_owned())
+            .or_default()
+            .push(TypeBinding {
+                shadows_module: true,
+                at: import.at,
+                scope: import.scope.clone(),
+                target: TypeTarget::Import {
+                    module,
+                    original: original.to_owned(),
+                },
+            });
+    }
+
     fn register<'a>(&'a self, mods: &[Mod], owner: usize, start: usize, exports: &mut Exports<'a>) {
         let Some(module) = self
             .prefix
@@ -751,6 +822,7 @@ impl Export {
             return;
         };
         match &self.item {
+            ExportItem::SelfImport(_) => {}
             ExportItem::Group(children) => {
                 for child in children {
                     child.register(mods, owner, module, exports);
@@ -777,9 +849,11 @@ fn add_exports<'a>(
         if cancel.load(Ordering::Relaxed) {
             return;
         }
-        for (at, export) in &info.exports {
-            if let Some(owner) = module_at(mods, file, *at) {
-                export.register(mods, owner, owner, &mut exports);
+        for import in &info.imports {
+            if import.exported
+                && let Some(owner) = module_at(mods, file, import.at)
+            {
+                import.tree.register(mods, owner, owner, &mut exports);
             }
         }
     }
@@ -817,7 +891,7 @@ fn module_calls(
     index: &super::SymbolIndex,
     mods: &[Mod],
     infos: &BTreeMap<String, FileInfo>,
-    libraries: &HashMap<usize, (String, usize)>,
+    libraries: &LibraryRoots,
     cancel: &AtomicBool,
 ) -> Vec<(usize, Option<usize>)> {
     use reviewable_model::model::{CALL_SCOPED, KIND_FN, KIND_MOD};
@@ -1139,54 +1213,21 @@ fn decl_from(item: Node<'_>, src: &str) -> Decl {
 }
 
 fn type_binding(node: Node<'_>, src: &str) -> Option<(String, TypeBinding)> {
-    let mut item = node;
-    let (name, target) = match node.kind() {
-        "enum_item" | "struct_item" | "union_item" | "type_item" | "mod_item" | "trait_item" => {
-            let name = node.child_by_field_name("name")?;
-            (
-                node_text(src, name).to_owned(),
-                TypeTarget::Declaration(node_start(name)),
-            )
-        }
-        "use_as_clause" | "identifier" | "scoped_identifier"
-            if node.parent()?.kind() == "use_list" =>
-        {
-            // Keep just the exposed name. Rebuilding a shared prefix for
-            // every leaf of a large group would duplicate the whole path.
-            let name = node
-                .child_by_field_name("alias")
-                .or_else(|| node.child_by_field_name("name"))
-                .unwrap_or(node);
-            while item.kind() != "use_declaration" {
-                item = item.parent()?;
-            }
-            (node_text(src, name).to_owned(), TypeTarget::GroupedImport)
-        }
-        "use_declaration" => {
-            let arg = node.child_by_field_name("argument")?;
-            let alias = arg.child_by_field_name("alias");
-            let path = if alias.is_some() {
-                arg.child_by_field_name("path")?
-            } else {
-                arg
-            };
-            let segments = segments_of(path, src)?;
-            let name = match alias {
-                Some(alias) => node_text(src, alias).to_owned(),
-                None => segments.last()?.name.clone(),
-            };
-            (name, TypeTarget::Import(segments))
-        }
-        _ => return None,
-    };
-    let parent = item.parent()?;
+    if !matches!(
+        node.kind(),
+        "enum_item" | "struct_item" | "union_item" | "type_item" | "mod_item" | "trait_item"
+    ) {
+        return None;
+    }
+    let name = node.child_by_field_name("name")?;
+    let parent = node.parent()?;
     Some((
-        name,
+        node_text(src, name).to_owned(),
         TypeBinding {
-            shadows_module: item.kind() == "use_declaration" || parent.kind() == "block",
-            at: node_start(item),
+            shadows_module: parent.kind() == "block",
+            at: node_start(node),
             scope: node_start(parent)..node_end(parent),
-            target,
+            target: TypeTarget::Declaration(node_start(name)),
         },
     ))
 }
@@ -1231,6 +1272,13 @@ fn named_export(node: Node<'_>, src: &str) -> Option<Export> {
     } else {
         node
     };
+    if path.kind() == "self" {
+        let alias = alias.map(|name| node_text(src, name).to_owned());
+        return (alias.as_deref() != Some("_")).then_some(Export {
+            prefix: Vec::new(),
+            item: ExportItem::SelfImport(alias),
+        });
+    }
     let mut prefix = segments_of(path, src)?;
     let original = prefix.pop()?;
     if !matches!(original.kind, SegKind::Name) {
@@ -1276,14 +1324,19 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
     }
     if node.kind() == "use_declaration" {
         collect_use_idents(node, src, file, &mut info.uses);
-        if module_item(node)
-            && node
-                .named_child(0)
-                .is_some_and(|child| child.kind() == "visibility_modifier")
+        if let Some(parent) = node.parent()
             && let Some(arg) = node.child_by_field_name("argument")
-            && let Some(export) = named_export(arg, src)
+            && let Some(tree) = named_export(arg, src)
         {
-            info.exports.push((node_start(node), export));
+            info.imports.push(Import {
+                at: node_start(node),
+                scope: node_start(parent)..node_end(parent),
+                exported: module_item(node)
+                    && node
+                        .named_child(0)
+                        .is_some_and(|child| child.kind() == "visibility_modifier"),
+                tree,
+            });
         }
     }
     if node.kind() == "field_identifier"
@@ -1500,17 +1553,11 @@ impl<'a> EnumPaths<'a> {
                 return None;
             }
             match &nearest.target {
-                TypeTarget::GroupedImport => return None,
                 TypeTarget::Declaration(byte) => {
                     *self.declarations.get(&(raw.file.as_str(), *byte))?
                 }
-                TypeTarget::Import(path) => {
-                    let (item, modules) = path.split_last()?;
-                    let mut module = module_at(mods, &raw.file, raw.at)?;
-                    if matches!(modules.first().map(|seg| &seg.kind), Some(SegKind::Name)) {
-                        module = crate_of(mods, module);
-                    }
-                    self.definition(module, modules, &item.name, mods)?
+                TypeTarget::Import { module, original } => {
+                    self.definition((*module)?, &[], original, mods)?
                 }
             }
         } else {

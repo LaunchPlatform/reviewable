@@ -3447,3 +3447,121 @@ fn rust_conditional_pair_pins_only_its_pattern_and_body() {
     }
     assert_ne!(address(2), address(5));
 }
+
+#[test]
+fn grouped_import_starts_in_its_own_module() {
+    let temp = temp_dir();
+    let path = "src/lib.rs";
+    temp.write(
+        path,
+        "\
+mod a { pub enum Event { Stop(u8) } }
+mod nested {
+    mod a { pub enum Event { Stop(u32) } }
+    use a::{Event};
+    fn f() { let _ = Event::Stop(12345u32); }
+}
+",
+    );
+    let index = index_repo(&temp);
+    let target = index.symbol_address(path, 3, 29, "Stop").unwrap();
+    let list = index.references_for_address(&target).unwrap();
+    assert_eq!(
+        list.sites.iter().map(|site| site.line).collect::<Vec<_>>(),
+        [5]
+    );
+}
+
+#[test]
+fn grouped_self_alias_shadows_an_outer_enum() {
+    let temp = temp_dir();
+    let path = "src/lib.rs";
+    temp.write(
+        path,
+        "\
+mod a { pub enum Event { Stop(u8) } }
+mod b { pub enum Event { Stop(u32) } }
+use a::{Event as E};
+fn f() {
+    use crate::b::Event::{self as E, Stop};
+    let _ = E::Stop(12345u32);
+}
+",
+    );
+    let index = index_repo(&temp);
+    let target = index.symbol_address(path, 2, 25, "Stop").unwrap();
+    assert_eq!(index.symbol_address(path, 6, 15, "Stop"), Some(target));
+}
+
+#[test]
+fn grouped_import_links_tuple_variant_constructor_and_pattern() {
+    let temp = temp_dir();
+    temp.write("src/lib.rs", "mod pulls; enum Event { CancelChanges(u64) }");
+    temp.write(
+        "src/pulls/mod.rs",
+        "\
+mod view;
+pub struct State;
+pub enum Event { CancelChanges(u64) }
+fn handle(e: Event) { match e { Event::CancelChanges(_) => {} } }
+",
+    );
+    let path = "src/pulls/view.rs";
+    temp.write(
+        path,
+        "\
+use super::{State, Event};
+fn loading_changes(_: &State, generation: u64) -> Option<Event> {
+    true.then_some(Event::CancelChanges(generation))
+}
+fn other() {
+    use crate::{Event};
+    let _ = Event::CancelChanges(1);
+}
+",
+    );
+    let index = index_repo(&temp);
+    let target = index
+        .symbol_address("src/pulls/mod.rs", 3, 17, "CancelChanges")
+        .unwrap();
+    let list = index.references_for_address(&target).unwrap();
+    assert_eq!(
+        list.sites
+            .iter()
+            .map(|site| (site.path.as_str(), site.line))
+            .collect::<Vec<_>>(),
+        [("src/pulls/mod.rs", 4), (path, 3)]
+    );
+    assert_eq!(
+        index.symbol_address(path, 3, 26, "CancelChanges"),
+        Some(target)
+    );
+}
+
+#[test]
+fn grouped_enum_aliases_keep_their_module_and_scope() {
+    let temp = temp_dir();
+    let path = "src/lib.rs";
+    temp.write(
+        path,
+        "\
+mod a { pub enum Event { Stop } }
+mod b { pub enum Event { Stop } }
+use crate::{a::{Event as E}, b::{Event as Other}};
+fn outer() {
+    let _ = E::Stop;
+    { use crate::b::{Event as E}; let _ = E::Stop; }
+    let _ = Other::Stop;
+}
+",
+    );
+    let index = index_repo(&temp);
+    for (line, expected) in [(1, vec![5]), (2, vec![6, 7])] {
+        let address = index.symbol_address(path, line, 25, "Stop").unwrap();
+        let list = index.references_for_address(&address).unwrap();
+        assert_eq!(
+            list.sites.iter().map(|site| site.line).collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
