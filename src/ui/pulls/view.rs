@@ -1250,6 +1250,17 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
                 *event = Some(Event::Summary(summary));
             }
             ui.horizontal_wrapped(|ui| {
+                let mut include = s.includes_attribution(review);
+                if ui
+                    .checkbox(&mut include, "Reviewed with")
+                    .on_hover_text("Include this footer in this review only")
+                    .changed()
+                {
+                    *event = Some(Event::SetAttribution(include));
+                }
+                ui.hyperlink_to("Reviewable", env!("CARGO_PKG_REPOSITORY"));
+            });
+            ui.horizontal_wrapped(|ui| {
                 for (choice, label) in [
                     (Verdict::Comment, "Comment"),
                     (Verdict::Approve, "Approve"),
@@ -3099,6 +3110,16 @@ mod tests {
         assert!(view.split);
         assert_eq!(view.path, "src/nav.rs");
         assert_eq!((view.highlight_side, view.line), (Some(0), 1));
+    }
+
+    #[test]
+    fn review_footer_can_be_disabled_from_the_composer() {
+        let mut state = State::review_sample();
+        state.tab = super::Tab::Review;
+        assert_eq!(
+            click_text(|ui| page(ui, &state), "Reviewed with"),
+            super::Event::SetAttribution(false)
+        );
     }
 
     #[test]

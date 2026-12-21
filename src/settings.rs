@@ -101,8 +101,10 @@ pub(crate) struct ImageRepo {
 pub(crate) struct UserSettings {
     #[serde(default)]
     pub(crate) delete_branch_after_merge: bool,
-    #[serde(default = "default_file_comments")]
+    #[serde(default = "default_enabled")]
     pub(crate) review_file_comments: bool,
+    #[serde(default = "default_enabled")]
+    pub(crate) review_attribution: bool,
     #[serde(default)]
     pub(crate) delete_local_branch: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -125,7 +127,7 @@ pub(crate) struct UserSettings {
     pub(crate) zen_hud: ZenHud,
 }
 
-fn default_file_comments() -> bool {
+fn default_enabled() -> bool {
     true
 }
 
@@ -154,7 +156,8 @@ impl Default for UserSettings {
         Self {
             image_repos: Vec::new(),
             trusted_pr_authors: Vec::new(),
-            review_file_comments: default_file_comments(),
+            review_file_comments: default_enabled(),
+            review_attribution: default_enabled(),
             delete_branch_after_merge: false,
             delete_local_branch: false,
             theme: ThemeChoice::Dark,
@@ -655,6 +658,7 @@ mod tests {
         assert_eq!(settings.theme, ThemeChoice::Light);
         assert_eq!(settings.zen_hud, ZenHud::Hidden);
         assert!(settings.review_file_comments);
+        assert!(settings.review_attribution);
         assert!(!settings.delete_branch_after_merge && !settings.delete_local_branch);
         assert_eq!(
             settings.interface_size,
@@ -728,6 +732,7 @@ mod tests {
             code_font: "jetbrains-mono".to_owned(),
             zen_hud: ZenHud::Hidden,
             review_file_comments: false,
+            review_attribution: false,
             delete_branch_after_merge: true,
             delete_local_branch: true,
             ..UserSettings::default()

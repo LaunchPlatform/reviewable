@@ -110,6 +110,7 @@ impl Preferences {
             SettingsEvent::InterfaceFont(id) => self.settings.interface_font = id,
             SettingsEvent::CodeFont(id) => self.settings.code_font = id,
             SettingsEvent::ReviewFileComments(value) => self.settings.review_file_comments = value,
+            SettingsEvent::ReviewAttribution(value) => self.settings.review_attribution = value,
             SettingsEvent::ZenHud(hud) => self.settings.zen_hud = hud,
             SettingsEvent::DeleteLocalBranch(value) => self.settings.delete_local_branch = value,
             SettingsEvent::DeleteBranchAfterMerge(value) => {

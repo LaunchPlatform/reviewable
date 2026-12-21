@@ -22,6 +22,7 @@ pub(in crate::ui) enum SettingsEvent {
     CodeFont(String),
     ZenHud(ZenHud),
     ReviewFileComments(bool),
+    ReviewAttribution(bool),
     DeleteBranchAfterMerge(bool),
     DeleteLocalBranch(bool),
     RevokeAuthor(usize),
@@ -245,8 +246,20 @@ fn pull_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<Se
         ui,
         "git-merge",
         "Pull requests",
-        "You can change this choice before each merge.",
+        "You can override the defaults for each review or merge.",
     );
+    let mut attribution = settings.review_attribution;
+    if ui
+        .checkbox(
+            &mut attribution,
+            "Include “Reviewed with Reviewable” in GitHub reviews by default",
+        )
+        .changed()
+    {
+        events.push(SettingsEvent::ReviewAttribution(attribution));
+    }
+    ui.weak("The footer links to Reviewable on GitHub.");
+    ui.add_space(8.0);
     let mut fallback = settings.review_file_comments;
     if ui
         .checkbox(
