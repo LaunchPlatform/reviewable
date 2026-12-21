@@ -328,6 +328,7 @@ impl CallGraphIndex {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SymbolIndex {
+    pub(crate) rust_hover: Option<Arc<crate::analysis::hover::Client>>,
     pub(crate) symbols: Vec<Symbol>,
     by_name: HashMap<String, Vec<usize>>,
     by_address: HashMap<String, usize>,

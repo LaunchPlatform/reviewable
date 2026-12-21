@@ -98,7 +98,6 @@ impl PatchState {
     ) {
         let actions = &mut self.interactions;
         app::place_hover(&self.code, &mut actions.hover, Some(path));
-        let pointer = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
         let drag = if self.code.selection.as_ref().is_some_and(|s| s.dragging) {
             DragState::Dragging
         } else {
@@ -118,15 +117,22 @@ impl PatchState {
         });
         app::update_hover_toolbar(
             ui,
-            &self.code,
+            &mut self.code,
             &mut actions.hover,
-            pointer,
+            crate::ui::type_hover::Source {
+                index: Some(&self.reviewed.current),
+                phase: self.phase,
+            },
             hover_hit,
             drag,
             cmds,
         );
         app::apply_menu(&mut self.code, &mut actions.pins, Some(center), cmds);
-        self.inspect(ui, path, hit);
+        self.inspect(
+            ui,
+            path,
+            hit.filter(|h| !crate::ui::type_hover::shortcut(ui, h, Some(&self.reviewed.current))),
+        );
         for cmd in cmds.iter() {
             if self.symbol_action(cmd, path) {
                 ui.ctx().request_repaint();
@@ -135,6 +141,14 @@ impl PatchState {
     }
 
     fn symbol_action(&mut self, cmd: &Cmd, path: &str) -> bool {
+        if let Cmd::TypeDefinition(target) = cmd {
+            if let Some(view) = crate::shell::ViewSnapshot::dependency(target) {
+                self.dependency_tab = Some(Box::new(view));
+            } else {
+                self.go_to(path, ExplainPane::Current, &target.path, target.line, None);
+            }
+            return true;
+        }
         let pane = match cmd {
             Cmd::CallPath { explain, .. }
             | Cmd::References { explain, .. }

@@ -61,9 +61,11 @@ pub(in crate::ui) struct PatchState {
     pub(in crate::ui) initial_comment: Option<String>,
     pub(in crate::ui) initial_line: Option<(u32, Option<(usize, usize)>)>,
     pub(in crate::ui) initial_pane: Option<ExplainPane>,
+    pub(in crate::ui) dependency_tab: Option<Box<crate::shell::ViewSnapshot>>,
     pub(in crate::ui) definition_tab: Option<(ExplainPane, crate::shell::PullFile)>,
     chrome: CenterChrome,
     pub(in crate::ui) project: Option<Arc<SymbolIndex>>,
+    pub(in crate::ui) phase: Option<crate::ui::type_hover::Phase>,
     file_index: Option<Arc<SymbolIndex>>,
     pub(in crate::ui) destination: Option<crate::shell::PullFile>,
     code: CodeState,
@@ -771,6 +773,7 @@ impl PatchState {
             self.colors = None;
             self.reviewed = Reviewed::default();
             self.panes = explain::ExplainPanes::default();
+            self.code.type_hover = None;
             self.interactions = inspection::Interactions::default();
             self.jump = None;
             self.pulse = None;
@@ -1281,6 +1284,90 @@ fn pr_definition_jump_flashes_only_the_definition_with_a_hunk_selected() {
         output.drop_without_applying_deltas();
         assert!(hunk_visible, "{pane:?}, split={split}");
         assert_eq!(flashed, [definition.rect], "{pane:?}, split={split}");
+    }
+}
+
+#[test]
+fn pr_file_binding_keeps_the_type_row_after_a_reply() {
+    for response in ["let file: &String", ""] {
+        let ctx = egui::Context::default();
+        let path = "src/analysis.rs";
+        let parsed = crate::diff::parse_unified(
+            "@@ -0,0 +1,3 @@\n+fn open_documents(files: &[(String, String)]) {\n+    for (file, text) in files { drop(file); }\n+}",
+        );
+        let (colors, mut reviewed) = review_document(
+            path.into(),
+            path.into(),
+            "abc",
+            "def",
+            &parsed,
+            &AtomicBool::new(false),
+        );
+        let (client, reply) = crate::analysis::hover::fixture();
+        Arc::make_mut(&mut reviewed.current).rust_hover = Some(client);
+        let center = Center::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
+        let mut viewer = PatchState {
+            document: Some(center.id()),
+            reviewed,
+            colors: Some(colors),
+            ..Default::default()
+        };
+        let frame = |v: &mut PatchState, events| hover_frame(&ctx, &center, v, events);
+        frame(&mut viewer, vec![]);
+        let row = viewer
+            .code
+            .geoms
+            .iter()
+            .find(|g| g.line_no == Some(2))
+            .unwrap();
+        let pos = row.origin
+            + row
+                .galley
+                .pos_from_cursor(egui::text::CCursor::new(10))
+                .center()
+                .to_vec2();
+        frame(&mut viewer, vec![egui::Event::PointerMoved(pos)]);
+        std::thread::sleep(std::time::Duration::from_millis(210));
+        frame(&mut viewer, vec![]);
+        let loading = frame(&mut viewer, vec![]);
+        assert!(loading.contains_key("Inferring type…"), "{loading:?}");
+        assert_eq!(reply(response), (path.into(), 1, 9));
+        for _ in 0..5 {
+            let labels = frame(&mut viewer, vec![]);
+            let expected = if response.is_empty() {
+                "Type unavailable"
+            } else {
+                "String"
+            };
+            assert!(labels.contains_key(expected), "{labels:?}");
+            assert!(labels.contains_key("References"));
+        }
+        if response.is_empty() {
+            let retry = frame(&mut viewer, vec![])["Retry"];
+            for pressed in [true, false] {
+                frame(
+                    &mut viewer,
+                    vec![
+                        egui::Event::PointerMoved(retry),
+                        egui::Event::PointerButton {
+                            pos: retry,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            for _ in 0..4 {
+                let labels = frame(&mut viewer, vec![]);
+                assert!(labels.contains_key("Inferring type…"), "{labels:?}");
+            }
+            assert_eq!(reply("let file: &String"), (path.into(), 1, 9));
+            for _ in 0..4 {
+                let labels = frame(&mut viewer, vec![]);
+                assert!(labels.contains_key("String"), "{labels:?}");
+            }
+        }
     }
 }
 

@@ -3,7 +3,7 @@
 use super::{State, Worker, tree};
 use crate::analysis::{
     AnalysisOutcome, AnalyzerKind, TrustChoice,
-    providers::{Provider, SwiftBuildDescription},
+    providers::{Provider, SwiftBuildDescription, Workspace},
 };
 use crate::symbols::SymbolIndex;
 use std::{
@@ -13,21 +13,21 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
 };
 
 type ResultIndex = Result<Arc<SymbolIndex>, String>;
 
 #[derive(Default)]
 pub(super) struct Analysis {
-    eligible: bool,
+    pub(super) eligible: bool,
     worker: Option<Worker<ResultIndex>>,
-    started: Option<Instant>,
+    analyzer: Option<AnalyzerKind>,
+    stages: Option<std::sync::mpsc::Receiver<AnalyzerKind>>,
     result: Option<ResultIndex>,
 }
 
 impl State {
-    fn can_analyze(&self, trust: TrustChoice) -> bool {
+    pub(super) fn trusted_review(&self, trust: TrustChoice) -> bool {
         trust == TrustChoice::Trusted
             && !self.approved_once
             && self.current().is_some_and(|p| {
@@ -35,9 +35,14 @@ impl State {
                     && p.identity
                         .as_ref()
                         .is_some_and(|author| author.repository.eq_ignore_ascii_case(&self.repo))
-                    && self.reviewed_oid().is_some_and(|oid| {
-                        oid == p.head || p.commits.iter().any(|(id, _)| id == oid)
-                    })
+            })
+    }
+
+    fn can_analyze(&self, trust: TrustChoice) -> bool {
+        self.trusted_review(trust)
+            && self.current().is_some_and(|p| {
+                self.reviewed_oid()
+                    .is_some_and(|oid| oid == p.head || p.commits.iter().any(|(id, _)| id == oid))
             })
     }
 
@@ -53,7 +58,13 @@ impl State {
         }
         let analysis = &mut self.context.analysis;
         analysis.eligible = true;
+        if let Some(stages) = &analysis.stages {
+            for stage in stages.try_iter() {
+                analysis.analyzer = Some(stage);
+            }
+        }
         if let Some(done) = Worker::poll(&mut analysis.worker) {
+            analysis.stages = None;
             analysis.result = Some(done.unwrap_or_else(|_| Err("PR analysis stopped.".into())));
         }
         if analysis.worker.is_some() || analysis.result.is_some() {
@@ -62,22 +73,33 @@ impl State {
         let Some(index) = self.context.index.clone() else {
             return;
         };
-        if !index.has_rust_sources() && !index.has_swift_sources() {
+        let analyzer = if index.has_rust_sources() {
+            AnalyzerKind::Rust
+        } else if index.has_swift_sources() {
+            AnalyzerKind::Swift
+        } else {
             analysis.result = Some(Err("No supported language server for this revision.".into()));
             return;
-        }
+        };
         let Some(tree) = self.reviewed_tree().cloned() else {
             return;
         };
         let oid = self.reviewed_oid().unwrap_or_default().to_owned();
         let root = root.to_owned();
         let analysis = &mut self.context.analysis;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = ctx.clone();
         match Worker::start("review-analysis", ctx.clone(), move |cancel| {
-            analyze(index, &tree.sources, &root, &oid, cancel)
+            analyze(index, &tree.sources, &root, &oid, cancel, |kind| {
+                if tx.send(kind).is_ok() {
+                    wake.request_repaint();
+                }
+            })
         }) {
             Ok(worker) => {
                 analysis.worker = Some(worker);
-                analysis.started = Some(Instant::now());
+                analysis.stages = Some(rx);
+                analysis.analyzer = Some(analyzer);
                 ctx.request_repaint_after(crate::ui::app::PROGRESS_SHOW_DELAY);
             }
             Err(err) => analysis.result = Some(Err(err.to_string())),
@@ -106,14 +128,16 @@ impl State {
         }
     }
 
-    pub(in crate::ui) fn analysis_visible(&self, delay: Duration) -> bool {
+    pub(super) fn active_analyzer(&self) -> Option<AnalyzerKind> {
         let analysis = &self.context.analysis;
-        analysis.worker.is_some() && analysis.started.is_some_and(|t| t.elapsed() >= delay)
+        analysis.worker.as_ref()?;
+        analysis.analyzer
     }
 
     pub(in crate::ui) fn cancel_review_analysis(&mut self) {
         let analysis = &mut self.context.analysis;
         if analysis.worker.take().is_some() {
+            analysis.stages = None;
             analysis.result = Some(Err("PR analysis cancelled.".into()));
         }
     }
@@ -125,6 +149,7 @@ fn analyze(
     root: &Path,
     oid: &str,
     cancel: &AtomicBool,
+    stage: impl Fn(AnalyzerKind),
 ) -> ResultIndex {
     let mut failure = None;
     let mut resolved = false;
@@ -139,21 +164,28 @@ fn analyze(
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let outcome = match provider.kind {
+        stage(provider.kind);
+        let (outcome, hover) = match provider.kind {
             AnalyzerKind::Rust => match rust_snapshot(sources, cancel) {
-                Ok(dir) => provider.run(dir.path(), None, cancel, |_| {}),
-                Err(err) => {
-                    AnalysisOutcome::Failed(format!("Could not prepare the PR sources. {err}"))
-                }
+                Ok(dir) => provider.run(Workspace::PullRequest(dir), cancel, |_| {}),
+                Err(err) => (
+                    AnalysisOutcome::Failed(format!("Could not prepare the PR sources. {err}")),
+                    None,
+                ),
             },
             // Swift package evaluation can run plugins. Use only the trusted local
             // project and retain the provider's revision and checkout checks.
-            AnalyzerKind::Swift => provider.run(root, Some(oid), cancel, |_| {}),
+            AnalyzerKind::Swift => {
+                provider.run(Workspace::Checkout(root, Some(oid)), cancel, |_| {})
+            }
         };
         match outcome {
             AnalysisOutcome::Cancelled => break,
             AnalysisOutcome::Failed(message) => failure = Some(message),
-            AnalysisOutcome::Ready(links) if !links.is_empty() => {
+            AnalysisOutcome::Ready(links) if !links.is_empty() || hover.is_some() => {
+                if provider.kind == AnalyzerKind::Rust {
+                    Arc::make_mut(&mut index).rust_hover = hover;
+                }
                 Arc::make_mut(&mut index).replace_semantic_cancellable(
                     provider.kind,
                     links,
@@ -213,6 +245,7 @@ fn rust_snapshot(sources: &tree::Sources, cancel: &AtomicBool) -> io::Result<tem
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     fn trusted() -> State {
         let mut s = State::sample();
@@ -258,12 +291,160 @@ mod tests {
     }
 
     #[test]
+    fn hover_tracks_cached_review_until_metadata_refresh_stops() {
+        use crate::ui::type_hover::Phase;
+        let mut s = trusted();
+        s.preview.changes = Some(super::super::Changes::default());
+        s.worker = Some(Worker::fixture(
+            Arc::default(),
+            std::sync::mpsc::channel().1,
+        ));
+        s.started = Some(Instant::now());
+        assert_eq!(
+            s.hover_phase(TrustChoice::Syntax, Duration::ZERO),
+            Some(Phase::SyntaxOnly)
+        );
+        assert_eq!(
+            s.hover_phase(TrustChoice::Trusted, Duration::ZERO),
+            Some(Phase::Preparing)
+        );
+        s.worker = None;
+        assert_eq!(
+            s.hover_phase(TrustChoice::Trusted, Duration::ZERO),
+            Some(Phase::SyntaxOnly)
+        );
+    }
+
+    fn dependency_tab() -> (
+        crate::ui::ReviewApp,
+        std::sync::Weak<crate::analysis::hover::Client>,
+    ) {
+        use crate::analysis::hover::{Source, Target, fixture};
+        use crate::ui::{ReviewApp, fixtures};
+        let mut app = ReviewApp::new(None);
+        let mut session =
+            fixtures::file_session(".".into(), SymbolIndex::default(), "local.rs", "");
+        session.center = crate::ui::Center::None;
+        session.trust = TrustChoice::Trusted;
+        app.session = Some(session);
+        let mut s = super::super::context::tests::ready();
+        s.generation = 1;
+        s.list[0].identity = Some(s.sample_identity());
+        let (client, _reply) = fixture();
+        let weak = Arc::downgrade(&client);
+        let mut index = SymbolIndex::default();
+        index.rust_hover = Some(client);
+        s.context.analysis.result = Some(Ok(Arc::new(index)));
+        s.context.analysis.eligible = true;
+        s.select_file(0);
+        s.remember(app.tabs.active().id);
+        app.tabs.active_mut().view = s.snapshot().unwrap();
+        app.pulls = s;
+        app.pulls.viewer.get_mut().dependency_tab =
+            crate::shell::ViewSnapshot::dependency(&Target {
+                name: "Context".into(),
+                line: 1,
+                external: Some(Arc::new(Source {
+                    label: "egui/src/context.rs".into(),
+                    lines: vec!["pub struct Context;".into()],
+                    syntax: None,
+                })),
+                ..Default::default()
+            })
+            .map(Box::new);
+        app.poll_background(&egui::Context::default());
+        assert_eq!(app.tabs.active_index(), 1);
+        app.poll_background(&egui::Context::default());
+        assert!(!app.pulls.visible());
+        (app, weak)
+    }
+
+    #[test]
+    fn returning_from_dependency_tab_reuses_the_analyzed_review() {
+        let (mut app, client) = dependency_tab();
+        app.select_tab(0);
+        app.poll_background(&egui::Context::default());
+        let index = app
+            .pulls
+            .project_index()
+            .expect("return should not rebuild the PR index");
+        assert!(Arc::ptr_eq(
+            index.rust_hover.as_ref().unwrap(),
+            &client.upgrade().unwrap()
+        ));
+        assert!(app.pulls.context.analysis.worker.is_none());
+    }
+
+    #[test]
+    fn suspended_review_releases_the_analyzer_on_close_or_revocation() {
+        for action in ["close", "project", "author", "identity"] {
+            let (mut app, client) = dependency_tab();
+            assert!(client.upgrade().is_some());
+            match action {
+                "close" => app.close_tab(0),
+                "project" => app.session.as_mut().unwrap().trust = TrustChoice::Syntax,
+                "author" => app.pulls.sync_trust(&[]),
+                _ => app.pulls.list[0]
+                    .identity
+                    .as_mut()
+                    .unwrap()
+                    .account_id
+                    .push('2'),
+            }
+            app.poll_background(&egui::Context::default());
+            assert!(client.upgrade().is_none(), "{action}");
+        }
+    }
+
+    #[test]
+    fn returning_to_a_changed_revision_discards_the_old_analyzer() {
+        let (mut app, client) = dependency_tab();
+        app.pulls.list[0].head = "b".repeat(40);
+        app.select_tab(0);
+        app.poll_background(&egui::Context::default());
+        assert!(client.upgrade().is_none());
+        assert!(app.pulls.project_index().is_none());
+    }
+
+    #[test]
+    fn mixed_review_stops_reporting_rust_when_swift_starts() {
+        use crate::ui::type_hover::Phase;
+        let mut s = trusted();
+        let (_result, rx) = std::sync::mpsc::channel();
+        let (tx, stages) = std::sync::mpsc::channel();
+        s.context.started = Some(Instant::now());
+        s.context.analysis.worker = Some(Worker::fixture(Arc::default(), rx));
+        s.context.analysis.stages = Some(stages);
+        s.context.analysis.analyzer = Some(AnalyzerKind::Rust);
+        tx.send(AnalyzerKind::Swift).unwrap();
+        s.poll_review_analysis(
+            &egui::Context::default(),
+            Path::new("."),
+            TrustChoice::Trusted,
+        );
+        assert_eq!(
+            s.project_phase(Duration::ZERO),
+            Some(Phase::Analyzing(AnalyzerKind::Swift))
+        );
+        s.cancel_review_analysis();
+        assert_eq!(s.project_phase(Duration::ZERO), Some(Phase::SyntaxOnly));
+    }
+
+    #[test]
     fn demoting_either_grant_or_cancelling_drops_even_a_queued_result() {
+        use crate::ui::type_hover::Phase;
         for action in ["project", "author", "cancel"] {
             let mut s = trusted();
             let flag = Arc::new(AtomicBool::default());
             let (tx, rx) = std::sync::mpsc::channel();
             s.context.analysis.worker = Some(Worker::fixture(Arc::clone(&flag), rx));
+            s.context.started = Some(Instant::now());
+            s.context.analysis.analyzer = Some(AnalyzerKind::Rust);
+            s.context.analysis.eligible = true;
+            assert_eq!(
+                s.hover_phase(TrustChoice::Trusted, Duration::ZERO),
+                Some(Phase::Analyzing(AnalyzerKind::Rust))
+            );
             tx.send(Ok(Arc::new(SymbolIndex::default()))).ok().unwrap();
             match action {
                 "project" => s.poll_review_analysis(
@@ -276,6 +457,10 @@ mod tests {
             }
             assert!(flag.load(Ordering::Relaxed));
             assert_eq!(s.analysis_status().0, "Syntax only");
+            assert_eq!(
+                s.hover_phase(TrustChoice::Trusted, Duration::ZERO),
+                Some(Phase::SyntaxOnly)
+            );
         }
     }
 
@@ -325,7 +510,8 @@ mod tests {
     #[test]
     #[ignore = "requires a local rust-analyzer component"]
     fn rust_analyzer_resolves_the_pr_without_a_matching_checkout() {
-        let files = sources();
+        let mut files = sources();
+        files.insert("src/lib.rs".into(), "mod other;\npub fn caller() { other::make().helper(); }\nfn local() { let number = 42u32; }\nfn make_review() { let item = other::make(); }\n".into());
         let cancel = AtomicBool::default();
         let oid = "a".repeat(40);
         let index = Arc::new(SymbolIndex::reviewed_tree(
@@ -336,8 +522,42 @@ mod tests {
         ));
         assert!(index.semantic_queries().iter().any(|q| q.name == "helper"));
         let local = tempfile::tempdir().unwrap();
-        let resolved = analyze(Arc::clone(&index), &files, local.path(), &oid, &cancel).unwrap();
+        let resolved = analyze(
+            Arc::clone(&index),
+            &files,
+            local.path(),
+            &oid,
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
         assert!(resolved.has_semantic(AnalyzerKind::Rust));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ticket = resolved
+            .rust_hover
+            .as_ref()
+            .unwrap()
+            .request("src/lib.rs", 2, 17, move || {
+                let _ = tx.send(());
+            })
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(45)).unwrap();
+        assert_eq!(ticket.text(), Some("let number: u32"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ticket = resolved
+            .rust_hover
+            .as_ref()
+            .unwrap()
+            .request("src/lib.rs", 3, 23, move || {
+                let _ = tx.send(());
+            })
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(45)).unwrap();
+        let target = &ticket.info().unwrap().targets[0];
+        assert_eq!(target.name, "Review");
+        assert_eq!(target.path, "src/other.rs");
+        assert_eq!(target.line, 1);
+        assert!(target.primary && target.external.is_none());
         let helper = resolved.symbol_at("src/other.rs", 2, "helper").unwrap();
         assert!(helper.address.contains(&oid));
         let path = resolved.call_path_for(&helper.address);
@@ -349,5 +569,88 @@ mod tests {
         );
         assert!(!index.has_semantic(AnalyzerKind::Rust));
         assert!(local.path().read_dir().unwrap().next().is_none());
+    }
+
+    #[test]
+    #[ignore = "requires a local rust-analyzer component"]
+    fn rust_hover_without_definition_queries_releases_snapshot() {
+        let mut files = sources();
+        files.remove("src/other.rs");
+        files.insert(
+            "src/lib.rs".into(),
+            "fn demo() { let count = 42usize; }".into(),
+        );
+        let cancel = AtomicBool::default();
+        let index = SymbolIndex::reviewed_tree(
+            &files,
+            &"b".repeat(40),
+            crate::git::review::Retention::Session,
+            &cancel,
+        );
+        assert!(index.semantic_queries().is_empty());
+        let provider = Provider::available(&index, SwiftBuildDescription::Absent)
+            .pop()
+            .unwrap();
+        let dir = rust_snapshot(&files, &cancel).unwrap();
+        let path = dir.path().to_owned();
+        let (result, client) = provider.run(Workspace::PullRequest(dir), &cancel, |_| {});
+        assert!(matches!(result, AnalysisOutcome::Ready(_)), "{result:?}");
+        let client = client.unwrap();
+        assert_eq!(path.exists(), cfg!(windows));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ticket = client
+            .request("src/lib.rs", 0, 16, move || {
+                let _ = tx.send(());
+            })
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(45)).unwrap();
+        assert_eq!(ticket.text(), Some("let count: usize"));
+        drop(client);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while path.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!path.exists());
+    }
+
+    #[test]
+    #[ignore = "requires rust-analyzer, rust-src and cached egui dependencies"]
+    fn rust_hover_infers_dependency_method_results() {
+        let files = tree::Sources::from([
+            ("Cargo.toml".into(), "[package]\nname = 'hover_sample'\nversion = '0.1.0'\nedition = '2024'\n[dependencies]\negui = '0.37'\n".into()),
+            ("src/lib.rs".into(), "pub fn show(ui: &egui::Ui) {\n    let ctx = ui.ctx();\n    let pointer = ctx.input(|input| input.pointer.hover_pos());\n}\nfn open_documents(files: &[(String, String)]) {\n    for (file, text) in files { drop(file); }\n}".into()),
+        ]);
+        let cancel = AtomicBool::default();
+        let oid = "a".repeat(40);
+        let index = SymbolIndex::reviewed_tree(
+            &files,
+            &oid,
+            crate::git::review::Retention::Session,
+            &cancel,
+        );
+        let local = tempfile::tempdir().unwrap();
+        let resolved =
+            analyze(Arc::new(index), &files, local.path(), &oid, &cancel, |_| {}).unwrap();
+        let client = resolved.rust_hover.as_ref().unwrap();
+        for (line, column, expected, name) in [
+            (1, 8, "let ctx: &Context", "Context"),
+            (2, 8, "let pointer: Option<Pos2>", "Pos2"),
+            (5, 9, "let file: &String", "String"),
+        ] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ticket = client
+                .request("src/lib.rs", line, column, move || {
+                    let _ = tx.send(());
+                })
+                .unwrap();
+            rx.recv_timeout(Duration::from_secs(45)).unwrap();
+            assert_eq!(ticket.text(), Some(expected));
+            let info = ticket.info().unwrap();
+            assert!(
+                info.targets
+                    .iter()
+                    .any(|t| t.external.is_some() && t.name == name)
+            );
+        }
     }
 }

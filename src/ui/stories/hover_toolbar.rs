@@ -2,14 +2,55 @@
 
 use super::Story;
 use super::StoryState;
+use crate::ui::hover_toolbar::Header;
 use crate::ui::hover_toolbar::HoverToolbarEvent;
 use crate::ui::hover_toolbar::HoverToolbarProps;
 use crate::ui::hover_toolbar::ToolbarOffer;
+use crate::ui::type_hover::Phase;
 
 const GROUP: &str = "Hover toolbar";
 
 pub(super) fn stories() -> Vec<Story> {
     vec![
+        Story {
+            group: GROUP,
+            name: "Type unavailable",
+            make: || Box::new(Fixture::new(Placement::Unavailable)),
+        },
+        Story {
+            group: GROUP,
+            name: "Preparing project",
+            make: || Box::new(Fixture::new(Placement::Project(Phase::Preparing))),
+        },
+        Story {
+            group: GROUP,
+            name: "Indexing symbols",
+            make: || Box::new(Fixture::new(Placement::Project(Phase::Indexing))),
+        },
+        Story {
+            group: GROUP,
+            name: "Analyzing Rust types",
+            make: || {
+                Box::new(Fixture::new(Placement::Project(Phase::Analyzing(
+                    crate::analysis::AnalyzerKind::Rust,
+                ))))
+            },
+        },
+        Story {
+            group: GROUP,
+            name: "Syntax only",
+            make: || Box::new(Fixture::new(Placement::Project(Phase::SyntaxOnly))),
+        },
+        Story {
+            group: GROUP,
+            name: "Inferring type",
+            make: || Box::new(Fixture::new(Placement::Loading)),
+        },
+        Story {
+            group: GROUP,
+            name: "Rust type on hover",
+            make: || Box::new(Fixture::new(Placement::Typed)),
+        },
         Story {
             group: GROUP,
             name: "Above the name",
@@ -30,7 +71,11 @@ pub(super) fn stories() -> Vec<Story> {
 
 #[derive(Clone, Copy)]
 enum Placement {
+    Unavailable,
+    Project(Phase),
+    Loading,
     Inline,
+    Typed,
     /// Paint the name at the very top of the window, so the bar flips below it.
     TopEdge,
 }
@@ -112,7 +157,29 @@ impl StoryState for Fixture {
             previous: self.previous,
             offer: self.offer,
         };
-        let report = crate::ui::hover_toolbar::show(ui, &props);
+        let info =
+            matches!(self.placement, Placement::Typed).then(|| crate::analysis::hover::Info {
+                text: "let result: Result<User, Error>".into(),
+                module: Some("app::model".into()),
+                targets: ["Result", "User", "Error"]
+                    .map(|name| crate::analysis::hover::Target {
+                        name: name.into(),
+                        primary: name == "Result",
+                        ..Default::default()
+                    })
+                    .into(),
+                ..Default::default()
+            });
+        let status = match self.placement {
+            Placement::Project(phase) => Some(Header::Project(phase)),
+            Placement::Unavailable => Some(Header::Unavailable),
+            Placement::Loading => Some(Header::Loading),
+            _ => info.as_ref().map(Header::Ready),
+        };
+        let report = crate::ui::hover_toolbar::show(ui, &props, status);
+        if report.event == Some(HoverToolbarEvent::Retry) {
+            self.placement = Placement::Typed;
+        }
         if report.event == Some(HoverToolbarEvent::CallPath) {
             self.clicks += 1;
         }

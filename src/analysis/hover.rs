@@ -1,0 +1,384 @@
+//! One rust-analyzer connection per analyzed index. Only the worker owns the
+//! subprocess. PR checkouts can be removed after indexing. Dropping the last client
+//! disconnects the queue without waiting on the UI thread.
+use super::{Conn, file_uri};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock, mpsc};
+use std::time::Duration;
+
+#[derive(Debug)]
+pub(crate) struct Client(mpsc::SyncSender<Request>);
+
+#[derive(Default)]
+pub(crate) struct Ticket {
+    cancel: Arc<AtomicBool>,
+    preview: Arc<OnceLock<Info>>,
+    result: Arc<OnceLock<Option<Info>>>,
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Ticket {
+    pub(crate) fn preview(&self) -> Option<&Info> {
+        self.preview.get()
+    }
+    pub(crate) fn complete(&self) -> bool {
+        self.result.get().is_some()
+    }
+
+    pub(crate) fn info(&self) -> Option<&Info> {
+        self.result.get()?.as_ref()
+    }
+    #[cfg(test)]
+    pub(crate) fn text(&self) -> Option<&str> {
+        Some(&self.info()?.text)
+    }
+}
+
+struct Request {
+    file: String,
+    line: u32,
+    column: u32,
+    cancel: Arc<AtomicBool>,
+    preview: Arc<OnceLock<Info>>,
+    result: Arc<OnceLock<Option<Info>>>,
+    wake_preview: Box<dyn Fn() + Send>,
+    wake: Box<dyn FnOnce() + Send>,
+}
+
+impl Client {
+    #[cfg(test)]
+    pub(crate) fn request(
+        &self,
+        file: &str,
+        line: u32,
+        column: u32,
+        wake: impl FnOnce() + Send + 'static,
+    ) -> Option<Ticket> {
+        self.request_with_preview(file, line, column, || {}, wake)
+    }
+
+    pub(crate) fn request_with_preview(
+        &self,
+        file: &str,
+        line: u32,
+        column: u32,
+        wake_preview: impl Fn() + Send + 'static,
+        wake: impl FnOnce() + Send + 'static,
+    ) -> Option<Ticket> {
+        let ticket = Ticket::default();
+        let sent = self.0.try_send(Request {
+            file: file.to_owned(),
+            line,
+            column,
+            cancel: Arc::clone(&ticket.cancel),
+            preview: Arc::clone(&ticket.preview),
+            wake_preview: Box::new(wake_preview),
+            result: Arc::clone(&ticket.result),
+            wake: Box::new(wake),
+        });
+        match sent {
+            Err(mpsc::TrySendError::Full(_)) => return None,
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                let _ = ticket.result.set(None);
+            }
+            Ok(()) => {}
+        }
+        Some(ticket)
+    }
+}
+
+pub(super) fn start(
+    mut conn: Conn,
+    root: PathBuf,
+    files: Vec<(String, String)>,
+) -> Option<Arc<Client>> {
+    let (tx, rx) = mpsc::sync_channel::<Request>(2);
+    std::thread::Builder::new()
+        .name("rust-hover".into())
+        .spawn(move || {
+            let mut sources = targets::Sources::new(files);
+            loop {
+                let req = match rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(req) => req,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if !conn.drain(Duration::from_millis(5)) {
+                            break;
+                        }
+                        continue;
+                    }
+                };
+                if req.cancel.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let text = query(&mut conn, &root, &mut sources, &req);
+                if !req.cancel.load(Ordering::Relaxed) {
+                    let _ = req.result.set(text);
+                    (req.wake)();
+                }
+            }
+            let _ = conn.request("shutdown", &Value::Null);
+            let _ = conn.notify("exit", &Value::Null);
+            drop(conn);
+        })
+        .ok()?;
+    Some(Arc::new(Client(tx)))
+}
+
+mod targets;
+pub(crate) use targets::{Source, Target};
+
+#[derive(Debug, Default)]
+pub(crate) struct Info {
+    pub(crate) text: String,
+    pub(crate) module: Option<String>,
+    pub(crate) tokens: Vec<crate::highlight::TokenSpan>,
+    pub(crate) targets: Vec<Target>,
+}
+
+impl From<&str> for Info {
+    fn from(text: &str) -> Self {
+        Self {
+            text: text.into(),
+            ..Self::default()
+        }
+    }
+}
+
+fn query(
+    conn: &mut Conn,
+    root: &std::path::Path,
+    sources: &mut targets::Sources,
+    req: &Request,
+) -> Option<Info> {
+    let uri = file_uri(&root.join(&req.file)).ok()?;
+    let params =
+        json!({"textDocument":{"uri":uri},"position":{"line":req.line,"character":req.column}});
+    let read = |conn: &mut Conn| {
+        let response = ask(conn, req, "textDocument/hover", &params)?;
+        let contents = response.pointer("/result/contents")?;
+        Some((
+            signature(contents)?,
+            contents["value"].as_str().and_then(module_path),
+        ))
+    };
+    // A cold workspace can briefly return no hover even for a primitive.
+    // drain() returns after a single quiet poll, so use an explicit deadline.
+    // Do not retry a full timeout or hold up a newer hover.
+    let started = std::time::Instant::now();
+    let (text, module) = read(conn).or_else(|| {
+        if started.elapsed() >= Duration::from_secs(30) {
+            return None;
+        }
+        let retry_at = std::time::Instant::now() + Duration::from_millis(350);
+        while std::time::Instant::now() < retry_at {
+            if req.cancel.load(Ordering::Relaxed) || !conn.drain(Duration::from_millis(40)) {
+                return None;
+            }
+        }
+        read(conn)
+    })?;
+    let tokens = crate::highlight::highlight_source("hover.rs", &text)
+        .and_then(|mut h| h.lines.pop())
+        .unwrap_or_default();
+    // Definition lookup and dependency highlighting must not hold up the signature.
+    if req.cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let _ = req.preview.set(Info {
+        text: text.clone(),
+        module: module.clone(),
+        tokens: tokens.clone(),
+        targets: Vec::new(),
+    });
+    (req.wake_preview)();
+    let mut targets = Vec::new();
+    if let Some(reply) = ask(conn, req, "textDocument/typeDefinition", &params) {
+        targets = targets::resolve(root, sources, &reply["result"], &text, &req.cancel);
+    }
+    let module = module.or_else(|| {
+        let first = targets.first().filter(|t| t.primary)?;
+        let params = json!({"textDocument":{"uri":first.uri},"position":first.position});
+        let reply = ask(conn, req, "textDocument/hover", &params)?;
+        module_path(reply.pointer("/result/contents/value")?.as_str()?)
+    });
+    Some(Info {
+        text,
+        module,
+        tokens,
+        targets,
+    })
+}
+
+fn module_path(markdown: &str) -> Option<String> {
+    let (path, rest) = rust_block(markdown)?;
+    rust_block(rest)?;
+    (!path.is_empty()
+        && path.len() <= 180
+        && path
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | ':')))
+    .then(|| path.to_owned())
+}
+
+fn ask(conn: &mut Conn, req: &Request, method: &str, params: &Value) -> Option<Value> {
+    if req.cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let id = conn.request(method, params).ok()?;
+    // The first type query can load a large dependency graph. Leaving the
+    // token still cancels promptly via wait_id's short polling interval.
+    let Ok(response) = conn.wait_id(id, &req.cancel, Duration::from_secs(30)) else {
+        let _ = conn.notify("$/cancelRequest", &json!({"id": id}));
+        return None;
+    };
+    Some(response)
+}
+
+// Render only a compact signature as inert text. rust-analyzer commonly
+// sends a module path, then a Rust code fence, then Markdown documentation.
+fn signature(contents: &Value) -> Option<String> {
+    if let Some(parts) = contents.as_array() {
+        return parts
+            .iter()
+            .filter(|part| part["language"] == "rust")
+            .find_map(signature)
+            .or_else(|| parts.iter().find_map(signature));
+    }
+    let text = contents
+        .as_str()
+        .or_else(|| contents.get("value")?.as_str())?;
+    let header = text.split("\n---").next()?.trim();
+    let code = if let Some((first, rest)) = rust_block(header) {
+        // A second adjacent code block follows a module path. Never
+        // search beyond prose, which may contain unrelated examples.
+        if first
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | ':'))
+        {
+            rust_block(rest).map_or(first, |(body, _)| body)
+        } else {
+            first
+        }
+    } else {
+        if contents.get("kind").and_then(Value::as_str) == Some("markdown") {
+            return None;
+        }
+        header.lines().next()?
+    };
+    let mut result = code.lines().map(str::trim).collect::<Vec<_>>().join(" ");
+    if result.is_empty() || result.contains("{unknown}") {
+        return None;
+    }
+    if let Some((end, _)) = result.char_indices().nth(180) {
+        result.truncate(end);
+        result.push('…');
+    }
+    Some(result)
+}
+
+fn rust_block(text: &str) -> Option<(&str, &str)> {
+    let (lang, block) = text.trim_start().strip_prefix("```")?.split_once('\n')?;
+    if !matches!(lang.trim(), "" | "rust") {
+        return None;
+    }
+    let (body, rest) = block.split_once("```")?;
+    Some((body.trim(), rest))
+}
+
+#[cfg(test)]
+pub(crate) fn fixture() -> (Arc<Client>, impl Fn(&str) -> (String, u32, u32)) {
+    let (tx, rx) = mpsc::sync_channel(2);
+    let reply = move |text: &str| {
+        let req: Request = rx.try_recv().unwrap();
+        req.result
+            .set((!text.is_empty()).then(|| text.into()))
+            .unwrap();
+        (req.wake)();
+        (req.file, req.line, req.column)
+    };
+    (Arc::new(Client(tx)), reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_rust_signature_without_docs_or_example() {
+        let content = json!({"kind":"markdown", "value":"```rust\napp::model\n```\n\n```rust\nfn load(\n    id: u32\n) -> User\n```\n\n---\n\nExample\n```rust\nload(7)\n```"});
+        assert_eq!(
+            signature(&content).as_deref(),
+            Some("fn load( id: u32 ) -> User")
+        );
+        assert_eq!(
+            signature(&json!({"kind":"plaintext","value":"let n: usize"})).as_deref(),
+            Some("let n: usize")
+        );
+        assert_eq!(
+            signature(&json!(["module", {"language":"rust","value":"let u: User"}])).as_deref(),
+            Some("let u: User")
+        );
+        assert!(signature(&json!({"kind":"markdown","value":"[link](file:///etc)"})).is_none());
+        assert!(signature(&Value::Null).is_none());
+        assert_eq!(
+            signature(&json!("é".repeat(300))).unwrap().chars().count(),
+            181
+        );
+    }
+
+    #[test]
+    fn unknown_types_do_not_add_a_placeholder_to_the_toolbar() {
+        for text in ["let ctx: {unknown}", "let pointer: Option<{unknown}>"] {
+            let response = json!({"kind":"markdown","value":format!("\n```rust\n{text}\n```\n\n---\nno Drop")});
+            assert_eq!(signature(&response), None);
+        }
+    }
+
+    #[test]
+    fn documentation_cannot_replace_the_signature() {
+        let md = json!({"kind":"markdown", "value":"```rust\nconst LABEL: &str = \"a  b\"\n```\nExample\n```rust\nexample()\n```"});
+        assert_eq!(
+            signature(&md).as_deref(),
+            Some("const LABEL: &str = \"a  b\"")
+        );
+        let legacy = json!([{"language":"rust","value":"let x: u8"}, "documentation"]);
+        assert_eq!(signature(&legacy).as_deref(), Some("let x: u8"));
+    }
+
+    #[test]
+    fn only_a_full_queue_needs_a_retry() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let client = Client(tx);
+        drop(client.request("a.rs", 0, 0, || {}).unwrap());
+        assert!(client.request("a.rs", 0, 1, || {}).is_none());
+        assert!(rx.try_recv().unwrap().cancel.load(Ordering::Relaxed));
+        assert!(client.request("a.rs", 0, 1, || {}).is_some());
+        drop(rx);
+        assert!(client.request("a.rs", 0, 2, || {}).is_some());
+    }
+
+    #[test]
+    fn dropping_ticket_cancels_only_its_request() {
+        let (tx, rx) = mpsc::sync_channel(2);
+        let client = Client(tx);
+        let old = client.request("src/main.rs", 0, 2, || {}).unwrap();
+        let new = client.request("src/main.rs", 0, 5, || {}).unwrap();
+        drop(old);
+        let stale = rx.try_recv().unwrap();
+        assert!(stale.cancel.load(Ordering::Relaxed));
+        stale.result.set(Some("old".into())).unwrap();
+        assert!(new.text().is_none());
+        let current = rx.try_recv().unwrap();
+        assert!(!current.cancel.load(Ordering::Relaxed));
+        current.result.set(Some("new".into())).unwrap();
+        assert_eq!(new.text(), Some("new"));
+    }
+}

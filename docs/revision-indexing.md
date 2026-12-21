@@ -121,6 +121,25 @@ restore a trust grant revoked while the repository was opening.
 The original pane uses syntax. Reviewable does not prepare or execute a
 historical Swift package to answer a query.
 
+After trusted Rust analysis, resting the pointer on a name for 200 ms
+requests its type or signature from the same rust-analyzer process.
+The toolbar displays a compact line of plain text, even for a local with
+no navigation actions. A missing response leaves the regular actions intact.
+The worker uses indexed source text and keeps the connection until the
+last copy of that analyzed index is dropped. The PR snapshot directory
+is released after indexing on Unix. On Windows the server locks its working
+directory, so the worker cleans up when the server exits. Hovering never
+starts a server or changes trust.
+Only the current pane supports Rust type information.
+
+Opening dependency source keeps the local diff's revision index alive.
+Returning to the same comparison reuses it. Changing the source revisions
+or switching to the worktree still selects a fresh index. For a trusted PR,
+Reviewable retains at most one hidden comparison while its tab remains open.
+Returning checks the PR number, revision, project trust and author identity
+before using the saved analysis. Closing the review tab or revoking trust
+releases it. One-time reviews do not retain analysis.
+
 To add Kotlin, register a grammar and `.kt` and `.kts` detection, implement
 the existing Language hooks for declaration spans, scopes, imports and use
 roles, and supply highlight queries. Test shadowing and qualified references

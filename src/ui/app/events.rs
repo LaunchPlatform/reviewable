@@ -85,20 +85,26 @@ pub(in crate::ui) fn minimap(
     });
 }
 
-/// Draws the toolbar for an open hover and returns its rect for the next frame.
+/// Route navigation commands and return the report for local hover state.
 pub(in crate::ui) fn hover_toolbar(
     ui: &egui::Ui,
     hover: Option<&Hover>,
+    signature: Option<crate::ui::hover_toolbar::Header<'_>>,
     cmds: &mut Vec<Cmd>,
-) -> Option<egui::Rect> {
+) -> Option<crate::ui::hover_toolbar::HoverToolbarReport> {
     let hover = hover?;
     let props = HoverToolbarProps {
         token: hover.token,
         previous: hover.bar,
         offer: hover.offer,
     };
-    let report = crate::ui::hover_toolbar::show(ui, &props);
+    let report = crate::ui::hover_toolbar::show(ui, &props, signature);
     match report.event {
+        Some(HoverToolbarEvent::TypeDefinition(i)) => {
+            if let Some(target) = signature.and_then(|s| s.info()?.targets.get(i)) {
+                cmds.push(Cmd::TypeDefinition(target.clone()));
+            }
+        }
         Some(HoverToolbarEvent::CallPath) => cmds.push(Cmd::CallPath {
             name: hover.name.clone(),
             file: hover.file.clone(),
@@ -125,9 +131,9 @@ pub(in crate::ui) fn hover_toolbar(
             role: hover.role,
             explain: hover.explain,
         }),
-        None => {}
+        Some(HoverToolbarEvent::Retry) | None => {}
     }
-    Some(report.rect)
+    Some(report)
 }
 
 /// Draws the open folder picker. Its listing is loaded on a background thread.
@@ -860,6 +866,9 @@ pub(super) fn internal_page(
     cmds: &mut Vec<Cmd>,
 ) {
     match page {
+        crate::shell::InternalPage::RustSource(id) => {
+            crate::ui::type_hover::source_page(ui, id, &app.tabs.active().view);
+        }
         crate::shell::InternalPage::Cli => cli_install(ui, app, cmds),
         crate::shell::InternalPage::Settings => settings_page(ui, &app.preferences, cmds),
         crate::shell::InternalPage::PullRequest(n) => {

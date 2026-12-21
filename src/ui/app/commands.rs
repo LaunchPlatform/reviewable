@@ -19,6 +19,7 @@ struct GotoTarget<'a> {
 impl crate::ui::ReviewApp {
     pub(in crate::ui) fn apply(&mut self, cmd: Cmd) {
         match cmd {
+            Cmd::TypeDefinition(target) => self.open_type(&target),
             Cmd::OpenPath => self.open_input(),
             Cmd::Drop(outcome) => self.apply_drop(outcome),
             Cmd::CancelOpen => self.cancel_open_repo(),
@@ -133,6 +134,29 @@ impl crate::ui::ReviewApp {
         }
     }
 
+    fn open_type(&mut self, target: &crate::analysis::hover::Target) {
+        if let Some(view) = crate::shell::ViewSnapshot::dependency(target) {
+            self.navigate(&view, TabTarget::NewTab);
+        } else {
+            let source = if self
+                .session
+                .as_ref()
+                .is_some_and(|s| matches!(s.center, crate::ui::Center::Diff { .. }))
+            {
+                JumpSource::Diff
+            } else {
+                JumpSource::File
+            };
+            let view = self.jumped_view_on(
+                &target.path,
+                target.line,
+                &target.name,
+                source,
+                crate::ui::explain::ExplainPane::Current,
+            );
+            self.remember_visit(&view);
+        }
+    }
     fn apply_symbol_cmd(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::Focus {

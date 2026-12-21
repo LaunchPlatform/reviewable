@@ -371,6 +371,7 @@ pub(in crate::ui) fn file_session(
         index: std::sync::Arc::new(index),
         syntax_index: None,
         before_index: None,
+        suspended_revision: None,
         index_ready: true,
         trust: crate::analysis::TrustChoice::Syntax,
         swift_package: crate::ui::trust::SwiftPackage::Absent,

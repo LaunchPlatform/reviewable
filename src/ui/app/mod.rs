@@ -10,6 +10,7 @@ use super::MenuPick;
 use super::SideTab;
 use crate::ui::hover_toolbar::ToolbarOffer;
 use crate::ui::kit::column_ui;
+use crate::ui::type_hover::Phase;
 use layout::CENTER_MIN;
 use layout::EXPLAIN_MIN;
 use layout::LEFT_MAX;
@@ -328,19 +329,25 @@ impl super::ReviewApp {
                 cancel: events::ProgressCancel::Cli,
             });
         }
-        if self.in_review() && self.pulls.analysis_visible(delay) {
+        if self.in_review() {
+            let phase = self.pulls.project_phase(delay)?;
+            let cancel = match phase {
+                Phase::Preparing | Phase::Indexing => events::ProgressCancel::None,
+                Phase::Analyzing(_) => events::ProgressCancel::ReviewAnalysis,
+                Phase::SyntaxOnly => return None,
+            };
             return Some(events::BackgroundProgress {
-                title: "Resolving PR names",
-                detail: "Analyzing the reviewed revision",
+                title: phase.title(),
+                detail: "",
                 fraction: None,
-                cancel: events::ProgressCancel::ReviewAnalysis,
+                cancel,
             });
         }
         if let Some(wait) = &self.analysis_wait
             && wait.progress_visible(delay)
         {
             return Some(events::BackgroundProgress {
-                title: "Resolving names",
+                title: Phase::Analyzing(wait.analyzer).title(),
                 detail: &wait.detail,
                 fraction: wait.fraction,
                 cancel: events::ProgressCancel::Analysis,
@@ -350,7 +357,7 @@ impl super::ReviewApp {
             && wait.progress_visible(delay)
         {
             return Some(events::BackgroundProgress {
-                title: "Indexing symbols",
+                title: Phase::Indexing.title(),
                 detail: &wait.detail,
                 fraction: wait.fraction,
                 cancel: events::ProgressCancel::None,
@@ -645,9 +652,9 @@ pub(super) fn toolbar_offers(
 
 pub(super) fn update_hover_toolbar(
     ui: &egui::Ui,
-    code: &CodeState,
+    code: &mut CodeState,
     current: &mut Option<super::Hover>,
-    pointer: Option<egui::Pos2>,
+    source: super::type_hover::Source<'_>,
     hover_hit: Option<super::text_view::HoverHit>,
     drag: super::text_view::DragState,
     cmds: &mut Vec<Cmd>,
@@ -657,20 +664,46 @@ pub(super) fn update_hover_toolbar(
     // the toolbar only once the pane has settled. A binding offers References.
     // The hover still stays while the pointer is on that name, so its other
     // occurrences stay marked.
+    let pointer = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
     let scroll = if code.frame.scrolled {
         super::text_view::ScrollActivity::Scrolled
     } else {
         super::text_view::ScrollActivity::Steady
     };
     *current = super::text_view::settle_hover(current.take(), pointer, hover_hit, drag, scroll);
+    let signature = super::type_hover::update(
+        &mut code.type_hover,
+        ui.ctx(),
+        source.index,
+        current.as_ref(),
+    );
+    if let Some((super::hover_toolbar::Header::Ready(info), true)) = signature {
+        if let Some(target) = info.targets.first().filter(|t| t.primary) {
+            cmds.push(Cmd::TypeDefinition(target.clone()));
+        }
+        *current = None;
+        return;
+    }
+    let signature = signature
+        .map(|(info, _)| info)
+        .or_else(|| source.header(current.as_ref()));
     let toolbar = if matches!(drag, super::text_view::DragState::Dragging)
-        || current.as_ref().is_some_and(|hover| hover.offer.is_empty())
+        || (signature.is_none() && current.as_ref().is_some_and(|hover| hover.offer.is_empty()))
     {
         None
     } else {
-        events::hover_toolbar(ui, current.as_ref(), cmds)
+        events::hover_toolbar(ui, current.as_ref(), signature, cmds)
     };
-    *current = super::text_view::finish_hover(current.take(), pointer, toolbar, scroll);
+    if toolbar
+        .as_ref()
+        .is_some_and(|r| r.event == Some(super::hover_toolbar::HoverToolbarEvent::Retry))
+        && let Some(pending) = &mut code.type_hover
+    {
+        pending.retry();
+        ui.ctx().request_repaint();
+    }
+    *current =
+        super::text_view::finish_hover(current.take(), pointer, toolbar.map(|r| r.rect), scroll);
     if let Some(hover) = current.as_ref() {
         let state = if hover.offer.is_empty() {
             super::text_view::ToolbarState::Closed
@@ -1429,6 +1462,27 @@ impl super::ReviewApp {
         }
     }
 
+    fn hover_phase(&self) -> Option<Phase> {
+        let session = self.session.as_ref()?;
+        if session.trust != crate::analysis::TrustChoice::Trusted {
+            return Some(Phase::SyntaxOnly);
+        }
+        if let Some(wait) = &self.analysis_wait {
+            return wait
+                .progress_visible(self.progress_show_delay)
+                .then_some(Phase::Analyzing(wait.analyzer));
+        }
+        // The before-side index may still be running after current-side analysis stops.
+        if !session.index_ready
+            && let Some(wait) = &self.index_wait
+        {
+            return wait
+                .progress_visible(self.progress_show_delay)
+                .then_some(Phase::Indexing);
+        }
+        Some(Phase::SyntaxOnly)
+    }
+
     fn finish_code_interactions(
         &mut self,
         ui: &mut egui::Ui,
@@ -1443,10 +1497,15 @@ impl super::ReviewApp {
             .selection
             .as_ref()
             .is_some_and(|selection| selection.dragging);
-        let pointer = ui
-            .ctx()
-            .input(|input| input.pointer.interact_pos().or(input.pointer.hover_pos()));
-        if let Some(hit) = hit {
+        if let Some(hit) = hit
+            && !super::type_hover::shortcut(
+                ui,
+                hit,
+                self.session
+                    .as_ref()
+                    .and_then(|s| s.index_for(super::explain::ExplainPane::Current)),
+            )
+        {
             if hit.jump || hit.new_tab {
                 let from_diff = self
                     .session
@@ -1479,11 +1538,18 @@ impl super::ReviewApp {
             super::text_view::DragState::Idle
         };
         let hover_hit = hit.map(|hit| self.hover_hit_for(hit));
+        let phase = self.hover_phase();
         update_hover_toolbar(
             ui,
-            &self.code,
+            &mut self.code,
             &mut self.hover,
-            pointer,
+            super::type_hover::Source {
+                index: self
+                    .session
+                    .as_ref()
+                    .and_then(|s| s.index_for(super::explain::ExplainPane::Current)),
+                phase,
+            },
             hover_hit,
             drag,
             cmds,
@@ -1596,6 +1662,7 @@ impl super::ReviewApp {
                 self.pulls.sync_pull_settings(self.preferences.settings());
                 self.pulls.set_view(self.line_wrap, self.nav_mode);
             }
+            self.pulls.sync_parked(&self.tabs, session.trust);
             if let Some(crate::shell::InternalPage::PullRequest(n)) = page {
                 let tab = self.tabs.active_mut();
                 self.pulls.restore(tab.id, n, &tab.view, ctx, &session.root);
@@ -4585,6 +4652,7 @@ mod worker_progress_and_repaint_tests {
 
     #[test]
     fn index_progress_renders_quietly_in_status_bar_and_cooperative_cancel_keeps_session() {
+        use crate::ui::type_hover::Phase;
         let (_dir, mut app) = app_with_file_session("ui-index-progress");
         // A minimap completion requests an immediate repaint unrelated to progress animation.
         app.cancel_minimap_by_user();
@@ -4601,7 +4669,13 @@ mod worker_progress_and_repaint_tests {
             rx,
         });
 
-        // Run a few frames so egui finishes initial layout sizing.
+        let session = app.session.as_mut().unwrap();
+        session.trust = TrustChoice::Trusted;
+        session.index_ready = false;
+        assert_eq!(app.hover_phase(), Some(Phase::Indexing));
+        app.session.as_mut().unwrap().index_ready = true;
+        assert_eq!(app.hover_phase(), Some(Phase::SyntaxOnly));
+
         for step in 0..3 {
             let _ = run_frame_with_output(&mut app, &ctx, f64::from(step) * 0.1);
         }
@@ -4637,6 +4711,7 @@ mod worker_progress_and_repaint_tests {
 
     #[test]
     fn analysis_progress_status_bar_cancel_is_non_destructive_and_preserves_trust() {
+        use crate::ui::type_hover::Phase;
         let (_dir, mut app) = app_with_file_session("ui-ra-progress");
         // A minimap completion requests an immediate repaint unrelated to progress animation.
         app.cancel_minimap_by_user();
@@ -4646,6 +4721,7 @@ mod worker_progress_and_repaint_tests {
         let (_tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         app.analysis_wait = Some(AnalysisWait {
+            analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: 1,
             started_at: Instant::now(),
             detail: "Loading workspace…".to_owned(),
@@ -4659,7 +4735,7 @@ mod worker_progress_and_repaint_tests {
         }
         let (texts, repaint_delay) = run_frame_with_output(&mut app, &ctx, 0.4);
         assert!(
-            texts.iter().any(|t| t == "Resolving names"),
+            texts.iter().any(|t| t == "Analyzing Rust types"),
             "analysis progress title must paint in status bar, got {texts:?}"
         );
         assert!(
@@ -4675,7 +4751,12 @@ mod worker_progress_and_repaint_tests {
             "visible analysis progress must not tight-loop at 0ms, got {repaint_delay:?}"
         );
 
+        assert_eq!(
+            app.hover_phase(),
+            Some(Phase::Analyzing(crate::analysis::AnalyzerKind::Rust))
+        );
         app.apply(Cmd::CancelAnalysis);
+        assert_eq!(app.hover_phase(), Some(Phase::SyntaxOnly));
         assert!(cancel.load(Ordering::Relaxed));
         assert!(app.analysis_wait.is_none());
         assert_eq!(
@@ -4686,7 +4767,7 @@ mod worker_progress_and_repaint_tests {
 
         let (after, _) = run_frame_with_output(&mut app, &ctx, 0.5);
         assert!(
-            !after.iter().any(|t| t == "Resolving names"),
+            !after.iter().any(|t| t == "Analyzing Rust types"),
             "analysis progress must dismiss immediately after Cancel"
         );
     }
@@ -4892,6 +4973,7 @@ mod worker_progress_and_repaint_tests {
 
         let (_ra_tx, ra_rx) = mpsc::channel();
         app.analysis_wait = Some(AnalysisWait {
+            analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: 1,
             started_at: Instant::now(),
             detail: "Loading workspace…".to_owned(),
@@ -4925,6 +5007,7 @@ mod worker_progress_and_repaint_tests {
 
         let (_ra_tx2, ra_rx2) = mpsc::channel();
         app.analysis_wait = Some(AnalysisWait {
+            analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: 2,
             started_at: Instant::now(),
             detail: "Resolving references…".to_owned(),
@@ -4965,6 +5048,7 @@ mod worker_progress_and_repaint_tests {
         let (_ra_tx, ra_rx) = mpsc::channel();
         let cancel_flag = Arc::new(AtomicBool::new(false));
         app.analysis_wait = Some(AnalysisWait {
+            analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: 1,
             started_at: Instant::now(),
             detail: "Loading workspace…".to_owned(),
@@ -4983,7 +5067,7 @@ mod worker_progress_and_repaint_tests {
         assert!(
             overlay_items
                 .iter()
-                .any(|(text, _)| text == "Resolving names"),
+                .any(|(text, _)| text == "Analyzing Rust types"),
             "Zen Fullscreen must render floating progress overlay, got {overlay_items:?}"
         );
         let cancel_rect = overlay_items
@@ -5015,7 +5099,7 @@ mod worker_progress_and_repaint_tests {
         );
         assert!(app.analysis_wait.is_none());
         let (after_cancel, _) = run_frame_with_output(&mut app, &ctx, 0.8);
-        assert!(!after_cancel.iter().any(|t| t == "Resolving names"));
+        assert!(!after_cancel.iter().any(|t| t == "Analyzing Rust types"));
         assert_eq!(
             app.code.viewport,
             Some(fs_idle_viewport),
@@ -5070,6 +5154,7 @@ mod worker_progress_and_repaint_tests {
         let (_slow_tx, slow_rx) = mpsc::channel();
         app.session.as_mut().expect("session").trust = TrustChoice::Trusted;
         app.analysis_wait = Some(AnalysisWait {
+            analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: app.analysis_generation,
             started_at: Instant::now()
                 .checked_sub(PROGRESS_SHOW_DELAY + Duration::from_millis(25))
@@ -5095,7 +5180,7 @@ mod worker_progress_and_repaint_tests {
         }
         let (slow_texts, slow_delay) = run_frame_with_output(&mut app, &ctx, 1.5);
         assert!(
-            slow_texts.iter().any(|t| t == "Resolving names"),
+            slow_texts.iter().any(|t| t == "Analyzing Rust types"),
             "slow job past grace period must reveal in status bar, got {slow_texts:?}"
         );
         assert!(

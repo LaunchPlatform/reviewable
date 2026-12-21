@@ -136,6 +136,9 @@ impl State {
     }
 
     pub(in crate::ui) fn take_definition_tab(&mut self) -> Option<ViewSnapshot> {
+        if let Some(view) = self.viewer.get_mut().dependency_tab.take() {
+            return Some(*view);
+        }
         let (pane, file) = self.viewer.get_mut().definition_tab.take()?;
         self.jump_view(pane, file)
     }

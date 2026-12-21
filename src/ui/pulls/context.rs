@@ -2,6 +2,7 @@
 //! worker receivers, so late results cannot be published into the next tab.
 use super::{Center, CommitSelection, State, Worker, tree};
 use crate::symbols::SymbolIndex;
+use crate::ui::type_hover::Phase;
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -15,6 +16,14 @@ pub(super) struct Context {
     pub error: Option<&'static str>,
     pub started: Option<std::time::Instant>,
     pub catalog: Arc<[crate::git::ChangedFile]>,
+}
+
+// Retain at most one trusted comparison while its tab is behind a source tab.
+// The viewer, image permissions and review controls still close normally.
+pub(super) struct Parked {
+    tab: u64,
+    author: crate::settings::PrAuthor,
+    context: Context,
 }
 
 #[derive(Default)]
@@ -66,7 +75,110 @@ impl State {
         self.changes()?.files.iter().position(|f| f.path == path)
     }
 
+    pub(in crate::ui) fn sync_parked(
+        &mut self,
+        tabs: &crate::shell::TabStrip,
+        trust: crate::analysis::TrustChoice,
+    ) {
+        use crate::shell::InternalPage;
+        if trust != crate::analysis::TrustChoice::Trusted {
+            self.parked = None;
+            return;
+        }
+        if !matches!(
+            tabs.active().view.kind.workspace(),
+            Some(InternalPage::PullRequest(_))
+        ) && !self.writing
+            && self.context.analysis.eligible
+            && self.trusted_review(trust)
+            && let Some(tab) = self.visit.tab
+            && let Some(author) = self.current().and_then(|p| p.identity.clone())
+        {
+            self.parked = Some(Box::new(Parked {
+                tab,
+                author,
+                context: std::mem::take(&mut self.context),
+            }));
+        }
+        if let Some(saved) = &self.parked {
+            let Some((number, _)) = saved.context.key.as_ref() else {
+                self.parked = None;
+                return;
+            };
+            if !tabs.tabs().iter().any(|t| {
+                t.id == saved.tab
+                    && t.view.kind.workspace() == Some(InternalPage::PullRequest(*number))
+            }) || !self.list.iter().any(|p| {
+                p.number == *number && p.trusted && p.identity.as_ref() == Some(&saved.author)
+            }) {
+                self.parked = None;
+            }
+        }
+    }
+
     pub(in crate::ui) fn poll_context(
+        &mut self,
+        ctx: &egui::Context,
+        root: &std::path::Path,
+        trust: crate::analysis::TrustChoice,
+    ) {
+        if self
+            .parked
+            .as_ref()
+            .is_some_and(|saved| Some(saved.tab) == self.visit.tab)
+            && let Some(saved) = self.parked.take()
+            && self.trusted_review(trust)
+            && self.current().and_then(|p| p.identity.as_ref()) == Some(&saved.author)
+        {
+            // poll_tree checks the PR, revision and backing store before polling any worker.
+            self.context = saved.context;
+        }
+        self.poll_tree(ctx, root, trust);
+        self.viewer.get_mut().phase = self.hover_phase(trust, crate::ui::app::PROGRESS_SHOW_DELAY);
+    }
+
+    pub(super) fn hover_phase(
+        &self,
+        trust: crate::analysis::TrustChoice,
+        delay: std::time::Duration,
+    ) -> Option<Phase> {
+        let eligible = if self.preview.changes.is_some() {
+            self.trusted_review(trust)
+        } else {
+            self.context.analysis.eligible
+        };
+        if !eligible {
+            return Some(Phase::SyntaxOnly);
+        }
+        self.project_phase(delay)
+    }
+
+    // Syntax indexing also runs when the review cannot start a language server.
+    pub(in crate::ui) fn project_phase(&self, delay: std::time::Duration) -> Option<Phase> {
+        if self.preview.changes.is_some() && self.worker.is_some() {
+            return self
+                .started
+                .filter(|t| t.elapsed() >= delay)
+                .map(|_| Phase::Preparing);
+        }
+        let context = &self.context;
+        let phase = if context.loader.is_some() {
+            Phase::Preparing
+        } else if context.indexing.is_some() {
+            Phase::Indexing
+        } else if let Some(analyzer) = self.active_analyzer() {
+            Phase::Analyzing(analyzer)
+        } else {
+            return Some(Phase::SyntaxOnly);
+        };
+        // Keep the indicator visible as the same revision moves between workers.
+        context
+            .started
+            .filter(|t| t.elapsed() >= delay)
+            .map(|_| phase)
+    }
+
+    fn poll_tree(
         &mut self,
         ctx: &egui::Context,
         root: &std::path::Path,
@@ -207,10 +319,90 @@ impl State {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::ui::pulls::{Event, NavKey};
-    fn ready() -> State {
+    #[test]
+    fn review_status_tracks_preparation_and_indexing_without_hover() {
+        use std::time::{Duration, Instant};
+        let mut app = crate::ui::ReviewApp::new(None);
+        app.pulls = State::sample();
+        app.tabs.active_mut().view = app.pulls.snapshot().unwrap();
+        let ctx = egui::Context::default();
+        let labels = |app: &crate::ui::ReviewApp| {
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.status_bar(ui, &mut Vec::new());
+            });
+            let text = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            output.drop_without_applying_deltas();
+            text
+        };
+        app.pulls.context.started = Some(Instant::now());
+        app.pulls.context.loader = Some(Worker::fixture(
+            Arc::default(),
+            std::sync::mpsc::channel().1,
+        ));
+        app.progress_show_delay = Duration::MAX;
+        assert!(!labels(&app).contains("Preparing project"));
+        app.progress_show_delay = Duration::ZERO;
+        assert!(labels(&app).contains("Preparing project"));
+        app.pulls.context.loader = None;
+        app.pulls.context.indexing = Some(Worker::fixture(
+            Arc::default(),
+            std::sync::mpsc::channel().1,
+        ));
+        let text = labels(&app);
+        assert!(text.contains("Indexing symbols"), "{text}");
+        assert!(!text.contains("Cancel"));
+        app.pulls.context.indexing = None;
+        assert!(!labels(&app).contains("Indexing symbols"));
+    }
+
+    #[test]
+    fn hover_tracks_tree_and_index_workers_without_restarting_the_delay() {
+        use crate::analysis::TrustChoice::Trusted;
+        use std::time::{Duration, Instant};
+        let mut s = State::sample();
+        s.context.started = Some(Instant::now());
+        s.context.loader = Some(Worker::fixture(
+            Arc::default(),
+            std::sync::mpsc::channel().1,
+        ));
+        assert_eq!(
+            s.hover_phase(Trusted, Duration::ZERO),
+            Some(Phase::SyntaxOnly)
+        );
+        s.context.analysis.eligible = true;
+        assert_eq!(s.hover_phase(Trusted, Duration::MAX), None);
+        assert_eq!(
+            s.hover_phase(Trusted, Duration::ZERO),
+            Some(Phase::Preparing)
+        );
+        s.context.loader = None;
+        s.context.indexing = Some(Worker::fixture(
+            Arc::default(),
+            std::sync::mpsc::channel().1,
+        ));
+        assert_eq!(
+            s.hover_phase(Trusted, Duration::ZERO),
+            Some(Phase::Indexing)
+        );
+        s.context.indexing = None;
+        assert_eq!(
+            s.hover_phase(Trusted, Duration::ZERO),
+            Some(Phase::SyntaxOnly)
+        );
+    }
+
+    pub(in crate::ui::pulls) fn ready() -> State {
         use crate::test_support::{TempDir, git};
         let root = TempDir::with_files(
             "review-context",

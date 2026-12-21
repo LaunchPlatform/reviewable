@@ -176,6 +176,7 @@ pub(in crate::ui) fn narrow_f32(value: f64) -> f32 {
 pub(super) fn page_icon(page: crate::shell::InternalPage) -> &'static str {
     use crate::shell::InternalPage;
     match page {
+        InternalPage::RustSource(_) => "code",
         InternalPage::Cli => "terminal",
         InternalPage::Settings => "gear",
         InternalPage::GitHub => "github-logo",

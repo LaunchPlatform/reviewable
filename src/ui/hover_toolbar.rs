@@ -27,6 +27,8 @@ pub(in crate::ui) struct HoverToolbarProps {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum HoverToolbarEvent {
+    Retry,
+    TypeDefinition(usize),
     CallPath,
     References,
     Definition,
@@ -38,10 +40,42 @@ pub(in crate::ui) struct HoverToolbarReport {
     pub event: Option<HoverToolbarEvent>,
 }
 
-pub(in crate::ui) fn show(ui: &egui::Ui, props: &HoverToolbarProps) -> HoverToolbarReport {
+#[derive(Clone, Copy)]
+pub(in crate::ui) enum Header<'a> {
+    Project(super::type_hover::Phase),
+    Unavailable,
+    Loading,
+    Ready(&'a crate::analysis::hover::Info),
+}
+
+impl<'a> Header<'a> {
+    pub(super) fn info(self) -> Option<&'a crate::analysis::hover::Info> {
+        if let Self::Ready(info) = self {
+            Some(info)
+        } else {
+            None
+        }
+    }
+}
+
+const UNAVAILABLE_HINT: &str =
+    "Check rust-src and project dependencies if type inference keeps failing.";
+
+pub(in crate::ui) fn show(
+    ui: &egui::Ui,
+    props: &HoverToolbarProps,
+    signature: Option<Header<'_>>,
+) -> HoverToolbarReport {
     let ctx = ui.ctx();
     let pointer = ctx.input(|input| input.pointer.hover_pos());
     let (pos, pivot) = toolbar_pose(props.token, ctx.viewport_rect(), props.previous, pointer);
+    let type_action = match signature {
+        Some(Header::Unavailable) => Some(HoverToolbarEvent::Retry),
+        Some(Header::Ready(info)) if info.targets.first().is_some_and(|t| t.primary) => {
+            Some(HoverToolbarEvent::TypeDefinition(0))
+        }
+        _ => None,
+    };
     let mut event = None;
     let shown = egui::Area::new(ui.make_persistent_id("hover-toolbar"))
         .order(egui::Order::Foreground)
@@ -50,24 +84,216 @@ pub(in crate::ui) fn show(ui: &egui::Ui, props: &HoverToolbarProps) -> HoverTool
         .movable(false)
         .interactable(true)
         .show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if props.offer.calls && ui.button("Call path to here").clicked() {
-                        event = Some(HoverToolbarEvent::CallPath);
+            let frame = egui::Frame::popup(ui.style());
+            frame.show(ui, |ui| {
+                let actions = type_action.is_some() || !props.offer.is_empty();
+                let mut divider = None;
+                // The previous frame's area width may have held only one action.
+                // Size against the viewport, independently of that cached width.
+                let width = (ctx.viewport_rect().width() - 32.).max(80.);
+                ui.set_max_width(width.min(520.));
+                // Keep the pointer inside when a shorter reply replaces the
+                // status row or the Retry action disappears.
+                if let Some(bar) = props
+                    .previous
+                    .filter(|r| pointer.is_some_and(|p| r.contains(p)))
+                {
+                    ui.set_min_size(
+                        bar.size().min(ctx.viewport_rect().size()) - frame.total_margin().sum(),
+                    );
+                }
+                if let Some(top) = signature {
+                    match top {
+                        Header::Ready(info) => {
+                            event = header(ui, info);
+                            if let Some(module) = &info.module {
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(module).small().weak())
+                                        .truncate(),
+                                );
+                            }
+                        }
+                        Header::Unavailable => {
+                            ui.weak("Type unavailable").on_hover_text(UNAVAILABLE_HINT);
+                        }
+                        Header::Loading => status(ui, "Inferring type…"),
+                        Header::Project(phase) => {
+                            use super::type_hover::Phase;
+                            match phase {
+                                Phase::Preparing | Phase::Indexing | Phase::Analyzing(_) => {
+                                    status(ui, &format!("{}…", phase.title()));
+                                }
+                                Phase::SyntaxOnly => {
+                                    ui.weak("Syntax only").on_hover_text(
+                                        "Rust type inference is unavailable for this revision.",
+                                    );
+                                }
+                            }
+                        }
                     }
-                    if props.offer.references && ui.button("References").clicked() {
-                        event = Some(HoverToolbarEvent::References);
+                    if actions {
+                        ui.add_space(2.);
+                        divider = Some(ui.cursor().top());
+                        ui.add_space(5.);
                     }
-                    if props.offer.definition && ui.button("Definition").clicked() {
-                        event = Some(HoverToolbarEvent::Definition);
-                    }
-                });
+                }
+                if actions {
+                    let row = action_row(ui, props.offer, type_action, width);
+                    event = event.or(row);
+                }
+                if let Some(y) = divider {
+                    ui.painter().hline(
+                        ui.min_rect().x_range(),
+                        y,
+                        ui.visuals().widgets.noninteractive.bg_stroke,
+                    );
+                }
             });
         });
     HoverToolbarReport {
         rect: shown.response.rect,
         event,
     }
+}
+
+fn status(ui: &mut egui::Ui, message: &str) {
+    ui.horizontal(|ui| {
+        super::progress::paint_spinner(ui, 14.);
+        ui.add(egui::Label::new(egui::RichText::new(message).weak()).wrap());
+    });
+}
+
+fn action_row(
+    ui: &mut egui::Ui,
+    offer: ToolbarOffer,
+    ty: Option<HoverToolbarEvent>,
+    width: f32,
+) -> Option<HoverToolbarEvent> {
+    use HoverToolbarEvent::{CallPath, Definition, References, TypeDefinition};
+    let actions = [
+        (offer.calls.then_some(CallPath), "path", "Call path to here"),
+        (
+            offer.references.then_some(References),
+            "list-magnifying-glass",
+            "References",
+        ),
+        (
+            offer.definition.then_some(Definition),
+            "arrow-square-out",
+            "Definition",
+        ),
+        if ty == Some(HoverToolbarEvent::Retry) {
+            (ty, "arrow-clockwise", "Retry")
+        } else {
+            (ty, "brackets-angle", "Type definition")
+        },
+    ];
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let spacing = ui.spacing();
+    let full_width = actions
+        .iter()
+        .filter(|(event, _, _)| event.is_some())
+        .map(|(_, _, label)| {
+            let text =
+                ui.painter()
+                    .layout_no_wrap((*label).into(), font.clone(), egui::Color32::WHITE);
+            text.size().x
+                + 16.
+                + spacing.icon_spacing
+                + 2. * spacing.button_padding.x
+                + spacing.item_spacing.x
+        })
+        .sum::<f32>();
+    let compact = full_width > width;
+    ui.horizontal(|ui| {
+        let mut clicked = None;
+        for (event, icon, label) in actions {
+            let Some(action) = event else {
+                continue;
+            };
+            let glyph = super::kit::phosphor_icon(icon).filter(|(_, font)| {
+                ui.fonts_mut(|f| f.definitions().families.contains_key(&font.family))
+            });
+            let button = if let Some((mark, font)) = glyph {
+                let symbol = egui::RichText::new(mark.to_string()).font(font);
+                if compact {
+                    egui::Button::new(symbol)
+                } else {
+                    egui::Button::new((symbol, label))
+                }
+            } else {
+                egui::Button::new(label)
+            };
+            let response = ui
+                .add(button.wrap_mode(egui::TextWrapMode::Extend))
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if response.clicked() {
+                clicked = Some(action);
+            }
+            if matches!(action, TypeDefinition(_)) {
+                response.on_hover_text("Type definition · Ctrl/Cmd + Shift + click");
+            } else if compact {
+                response.on_hover_text(label);
+            }
+        }
+        clicked
+    })
+    .inner
+}
+
+fn header(ui: &mut egui::Ui, info: &crate::analysis::hover::Info) -> Option<HoverToolbarEvent> {
+    use crate::highlight::TokenKind;
+    let mut event = None;
+    let shade = super::appearance::Shade::current(ui);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.;
+        let mut start = 0;
+        while start < info.text.len() {
+            let rest = &info.text[start..];
+            let len = rest
+                .find(|c: char| !c.is_alphanumeric() && c != '_')
+                .unwrap_or(rest.len());
+            let end = start
+                + if len == 0 {
+                    rest.chars().next().map_or(1, char::len_utf8)
+                } else {
+                    len
+                };
+            let part = &info.text[start..end];
+            let kind = info
+                .tokens
+                .iter()
+                .find(|span| crate::idx(span.start) <= start && end <= crate::idx(span.end))
+                .map(|span| span.kind);
+            let target = info
+                .targets
+                .iter()
+                .position(|t| t.name == part)
+                .filter(|_| !matches!(kind, Some(TokenKind::String | TokenKind::Comment)));
+            let mut code = egui::RichText::new(part).monospace();
+            if let Some(k) = kind {
+                code = code.color(super::text_view::token_color(k, shade));
+            }
+            if let Some(i) = target {
+                let link = ui
+                    .add(
+                        egui::Label::new(
+                            code.color(super::text_view::token_color(TokenKind::Type, shade))
+                                .underline(),
+                        )
+                        .sense(egui::Sense::click()),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if link.clicked() {
+                    event = Some(HoverToolbarEvent::TypeDefinition(i));
+                }
+            } else {
+                ui.add(egui::Label::new(code).selectable(false));
+            }
+            start = end;
+        }
+    });
+    event
 }
 
 /// Where the toolbar paints.
@@ -130,10 +356,214 @@ mod tests {
         };
         let mut report = None;
         let output = ctx.run_ui(input, |ui| {
-            report = Some(super::show(ui, props));
+            report = Some(super::show(ui, props, None));
         });
         output.drop_without_applying_deltas();
         report.expect("painted")
+    }
+
+    #[test]
+    fn status_and_type_paint_above_horizontal_icon_actions() {
+        use super::Header;
+        use crate::analysis::hover::{Info, Target};
+        use crate::ui::type_hover::Phase;
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let info = Info {
+            text: "let ctx: &Context".into(),
+            targets: vec![Target {
+                name: "Context".into(),
+                primary: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut props = HoverToolbarProps {
+            token: egui::Rect::from_min_size(egui::pos2(740., 300.), egui::vec2(40., 18.)),
+            previous: None,
+            offer: super::ToolbarOffer {
+                references: true,
+                definition: true,
+                calls: true,
+            },
+        };
+        for (top, expected) in [
+            (Header::Project(Phase::Preparing), "Preparing project"),
+            (Header::Project(Phase::Indexing), "Indexing symbols"),
+            (
+                Header::Project(Phase::Analyzing(crate::analysis::AnalyzerKind::Rust)),
+                "Analyzing Rust types",
+            ),
+            (Header::Project(Phase::SyntaxOnly), "Syntax only"),
+            (Header::Loading, "Inferring type"),
+            (Header::Ready(&info), "Context"),
+        ] {
+            let mut text = Vec::new();
+            let mut spinning = false;
+            for _ in 0..4 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 600.),
+                    )),
+                    ..Default::default()
+                };
+                let output = ctx.run_ui(input, |ui| {
+                    props.previous = Some(super::show(ui, &props, Some(top)).rect);
+                });
+                text.clear();
+                spinning = output
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Path(p) if p.points.len() == 10));
+                for clipped in &output.shapes {
+                    if let egui::Shape::Text(t) = &clipped.shape {
+                        text.push((
+                            t.galley.text().to_owned(),
+                            t.galley.rect.translate(t.pos.to_vec2()),
+                        ));
+                    }
+                }
+                output.drop_without_applying_deltas();
+            }
+            let find = |needle: &str| {
+                text.iter()
+                    .find(|(s, _)| s.starts_with(needle))
+                    .unwrap_or_else(|| panic!("{needle} missing in {text:?}"))
+                    .1
+            };
+            assert_eq!(
+                spinning,
+                !matches!(top, Header::Ready(_) | Header::Project(Phase::SyntaxOnly)),
+                "{expected}"
+            );
+            let row = find("References");
+            assert!(find(expected).bottom() < row.top(), "{text:?}");
+            for (label, icon) in [
+                ("References", "list-magnifying-glass"),
+                ("Definition", "arrow-square-out"),
+                ("Call path to here", "path"),
+                ("Type definition", "brackets-angle"),
+            ] {
+                if label == "Type definition" && top.info().is_none() {
+                    continue;
+                }
+                let glyph = crate::ui::kit::phosphor_icon(icon).unwrap().0.to_string();
+                assert!(find(label).y_range().contains(row.center().y), "{text:?}");
+                assert!(find(&glyph).right() <= find(label).left());
+            }
+            assert!(props.previous.unwrap().right() <= 800.);
+        }
+    }
+
+    #[test]
+    fn narrow_hover_keeps_actions_on_one_row() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut props = HoverToolbarProps {
+            token: egui::Rect::from_min_size(egui::pos2(130., 150.), egui::vec2(30., 18.)),
+            previous: None,
+            offer: super::ToolbarOffer {
+                references: true,
+                definition: true,
+                calls: true,
+            },
+        };
+        for _ in 0..4 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(180., 300.),
+                )),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                props.previous = Some(super::show(ui, &props, None).rect);
+            })
+            .drop_without_applying_deltas();
+        }
+        let bar = props.previous.unwrap();
+        assert!(
+            bar.height() < 44.,
+            "actions wrapped into multiple rows: {bar:?}"
+        );
+        assert!(
+            bar.width() <= 180. && bar.right() <= 180. && bar.left() >= 0.,
+            "{bar:?}"
+        );
+    }
+
+    #[test]
+    fn nested_type_link_emits_its_own_destination() {
+        use crate::analysis::hover::{Info, Target};
+        let ctx = egui::Context::default();
+        let info = Info {
+            text: "Result<User, Error>".into(),
+            targets: ["Result", "User", "Error"]
+                .map(|name| Target {
+                    name: name.into(),
+                    ..Default::default()
+                })
+                .into(),
+            ..Default::default()
+        };
+        let mut at = egui::Pos2::ZERO;
+        let mut event = None;
+        for frame in 0..4 {
+            let events = match frame {
+                0 => vec![],
+                1 => vec![egui::Event::PointerMoved(at)],
+                _ => vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: frame == 2,
+                    modifiers: egui::Modifiers::COMMAND,
+                }],
+            };
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let width = ui
+                        .painter()
+                        .layout_no_wrap(
+                            "Result<Us".into(),
+                            egui::TextStyle::Monospace.resolve(ui.style()),
+                            egui::Color32::WHITE,
+                        )
+                        .size()
+                        .x;
+                    at = ui.cursor().min + egui::vec2(width, 8.);
+                    event = super::header(ui, &info);
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        assert_eq!(event, Some(HoverToolbarEvent::TypeDefinition(1)));
+    }
+
+    #[test]
+    fn type_is_visible_without_navigation_actions() {
+        let ctx = egui::Context::default();
+        let props = HoverToolbarProps {
+            token: egui::Rect::from_min_size(egui::pos2(110.0, 150.0), egui::vec2(40.0, 16.0)),
+            previous: None,
+            offer: super::ToolbarOffer::default(),
+        };
+        for _ in 0..3 {
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let report = super::show(
+                    ui,
+                    &props,
+                    Some(super::Header::Ready(&"let item: i32".into())),
+                );
+                assert!(report.rect.width() > 60.0);
+                assert!(report.event.is_none());
+            });
+            out.drop_without_applying_deltas();
+        }
     }
 
     #[test]

@@ -8,6 +8,7 @@
 //! that process is never the review window. A trusted Swift package starts
 //! SourceKit-LSP on the same choice; that server is looked up on the host.
 
+pub(crate) mod hover;
 pub(crate) mod providers;
 
 use crate::diagnostics::{Level, event, scope};
@@ -156,12 +157,13 @@ fn fnv(bytes: &[u8]) -> u64 {
 ///
 /// `cancel` stops subprocess lookup and LSP requests promptly. A missing binary
 /// is a failure string, not a panic: syntax navigation keeps working.
-pub(crate) fn index_with_rust_analyzer_with_progress<F>(
+fn index_with_rust_analyzer_with_progress<F>(
     root: &Path,
     files: &[(String, String)],
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
     mut report: F,
+    connected: impl FnOnce(Conn),
 ) -> AnalysisOutcome
 where
     F: FnMut(AnalysisProgress),
@@ -191,7 +193,10 @@ where
     });
     let root = analyzer_root(root);
     match drive(&bin, &root, files, queries, cancel, &mut report) {
-        Ok(links) => AnalysisOutcome::Ready(links),
+        Ok((links, conn)) => {
+            connected(conn);
+            AnalysisOutcome::Ready(links)
+        }
         Err(DriveError::Cancelled) => AnalysisOutcome::Cancelled,
         Err(DriveError::Failed(err)) => AnalysisOutcome::Failed(err),
     }
@@ -482,7 +487,7 @@ fn drive<F>(
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
     report: &mut F,
-) -> Result<Vec<SemanticLink>, DriveError>
+) -> Result<(Vec<SemanticLink>, Conn), DriveError>
 where
     F: FnMut(AnalysisProgress),
 {
@@ -518,6 +523,7 @@ where
     let log = Arc::clone(&stderr_log);
     std::thread::spawn(move || collect_stderr(stderr, &log));
     let mut conn = Conn {
+        snapshot: None,
         child,
         stdin,
         rx,
@@ -537,18 +543,24 @@ where
             },
         );
     }
-    let _ = conn.child.kill();
-    let _ = conn.child.wait();
-    result
+    result.map(|links| (links, conn))
 }
 
 struct Conn {
+    snapshot: Option<tempfile::TempDir>,
     child: Child,
     stdin: std::process::ChildStdin,
     rx: mpsc::Receiver<Value>,
     next: i64,
     quiescent: bool,
     stderr: Arc<Mutex<String>>,
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 fn drive_conn<F>(
@@ -567,7 +579,7 @@ where
         .iter()
         .map(|(path, text)| (path.as_str(), text.as_str()))
         .collect();
-    open_query_documents(conn, root, &sources, queries, cancel)?;
+    open_documents(conn, root, files, cancel)?;
     report(AnalysisProgress {
         stage: AnalysisStage::LoadingWorkspace,
         completed: 0,
@@ -575,10 +587,7 @@ where
         analyzer: AnalyzerKind::Rust,
     });
     wait_quiescent(conn, cancel)?;
-    let links = query_definitions(conn, root, &sources, queries, cancel, report)?;
-    let _ = conn.request("shutdown", &json!(null));
-    let _ = conn.notify("exit", &json!(null));
-    Ok(links)
+    query_definitions(conn, root, &sources, queries, cancel, report)
 }
 
 fn initialize_server(conn: &mut Conn, root: &Path, cancel: &AtomicBool) -> Result<(), DriveError> {
@@ -597,6 +606,7 @@ fn initialize_server(conn: &mut Conn, root: &Path, cancel: &AtomicBool) -> Resul
             "rootUri": root_uri,
             "workspaceFolders": [{ "uri": root_uri, "name": folder_name }],
             "capabilities": {
+                "textDocument": { "typeDefinition": {"linkSupport": true}, "hover": { "contentFormat": ["markdown", "plaintext"] } },
                 "experimental": {
                     // Without this opt-in the server never sends experimental/serverStatus,
                     // so the wait below sits until the deadline after loading has finished.
@@ -604,10 +614,15 @@ fn initialize_server(conn: &mut Conn, root: &Path, cancel: &AtomicBool) -> Resul
                 }
             },
             "initializationOptions": {
+                "files": { "watcher": "client" },
                 "checkOnSave": false,
                 "diagnostics": { "enable": false },
                 "cachePriming": { "enable": false },
                 "cargo": {
+                    // rust-analyzer reloads the crate graph during startup as
+                    // dependencies appear. Suppressing this leaves even cached
+                    // crates unresolved. File watching stays client-controlled.
+                    "autoreload": true,
                     "features": "all",
                     "buildScripts": { "enable": false },
                     "extraArgs": ["--offline"]
@@ -627,25 +642,20 @@ fn initialize_server(conn: &mut Conn, root: &Path, cancel: &AtomicBool) -> Resul
         .map_err(DriveError::Failed)
 }
 
-fn open_query_documents(
+// A hover can target any indexed Rust file, including files without
+// definition queries. Register their snapshot text before workspace load
+// settles and before a temporary PR checkout can be removed.
+fn open_documents(
     conn: &mut Conn,
     root: &Path,
-    sources: &std::collections::HashMap<&str, &str>,
-    queries: &[AnalysisQuery],
+    files: &[(String, String)],
     cancel: &AtomicBool,
 ) -> Result<(), DriveError> {
-    let mut opened = std::collections::HashSet::new();
-    for query in queries {
+    for (file, text) in files {
         if cancel.load(Ordering::Relaxed) {
             return Err(DriveError::Cancelled);
         }
-        if !opened.insert(query.file.as_str()) {
-            continue;
-        }
-        let Some(text) = sources.get(query.file.as_str()) else {
-            continue;
-        };
-        let path = root.join(&query.file);
+        let path = root.join(file);
         let uri = file_uri(&path).map_err(DriveError::Failed)?;
         conn.notify(
             "textDocument/didOpen",
@@ -1279,10 +1289,16 @@ stack backtrace:
         let root = crate::test_support::TempDir::new("ra-pre-cancel");
         let cancel = AtomicBool::new(true);
         let mut stages = Vec::new();
-        let outcome =
-            super::index_with_rust_analyzer_with_progress(&root, &[], &[], &cancel, |progress| {
+        let outcome = super::index_with_rust_analyzer_with_progress(
+            &root,
+            &[],
+            &[],
+            &cancel,
+            |progress| {
                 stages.push(progress.stage);
-            });
+            },
+            |_| unreachable!(),
+        );
         assert!(matches!(outcome, super::AnalysisOutcome::Cancelled));
         assert_eq!(stages, []);
     }

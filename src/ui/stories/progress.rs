@@ -44,7 +44,7 @@ pub(super) fn stories() -> Vec<Story> {
             make: || {
                 Box::new(Fixture {
                     presentation: Presentation::Overlay,
-                    title: "Resolving names",
+                    title: "Analyzing Rust types",
                     detail: "Loading workspace…",
                     fraction: None,
                     cancel_label: Some("Cancel"),

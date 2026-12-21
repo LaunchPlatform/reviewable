@@ -41,6 +41,7 @@ mod tab_bar;
 mod tabs;
 mod text_view;
 mod trust;
+mod type_hover;
 mod viewer;
 mod worker;
 
@@ -670,6 +671,7 @@ enum AnalysisUpdate {
 }
 
 struct AnalysisWait {
+    analyzer: crate::analysis::AnalyzerKind,
     generation: u64,
     started_at: std::time::Instant,
     detail: String,
@@ -971,6 +973,8 @@ struct Session {
     syntax_index: Option<std::sync::Arc<SymbolIndex>>,
     before_index: Option<Box<SymbolIndex>>,
     index_ready: bool,
+    // A dependency page hides the diff without switching its index to the worktree.
+    suspended_revision: Option<String>,
     trust: crate::analysis::TrustChoice,
     swift_package: trust::SwiftPackage,
     swift_build_description: trust::SwiftBuildDescription,
@@ -1453,6 +1457,7 @@ enum PendingMinimapScroll {
 
 #[derive(Default)]
 struct CodeState {
+    type_hover: Option<type_hover::Pending>,
     split_divider: Option<egui::Rect>,
     split_track: Option<egui::Rect>,
     divider_drag: bool,
@@ -1620,6 +1625,7 @@ struct MinimapHunkFlash {
 }
 
 enum Cmd {
+    TypeDefinition(crate::analysis::hover::Target),
     OpenPath,
     Drop(drop_overlay::DropOutcome),
     CancelOpen,

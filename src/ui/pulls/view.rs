@@ -1657,6 +1657,12 @@ fn review_event(viewer: &mut crate::ui::text_view::PatchState) -> Option<Event> 
     None
 }
 
+fn project_viewer(s: &State) -> std::cell::RefMut<'_, crate::ui::text_view::PatchState> {
+    let mut viewer = s.viewer.borrow_mut();
+    viewer.project = s.project_index();
+    viewer
+}
+
 fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
     let mut event = None;
     let stale = s.details.as_ref().is_some_and(|d| d.review.stale);
@@ -1690,10 +1696,9 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
             .hunk
             .and_then(|h| changes.hunks.get(h))
             .map(|&(_, index)| index);
-        let mut viewer = s.viewer.borrow_mut();
+        let mut viewer = project_viewer(s);
         viewer.pull = s.number().unwrap_or_default();
         viewer.diff_mode();
-        viewer.project = s.project_index();
         viewer.access = if s.commit.is_none()
             && !stale
             && s.details.is_some()
@@ -1796,10 +1801,9 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
         if let Some(center) = &s.browser.center
             && let Some(oid) = s.reviewed_oid()
         {
-            let mut viewer = s.viewer.borrow_mut();
+            let mut viewer = project_viewer(s);
             viewer.pull = p.number;
             viewer.file_mode();
-            viewer.project = s.project_index();
 
             viewer.show(ui, center, None, None, (oid, oid), &|_| None);
         } else {

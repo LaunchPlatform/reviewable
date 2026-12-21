@@ -415,10 +415,14 @@ fn run_trusted_analysis(
     let providers = crate::analysis::providers::Provider::available(&index, swift_build);
     let cumulative = std::sync::Mutex::new(index);
     let run = |provider: &crate::analysis::providers::Provider| {
-        let outcome = provider.run(root, oid, cancel, |progress| {
-            let _ = tx.send(AnalysisUpdate::Progress(progress));
-            wake_ui(notify);
-        });
+        let (outcome, hover) = provider.run(
+            crate::analysis::providers::Workspace::Checkout(root, oid),
+            cancel,
+            |progress| {
+                let _ = tx.send(AnalysisUpdate::Progress(progress));
+                wake_ui(notify);
+            },
+        );
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
@@ -435,9 +439,12 @@ fn run_trusted_analysis(
         };
         let index: &mut Arc<crate::symbols::SymbolIndex> = &mut guard;
         if cancel.load(Ordering::Relaxed)
-            || (links.is_empty() && !index.has_semantic(provider.kind))
+            || (links.is_empty() && hover.is_none() && !index.has_semantic(provider.kind))
         {
             return note;
+        }
+        if provider.kind == crate::analysis::AnalyzerKind::Rust {
+            Arc::make_mut(index).rust_hover = hover;
         }
         Arc::make_mut(index).replace_semantic_cancellable(provider.kind, links, cancel);
         if cancel.load(Ordering::Relaxed) {
@@ -1311,6 +1318,7 @@ impl crate::ui::ReviewApp {
             }) {
             Ok(_) => {
                 self.analysis_wait = Some(crate::ui::AnalysisWait {
+                    analyzer: first,
                     generation,
                     started_at: std::time::Instant::now(),
                     detail: initial,
@@ -1363,6 +1371,7 @@ impl crate::ui::ReviewApp {
                     if let Some(wait) = &mut self.analysis_wait
                         && wait.generation == generation
                     {
+                        wait.analyzer = progress.analyzer;
                         let (detail, fraction) = format_analysis_progress(progress);
                         self.analysis_note.clone_from(&detail);
                         wait.detail = detail;
@@ -2110,6 +2119,7 @@ mod tests {
         app.analysis_generation = 4;
         let (tx, rx) = mpsc::channel();
         app.analysis_wait = Some(AnalysisWait {
+            analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: 3,
             started_at: std::time::Instant::now(),
             detail: "Loading workspace…".to_owned(),
@@ -2130,6 +2140,7 @@ mod tests {
         let (_tx2, rx2) = mpsc::channel();
         let cancel_flag = Arc::new(AtomicBool::new(false));
         app.analysis_wait = Some(AnalysisWait {
+            analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: app.analysis_generation,
             started_at: std::time::Instant::now(),
             detail: "Resolving references (2 / 10)…".to_owned(),
@@ -2240,6 +2251,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         app.analysis_wait = Some(AnalysisWait {
+            analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: app.analysis_generation,
             started_at: std::time::Instant::now(),
             detail: String::new(),
