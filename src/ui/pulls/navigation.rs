@@ -23,12 +23,17 @@ pub(super) struct Wheel {
 
 impl State {
     pub(in crate::ui) fn wheel_row(&self) -> Option<WheelRow> {
-        let number = self.current()?.number;
+        let pull = self.current()?;
         let (list, index) = if self.file.is_some() {
-            (List::Hunks(number), self.hunk?)
+            (List::Hunks(pull.number), self.hunk?)
         } else if self.tab == Tab::Commits {
-            (List::Commits(number), self.cursor)
+            (List::Commits(pull.number), self.cursor)
         } else {
+            // A merged or filtered-out anchor disappears as soon as we leave it.
+            // It cannot occupy the previous slot during a roll.
+            if !pull.status.is_open() || !pull.matches(&self.filter) {
+                return None;
+            }
             (List::Pulls, self.selected?)
         };
         Some(WheelRow { list, index })
@@ -42,8 +47,12 @@ impl State {
         key: NavKey,
         now: f64,
     ) {
+        if !matches!(key, NavKey::J | NavKey::K) {
+            self.wheel = Wheel::default();
+            return;
+        }
         let to = self.wheel_row();
-        if self.wheel.destination != from || !matches!(key, NavKey::J | NavKey::K) {
+        if self.wheel.destination != from {
             self.wheel = Wheel::default();
         }
         if let (Some(old), Some(new)) = (from, to)

@@ -1913,6 +1913,36 @@ mod tests {
     }
 
     #[test]
+    fn zen_pull_wheel_only_rolls_when_the_previous_pr_remains_visible() {
+        use crate::ui::Cmd;
+        for (filter, status, rolls) in [
+            ("", super::PullStatus::Open, true),
+            ("#158", super::PullStatus::Open, false),
+            ("", super::PullStatus::Merged, false),
+        ] {
+            let mut app = wheel_app();
+            app.pulls = State::list_sample();
+            app.pulls.list[1].status = status;
+            app.pulls.list[2].trusted = true;
+            app.pulls.set_filter(filter.into());
+            app.frame_time = 1.;
+            app.apply(Cmd::NavKey(NavKey::J));
+            let map = app.pulls.map(egui::Rect::ZERO, 1., 1.04).unwrap();
+            assert!(map.current.title.starts_with("#158 "));
+            assert_eq!(map.transition.is_some(), rolls, "filter {filter}");
+            if rolls {
+                assert!(
+                    map.siblings_above
+                        .last()
+                        .unwrap()
+                        .title
+                        .starts_with("#159 ")
+                );
+            }
+        }
+    }
+
+    #[test]
     fn zen_pull_wheel_rolls_on_taps_and_tracks_repeats() {
         use crate::ui::Cmd;
         let mut app = wheel_app();
