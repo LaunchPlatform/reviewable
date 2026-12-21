@@ -828,18 +828,6 @@ fn a_three_line_selection_is_full_rows_without_a_gap() {
 }
 
 #[test]
-fn split_block_column_does_not_cross_the_divider() {
-    let full = 500.0;
-    let (left_x, left_w) = super::document::block_column(full, 0.35, 0);
-    let (right_x, right_w) = super::document::block_column(full, 0.35, 1);
-    assert!(left_w > 40.0);
-    assert!(right_w > 40.0);
-    assert!(left_x + left_w <= right_x + 0.01);
-    assert!((left_x + left_w + super::SPLIT_GAP - right_x).abs() < 0.01);
-    assert!((right_x + right_w - full).abs() < 0.01);
-}
-
-#[test]
 fn open_ease_starts_fast_and_stops_at_the_end() {
     assert!(super::open_ease(0.0).abs() < 1e-4);
     assert!((super::open_ease(1.0) - 1.0).abs() < 1e-4);

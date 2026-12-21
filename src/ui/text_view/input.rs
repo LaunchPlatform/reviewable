@@ -64,8 +64,9 @@ impl crate::ui::CodeState {
     pub(super) fn handle_divider(&mut self, input: PointerFrame, ratio: &mut f32) {
         let on_divider = !self.frame.suppress_press
             && input.pos.is_some_and(|pos| {
-                self.split_divider
-                    .is_some_and(|divider| divider.contains(pos))
+                self.split_dividers
+                    .iter()
+                    .any(|divider| divider.contains(pos))
             });
         if input.button.pressed && on_divider {
             self.divider_drag = input.click != ClickKind::Double;

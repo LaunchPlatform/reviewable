@@ -5088,16 +5088,45 @@ mod tests {
     }
 
     #[test]
+    fn split_line_composer_uses_the_full_viewport_and_owns_the_center() {
+        let ctx = egui::Context::default();
+        let mut app = split_test_app();
+        let _ = paint_split_frame(&ctx, &mut app, 1.0, Vec::new());
+        crate::ui::context::deleted(&ctx, 2, 2);
+        let _ = paint_split_frame(&ctx, &mut app, 1.1, Vec::new());
+        let output = paint_split_frame(&ctx, &mut app, 1.2, Vec::new());
+        let track = app.code.split_track.unwrap();
+        let submit = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("Submit") => Some(t.pos),
+                _ => None,
+            })
+            .expect("visible deleted-line composer");
+        assert!(
+            submit.x > track.right() - 135.,
+            "Submit is confined to the original pane"
+        );
+        let center = egui::pos2(track.center().x, submit.y);
+        let out = paint_split_frame(&ctx, &mut app, 1.3, vec![egui::Event::PointerMoved(center)]);
+        assert_ne!(
+            out.platform_output.cursor_icon,
+            egui::CursorIcon::ResizeHorizontal
+        );
+    }
+
+    #[test]
     fn split_divider_starts_below_the_whole_file_composer() {
         let ctx = egui::Context::default();
         let mut app = split_test_app();
         let _ = paint_split_frame(&ctx, &mut app, 1.0, Vec::new());
-        let initial = app.code.split_divider.unwrap();
+        let initial = app.code.split_dividers[0];
         crate::ui::context::whole(&ctx);
         let _ = paint_split_frame(&ctx, &mut app, 1.1, Vec::new());
         let _ = paint_split_frame(&ctx, &mut app, 1.2, Vec::new());
         assert_eq!(app.code.agent_blocks.len(), 1);
-        let divider = app.code.split_divider.unwrap();
+        let divider = app.code.split_dividers[0];
         assert!(
             divider.top() > initial.top() + 80.,
             "divider intercepts the file draft"
@@ -5110,7 +5139,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = split_test_app();
         let _ = paint_split_frame(&ctx, &mut app, 1.0, Vec::new());
-        let divider = app.code.split_divider.expect("split divider measured");
+        let divider = app.code.split_dividers[0];
         let track = app.code.split_track.expect("split track measured");
         assert!(
             divider.width() >= 10.0,

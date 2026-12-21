@@ -57,7 +57,7 @@ pub(super) struct LineAttachment {
     pub(super) body_lines: usize,
 }
 
-/// How wide a block is. A split selection stays in its pane.
+/// Width of the minimap marker. The discussion itself spans the editor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BlockSpan {
     Full,
@@ -76,7 +76,6 @@ pub(super) enum Strip {
     },
     Block {
         rows_before: usize,
-        span: BlockSpan,
         key: u64,
     },
 }
@@ -316,14 +315,7 @@ pub(super) fn layout_rows(
                     span: block.span,
                 });
             }
-            push_block(
-                &mut strips,
-                &mut y,
-                rows_before,
-                block.span,
-                block.key,
-                block.height,
-            );
+            push_block(&mut strips, &mut y, rows_before, block.key, block.height);
         }
     }
     ViewerLayout {
@@ -338,16 +330,11 @@ fn push_block(
     strips: &mut Vec<PlacedStrip>,
     y: &mut f32,
     rows_before: usize,
-    span: BlockSpan,
     key: u64,
     height: f32,
 ) {
     strips.push(PlacedStrip {
-        strip: Strip::Block {
-            rows_before,
-            span,
-            key,
-        },
+        strip: Strip::Block { rows_before, key },
         y: *y,
         height,
     });
@@ -457,11 +444,7 @@ mod tests {
             assert_eq!(block_keys(&layout), [2, 1, 3]);
             assert!(matches!(
                 layout.strips[0].strip,
-                Strip::Block {
-                    span: BlockSpan::Full,
-                    key: 2,
-                    ..
-                }
+                Strip::Block { key: 2, .. }
             ));
             assert!(matches!(layout.strips[1].strip, Strip::Code { row: 0, .. }));
             assert_eq!(layout.strips[1].y, 900.);
@@ -484,7 +467,6 @@ mod tests {
                 layout.strips[at + 1].strip,
                 Strip::Block {
                     rows_before: 101,
-                    span: BlockSpan::Full,
                     key: 7,
                 }
             ),
@@ -647,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn a_split_note_stays_on_the_selected_pane() {
+    fn split_minimap_markers_stay_on_the_selected_side() {
         let mapped = super::MappedRows {
             rows: vec![
                 super::CodeRow {
@@ -673,20 +655,14 @@ mod tests {
         assert_eq!(block_keys(&layout), vec![1, 2]);
         assert!(matches!(
             layout.strip_for_key(1).expect("left").strip,
-            Strip::Block {
-                rows_before: 1,
-                span: BlockSpan::Pane(0),
-                ..
-            }
+            Strip::Block { rows_before: 1, .. }
         ));
         assert!(matches!(
             layout.strip_for_key(2).expect("right").strip,
-            Strip::Block {
-                rows_before: 2,
-                span: BlockSpan::Pane(1),
-                ..
-            }
+            Strip::Block { rows_before: 2, .. }
         ));
+        assert_eq!(layout.review_anchors[0].span, BlockSpan::Pane(0));
+        assert_eq!(layout.review_anchors[1].span, BlockSpan::Pane(1));
         assert!(layout.strip_for_key(3).is_none());
     }
 

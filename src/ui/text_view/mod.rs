@@ -638,7 +638,7 @@ fn reset_code_for_view(code: &mut CodeState, drawn: String, open_deletion: &mut 
     code.selection = None;
     code.focused = false;
     code.geoms.clear();
-    code.split_divider = None;
+    code.split_dividers.clear();
     code.split_track = None;
     code.divider_drag = false;
     code.deletion_marks.clear();
@@ -662,7 +662,7 @@ fn update_diff_viewport(
 ) {
     let Some(viewport) = viewport else {
         env.code.split_track = None;
-        env.code.split_divider = None;
+        env.code.split_dividers.clear();
         return;
     };
     if diff_layout == crate::diff::DiffLayout::Split {
@@ -671,38 +671,17 @@ fn update_diff_viewport(
         let columns = split_columns(viewport.width(), env.split_ratio, env.split_reveal);
         let frame = PaneFrame::split_gap(viewport, columns.left, columns.gap);
         *env.find_frame = Some(frame);
-        // Full-width file discussions own their pointer input across both panes.
-        let leading_bottom = layout
-            .strips
-            .iter()
-            .take_while(|p| {
-                matches!(
-                    p.strip,
-                    super::viewer::Strip::Block {
-                        rows_before: 0,
-                        span: super::viewer::BlockSpan::Full,
-                        ..
-                    }
-                )
-            })
-            .last()
-            .and_then(|p| origin.map(|top| top + p.y + p.height));
-        let mut track = viewport;
-        if let Some(bottom) = leading_bottom {
-            track.min.y = bottom.clamp(viewport.top(), viewport.bottom());
-        }
         let x = viewport.left() + columns.left + columns.gap * 0.5;
-        let divider_rect = egui::Rect::from_min_max(
-            egui::pos2(x - SPLIT_DIVIDER_HALF_W, track.top()),
-            egui::pos2(x + SPLIT_DIVIDER_HALF_W, viewport.bottom()),
-        )
-        .intersect(viewport);
         env.code.split_track = Some(viewport);
-        let dragging = env.code.divider_drag;
-        let show_grip = track.height() > 0. && (columns.left >= DIVIDER_MIN_LEFT || dragging);
-        env.code.split_divider = show_grip.then_some(divider_rect);
-        if show_grip {
-            paint_split_grip(ui, track, divider_rect, x, env);
+        env.code.split_dividers.clear();
+        if columns.left >= DIVIDER_MIN_LEFT || env.code.divider_drag {
+            let track = egui::Rect::from_x_y_ranges(
+                x - SPLIT_DIVIDER_HALF_W..=x + SPLIT_DIVIDER_HALF_W,
+                viewport.y_range(),
+            )
+            .intersect(viewport);
+            divider_segments(&mut env.code.split_dividers, track, layout, origin);
+            paint_split_grip(ui, viewport, x, env);
         }
         if let Some(side) = env.nav_split_focus {
             let index = usize::from(side);
@@ -726,21 +705,48 @@ fn update_diff_viewport(
     } else {
         *env.find_frame = Some(PaneFrame::unified(viewport));
         env.code.split_track = None;
-        env.code.split_divider = None;
+        env.code.split_dividers.clear();
     }
 }
 
-fn paint_split_grip(
-    ui: &egui::Ui,
-    viewport: egui::Rect,
-    divider_rect: egui::Rect,
-    x: f32,
-    env: &PaintEnv<'_>,
+/// Leave full-width annotation strips free of both divider paint and drag targets.
+fn divider_segments(
+    segments: &mut Vec<egui::Rect>,
+    mut track: egui::Rect,
+    layout: &super::viewer::ViewerLayout,
+    origin: Option<f32>,
 ) {
+    if let Some(top) = origin {
+        let first = layout
+            .strips
+            .partition_point(|p| top + p.y + p.height <= track.top());
+        for placed in &layout.strips[first..] {
+            let y = top + placed.y;
+            if y >= track.bottom() {
+                break;
+            }
+            if matches!(placed.strip, super::viewer::Strip::Block { .. }) {
+                if y > track.top() {
+                    segments.push(egui::Rect::from_x_y_ranges(
+                        track.x_range(),
+                        track.top()..=y,
+                    ));
+                }
+                track.min.y = y + placed.height;
+            }
+        }
+    }
+    if track.height() > 0. {
+        segments.push(track);
+    }
+}
+
+fn paint_split_grip(ui: &egui::Ui, viewport: egui::Rect, x: f32, env: &PaintEnv<'_>) {
     let dragging = env.code.divider_drag;
     let hovered = !dragging
         && env.pointer.pos.is_some_and(|pos| {
-            divider_rect.contains(pos) && env.hover_bar.is_none_or(|bar| !bar.contains(pos))
+            env.code.split_dividers.iter().any(|d| d.contains(pos))
+                && env.hover_bar.is_none_or(|bar| !bar.contains(pos))
         });
     if dragging || hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -764,14 +770,21 @@ fn paint_split_grip(
             egui::Color32::from_gray(135),
         )
     };
-    ui.painter().vline(
-        x,
-        viewport.y_range(),
-        egui::Stroke::new(line_width, line_color),
-    );
+    for segment in &env.code.split_dividers {
+        ui.painter().vline(
+            x,
+            segment.y_range(),
+            egui::Stroke::new(line_width, line_color),
+        );
+    }
     let grip =
         egui::Rect::from_center_size(egui::pos2(x, viewport.center().y), egui::vec2(4.0, 28.0));
-    if viewport.height() >= 48.0 {
+    if env
+        .code
+        .split_dividers
+        .iter()
+        .any(|d| d.height() >= 48. && d.contains_rect(grip))
+    {
         ui.painter()
             .rect_filled(grip, egui::CornerRadius::same(2), grip_color);
     }
@@ -1243,8 +1256,8 @@ fn paint_diff_strip(
                 None
             }
         }
-        super::viewer::Strip::Block { key, span, .. } => {
-            paint_block_strip(ui, placed, span, key, env, diff_layout);
+        super::viewer::Strip::Block { key, .. } => {
+            paint_block_strip(ui, placed, key, env);
             None
         }
     }
@@ -1350,8 +1363,8 @@ pub(super) fn show_file(
                 };
                 paint_row(ui, path, index, &[span], placed.height, env)
             }
-            super::viewer::Strip::Block { key, span, .. } => {
-                paint_block_strip(ui, placed, span, key, env, crate::diff::DiffLayout::Unified);
+            super::viewer::Strip::Block { key, .. } => {
+                paint_block_strip(ui, placed, key, env);
                 None
             }
         },

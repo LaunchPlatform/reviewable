@@ -129,14 +129,26 @@ impl<I: Default, M> Sessions<I, M> {
         event
     }
     fn tabs(&mut self, ui: &mut Ui) {
-        let narrow = ui.available_width() < 450.;
+        let narrow = ui.available_width() < 480.;
+        let icons_only = ui.available_width() < 280.;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = if narrow { 6. } else { 14. };
-            for (tab, title) in [
-                (Tab::Paths, if narrow { "Paths" } else { "Call paths" }),
-                (Tab::References, if narrow { "Refs" } else { "References" }),
+            for (tab, title, short) in [
+                (Tab::Paths, "Call paths", "Paths"),
+                (Tab::References, "References", "Refs"),
             ] {
-                if self.tab_button(ui, title, tab).clicked() {
+                let label = if icons_only {
+                    ""
+                } else if narrow {
+                    short
+                } else {
+                    title
+                };
+                if self
+                    .tab_button(ui, label, tab)
+                    .on_hover_text(title)
+                    .clicked()
+                {
                     self.select(tab);
                 }
             }
@@ -190,10 +202,15 @@ impl<I: Default, M> Sessions<I, M> {
     fn tab_button(&self, ui: &mut Ui, title: &str, tab: Tab) -> egui::Response {
         let selected = self.selected == tab;
         let active = matches!(tab,Tab::Chat(i) if self.active==Some(i));
-        let title = if selected {
-            RichText::new(title).size(14.).strong()
+        let color = if selected {
+            ui.visuals().strong_text_color()
         } else {
-            RichText::new(title).size(14.)
+            ui.visuals().text_color()
+        };
+        let title = match tab {
+            Tab::Paths => icon_label(ui, "path", title, color),
+            Tab::References => icon_label(ui, "list-magnifying-glass", title, color),
+            Tab::Chat(_) => RichText::new(title).size(14.).color(color).into(),
         };
         let button = egui::Button::new(title)
             .frame(false)
@@ -268,13 +285,7 @@ pub(in crate::ui) fn style(ui: &mut Ui) {
 }
 
 pub(in crate::ui) fn agent_frame(ui: &Ui) -> Frame {
-    let inset = if ui.available_width() > 550. { 36 } else { 0 };
-    crate::ui::review::thread::card(ui)
-        .outer_margin(egui::Margin {
-            left: inset,
-            ..egui::Margin::ZERO
-        })
-        .stroke(Stroke::new(1., green(ui).gamma_multiply(0.5)))
+    crate::ui::review::thread::card(ui).stroke(Stroke::new(1., green(ui).gamma_multiply(0.5)))
 }
 pub(in crate::ui) fn align_actions(ui: &mut Ui, width: f32) {
     let reserve = if width < 600. { 0. } else { 205. };
