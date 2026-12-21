@@ -433,8 +433,9 @@ fn row(ui: &mut Ui, s: &State, i: usize, p: &Pull, number_width: f32) -> Option<
             format!("#{} {}", p.number, p.title),
         )
     });
-    if selected && ui.data_mut(|d| d.get_temp::<u64>(r.id) != Some(s.generation)) {
-        ui.data_mut(|d| d.insert_temp(r.id, s.generation));
+    let reveal = ui.make_persistent_id("reveal-pull");
+    if selected && ui.data_mut(|d| d.get_temp::<u64>(reveal) != Some(s.selection_generation)) {
+        ui.data_mut(|d| d.insert_temp(reveal, s.selection_generation));
         r.scroll_to_me(None);
     }
     if !ui.is_rect_visible(rect) {
@@ -589,6 +590,55 @@ mod tests {
     use super::{Event, State, list};
     use crate::ui::nav::NavKey;
     use egui::{Context, Key, Modifiers, OutputCommand, Pos2, Rect, pos2, vec2};
+
+    #[test]
+    fn refresh_preserves_scroll_away_from_selection() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut state = State::list_sample();
+        state.approved_once = true;
+        state.selected = Some(state.list.len() - 1);
+        let frame = |state: &State, step: u32| {
+            let mut y = 0.;
+            ctx.run_ui(
+                egui::RawInput {
+                    time: Some(f64::from(step)),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(320., 240.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let id = ui.make_persistent_id(egui::IdSalt::new("pull-list"));
+                    list(ui, state);
+                    y = egui::scroll_area::State::load(ui.ctx(), id)
+                        .unwrap()
+                        .clamped_offset()
+                        .y;
+                    // Scroll back to the top after the initial selection has settled.
+                    if step == 1 {
+                        egui::scroll_area::State::default().store(ui.ctx(), id);
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
+            y
+        };
+        frame(&state, 0);
+        assert!(frame(&state, 1) > 100.);
+        assert!(frame(&state, 2) < 1.);
+        state.apply_response(
+            &ctx,
+            &[],
+            Ok(crate::ui::pulls::Response::List(
+                state.repo.clone(),
+                State::list_sample().list,
+            )),
+        );
+        frame(&state, 3);
+        assert!(frame(&state, 4) < 1.);
+    }
 
     #[test]
     fn branch_search_matches_partial_names_and_respects_qualifiers() {

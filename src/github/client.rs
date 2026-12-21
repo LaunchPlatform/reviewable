@@ -235,6 +235,20 @@ fn decode_page(
     let errors = &data["errors"];
     if !errors.is_null() && !errors.as_array().is_some_and(Vec::is_empty) {
         diagnostic.rejection(&data);
+        // Only a denial at the repository root invalidates the whole list.
+        // Rate limits and errors on nested fields can be retried in place.
+        if matches!(operation, Operation::Graph(_, None))
+            && errors.as_array().is_some_and(|errors| {
+                errors.iter().any(|error| {
+                    matches!(error["type"].as_str(), Some("NOT_FOUND" | "FORBIDDEN"))
+                        && error["path"].as_array().is_some_and(
+                            |path| matches!(path.as_slice(), [field] if field == "repository"),
+                        )
+                })
+            })
+        {
+            return Err(Error::Restricted);
+        }
         if let Operation::GraphInput(_, variables) = operation {
             let input = &variables["input"];
             let location = input["threads"].get(0).unwrap_or(input);

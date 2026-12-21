@@ -247,6 +247,8 @@ pub(super) struct State {
     lookup: Option<u64>,
     expanded: HashSet<u64>,
     selected: Option<usize>,
+    // Background requests must not scroll the list back to the selection.
+    selection_generation: u64,
     details: Option<Box<Details>>,
     cache: std::collections::VecDeque<(u64, Box<Details>)>,
     commit: Option<(CommitSelection, Changes)>,
@@ -646,6 +648,8 @@ impl State {
             && new.allows(&self.repo)
         {
             self.repositories = api.cloned();
+            // A late 401 from the previous token cannot revoke the new session.
+            self.refresh = ListRefresh::default();
             return;
         }
         // Dropping both workers prevents an old account's replies reaching this view.
@@ -990,6 +994,7 @@ impl State {
             self.save_draft();
             self.park_details();
             self.selected = Some(index);
+            self.selection_generation += 1;
             self.cursor = 0;
             self.anchor = None;
             self.pictures.stop();

@@ -187,10 +187,13 @@ fn commit_rows(ui: &mut Ui, s: &State, p: &Pull, index: usize) -> Option<Event> 
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if cursor
             && ui.data_mut(|d| {
-                d.get_temp::<(usize, u64)>(ui.scope_id().with("cursor")) != Some((i, s.generation))
+                d.get_temp::<(usize, u64)>(ui.scope_id().with("cursor"))
+                    != Some((i, s.selection_generation))
             })
         {
-            ui.data_mut(|d| d.insert_temp(ui.scope_id().with("cursor"), (i, s.generation)));
+            ui.data_mut(|d| {
+                d.insert_temp(ui.scope_id().with("cursor"), (i, s.selection_generation))
+            });
             response.scroll_to_me(None);
         }
         if response.clicked() {

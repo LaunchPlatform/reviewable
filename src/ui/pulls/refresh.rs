@@ -97,7 +97,8 @@ impl State {
                     && p.base_oid == old.base_oid
                     && p.base == old.base
                     && p.branch == old.branch
-                    && p.status == old.status
+                    && old.status.is_open()
+                    && p.status.is_open()
             })
         });
         let once = selected
@@ -122,6 +123,12 @@ impl State {
         });
 
         if let Some(index) = selected {
+            if self
+                .current()
+                .is_some_and(|old| old.status != list[index].status)
+            {
+                self.confirm = false;
+            }
             self.selected = Some(index);
             self.cache.clear();
             self.commit_cache.clear();
@@ -166,6 +173,91 @@ impl State {
 mod tests {
     use super::*;
     use crate::ui::pulls::Event;
+
+    struct Reply(serde_json::Value);
+    impl ureq::middleware::Middleware for Reply {
+        fn handle(
+            &self,
+            _: ureq::http::Request<ureq::SendBody<'_>>,
+            _: ureq::middleware::MiddlewareNext<'_>,
+        ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+            Ok(ureq::http::Response::new(
+                ureq::Body::builder().data(self.0.to_string()),
+            ))
+        }
+    }
+    #[test]
+    fn rotation_discards_old_token_failure() {
+        let ctx = egui::Context::default();
+        let api = || {
+            std::sync::Arc::new(crate::github::Repositories::fixture(Reply(
+                serde_json::Value::Null,
+            )))
+        };
+        let mut state = State::sample();
+        state.repo = "org/main".into();
+        state.repositories = Some(api());
+        let (tx, rx) = std::sync::mpsc::channel();
+        state.refresh.worker = Some(Worker::fixture(std::sync::Arc::default(), rx));
+        tx.send(Err(Failure::SignIn)).ok().unwrap();
+        state.sync_access(Some(&api()), &ctx, Path::new("."));
+        state.poll_refresh(&ctx, &[]);
+        assert_eq!(state.number(), Some(248));
+        assert!(state.details.is_some());
+    }
+
+    #[test]
+    fn list_distinguishes_repository_denial_from_transient_failures() {
+        use crate::test_support::{TempDir, git};
+        use serde_json::json;
+        let root = TempDir::new("list-access");
+        git(&root, &["init"]);
+        git(
+            &root,
+            &["remote", "add", "origin", "git@github.com:org/main.git"],
+        );
+        let request = |reply| {
+            let api = std::sync::Arc::new(crate::github::Repositories::fixture(Reply(reply)));
+            github::execute(
+                Some(&api),
+                Request::List(root.to_path_buf()),
+                &std::sync::atomic::AtomicBool::default(),
+            )
+        };
+        for kind in ["NOT_FOUND", "FORBIDDEN"] {
+            let result = request(
+                json!({"data":{"repository":null}, "errors":[{"type":kind,"path":["repository"]}]}),
+            );
+            assert!(matches!(result, Err(Failure::Access(repo)) if repo == "org/main"));
+        }
+        for reply in [
+            json!({"data":{"repository":null}, "errors":[{"type":"RATE_LIMITED","path":["repository"]}]}),
+            json!({"data":{"repository":{"pullRequests":{}}}}),
+            json!({"data":{"repository":{"pullRequests":{"nodes":[null]}}}}),
+        ] {
+            assert!(matches!(request(reply), Err(Failure::Message(_))));
+        }
+    }
+
+    #[test]
+    fn ready_for_review_keeps_unsent_summary_but_clears_confirmation() {
+        let ctx = egui::Context::default();
+        let mut state = State::sample();
+        state.approved_once = true;
+        state.list[0].status = super::super::PullStatus::Draft;
+        state.confirm = true;
+        state.handle(Event::Summary("Still typing".into()), &ctx, Path::new("."));
+        state.apply_response(
+            &ctx,
+            &[],
+            Ok(Response::List(state.repo.clone(), State::sample().list)),
+        );
+        assert_eq!(
+            state.details.as_ref().unwrap().review.summary,
+            "Still typing"
+        );
+        assert!(!state.confirm);
+    }
 
     #[test]
     fn list_refresh_keeps_filtered_rows_and_active_review_until_reply() {
