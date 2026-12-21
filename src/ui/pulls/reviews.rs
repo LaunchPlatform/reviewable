@@ -558,6 +558,10 @@ impl State {
                     Delivery::Failed("Thread no longer available. Refresh the PR.".into())
                 })?;
             Some((c.thread_id.clone(), c.database_id))
+        } else if changes.review_ranges.get().is_none() {
+            return Err(Delivery::Failed(
+                "Wait for GitHub comment ranges or retry loading them.".into(),
+            ));
         } else if changes.outside_patch(i, &draft) {
             if self.file_comments == super::file_comment::Policy::RequireHunk {
                 return Err(Delivery::Failed(

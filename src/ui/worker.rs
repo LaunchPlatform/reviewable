@@ -17,7 +17,7 @@ fn run_job<T>(flag: &AtomicBool, sender: &mpsc::Sender<T>, work: impl FnOnce(&At
 }
 
 pub(super) struct Worker<T> {
-    cancel: Arc<AtomicBool>,
+    cancel: Option<Arc<AtomicBool>>,
     rx: mpsc::Receiver<T>,
 }
 
@@ -27,13 +27,13 @@ impl<T: Send + 'static> Worker<T> {
         ctx: egui::Context,
         work: impl FnOnce(&AtomicBool) -> T + Send + 'static,
     ) -> std::io::Result<Self> {
-        Self::spawn(name, move || ctx.request_repaint(), work)
+        Self::spawn(name, move || ctx.request_repaint(), move |flag| work(flag))
     }
 
     pub(super) fn spawn(
         name: &str,
         wake: impl FnOnce() + Send + 'static,
-        work: impl FnOnce(&AtomicBool) -> T + Send + 'static,
+        work: impl FnOnce(&Arc<AtomicBool>) -> T + Send + 'static,
     ) -> std::io::Result<Self> {
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancel);
@@ -44,15 +44,21 @@ impl<T: Send + 'static> Worker<T> {
                 // Drop the channel before waking on unwind as well as success.
                 let _wake = WakeOnDrop(Some(wake));
                 let sender = tx;
-                run_job(&flag, &sender, work);
+                run_job(&flag, &sender, |_| work(&flag));
             })
             .inspect_err(|_| event(Level::Error, "worker", "spawn_failed"))?;
-        Ok(Self { cancel, rx })
+        Ok(Self {
+            cancel: Some(cancel),
+            rx,
+        })
     }
 
     #[cfg(any(test, feature = "storybook"))]
     pub(super) fn fixture(cancel: Arc<AtomicBool>, rx: mpsc::Receiver<T>) -> Self {
-        Self { cancel, rx }
+        Self {
+            cancel: Some(cancel),
+            rx,
+        }
     }
 
     /// Only for a parent worker awaiting a parallel step. Never block the UI.
@@ -72,6 +78,11 @@ impl<T: Send + 'static> Worker<T> {
         if matches!(result, Err(mpsc::TryRecvError::Empty)) {
             return None;
         }
+        // A delivered result can transfer ownership of a child worker.
+        // Only an abandoned request should signal cancellation.
+        if result.is_ok() {
+            slot.as_mut()?.cancel = None;
+        }
         *slot = None;
         Some(result)
     }
@@ -79,7 +90,9 @@ impl<T: Send + 'static> Worker<T> {
 
 impl<T> Drop for Worker<T> {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -169,7 +182,10 @@ impl<T: Send + 'static> Worker<T> {
         let i = tasks.partition_point(|t| t.priority <= priority);
         tasks.insert(i, task);
         QUEUE.1.notify_all();
-        Ok(Self { cancel, rx })
+        Ok(Self {
+            cancel: Some(cancel),
+            rx,
+        })
     }
 }
 #[cfg(test)]

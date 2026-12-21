@@ -54,12 +54,15 @@ impl Changes {
     pub(super) fn index_file(&mut self, patch: Option<&str>) {
         let i = self.patches.len();
         let parsed = patch.map(crate::diff::parse_unified);
-        self.review_ranges.push(
-            parsed
-                .as_ref()
-                .filter(|p| !p.lines.is_empty())
-                .map(|p| super::ranges::Ranges::from_patch(&p.lines)),
-        );
+        let slot = Arc::make_mut(&mut self.review_ranges);
+        slot.get_or_init(Default::default);
+        let ranges = slot.get_mut().unwrap();
+        if let Some(p) = parsed.as_ref().filter(|p| !p.lines.is_empty()) {
+            ranges.insert(
+                self.files[i].path.clone(),
+                super::ranges::Ranges::from_patch(&p.lines),
+            );
+        }
         let count = parsed.map_or(1, |p| crate::diff::hunk_marks(&p.lines).len().max(1));
         self.files[i].hunk_count = count;
         self.hunks.extend((0..count).map(|h| (i, h)));

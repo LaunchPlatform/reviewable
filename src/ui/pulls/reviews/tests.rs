@@ -691,7 +691,7 @@ fn expanded() -> State {
     state.file = Some(0);
     let changes = Arc::make_mut(&mut state.details.as_mut().unwrap().changes);
     changes.patches.clear();
-    changes.review_ranges.clear();
+    changes.review_ranges = Arc::default();
     changes.files[0].path = "src/a #.rs".into();
     changes.files[0].old_path = Some("old a.rs".into());
     changes.revisions.head = "head".into();
@@ -703,6 +703,14 @@ fn expanded() -> State {
         crate::ui::DiffOrigin::GitHub,
     );
     state
+}
+
+#[test]
+fn unverified_ranges_never_convert_a_line_comment_to_a_file_comment() {
+    let mut state = expanded();
+    Arc::make_mut(&mut state.details.as_mut().unwrap().changes).review_ranges = Arc::default();
+    let draft = expanded_draft(LineOrigin::Review, Delivery::Publish);
+    assert!(state.line_action(draft, None).is_err());
 }
 
 fn expanded_draft(origin: LineOrigin, delivery: Delivery) -> ReviewDraft {

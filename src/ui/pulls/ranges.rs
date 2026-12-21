@@ -1,6 +1,57 @@
 //! The abbreviated GitHub patch can map unchanged lines between revisions.
 //! It is not an exhaustive list of locations the review API accepts.
+use super::{Failure, State, Worker};
 use crate::diff::DiffLine;
+use std::sync::Arc;
+
+pub(super) type Map = std::collections::HashMap<String, Ranges>;
+pub(super) type Job = Worker<Result<Map, Failure>>;
+
+/// Owned by the active details. Parking or replacing them disconnects both
+/// workers, so a delayed result can never land on a different comparison.
+#[derive(Default)]
+pub(super) struct Load {
+    pub download: Option<Job>,
+    pub worker: Option<Job>,
+}
+
+impl State {
+    pub(super) fn start_ranges(&mut self, ctx: &egui::Context) {
+        let Some(pull) = self.current() else { return };
+        if !pull.status.is_open()
+            || (!pull.trusted && !self.approved_once)
+            || self.pending_review.is_some()
+        {
+            return;
+        }
+        let target = pull.into();
+        let (Some(details), Some(api)) = (&mut self.details, &self.repositories) else {
+            return;
+        };
+        if details.changes.review_ranges.get().is_some() || details.ranges.worker.is_some() {
+            return;
+        }
+        let repo = self.repo.clone();
+        let api = Arc::clone(api);
+        let download = details.ranges.download.take();
+        details.ranges.worker =
+            Worker::start("validate-review-ranges", ctx.clone(), move |cancel| {
+                super::github::validate_ranges(&api, &repo, &target, download, cancel)
+            })
+            .ok();
+    }
+
+    pub(super) fn poll_ranges(&mut self) {
+        if let Some(d) = self.details.as_mut()
+            && let Some(Ok(Ok(map))) = Worker::poll(&mut d.ranges.worker)
+        {
+            // Publish only validated ranges. An absent map with no worker
+            // leaves the draft editable and offers a range-only retry.
+            let _ = d.changes.review_ranges.set(map);
+        }
+    }
+}
+
 use crate::shell::{LineOrigin, ReviewDraft};
 
 #[derive(Clone, Default)]
@@ -98,13 +149,12 @@ impl Ranges {
 }
 
 impl super::Changes {
+    pub(super) fn ranges_for(&self, i: usize) -> Option<&Ranges> {
+        self.review_ranges.get()?.get(&self.files.get(i)?.path)
+    }
+
     pub(super) fn outside_patch(&self, i: usize, draft: &ReviewDraft) -> bool {
-        draft.reply_to.is_none()
-            && !self
-                .review_ranges
-                .get(i)
-                .and_then(Option::as_ref)
-                .is_some_and(|r| r.contains(draft))
+        draft.reply_to.is_none() && !self.ranges_for(i).is_some_and(|r| r.contains(draft))
     }
 
     // Translate only a wholly unchanged run. A left-side selection that
@@ -113,7 +163,7 @@ impl super::Changes {
         if !draft.lines.is_base() {
             return;
         }
-        let Some(Some(Ranges { context: spans, .. })) = self.review_ranges.get(i) else {
+        let Some(Ranges { context: spans, .. }) = self.ranges_for(i) else {
             return;
         };
         let idx = spans.partition_point(|s| s.last < draft.start_line);

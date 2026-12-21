@@ -345,6 +345,13 @@ impl PatchState {
         }
     }
 
+    pub(in crate::ui) fn take_range_retry(&mut self) -> bool {
+        self.active_book
+            .as_ref()
+            .and_then(|key| self.books.get_mut(key))
+            .is_some_and(|book| std::mem::take(&mut book.threads.retry_ranges))
+    }
+
     pub(in crate::ui) fn take_delete(&mut self) -> Option<usize> {
         self.books
             .get_mut(self.active_book.as_ref()?)?

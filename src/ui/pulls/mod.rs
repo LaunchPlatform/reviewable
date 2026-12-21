@@ -77,7 +77,9 @@ struct Changes {
 
     files: Vec<ChangedFile>,
     patches: Vec<Center>,
-    review_ranges: Vec<Option<ranges::Ranges>>,
+    // Shared across document installs and metadata refreshes for exactly
+    // this cached PR comparison. A changed base or head creates a new slot.
+    review_ranges: Arc<std::sync::OnceLock<ranges::Map>>,
     hunks: Vec<(usize, usize)>,
 }
 
@@ -88,6 +90,11 @@ impl Changes {
             return;
         };
         let parsed = crate::diff::parse_unified(patch);
+        let slot = Arc::make_mut(&mut self.review_ranges);
+        slot.get_or_init(Default::default);
+        if let Some(map) = slot.get_mut() {
+            map.insert(file.path.clone(), ranges::Ranges::from_patch(&parsed.lines));
+        }
         let center = Center::diff(file.path.clone(), parsed, DiffOrigin::GitHub);
         if let Center::Diff { cache, .. } = &center {
             file.hunk_count = cache.hunk_marks.len();
@@ -122,6 +129,7 @@ pub(super) enum Event {
     LeaveReview,
     RetryTree,
     RetryReview,
+    RetryRanges,
     CancelChanges(u64),
     Browse(crate::shell::PullFile, bool),
     File(usize),
@@ -459,7 +467,8 @@ impl State {
             self.git_root.clone_from(root);
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        let checkout = snapshot::Checkout {
+        let mut checkout = snapshot::Checkout {
+            parent: Arc::default(),
             progress: crate::timing::Progress(Some(tx)),
             root: self.git_root.clone(),
             retention: if self.approved_once {
@@ -511,14 +520,20 @@ impl State {
                 | Request::Review(..)
         );
         // Replacing the worker drops its receiver and cancels the old generation.
-        self.worker = match Worker::start("pull-request", ctx.clone(), move |cancel| {
-            let _open = matches!(
-                request,
-                Request::Details(..) | Request::Commit(..) | Request::Compare(..)
-            )
-            .then(|| checkout.progress.enter(crate::timing::Phase::Starting));
-            github::execute_with(api.as_ref(), request, &checkout, cancel)
-        }) {
+        let wake = ctx.clone();
+        self.worker = match Worker::spawn(
+            "pull-request",
+            move || wake.request_repaint(),
+            move |cancel| {
+                checkout.parent = Arc::clone(cancel);
+                let _open = matches!(
+                    request,
+                    Request::Details(..) | Request::Commit(..) | Request::Compare(..)
+                )
+                .then(|| checkout.progress.enter(crate::timing::Phase::Starting));
+                github::execute_with(api.as_ref(), request, &checkout, cancel)
+            },
+        ) {
             Ok(worker) => Some(worker),
             Err(err) => {
                 self.merge_gate = None;
@@ -570,6 +585,7 @@ impl State {
         self.poll_viewer(ctx);
         self.poll_review(ctx, grants);
         self.poll_document(ctx);
+        self.poll_ranges();
     }
 
     fn apply_cleanup(&mut self, report: Option<github::CleanupReport>) {
@@ -788,9 +804,12 @@ impl State {
             self.file = path.and_then(|p| details.changes.files.iter().position(|f| f.path == p));
             self.cursor = 0;
             self.anchor = None;
-        } else if let Some(previous) = &self.details {
+        } else if let Some(previous) = &mut self.details {
             // A file may have finished loading while metadata was being refreshed.
             details.changes = Arc::clone(&previous.changes);
+            if pull.status.is_open() && previous.ranges.worker.is_some() {
+                details.ranges = std::mem::take(&mut previous.ranges);
+            }
             if previous.review.edited {
                 details.review.summary.clone_from(&previous.review.summary);
                 details.review.verdict = previous.review.verdict;
@@ -801,6 +820,7 @@ impl State {
         pull.trusted = self.list[index].trusted;
         self.list[index] = pull;
         self.details = Some(details);
+        self.start_ranges(ctx);
         self.install_threads();
         self.restore_file();
     }
@@ -840,7 +860,8 @@ impl State {
         if !self.current().is_some_and(|p| p.trusted) {
             self.details = None;
         }
-        if let (Some(n), Some(details)) = (self.number(), self.details.take()) {
+        if let (Some(n), Some(mut details)) = (self.number(), self.details.take()) {
+            details.ranges = ranges::Load::default();
             self.cache.push_front((n, details));
             self.cache.truncate(6);
         }
@@ -1245,6 +1266,7 @@ impl State {
                     self.start(ctx, request);
                 }
             }
+            Event::RetryRanges => self.start_ranges(ctx),
             Event::RetryReview => self.retry_review(ctx),
             Event::ReloadReview => self.refresh_after_review(ctx),
             Event::CancelChanges(generation) => self.cancel_changes(generation),
