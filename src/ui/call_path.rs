@@ -27,18 +27,21 @@ pub(in crate::ui) struct CallPathView {
     pub diagram: Diagram,
     /// Test callers removed. This is what the panel draws until Show tests is on.
     pub production: Diagram,
+    production_truncated: bool,
 }
 
 impl CallPathView {
     pub(in crate::ui) fn new(path: CallPath, index: &SymbolIndex) -> Self {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let production = crate::graph::diagram(&path.without_tests(), index);
+        let filtered = index.production_call_path(&path);
+        let production = crate::graph::diagram(&filtered, index);
         let diagram = crate::graph::diagram(&path, index);
         Self {
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             path,
             diagram,
             production,
+            production_truncated: filtered.truncated,
         }
     }
 }
@@ -239,7 +242,12 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CallPathProps<'_>) -> CallP
     stroke_path_rows(ui, path_rect, &listed.rects, &painted.focus);
     stroke_edge_arrows(ui, path_rect, &fitted, &listed.arrows, &painted.focus.edges);
     store_edge_pin(ui, pin_id, pin.as_ref());
-    if path.truncated {
+    let truncated = if show_tests {
+        path.truncated
+    } else {
+        props.view.production_truncated
+    };
+    if truncated {
         ui.label("Not every caller is shown.");
     }
     report

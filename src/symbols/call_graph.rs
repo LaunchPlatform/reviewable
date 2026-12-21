@@ -6,7 +6,6 @@ use super::CallSite;
 use super::Symbol;
 use super::SymbolIndex;
 use super::call_sites::caller_symbol_index;
-use super::same_symbol;
 
 const MAX_DIRECT: usize = 8;
 const MAX_GRAND: usize = 3;
@@ -43,6 +42,18 @@ impl SymbolIndex {
     /// Callers of the symbol at `address`, plus one more hop, and its direct
     /// callees. Edges are the calls that resolved to that address.
     pub(crate) fn call_path_for(&self, address: &str) -> CallPath {
+        self.call_path_with_filter(address, |_| true)
+    }
+
+    pub(crate) fn production_call_path(&self, path: &CallPath) -> CallPath {
+        // A capped list may have dropped production callers behind tests.
+        if path.truncated && self.function_index_by_address(&path.address).is_some() {
+            return self.call_path_with_filter(&path.address, |id| !self.name_byte_is_test(id));
+        }
+        path.without_tests()
+    }
+
+    fn call_path_with_filter(&self, address: &str, include: impl Fn(usize) -> bool) -> CallPath {
         let Some(target_index) = self.function_index_by_address(address) else {
             return CallPath {
                 target: String::new(),
@@ -61,6 +72,7 @@ impl SymbolIndex {
             .caller_indexes(target_index)
             .iter()
             .copied()
+            .filter(|&id| include(id))
             .enumerate()
         {
             if direct_count >= MAX_DIRECT {
@@ -71,20 +83,13 @@ impl SymbolIndex {
                 truncated = true;
                 break;
             }
-            let grand_indexes = self.caller_indexes(caller_index);
-            let mut kept_grands: Vec<usize> = {
-                let caller = &self.symbols[caller_index];
-                grand_indexes
-                    .iter()
-                    .copied()
-                    .filter(|&index| {
-                        self.symbols
-                            .get(index)
-                            .is_some_and(|grand| !same_symbol(grand, caller))
-                    })
-                    .take(MAX_GRAND + 1)
-                    .collect()
-            };
+            let mut kept_grands: Vec<usize> = self
+                .caller_indexes(caller_index)
+                .iter()
+                .copied()
+                .filter(|&id| id != caller_index && include(id))
+                .take(MAX_GRAND + 1)
+                .collect();
             if kept_grands.len() > MAX_GRAND {
                 truncated = true;
                 kept_grands.truncate(MAX_GRAND);
