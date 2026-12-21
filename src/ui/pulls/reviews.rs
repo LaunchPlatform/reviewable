@@ -858,7 +858,7 @@ impl State {
         if review.summary.trim().is_empty() {
             return FOOTER.to_owned();
         }
-        format!("{}\n\n{FOOTER}", review.summary)
+        format!("{}\n\n---\n\n{FOOTER}", review.summary)
     }
 
     pub(super) fn send_review(&mut self, ctx: &egui::Context, event: &super::Event) {

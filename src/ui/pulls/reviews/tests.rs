@@ -212,7 +212,7 @@ fn attribution_is_optional_per_review_and_never_counts_as_feedback() {
         ..Default::default()
     });
     state.handle(Event::SetAttribution(true), &ctx, root);
-    assert!(body(&state).starts_with("Looks good\n\nReviewed with"));
+    assert!(body(&state).starts_with("Looks good\n\n---\n\nReviewed with"));
     assert_eq!(state.submission_body(&super::Review::default()), "");
 }
 
@@ -281,7 +281,7 @@ fn failed_verdict_preserves_content_for_retry_then_refreshes() {
     assert_eq!(calls.len(), 5);
     assert_eq!(
         calls[3].1["variables"]["input"],
-        json!({"pullRequestReviewId":"pending","body":"needs work\n\nReviewed with [Reviewable](https://github.com/LaunchPlatform/reviewable)","event":"REQUEST_CHANGES"})
+        json!({"pullRequestReviewId":"pending","body":"needs work\n\n---\n\nReviewed with [Reviewable](https://github.com/LaunchPlatform/reviewable)","event":"REQUEST_CHANGES"})
     );
 }
 
