@@ -1185,6 +1185,58 @@ mod tests {
     }
 
     #[test]
+    fn rust_explicit_uppercase_bindings_survive_refutable_patterns() {
+        let src = "fn f(item: Option<(u8, u8, Option<u8>)>) {
+    let Some((mut X, ref Y, Z @ None)) = item else { return };
+    X += 1;
+    read(Y, Z);
+}";
+        let file = crate::model::publish(parse("rust", src));
+        for name in ["X", "Y", "Z"] {
+            let bindings = named(&file, name);
+            assert_eq!(bindings.len(), 1, "{name}");
+            let site = file
+                .sites
+                .iter()
+                .find(|s| s.name == bindings[0].name)
+                .unwrap();
+            assert_eq!(site.target, symbol_id(&file, bindings[0]));
+        }
+        assert!(named(&file, "None").is_empty());
+    }
+
+    #[test]
+    fn rust_multiline_pattern_keeps_the_binding_span_on_its_name() {
+        let src = "fn f(item: (u8, u8)) {
+    let (first,
+         second) = item;
+}";
+        let file = parse("rust", src);
+        for name in ["first", "second"] {
+            let symbol = named(&file, name)[0];
+            assert_eq!(&src[idx(symbol.span_start)..idx(symbol.span_end)], name);
+        }
+    }
+
+    #[test]
+    fn rust_let_pattern_does_not_capture_a_later_qualifier() {
+        let src = "fn f(pair: (u8, u8)) {
+    let (name, name::ITEM) = pair else { return };
+    read(name);
+}";
+        let file = crate::model::publish(parse("rust", src));
+        let binding = named(&file, "name")[0];
+        let id = symbol_id(&file, binding);
+        let reads: Vec<_> = file
+            .sites
+            .iter()
+            .filter(|s| s.target == id)
+            .map(|s| idx(s.start))
+            .collect();
+        assert_eq!(reads, [src.rfind("name").unwrap()]);
+    }
+
+    #[test]
     fn rust_conditional_bindings_shadow_only_after_success() {
         let src = "fn run(pair: Option<u8>) {
     if let Some(pair) = pair && check(pair) {
