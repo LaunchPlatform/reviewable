@@ -77,6 +77,10 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 
 The storybook lists the groups in that order, top to bottom of the review window.
 
+## Colors
+
+Open **Foundations → Colors** to inspect the active theme. Select a swatch to copy its hex value. The samples use the same color definitions as the application. In the minimap, violet marks AI annotations and amber marks review comments. The **Split diff (two bars)** story shows both markers on the live rail.
+
 ## Context
 
 Run `cargo run --features storybook --bin storybook -- --component Context`. The application and stories share the tab reducer, header, mode buttons, agent card, model selector and submission controls. These stories use local examples and scripted replies. They do not change the review shell or contact a model.

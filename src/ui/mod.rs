@@ -1461,6 +1461,7 @@ enum PendingMinimapScroll {
 #[derive(Default)]
 struct CodeState {
     agent_blocks: Vec<viewer::LineAttachment>,
+    annotation_motion: std::collections::HashMap<u64, context::motion::Motion>,
     asked_deleted: Option<(u32, u32)>,
     type_hover: Option<type_hover::Pending>,
     split_dividers: Vec<egui::Rect>,

@@ -1467,7 +1467,7 @@ pub(super) fn token_rect(
         .unwrap_or(egui::Rect::from_min_size(origin, egui::Vec2::ZERO))
 }
 
-pub(super) fn line_colors(
+pub(in crate::ui) fn line_colors(
     kind: Option<LineKind>,
     shade: crate::ui::appearance::Shade,
 ) -> (egui::Color32, egui::Color32) {

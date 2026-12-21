@@ -121,6 +121,20 @@ pub(in crate::ui) fn paint_column_ground(ui: &egui::Ui, rect: egui::Rect) {
     }
 }
 
+pub(in crate::ui) fn apply_colors(v: &mut egui::Visuals) {
+    if !v.dark_mode {
+        use egui::Color32;
+        v.weak_text_color = Some(Color32::from_rgb(82, 96, 116));
+        v.warn_fg_color = Color32::from_rgb(144, 70, 6);
+        v.error_fg_color = Color32::from_rgb(172, 32, 46);
+        v.hyperlink_color = Color32::from_rgb(20, 82, 166);
+        v.selection.bg_fill = Color32::from_rgb(207, 227, 255);
+        v.selection.stroke.color = Color32::from_rgb(15, 64, 131);
+        v.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(37, 48, 65);
+        v.widgets.inactive.fg_stroke.color = Color32::from_rgb(37, 48, 65);
+    }
+}
+
 /// Theme, interface text styles, and the code metrics for this frame.
 pub(in crate::ui) fn apply_style(
     ctx: &egui::Context,
@@ -136,18 +150,7 @@ pub(in crate::ui) fn apply_style(
     let small = interface.size * (9.0 / 13.0);
     let heading = interface.size * (18.0 / 13.0);
     ctx.all_styles_mut(|style| {
-        if !style.visuals.dark_mode {
-            use egui::Color32;
-            let v = &mut style.visuals;
-            v.weak_text_color = Some(Color32::from_rgb(82, 96, 116));
-            v.warn_fg_color = Color32::from_rgb(144, 70, 6);
-            v.error_fg_color = Color32::from_rgb(172, 32, 46);
-            v.hyperlink_color = Color32::from_rgb(20, 82, 166);
-            v.selection.bg_fill = Color32::from_rgb(207, 227, 255);
-            v.selection.stroke.color = Color32::from_rgb(15, 64, 131);
-            v.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(37, 48, 65);
-            v.widgets.inactive.fg_stroke.color = Color32::from_rgb(37, 48, 65);
-        }
+        apply_colors(&mut style.visuals);
         style.text_styles.insert(
             egui::TextStyle::Small,
             egui::FontId::new(small, interface.family.clone()),

@@ -18,6 +18,8 @@ pub(super) enum RangeStatus {
 
 #[derive(Default)]
 pub(super) struct Threads {
+    // An AI question can share a selection with an unsent GitHub review.
+    paused_reviews: Vec<ReviewDraft>,
     pub viewer_handle: Option<String>,
     pub collapsed: std::collections::HashSet<usize>,
     pub reveal: Option<usize>,
@@ -223,6 +225,7 @@ fn range(start: u32, end: u32) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
+    Asked,
     Discard,
     Pending,
     Direct,
@@ -380,10 +383,7 @@ pub(super) fn composer(
                 }
                 if ask {
                     if super::context::ask(ui, draft, ask_submit.then_some(())) {
-                        if draft.body.is_empty() {
-                            return Some(Action::Discard);
-                        }
-                        draft.mode = ComposerMode::Review;
+                        return Some(Action::Asked);
                     }
                     return None;
                 }
@@ -448,19 +448,37 @@ pub(super) fn paint_inline_block(
     child.min_rect().height().ceil()
 }
 
+impl Threads {
+    fn prepare_editor(&mut self, draft: &mut ReviewDraft) -> RangeStatus {
+        if draft.reply_to.is_none()
+            && !draft.has_text()
+            && let Some(i) = self.paused_reviews.iter().position(|saved| {
+                saved.path == draft.path
+                    && saved.address == draft.address
+                    && saved.lines == draft.lines
+                    && saved.start_line == draft.start_line
+                    && saved.end_line == draft.end_line
+            })
+        {
+            draft.body = self.paused_reviews.swap_remove(i).body;
+        }
+        if self.writes.submitting
+            || draft
+                .reply_to
+                .is_some_and(|i| self.writes.busy.contains(&i))
+        {
+            RangeStatus::Loading
+        } else {
+            self.range_status
+        }
+    }
+}
+
 fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
     let Some(draft) = state.draft.as_mut() else {
         return;
     };
-    let status = if state.threads.writes.submitting
-        || draft
-            .reply_to
-            .is_some_and(|i| state.threads.writes.busy.contains(&i))
-    {
-        RangeStatus::Loading
-    } else {
-        state.threads.range_status
-    };
+    let status = state.threads.prepare_editor(draft);
     let action = composer(ui, draft, state.draft_focus, state.edit_id, status);
     if draft.mode == ComposerMode::Review
         && !draft.confirming
@@ -533,6 +551,13 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
         ));
     }
     match action {
+        Some(Action::Asked) => {
+            if let Some(saved) = state.draft.take().filter(|d| !d.body.is_empty()) {
+                state.threads.paused_reviews.push(saved);
+            }
+            *state.draft_focus = false;
+            *state.draft_scroll = false;
+        }
         Some(Action::Discard) => *state.draft = None,
         Some(Action::Pending) => draft.delivery = Delivery::Queue,
         Some(Action::Direct) => draft.delivery = Delivery::Publish,

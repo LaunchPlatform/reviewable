@@ -8,6 +8,7 @@ mod about;
 mod annotations;
 mod call_path;
 mod cli_install;
+mod colors;
 mod command_panel;
 mod commits;
 mod drop_overlay;
@@ -88,6 +89,7 @@ pub fn all() -> Vec<Story> {
         github::stories(),
         settings::stories(),
         trust::stories(),
+        vec![colors::STORY],
     ]
     .concat()
 }

@@ -174,7 +174,7 @@ impl StoryState for Fixture {
                 },
             };
             let props = MinimapProps {
-                comments: &[anchor(0, 14, 1), anchor(1, 60, 0)],
+                comments: &[anchor(0, 14, 1), anchor(crate::ui::context::FIRST, 60, 0)],
                 alternate: None,
                 unified_to_split: None,
                 reveal: self.mode.resting_reveal(),
@@ -200,7 +200,12 @@ impl StoryState for Fixture {
                     MinimapEvent::JumpToComment { row, key } => {
                         self.scroll_fraction =
                             crate::count_f32(crate::idx(row)) / crate::count_f32(total_rows);
-                        self.last_event = format!("Jumped to thread {} below row {row}", key + 1);
+                        let kind = if crate::ui::context::is_note(key) {
+                            "AI annotation"
+                        } else {
+                            "review comment"
+                        };
+                        self.last_event = format!("Jumped to {kind} below row {row}");
                     }
                     MinimapEvent::ScrollToRow(row) => {
                         self.scroll_fraction = (crate::count_f32(crate::idx(row))
