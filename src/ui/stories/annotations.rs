@@ -8,7 +8,8 @@ mod diagrams;
 mod review;
 
 use crate::ui::review::thread::{
-    Anchor, Readiness, accent, card, collapse_button, composer, green, icon_label, primary, red,
+    Anchor, InputMode, Readiness, accent, card, collapse_button, composer, green, icon_label,
+    primary, red,
 };
 
 const MODELS: [&str; 3] = ["Claude Sonnet 4", "GPT-5", "Gemini 2.5 Pro"];
@@ -585,7 +586,7 @@ impl Example {
 
 impl Conversation {
     fn agent_input(&mut self, ui: &mut Ui, hint: &str, submit: &str) -> (egui::Response, bool) {
-        composer(ui, &mut self.draft, hint, |ui, ready| {
+        composer(ui, &mut self.draft, InputMode::New(hint), |ui, ready| {
             egui::ComboBox::from_id_salt("reply-model")
                 .selected_text(self.model)
                 .width(136.0)

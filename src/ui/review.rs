@@ -24,7 +24,7 @@ pub(super) struct Threads {
     pub jump: Option<usize>,
     pub delete: Option<usize>,
     pub edit: Option<(usize, String)>,
-    editor: CommentEditor,
+    pub(super) editors: std::collections::HashMap<usize, CommentEditor>,
     pub toggle: Option<usize>,
     pub busy: Option<usize>,
     pub error: Option<(usize, String)>,
@@ -35,61 +35,67 @@ pub(super) struct Threads {
     pub retry_ranges: bool,
 }
 
-/// Keep a failed edit available on reopen, scoped to the original GitHub text.
-#[derive(Default)]
+/// An edit belongs to the GitHub comment and version that opened it.
 pub(super) struct CommentEditor {
-    id: String,
+    pub(super) id: String,
     original: String,
     opened: u64,
-    text: String,
+    pub(super) text: String,
+    focus: bool,
+}
+
+pub(super) enum EditAction {
+    Cancel,
+    Save,
 }
 
 impl CommentEditor {
-    pub(super) fn show(&mut self, ui: &mut Ui, id: &str, body: &str) -> Option<String> {
-        let button = super::kit::icon_button(ui, "pencil-simple", "Edit comment");
-        let mut save = None;
-        egui::Popup::from_toggle_button_response(&button)
-            .id(ui.make_persistent_id(("edit-comment", id)))
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .layout(egui::Layout::top_down(egui::Align::Min))
-            .width(ui.ctx().content_rect().width().min(400.))
-            .show(|ui| {
-                if self.id != id || self.original != body {
-                    self.id = id.into();
-                    self.original = body.into();
-                    self.opened = ui.ctx().cumulative_frame_nr();
-                    self.text = body.into();
-                }
-                ui.strong("Edit comment");
-                egui::ScrollArea::vertical()
-                    .max_height(220.)
-                    .show(ui, |ui| {
-                        let input = ui.add(
-                            egui::TextEdit::multiline(&mut self.text)
-                                .id_salt(self.opened)
-                                .desired_rows(4)
-                                .desired_width(f32::INFINITY),
-                        );
-                        if button.clicked() {
-                            input.request_focus();
-                        }
-                    });
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        *self = Self::default();
-                        ui.close();
+    pub(super) fn start(ui: &mut Ui, id: &str, body: &str) -> Option<Self> {
+        super::kit::icon_button(ui, "pencil-simple", "Edit comment")
+            .clicked()
+            .then(|| Self {
+                id: id.into(),
+                original: body.into(),
+                opened: ui.ctx().cumulative_frame_nr(),
+                text: body.into(),
+                focus: true,
+            })
+    }
+
+    pub(super) fn matches(&self, comment: &ReviewComment) -> bool {
+        comment.edit_id.as_ref() == Some(&self.id) && comment.body == self.original
+    }
+
+    pub(super) fn show(&mut self, ui: &mut Ui) -> Option<EditAction> {
+        let id = egui::Id::unique(("edit-comment", &self.id, self.opened));
+        let focused = ui.is_enabled() && ui.memory(|m| m.has_focus(id));
+        let escape = focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        let submit = focused && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter));
+        let mode = thread::InputMode::Edit {
+            id,
+            original: &self.original,
+        };
+        let (input, action) = thread::composer(ui, &mut self.text, mode, |ui, ready| {
+            ui.with_layout(
+                egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
+                |ui| {
+                    let save = thread::primary(ui, "check", "Save changes", ready);
+                    if ui.button("Cancel").clicked() || escape {
+                        Some(EditAction::Cancel)
+                    } else if save || (submit && matches!(ready, thread::Readiness::Ready)) {
+                        Some(EditAction::Save)
+                    } else {
+                        None
                     }
-                    let changed = !self.text.trim().is_empty() && self.text != body;
-                    if ui
-                        .add_enabled(changed, egui::Button::new("Save changes"))
-                        .clicked()
-                    {
-                        save = Some(self.text.clone());
-                        ui.close();
-                    }
-                });
-            });
-        save
+                },
+            )
+            .inner
+        });
+        // Request focus after the input processes the pencil click outside its bounds.
+        if std::mem::take(&mut self.focus) {
+            input.request_focus();
+        }
+        action
     }
 }
 
@@ -634,15 +640,22 @@ mod tests {
         );
         state.threads.read_only = false;
         click(&ctx, &mut state, &pencil);
+        let editing = frame(&ctx, &mut state, vec![]);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert!(!editing.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(t) if t.galley.text().contains("Reply to this thread"))));
         frame(&ctx, &mut state, vec![Event::Text("discard".into())]);
-        let first = state.threads.editor.opened;
+        let first = state.threads.editors[&0].opened;
         click(&ctx, &mut state, "Cancel");
         assert_eq!(state.threads.edit, None);
         click(&ctx, &mut state, &pencil);
-        assert_ne!(state.threads.editor.opened, first);
+        assert_ne!(state.threads.editors[&0].opened, first);
         frame(&ctx, &mut state, vec![Event::Text("!".into())]);
+        assert_eq!(state.threads.editors[&0].text, "follow up!");
         click(&ctx, &mut state, "Save changes");
         assert_eq!(state.threads.edit.take(), Some((1, "follow up!".into())));
+        // A successful write refreshes the thread before actions become available.
+        state.threads.editors.clear();
         let trash = crate::ui::kit::phosphor_icon("trash")
             .unwrap()
             .0

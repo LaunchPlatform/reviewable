@@ -37,7 +37,7 @@ pub(super) struct Review {
     snapshot: Arc<Snapshot>,
     pub stale: bool,
     editable: std::collections::HashSet<String>,
-    pub(super) editor: std::cell::RefCell<crate::ui::review::CommentEditor>,
+    pub(super) editor: std::cell::RefCell<Option<(usize, crate::ui::review::CommentEditor)>>,
     deletable: std::collections::HashSet<String>,
     pub own_pr: bool,
     pub pull_id: String,
@@ -72,7 +72,10 @@ impl Review {
     }
 
     pub(super) fn can_submit(&self) -> bool {
-        if self.stale || (self.own_pr && self.verdict != Verdict::Comment) {
+        if self.stale
+            || self.editor.borrow().is_some()
+            || (self.own_pr && self.verdict != Verdict::Comment)
+        {
             return false;
         }
         !self.summary.trim().is_empty()

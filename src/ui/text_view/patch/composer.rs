@@ -290,6 +290,13 @@ impl PatchState {
             }
             positions.push(index);
         }
+        // A refresh may replace or remove a comment while its editor is open.
+        book.threads.editors.retain(|root, editor| {
+            book.upstream.get(&editor.id).is_some_and(|&i| {
+                let c = &book.comments[i];
+                !c.path.is_empty() && c.reply_to.unwrap_or(i) == *root && editor.matches(c)
+            })
+        });
     }
 
     pub(in crate::ui) fn review_suggestion(

@@ -1098,6 +1098,8 @@ fn pending_comments(
     event: &mut Option<Event>,
 ) {
     use super::reviews::Kind;
+    use crate::ui::review::{CommentEditor, EditAction};
+    let mut editing = review.editor.borrow_mut();
     if !review.comments.is_empty() {
         ScrollArea::vertical()
             .id_salt(("pending-review", s.number()))
@@ -1110,14 +1112,15 @@ fn pending_comments(
                         if s.review_write == Some(Kind::Pending(index)) {
                             ui.spinner();
                             ui.label("Updating…");
-                        } else if !review.stale
+                        } else if editing.is_none()
+                            && !review.stale
                             && s.review_write.is_none()
                             && s.current().is_some_and(|p| p.status.is_open())
                         {
                             if let Some(id) = review.edit_id(index)
-                                && let Some(text) = review.editor.borrow_mut().show(ui, id, body)
+                                && let Some(editor) = CommentEditor::start(ui, id, body)
                             {
-                                *event = Some(Event::EditPending(index, text));
+                                *editing = Some((index, editor));
                             }
                             if let Some(id) = review.delete_id(index)
                                 && crate::ui::review::confirm_delete(ui, id)
@@ -1126,7 +1129,24 @@ fn pending_comments(
                             }
                         }
                     });
-                    ui.label(body);
+                    if let Some((i, editor)) = editing.as_mut()
+                        && *i == index
+                    {
+                        let action = ui
+                            .add_enabled_ui(s.review_write.is_none() && !review.stale, |ui| {
+                                editor.show(ui)
+                            })
+                            .inner;
+                        match action {
+                            Some(EditAction::Save) => {
+                                *event = Some(Event::EditPending(index, editor.text.clone()));
+                            }
+                            Some(EditAction::Cancel) => *editing = None,
+                            None => {}
+                        }
+                    } else {
+                        ui.label(body);
+                    }
                 }
             });
     }
@@ -2764,6 +2784,73 @@ mod tests {
                 .iter()
                 .any(|s| s.contains("deletion") || s.contains("Delete branch"))
         );
+    }
+
+    #[test]
+    fn pending_edit_replaces_body_and_cannot_submit_the_review() {
+        let state = State::review_sample();
+        let review = &state.details.as_ref().unwrap().review;
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let pencil = crate::ui::kit::phosphor_icon("pencil-simple")
+            .unwrap()
+            .0
+            .to_string();
+        let frame = |events| {
+            let mut event = None;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    super::pending_comments(ui, &state, review, &mut event);
+                },
+            );
+            let position = out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == pencil => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            });
+            out.drop_without_applying_deltas();
+            (position, event)
+        };
+        let pos = frame(vec![]).0.unwrap();
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![
+            egui::Event::PointerMoved(pos),
+            click(true),
+            click(false),
+        ]);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert!(!review.can_submit());
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            modifiers,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+        };
+        assert_eq!(
+            frame(vec![key(egui::Key::Enter, egui::Modifiers::SHIFT)]).1,
+            None
+        );
+        frame(vec![egui::Event::Text(" More".into())]);
+        assert_eq!(
+            frame(vec![key(egui::Key::Enter, egui::Modifiers::SHIFT)]).1,
+            Some(super::Event::EditPending(
+                0,
+                "Should this also handle Shift+Tab? More".into()
+            ))
+        );
+        frame(vec![key(egui::Key::Escape, egui::Modifiers::NONE)]);
+        assert!(review.can_submit());
     }
 
     #[test]
