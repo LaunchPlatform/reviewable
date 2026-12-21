@@ -93,7 +93,11 @@ impl Blob {
         self.parse_tree(lang, &AtomicBool::default())
     }
 
-    fn parse_tree(&self, lang: &dyn Language, cancel: &AtomicBool) -> Option<&tree_sitter::Tree> {
+    pub(crate) fn parse_tree(
+        &self,
+        lang: &dyn Language,
+        cancel: &AtomicBool,
+    ) -> Option<&tree_sitter::Tree> {
         if Some(lang.id()) != self.grammar {
             return None;
         }
@@ -106,6 +110,9 @@ impl Blob {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(tree) = self.tree.get() {
             return Some(tree);
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return None;
         }
         let _timer = crate::timing::Stage::worker("parse");
         let mut parser = tree_sitter::Parser::new();
@@ -353,4 +360,16 @@ mod tests {
             );
         }
     }
+}
+
+#[test]
+fn cancelled_small_parse_leaves_tree_uninitialized() {
+    let blob = Blob::new(
+        "a.rs",
+        "fn f() {}".into(),
+        crate::git::review::Retention::Session,
+    );
+    let lang = for_highlight(Path::new("a.rs")).unwrap();
+    assert!(blob.parse_tree(lang, &AtomicBool::new(true)).is_none());
+    assert!(blob.tree.get().is_none());
 }

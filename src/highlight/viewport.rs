@@ -16,6 +16,7 @@ pub(crate) struct Publisher {
     rows: Arc<AtomicU64>,
     latest: Latest,
     last: Option<(u32, u32)>,
+    attempt: u64,
     ctx: egui::Context,
 }
 
@@ -32,6 +33,7 @@ impl Viewport {
                 rows,
                 latest,
                 last: None,
+                attempt: 0,
                 ctx,
             },
         )
@@ -55,14 +57,19 @@ impl Publisher {
         let rows = self.rows.load(Ordering::Relaxed);
         let first = u32::try_from(rows >> 32).unwrap_or_default();
         let last = u32::try_from(rows & u64::from(u32::MAX)).unwrap_or_default();
-        if first == 0 || last < first || self.last.is_some_and(|(a, b)| a <= first && b >= last) {
+        if self.attempt == rows
+            || first == 0
+            || last < first
+            || self.last.is_some_and(|(a, b)| a <= first && b >= last)
+        {
             return;
         }
         let a = first.saturating_sub(32).max(1);
         let b = last.saturating_add(32);
         let _timer = crate::timing::Stage::worker("viewport-query");
-        self.last = Some((a, b));
+        self.attempt = rows;
         if let Some(colors) = window(lang, source, tree, a, b) {
+            self.last = Some((a, b));
             *self
                 .latest
                 .lock()
@@ -173,4 +180,20 @@ impl Viewport {
             u32::try_from(rows & u64::from(u32::MAX)).unwrap(),
         )
     }
+}
+
+#[test]
+fn oversize_window_does_not_hide_later_smaller_request() {
+    let source = format!("//{}\n{}", "x".repeat(132_000), "fn f() {}\n".repeat(100));
+    let lang = reviewable_model::for_highlight(std::path::Path::new("x.rs")).unwrap();
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&lang.grammar()).unwrap();
+    let tree = parser.parse(&source, None).unwrap();
+    let (view, mut worker) = Viewport::pair(egui::Context::default());
+    view.request(1, 35);
+    worker.update(lang, &source, &tree);
+    assert!(view.poll().is_none());
+    view.request(34, 67);
+    worker.update(lang, &source, &tree);
+    assert!(view.poll().is_some());
 }
