@@ -1,9 +1,19 @@
 //! Draw prepared paths using the current theme. No parsing during a repaint.
 use crate::shell::markdown::{Flowchart, LABEL_SIZE};
+use crate::ui::mermaid::Diagram;
 use egui::{Align2, FontId, Rect, Sense, Shape, Stroke, StrokeKind, Ui, vec2};
 use egui_mermaid::layout;
 
 pub(super) fn show(ui: &mut Ui, chart: &Flowchart) {
+    let id = ui.auto_id_with(("mermaid", &chart.source));
+    let mut view = ui
+        .data(|data| data.get_temp::<Diagram>(id))
+        .unwrap_or_default();
+    view.show(ui, "Flowchart", &chart.source, |ui| draw(ui, chart));
+    ui.data_mut(|data| data.insert_temp(id, view));
+}
+
+fn draw(ui: &mut Ui, chart: &Flowchart) {
     let flow = &chart.flow;
     let scale = (ui.available_width() / flow.size.0).clamp(0.8, 1.);
     let size = vec2(flow.size.0, flow.size.1) * scale;

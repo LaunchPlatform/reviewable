@@ -23,6 +23,7 @@ mod github;
 mod global_search;
 mod hover_toolbar;
 pub mod kit;
+mod mermaid;
 mod minimap;
 mod nav;
 mod page_icon;

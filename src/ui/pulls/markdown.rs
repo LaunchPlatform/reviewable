@@ -170,6 +170,70 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mermaid_toolbar_toggles_one_chart_and_copies_its_exact_source() {
+        use egui::{Event, OutputCommand, PointerButton, Shape};
+        let source = "flowchart LR\n  A[Select] --> B[Read]\n";
+        let doc = Markdown::parse(&format!(
+            "```mermaid\n{source}```\n\n```mermaid\ngraph TD\nC[Other] --> D\n```"
+        ));
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let frame = |events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    doc.show(ui, &Images::default());
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let position = |out: &egui::FullOutput, label: &str| {
+            out.shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+        };
+        let icon = |name| crate::ui::kit::phosphor_icon(name).unwrap().0.to_string();
+        let click = |out: &egui::FullOutput, name| {
+            let pos = position(out, &icon(name)).expect("visible Mermaid action");
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![Event::PointerMoved(pos), button(true), button(false)])
+        };
+        let initial = frame(vec![]);
+        click(&initial, "code");
+        let code = frame(vec![]);
+        assert!(position(&code, source.trim_end()).is_some());
+        assert!(position(&code, "1\n2").is_some());
+        assert!(position(&code, "Select").is_none());
+        assert!(position(&code, "Other").is_some());
+        let copied = click(&code, "copy");
+        assert!(
+            copied
+                .platform_output
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd, OutputCommand::CopyText(text) if text == source))
+        );
+        let feedback = frame(vec![]);
+        assert!(position(&feedback, &icon("check")).is_some());
+        click(&feedback, "eye");
+        let restored = frame(vec![]);
+        assert!(position(&restored, "Select").is_some());
+        assert!(position(&restored, source.trim_end()).is_none());
+    }
+
+    #[test]
     fn unsupported_mermaid_and_non_mermaid_fences_preserve_the_code() {
         for (language, source) in [
             ("text", "flowchart LR\nA --> B"),
@@ -200,7 +264,9 @@ mod tests {
         let doc = Markdown::parse(
             "```mermaid\nflowchart LR\n  A[Select file] --> B[Read pinned local Git blobs]\n```",
         );
-        let output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
             doc.show(ui, &Images::default());
         });
         let labels: Vec<_> = output
@@ -211,7 +277,8 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let valid = matches!(labels.as_slice(), [("Select file", a), ("Read pinned local Git blobs", b)] if a < b);
+        let valid = labels.windows(2).any(|pair| matches!(pair, [("Select file", a), ("Read pinned local Git blobs", b)] if a < b))
+            && !labels.iter().any(|(label, _)| label.contains("flowchart LR"));
         let actual = format!("{labels:?}");
         output.drop_without_applying_deltas();
         assert!(valid, "{actual}");
