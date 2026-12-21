@@ -523,6 +523,7 @@ where
     let log = Arc::clone(&stderr_log);
     std::thread::spawn(move || collect_stderr(stderr, &log));
     let mut conn = Conn {
+        snapshot: None,
         child,
         stdin,
         rx,
@@ -546,6 +547,7 @@ where
 }
 
 struct Conn {
+    snapshot: Option<tempfile::TempDir>,
     child: Child,
     stdin: std::process::ChildStdin,
     rx: mpsc::Receiver<Value>,
@@ -577,7 +579,7 @@ where
         .iter()
         .map(|(path, text)| (path.as_str(), text.as_str()))
         .collect();
-    open_query_documents(conn, root, &sources, queries, cancel)?;
+    open_documents(conn, root, files, cancel)?;
     report(AnalysisProgress {
         stage: AnalysisStage::LoadingWorkspace,
         completed: 0,
@@ -637,25 +639,20 @@ fn initialize_server(conn: &mut Conn, root: &Path, cancel: &AtomicBool) -> Resul
         .map_err(DriveError::Failed)
 }
 
-fn open_query_documents(
+// A hover can target any indexed Rust file, including files without
+// definition queries. Register their snapshot text before workspace load
+// settles and before a temporary PR checkout can be removed.
+fn open_documents(
     conn: &mut Conn,
     root: &Path,
-    sources: &std::collections::HashMap<&str, &str>,
-    queries: &[AnalysisQuery],
+    files: &[(String, String)],
     cancel: &AtomicBool,
 ) -> Result<(), DriveError> {
-    let mut opened = std::collections::HashSet::new();
-    for query in queries {
+    for (file, text) in files {
         if cancel.load(Ordering::Relaxed) {
             return Err(DriveError::Cancelled);
         }
-        if !opened.insert(query.file.as_str()) {
-            continue;
-        }
-        let Some(text) = sources.get(query.file.as_str()) else {
-            continue;
-        };
-        let path = root.join(&query.file);
+        let path = root.join(file);
         let uri = file_uri(&path).map_err(DriveError::Failed)?;
         conn.notify(
             "textDocument/didOpen",

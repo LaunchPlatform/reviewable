@@ -3,7 +3,7 @@
 use super::{State, Worker, tree};
 use crate::analysis::{
     AnalysisOutcome, AnalyzerKind, TrustChoice,
-    providers::{Provider, SwiftBuildDescription},
+    providers::{Provider, SwiftBuildDescription, Workspace},
 };
 use crate::symbols::SymbolIndex;
 use std::{
@@ -141,7 +141,7 @@ fn analyze(
         }
         let (outcome, hover) = match provider.kind {
             AnalyzerKind::Rust => match rust_snapshot(sources, cancel) {
-                Ok(dir) => provider.run(dir.path(), None, cancel, |_| {}),
+                Ok(dir) => provider.run(Workspace::PullRequest(dir), cancel, |_| {}),
                 Err(err) => (
                     AnalysisOutcome::Failed(format!("Could not prepare the PR sources. {err}")),
                     None,
@@ -149,7 +149,9 @@ fn analyze(
             },
             // Swift package evaluation can run plugins. Use only the trusted local
             // project and retain the provider's revision and checkout checks.
-            AnalyzerKind::Swift => provider.run(root, Some(oid), cancel, |_| {}),
+            AnalyzerKind::Swift => {
+                provider.run(Workspace::Checkout(root, Some(oid)), cancel, |_| {})
+            }
         };
         match outcome {
             AnalysisOutcome::Cancelled => break,
@@ -365,5 +367,47 @@ mod tests {
         );
         assert!(!index.has_semantic(AnalyzerKind::Rust));
         assert!(local.path().read_dir().unwrap().next().is_none());
+    }
+
+    #[test]
+    #[ignore = "requires a local rust-analyzer component"]
+    fn rust_hover_without_definition_queries_releases_snapshot() {
+        let mut files = sources();
+        files.remove("src/other.rs");
+        files.insert(
+            "src/lib.rs".into(),
+            "fn demo() { let count = 42usize; }".into(),
+        );
+        let cancel = AtomicBool::default();
+        let index = SymbolIndex::reviewed_tree(
+            &files,
+            &"b".repeat(40),
+            crate::git::review::Retention::Session,
+            &cancel,
+        );
+        assert!(index.semantic_queries().is_empty());
+        let provider = Provider::available(&index, SwiftBuildDescription::Absent)
+            .pop()
+            .unwrap();
+        let dir = rust_snapshot(&files, &cancel).unwrap();
+        let path = dir.path().to_owned();
+        let (result, client) = provider.run(Workspace::PullRequest(dir), &cancel, |_| {});
+        assert!(matches!(result, AnalysisOutcome::Ready(_)), "{result:?}");
+        let client = client.unwrap();
+        assert_eq!(path.exists(), cfg!(windows));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ticket = client
+            .request("src/lib.rs", 0, 16, move || {
+                let _ = tx.send(());
+            })
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(ticket.text(), Some("let count: usize"));
+        drop(client);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while path.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!path.exists());
     }
 }

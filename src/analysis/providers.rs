@@ -28,6 +28,11 @@ pub(crate) enum SwiftBuildDescription {
     Present,
 }
 
+pub(crate) enum Workspace<'a> {
+    Checkout(&'a Path, Option<&'a str>),
+    PullRequest(tempfile::TempDir),
+}
+
 pub(crate) struct Provider {
     pub(crate) kind: AnalyzerKind,
     files: Vec<(String, String)>,
@@ -114,11 +119,14 @@ impl Provider {
 
     pub(crate) fn run(
         &self,
-        root: &Path,
-        oid: Option<&str>,
+        workspace: Workspace<'_>,
         cancel: &AtomicBool,
         report: impl FnMut(AnalysisProgress),
     ) -> (AnalysisOutcome, Option<Arc<super::hover::Client>>) {
+        let (root, oid) = match &workspace {
+            Workspace::Checkout(root, oid) => (*root, *oid),
+            Workspace::PullRequest(dir) => (dir.path(), None),
+        };
         let mut connection = None;
         let outcome = self.checked(root, oid, cancel, || match self.kind {
             AnalyzerKind::Rust => super::index_with_rust_analyzer_with_progress(
@@ -137,11 +145,18 @@ impl Provider {
                 report,
             ),
         });
+        let root = super::analyzer_root(root);
+        // Windows locks the child's working directory. Release the snapshot
+        // after reaping the child there, and immediately after indexing elsewhere.
+        if cfg!(windows)
+            && let Workspace::PullRequest(dir) = workspace
+            && let Some(conn) = &mut connection
+        {
+            conn.snapshot = Some(dir);
+        }
         let hover = connection
             .filter(|_| matches!(outcome, AnalysisOutcome::Ready(_)))
-            .and_then(|conn| {
-                super::hover::start(conn, super::analyzer_root(root), &self.files, &self.queries)
-            });
+            .and_then(|conn| super::hover::start(conn, root));
         (outcome, hover)
     }
 

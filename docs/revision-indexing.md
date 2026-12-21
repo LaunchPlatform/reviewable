@@ -127,7 +127,9 @@ The toolbar displays a compact line of plain text, even for a local with
 no navigation actions. A missing response leaves the regular actions intact.
 The worker uses indexed source text and keeps the connection until the
 last copy of that analyzed index is dropped. The PR snapshot directory
-is released after indexing. No hover starts a server or changes trust.
+is released after indexing on Unix. On Windows the server locks its working
+directory, so the worker cleans up when the server exits. Hovering never
+starts a server or changes trust.
 Only the current pane supports Rust type information.
 
 To add Kotlin, register a grammar and `.kt` and `.kts` detection, implement

@@ -415,10 +415,14 @@ fn run_trusted_analysis(
     let providers = crate::analysis::providers::Provider::available(&index, swift_build);
     let cumulative = std::sync::Mutex::new(index);
     let run = |provider: &crate::analysis::providers::Provider| {
-        let (outcome, hover) = provider.run(root, oid, cancel, |progress| {
-            let _ = tx.send(AnalysisUpdate::Progress(progress));
-            wake_ui(notify);
-        });
+        let (outcome, hover) = provider.run(
+            crate::analysis::providers::Workspace::Checkout(root, oid),
+            cancel,
+            |progress| {
+                let _ = tx.send(AnalysisUpdate::Progress(progress));
+                wake_ui(notify);
+            },
+        );
         if cancel.load(Ordering::Relaxed) {
             return None;
         }

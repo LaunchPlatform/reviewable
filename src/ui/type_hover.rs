@@ -15,6 +15,7 @@ pub(super) struct Pending {
     column: u32,
     since: Instant,
     ticket: Option<Ticket>,
+    visible: bool,
 }
 
 pub(super) fn update<'a>(
@@ -53,6 +54,7 @@ pub(super) fn update<'a>(
             column,
             since: Instant::now(),
             ticket: None,
+            visible: false,
         });
     }
     let state = pending.as_mut()?;
@@ -71,8 +73,25 @@ pub(super) fn update<'a>(
         state.ticket = client.request(&hover.file, line.checked_sub(1)?, character, move || {
             wake.request_repaint();
         });
+        if state.ticket.is_none() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
     }
-    state.ticket.as_ref()?.text()
+    let text = state.ticket.as_ref()?.text()?;
+    // Hold the original hit targets steady until the pointer leaves the bar.
+    if !state.visible
+        && hover.bar.is_some_and(|bar| {
+            ctx.input(|i| {
+                i.pointer
+                    .interact_pos()
+                    .is_some_and(|pos| bar.contains(pos))
+            })
+        })
+    {
+        return None;
+    }
+    state.visible = true;
+    Some(text)
 }
 
 #[cfg(test)]
@@ -135,5 +154,68 @@ mod tests {
         index.rust_hover = None;
         assert_eq!(read(&mut pending, &index, &hover), None);
         assert!(pending.is_none());
+    }
+
+    #[test]
+    fn arriving_type_does_not_move_definition_between_press_and_release() {
+        use crate::ui::{Cmd, app::events, hover_toolbar::ToolbarOffer};
+        let ctx = egui::Context::default();
+        let dir = TempDir::with_files("hover-button", &[("main.rs", "fn main() {}")]);
+        let mut index = index_repo(&dir);
+        let (client, reply) = fixture();
+        index.rust_hover = Some(client);
+        let mut pending = None;
+        let mut hover = Hover {
+            file: "main.rs".into(),
+            name: "main".into(),
+            line: Some(1),
+            column: Some(3),
+            start: 3,
+            end: 7,
+            side: 0,
+            token: egui::Rect::from_min_size(egui::pos2(120.0, 200.0), egui::vec2(40.0, 18.0)),
+            bar: None,
+            offer: ToolbarOffer {
+                definition: true,
+                ..ToolbarOffer::default()
+            },
+            role: NameRole::Value,
+            explain: None,
+        };
+        let mut cmds = Vec::new();
+        let mut paint = |hover: &mut Hover, pending: &mut Option<Pending>, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let signature = update(pending, ui.ctx(), Some(&index), Some(hover));
+                    hover.bar = events::hover_toolbar(ui, Some(hover), signature, &mut cmds);
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        paint(&mut hover, &mut pending, vec![]);
+        pending.as_mut().unwrap().since -= DELAY;
+        paint(&mut hover, &mut pending, vec![]);
+        let original = hover.bar.unwrap();
+        let pos = original.center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        paint(
+            &mut hover,
+            &mut pending,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        paint(&mut hover, &mut pending, vec![button(true)]);
+        reply("fn main()");
+        paint(&mut hover, &mut pending, vec![button(false)]);
+        assert_eq!(hover.bar, Some(original));
+        assert!(matches!(cmds.as_slice(), [Cmd::Goto { .. }]));
     }
 }

@@ -1,9 +1,8 @@
 //! One rust-analyzer connection per analyzed index. Only the worker owns the
 //! subprocess. PR checkouts can be removed after indexing. Dropping the last client
 //! disconnects the queue without waiting on the UI thread.
-use super::{AnalysisQuery, Conn, file_uri};
+use super::{Conn, file_uri};
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
@@ -48,37 +47,27 @@ impl Client {
         wake: impl FnOnce() + Send + 'static,
     ) -> Option<Ticket> {
         let ticket = Ticket::default();
-        self.0
-            .try_send(Request {
-                file: file.to_owned(),
-                line,
-                column,
-                cancel: Arc::clone(&ticket.cancel),
-                result: Arc::clone(&ticket.result),
-                wake: Box::new(wake),
-            })
-            .ok()?;
+        let sent = self.0.try_send(Request {
+            file: file.to_owned(),
+            line,
+            column,
+            cancel: Arc::clone(&ticket.cancel),
+            result: Arc::clone(&ticket.result),
+            wake: Box::new(wake),
+        });
+        match sent {
+            Err(mpsc::TrySendError::Full(_)) => return None,
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                let _ = ticket.result.set(None);
+            }
+            Ok(()) => {}
+        }
         Some(ticket)
     }
 }
 
-pub(super) fn start(
-    mut conn: Conn,
-    root: PathBuf,
-    files: &[(String, String)],
-    queries: &[AnalysisQuery],
-) -> Option<Arc<Client>> {
+pub(super) fn start(mut conn: Conn, root: PathBuf) -> Option<Arc<Client>> {
     let (tx, rx) = mpsc::sync_channel::<Request>(2);
-    let opened: std::collections::HashSet<_> = queries.iter().map(|q| q.file.as_str()).collect();
-    let mut documents: HashMap<_, _> = files
-        .iter()
-        .map(|(path, text)| {
-            (
-                path.clone(),
-                (!opened.contains(path.as_str())).then(|| text.clone()),
-            )
-        })
-        .collect();
     std::thread::Builder::new()
         .name("rust-hover".into())
         .spawn(move || {
@@ -96,7 +85,7 @@ pub(super) fn start(
                 if req.cancel.load(Ordering::Relaxed) {
                     continue;
                 }
-                let text = query(&mut conn, &root, &mut documents, &req);
+                let text = query(&mut conn, &root, &req);
                 if !req.cancel.load(Ordering::Relaxed) {
                     let _ = req.result.set(text);
                     (req.wake)();
@@ -110,22 +99,8 @@ pub(super) fn start(
     Some(Arc::new(Client(tx)))
 }
 
-fn query(
-    conn: &mut Conn,
-    root: &std::path::Path,
-    documents: &mut HashMap<String, Option<String>>,
-    req: &Request,
-) -> Option<String> {
+fn query(conn: &mut Conn, root: &std::path::Path, req: &Request) -> Option<String> {
     let uri = file_uri(&root.join(&req.file)).ok()?;
-    if let Some(text) = documents.get_mut(&req.file)?.take() {
-        conn.notify(
-            "textDocument/didOpen",
-            &json!({"textDocument": {
-                "uri": uri, "languageId": "rust", "version": 1, "text": text
-            }}),
-        )
-        .ok()?;
-    }
     let id = conn
         .request(
             "textDocument/hover",
@@ -135,7 +110,10 @@ fn query(
             }),
         )
         .ok()?;
-    let response = conn.wait_id(id, &req.cancel, Duration::from_secs(3)).ok()?;
+    let Ok(response) = conn.wait_id(id, &req.cancel, Duration::from_secs(3)) else {
+        let _ = conn.notify("$/cancelRequest", &json!({"id": id}));
+        return None;
+    };
     signature(response.pointer("/result/contents")?)
 }
 
@@ -143,30 +121,34 @@ fn query(
 // sends a module path, then a Rust code fence, then Markdown documentation.
 fn signature(contents: &Value) -> Option<String> {
     if let Some(parts) = contents.as_array() {
-        return parts.iter().rev().find_map(signature);
+        return parts
+            .iter()
+            .filter(|part| part["language"] == "rust")
+            .find_map(signature)
+            .or_else(|| parts.iter().find_map(signature));
     }
     let text = contents
         .as_str()
         .or_else(|| contents.get("value")?.as_str())?;
     let header = text.split("\n---").next()?.trim();
-    let code = if header.contains("```") {
-        header
-            .split("```")
-            .skip(1)
-            .step_by(2)
-            .filter_map(|block| {
-                let (lang, body) = block.split_once('\n')?;
-                matches!(lang.trim(), "rust" | "").then_some(body.trim())
-            })
-            .filter(|s| !s.is_empty())
-            .last()?
+    let code = if let Some((first, rest)) = rust_block(header) {
+        // A second adjacent code block follows a module path. Never
+        // search beyond prose, which may contain unrelated examples.
+        if first
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | ':'))
+        {
+            rust_block(rest).map_or(first, |(body, _)| body)
+        } else {
+            first
+        }
     } else {
         if contents.get("kind").and_then(Value::as_str) == Some("markdown") {
             return None;
         }
         header.lines().next()?
     };
-    let mut result = code.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut result = code.lines().map(str::trim).collect::<Vec<_>>().join(" ");
     if result.is_empty() {
         return None;
     }
@@ -175,6 +157,15 @@ fn signature(contents: &Value) -> Option<String> {
         result.push('…');
     }
     Some(result)
+}
+
+fn rust_block(text: &str) -> Option<(&str, &str)> {
+    let (lang, block) = text.trim_start().strip_prefix("```")?.split_once('\n')?;
+    if !matches!(lang.trim(), "" | "rust") {
+        return None;
+    }
+    let (body, rest) = block.split_once("```")?;
+    Some((body.trim(), rest))
 }
 
 #[cfg(test)]
@@ -214,6 +205,29 @@ mod tests {
             signature(&json!("é".repeat(300))).unwrap().chars().count(),
             181
         );
+    }
+
+    #[test]
+    fn documentation_cannot_replace_the_signature() {
+        let md = json!({"kind":"markdown", "value":"```rust\nconst LABEL: &str = \"a  b\"\n```\nExample\n```rust\nexample()\n```"});
+        assert_eq!(
+            signature(&md).as_deref(),
+            Some("const LABEL: &str = \"a  b\"")
+        );
+        let legacy = json!([{"language":"rust","value":"let x: u8"}, "documentation"]);
+        assert_eq!(signature(&legacy).as_deref(), Some("let x: u8"));
+    }
+
+    #[test]
+    fn only_a_full_queue_needs_a_retry() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let client = Client(tx);
+        drop(client.request("a.rs", 0, 0, || {}).unwrap());
+        assert!(client.request("a.rs", 0, 1, || {}).is_none());
+        assert!(rx.try_recv().unwrap().cancel.load(Ordering::Relaxed));
+        assert!(client.request("a.rs", 0, 1, || {}).is_some());
+        drop(rx);
+        assert!(client.request("a.rs", 0, 2, || {}).is_some());
     }
 
     #[test]
