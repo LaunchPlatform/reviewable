@@ -1443,6 +1443,7 @@ struct CachedViewerLayout {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum PendingMinimapScroll {
+    Comment(u64),
     /// Clicked outside a hunk: center this 1-based code row without altering selection or focus.
     Row(u32),
     /// Dragged on the mini-map: scrub immediately to this code-row fraction (`0.0..=1.0`).
@@ -1732,6 +1733,10 @@ enum Cmd {
     },
     /// Scroll smoothly to a 1-based viewport row (e.g. clicking the mini-map track).
     ScrollToRow(u32),
+    ScrollToComment {
+        row: u32,
+        key: u64,
+    },
     /// Scroll to a 1-based viewport row and flash `line` until the highlight fades.
     ///
     /// `side` is `Some(0)` for the left split pane, `Some(1)` for the right, and

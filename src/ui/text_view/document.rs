@@ -282,8 +282,14 @@ pub(super) fn scroll_document(
             if let Some((y, height)) = scroll.draft {
                 ease_to_y(ui, origin, y, height, crate::ui::ScrollPolicy::IfOffscreen);
             } else if !instant {
-                if let Some(crate::ui::PendingMinimapScroll::Row(row)) = scroll.minimap {
-                    center_code_row(ui, layout, row, origin);
+                if let Some(placed) = minimap_target(layout, scroll.minimap) {
+                    ease_to_y(
+                        ui,
+                        origin,
+                        placed.y,
+                        placed.height,
+                        crate::ui::ScrollPolicy::Center,
+                    );
                 } else if let Some(req) = scroll.jump {
                     ease_to_code_range(ui, layout, req, origin);
                 }
@@ -547,21 +553,17 @@ fn placed_offset(y: f32, height: f32, viewport_h: f32, max_offset: f32) -> f32 {
     }
 }
 
-fn center_code_row(
-    ui: &mut egui::Ui,
+fn minimap_target(
     layout: &crate::ui::viewer::ViewerLayout,
-    line: u32,
-    origin: f32,
-) {
-    let row = crate::idx(line.saturating_sub(1));
-    if let Some(placed) = find_code_strip(layout, row) {
-        ease_to_y(
-            ui,
-            origin,
-            placed.y,
-            placed.height,
-            crate::ui::ScrollPolicy::Center,
-        );
+    pending: Option<crate::ui::PendingMinimapScroll>,
+) -> Option<&crate::ui::viewer::PlacedStrip> {
+    use crate::ui::PendingMinimapScroll;
+    match pending? {
+        PendingMinimapScroll::Comment(key) => layout.strip_for_key(key),
+        PendingMinimapScroll::Row(line) => {
+            find_code_strip(layout, crate::idx(line.saturating_sub(1)))
+        }
+        PendingMinimapScroll::Fraction(_) => None,
     }
 }
 

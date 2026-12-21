@@ -7,6 +7,7 @@
 
 mod controller;
 mod model;
+mod track;
 mod widget;
 
 pub(in crate::ui) use model::MinimapData;
