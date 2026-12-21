@@ -27,13 +27,28 @@ pub(super) struct Threads {
     pub edit: Option<(usize, String)>,
     pub(super) editors: std::collections::HashMap<usize, CommentEditor>,
     pub toggle: Option<usize>,
-    pub busy: Option<usize>,
-    pub error: Option<(usize, String)>,
+    pub writes: ThreadWrites,
     pub read_only: bool,
     pub suggestion: Option<(u64, u32, u32)>,
     pub use_suggestion: bool,
     pub range_status: RangeStatus,
     pub retry_ranges: bool,
+}
+
+#[derive(Default)]
+pub(super) struct ThreadWrites {
+    pub displaced: Vec<ReviewDraft>,
+    pub submitting: bool,
+    pub busy: std::collections::HashSet<usize>,
+    pub errors: std::collections::HashMap<usize, String>,
+}
+
+impl ThreadWrites {
+    pub(super) fn park_sending(&mut self, slot: &mut Option<ReviewDraft>) {
+        if let Some(draft) = slot.take_if(|d| d.delivery == Delivery::Sending) {
+            self.displaced.push(draft);
+        }
+    }
 }
 
 /// An edit belongs to the GitHub comment and version that opened it.
@@ -64,7 +79,11 @@ impl CommentEditor {
     }
 
     pub(super) fn matches(&self, comment: &ReviewComment) -> bool {
-        comment.edit_id.as_ref() == Some(&self.id) && comment.body == self.original
+        comment.edit_id.as_ref() == Some(&self.id) && self.unchanged(&comment.body)
+    }
+
+    pub(super) fn unchanged(&self, body: &str) -> bool {
+        body == self.original
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui) -> Option<EditAction> {
@@ -427,13 +446,16 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
     let Some(draft) = state.draft.as_mut() else {
         return;
     };
-    let action = composer(
-        ui,
-        draft,
-        state.draft_focus,
-        state.edit_id,
-        state.threads.range_status,
-    );
+    let status = if state.threads.writes.submitting
+        || draft
+            .reply_to
+            .is_some_and(|i| state.threads.writes.busy.contains(&i))
+    {
+        RangeStatus::Loading
+    } else {
+        state.threads.range_status
+    };
+    let action = composer(ui, draft, state.draft_focus, state.edit_id, status);
     if draft.mode == ComposerMode::Review
         && !draft.confirming
         && matches!(draft.delivery, Delivery::Ready | Delivery::Failed(_))

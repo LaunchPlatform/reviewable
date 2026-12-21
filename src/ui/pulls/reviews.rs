@@ -37,7 +37,9 @@ pub(super) struct Review {
     snapshot: Arc<Snapshot>,
     pub stale: bool,
     editable: std::collections::HashSet<String>,
-    pub(super) editor: std::cell::RefCell<Option<(usize, crate::ui::review::CommentEditor)>>,
+    pub(super) editors:
+        std::cell::RefCell<std::collections::HashMap<String, crate::ui::review::CommentEditor>>,
+    pub(super) errors: std::collections::HashMap<String, String>,
     deletable: std::collections::HashSet<String>,
     pub own_pr: bool,
     pub pull_id: String,
@@ -169,9 +171,25 @@ impl Review {
         self.deletable.get(id).map(String::as_str)
     }
 
+    pub(super) fn restore_edits(&mut self, previous: &mut Self) {
+        let editors = previous.editors.get_mut();
+        for comment in &self.comments {
+            if let Some(editor) = editors.remove(&comment.id)
+                && self.editable.contains(&comment.id)
+                && editor.unchanged(&comment.body)
+            {
+                self.editors.get_mut().insert(comment.id.clone(), editor);
+            }
+            if let Some(error) = previous.errors.remove(&comment.id) {
+                self.errors.insert(comment.id.clone(), error);
+            }
+        }
+        self.error = previous.error.take();
+    }
+
     pub(super) fn can_submit(&self) -> bool {
         if self.stale
-            || self.editor.borrow().is_some()
+            || !self.editors.borrow().is_empty()
             || (self.own_pr && self.verdict != Verdict::Comment)
         {
             return false;
@@ -336,6 +354,7 @@ pub(super) enum Kind {
     Line(u64),
     Thread(usize),
     Pending(usize),
+    Discussion,
     Verdict,
 }
 
@@ -344,6 +363,18 @@ pub(super) enum Stage {
     #[default]
     Sending,
     Refreshing,
+}
+
+// Successful writes keep their targets reserved until a single authoritative
+// refresh replaces the old snapshot. Failed targets are released immediately.
+pub(super) struct Job {
+    kind: Kind,
+    book: (u64, String, String),
+    root: Option<usize>,
+    comment: Option<String>,
+    pending: bool,
+    creating: bool,
+    worker: Option<super::Worker<Result<super::Response, Failure>>>,
 }
 
 pub(super) struct Write {
@@ -867,8 +898,108 @@ impl State {
             snapshot: Arc::clone(&review.snapshot),
             action,
         };
-        if let Kind::Thread(index) = kind {
-            self.viewer.get_mut().thread_delivery(Some(index), None);
+        self.start_write(ctx, kind, super::Request::Review(Box::new(write)));
+    }
+
+    pub(super) fn sending(&self, kind: Kind) -> bool {
+        self.writes.iter().any(|job| job.kind == kind)
+    }
+
+    pub(super) fn pending_busy(&self, id: &str) -> bool {
+        self.writes.iter().any(|job| {
+            job.kind == Kind::Verdict
+                || job.comment.as_deref() == Some(id)
+                || job.root.is_some()
+                    && self.viewer.borrow().comment_root(&job.book, id) == job.root
+        })
+    }
+
+    pub(super) fn batch_busy(&self) -> bool {
+        self.writes.iter().any(|job| job.pending)
+    }
+
+    pub(super) fn start_write(&mut self, ctx: &egui::Context, kind: Kind, request: super::Request) {
+        let (Some(pull), Some(details)) = (self.current(), self.details.as_ref()) else {
+            return;
+        };
+        if !pull.trusted && !self.approved_once || self.sending(kind) {
+            return;
+        }
+        let revisions = &details.changes.revisions;
+        let book = (pull.number, revisions.base.clone(), revisions.head.clone());
+        let (comment, pending) = match &request {
+            super::Request::Review(write) => match &write.action {
+                Action::Edit { id, state, .. } | Action::Delete { id, state, .. } => {
+                    (Some(id.clone()), *state == "PENDING")
+                }
+                Action::Line(..) | Action::File(..) | Action::Submit(..) => (None, true),
+                _ => (None, false),
+            },
+            _ => (None, false),
+        };
+        let creating = matches!(&request, super::Request::Review(write)
+            if write.pending.is_none() && matches!(&write.action, Action::Line(d,_) | Action::File(d,_) if d.delivery == Delivery::Queue));
+        let root = match kind {
+            Kind::Thread(i) => Some(i),
+            Kind::Pending(_) => comment
+                .as_ref()
+                .and_then(|id| self.viewer.borrow().comment_root(&book, id)),
+            Kind::Line(_) => self
+                .viewer
+                .borrow()
+                .outgoing()
+                .and_then(|(draft, _)| draft.reply_to),
+            _ => None,
+        };
+        if (kind == Kind::Verdict && self.batch_busy())
+            || (pending && self.sending(Kind::Verdict))
+            || (creating && self.writes.iter().any(|job| job.creating))
+            || self.writes.iter().any(|job| {
+                (root.is_some() && job.root == root)
+                    || (comment.is_some() && job.comment == comment)
+            })
+        {
+            if let Kind::Line(editor) = kind {
+                self.viewer.get_mut().delivery(
+                    editor,
+                    Some(Delivery::Failed(
+                        "A related GitHub request is in progress. Retry when it finishes.".into(),
+                    )),
+                );
+            }
+            return;
+        }
+        let api = self.repositories.clone();
+        let worker = super::Worker::start("github-write", ctx.clone(), move |cancel| {
+            super::github::execute(api.as_ref(), request, cancel)
+        });
+        let mut job = Job {
+            kind,
+            book,
+            root,
+            comment,
+            pending,
+            creating,
+            worker: None,
+        };
+        match worker {
+            Ok(worker) => job.worker = Some(worker),
+            Err(error) => {
+                self.finish_write(job, Some(error.to_string()));
+                return;
+            }
+        }
+        // A details read started before this write cannot represent its result.
+        // Dropping its receiver cancels that generation, never another write.
+        self.worker = None;
+        self.phases = None;
+        self.review_stage = Stage::Sending;
+        self.generation += 1;
+        self.writing = true;
+        if let Some(index) = root {
+            self.viewer
+                .get_mut()
+                .thread_delivery(&job.book, index, Some(Delivery::Sending));
         }
         if let Kind::Line(editor) = kind {
             self.viewer
@@ -876,31 +1007,79 @@ impl State {
                 .delivery(editor, Some(Delivery::Sending));
         }
         if let Some(d) = &mut self.details {
-            d.review.error = None;
+            if let Some(id) = &job.comment {
+                d.review.errors.remove(id);
+            }
+            if kind == Kind::Discussion {
+                d.discussion_error = None;
+            }
+            if kind == Kind::Verdict {
+                d.review.error = None;
+            }
         }
-        self.review_write = Some(kind);
-        self.start(ctx, super::Request::Review(Box::new(write)));
-        if self.worker.is_none() {
-            self.finish_write(Some("Could not start GitHub request. Retry.".into()));
+        self.writes.push(job);
+    }
+
+    pub(super) fn poll_writes(
+        &mut self,
+        ctx: &egui::Context,
+        grants: &[crate::settings::PrAuthor],
+    ) {
+        if self.writes.is_empty() || self.review_stage == Stage::Refreshing {
+            return;
+        }
+        for mut job in std::mem::take(&mut self.writes) {
+            let Some(reply) = super::Worker::poll(&mut job.worker) else {
+                self.writes.push(job);
+                continue;
+            };
+            let result =
+                reply.unwrap_or_else(|_| Err(Failure::Message("GitHub worker stopped.".into())));
+            match result {
+                Ok(super::Response::Reviewed) => self.writes.push(job),
+                Ok(response) => self.apply_response(ctx, grants, Ok(response)),
+                Err(failure) => {
+                    let message = match failure {
+                        Failure::Message(text) => text,
+                        _ => "GitHub access expired. Sign in and retry.".into(),
+                    };
+                    self.finish_write(job, Some(message));
+                }
+            }
+        }
+        if self.writes.is_empty() {
+            self.writing = false;
+        } else if self.writes.iter().all(|job| job.worker.is_none()) {
+            self.refresh_after_review(ctx);
         }
     }
 
-    pub(super) fn finish_write(&mut self, error: Option<String>) {
-        match self.review_write.take() {
-            Some(Kind::Thread(index)) => self
-                .viewer
-                .get_mut()
-                .thread_delivery(None, error.map(|msg| (index, msg))),
-            Some(Kind::Line(editor)) => self
+    pub(super) fn finish_writes(&mut self) {
+        for job in std::mem::take(&mut self.writes) {
+            self.finish_write(job, None);
+        }
+    }
+
+    fn finish_write(&mut self, job: Job, error: Option<String>) {
+        if let Some(index) = job.root {
+            self.viewer.get_mut().thread_delivery(
+                &job.book,
+                index,
+                error.clone().map(Delivery::Failed),
+            );
+        }
+        match job.kind {
+            Kind::Line(editor) => self
                 .viewer
                 .get_mut()
                 .delivery(editor, error.map(Delivery::Failed)),
-            Some(Kind::Pending(_)) => {
-                if let Some(d) = &mut self.details {
-                    d.review.error = error;
+            Kind::Pending(_) => {
+                if let (Some(d), Some(id), Some(message)) = (&mut self.details, job.comment, error)
+                {
+                    d.review.errors.insert(id, message);
                 }
             }
-            Some(Kind::Verdict) => {
+            Kind::Verdict => {
                 if let Some(d) = &mut self.details {
                     if error.is_none() {
                         d.review = Review::default();
@@ -908,7 +1087,12 @@ impl State {
                     d.review.error = error;
                 }
             }
-            None => {}
+            Kind::Discussion => {
+                if let Some(d) = &mut self.details {
+                    d.discussion_error = error;
+                }
+            }
+            Kind::Thread(_) => {}
         }
     }
 }
