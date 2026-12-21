@@ -422,10 +422,10 @@ fn apply_binding(node: Node<'_>, ctx: &mut Ctx<'_>, binding: Binding<'_>) -> boo
             walk_children(node, ctx);
             true
         }
-        Binding::Conditional {
+        Binding::Pattern {
             names,
             pattern,
-            body,
+            scope,
         } => {
             for name in names {
                 emit_binding(
@@ -433,8 +433,8 @@ fn apply_binding(node: Node<'_>, ctx: &mut Ctx<'_>, binding: Binding<'_>) -> boo
                     name,
                     KIND_VAR,
                     ROLE_LOCAL,
-                    end_byte(body),
-                    Some(end_byte(pattern)..end_byte(node)),
+                    scope.end,
+                    Some(end_byte(pattern)..scope.start),
                 );
             }
             walk_children(node, ctx);

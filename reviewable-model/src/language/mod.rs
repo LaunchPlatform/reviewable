@@ -101,14 +101,14 @@ pub enum Binding<'a> {
         /// Scope ends at this node (a `for` or `range`) rather than the block.
         scope_is_node: bool,
     },
-    /// Pattern names visible after a successful condition.
-    Conditional {
+    /// Pattern names with an explicit scope excluding their initializer.
+    Pattern {
         /// Names introduced by the pattern.
         names: Vec<Node<'a>>,
         /// Whole pattern, including any alternatives that repeat the names.
         pattern: Node<'a>,
-        /// Last syntax node covered by this condition.
-        body: Node<'a>,
+        /// Byte range where uses can see these names.
+        scope: std::ops::Range<u32>,
     },
     /// A single field bound onto an explicit parent container id.
     Field {
