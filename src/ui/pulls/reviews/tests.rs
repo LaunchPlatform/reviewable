@@ -1103,5 +1103,78 @@ fn independent_pending_edits_start_before_polling_and_duplicates_are_ignored() {
     state.handle(Event::Summary("keep typing".into()), &ctx, root);
     wait_for_review(&mut state, &ctx);
     assert_eq!(calls.lock().unwrap().len(), 2);
-    assert_eq!(state.details.unwrap().review.summary, "keep typing");
+    let review = state.details.unwrap().review;
+    assert_eq!(review.summary, "keep typing");
+    assert!(review.errors.contains_key("c1"));
+    assert!(review.errors.contains_key("c2"));
+}
+
+#[test]
+fn refresh_after_a_success_keeps_the_other_comments_error() {
+    let mut batch = pending();
+    batch["comments"]["nodes"][0]["viewerCanUpdate"] = json!(true);
+    batch["comments"]["totalCount"] = json!(2);
+    batch["comments"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"c2","viewerCanUpdate":true,"path":"lib.rs","line":4,"body":"second"}));
+    let before = snapshot(&[batch.clone()]);
+    batch["comments"]["nodes"][0]["body"] = json!("saved");
+    let (api, calls) = fixture(vec![
+        before.clone(),
+        json!({"data":{"node":{"pullRequest":{"id":"pr"},"viewerCanUpdate":true,"body":"first","state":"PENDING"}}}),
+        json!({"data":{"result":{"item":{"id":"c1"}}}}),
+        json!({"errors":[{"message":"denied"}]}),
+        snapshot(&[batch]),
+    ]);
+    let mut state = State::sample();
+    state.repo = "org/main".into();
+    state.list[0].head = "head".into();
+    state.list[0].base_oid = "base".into();
+    state.details.as_mut().unwrap().review = load(
+        &api,
+        &state.repo,
+        &before["data"]["repository"]["pullRequest"],
+        &AtomicBool::default(),
+        None,
+    )
+    .unwrap();
+    state.repositories = Some(Arc::new(api));
+    let ctx = egui::Context::default();
+    let root = std::path::Path::new(".");
+    state.handle(Event::EditPending(0, "saved".into()), &ctx, root);
+    // Keep both jobs outstanding in the UI while ordering the fixture responses.
+    for _ in 0..200 {
+        if calls.lock().unwrap().len() == 3 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(calls.lock().unwrap().len(), 3);
+    state.handle(Event::EditPending(1, "rejected".into()), &ctx, root);
+    state.handle(Event::SubmitReview, &ctx, root);
+    wait_for_review(&mut state, &ctx);
+    assert_eq!(calls.lock().unwrap().len(), 5);
+    let review = state.details.unwrap().review;
+    assert_eq!(review.comments[0].body, "saved");
+    assert_eq!(review.comments[1].body, "second");
+    assert!(review.errors.contains_key("c2"));
+    assert!(!review.errors.contains_key("c1"));
+    assert!(!review.stale);
+}
+
+#[test]
+fn revoking_author_trust_releases_outstanding_review_actions() {
+    let mut state = State::review_sample();
+    let ctx = egui::Context::default();
+    state.handle(
+        Event::EditPending(0, "revision".into()),
+        &ctx,
+        std::path::Path::new("."),
+    );
+    assert!(state.writing());
+    state.sync_trust(&[]);
+    assert!(!state.writing());
+    assert!(state.number().is_none());
+    assert!(!state.write_blocks(&Event::Refresh));
 }

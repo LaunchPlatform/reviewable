@@ -103,6 +103,7 @@ pub(super) struct Details {
     pub source: Option<Branch>,
     pub deletable: Option<Branch>,
     pub review: super::reviews::Review,
+    pub discussion_error: Option<String>,
     pub viewer_handle: Option<String>,
     pub comment_index: super::reviews::CommentIndex,
     pub inline: Option<Vec<(String, crate::shell::ReviewComment)>>,
@@ -1175,6 +1176,7 @@ fn details(
         }
     };
     let mut details = Details {
+        discussion_error: None,
         methods: merge_methods(&v["repository"]),
         source: source(v),
         deletable: manual_cleanup(api, repo, &current, cancel),

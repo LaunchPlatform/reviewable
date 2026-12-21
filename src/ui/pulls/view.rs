@@ -386,7 +386,7 @@ pub(in crate::ui) fn status(ui: &mut Ui, s: &State, n: u64) -> Option<Event> {
     ui.label("Context:");
     if ui
         .add_enabled(
-            active && !s.writing,
+            active && !s.write_blocks(&Event::Tab(Tab::Overview)),
             egui::Button::new(format!("PR #{n}")).small(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -668,6 +668,9 @@ fn discussion(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) {
         message_card(ui, s, user, when.as_ref(), None, text);
     }
     ui.add_space(6.);
+    if let Some(message) = &d.discussion_error {
+        ui.colored_label(ui.visuals().error_fg_color, message);
+    }
     ui.add_enabled_ui(!s.sending(super::reviews::Kind::Discussion), |ui| {
         let mut draft = s.draft.clone();
         if ui
@@ -1696,7 +1699,11 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
             && s.details.is_some()
             && s.current().is_some_and(|p| p.status.is_open())
         {
-            crate::ui::text_view::ReviewAccess::Pull
+            if s.sending(super::reviews::Kind::Verdict) {
+                crate::ui::text_view::ReviewAccess::Submitting
+            } else {
+                crate::ui::text_view::ReviewAccess::Pull
+            }
         } else {
             crate::ui::text_view::ReviewAccess::ReadOnly
         };

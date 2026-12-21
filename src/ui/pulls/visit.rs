@@ -184,7 +184,11 @@ impl State {
         root: &std::path::Path,
     ) {
         let same_review = self.number() == Some(n) && self.visit.tab == Some(id);
-        if self.writing || (same_review && !self.visit.restoring) {
+        let local = !self.writes.is_empty()
+            && self.number() == Some(n)
+            && self.same_comparison(view)
+            && view.compare != CompareKind::Commits;
+        if (self.writing && !local) || (same_review && !self.visit.restoring) {
             return;
         }
         if view
@@ -203,7 +207,7 @@ impl State {
             }
             return;
         };
-        let continuing = same_review && self.pending_review.is_none();
+        let continuing = (same_review || local) && self.pending_review.is_none();
         if !continuing {
             self.end_visit();
         }

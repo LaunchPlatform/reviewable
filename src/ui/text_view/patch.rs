@@ -52,6 +52,7 @@ struct CachedReview {
 pub(in crate::ui) enum ReviewAccess {
     #[default]
     ReadOnly,
+    Submitting,
     Pull,
 }
 

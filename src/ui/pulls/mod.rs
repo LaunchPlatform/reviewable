@@ -260,7 +260,7 @@ pub(super) struct State {
     writing: bool,
     merge_gate: Option<github::MergeGate>,
     writes: Vec<reviews::Job>,
-    refreshing_review: bool,
+    review_stage: reviews::Stage,
     confirm: bool,
     file_comments: file_comment::Policy,
     defaults: MergeDefaults,
@@ -518,6 +518,11 @@ impl State {
         {
             self.context = context::Context::default();
             self.save_draft();
+            if !self.writes.is_empty() {
+                self.writes.clear();
+                self.review_stage = reviews::Stage::Sending;
+                self.writing = false;
+            }
             if !self.writing {
                 self.worker = None;
             }
@@ -717,7 +722,7 @@ impl State {
         self.writing = false;
         let result =
             reply.unwrap_or_else(|_| Err(Failure::Message("GitHub worker stopped.".into())));
-        if std::mem::take(&mut self.refreshing_review) {
+        if std::mem::take(&mut self.review_stage) == reviews::Stage::Refreshing {
             self.finish_writes();
             if result.is_err() {
                 self.mark_review_stale();
@@ -844,9 +849,10 @@ impl State {
             self.start(ctx, self.details_request(i));
         }
         if self.worker.is_some() {
-            self.refreshing_review = true;
+            self.review_stage = reviews::Stage::Refreshing;
             self.writing = true;
         } else {
+            self.writing = false;
             self.finish_writes();
             self.mark_review_stale();
         }
@@ -893,6 +899,7 @@ impl State {
             if pull.status.is_open() && previous.ranges.worker.is_some() {
                 details.ranges = std::mem::take(&mut previous.ranges);
             }
+            details.discussion_error = previous.discussion_error.take();
             details.review.restore_edits(&mut previous.review);
             if previous.review.edited {
                 details.review.summary.clone_from(&previous.review.summary);
@@ -1161,7 +1168,10 @@ impl State {
             | Event::Tab(_)
             | Event::Cancel
             | Event::ChooseMethod(_)
-            | Event::AutoDelete(_) => false,
+            | Event::AutoDelete(_)
+            | Event::ReviewComment(..)
+            | Event::FileTab(_)
+            | Event::Browse(..) => false,
             Event::OpenReview(i, false) => self.selected != Some(*i),
             _ => true,
         }

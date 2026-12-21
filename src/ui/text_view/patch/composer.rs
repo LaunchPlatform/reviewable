@@ -48,6 +48,7 @@ impl Book {
         })
     }
     pub(super) fn set_delivery(&mut self, access: super::ReviewAccess) {
+        self.threads.writes.submitting = access == super::ReviewAccess::Submitting;
         self.threads.read_only = access == super::ReviewAccess::ReadOnly;
         if let Some(draft) = &mut self.draft {
             if access == super::ReviewAccess::ReadOnly {
@@ -192,6 +193,15 @@ impl Book {
         if self.draft.is_none() {
             self.draft = self.parked.remove(source.path);
         }
+        // Recover an earlier failed send once the newer editor is free.
+        if self.draft.is_none()
+            && let Some(i) = self.threads.writes.displaced.iter().position(|d| {
+                d.path == source.path && d.delivery != crate::shell::Delivery::Sending
+            })
+        {
+            self.draft = Some(self.threads.writes.displaced.remove(i));
+            self.flags.draft_scroll = true;
+        }
         if nav == crate::ui::NavMode::Off
             && let Some(d) = &mut self.draft
         {
@@ -203,6 +213,7 @@ impl Book {
         }
         if let Some(drag) = drag {
             self.threads.highlight = None;
+            self.threads.writes.park_sending(&mut self.draft);
             let retry = self.draft.take_if(|d| {
                 d.reply_to.is_none()
                     && (matches!(d.delivery, crate::shell::Delivery::Failed(_))
@@ -418,19 +429,18 @@ impl PatchState {
         &mut self,
         key: &(u64, String, String),
         index: usize,
-        busy: bool,
-        error: Option<String>,
+        status: Option<crate::shell::Delivery>,
     ) {
         if let Some(book) = self.books.get_mut(key) {
-            if busy {
-                book.threads.busy.insert(index);
+            if status == Some(crate::shell::Delivery::Sending) {
+                book.threads.writes.busy.insert(index);
             } else {
-                book.threads.busy.remove(&index);
+                book.threads.writes.busy.remove(&index);
             }
-            book.threads.errors.remove(&index);
-            if let Some(message) = error {
+            book.threads.writes.errors.remove(&index);
+            if let Some(crate::shell::Delivery::Failed(message)) = status {
                 book.threads.collapsed.remove(&index);
-                book.threads.errors.insert(index, message);
+                book.threads.writes.errors.insert(index, message);
             }
         }
     }
@@ -456,6 +466,20 @@ impl PatchState {
         for book in self.books.values_mut() {
             if book.draft.as_ref().is_some_and(|d| d.editor == editor) {
                 Self::set_delivery_result(&mut book.draft, status);
+                return;
+            }
+            if let Some(i) = book
+                .threads
+                .writes
+                .displaced
+                .iter()
+                .position(|d| d.editor == editor)
+            {
+                let mut draft = Some(book.threads.writes.displaced.remove(i));
+                Self::set_delivery_result(&mut draft, status);
+                if let Some(draft) = draft {
+                    book.threads.writes.displaced.push(draft);
+                }
                 return;
             }
             if let Some(path) = book
@@ -715,4 +739,46 @@ fn accepting_a_suggestion_reanchors_the_text_without_sending_it() {
     assert_eq!(draft.body, "abc");
     assert_eq!(draft.delivery, crate::shell::Delivery::Ready);
     assert!(viewer.outgoing().is_none());
+}
+
+#[test]
+fn second_selection_while_sending_keeps_both_drafts_on_failure() {
+    use crate::shell::Delivery;
+    let mut viewer = PatchState::default();
+    let key = (248, "base".into(), "head".into());
+    let source = Source {
+        path: "lib.rs",
+        before: "lib.rs",
+        base: "base",
+        head: "head",
+    };
+    let book = viewer.books.entry(key.clone()).or_default();
+    let select = |book: &mut Book, line| {
+        book.select(
+            Some(GutterDrag {
+                anchor: line,
+                head: line,
+                side: 1,
+            }),
+            &source,
+            DiffMode::Unified,
+            crate::ui::NavMode::Off,
+        );
+    };
+    select(book, 1);
+    let first = book.draft.as_mut().unwrap();
+    first.body = "first".into();
+    first.delivery = Delivery::Sending;
+    let editor = first.editor;
+    select(book, 8);
+    let second = book.draft.as_mut().unwrap();
+    assert_eq!(second.start_line, 8);
+    second.body = "second".into();
+    viewer.delivery(editor, Some(Delivery::Failed("retry".into())));
+    let book = viewer.books.get_mut(&key).unwrap();
+    assert_eq!(book.draft.take().unwrap().body, "second");
+    book.select(None, &source, DiffMode::Unified, crate::ui::NavMode::Off);
+    let retry = book.draft.as_ref().unwrap();
+    assert_eq!(retry.body, "first");
+    assert!(matches!(retry.delivery, Delivery::Failed(_)));
 }

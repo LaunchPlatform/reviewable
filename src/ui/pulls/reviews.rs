@@ -358,6 +358,13 @@ pub(super) enum Kind {
     Verdict,
 }
 
+#[derive(Default, PartialEq, Eq)]
+pub(super) enum Stage {
+    #[default]
+    Sending,
+    Refreshing,
+}
+
 // Successful writes keep their targets reserved until a single authoritative
 // refresh replaces the old snapshot. Failed targets are released immediately.
 pub(super) struct Job {
@@ -366,6 +373,7 @@ pub(super) struct Job {
     root: Option<usize>,
     comment: Option<String>,
     pending: bool,
+    creating: bool,
     worker: Option<super::Worker<Result<super::Response, Failure>>>,
 }
 
@@ -929,6 +937,8 @@ impl State {
             },
             _ => (None, false),
         };
+        let creating = matches!(&request, super::Request::Review(write)
+            if write.pending.is_none() && matches!(&write.action, Action::Line(d,_) | Action::File(d,_) if d.delivery == Delivery::Queue));
         let root = match kind {
             Kind::Thread(i) => Some(i),
             Kind::Pending(_) => comment
@@ -943,11 +953,20 @@ impl State {
         };
         if (kind == Kind::Verdict && self.batch_busy())
             || (pending && self.sending(Kind::Verdict))
+            || (creating && self.writes.iter().any(|job| job.creating))
             || self.writes.iter().any(|job| {
                 (root.is_some() && job.root == root)
                     || (comment.is_some() && job.comment == comment)
             })
         {
+            if let Kind::Line(editor) = kind {
+                self.viewer.get_mut().delivery(
+                    editor,
+                    Some(Delivery::Failed(
+                        "A related GitHub request is in progress. Retry when it finishes.".into(),
+                    )),
+                );
+            }
             return;
         }
         let api = self.repositories.clone();
@@ -960,6 +979,7 @@ impl State {
             root,
             comment,
             pending,
+            creating,
             worker: None,
         };
         match worker {
@@ -973,13 +993,13 @@ impl State {
         // Dropping its receiver cancels that generation, never another write.
         self.worker = None;
         self.phases = None;
-        self.refreshing_review = false;
+        self.review_stage = Stage::Sending;
         self.generation += 1;
         self.writing = true;
         if let Some(index) = root {
             self.viewer
                 .get_mut()
-                .thread_delivery(&job.book, index, true, None);
+                .thread_delivery(&job.book, index, Some(Delivery::Sending));
         }
         if let Kind::Line(editor) = kind {
             self.viewer
@@ -989,6 +1009,9 @@ impl State {
         if let Some(d) = &mut self.details {
             if let Some(id) = &job.comment {
                 d.review.errors.remove(id);
+            }
+            if kind == Kind::Discussion {
+                d.discussion_error = None;
             }
             if kind == Kind::Verdict {
                 d.review.error = None;
@@ -1002,7 +1025,7 @@ impl State {
         ctx: &egui::Context,
         grants: &[crate::settings::PrAuthor],
     ) {
-        if self.writes.is_empty() || self.refreshing_review {
+        if self.writes.is_empty() || self.review_stage == Stage::Refreshing {
             return;
         }
         for mut job in std::mem::take(&mut self.writes) {
@@ -1014,7 +1037,7 @@ impl State {
                 reply.unwrap_or_else(|_| Err(Failure::Message("GitHub worker stopped.".into())));
             match result {
                 Ok(super::Response::Reviewed) => self.writes.push(job),
-                other if job.kind == Kind::Discussion => self.apply_response(ctx, grants, other),
+                Ok(response) => self.apply_response(ctx, grants, Ok(response)),
                 Err(failure) => {
                     let message = match failure {
                         Failure::Message(text) => text,
@@ -1022,7 +1045,6 @@ impl State {
                     };
                     self.finish_write(job, Some(message));
                 }
-                Ok(_) => self.finish_write(job, Some("Unexpected GitHub response.".into())),
             }
         }
         if self.writes.is_empty() {
@@ -1040,9 +1062,11 @@ impl State {
 
     fn finish_write(&mut self, job: Job, error: Option<String>) {
         if let Some(index) = job.root {
-            self.viewer
-                .get_mut()
-                .thread_delivery(&job.book, index, false, error.clone());
+            self.viewer.get_mut().thread_delivery(
+                &job.book,
+                index,
+                error.clone().map(Delivery::Failed),
+            );
         }
         match job.kind {
             Kind::Line(editor) => self
@@ -1063,7 +1087,11 @@ impl State {
                     d.review.error = error;
                 }
             }
-            Kind::Discussion => self.error = error.map(Failure::Message),
+            Kind::Discussion => {
+                if let Some(d) = &mut self.details {
+                    d.discussion_error = error;
+                }
+            }
             Kind::Thread(_) => {}
         }
     }
