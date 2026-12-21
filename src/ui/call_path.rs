@@ -2066,7 +2066,7 @@ fn visible() { middle(); }",
     #[test]
     fn call_path_keeps_distinct_same_line_callers() {
         let temp = crate::test_support::TempDir::new("same-line");
-        temp.write("lib.rs", "fn leaf(){} mod a {pub fn run(){crate::leaf();}} mod b {pub fn run(){crate::a::run();}}");
+        temp.write("src/lib.rs", "fn leaf(){} mod a {pub fn run(){crate::leaf();}} mod b {pub fn run(){crate::a::run();}}");
         let index = crate::symbols::index_repo(&temp);
         let path = index.textual_call_path("leaf");
         assert_eq!(path.chains.len(), 1);
