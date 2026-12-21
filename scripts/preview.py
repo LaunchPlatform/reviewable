@@ -2,6 +2,7 @@
 import argparse
 import ctypes
 from ctypes import wintypes
+import json
 import msvcrt
 import os
 from pathlib import Path
@@ -13,8 +14,8 @@ import tomllib
 import uuid
 import psutil
 
-ROOT = (Path(__file__).resolve().parent if Path(__file__).name == ".reviewable-preview.py"
-        else Path.cwd().resolve())
+SCRIPT = Path(__file__).resolve()
+ROOT = SCRIPT.parent if SCRIPT.name == ".reviewable-preview.py" else SCRIPT.parents[1]
 GIT = "git"
 CARGO = "cargo"
 
@@ -65,20 +66,29 @@ def dirty():
 
 
 def identity(target, commit, remote):
-    parts = []
-    branch = target
-    if target.isascii() and target.isdecimal():
-        parts.append(f"PR #{target}")
-        # Fork PRs or multiple matching branches have no unambiguous local name.
+    # A commit can be on multiple branches, or only on master after a merge.
+    # For PRs only use a branch confirmed by GitHub for the fetched head.
+    if target.startswith("refs/heads/"):
+        branch = target.removeprefix("refs/heads/")
+        parts = []
+    else:
+        parts = [f"PR #{target}"]
         branch = ""
-        try:
-            refs = git("ls-remote", "--heads", remote)
-            names = [line.split("refs/heads/", 1)[1] for line in refs.splitlines()
-                     if line.startswith(commit + "\trefs/heads/")]
-            if len(names) == 1:
-                branch = names[0]
-        except subprocess.CalledProcessError:
-            pass
+        url = git("remote", "get-url", remote)
+        repo = re.fullmatch(r"(?:https://github[.]com/|git@github[.]com:)([\w.-]+/[\w.-]+)", url)
+        if repo:
+            try:
+                result = subprocess.run(
+                    ["gh", "pr", "view", target, "--repo", repo[1].removesuffix(".git"),
+                     "--json", "headRefName,headRefOid"],
+                    cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, timeout=4,
+                    check=True, env={**os.environ, "GH_PROMPT_DISABLED": "1"},
+                )
+                pr = json.loads(result.stdout)
+                if pr.get("headRefOid") == commit:
+                    branch = pr.get("headRefName") or ""
+            except (OSError, subprocess.SubprocessError, ValueError):
+                pass
     if branch:
         parts.append(branch if len(branch) <= 26 else branch[:9] + "…" + branch[-16:])
     parts.append(commit[:8])
@@ -179,32 +189,49 @@ def launch(label):
         return cargo.wait()
 
 
+def resolve_target(target, branch, old, state):
+    remotes = git("remote").splitlines()
+    remote = "github.com" if "github.com" in remotes else "origin"
+    if target is None:
+        if branch:
+            upstream, _, ref = git(
+                "for-each-ref", "--format=%(upstream:remotename)%00%(upstream:remoteref)",
+                "refs/heads/" + branch,
+            ).partition("\0")
+            if upstream:
+                remote = upstream
+                target = ref
+            else:
+                target = "refs/heads/" + branch
+        elif state.is_file():
+            saved = json.loads(state.read_text(encoding="utf-8"))
+            if old == saved["commit"]:
+                remote, target = saved["remote"], saved["target"]
+        if not target:
+            sys.exit("Detached HEAD with no matching preview. Specify a PR or branch.")
+    elif not re.fullmatch("[0-9]+", target):
+        if target.startswith("-") or target == "HEAD" or not target:
+            sys.exit("Expected a branch name or PR number.")
+        target = "refs/heads/" + target
+    if remote not in remotes or remote.startswith("-"):
+        sys.exit("No matching Git remote. Specify a GitHub PR or branch.")
+    if target.startswith("refs/heads/"):
+        git("check-ref-format", target)
+        source = target
+    elif re.fullmatch("[1-9][0-9]*", target):
+        source = f"refs/pull/{target}/head"
+    else:
+        sys.exit("Expected a remote branch or a positive PR number.")
+    return remote, target, source
+
+
 def switch(target, gitdir):
     check_state(gitdir)
     old = git("rev-parse", "--verify", "HEAD")
     branch = git("branch", "--show-current")
-    state = gitdir / "preview-target"
-    previous = ""
-    saved = ""
-    if state.is_file():
-        previous, _, saved = state.read_text(encoding="utf-8").partition(" ")
-    if target is None:
-        if branch:
-            target = branch
-        elif old == previous and saved:
-            target = saved
-        else:
-            sys.exit("Detached HEAD with no matching preview. Specify a PR or branch.")
-    remote = "github.com" if "github.com" in git("remote").splitlines() else "origin"
-    if re.fullmatch("[0-9]+", target):
-        if target.startswith("0"):
-            sys.exit("Use a positive PR number without leading zeros.")
-        source = f"refs/pull/{target}/head"
-    else:
-        source = f"refs/heads/{target}"
-        if target.startswith("-") or target == "HEAD":
-            sys.exit("Expected a branch name or PR number.")
-        git("check-ref-format", source)
+    state = gitdir / "preview-target.json"
+    remote, target, source = resolve_target(target, branch, old, state)
+    previous = json.loads(state.read_text(encoding="utf-8"))["commit"] if state.exists() else None
     temp = "refs/preview-fetch/" + uuid.uuid4().hex
     print(f"Fetching {remote} {source} …", flush=True)
     git("fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head",
@@ -232,7 +259,10 @@ def switch(target, gitdir):
         git("checkout", "--detach", "--no-overwrite-ignore", commit, capture=False)
         if git("rev-parse", "HEAD") != commit or dirty():
             sys.exit("Checkout changed. Stopping before launch.")
-        state.write_text(f"{commit} {target}", encoding="utf-8")
+        saved = {"commit": commit, "remote": remote, "target": target}
+        pending = state.with_suffix(".tmp")
+        pending.write_text(json.dumps(saved), encoding="utf-8")
+        pending.replace(state)
         print(f"Previewing {target} at {commit[:12]} in {ROOT}", flush=True)
         label = identity(target, commit, remote)
         if git("rev-parse", "HEAD") != commit or dirty():
@@ -272,5 +302,5 @@ if __name__ == "__main__":
         sys.exit(main())
     except subprocess.CalledProcessError as error:
         sys.exit(f"Git failed ({error.cmd[1]}). Check git status and git stash list.")
-    except OSError as error:
+    except (OSError, ValueError, KeyError) as error:
         sys.exit(str(error))

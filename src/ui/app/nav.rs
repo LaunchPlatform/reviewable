@@ -1254,6 +1254,7 @@ impl crate::ui::ReviewApp {
     /// Zen Fullscreen is active. Sticky scope headers occupy the top of that column, and
     /// the explain column owns the right side, including its hide and expand buttons.
     pub(super) fn paint_zen_fullscreen_chip(
+        &self,
         ui: &mut egui::Ui,
         area: egui::Rect,
         cmds: &mut Vec<Cmd>,
@@ -1281,6 +1282,12 @@ impl crate::ui::ReviewApp {
                     .corner_radius(egui::CornerRadius::same(12))
                     .inner_margin(egui::Margin::symmetric(10, 4))
                     .show(ui, |ui| {
+                        if self.preview.is_some()
+                            && let Some(cmd) =
+                                super::events::version_badge(ui, self.preview.as_deref())
+                        {
+                            cmds.push(cmd);
+                        }
                         let resp = ui
                             .add(
                                 egui::Button::new(

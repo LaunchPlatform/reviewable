@@ -1,11 +1,14 @@
 """Exercise the real preview switching path against a disposable Git remote on Windows."""
 import importlib.util
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+import unittest
 from unittest.mock import patch
 
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("preview", Path(__file__).with_name("preview.py"))
 preview = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(preview)
@@ -67,7 +70,7 @@ def exercise(folder):
     assert git(local, "rev-parse", "main") == original
     run("123")
     assert git(local, "rev-parse", "HEAD") == head and not git(local, "status", "--porcelain")
-    assert launched[-1] == "PR #123 · topic/test · " + head[:8]
+    assert launched[-1].startswith("PR #123 · ") and launched[-1].endswith(head[:8])
     newer = commit(upstream, "updated PR")
     git(upstream, "update-ref", "refs/pull/123/head", newer)
     run()
@@ -87,7 +90,57 @@ def exercise(folder):
     assert (local / "extra").read_text() == "untracked"
 
 
+class PreviewTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.folder = Path(directory.name)
+
+    def test_switch_and_recover(self):
+        exercise(self.folder)
+
+    def test_install_uses_script_checkout(self):
+        for repo in ("intended", "other"):
+            git(self.folder, "init", "-q", repo)
+        scripts = self.folder / "intended/scripts"
+        scripts.mkdir()
+        script = scripts / "preview.py"
+        shutil.copyfile(preview.__file__, script)
+        subprocess.run([sys.executable, "-I", script, "--install"],
+                       cwd=self.folder / "other", check=True)
+        self.assertFalse((self.folder / "other/preview.cmd").exists())
+        self.assertTrue((self.folder / "intended/preview.cmd").is_file())
+
+    def check_refresh(self, name, remote_name):
+        upstream = self.folder / "upstream"
+        local = self.folder / "local"
+        git(self.folder, "init", "-qb", remote_name, "upstream")
+        first = commit(upstream, "earlier")
+        git(self.folder, "clone", "-q", "-o", "github.com", str(upstream), "local")
+        if name != remote_name:
+            git(local, "branch", "-m", name)
+            git(upstream, "branch", name, first)
+        git(upstream, "update-ref", "refs/pull/123/head", first)
+        preview.ROOT = local
+        launched = []
+        preview.launch = launched.append
+        for change in ("next", "latest"):
+            expected = commit(upstream, change)
+            run()
+            self.assertEqual(git(local, "rev-parse", "HEAD"), expected)
+            self.assertEqual(launched[-1], remote_name + " · " + expected[:8])
+
+    def test_numeric_branch_is_not_a_pr(self):
+        self.check_refresh("123", "123")
+
+    def test_local_alias_follows_upstream(self):
+        self.check_refresh("review", "team/feature")
+
+    def test_deleted_pr_branch_is_not_inferred_from_master(self):
+        with patch.object(preview, "git", return_value="abc12345\trefs/heads/master"):
+            self.assertEqual(preview.identity("123", "abc12345", "github.com"),
+                             "PR #123 · abc12345")
+
+
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as directory:
-        exercise(Path(directory))
-    print("Preview checks passed")
+    unittest.main()

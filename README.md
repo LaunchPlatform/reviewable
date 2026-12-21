@@ -131,12 +131,15 @@ the build. Close the previous preview first. The command fetches the PR head
 or remote branch from `github.com` (or `origin` if absent), stashes staged,
 unstaged and untracked changes, then checks out the commit detached and
 runs the fast build. Ignored caches and local branch tips stay in place.
-Without arguments it refreshes the current branch or the last detached
-preview. To recover edits, switch back to the original branch and use
+Without arguments it follows the current branch's configured upstream,
+falls back to the same branch name, or refreshes the last detached preview.
+To recover edits, switch back to the original branch and use
 the printed `git stash apply --index` command.
 
 An amber PREVIEW badge at the bottom right identifies the target and short
-commit ID. Older builds get a click-through Windows overlay. The installer
+commit ID. PRs include a branch name when an authenticated GitHub CLI
+confirms it for the fetched commit. Older builds get a click-through
+Windows overlay. The installer
 keeps `preview.cmd` and `.reviewable-preview.py` local via Git's info/exclude
 so they survive switching branches. Run `python -I scripts/test_preview.py`
 to test switching against a disposable local remote.

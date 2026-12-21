@@ -1819,7 +1819,7 @@ impl super::ReviewApp {
         self.finish_frame_interactions(ui, hit.as_ref(), open_path.as_deref(), &mut cmds);
         if zen_fullscreen {
             let anchor = self.zen_fullscreen_anchor(area);
-            let chip = Self::paint_zen_fullscreen_chip(ui, anchor, &mut cmds);
+            let chip = self.paint_zen_fullscreen_chip(ui, anchor, &mut cmds);
             if let Some(progress) = self.active_background_progress() {
                 let above = Self::anchor_above_chip(anchor, chip);
                 events::overlay_progress(ui, above, &progress, &mut cmds);
@@ -5043,6 +5043,7 @@ mod worker_progress_and_repaint_tests {
     #[test]
     fn zen_fullscreen_shows_floating_progress_overlay_without_shifting_viewport() {
         let (_dir, mut app) = app_with_file_session("ui-zen-fs-overlay");
+        app.preview = Some("PR #123 · abc12345".to_owned());
         app.progress_show_delay = Duration::ZERO;
         app.nav_mode = NavMode::Zen;
         app.zen_fullscreen = ZenFullscreen::Active;
@@ -5092,6 +5093,11 @@ mod worker_progress_and_repaint_tests {
             .find(|(text, _)| text == "Cancel")
             .map(|(_, rect)| *rect)
             .expect("Zen Fullscreen analysis overlay must expose Cancel");
+        let (_, badge) = overlay_items
+            .iter()
+            .find(|(text, _)| text == "PREVIEW  PR #123 · abc12345")
+            .expect("Zen Fullscreen keeps the preview visible");
+        assert!(badge.top() > cancel_rect.bottom());
 
         // Clicking Cancel in the floating overlay aborts analysis and keeps viewport steady.
         let click_events = vec![
