@@ -1,5 +1,7 @@
 //! Parsed GitHub text shared by pull requests and review comments.
-use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd};
+mod flowchart;
+pub(crate) use flowchart::{Flowchart, LABEL_SIZE};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::sync::Arc;
 
 #[derive(Default, Debug, PartialEq)]
@@ -8,6 +10,7 @@ pub(crate) struct Markdown(pub(crate) Vec<Block>);
 #[derive(Debug, PartialEq)]
 pub(crate) enum Block {
     Line(Cell),
+    Flowchart(Box<Flowchart>),
     Table(Vec<Alignment>, Vec<Vec<Cell>>),
     Plain(String),
 }
@@ -60,6 +63,8 @@ impl Markdown {
         let mut row = Vec::new();
         let mut header = false;
         let mut cell = Cell::default();
+        let mut mermaid = false;
+        let mut diagram_budget = 8;
         let mut strike = false;
         let (mut strong, mut emphasis, mut heading, mut code) = (false, false, false, false);
         let mut destination: Option<Arc<str>> = None;
@@ -101,7 +106,12 @@ impl Markdown {
                 Event::End(TagEnd::Strong) => strong = false,
                 Event::Start(Tag::Emphasis) => emphasis = true,
                 Event::End(TagEnd::Emphasis) => emphasis = false,
-                Event::Start(Tag::CodeBlock(_)) => code = true,
+                Event::Start(Tag::CodeBlock(kind)) => {
+                    code = true;
+                    mermaid = diagram_budget > 0
+                        && cell.spans.is_empty()
+                        && matches!(kind, CodeBlockKind::Fenced(info) if info.split_whitespace().next().is_some_and(|s| s.eq_ignore_ascii_case("mermaid")));
+                }
                 Event::Start(Tag::Link { dest_url, .. }) => {
                     destination = (dest_url.starts_with("https://")
                         || dest_url.starts_with("http://"))
@@ -128,6 +138,14 @@ impl Markdown {
                 | Event::End(
                     TagEnd::Heading(_) | TagEnd::Paragraph | TagEnd::Item | TagEnd::CodeBlock,
                 ) => {
+                    if std::mem::take(&mut mermaid) {
+                        diagram_budget -= 1;
+                        let source = cell.spans.iter().map(|s| s.text.as_str()).collect();
+                        if let Some(chart) = Flowchart::parse(source) {
+                            blocks.push(Block::Flowchart(Box::new(chart)));
+                            cell = Cell::default();
+                        }
+                    }
                     if !cell.spans.is_empty() {
                         blocks.push(Block::Line(std::mem::take(&mut cell)));
                     }

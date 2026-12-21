@@ -1,0 +1,86 @@
+//! Prepare a bounded subset of Mermaid on the Markdown worker.
+use egui_mermaid::layout::{self, Diagram, Flow};
+use regex::Regex;
+use std::{cell::RefCell, sync::LazyLock};
+
+#[derive(Debug)]
+pub(crate) struct Flowchart {
+    pub(crate) source: String,
+    pub(crate) flow: Flow,
+}
+
+impl PartialEq for Flowchart {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source
+    }
+}
+
+pub(crate) const LABEL_SIZE: f32 = 13.;
+
+impl Flowchart {
+    pub(super) fn parse(source: String) -> Option<Self> {
+        // The upstream parser silently ignores unknown statements. Only pass it
+        // complete chains we can paint, bounding layout before graph expansion.
+        static CHAIN: LazyLock<Regex> = LazyLock::new(|| {
+            let node = r"[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*(?:\[[^\[\]]+\]|\([^()]+\)|\{[^{}]+\})?";
+            Regex::new(&format!(r"^{node}(?:\s*-->\s*(?:\|[^|]+\|\s*)?{node})+$"))
+                .expect("valid Mermaid chain expression")
+        });
+        if source.len() > 8192 {
+            return None;
+        }
+        let mut lines = source
+            .split(['\n', ';'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with("%%"));
+        let header = lines.next()?;
+        let mut words = header.split_whitespace();
+        if !matches!(words.next(), Some("flowchart" | "graph"))
+            || !matches!(words.next(), Some("LR" | "RL" | "TD" | "TB" | "BT"))
+            || words.next().is_some()
+        {
+            return None;
+        }
+        let mut input = header.to_owned();
+        let mut edges = 0;
+        for line in lines {
+            edges += line.matches("-->").count();
+            if edges > 32 || line.contains("%%") || !CHAIN.is_match(line) {
+                return None;
+            }
+            input.push('\n');
+            input.push_str(line);
+        }
+        if edges == 0 {
+            return None;
+        }
+
+        let fonts = RefCell::new(egui::epaint::text::Fonts::new(
+            Default::default(),
+            Default::default(),
+        ));
+        let measure = |label: &str| {
+            let size = fonts
+                .borrow_mut()
+                .with_pixels_per_point(1.)
+                .layout_no_wrap(
+                    label.to_owned(),
+                    egui::FontId::proportional(LABEL_SIZE),
+                    egui::Color32::WHITE,
+                )
+                .size();
+            (size.x, size.y)
+        };
+        let Diagram::Flow(flow) = layout::parse(&input, &measure) else {
+            return None;
+        };
+        (flow.edges.len() == edges
+            && flow.nodes.iter().all(|n| {
+                matches!(
+                    n.shape,
+                    layout::Shape::Rect | layout::Shape::Round | layout::Shape::Diamond
+                )
+            }))
+        .then_some(Self { source, flow })
+    }
+}

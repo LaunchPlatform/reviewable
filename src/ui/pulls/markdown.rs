@@ -1,4 +1,5 @@
 //! Render worker-parsed Markdown. Only overview images enter the consent flow.
+mod flowchart;
 use super::images::{Images, Source};
 use crate::shell::markdown::{Block, Cell, Markdown as Document, Span, Style};
 use egui::{RichText, Ui};
@@ -43,6 +44,7 @@ impl Document {
                     ui.weak("Large table shown as plain text.");
                     ui.monospace(source);
                 }
+                Block::Flowchart(chart) => flowchart::show(ui, chart),
                 Block::Line(cell) => show_cell(ui, cell, images, egui::Align::Min),
                 Block::Table(columns, rows) => {
                     let gap = ui.spacing().item_spacing.x;
@@ -166,6 +168,50 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsupported_mermaid_and_non_mermaid_fences_preserve_the_code() {
+        for (language, source) in [
+            ("text", "flowchart LR\nA --> B"),
+            ("", "graph TD\nA --> B"),
+            ("mermaid", "sequenceDiagram\nA->>B: Hello"),
+            ("mermaid", "flowchart LR\nA -->"),
+            (
+                "mermaid",
+                "flowchart LR\nA --> B\nsubgraph lost\nC --> D\nend",
+            ),
+            ("mermaid", &format!("graph TD\n{}", "A --> B\n".repeat(500))),
+        ] {
+            let doc = Document::parse(&format!("```{language}\n{source}\n```"));
+            let [Block::Line(cell)] = doc.0.as_slice() else {
+                panic!("expected the entire code block for {language}");
+            };
+            assert!(cell.spans.iter().all(|s| s.style == Style::Code));
+            let text: String = cell.spans.iter().map(|s| s.text.as_str()).collect();
+            assert_eq!(text, format!("{source}\n"));
+        }
+    }
+    #[test]
+    fn mermaid_flowchart_paints_labels_left_to_right_instead_of_source() {
+        let doc = Markdown::parse(
+            "```mermaid\nflowchart LR\n  A[Select file] --> B[Read pinned local Git blobs]\n```",
+        );
+        let output = egui::Context::default().run_ui(Default::default(), |ui| {
+            doc.show(ui, &Images::default());
+        });
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) => Some((t.galley.text(), t.pos.x)),
+                _ => None,
+            })
+            .collect();
+        let valid = matches!(labels.as_slice(), [("Select file", a), ("Read pinned local Git blobs", b)] if a < b);
+        let actual = format!("{labels:?}");
+        output.drop_without_applying_deltas();
+        assert!(valid, "{actual}");
+    }
 
     #[test]
     fn sparse_tables_fall_back_to_plain_text() {

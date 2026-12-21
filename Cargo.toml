@@ -96,6 +96,8 @@ required-features = ["storybook"]
 [dependencies]
 eframe = "0.37"
 egui = "0.37"
+egui-mermaid = { version = "=0.1.6", default-features = false }
+regex = "1"
 # gitoxide reads the repo. The system git binary is only the fallback.
 # basic = blob diff, revision (merge-base), and the index. No libgit2.
 # sha1 is required: with default features off, gix does not select a hash.
