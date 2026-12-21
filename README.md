@@ -105,6 +105,29 @@ Without devenv, a system install of Rust 1.99.1, a C compiler, and git is enough
 cargo run -- /path/to/repo
 ```
 
+## Rust type hover
+
+Trust a project only if you are comfortable running its language server. Reviewable
+uses rust-analyzer offline with build scripts and procedural macros disabled. In a
+trusted checkout that uses rustup and has a lockfile, prepare the toolchain and
+Cargo cache before opening the review.
+
+```sh
+rustup component add rust-analyzer rust-src
+cargo fetch --locked
+```
+
+For local reviews run those commands in the project. PR snapshots omit repository
+toolchain overrides. Check `rustup show active-toolchain` outside the checkout and
+install the components for that toolchain too if it differs. Fetch dependencies
+from a trusted checkout matching the reviewed revision.
+
+If `let mut event = None` shows **Type unavailable** while other variables work,
+check that the analyzer can see the standard library sources for `Option`. If only
+dependency methods fail, check the Cargo cache. Reopen the review after changing
+the setup so a fresh server loads it. **Retry** repeats a query on the existing
+server. On the original side of a diff, navigation uses syntax only.
+
 ## Checks
 
 ```bash
