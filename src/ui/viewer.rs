@@ -41,7 +41,7 @@ pub(super) struct MappedRows {
     pub(super) columns: u8,
 }
 
-/// A review note to place. The block sits under `end_line`.
+/// A review note to place. The block sits under `end_line`, or before all rows for file focus (0).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct LineAttachment {
     pub(super) side: u8,
@@ -75,7 +75,7 @@ pub(super) enum Strip {
         bookmarks: usize,
     },
     Block {
-        after_row: usize,
+        rows_before: usize,
         span: BlockSpan,
         key: u64,
     },
@@ -108,7 +108,7 @@ pub(super) struct LineSlots {
 pub(super) struct ReviewAnchor {
     pub(super) strip_index: usize,
     pub(super) key: u64,
-    pub(super) row: usize,
+    pub(super) rows_before: usize,
     pub(super) span: BlockSpan,
 }
 
@@ -268,47 +268,58 @@ pub(super) fn layout_rows(
         gutter: Vec::new(),
         fold: None,
     });
+    let mut leading = Vec::new();
     for comment in attachments {
-        if let Some(row) = find_row(mapped, comment) {
-            slots[row].below.push(BlockSpec {
-                order: comment.order,
-                key: comment.key,
-                span: span_for(mapped, comment),
-                height: block_height(comment),
-            });
-        }
-    }
-    for slot in &mut slots {
-        slot.below.sort_by_key(|block| block.order);
+        let blocks = if comment.end_line == 0 {
+            &mut leading
+        } else if let Some(row) = find_row(mapped, comment) {
+            &mut slots[row].below
+        } else {
+            continue;
+        };
+        blocks.push(BlockSpec {
+            order: comment.order,
+            key: comment.key,
+            span: span_for(mapped, comment),
+            height: block_height(comment),
+        });
     }
     let mut strips = Vec::new();
     let mut review_anchors = Vec::new();
     let mut y = 0.0;
-    for (row, slot) in slots.iter().enumerate() {
-        let height = row_height(row);
-        strips.push(PlacedStrip {
-            strip: Strip::Code {
-                row,
-                folded: slot.fold.is_some(),
-                bookmarks: slot.gutter.len(),
-            },
-            y,
-            height,
-        });
-        y += height;
-        for block in &slot.below {
+    let groups = std::iter::once(None).chain(slots.iter_mut().map(Some));
+    for (rows_before, slot) in groups.enumerate() {
+        let blocks = if let Some(slot) = slot {
+            let row = rows_before - 1;
+            let height = row_height(row);
+            strips.push(PlacedStrip {
+                strip: Strip::Code {
+                    row,
+                    folded: slot.fold.is_some(),
+                    bookmarks: slot.gutter.len(),
+                },
+                y,
+                height,
+            });
+            y += height;
+            &mut slot.below
+        } else {
+            &mut leading
+        };
+        blocks.sort_by_key(|block| block.order);
+        for block in blocks {
             if block.key != DRAFT_KEY {
                 review_anchors.push(ReviewAnchor {
                     strip_index: strips.len(),
                     key: block.key,
-                    row,
+                    rows_before,
                     span: block.span,
                 });
             }
             push_block(
                 &mut strips,
                 &mut y,
-                row,
+                rows_before,
                 block.span,
                 block.key,
                 block.height,
@@ -326,14 +337,14 @@ pub(super) fn layout_rows(
 fn push_block(
     strips: &mut Vec<PlacedStrip>,
     y: &mut f32,
-    after_row: usize,
+    rows_before: usize,
     span: BlockSpan,
     key: u64,
     height: f32,
 ) {
     strips.push(PlacedStrip {
         strip: Strip::Block {
-            after_row,
+            rows_before,
             span,
             key,
         },
@@ -375,7 +386,7 @@ fn pane_line(row: &CodeRow, side: u8) -> Option<u32> {
 }
 
 fn span_for(mapped: &MappedRows, note: &LineAttachment) -> BlockSpan {
-    if mapped.columns < 2 {
+    if note.end_line == 0 || mapped.columns < 2 {
         BlockSpan::Full
     } else {
         BlockSpan::Pane(note.side)
@@ -430,6 +441,35 @@ mod tests {
     }
 
     #[test]
+    fn file_discussion_precedes_code_and_line_one_in_both_views() {
+        use crate::shell::LineOrigin::{Base, Review};
+        for columns in [1, 2] {
+            let mut mapped = map_file(2);
+            mapped.columns = columns;
+            mapped.rows[0].side1 = Some(1);
+            mapped.rows[0].base_line = Some(1);
+            let notes = [
+                note(1, 1, 1, 1, Review),
+                note(2, 1, 0, 2, Review),
+                note(3, 0, 1, 3, Base),
+            ];
+            let layout = layout_document(&mapped, &notes, 18., |_| 900.);
+            assert_eq!(block_keys(&layout), [2, 1, 3]);
+            assert!(matches!(
+                layout.strips[0].strip,
+                Strip::Block {
+                    span: BlockSpan::Full,
+                    key: 2,
+                    ..
+                }
+            ));
+            assert!(matches!(layout.strips[1].strip, Strip::Code { row: 0, .. }));
+            assert_eq!(layout.strips[1].y, 900.);
+            assert_eq!(layout.review_anchors[0].strip_index, 0);
+        }
+    }
+
+    #[test]
     fn a_range_note_is_a_block_after_that_range() {
         let mapped = map_file(110);
         let notes = [note(7, 0, 101, 0, crate::shell::LineOrigin::Review)];
@@ -443,7 +483,7 @@ mod tests {
             matches!(
                 layout.strips[at + 1].strip,
                 Strip::Block {
-                    after_row: 100,
+                    rows_before: 101,
                     span: BlockSpan::Full,
                     key: 7,
                 }
@@ -483,8 +523,20 @@ mod tests {
         let earlier = layout.strip_for_key(2).expect("line 12");
         let later = layout.strip_for_key(1).expect("line 40");
         assert!(earlier.y < later.y);
-        assert!(matches!(earlier.strip, Strip::Block { after_row: 11, .. }));
-        assert!(matches!(later.strip, Strip::Block { after_row: 39, .. }));
+        assert!(matches!(
+            earlier.strip,
+            Strip::Block {
+                rows_before: 12,
+                ..
+            }
+        ));
+        assert!(matches!(
+            later.strip,
+            Strip::Block {
+                rows_before: 40,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -545,7 +597,7 @@ mod tests {
             super::ReviewAnchor {
                 strip_index: new_41 + 2,
                 key: 2,
-                row: new_41,
+                rows_before: new_41 + 1,
                 span: BlockSpan::Full
             }
         );
@@ -554,16 +606,16 @@ mod tests {
         assert!(matches!(
             gone.strip,
             Strip::Block {
-                after_row: row,
+                rows_before: row,
                 ..
-            } if row == new_41
+            } if row == 1 + new_41
         ));
         assert!(matches!(
             after.strip,
             Strip::Block {
-                after_row: row,
+                rows_before: row,
                 ..
-            } if row == new_42
+            } if row == 1 + new_42
         ));
         let gone_at = layout
             .strips
@@ -577,9 +629,9 @@ mod tests {
         assert!(matches!(
             layout.strip_for_key(1).expect("line 40").strip,
             Strip::Block {
-                after_row: row,
+                rows_before: row,
                 ..
-            } if row == new_40
+            } if row == 1 + new_40
         ));
     }
 
@@ -622,7 +674,7 @@ mod tests {
         assert!(matches!(
             layout.strip_for_key(1).expect("left").strip,
             Strip::Block {
-                after_row: 0,
+                rows_before: 1,
                 span: BlockSpan::Pane(0),
                 ..
             }
@@ -630,7 +682,7 @@ mod tests {
         assert!(matches!(
             layout.strip_for_key(2).expect("right").strip,
             Strip::Block {
-                after_row: 1,
+                rows_before: 2,
                 span: BlockSpan::Pane(1),
                 ..
             }

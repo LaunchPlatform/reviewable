@@ -360,7 +360,7 @@ fn paint_minimap_content(
         response.on_hover_text("Jump to review comment");
         if clicked && !decidedly_dragging {
             return Some(MinimapEvent::JumpToComment {
-                row: u32::try_from(anchor.row + 1).ok()?,
+                row: u32::try_from(anchor.rows_before.max(1)).ok()?,
                 key: anchor.key,
             });
         }
@@ -399,12 +399,15 @@ fn paint_comments<'a>(
     let bars = bar_rects(track.full, reveal, bar_count);
     let mut hit = None;
     for (anchor, slot) in slots {
-        let index = match anchor.span {
-            BlockSpan::Full => 0,
-            BlockSpan::Pane(side) => usize::from(side),
+        let rect = match anchor.span {
+            BlockSpan::Full => slot,
+            BlockSpan::Pane(side) => {
+                let Some(bar) = bars.get(usize::from(side)) else {
+                    continue;
+                };
+                slot.intersect(*bar)
+            }
         };
-        let Some(bar) = bars.get(index) else { continue };
-        let rect = slot.intersect(*bar);
         if rect.width() < 1. {
             continue;
         }
@@ -1348,6 +1351,15 @@ mod tests {
 
     #[test]
     fn file_comments_get_separate_clickable_slots_below_the_same_row() {
+        check_comment_slots(11);
+    }
+
+    #[test]
+    fn file_discussions_get_clickable_slots_before_the_first_row() {
+        check_comment_slots(0);
+    }
+
+    fn check_comment_slots(rows_before: usize) {
         use crate::ui::viewer::{BlockSpan, ReviewAnchor};
 
         let data = build_minimap(
@@ -1362,7 +1374,7 @@ mod tests {
         let comments = [0, 1].map(|key| ReviewAnchor {
             strip_index: 0,
             key,
-            row: 10,
+            rows_before,
             span: BlockSpan::Full,
         });
         let props = MinimapProps {
@@ -1406,10 +1418,17 @@ mod tests {
             .collect();
         output.drop_without_applying_deltas();
         assert_eq!(centers.len(), 2);
-        assert!(
-            centers[0].y > 2. + 11. * 0.84,
-            "first comment should follow the code row"
-        );
+        if rows_before == 0 {
+            assert!(
+                (centers[0].y - 7.).abs() < 0.01,
+                "first slot starts at the top of the rail"
+            );
+        } else {
+            assert!(
+                centers[0].y > 2. + 11. * 0.84,
+                "first comment should follow the code row"
+            );
+        }
         assert!(
             centers[1].y - centers[0].y >= 8.,
             "same-row threads must not overlap"
@@ -1418,7 +1437,10 @@ mod tests {
         for (key, center) in [0, 1].into_iter().zip(centers) {
             assert_eq!(
                 run_click(&props, screen, center),
-                Some(MinimapEvent::JumpToComment { row: 11, key })
+                Some(MinimapEvent::JumpToComment {
+                    row: u32::try_from(rows_before.max(1)).unwrap(),
+                    key
+                })
             );
         }
         assert_eq!(

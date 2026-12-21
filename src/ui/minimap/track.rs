@@ -37,7 +37,7 @@ impl<'a> Track<'a> {
     }
 
     fn boundary(self, anchor: &ReviewAnchor) -> f32 {
-        rows_f32(anchor.row + 1) / rows_f32(self.rows)
+        rows_f32(anchor.rows_before) / rows_f32(self.rows.max(1))
     }
 
     fn offset(self, index: usize) -> f32 {
@@ -101,7 +101,9 @@ impl<'a> Track<'a> {
         let mut result = Vec::with_capacity(laid.len());
         for item in laid {
             let hunk = &hunks[item.hunk_index];
-            let first = self.comments.partition_point(|a| a.row < hunk.start_row);
+            let first = self
+                .comments
+                .partition_point(|a| a.rows_before <= hunk.start_row);
             let end = hunk.start_row + hunk.row_span.max(1);
             let mut top = item.top;
             let cut = |a: &ReviewAnchor| self.code.top() + self.boundary(a) * self.code.height();
@@ -119,7 +121,7 @@ impl<'a> Track<'a> {
                         ..item
                     });
                 }
-                if bottom >= item.bottom || next.is_none_or(|a| a.row + 1 >= end) {
+                if bottom >= item.bottom || next.is_none_or(|a| a.rows_before >= end) {
                     break;
                 }
                 top = bottom;

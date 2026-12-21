@@ -378,7 +378,7 @@ fn visible_strips(
 fn strip_sort_key(strip: crate::ui::viewer::Strip) -> (usize, u8) {
     match strip {
         crate::ui::viewer::Strip::Code { row, .. } => (row.saturating_add(1), 0),
-        crate::ui::viewer::Strip::Block { after_row, .. } => (after_row.saturating_add(1), 1),
+        crate::ui::viewer::Strip::Block { rows_before, .. } => (rows_before, 1),
     }
 }
 
@@ -431,7 +431,7 @@ pub(super) fn code_row_fraction_at_y(
             let within = ((y - placed.y) / placed.height.max(1.0)).clamp(0.0, 1.0);
             rows_f32(row) + within
         }
-        crate::ui::viewer::Strip::Block { after_row, .. } => rows_f32(after_row.saturating_add(1)),
+        crate::ui::viewer::Strip::Block { rows_before, .. } => rows_f32(rows_before),
     };
     (row_pos / rows_f32(total_rows).max(1.0)).clamp(0.0, 1.0)
 }

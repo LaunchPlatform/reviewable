@@ -4202,6 +4202,15 @@ fn narrow_diff_never_drops_a_rail_mid_move() {
 
 #[test]
 fn long_review_threads_expand_in_the_document_and_reflow_on_resize() {
+    check_long_thread(1);
+}
+
+#[test]
+fn long_file_discussion_scrolls_and_reflows_before_code() {
+    check_long_thread(0);
+}
+
+fn check_long_thread(line: u32) {
     let mut app = crate::ui::ReviewApp::new(None);
     let path = "src/lib.rs";
     app.session = Some(crate::ui::fixtures::file_session(
@@ -4211,10 +4220,14 @@ fn long_review_threads_expand_in_the_document_and_reflow_on_resize() {
         "first\nsecond\n",
     ));
     let body = "A long review line that wraps several times in a narrow pane. ".repeat(3);
-    app.comments
-        .push(crate::ui::fixtures::note(path, 1, 1, &body.repeat(15)));
+    app.comments.push(crate::ui::fixtures::note(
+        path,
+        line,
+        line,
+        &body.repeat(15),
+    ));
     let code = format!("```rust\n{}```", "another line\n".repeat(32));
-    let mut reply = crate::ui::fixtures::note(path, 1, 1, &code);
+    let mut reply = crate::ui::fixtures::note(path, line, line, &code);
     reply.reply_to = Some(0);
     app.comments.push(reply);
     for comment in &mut app.comments {
@@ -4229,7 +4242,7 @@ fn long_review_threads_expand_in_the_document_and_reflow_on_resize() {
         let _ = paint_center_cmds(&mut app, &ctx, screen, vec![], time);
         let layout = &app.code.viewer_layout.as_ref().unwrap().layout;
         let card = layout.strip_for_key(0).unwrap();
-        let next = super::document::find_code_strip(layout, 1).unwrap();
+        let next = super::document::find_code_strip(layout, crate::idx(line)).unwrap();
         assert!((next.y - card.y - card.height).abs() < 1.);
         card.height
     };

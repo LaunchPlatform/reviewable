@@ -870,15 +870,24 @@ const DETAILS: &str = "query($owner:String!,$name:String!,$number:Int!){
         }}}}}}
       }}}";
 
+fn discussion_path<'a>(thread: &'a Value, changes: &'a Changes) -> Option<&'a str> {
+    let path = thread["path"].as_str()?;
+    Some(if thread["subjectType"] == "FILE" {
+        super::file_comment::current_path(path, changes)
+    } else {
+        path
+    })
+}
+
 // File-level threads need no line anchor. GitHub's total also includes replies
 // beyond the first page we render inline.
-fn comment_counts(pr: &Value) -> std::collections::HashMap<String, usize> {
+fn comment_counts(pr: &Value, changes: &Changes) -> std::collections::HashMap<String, usize> {
     let mut counts = std::collections::HashMap::new();
     for thread in items(&pr["reviewThreads"]["nodes"]) {
-        if thread["isOutdated"] == true {
+        if thread["isOutdated"] == true && thread["subjectType"] != "FILE" {
             continue;
         }
-        if let Some(path) = thread["path"].as_str() {
+        if let Some(path) = discussion_path(thread, changes) {
             *counts.entry(path.to_owned()).or_default() += count(&thread["comments"]);
         }
     }
@@ -886,7 +895,12 @@ fn comment_counts(pr: &Value) -> std::collections::HashMap<String, usize> {
 }
 
 // Thread coordinates are valid only for the current PR comparison.
-pub(super) fn inline_comments(pr: &Value) -> Vec<(String, crate::shell::ReviewComment)> {
+pub(super) fn inline_comments(
+    pr: &Value,
+    repo: &str,
+    changes: &Changes,
+    cancel: &AtomicBool,
+) -> Vec<(String, crate::shell::ReviewComment)> {
     use crate::shell::{LineOrigin, ReviewDraft};
     let mut comments = Vec::new();
     let line = |v: &Value| {
@@ -895,10 +909,13 @@ pub(super) fn inline_comments(pr: &Value) -> Vec<(String, crate::shell::ReviewCo
             .filter(|n| *n > 0)
     };
     for thread in items(&pr["reviewThreads"]["nodes"]) {
-        let Some(path) = thread["path"].as_str() else {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let Some(path) = discussion_path(thread, changes) else {
             continue;
         };
-        if thread["isOutdated"] == true {
+        if thread["isOutdated"] == true && thread["subjectType"] != "FILE" {
             continue;
         }
         let anchor = (thread["subjectType"] == "FILE")
@@ -907,11 +924,15 @@ pub(super) fn inline_comments(pr: &Value) -> Vec<(String, crate::shell::ReviewCo
                     thread["comments"]["nodes"][0]["body"].as_str()?,
                     path,
                     pr,
+                    repo,
+                    changes,
                 )
             })
             .flatten();
         let (origin, start, end) = if let Some(a) = &anchor {
             (a.origin, a.start, a.end)
+        } else if thread["subjectType"] == "FILE" {
+            (LineOrigin::Review, 0, 0)
         } else {
             let Some(end) = line(&thread["line"]) else {
                 continue;
@@ -939,11 +960,15 @@ pub(super) fn inline_comments(pr: &Value) -> Vec<(String, crate::shell::ReviewCo
             let mut comment = draft.pending();
             comment.edit_id = (node["viewerCanUpdate"] == true).then(|| id.to_owned());
             comment.last_edited_at = node["lastEditedAt"].as_str().map(str::to_owned);
+            if end == 0 && (anchor.is_some() || thread["isOutdated"] == true) {
+                comment.subject = crate::shell::ReviewSubject::OutdatedFile;
+            }
             comment.delete_id = (node["viewerCanDelete"] == true).then(|| id.to_owned());
             comment.time = review_time(&node["createdAt"], &node["url"]);
             comment.author = format!("@{}", node["author"]["login"].as_str().unwrap_or("ghost"));
             comment.body = string(&node["body"]);
             if draft.reply_to.is_none()
+                && end != 0
                 && let Some(a) = &anchor
             {
                 comment.github_body = Some(std::mem::replace(&mut comment.body, a.text.to_owned()));
@@ -1108,23 +1133,49 @@ fn details(
     }
     let rollup = &v["latest"]["nodes"][0]["commit"]["statusCheckRollup"];
     let mut ranges = super::ranges::Load::default();
+    let changes = match cached {
+        Some(diff)
+            if diff.head == current.head
+                && diff.base == current.base_oid
+                && !diff.base.is_empty() =>
+        {
+            diff.changes
+        }
+        _ => {
+            drop(metadata);
+            let compare = || checkout.changes(repo, &(&current).into(), None, cancel);
+            Arc::new(if current.status.is_open() {
+                let (changes, load) = with_download(
+                    api,
+                    repo,
+                    current.number,
+                    Arc::clone(&checkout.parent),
+                    compare,
+                )?;
+                ranges = load;
+                changes
+            } else {
+                compare()?
+            })
+        }
+    };
     let details = Details {
         methods: merge_methods(&v["repository"]),
         source: source(v),
         deletable: manual_cleanup(api, repo, &current, cancel),
-        review: super::reviews::load(api, repo, v, cancel)?,
+        review: super::reviews::load(api, repo, v, cancel, Some(&changes))?,
         viewer_handle: page.data["data"]["viewer"]["login"]
             .as_str()
             .filter(|login| !login.is_empty())
             .map(|login| format!("@{login}")),
-        inline: Some(inline_comments(v)),
+        inline: Some(inline_comments(v, repo, &changes, cancel)),
         avatars: avatars(v)
             .into_iter()
             .chain(avatar_url(&page.data["data"]["viewer"]).map(|url| (String::new(), url)))
             .collect(),
         body: Markdown::parse(&string(&v["body"])),
         created: review_time(&v["createdAt"], &v["url"]),
-        comment_counts: comment_counts(v),
+        comment_counts: comment_counts(v, &changes),
         labels: items(&v["labels"]["nodes"])
             .map(|label| string(&label["name"]))
             .collect(),
@@ -1146,32 +1197,7 @@ fn details(
             .map(|r| (string(&r["author"]["login"]), string(&r["state"])))
             .collect(),
         conflict: v["mergeable"] == "CONFLICTING",
-        changes: match cached {
-            Some(diff)
-                if diff.head == current.head
-                    && diff.base == current.base_oid
-                    && !diff.base.is_empty() =>
-            {
-                diff.changes
-            }
-            _ => {
-                drop(metadata);
-                let compare = || checkout.changes(repo, &(&current).into(), None, cancel);
-                Arc::new(if current.status.is_open() {
-                    let (changes, load) = with_download(
-                        api,
-                        repo,
-                        current.number,
-                        Arc::clone(&checkout.parent),
-                        compare,
-                    )?;
-                    ranges = load;
-                    changes
-                } else {
-                    compare()?
-                })
-            }
-        },
+        changes,
         ranges,
     };
     Ok(Response::Details(Box::new(current), Box::new(details)))
@@ -1891,6 +1917,78 @@ mod tests {
     }
 
     #[test]
+    fn file_discussion_follows_pinned_source_across_a_rename() {
+        use crate::shell::LineOrigin;
+        let (_dir, changes) = local_comparison();
+        let head = "a".repeat(40);
+        let base = "b".repeat(40);
+        for (side, path, rev, code, origin) in [
+            ("Original", "old.rs", &base, "before", LineOrigin::Base),
+            ("Current", "changed.rs", &head, "after", LineOrigin::Review),
+        ] {
+            let body = format!(
+                "test\n\n<!-- reviewable-range-v1 {head} {base} {side} 1 2 changed.rs -->\n[{side} L1-L2](https://github.com/org/main/blob/{rev}/{path}#L1-L2)\n\n    context\n    {code}\n\n_[Reviewable](https://github.com/LaunchPlatform/reviewable) used a file comment as a [temporary workaround](https://github.com/LaunchPlatform/reviewable/issues/140) for lines outside the diff._"
+            );
+            let pr = serde_json::json!({"headRefOid":changes.revisions.head,"baseRefOid":changes.revisions.base,
+                "reviewThreads":{"nodes":[{"path":"changed.rs","subjectType":"FILE","line":1,"diffSide":"RIGHT",
+                "comments":{"nodes":[{"id":"a","body":body},{"id":"b","body":"abc"}]}}]}});
+            let comments =
+                super::inline_comments(&pr, "Org/Main", &changes, &super::AtomicBool::default());
+            let root = &comments[0].1;
+            assert_eq!((root.start_line, root.end_line, root.lines), (2, 3, origin));
+            assert_eq!(root.body, "test");
+            assert_eq!(root.github_body.as_ref(), Some(&body));
+            assert_eq!(comments[1].1.reply_to, Some(0));
+            assert_eq!(comments[1].1.end_line, 3);
+            let mut edited = pr.clone();
+            for (replacement, expected) in [
+                (
+                    body.replace(code, "missing"),
+                    crate::shell::ReviewSubject::OutdatedFile,
+                ),
+                (
+                    body.replace("https://github.com/org", "https://example.org/org"),
+                    crate::shell::ReviewSubject::File,
+                ),
+                (
+                    body.replace("    context", "context"),
+                    crate::shell::ReviewSubject::File,
+                ),
+            ] {
+                edited["reviewThreads"]["nodes"][0]["comments"]["nodes"][0]["body"] =
+                    serde_json::json!(replacement);
+                let comments = super::inline_comments(
+                    &edited,
+                    "org/main",
+                    &changes,
+                    &super::AtomicBool::default(),
+                );
+                assert_eq!(comments[0].1.subject, expected);
+                assert_eq!(comments[0].1.body, replacement);
+                assert_eq!(comments[0].1.end_line, 0);
+                assert_eq!(comments[1].1.reply_to, Some(0));
+            }
+            // GitHub can retain the old thread path after a rename.
+            let mut renamed = pr;
+            let thread = &mut renamed["reviewThreads"]["nodes"][0];
+            thread["path"] = serde_json::json!("old.rs");
+            thread["isOutdated"] = serde_json::json!(true);
+            thread["comments"]["totalCount"] = serde_json::json!(2);
+            thread["comments"]["nodes"][0]["body"] =
+                serde_json::json!(body.replace("changed.rs", "old.rs"));
+            let comments = super::inline_comments(
+                &renamed,
+                "org/main",
+                &changes,
+                &super::AtomicBool::default(),
+            );
+            assert_eq!(comments[0].1.path, "changed.rs");
+            assert_eq!(comments[0].1.end_line, 3);
+            assert_eq!(super::comment_counts(&renamed, &changes)["changed.rs"], 2);
+        }
+    }
+
+    #[test]
     fn overview_prepares_full_file_while_review_refresh_is_pending() {
         use super::Repositories;
         use crate::ui::pulls::{Event, State};
@@ -2454,7 +2552,7 @@ fn inline_threads_keep_the_root_and_skip_outdated_ranges() {
             {"id":"b","author":{"login":"alex"},"body":"Because.","createdAt":"2026-02-03T14:15:16Z","url":"https://github.com/o/r/pull/1#discussion_r2"}]}},
         {"path":"f","line":9,"isOutdated":true,"diffSide":"RIGHT","comments":{"nodes":[{"id":"c"}]}}
     ]}});
-    let comments = inline_comments(&pr);
+    let comments = inline_comments(&pr, "org/main", &Changes::default(), &AtomicBool::default());
     assert_eq!(comments.len(), 2);
     let reply = &comments[1].1;
     assert_eq!(reply.reply_to, Some(0));
@@ -2489,7 +2587,7 @@ fn file_counts_include_native_file_threads_and_all_replies() {
         {"path":"b","isOutdated":true,"comments":{"totalCount":9}}
     ]}});
     assert_eq!(
-        comment_counts(&pr),
+        comment_counts(&pr, &Changes::default()),
         std::collections::HashMap::from([("a".into(), 105), ("b".into(), 1)])
     );
 }
@@ -2503,7 +2601,7 @@ fn inline_thread_renders_markdown_and_preserves_github_source() {
             {"id":"root","body":source},{"id":"reply","body":reply}
         ]}}
     ]}});
-    let comments = inline_comments(&pr)
+    let comments = inline_comments(&pr, "org/main", &Changes::default(), &AtomicBool::default())
         .into_iter()
         .map(|(_, c)| c)
         .collect::<Vec<_>>();
@@ -2576,4 +2674,22 @@ fn inline_thread_renders_markdown_and_preserves_github_source() {
     paint(vec![button(true)]);
     let click = paint(vec![button(false)]);
     assert!(click.platform_output.commands.iter().any(|cmd| matches!(cmd, egui::OutputCommand::OpenUrl(link) if link.url == "https://example.org/guide")));
+}
+
+#[test]
+fn file_discussions_ignore_placeholder_lines_and_keep_replies() {
+    for placeholder in [Some(1), None] {
+        let pr = serde_json::json!({"reviewThreads":{"nodes":[
+            {"path":"f","subjectType":"FILE","line":placeholder,"diffSide":"RIGHT",
+             "comments":{"nodes":[{"id":"a","body":"**note**"},{"id":"b","body":"reply"}]}},
+            {"path":"f","subjectType":"LINE","line":1,"diffSide":"RIGHT","comments":{"nodes":[{"id":"c"}]}}
+        ]}});
+        let comments =
+            inline_comments(&pr, "org/main", &Changes::default(), &AtomicBool::default());
+        assert_eq!(comments.len(), 3);
+        assert_eq!(comments[0].1.end_line, 0);
+        assert_eq!(comments[0].1.body, "**note**");
+        assert_eq!(comments[1].1.reply_to, Some(0));
+        assert_eq!(comments[2].1.end_line, 1);
+    }
 }
