@@ -40,6 +40,10 @@ For local logs, privacy rules and offline GitHub failure triage, see [docs/diagn
 2. Before changing production code, add a regression test and run it. Confirm it fails for the reported reason. Assert the exact observable result and rule out plausible wrong results, such as a call pointing back to its caller.
 3. Fix the underlying behavior, rerun the unchanged test and keep it in the normal suite. Check nearby cases that share the same failure mechanism. When the original example is available, verify it too and report what failed before and passed afterward.
 
+## Screenshots
+
+Treat screenshot requests, including before-and-after comparisons, as requests for the user to review the images in chat. Save them outside the Git worktree and share them here. Only add screenshots to the repository when the user explicitly requests that, for example as demo or documentation assets. A request to open a PR does not authorize committing screenshots or publishing them in the PR.
+
 ## Before handing work back
 
 - If you have an open PR and the user asks for changes, fetch `origin/master`, rebase the PR branch onto the latest `origin/master`, and push with `--force-with-lease` before asking the user to review again.
