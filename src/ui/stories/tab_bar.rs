@@ -85,6 +85,35 @@ impl Fixture {
             TabBarEvent::Later(index) => drop(self.strip.select_later(index)),
             TabBarEvent::Select(index) => drop(self.strip.select(index)),
             TabBarEvent::Close(index) => drop(self.strip.close(index)),
+            TabBarEvent::Menu(id, action) => {
+                use crate::ui::tab_bar::TabAction;
+                let Some(i) = self.strip.tabs().iter().position(|t| t.id == id) else {
+                    return;
+                };
+                let view = self.strip.tabs()[i].view.clone();
+                match action {
+                    TabAction::OpenPull => {
+                        if let Some(page) = view.kind.workspace() {
+                            let _ = self.strip.select(i);
+                            self.strip.record_jump(page.snapshot());
+                        }
+                    }
+                    TabAction::OpenPullNewTab => {
+                        if let Some(page) = view.kind.workspace() {
+                            self.strip.open_new(page.snapshot());
+                        }
+                    }
+                    TabAction::Duplicate => self.strip.open_new(view),
+                    TabAction::Close => drop(self.strip.close(i)),
+                    TabAction::CloseOthers | TabAction::CloseRight => {
+                        for j in (0..self.strip.tabs().len()).rev() {
+                            if j > i || (j < i && action == TabAction::CloseOthers) {
+                                let _ = self.strip.close(j);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -654,6 +654,54 @@ mod tests {
     }
 
     #[test]
+    fn tab_menu_preserves_review_history_and_ignores_closed_targets() {
+        use crate::shell::{InternalPage, ViewKind};
+        use crate::ui::{Cmd, tab_bar::TabAction};
+        let mut app = ReviewApp::new(None);
+        set_tabs(&mut app, &["a.rs", "view.rs", "b.rs"], 1);
+        let mut review = crate::ui::pulls::State::sample();
+        review.handle(
+            crate::ui::pulls::Event::Browse(
+                crate::shell::PullFile {
+                    path: "view.rs".into(),
+                    line: 10,
+                    span: None,
+                },
+                false,
+            ),
+            &egui::Context::default(),
+            std::path::Path::new("."),
+        );
+        app.tabs.active_mut().view = review.snapshot().unwrap();
+        let id = app.tabs.active().id;
+        let _ = app.tabs.select(0);
+        app.apply(Cmd::TabMenu(id, TabAction::OpenPull));
+        assert_eq!(app.tabs.active().id, id);
+        assert_eq!(app.internal_page(), Some(InternalPage::PullRequest(248)));
+        let overview = app.tabs.active().view.pull.as_ref().unwrap();
+        assert_eq!(overview.repository, "acme/reviewable");
+        assert!(overview.file.is_none());
+        app.apply(Cmd::Back);
+        assert_eq!(app.tabs.active().view.path, "view.rs");
+        app.apply(Cmd::TabMenu(id, TabAction::Duplicate));
+        assert_ne!(app.tabs.active().id, id);
+        assert!(!app.tabs.can_back());
+        assert_eq!(app.tabs.active().view.kind, ViewKind::PullDiff(248));
+        app.apply(Cmd::TabMenu(id, TabAction::OpenPullNewTab));
+        assert_eq!(app.internal_page(), Some(InternalPage::PullRequest(248)));
+        assert_eq!(app.tabs.tabs()[1].view.line, 10);
+        assert!(!app.tabs.can_back());
+        app.apply(Cmd::TabMenu(id, TabAction::CloseRight));
+        assert_eq!(tab_paths(&app), ["a.rs", "view.rs"]);
+        let old = app.tabs.tabs()[0].id;
+        app.apply(Cmd::TabMenu(id, TabAction::CloseOthers));
+        app.apply(Cmd::TabMenu(old, TabAction::Duplicate));
+        app.apply(Cmd::TabMenu(id, TabAction::Close));
+        assert_eq!(tab_paths(&app), ["view.rs"]);
+        assert_eq!(app.selections.len(), 1);
+    }
+
+    #[test]
     fn palette_close_commands_drop_the_tabs_they_name() {
         use crate::ui::Cmd;
         use crate::ui::command_panel::CommandId;
@@ -690,6 +738,21 @@ mod tests {
         app.apply(Cmd::Palette(CommandId::CloseOtherTabs));
         app.apply(Cmd::Palette(CommandId::CloseTabsToTheRight));
         assert_eq!(tab_paths(&app), ["a.rs"]);
+    }
+
+    #[test]
+    fn tab_menu_close_survives_pending_load_rollback() {
+        let mut app = ReviewApp::new(None);
+        set_tabs(&mut app, &["a.rs", "b.rs", "c.rs"], 0);
+        hold_rollback(&mut app);
+        let id = app.tabs.tabs()[1].id;
+        app.apply(crate::ui::Cmd::TabMenu(
+            id,
+            crate::ui::tab_bar::TabAction::Close,
+        ));
+        app.rollback_pending_tabs();
+        assert_eq!(tab_paths(&app), ["a.rs", "c.rs"]);
+        assert_eq!(app.selections.len(), 2);
     }
 
     #[test]
