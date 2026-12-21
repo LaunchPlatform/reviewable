@@ -569,12 +569,30 @@ mod tests {
             base: "release/2026".into(),
             ..Default::default()
         };
-        assert!(pull.matches("review-timestamps"));
-        assert!(pull.matches("CODEX/review-timestamps @fang #145"));
-        assert!(pull.matches("release/2026 review-timestamps"));
-        assert!(!pull.matches("@codex"));
-        assert!(!pull.matches("#2026"));
-        assert!(!pull.matches("review-timestamps missing"));
+        let other = super::Pull {
+            number: 146,
+            branch: "codex/review-comments".into(),
+            base: "release/2026".into(),
+            ..Default::default()
+        };
+        let mut state = State {
+            list: vec![other, pull],
+            ..Default::default()
+        };
+        let mut results = |query: &str| {
+            state.set_filter(query.into());
+            state
+                .filtered_pulls()
+                .map(|(index, pr)| (index, pr.number))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(results("review-timestamps"), [(1, 145)]);
+        assert_eq!(results("CODEX/review-timestamps @fang #145"), [(1, 145)]);
+        assert_eq!(results("release/2026"), [(0, 146), (1, 145)]);
+        assert_eq!(results("release/2026 review-timestamps"), [(1, 145)]);
+        assert_eq!(results("@codex"), []);
+        assert_eq!(results("#2026"), []);
+        assert_eq!(results("review-timestamps missing"), []);
     }
 
     #[test]
