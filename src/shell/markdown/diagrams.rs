@@ -152,13 +152,16 @@ fn render_svg(
     }
     // Leave front matter at the start. oxmaid processes directives globally.
     // Use smaller type to keep long ER names inside default-width entities.
-    let typography = if kind == DiagramKind::Er {
+    let variables = if kind == DiagramKind::Er {
         r#","themeVariables":{"fontSize":"14px"}"#
+    } else if kind == DiagramKind::Pie && theme == "dark" {
+        // Set the source palette once for both the arcs and the legend.
+        r##","themeVariables":{"pie1":"#3466a0","pie2":"#934566","pie3":"#236e65","pie4":"#865323","pie5":"#6648a0","pie6":"#596d34","pie7":"#894240","pie8":"#24667a","pie9":"#726425","pie10":"#834986","pie11":"#435692","pie12":"#475863"}"##
     } else {
         ""
     };
     let input = format!(
-        "{source}\n%%{{init: {{\"theme\":\"{theme}\",\"look\":\"classic\",\"htmlLabels\":false{typography}}}}}%%\n"
+        "{source}\n%%{{init: {{\"theme\":\"{theme}\",\"look\":\"classic\",\"htmlLabels\":false{variables}}}}}%%\n"
     );
     let diagram = oxmaid::parse_with(&input, &options).ok()?;
     if diagram.kind() != kind || !limits::accepts_layout(&diagram) || cancelled() {
@@ -219,6 +222,18 @@ fn rasterize(tree: &usvg::Tree, remaining: usize) -> Option<Raster> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dark_pie_uses_the_same_visible_blue_for_the_first_slice_and_key() {
+        let svg = render_svg(
+            include_str!("../../../docs/mermaid/pie.mmd"),
+            "dark",
+            DiagramKind::Pie,
+            &|| false,
+        )
+        .unwrap();
+        assert!(svg.contains("#3466a0") && svg.contains("rgb(52, 102, 160)"));
+    }
 
     #[test]
     fn wide_journeys_keep_their_layout_within_the_texture_limit() {

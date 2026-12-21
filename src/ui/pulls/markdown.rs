@@ -281,8 +281,9 @@ mod tests {
         ));
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
+        let uploads = std::cell::Cell::new(0);
         let frame = |events| {
-            ctx.run_ui(
+            let mut out = ctx.run_ui(
                 egui::RawInput {
                     events,
                     ..Default::default()
@@ -290,7 +291,18 @@ mod tests {
                 |ui| {
                     doc.show(ui, &Images::default());
                 },
-            )
+            );
+            uploads.set(
+                uploads.get()
+                    + out
+                        .textures_delta
+                        .set
+                        .iter()
+                        .filter(|(id, _)| **id != egui::TextureId::default())
+                        .count(),
+            );
+            out.textures_delta.clear();
+            out
         };
         let position = |out: &egui::FullOutput, label: &str| {
             out.shapes.iter().find_map(|shape| match &shape.shape {
@@ -313,16 +325,10 @@ mod tests {
         };
         let initial = frame(vec![]);
         let chart = source.starts_with("class");
-        let uploaded = |out: &egui::FullOutput| {
-            out.textures_delta
-                .set
-                .iter()
-                .filter(|(id, _)| **id != egui::TextureId::default())
-                .count()
-        };
         if chart {
-            assert_eq!(uploaded(&initial), 1);
-            assert_eq!(uploaded(&frame(vec![])), 0);
+            assert_eq!(uploads.get(), 1);
+            frame(vec![]);
+            assert_eq!(uploads.get(), 1);
         }
         click(&initial, "code");
         let code = frame(vec![]);
@@ -353,12 +359,13 @@ mod tests {
         click(&feedback, "eye");
         let restored = frame(vec![]);
         if chart {
-            assert_eq!(uploaded(&restored), 0);
+            assert_eq!(uploads.get(), 1);
             assert!(restored.shapes.iter().any(|s| matches!(&s.shape,
                 Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default())));
             ctx.set_theme(egui::Theme::Light);
-            assert_eq!(uploaded(&frame(vec![])), 1);
-            assert_eq!(uploaded(&frame(vec![])), 0);
+            frame(vec![]);
+            frame(vec![]);
+            assert_eq!(uploads.get(), 2);
         } else {
             assert!(position(&restored, "Select").is_some());
         }

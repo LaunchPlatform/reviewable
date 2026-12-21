@@ -26,6 +26,7 @@ pub(super) fn adjust(svg: &str, theme: &str) -> String {
         );
     }
     let css = match role {
+        "wardley" if dark => ".wardley-node-label{fill:#edf1f6}".to_owned(),
         "c4" if dark => r##"[stroke="#444444"]{stroke:#bcc6d4} marker path{fill:#bcc6d4} text[fill="#444444"]{fill:#edf1f6;stroke:#212121;stroke-width:3;paint-order:stroke}"##.to_owned(),
         "c4" => r##"text[fill="#444444"]{stroke:white;stroke-width:3;paint-order:stroke}"##.to_owned(),
         "gantt" if dark => "#oxmaid .tick line{stroke:#718094} #oxmaid .tick text,#oxmaid .taskTextOutsideRight,#oxmaid .taskTextOutsideLeft{fill:#edf1f6}".to_owned(),
@@ -147,6 +148,12 @@ const ZEN_UML:&str="
 mod tests {
     use super::adjust;
     use resvg::usvg::{Options, Resolvers, Tree};
+
+    #[test]
+    fn wardley_anchor_uses_visible_ink_on_dark_maps() {
+        let svg = oxmaid::render(include_str!("../../../../docs/mermaid/wardley.mmd")).unwrap();
+        assert!(adjust(&svg, "dark").contains(".wardley-node-label{fill:#edf1f6}"));
+    }
 
     #[test]
     fn sankey_labels_are_above_the_ribbons() {

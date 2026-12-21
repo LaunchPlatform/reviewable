@@ -124,6 +124,8 @@ fn safe_options(settings: &str) -> bool {
                     | "look"
                     | "layout"
                     | "flowchart"
+                    | "gitGraph"
+                    | "mainBranchName"
                     | "xyChart"
                     | "xychart-beta"
                     | "curve"
@@ -144,6 +146,17 @@ fn safe_schedule(source: &str) -> bool {
     });
     if !source.to_ascii_lowercase().contains("excludes") {
         return true;
+    }
+    // With exclusions, non-ISO end dates also trigger a day-by-day loop
+    // inside the parser, before we have access to the resolved schedule.
+    if source.split([';', '\n']).any(|line| {
+        let mut tokens = line.split_whitespace();
+        tokens
+            .next()
+            .is_some_and(|key| key.eq_ignore_ascii_case("dateFormat"))
+            && tokens.next() != Some("YYYY-MM-DD")
+    }) {
+        return false;
     }
     let mut days = 0.0;
     for value in DURATION.captures_iter(source) {
@@ -172,7 +185,7 @@ pub(super) fn accepts_layout(diagram: &Diagram) -> bool {
                 start + 3 >= branch.name.len() || branch.name.is_char_boundary(start + 3)
             })
         }),
-        Diagram::Flowchart(chart) => safe_graph(chart),
+        Diagram::Flowchart(chart) => safe_graph(chart) && classic_shapes(chart),
         Diagram::Agentflow(chart) => safe_graph(&chart.graph),
         Diagram::State(chart) => {
             chart.nodes.len() <= 96 && chart.nodes.iter().all(|n| n.link.is_none())
@@ -187,7 +200,8 @@ pub(super) fn accepts_layout(diagram: &Diagram) -> bool {
         }
         Diagram::Venn(chart) => chart.regions.iter().all(|region| region.sets.len() <= 10),
         Diagram::Gantt(chart) => {
-            chart.tasks.iter().all(|task| task.link.is_none())
+            readable_ticks(chart)
+                && chart.tasks.iter().all(|task| task.link.is_none())
                 && chart.axis_format.as_ref().is_none_or(|fmt| fmt.len() <= 64)
         }
         Diagram::Block(chart) => chart.nodes.len() <= 128,
@@ -201,6 +215,61 @@ pub(super) fn accepts_layout(diagram: &Diagram) -> bool {
         Diagram::UseCase(chart) => chart.boundaries.len() <= 16 && chart.nodes.len() <= 96,
         _ => true,
     }
+}
+
+// Estimate custom tick density before oxmaid builds an SVG element per tick.
+fn readable_ticks(chart: &oxmaid::gantt::Gantt) -> bool {
+    let Some(interval) = &chart.tick_interval else {
+        return true;
+    };
+    let Some(index) = interval.find(|c: char| !c.is_ascii_digit()) else {
+        return false;
+    };
+    let Ok(count) = interval[..index].parse::<i64>() else {
+        return false;
+    };
+    let unit = match &interval[index..] {
+        "millisecond" => 1,
+        "second" => 1_000,
+        "minute" => 60_000,
+        "hour" => 3_600_000,
+        "day" => 86_400_000,
+        "week" => 604_800_000,
+        "month" => 2_592_000_000,
+        _ => return false,
+    };
+    let start = chart.tasks.iter().map(|t| t.start.unix_millis()).min();
+    let end = chart.tasks.iter().map(|t| t.end.unix_millis()).max();
+    start.zip(end).is_some_and(|(a, b)| {
+        count > 0 && b.abs_diff(a) <= count.saturating_mul(unit * 64).unsigned_abs()
+    })
+}
+
+// Other shapes silently become rectangles in oxmaid's classic renderer.
+fn classic_shapes(chart: &Flowchart) -> bool {
+    use oxmaid::flowchart::NodeShape as Shape;
+    let swimlane = chart.config.layout.as_deref() == Some("swimlane");
+    chart.nodes.iter().all(|node| {
+        node.icon.is_none()
+            && match node.shape {
+                Shape::Rect
+                | Shape::Rounded
+                | Shape::Stadium
+                | Shape::Subroutine
+                | Shape::Cylinder
+                | Shape::Circle
+                | Shape::DoubleCircle
+                | Shape::Diamond
+                | Shape::Hexagon
+                | Shape::Odd
+                | Shape::LeanRight
+                | Shape::LeanLeft
+                | Shape::TrapezoidBottom
+                | Shape::TrapezoidTop => true,
+                Shape::Text | Shape::Ellipse => swimlane,
+                _ => false,
+            }
+    })
 }
 
 fn safe_graph(chart: &Flowchart) -> bool {
@@ -218,6 +287,40 @@ fn safe_graph(chart: &Flowchart) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classic_flowcharts_preserve_unsupported_shapes_as_source() {
+        for shape in [
+            "shape: doc",
+            "shape: start",
+            "icon: 'fa:user', form: 'circle'",
+        ] {
+            let source = format!("flowchart LR\nA@{{ {shape} }} --> B");
+            assert!(
+                !accepts_layout(&oxmaid::parse(&source).unwrap()),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn bound_custom_calendar_iteration_and_tick_density() {
+        let crowded = "gantt\ntickInterval 1hour\nA :2026-01-01, 2026-04-01";
+        assert!(!accepts_layout(&oxmaid::parse(crowded).unwrap()));
+        assert!(accepts_layout(
+            &oxmaid::parse(&crowded.replace("1hour", "1week")).unwrap()
+        ));
+        assert!(!safe_schedule(
+            "gantt\ndateFormat DD/MM/YYYY\nexcludes 01/01/2026\nA :01/01/2000, 01/01/2100"
+        ));
+    }
+
+    #[test]
+    fn custom_main_branch_can_be_checked_out() {
+        let source = "---\nconfig:\n  gitGraph:\n    mainBranchName: master\n---\ngitGraph\ncommit\nbranch next\ncommit\ncheckout master\nmerge next";
+        assert!(accepts(source, DiagramKind::GitGraph));
+        assert!(accepts_layout(&oxmaid::parse(source).unwrap()));
+    }
 
     #[test]
     fn branch_names_respect_utf8_boundaries() {

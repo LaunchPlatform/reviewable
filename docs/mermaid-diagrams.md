@@ -51,6 +51,14 @@ The native column records whether Reviewable’s Markdown worker prepared both l
 | [`zenuml`](mermaid/zenuml.mmd) | Drawn | No | No | No | Yes | Keep the return from Host to App after submission. [Syntax](https://github.com/mermaid-js/mermaid/blob/mermaid@13.0.0/packages/docs/syntax/zenuml.md) |
 | **Rendered in both themes** | **32/33** | **29/33** | **31/33** | **31/33** | **33/33** | |
 
+## Rendering and limits
+
+The existing simple flowchart and sequence renderers run first. For additional families the Markdown worker parses and lays out with [oxmaid 0.6.2](https://docs.rs/oxmaid/0.6.2/oxmaid/), then uses [resvg](https://docs.rs/resvg/0.51.0/resvg/) to paint light and dark images. External image resolution is disabled. A visible chart uploads once per theme. Switching to source or copying uses the original fence contents.
+
+- The worker tries up to eight diagrams per document. The additional renderer accepts up to 8 KiB of source and sets a 48-edge parser limit. Some layouts have stricter limits on nesting, expansion, custom ticks and date calculations. Cancellation is checked between stages. A single library call can run to completion.
+- Each texture fits within 2048 pixels per side and two million pixels. Both themes count toward cumulative work limits of eight million pixels per document and sixteen million per PR load, including any rendered images later discarded by Markdown fallback. A separately posted reply starts a new load.
+- HTML labels become plain text. Fonts, icon availability, line wrapping and edge routing can differ from the website. Swimlane connectors can overlap. The classic flowchart path declines shapes it would silently replace with rectangles. Configuration is limited to selected settings, including Git graph branch names. A custom date format combined with Gantt exclusions stays as source.
+
 ## Reproducing a comparison
 
 1. Use the same file contents in a Mermaid fence and the native Markdown viewer. Check the PR description and a narrow inline comment. Compare horizontal scrolling and source copying separately for neighboring diagrams.
