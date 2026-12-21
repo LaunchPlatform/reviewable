@@ -249,10 +249,29 @@ fn binding<'a>(node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
         _ => syntax::end_byte(node)..scope.scope_end,
     };
     Some(Definition::Binding(super::Binding::Pattern {
-        names,
-        pattern,
+        names: declarations(pattern, names),
         scope,
     }))
+}
+
+// Only an or-pattern can repeat a declaration. Extending a binding to the
+// end of a whole tuple would also capture later paths like (name, name::ITEM).
+fn declarations<'a>(pattern: Node<'a>, names: Vec<Node<'a>>) -> Vec<(Node<'a>, u32)> {
+    names
+        .into_iter()
+        .map(|name| {
+            let mut end = syntax::end_byte(name);
+            let mut node = name;
+            while node != pattern {
+                let Some(parent) = node.parent() else { break };
+                if parent.kind() == "or_pattern" {
+                    end = syntax::end_byte(parent);
+                }
+                node = parent;
+            }
+            (name, end)
+        })
+        .collect()
 }
 
 fn conditional_bindings<'a>(node: Node<'a>, src: &str) -> Option<Definition<'a>> {
@@ -270,8 +289,7 @@ fn conditional_bindings<'a>(node: Node<'a>, src: &str) -> Option<Definition<'a>>
     let pattern = node.child_by_field_name("pattern")?;
     collect_pattern_names(pattern, Some(src), &mut names, 0);
     Some(Definition::Binding(super::Binding::Pattern {
-        names,
-        pattern,
+        names: declarations(pattern, names),
         scope: syntax::end_byte(node)..syntax::end_byte(body),
     }))
 }
@@ -333,7 +351,16 @@ fn collect_pattern_names<'a>(
                 if child.is_extra() || Some(child) == constructor || Some(child) == guard {
                     continue;
                 }
-                collect_pattern_names(child, refutable_src, names, depth + 1);
+                // mut X, ref X and X @ pattern explicitly introduce X. Only
+                // the left side of @ is guaranteed to be a binding.
+                let explicit = matches!(node.kind(), "ref_pattern" | "mut_pattern")
+                    || (node.kind() == "captured_pattern" && node.named_child(0) == Some(child));
+                let src = if explicit && child.kind() == "identifier" {
+                    None
+                } else {
+                    refutable_src
+                };
+                collect_pattern_names(child, src, names, depth + 1);
                 // All alternatives must bind the same names. Keep one definition.
                 if node.kind() == "or_pattern" {
                     break;

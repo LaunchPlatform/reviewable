@@ -422,19 +422,15 @@ fn apply_binding(node: Node<'_>, ctx: &mut Ctx<'_>, binding: Binding<'_>) -> boo
             walk_children(node, ctx);
             true
         }
-        Binding::Pattern {
-            names,
-            pattern,
-            scope,
-        } => {
-            for name in names {
+        Binding::Pattern { names, scope } => {
+            for (name, declaration_end) in names {
                 emit_binding(
                     ctx,
                     name,
                     KIND_VAR,
                     ROLE_LOCAL,
                     scope.end,
-                    Some(end_byte(pattern)..scope.start),
+                    Some(declaration_end..scope.start),
                 );
             }
             walk_children(node, ctx);
@@ -1202,7 +1198,10 @@ mod tests {
                 .unwrap();
             assert_eq!(site.target, symbol_id(&file, bindings[0]));
         }
-        assert!(named(&file, "None").is_empty());
+        assert!(
+            named(&file, "None").is_empty(),
+            "None is the matched variant"
+        );
     }
 
     #[test]

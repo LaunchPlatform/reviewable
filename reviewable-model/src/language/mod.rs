@@ -103,10 +103,9 @@ pub enum Binding<'a> {
     },
     /// Pattern names with an explicit scope excluding their initializer.
     Pattern {
-        /// Names introduced by the pattern.
-        names: Vec<Node<'a>>,
-        /// Whole pattern, including any alternatives that repeat the names.
-        pattern: Node<'a>,
+        /// Each name and the exclusive end of its declaration, including
+        /// any alternatives that repeat that name.
+        names: Vec<(Node<'a>, u32)>,
         /// Byte range where uses can see these names.
         scope: std::ops::Range<u32>,
     },
