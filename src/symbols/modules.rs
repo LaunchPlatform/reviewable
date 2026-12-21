@@ -978,7 +978,24 @@ fn module_calls(
                 .map(|(_, root)| *root);
             // A leading :: selects the extern crate even under a local alias.
             let absolute = raw.at < first.start && library.is_some();
-            let first_module = if absolute { library } else { local.or(library) };
+            // An explicit import can supply the first module or shadow an
+            // outer one, including in a block-local `use ... as ...`.
+            let imported = if !absolute
+                && matches!(first.kind, SegKind::Name)
+                && let Some(TypeTarget::Import {
+                    module: Some(owner),
+                    original,
+                }) = info.visible_type(&first.name, raw, mods)
+            {
+                mods[*owner].children.get(original).copied()
+            } else {
+                None
+            };
+            let first_module = if absolute {
+                library
+            } else {
+                imported.or(local).or(library)
+            };
             let Some(module) = first_module.and_then(|root| {
                 rest.iter()
                     .try_fold(root, |cursor, seg| step_module(mods, cursor, seg))
@@ -987,6 +1004,7 @@ fn module_calls(
             };
             // Never jump through a shadowed name when its binding is unresolved.
             if !absolute
+                && imported.is_none()
                 && matches!(first.kind, SegKind::Name)
                 && info.bindings.get(&first.name).is_some_and(|bindings| {
                     bindings.iter().any(|binding| {

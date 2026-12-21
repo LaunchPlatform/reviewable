@@ -865,8 +865,7 @@ impl FileWalker<'_> {
         {
             return Some(caller);
         }
-        // Fallback for call forms (such as turbofish `x.f::<T>()`) that `reviewable-model`
-        // does not classify as a `REF_CALL` site: locate the tightest enclosing function symbol.
+        // When no call site identifies the caller, locate the tightest enclosing function.
         let mut best: Option<(u32, usize)> = None;
         for (packed_idx, packed) in file.model.symbols.iter().enumerate() {
             if start < packed.span_start || start >= packed.span_end {

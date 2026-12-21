@@ -138,7 +138,7 @@ fn path_qualifiers(scoped: Node<'_>) -> Option<Vec<Node<'_>>> {
 
 fn push_qualifier<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) -> Option<()> {
     match node.kind() {
-        "identifier" => {
+        "identifier" | "crate" | "self" | "super" => {
             out.push(node);
             Some(())
         }

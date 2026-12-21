@@ -358,6 +358,10 @@ impl SymbolIndex {
             access: if site.ref_kind == REF_READ && target.kind == "enum" && file.grammar == "rust"
             {
                 ReferenceAccess::Type
+            } else if site.ref_kind == REF_VALUE && !target.is_function() {
+                // A qualified argument such as Some(Event::Retry) can turn
+                // out to be a unit variant once the module tree is known.
+                ReferenceAccess::Read
             } else {
                 ReferenceAccess::from_kind(site.ref_kind)
             },

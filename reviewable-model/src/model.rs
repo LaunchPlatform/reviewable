@@ -745,10 +745,10 @@ fn sole_kind(file: &PackedFile, name: u32, kind: u8) -> Option<u32> {
 fn link_function_value(file: &mut PackedFile, index: usize) -> bool {
     let site = file.sites[index];
     if site.form == CALL_SCOPED {
-        return file
-            .symbols
-            .get(idx(site.target))
-            .is_some_and(|symbol| symbol.kind == KIND_FN);
+        // Keep the site even if this blob cannot resolve it. The project
+        // module walk can bind a callback in another file or an enum variant.
+        // Tree resolution forbids a bare-name fallback for scoped values.
+        return true;
     }
     match resolve_kept(file, site.name, site.start, |_| true) {
         ResolvedId::Unique(id)

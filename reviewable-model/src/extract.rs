@@ -699,6 +699,14 @@ fn direct_call(lang: &dyn Language, node: Node<'_>, src: &str) -> Option<DirectC
             }
             return Some(DirectCall { form, qualifier });
         }
+        // A Rust turbofish wraps the callee. Only the function child can
+        // carry the call, and the wrapper leaves its receiver/path intact.
+        if parent.kind() == "generic_function"
+            && parent.child_by_field_name("function") == Some(cursor)
+        {
+            cursor = parent;
+            continue;
+        }
         if let Some(path_form) = path_form(parent.kind()) {
             if dynamic_expr(parent) {
                 return None;
