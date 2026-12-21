@@ -125,7 +125,7 @@ impl Preview {
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 20.;
                     let input = &mut self.sessions.chats[i].input;
-                    if input.agent_input(ui, "Ask a follow-up…", "Submit").1 {
+                    if input.agent_input(ui, "Ask a follow-up…").1 {
                         let message = Message {
                             question: std::mem::take(&mut input.draft),
                             model: input.model,

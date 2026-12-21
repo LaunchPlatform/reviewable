@@ -29,6 +29,7 @@ struct Document {
     repo: String,
     view: ViewSnapshot,
     blob: Option<String>,
+    before_path: Option<String>,
 }
 impl Document {
     fn matches(&self, other: &Self) -> bool {
@@ -80,6 +81,30 @@ impl Location {
         v.highlight_side = self.lines.as_ref().map(|r| u8::from(!r.base));
         if v.highlight_side == Some(0) {
             v.split = true;
+        }
+        let end = self.lines.as_ref().map_or(0, |r| r.end);
+        if v.pull.is_none() {
+            let base = v.highlight_side == Some(0);
+            let oid = v.endpoints.as_ref().map(|e| {
+                if base {
+                    e.before.as_str()
+                } else {
+                    e.review.as_str()
+                }
+            });
+            let path = if base {
+                self.document.before_path.as_ref().unwrap_or(&v.path)
+            } else {
+                &v.path
+            };
+            v.address = crate::symbols::line_note_address(oid, path, v.line, end);
+        } else {
+            v.address
+                .truncate(v.address.find('#').unwrap_or(v.address.len()));
+            if v.line > 0 {
+                use std::fmt::Write;
+                let _ = write!(v.address, "#L{}", v.line);
+            }
         }
         if let Some(p) = &mut v.pull {
             p.comment_id = None;
@@ -155,6 +180,12 @@ impl Book {
             editing: true,
         });
         key
+    }
+    fn has_turns(&self, key: u64) -> bool {
+        self.sessions
+            .chats
+            .iter()
+            .any(|c| c.messages.iter().any(|m| m.thread == Some(key)))
     }
     fn model(&self) -> usize {
         self.sessions
@@ -333,12 +364,17 @@ impl super::ReviewApp {
                         .unwrap_or_default(),
                     view,
                     blob: None,
+                    before_path: None,
                 })
         } else {
             self.session.as_ref().map(|session| {
                 let blob = match &session.center {
                     super::Center::File {
-                        blob: Some(crate::worktree::LoadedBlob::Source { sha256, .. }),
+                        blob:
+                            Some(
+                                crate::worktree::LoadedBlob::Source { sha256, .. }
+                                | crate::worktree::LoadedBlob::DisplayOnly(sha256),
+                            ),
                         ..
                     } => Some(sha256.clone()),
                     super::Center::File { id, .. } => {
@@ -349,6 +385,7 @@ impl super::ReviewApp {
                 Document {
                     repo: session.root.to_string_lossy().into_owned(),
                     view: self.capture(),
+                    before_path: None,
                     blob,
                 }
             })
@@ -363,20 +400,58 @@ impl super::ReviewApp {
         }
         if let Some(location) = jump {
             self.explain_ui.expanded = false;
-            let dest = location.destination();
-            if dest.pull.is_some()
-                || self
-                    .session
+            let mut dest = location.destination();
+            if let Some(view) = with(ctx, |s| {
+                s.document
+                    .as_ref()
+                    .filter(|doc| doc.matches(&location.document))
+                    .map(|doc| doc.view.clone())
+            }) {
+                dest.split = dest.highlight_side == Some(0) || view.split;
+                dest.split_ratio = view.split_ratio;
+            } else if let Some(endpoints) = &dest.endpoints {
+                // A saved branch may now point elsewhere. Restore the immutable comparison.
+                dest.compare = crate::git::CompareKind::Commits;
+                dest.base.clone_from(&endpoints.before);
+                dest.review.clone_from(&endpoints.review);
+            }
+            let same_repo = if let Some(pull) = &dest.pull {
+                pull.repository == self.pulls.repository()
+            } else {
+                self.session
                     .as_ref()
                     .is_some_and(|session| session.root.to_string_lossy() == location.document.repo)
-            {
+            };
+            if same_repo {
                 self.navigate(&dest, super::tabs::TabTarget::Current);
             } else {
+                with(ctx, |s| s.reveal_code = None);
                 self.error = Some("Open the original repository to visit this annotation.".into());
             }
             ctx.request_repaint();
         }
     }
+}
+
+pub(super) fn source_path(ctx: &Context, path: Option<&str>) {
+    if let Some(path) = path.filter(|p| !p.is_empty()) {
+        with(ctx, |s| {
+            if let Some(doc) = &mut s.document {
+                doc.before_path = Some(path.to_owned());
+            }
+        });
+    }
+}
+
+pub(super) fn deleted(ctx: &Context, start: u32, end: u32) {
+    with(ctx, |s| {
+        s.compose(Some(Range {
+            base: true,
+            start,
+            end,
+        }));
+    });
+    ctx.request_repaint();
 }
 
 #[cfg(test)]

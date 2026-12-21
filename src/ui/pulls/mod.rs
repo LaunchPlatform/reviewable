@@ -366,6 +366,9 @@ impl State {
             .is_some_and(|start| start.elapsed() >= super::app::PROGRESS_SHOW_DELAY)
     }
 
+    pub(super) fn repository(&self) -> &str {
+        &self.repo
+    }
     pub(super) fn number(&self) -> Option<u64> {
         Some(self.current()?.number)
     }

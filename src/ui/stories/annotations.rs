@@ -606,8 +606,8 @@ impl Example {
 }
 
 impl Conversation {
-    fn agent_input(&mut self, ui: &mut Ui, hint: &str, _submit: &str) -> (egui::Response, bool) {
-        composer(ui, &mut self.draft, InputMode::New(hint), |ui, ready| {
+    fn agent_input(&mut self, ui: &mut Ui, hint: &str) -> (egui::Response, bool) {
+        composer(ui, &mut self.draft, InputMode::Agent(hint), |ui, ready| {
             let mut selected = MODELS
                 .iter()
                 .position(|name| *name == self.model)
@@ -642,7 +642,7 @@ impl Conversation {
         if self.mode != Mode::Editing {
             return;
         }
-        let (edit, send) = self.agent_input(ui, "Ask a follow-up about this code…", "Submit");
+        let (edit, send) = self.agent_input(ui, "Ask a follow-up about this code…");
         if previous != Mode::Editing {
             edit.request_focus();
             edit.scroll_to_me(None);

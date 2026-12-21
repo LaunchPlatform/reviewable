@@ -488,15 +488,10 @@ pub(super) fn show_deletion_frame(
                             if response.clicked() {
                                 picked = deleted_hit(file, line, response.rect);
                             }
-                            if let Some(sel) = code.deletion_selection
-                                && sel.anchor != sel.head
-                                && (response.secondary_clicked() || response.context_menu_opened())
-                            {
+                            if response.secondary_clicked() || response.context_menu_opened() {
                                 response.context_menu(|ui| {
-                                    if ui.button("Copy").clicked() {
-                                        copy_deleted(ui.ctx(), mark, sel);
-                                        ui.close();
-                                    }
+                                    code.asked_deleted =
+                                        deleted_menu(ui, mark, row, code.deletion_selection);
                                 });
                             }
                         }
@@ -546,6 +541,32 @@ fn deleted_hit(file: &str, line: &DeletedLine, token: egui::Rect) -> Option<Iden
         ),
         removed_line: Some(line.text.clone()),
     })
+}
+
+fn deleted_menu(
+    ui: &mut egui::Ui,
+    mark: &DeletionMark,
+    row: usize,
+    selection: Option<CodeSelection>,
+) -> Option<(u32, u32)> {
+    let selected = selection.filter(|s| s.anchor != s.head);
+    if let Some(sel) = selected
+        && ui.button("Copy").clicked()
+    {
+        copy_deleted(ui.ctx(), mark, sel);
+        ui.close();
+    }
+    let (first, last) = selected.map_or((row, row), |s| {
+        (s.anchor.row.min(s.head.row), s.anchor.row.max(s.head.row))
+    });
+    if let Some(start) = mark.lines.get(first).and_then(|l| l.old_no)
+        && let Some(end) = mark.lines.get(last).and_then(|l| l.old_no)
+        && ui.button("Ask AI").clicked()
+    {
+        ui.close();
+        return Some((start, end));
+    }
+    None
 }
 
 fn copy_deleted(ctx: &egui::Context, mark: &DeletionMark, sel: CodeSelection) {

@@ -8,13 +8,14 @@ use std::sync::atomic::AtomicBool;
 fn document() -> Document {
     let mut view = fixtures::view("cache.rs", ViewKind::Diff, 17, "previous");
     view.endpoints = Some(crate::shell::DiffEndpoints {
-        before: "old".into(),
+        before: "a".repeat(40),
         review: "new".into(),
     });
     Document {
         repo: "/repo".into(),
         view,
         blob: None,
+        before_path: None,
     }
 }
 fn question(model: usize) -> Input {
@@ -117,34 +118,99 @@ fn file_and_range_cards_use_distinct_rows_and_diff_sides() {
 }
 #[test]
 fn a_dismissed_location_can_be_visited_without_reviving_it_or_crossing_revisions() {
-    let mut s = State {
-        document: Some(document()),
-        ..State::default()
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let key = super::with(&ctx, |s| {
+        s.document = Some(document());
+        let key = s.book.note(Location {
+            document: document(),
+            lines: None,
+        });
+        let id = s.book.submit(Some(key), question(0));
+        s.complete(
+            id,
+            Some(("answer".into(), render("answer", &AtomicBool::new(false)))),
+        );
+        s.book.sessions.select(Tab::Chat(0));
+        s.book.notes[0].dismissed = true;
+        s.book.notes[0].key
+    });
+    let click = |label: &str| {
+        let mut pos = egui::Pos2::ZERO;
+        for step in 0..5 {
+            let events = match step {
+                2 => vec![egui::Event::PointerMoved(pos)],
+                3 | 4 => vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: step == 3,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                _ => vec![],
+            };
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(500., 640.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    super::header(
+                        ui,
+                        crate::ui::explain::PanelExpansion::Normal,
+                        None,
+                        &mut vec![],
+                    );
+                },
+            );
+            out.textures_delta.clear();
+            if step == 1 {
+                pos = out
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.text() == label => Some(
+                            t.pos
+                                + t.galley.rows[0]
+                                    .rect_without_leading_space()
+                                    .center()
+                                    .to_vec2(),
+                        ),
+                        _ => None,
+                    })
+                    .expect("visible conversation link");
+            }
+        }
     };
-    s.whole();
-    let id = s.book.submit(s.focus, question(0));
-    s.book.notes[0].dismissed = true;
-    let dest = s.book.notes[0].location.destination();
-    assert_eq!(dest.path, "cache.rs");
-    assert!(
-        s.attachments("cache.rs").is_empty(),
-        "jump revived dismissed card"
-    );
-    assert_eq!(s.book.message(id).unwrap().question, "why?");
-    s.book.notes[0].dismissed = false;
-    assert_eq!(s.attachments("cache.rs").len(), 1);
-    s.document
-        .as_mut()
-        .unwrap()
-        .view
-        .endpoints
-        .as_mut()
-        .unwrap()
-        .before = "different".into();
-    assert!(
-        s.attachments("cache.rs").is_empty(),
-        "card crossed revisions"
-    );
+    click("cache.rs · Whole file");
+    super::with(&ctx, |s| {
+        assert_eq!(s.jump.take().unwrap().destination().path, "cache.rs");
+        assert!(s.reveal_code.is_none());
+        assert!(
+            s.attachments("cache.rs").is_empty(),
+            "jump revived dismissed card"
+        );
+    });
+    click("Restore in code");
+    super::with(&ctx, |s| {
+        assert_eq!(s.reveal_code, Some(key));
+        assert_eq!(s.attachments("cache.rs").len(), 1);
+        s.document
+            .as_mut()
+            .unwrap()
+            .view
+            .endpoints
+            .as_mut()
+            .unwrap()
+            .before = "different".into();
+        assert!(
+            s.attachments("cache.rs").is_empty(),
+            "card crossed revisions"
+        );
+    });
     let mut copy = document();
     copy.repo = "/clone".into();
     assert!(!copy.matches(&document()));
@@ -174,4 +240,74 @@ fn reopening_a_closed_chat_preserves_models_drafts_and_thread_identity() {
     assert_eq!(original.messages.len(), 1);
     assert_eq!(original.messages[0].thread, Some(restored.notes[0].key));
     assert_eq!(restored.notes[0].location.label(), "cache.rs:3");
+}
+
+#[test]
+fn closing_an_unsent_file_question_hides_it_until_the_toolbar_reopens_it() {
+    let mut state = State {
+        document: Some(document()),
+        ..State::default()
+    };
+    state.whole();
+    state.book.notes[0].input = question(2);
+    state.book.notes[0].editing = false;
+    assert!(
+        state.attachments("cache.rs").is_empty(),
+        "a closed draft still takes up code rows"
+    );
+    state.whole();
+    assert_eq!(state.book.notes.len(), 1);
+    assert_eq!(state.book.notes[0].input.draft, "why?");
+    assert_eq!(state.book.notes[0].input.model, 2);
+}
+#[test]
+fn source_link_replaces_an_unrelated_symbol_address() {
+    let mut doc = document();
+    doc.view.address = "reviewable://commit/new/cache.rs#sym/fn:old@b42".into();
+    let loc = Location {
+        document: doc,
+        lines: Some(Range {
+            base: true,
+            start: 3,
+            end: 3,
+        }),
+    };
+    assert_eq!(
+        loc.destination().address,
+        "reviewable://commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cache.rs#L3"
+    );
+}
+
+#[test]
+fn unified_deletion_question_uses_the_base_range_when_the_layout_changes() {
+    let ctx = egui::Context::default();
+    super::with(&ctx, |s| s.document = Some(document()));
+    super::deleted(&ctx, 6, 8);
+    super::with(&ctx, |s| {
+        let cards = s.attachments("cache.rs");
+        assert_eq!(cards.len(), 1);
+        assert_eq!((cards[0].side, cards[0].end_line), (0, 8));
+        assert!(cards[0].lines.is_base());
+        let jump = s.book.notes[0].location.destination();
+        assert_eq!(jump.line, 6);
+        assert!(jump.split);
+    });
+}
+
+#[test]
+fn long_drafts_leave_room_for_submission() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut draft = "long line\n".repeat(500);
+        let (edit, submit) = crate::ui::review::thread::composer(
+            ui,
+            &mut draft,
+            crate::ui::review::thread::InputMode::Agent("Ask"),
+            |ui, _| ui.button("Submit").rect,
+        );
+        assert!(submit.bottom() < 250., "submit pushed below the viewport");
+        assert!(edit.rect.height() > submit.height());
+    })
+    .drop_without_applying_deltas();
 }
