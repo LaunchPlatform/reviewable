@@ -887,7 +887,7 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
                 "Draft pull request"
             } else if d.conflict {
                 "Resolve conflicts"
-            } else if d.mergeable && d.merge_state == "CLEAN" {
+            } else if !d.review.stale && d.mergeable && d.merge_state == "CLEAN" {
                 "Ready to merge"
             } else {
                 "Merge status"
@@ -896,26 +896,28 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
             .size(15.),
         );
         checks(ui, p, d);
-        let approvals = d
-            .reviews
-            .iter()
-            .filter(|(_, status)| status == "APPROVED")
-            .count();
-        ui.horizontal(|ui| {
-            status_icon(
-                ui,
-                if approvals > 0 {
-                    Status::Passed
+        if !d.review.stale {
+            let approvals = d
+                .reviews
+                .iter()
+                .filter(|(_, status)| status == "APPROVED")
+                .count();
+            ui.horizontal(|ui| {
+                status_icon(
+                    ui,
+                    if approvals > 0 {
+                        Status::Passed
+                    } else {
+                        Status::Pending
+                    },
+                );
+                ui.label(if approvals == 1 {
+                    "1 approving review".into()
                 } else {
-                    Status::Pending
-                },
-            );
-            ui.label(if approvals == 1 {
-                "1 approving review".into()
-            } else {
-                format!("{approvals} approving reviews")
+                    format!("{approvals} approving reviews")
+                });
             });
-        });
+        }
         if !p.status.is_open() {
             if p.status == PullStatus::Merged {
                 branch_cleanup(ui, s, d, event);
@@ -1197,11 +1199,14 @@ fn comment_link(
 
 fn review_page(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
     let width = ui.available_width();
+    if d.review.stale {
+        return;
+    }
     if width >= 820. && !d.reviews.is_empty() {
         ui.horizontal_top(|ui| {
             let aside = (width * 0.32).clamp(274., 320.);
             ui.allocate_ui_with_layout(
-                egui::vec2(width - aside - 22., 0.),
+                egui::vec2(width - aside - 22., ui.available_height()),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| review_content(ui, s, p, d, event),
             );
@@ -1215,9 +1220,7 @@ fn review_page(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option
 }
 
 fn review_content(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
-    if d.review.stale {
-        reload_review(ui, event);
-    } else if p.status.is_open() {
+    if p.status.is_open() {
         review_panel(ui, s, d, event);
     } else if !d.review.comments.is_empty() {
         pending_comments(ui, s, &d.review, event);
@@ -1556,7 +1559,9 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
     ui.horizontal_wrapped(|ui| {
         let (icon, status, color) = pull_badge(ui, p.status);
         status_badge(ui, icon, status, color);
-        if let Some(d) = &s.details {
+        if let Some(d) = &s.details
+            && !d.review.stale
+        {
             review_status::badge(ui, d);
         }
         profile(ui, s, &p.author);
@@ -1635,6 +1640,7 @@ fn page_tabs(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
             let mut atoms = egui::Atoms::new(label);
             if tab == Tab::Review
                 && let Some(d) = &s.details
+                && !d.review.stale
             {
                 review_status::dots(&mut atoms, d);
             }
@@ -1970,6 +1976,9 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
                 page_frame(ui).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     header(ui, s, p, &mut event);
+                    if s.details.as_ref().is_some_and(|d| d.review.stale) {
+                        reload_review(ui, &mut event);
+                    }
                     if s.tab == Tab::Commits {
                         event =
                             commit_rows(ui, s, p, s.selected.unwrap_or_default()).or(event.take());
@@ -2845,6 +2854,84 @@ mod tests {
         assert!(!empty.iter().any(|s| s == "Review details"));
         state.details = None;
         assert!(!paint(&state).iter().any(|s| s.ends_with("No reviews")));
+    }
+
+    #[test]
+    fn review_status_does_not_shrink_scroll_areas_in_wide_layout() {
+        let mut state = State::review_sample();
+        let review = &mut state.details.as_mut().unwrap().review;
+        review.comments[0].body = "Long comment line\n".repeat(30);
+        review.summary = "Long summary line\n".repeat(30);
+        for width in [819., 820., 960.] {
+            let output = shapes_at_width(width, 0., |ui| {
+                super::review_page(
+                    ui,
+                    &state,
+                    &state.list[0],
+                    state.details.as_ref().unwrap(),
+                    &mut None,
+                );
+            });
+            for (prefix, min_height) in [("Long comment", 200.), ("Long summary", 110.)] {
+                let clip = output
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.text().starts_with(prefix) => {
+                            Some(shape.clip_rect)
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                assert!(
+                    clip.height() >= min_height,
+                    "{prefix} clipped at {width}: {clip:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn review_status_requires_reload_instead_of_showing_stale_approvals() {
+        let mut state = State::sample();
+        state.details.as_mut().unwrap().review.stale = true;
+        for tab in [
+            super::Tab::Review,
+            super::Tab::Overview,
+            super::Tab::Commits,
+        ] {
+            state.tab = tab;
+            let texts = labels(960., |ui| {
+                page(ui, &state);
+            });
+            assert!(!texts.iter().any(|s| s.ends_with("1 approval")
+                || s.ends_with("Approved")
+                || s == "1 approving review"
+                || s == "Ready to merge"
+                || s == "Review details"));
+            assert_eq!(texts.iter().filter(|s| *s == "Reload PR").count(), 1);
+            let tabs = shapes(|ui| {
+                super::page_tabs(ui, &state, &state.list[0], &mut None);
+            });
+            assert!(
+                !tabs
+                    .iter()
+                    .any(|s| matches!(s.shape, egui::Shape::Circle(_)))
+            );
+        }
+    }
+
+    #[test]
+    fn review_status_does_not_claim_approval_for_partial_results() {
+        let mut state = State::sample();
+        state.tab = super::Tab::Review;
+        state.details.as_mut().unwrap().review_total = 101;
+        let texts = labels(960., |ui| {
+            page(ui, &state);
+        });
+        assert!(texts.iter().any(|s| s.ends_with("101 reviews")));
+        assert!(texts.iter().any(|s| s == "+100"));
+        assert!(texts.iter().any(|s| s.contains("Showing 1 of 101 reviews")));
+        assert!(!texts.iter().any(|s| s.ends_with("1 approval")));
     }
 
     #[test]
