@@ -41,6 +41,7 @@ pub(crate) enum ViewKind {
     Internal(InternalPage),
     PullDiff(u64),
     PullCommits(u64),
+    PullReview(u64),
     None,
     Diff,
     File,
@@ -57,7 +58,9 @@ impl ViewKind {
     pub(crate) fn workspace(self) -> Option<InternalPage> {
         match self {
             Self::Internal(page) => Some(page),
-            Self::PullDiff(n) | Self::PullCommits(n) => Some(InternalPage::PullRequest(n)),
+            Self::PullDiff(n) | Self::PullCommits(n) | Self::PullReview(n) => {
+                Some(InternalPage::PullRequest(n))
+            }
             _ => None,
         }
     }
@@ -73,6 +76,7 @@ pub(crate) struct PullFile {
 pub(crate) struct PullVisit {
     pub title: String,
     pub branch: String,
+    pub comment_id: Option<String>,
     pub diff_span: Option<(usize, usize)>,
     pub file: Option<PullFile>,
     pub repository: String,
@@ -192,6 +196,9 @@ impl TabHistory {
 
 /// Label for one history row: the symbol when the snapshot has one, then the file and line.
 pub(crate) fn history_label(view: &ViewSnapshot) -> String {
+    if let ViewKind::PullReview(n) = view.kind {
+        return format!("PR #{n} review");
+    }
     if let ViewKind::PullCommits(n) = view.kind {
         return format!("PR #{n} commits");
     }
@@ -414,6 +421,7 @@ pub(crate) fn tab_label(view: &ViewSnapshot) -> String {
         .unwrap_or("New tab");
     match view.kind {
         ViewKind::Internal(page) => page.title(),
+        ViewKind::PullReview(n) => format!("PR #{n} review"),
         ViewKind::PullCommits(n) => format!("PR #{n} commits"),
         ViewKind::PullDiff(n) if view.path.is_empty() => {
             format!("#{n} · Commit {}", crate::git::short_oid(&view.review))

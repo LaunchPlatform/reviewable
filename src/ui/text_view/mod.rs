@@ -19,9 +19,9 @@ use deletions::deletion_gutter_extra;
 use deletions::paint_deletion_marks;
 use deletions::show_deletion_frame;
 use document::code_row_fraction_at_y;
-use document::draft_target;
 use document::paint_block_strip;
 use document::review_layout;
+use document::review_target;
 
 use document::remember_scroll;
 use document::scroll_document;
@@ -985,7 +985,7 @@ pub(super) fn show_diff(
         diff_code_rects(ui, env, diff_layout, parsed, cache);
     let layout = review_layout(center_id, layout_kind, path, mapped, lines, env);
     let scroll = env.scroll;
-    let scroll_target = draft_target(&layout, env);
+    let scroll_target = review_target(&layout, env);
     let minimap_scroll = env.code.pending_minimap_scroll.take();
     let mut code_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -1211,7 +1211,7 @@ pub(super) fn show_file(
         env,
     );
     let scroll = env.scroll;
-    let scroll_target = draft_target(&layout, env);
+    let scroll_target = review_target(&layout, env);
     let minimap_scroll = env.code.pending_minimap_scroll.take();
     let mut code_ui = ui.new_child(
         egui::UiBuilder::new()

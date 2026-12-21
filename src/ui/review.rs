@@ -20,6 +20,7 @@ pub(super) enum RangeStatus {
 pub(super) struct Threads {
     pub viewer_handle: Option<String>,
     pub collapsed: std::collections::HashSet<usize>,
+    pub reveal: Option<usize>,
     pub highlight: Option<usize>,
     pub jump: Option<usize>,
     pub delete: Option<usize>,

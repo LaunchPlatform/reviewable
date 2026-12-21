@@ -349,16 +349,17 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
     ScrollArea::vertical().id_salt("pull-files").show(ui, |ui| {
         let selected = s.file.and_then(|i| c.files.get(i)).map(|f| f.path.as_str());
         let mut hovered = None;
-        let counts = s
-            .details
-            .as_ref()
-            .filter(|_| s.commit.is_none())
-            .map(|d| &d.comment_counts);
-        if let Some((path, new_tab)) =
-            sidebar::show_change_rows(ui, "pull", &c.files, selected, counts, |i| {
-                hovered = Some(i);
-            })
-            && let Some(i) = c.files.iter().position(|f| f.path == path)
+        if let Some((path, new_tab)) = sidebar::show_change_rows(
+            ui,
+            "pull",
+            &c.files,
+            selected,
+            s.details
+                .as_ref()
+                .filter(|_| s.commit.is_none())
+                .map(|d| &d.comment_index.counts),
+            |i| hovered = Some(i),
+        ) && let Some(i) = c.files.iter().position(|f| f.path == path)
         {
             action = Some(if new_tab {
                 Event::FileTab(i)
@@ -1105,10 +1106,19 @@ fn pending_comments(
             .id_salt(("pending-review", s.number()))
             .max_height(220.)
             .show(ui, |ui| {
-                for (index, (location, body)) in review.comments.iter().enumerate() {
+                for (index, comment) in review.comments.iter().enumerate() {
+                    let body = &comment.body;
                     ui.separator();
                     ui.horizontal_wrapped(|ui| {
-                        ui.monospace(location);
+                        if let Some(location) = s
+                            .details
+                            .as_ref()
+                            .and_then(|d| d.comment_index.pending.get(&comment.id))
+                        {
+                            comment_link(ui, s, &comment.label, location, event);
+                        } else {
+                            ui.monospace(&comment.label);
+                        }
                         if s.review_write == Some(Kind::Pending(index)) {
                             ui.spinner();
                             ui.label("Updating…");
@@ -1149,6 +1159,55 @@ fn pending_comments(
                     }
                 }
             });
+    }
+}
+
+fn comment_link(
+    ui: &mut Ui,
+    s: &State,
+    label: &str,
+    location: &super::reviews::Location,
+    event: &mut Option<Event>,
+) {
+    let response = ui
+        .link(
+            RichText::new(label)
+                .monospace()
+                .color(ui.visuals().hyperlink_color),
+        )
+        .on_hover_text("Show in PR diff");
+    if (response.clicked() || response.middle_clicked())
+        && let Some(mut view) = s.snapshot_at(Some(location.file), None)
+    {
+        if let Some(pull) = &mut view.pull {
+            pull.comment_id = Some(location.id.clone());
+        }
+        if location.line > 0 {
+            view.line = location.line;
+            view.highlight_side = Some(location.side);
+            view.split |= location.side == 0;
+        }
+        *event = Some(Event::ReviewComment(
+            Box::new(view),
+            response.middle_clicked() || ui.input(|i| i.modifiers.command),
+        ));
+    }
+}
+
+fn review_page(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
+    if d.review.stale {
+        reload_review(ui, event);
+    } else if p.status.is_open() {
+        review_panel(ui, s, d, event);
+    }
+    ui.strong("Review comments");
+    if d.comment_index.submitted.is_empty() {
+        ui.weak("No submitted review comments.");
+    }
+    for (location, label, preview) in &d.comment_index.submitted {
+        ui.separator();
+        comment_link(ui, s, label, location, event);
+        ui.label(preview);
     }
 }
 
@@ -1225,11 +1284,6 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
 }
 
 fn overview(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
-    if d.review.stale {
-        reload_review(ui, event);
-    } else if p.status.is_open() && (d.review.id.is_some() || review_expanded(ui, s)) {
-        review_panel(ui, s, d, event);
-    }
     if d.images_truncated() {
         ui.weak("Only the first 12 HTTPS images are eligible to load.");
     }
@@ -1387,13 +1441,6 @@ fn branch_badge(ui: &mut Ui, name: &str) {
     }
 }
 
-fn review_expanded(ui: &Ui, s: &State) -> bool {
-    ui.data(|data| {
-        data.get_temp(egui::Id::unique(("review-form", &s.repo, s.number())))
-            .unwrap_or(false)
-    })
-}
-
 fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
     title_row(ui, s, p);
     ui.horizontal_wrapped(|ui| {
@@ -1426,8 +1473,16 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
         branch_badge(ui, &p.branch);
     });
     ui.add_space(7.);
-    let row = ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = if ui.available_width() < 360. { 4. } else { 18. };
+    page_tabs(ui, s, p, event);
+}
+
+fn page_tabs(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
+    let row = ui.horizontal_wrapped(|ui| {
+        let compact = ui.available_width() < 420.;
+        ui.spacing_mut().item_spacing.x = if compact { 4. } else { 18. };
+        if compact {
+            ui.spacing_mut().button_padding.x = 3.;
+        }
         for (tab, icon, text) in [
             (Tab::Overview, "book-open", "Overview".to_owned()),
             (
@@ -1435,14 +1490,42 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
                 "git-commit",
                 format!("Commits  {}", p.commit_total.max(p.commits.len())),
             ),
+            (Tab::Review, "chat-circle", "Review".to_owned()),
         ] {
             let selected = s.tab == tab;
-            let mut label = icon_label(ui, icon, &text);
+            let mut label = if compact {
+                egui::text::LayoutJob::simple_singleline(
+                    text,
+                    egui::TextStyle::Button.resolve(ui.style()),
+                    Color32::PLACEHOLDER,
+                )
+            } else {
+                icon_label(ui, icon, &text)
+            };
             let color = ui.visuals().hyperlink_color;
             if selected {
                 for section in &mut label.sections {
                     section.format.color = color;
                 }
+            }
+            if tab == Tab::Review && p.pending_count > 0 {
+                let color = ui.visuals().warn_fg_color;
+                let count = if compact {
+                    format!(" {} ", p.pending_count)
+                } else {
+                    format!(" {} pending ", p.pending_count)
+                };
+                label.append(
+                    &count,
+                    5.,
+                    egui::TextFormat {
+                        color,
+                        background: color.gamma_multiply(0.18),
+                        font_id: egui::TextStyle::Small.resolve(ui.style()),
+                        valign: egui::Align::Center,
+                        ..Default::default()
+                    },
+                );
             }
             let response = ui
                 .add(
@@ -1460,22 +1543,6 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
             }
             if response.clicked() {
                 *event = Some(Event::Tab(tab));
-            }
-        }
-        if s.tab == Tab::Overview
-            && p.status.is_open()
-            && s.details
-                .as_ref()
-                .is_some_and(|d| !d.review.stale && d.review.id.is_none())
-        {
-            let expanded = review_expanded(ui, s);
-            if ui.selectable_label(expanded, "Review").clicked() {
-                ui.data_mut(|data| {
-                    data.insert_temp(
-                        egui::Id::unique(("review-form", &s.repo, s.number())),
-                        !expanded,
-                    )
-                });
             }
         }
     });
@@ -1775,7 +1842,7 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
         }
         ScrollArea::vertical()
             // The tab scopes this ID. Starting a worker must not reset the viewport.
-            .id_salt(("pull-page", &s.repo, p.number, s.tab == Tab::Commits))
+            .id_salt(("pull-page", &s.repo, p.number, s.tab))
             .show(ui, |ui| {
                 page_frame(ui).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
@@ -1788,7 +1855,11 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
                     let Some(d) = s.details.as_ref() else {
                         return;
                     };
-                    overview(ui, s, p, d, &mut event);
+                    if s.tab == Tab::Review {
+                        review_page(ui, s, p, d, &mut event);
+                    } else {
+                        overview(ui, s, p, d, &mut event);
+                    }
                 });
             });
     });
@@ -2169,6 +2240,7 @@ mod tests {
     #[test]
     fn pr_list_aligns_short_and_truncated_titles() {
         let mut s = State::sample();
+        s.list[0].pending_count = 1;
         s.list[0].title = "Restore #110 — View-only review and isolated Rust analysis".into();
         s.list.push(super::Pull {
             number: 107,
@@ -2854,17 +2926,178 @@ mod tests {
     }
 
     #[test]
-    fn pending_review_is_visible_in_list_and_overview() {
-        let state = State::review_sample();
-        let rows = labels(320., |ui| {
-            super::list(ui, &state);
+    fn changed_files_badge_counts_only_comments_on_that_file() {
+        let mut state = State::sample();
+        let pr = serde_json::json!({"reviewThreads":{"nodes":[{
+            "id":"t", "path":"src/nav.rs", "line":2, "diffSide":"RIGHT",
+            "comments":{"nodes":[{"id":"a","state":"SUBMITTED","body":"first"},
+                                 {"id":"b","state":"PENDING","body":"reply"}]}
+        }]}});
+        state.details.as_mut().unwrap().load_comments(
+            &pr,
+            "acme/reviewable",
+            &std::sync::atomic::AtomicBool::default(),
+        );
+        state.install_threads();
+        let rows = labels(280., |ui| {
+            super::changed(ui, &state);
         });
-        assert!(rows.iter().any(|s| s == "2"), "{rows:?}");
+        let glyph = crate::ui::kit::phosphor_icon("chat-circle").unwrap().0;
+        let nav = rows.iter().find(|row| row.contains("nav.rs")).unwrap();
+        let diff = rows.iter().find(|row| row.contains("diff.rs")).unwrap();
+        assert!(nav.contains(&format!("{glyph} 2")), "{nav}");
+        assert!(!diff.contains(glyph), "{diff}");
+    }
+
+    fn click_text(
+        paint: impl Fn(&mut egui::Ui) -> Option<super::Event>,
+        text: &str,
+    ) -> super::Event {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let frame = |events| {
+            let mut action = None;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(760., 900.),
+                )),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| action = paint(ui));
+            let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+            (pos, action)
+        };
+        let pos = frame(vec![]).0.unwrap_or_else(|| panic!("missing {text}"));
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![
+            egui::Event::PointerMoved(pos),
+            click(true),
+            click(false),
+        ])
+        .1
+        .unwrap_or_else(|| panic!("no action on {text}"))
+    }
+
+    #[test]
+    fn pending_badge_opens_review_and_comment_jump_preserves_history() {
+        use super::{Event, Tab};
+        use crate::ui::{Cmd, ReviewApp, fixtures};
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let _ = app.repaint_ctx.set(ctx.clone());
+        app.session = Some(fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "local",
+        ));
+        app.pulls = State::review_sample();
+        app.pulls.generation = 1;
+        app.pulls.tab = Tab::Overview;
+        let badge = click_text(|ui| super::list(ui, &app.pulls), "2");
+        assert_eq!(badge, Event::OpenReview(0, false));
+        app.apply(Cmd::PullRequest(badge));
+        app.pulls.worker = None;
+        assert_eq!(app.pulls.tab, Tab::Review);
+        assert!(app.tabs.active().view.address.ends_with("/pull/248/review"));
+        let jump = click_text(
+            |ui| page(ui, &app.pulls),
+            "src/diff.rs · L3 · Reply · edited",
+        );
+        app.apply(Cmd::PullRequest(jump));
+        app.poll_background(&ctx);
+        assert_eq!(app.pulls.file, Some(1));
+        assert_eq!(app.pulls.viewer.borrow().initial_line, Some((3, None)));
+        app.apply(Cmd::Back);
+        app.poll_background(&ctx);
+        assert_eq!(app.pulls.file, None);
+        assert_eq!(app.pulls.tab, Tab::Review);
+    }
+
+    #[test]
+    fn review_link_expands_the_selected_resolved_thread() {
+        for (subject, label) in [("LINE", "src/nav.rs · L2"), ("FILE", "src/nav.rs · File")] {
+            let mut state = State::sample();
+            state.tab = super::Tab::Review;
+            let pr = serde_json::json!({"reviewThreads":{"nodes":[{
+                "id":"t", "path":"src/nav.rs", "subjectType":subject, "line":2, "diffSide":"RIGHT", "isResolved":true,
+                "comments":{"nodes":[{"id":"a","state":"SUBMITTED","body":"original"},
+                                     {"id":"b","state":"SUBMITTED","body":"expanded reply"}]}
+            }]}});
+            state.details.as_mut().unwrap().load_comments(
+                &pr,
+                "acme/reviewable",
+                &std::sync::atomic::AtomicBool::default(),
+            );
+            state.install_threads();
+            let jump = click_text(|ui| page(ui, &state), label);
+            state.handle(jump, &egui::Context::default(), std::path::Path::new("."));
+            let texts = labels(900., |ui| {
+                page(ui, &state);
+            });
+            assert!(
+                texts.iter().any(|s| s.contains("expanded reply")),
+                "{texts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn submitted_comment_targets_the_original_side() {
+        let mut state = State::sample();
+        state.tab = super::Tab::Review;
+        let pr = serde_json::json!({"reviewThreads":{"nodes":[{
+            "id":"t", "path":"src/nav.rs", "line":1, "diffSide":"LEFT",
+            "comments":{"nodes":[{"id":"a","state":"SUBMITTED","body":"original"}]}
+        }]}});
+        state.details.as_mut().unwrap().load_comments(
+            &pr,
+            "acme/reviewable",
+            &std::sync::atomic::AtomicBool::default(),
+        );
+        state.install_threads();
+        let super::Event::ReviewComment(view, false) =
+            click_text(|ui| page(ui, &state), "src/nav.rs · Original L1")
+        else {
+            panic!("expected a comment jump");
+        };
+        assert!(view.split);
+        assert_eq!(view.path, "src/nav.rs");
+        assert_eq!((view.highlight_side, view.line), (Some(0), 1));
+    }
+
+    #[test]
+    fn pending_review_is_on_its_own_tab() {
+        let mut state = State::review_sample();
+        state.tab = super::Tab::Overview;
+        let overview = labels(700., |ui| {
+            page(ui, &state);
+        });
+        assert!(
+            overview
+                .iter()
+                .any(|s| s.contains("Review") && s.contains("2 pending"))
+        );
+        assert!(!overview.iter().any(|s| s.contains("Submit review")));
+        state.tab = super::Tab::Review;
         let texts = labels(700., |ui| {
             page(ui, &state);
         });
         for label in [
-            "src/nav.rs · L42",
+            "src/nav.rs · L2",
             "Should this also handle Shift+Tab?",
             "Reply · edited",
             "The new test covers this case.",

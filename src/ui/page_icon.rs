@@ -13,7 +13,7 @@ impl PageIcon {
     pub(super) fn of(view: &ViewSnapshot) -> Option<Self> {
         match view.kind {
             ViewKind::Internal(page) => Self::internal(page),
-            ViewKind::PullCommits(n) | ViewKind::PullDiff(n) => {
+            ViewKind::PullReview(n) | ViewKind::PullCommits(n) | ViewKind::PullDiff(n) => {
                 Self::internal(InternalPage::PullRequest(n))
             }
             ViewKind::File | ViewKind::Diff => {

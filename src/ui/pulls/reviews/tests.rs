@@ -169,8 +169,11 @@ fn pending_pages_include_replies_and_outdated_comments() {
     assert_eq!(pending_count(pr), 2);
     let review = load(&api, "org/main", pr, &AtomicBool::default(), None).unwrap();
     assert_eq!(
-        review.comments[1],
-        ("a · L9 · Reply · Outdated · edited".into(), "second".into())
+        (
+            review.comments[1].label.as_str(),
+            review.comments[1].body.as_str()
+        ),
+        ("a · L9 · Reply · Outdated · edited", "second")
     );
     assert_eq!(review.edit_id(1), Some("c2"));
     assert_eq!(review.delete_id(1), None);
@@ -208,7 +211,11 @@ fn failed_verdict_preserves_content_for_retry_then_refreshes() {
     let review = &mut state.details.as_mut().unwrap().review;
     review.pull_id = "pr".into();
     review.id = Some("pending".into());
-    review.comments.push(("lib.rs · L3".into(), "first".into()));
+    review.comments.push(super::PendingComment {
+        label: "lib.rs · L3".into(),
+        body: "first".into(),
+        ..Default::default()
+    });
     review.snapshot = original_snapshot();
     let ctx = egui::Context::default();
     let root = std::path::Path::new(".");
@@ -512,7 +519,7 @@ fn deleting_then_editing_a_pending_comment_preserves_the_review() {
     assert_eq!(calls.lock().unwrap().len(), 4);
     assert_eq!(state.list[0].pending_count, 1);
     assert_eq!(
-        state.details.as_ref().unwrap().review.comments[0].1,
+        state.details.as_ref().unwrap().review.comments[0].body,
         "first"
     );
     state.handle(Event::EditPending(0, "revised".into()), &ctx, root);
@@ -521,10 +528,8 @@ fn deleting_then_editing_a_pending_comment_preserves_the_review() {
     assert_eq!(calls.lock().unwrap().len(), 8);
     assert_eq!(state.list[0].pending_count, 1);
     let review = state.details.unwrap().review;
-    assert_eq!(
-        review.comments[0],
-        ("lib.rs · L3 · edited".into(), "revised".into())
-    );
+    assert_eq!(review.comments[0].label, "lib.rs · L3 · edited");
+    assert_eq!(review.comments[0].body, "revised");
     assert_eq!(review.snapshot.comments[0].1, "revised");
     assert_eq!(review.summary, "keep me");
 }
@@ -905,8 +910,11 @@ fn off_patch_pending_creates_or_extends_a_file_thread_without_publishing() {
         )
         .unwrap();
         assert_eq!(
-            review.comments[0],
-            ("src/a #.rs · Current L2–4".into(), "Why?".into())
+            (
+                review.comments[0].label.as_str(),
+                review.comments[0].body.as_str()
+            ),
+            ("src/a #.rs · Current L2–4", "Why?")
         );
         assert_eq!(review.snapshot.comments[0].1, input["body"]);
         let mut state = State::sample();
@@ -1023,4 +1031,51 @@ fn review_diagnostics_keep_coordinates_and_omit_draft_text() {
         find("pending_review_conflict")["comment"]["pending_review"],
         true
     );
+}
+
+#[test]
+fn review_link_keeps_the_one_time_grant_and_summary() {
+    let mut state = State::review_sample();
+    state.list[0].trusted = false;
+    state.approved_once = true;
+    let ctx = egui::Context::default();
+    let root = std::path::Path::new(".");
+    state.handle(Event::Summary("Unsent feedback".into()), &ctx, root);
+    state.handle(Event::File(0), &ctx, root);
+    state.handle(Event::OpenReview(0, false), &ctx, root);
+    assert!(state.pending_review.is_none(), "repeated the author prompt");
+    assert_eq!(state.details.unwrap().review.summary, "Unsent feedback");
+}
+
+#[test]
+fn review_link_includes_file_comments_and_counts_pending_replies_once() {
+    let mut batch = pending();
+    batch["comments"]["nodes"][0] = json!({"id":"reply","path":"src/nav.rs","body":"agree","replyTo":{"id":"root"},"subjectType":"FILE"});
+    let mut data = snapshot(&[batch]);
+    data["data"]["repository"]["pullRequest"]["reviewThreads"] = json!({"nodes":[{
+        "id":"thread","path":"src/nav.rs","subjectType":"FILE","line":null,
+        "comments":{"nodes":[{"id":"root","body":"Whole file","state":"SUBMITTED"},
+            {"id":"reply","body":"agree","state":"PENDING"}]}
+    }]});
+    let (api, _) = fixture(vec![data]);
+    let mut state = State::sample();
+    state.repo = "org/main".into();
+    state.list[0].head = "head".into();
+    state.list[0].base_oid = "base".into();
+    state.repositories = Some(Arc::new(api));
+    let ctx = egui::Context::default();
+    state.handle(Event::Open(0), &ctx, std::path::Path::new("."));
+    for _ in 0..200 {
+        state.poll_review(&ctx, &[]);
+        if state.worker.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let d = state.details.unwrap();
+    assert_eq!(d.review.comments.len(), 1);
+    assert_eq!(d.comment_index.counts.get("src/nav.rs"), Some(&2));
+    assert_eq!(d.comment_index.submitted.len(), 1);
+    assert_eq!(d.comment_index.submitted[0].0.line, 0);
+    assert_eq!(d.comment_index.pending["reply"].file, 0);
 }

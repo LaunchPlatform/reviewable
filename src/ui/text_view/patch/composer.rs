@@ -24,6 +24,17 @@ pub(super) struct Source<'a> {
 }
 
 impl Book {
+    pub(super) fn reveal_comment(&mut self, path: &str, id: Option<&str>) {
+        if let Some(&index) = id.and_then(|id| self.upstream.get(id))
+            && let Some(comment) = self.comments.get(index)
+            && comment.path == path
+        {
+            let root = comment.reply_to.unwrap_or(index);
+            self.threads.collapsed.remove(&root);
+            self.threads.reveal = Some(root);
+        }
+    }
+
     pub(super) fn annotation_jump(&mut self) -> Option<super::Jump> {
         let comment = self.comments.get(self.threads.jump.take()?)?;
         Some(super::Jump {

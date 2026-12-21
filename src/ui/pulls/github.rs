@@ -104,12 +104,12 @@ pub(super) struct Details {
     pub deletable: Option<Branch>,
     pub review: super::reviews::Review,
     pub viewer_handle: Option<String>,
+    pub comment_index: super::reviews::CommentIndex,
     pub inline: Option<Vec<(String, crate::shell::ReviewComment)>>,
     pub avatars: std::collections::HashMap<String, String>,
     pub body: Markdown,
     pub comments: Vec<(String, Option<ReviewTime>, Markdown)>,
     pub created: Option<ReviewTime>,
-    pub comment_counts: std::collections::HashMap<String, usize>,
     pub labels: Vec<String>,
     pub merge_state: String,
     pub mergeable: bool,
@@ -119,6 +119,22 @@ pub(super) struct Details {
     pub reviews: Vec<(String, String)>,
     pub changes: Arc<Changes>,
     pub conflict: bool,
+}
+
+impl Details {
+    pub(super) fn load_comments(&mut self, pr: &Value, repo: &str, cancel: &AtomicBool) {
+        let inline = inline_comments(pr, repo, &self.changes, cancel);
+        self.comment_index = super::reviews::CommentIndex::build(
+            &self.changes.files,
+            &inline,
+            &self.review.comments,
+        );
+        for (path, total) in comment_counts(pr, &self.changes) {
+            let count = self.comment_index.counts.entry(path).or_default();
+            *count = (*count).max(total);
+        }
+        self.inline = Some(inline);
+    }
 }
 
 #[derive(Debug)]
@@ -1159,7 +1175,7 @@ fn details(
             })
         }
     };
-    let details = Details {
+    let mut details = Details {
         methods: merge_methods(&v["repository"]),
         source: source(v),
         deletable: manual_cleanup(api, repo, &current, cancel),
@@ -1168,14 +1184,14 @@ fn details(
             .as_str()
             .filter(|login| !login.is_empty())
             .map(|login| format!("@{login}")),
-        inline: Some(inline_comments(v, repo, &changes, cancel)),
+        inline: None,
+        comment_index: super::reviews::CommentIndex::default(),
         avatars: avatars(v)
             .into_iter()
             .chain(avatar_url(&page.data["data"]["viewer"]).map(|url| (String::new(), url)))
             .collect(),
         body: Markdown::parse(&string(&v["body"])),
         created: review_time(&v["createdAt"], &v["url"]),
-        comment_counts: comment_counts(v, &changes),
         labels: items(&v["labels"]["nodes"])
             .map(|label| string(&label["name"]))
             .collect(),
@@ -1200,6 +1216,7 @@ fn details(
         changes,
         ranges,
     };
+    details.load_comments(v, repo, cancel);
     Ok(Response::Details(Box::new(current), Box::new(details)))
 }
 

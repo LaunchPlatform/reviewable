@@ -135,11 +135,12 @@ impl Changes {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
 pub(super) enum Tab {
     #[default]
     Overview,
     Commits,
+    Review,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -156,6 +157,8 @@ pub(super) enum Event {
     Expand(u64),
     Open(usize),
     OpenTab(usize),
+    OpenReview(usize, bool),
+    ReviewComment(Box<crate::shell::ViewSnapshot>, bool),
     Commit(usize, usize, CommitClick),
     Cursor(usize),
     Anchor,
@@ -1162,6 +1165,7 @@ impl State {
                     | Event::ReviewOnce
                     | Event::Open(_)
                     | Event::OpenTab(_)
+                    | Event::OpenReview(..)
                     | Event::Commit(..)
                     | Event::Close
                     | Event::Refresh
@@ -1384,6 +1388,18 @@ impl State {
         self.filter = query;
     }
 
+    fn open_pull(&mut self, i: usize, tab: Tab, ctx: &egui::Context) {
+        if i >= self.list.len() {
+            return;
+        }
+        self.end_visit();
+        self.reset_page();
+        self.select_pull(i);
+        self.anchor = None;
+        self.tab = tab;
+        self.start(ctx, self.details_request(i));
+    }
+
     pub(super) fn handle(&mut self, event: Event, ctx: &egui::Context, root: &Path) {
         if event == Event::Close {
             // A write can outlive its tab. Image permission cannot.
@@ -1409,7 +1425,20 @@ impl State {
             Event::Filter(query) => self.set_filter(query),
             Event::Refresh => self.refresh_list(ctx, root),
             Event::Expand(n) => self.toggle_commits(n),
-            Event::Open(i) | Event::OpenTab(i) => self.open_review(i, ctx),
+            Event::ReviewComment(view, _) => {
+                self.viewer.get_mut().split = view.split;
+                self.visit.pending = Some(*view);
+                self.restore_file();
+            }
+            Event::Open(i) | Event::OpenTab(i) => self.open_pull(i, Tab::Overview, ctx),
+            Event::OpenReview(i, false)
+                if self.selected == Some(i)
+                    && self.details.is_some()
+                    && self.pending_review.is_none() =>
+            {
+                self.switch_view(Tab::Review, ctx);
+            }
+            Event::OpenReview(i, _) => self.open_pull(i, Tab::Review, ctx),
             Event::Commit(index, i, click) => {
                 if let Some(selection) = self.pick(index, i, click) {
                     self.load_commit(index, selection.clone(), ctx);
@@ -1465,35 +1494,25 @@ impl State {
             | Event::Back
             | Event::Settings => {}
             Event::Edit(body) => self.draft = body,
-            Event::Comment => {
-                if let Some(p) = self.current()
-                    && !self.draft.trim().is_empty()
-                {
-                    self.start(
-                        ctx,
-                        Request::Comment(
-                            self.repo.clone(),
-                            p.number,
-                            p.head.clone(),
-                            self.draft.clone(),
-                        ),
-                    );
-                }
-            }
+            Event::Comment => self.send_comment(ctx),
             Event::Close => self.close_review(),
         }
     }
 
-    fn open_review(&mut self, i: usize, ctx: &egui::Context) {
-        if i >= self.list.len() {
-            return;
+    fn send_comment(&mut self, ctx: &egui::Context) {
+        if let Some(p) = self.current()
+            && !self.draft.trim().is_empty()
+        {
+            self.start(
+                ctx,
+                Request::Comment(
+                    self.repo.clone(),
+                    p.number,
+                    p.head.clone(),
+                    self.draft.clone(),
+                ),
+            );
         }
-        self.end_visit();
-        self.reset_page();
-        self.select_pull(i);
-        self.anchor = None;
-        self.tab = Tab::Overview;
-        self.start(ctx, self.details_request(i));
     }
 
     fn close_review(&mut self) {
@@ -1533,10 +1552,14 @@ impl State {
             Event::RetryReview | Event::Refresh | Event::TrustAuthor | Event::ReviewOnce => {
                 *self = Self::sample();
             }
-            Event::Open(i) | Event::OpenTab(i) => {
+            Event::Open(i) | Event::OpenTab(i) | Event::OpenReview(i, _) => {
                 self.selected = Some(i);
                 self.reset_page();
-                self.tab = Tab::Overview;
+                self.tab = if matches!(event, Event::OpenReview(..)) {
+                    Tab::Review
+                } else {
+                    Tab::Overview
+                };
             }
             Event::Tab(tab) => {
                 self.reset_page();
@@ -1670,21 +1693,45 @@ impl State {
 
     pub(super) fn review_sample() -> Self {
         let mut state = Self::sample();
+        state.tab = Tab::Review;
         state.list[0].pending_count = 2;
         if let Some(d) = &mut state.details {
             d.review.id = Some("pending".into());
-            d.review.comments = vec![
+            let mut inline = Vec::new();
+            for (path, line, label, body) in [
                 (
-                    "src/nav.rs · L42".into(),
-                    "Should this also handle Shift+Tab?".into(),
+                    "src/nav.rs",
+                    2,
+                    "src/nav.rs · L2",
+                    "Should this also handle Shift+Tab?",
                 ),
                 (
-                    "src/diff.rs · L8–12 · Reply · edited".into(),
-                    "The new test covers this case.".into(),
+                    "src/diff.rs",
+                    3,
+                    "src/diff.rs · L3 · Reply · edited",
+                    "The new test covers this case.",
                 ),
-            ];
+            ] {
+                d.review.comments.push(reviews::PendingComment {
+                    id: path.into(),
+                    path: path.into(),
+                    label: label.into(),
+                    body: body.into(),
+                    outdated: false,
+                });
+                inline.push(serde_json::json!({
+                    "id":path,"path":path,"line":line,"diffSide":"RIGHT",
+                    "comments":{"nodes":[{"id":path,"state":"PENDING","body":body}]}
+                }));
+            }
             d.review.sample_permissions();
+            d.load_comments(
+                &serde_json::json!({"reviewThreads":{"nodes":inline}}),
+                "acme/reviewable",
+                &std::sync::atomic::AtomicBool::default(),
+            );
         }
+        state.install_threads();
         state
     }
 
@@ -1762,7 +1809,10 @@ impl State {
                     created: jiff::Timestamp::now() - std::time::Duration::from_secs(7200),
                     url: "https://github.com/acme/reviewable/pull/248".into(),
                 }),
-                comment_counts: [("src/nav.rs".into(), 2)].into(),
+                comment_index: reviews::CommentIndex {
+                    counts: [("src/nav.rs".into(), 2)].into(),
+                    ..Default::default()
+                },
                 labels: vec!["enhancement".into(), "navigation".into()],
                 mergeable: true,
                 merge_state: "CLEAN".into(),
@@ -2223,6 +2273,8 @@ mod tests {
                 .current,
             "Commits"
         );
+        press(&mut app, egui::Key::Tab);
+        assert_eq!(app.pulls.tab, Tab::Review);
         press(&mut app, egui::Key::Tab);
         assert_eq!(app.pulls.tab, Tab::Overview);
         press(&mut app, egui::Key::Tab);

@@ -129,6 +129,7 @@ fn restore_target_for(
         crate::shell::ViewKind::None
         | crate::shell::ViewKind::Internal(_)
         | crate::shell::ViewKind::PullDiff(_)
+        | crate::shell::ViewKind::PullReview(_)
         | crate::shell::ViewKind::PullCommits(_) => super::app::RestoreTarget::None,
         crate::shell::ViewKind::Diff => {
             if let Some(line) = scroll_to {
@@ -744,6 +745,7 @@ impl super::ReviewApp {
                 if let Some(visit) = overview.pull.as_mut() {
                     visit.file = None;
                     visit.diff_span = None;
+                    visit.comment_id = None;
                     visit.anchor_oid = None;
                 }
                 if action == TabAction::OpenPullNewTab {

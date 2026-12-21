@@ -42,17 +42,115 @@ pub(super) struct Review {
     pub own_pr: bool,
     pub pull_id: String,
     pub id: Option<String>,
-    pub comments: Vec<(String, String)>,
+    pub comments: Vec<PendingComment>,
     pub verdict: Verdict,
     pub summary: String,
     pub edited: bool,
     pub error: Option<String>,
 }
 
+#[derive(Default)]
+pub(super) struct PendingComment {
+    pub id: String,
+    pub path: String,
+    pub label: String,
+    pub body: String,
+    pub outdated: bool,
+}
+
+pub(super) struct Location {
+    pub id: String,
+    pub file: usize,
+    pub line: u32,
+    pub side: u8,
+}
+
+#[derive(Default)]
+pub(super) struct CommentIndex {
+    pub counts: std::collections::HashMap<String, usize>,
+    pub pending: std::collections::HashMap<String, Location>,
+    pub submitted: Vec<(Location, String, String)>,
+}
+
+fn preview(author: &str, body: &str) -> String {
+    let line = body
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(160)
+        .collect::<String>();
+    format!("{author}  {line}")
+}
+
+impl CommentIndex {
+    pub(super) fn build(
+        files: &[crate::git::ChangedFile],
+        incoming: &[(String, crate::shell::ReviewComment)],
+        pending: &[PendingComment],
+    ) -> Self {
+        let mut index = Self::default();
+        let paths: std::collections::HashMap<_, _> = files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.path.as_str(), i))
+            .collect();
+        for (id, comment) in incoming {
+            let Some(&file) = paths.get(comment.path.as_str()) else {
+                continue;
+            };
+            let location = Location {
+                id: id.clone(),
+                file,
+                line: comment.end_line,
+                side: comment.side,
+            };
+            *index.counts.entry(comment.path.clone()).or_default() += 1;
+            if comment.submitted {
+                let side = if comment.lines.is_base() {
+                    "Original "
+                } else {
+                    ""
+                };
+                let label = if comment.end_line == 0 {
+                    format!("{} · File", comment.path)
+                } else {
+                    format!("{} · {side}L{}", comment.path, comment.end_line)
+                };
+                let preview = preview(&comment.author, &comment.body);
+                index.submitted.push((location, label, preview));
+            } else {
+                index.pending.insert(id.clone(), location);
+            }
+        }
+        // The pending review is paginated independently of the thread list.
+        // Without a thread's diff side, only the file is a safe destination.
+        for comment in pending {
+            if !comment.outdated
+                && !index.pending.contains_key(&comment.id)
+                && let Some(&file) = paths.get(comment.path.as_str())
+            {
+                *index.counts.entry(comment.path.clone()).or_default() += 1;
+                index.pending.insert(
+                    comment.id.clone(),
+                    Location {
+                        id: comment.id.clone(),
+                        file,
+                        line: 0,
+                        side: 1,
+                    },
+                );
+            }
+        }
+        index
+    }
+}
+
 impl Review {
     #[cfg(any(test, feature = "storybook"))]
     pub(super) fn sample_permissions(&mut self) {
-        for (index, (_, body)) in self.comments.iter().enumerate() {
+        for (index, comment) in self.comments.iter().enumerate() {
+            let body = &comment.body;
             let id = format!("sample-{index}");
             self.editable.insert(id.clone());
             Arc::make_mut(&mut self.snapshot)
@@ -124,6 +222,9 @@ fn pending_label(c: &Value, path: &str) -> String {
     if !file && c["outdated"] == true {
         label.push_str(" · Outdated");
     }
+    if c["lastEditedAt"].is_string() {
+        label.push_str(" · edited");
+    }
     label
 }
 
@@ -162,9 +263,6 @@ pub(super) fn load(
             let mut label = pending_label(c, path);
             let body = c["body"].as_str().ok_or_else(invalid)?;
             let id = c["id"].as_str().ok_or_else(invalid)?;
-            if c["lastEditedAt"].is_string() {
-                label.push_str(" · edited");
-            }
             if c["viewerCanUpdate"] == true {
                 review.editable.insert(id.into());
             }
@@ -172,21 +270,18 @@ pub(super) fn load(
                 review.deletable.insert(id.into());
             }
             snapshot.comments.push((id.into(), body.into()));
+            let path = changes.filter(|_| file).map_or(path, |changes| {
+                super::file_comment::current_path(path, changes)
+            });
             let anchor = if file
                 && !c["replyTo"].is_object()
                 && let Some(changes) = changes
             {
-                super::file_comment::anchor(
-                    body,
-                    super::file_comment::current_path(path, changes),
-                    pr,
-                    repo,
-                    changes,
-                )
+                super::file_comment::anchor(body, path, pr, repo, changes)
             } else {
                 None
             };
-            if let Some(anchor) = anchor.as_ref().filter(|a| a.end != 0) {
+            let text = if let Some(anchor) = anchor.as_ref().filter(|a| a.end != 0) {
                 let side = if anchor.origin.is_base() {
                     "Original"
                 } else {
@@ -196,7 +291,7 @@ pub(super) fn load(
                 if anchor.start != anchor.end {
                     let _ = write!(label, "–{}", anchor.end);
                 }
-                review.comments.push((label, anchor.text.into()));
+                anchor.text
             } else {
                 if file {
                     label.push_str(" · File");
@@ -204,8 +299,15 @@ pub(super) fn load(
                         label.push_str(" · Outdated");
                     }
                 }
-                review.comments.push((label, body.into()));
-            }
+                body
+            };
+            review.comments.push(PendingComment {
+                id: id.into(),
+                path: path.into(),
+                label,
+                body: text.into(),
+                outdated: !file && c["outdated"] == true,
+            });
         }
         if page["pageInfo"]["hasNextPage"] != true {
             break;
@@ -623,7 +725,7 @@ impl State {
                         review.edit_id(*i)?,
                         body,
                         "PENDING",
-                        &review.comments.get(*i)?.1,
+                        &review.comments.get(*i)?.body,
                         text,
                     )?,
                     _ => Action::Delete {

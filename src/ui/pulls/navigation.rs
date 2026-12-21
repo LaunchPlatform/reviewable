@@ -171,11 +171,14 @@ impl State {
             return matches!(key, H | Escape).then_some(Event::Tab(Tab::Commits));
         }
         if matches!(key, NavKey::Tab | ShiftTab) && (self.visible() || self.has_pulls()) {
-            return Some(Event::Tab(if self.tab == Tab::Overview {
-                Tab::Commits
-            } else {
-                Tab::Overview
+            return Some(Event::Tab(match (self.tab, key == ShiftTab) {
+                (Tab::Overview, false) | (Tab::Review, true) => Tab::Commits,
+                (Tab::Commits, false) | (Tab::Overview, true) => Tab::Review,
+                (Tab::Review, false) | (Tab::Commits, true) => Tab::Overview,
             }));
+        }
+        if self.tab == Tab::Review && matches!(key, H | Escape) {
+            return Some(Event::Tab(Tab::Overview));
         }
         if self.tab == Tab::Commits && self.visible() {
             let len = self.current()?.commits.len();
@@ -234,6 +237,26 @@ impl State {
         Some(model)
     }
 
+    fn list_position(
+        &self,
+        commit_count: usize,
+    ) -> Option<(&'static str, &'static str, usize, usize)> {
+        Some(if self.file.is_some() {
+            (
+                "Hunks",
+                "",
+                self.hunk.unwrap_or(0),
+                self.changes()?.hunks.len(),
+            )
+        } else if self.tab == Tab::Commits {
+            ("Commits", "Review", self.cursor, commit_count)
+        } else if self.tab == Tab::Review {
+            ("Review", "PRs", self.map_index(), self.map_rows().count())
+        } else {
+            ("PRs", "Commits", self.map_index(), self.map_rows().count())
+        })
+    }
+
     fn list_map(&self, anchor: egui::Rect, opacity: f32, now: f64) -> Option<NavMapModel<'static>> {
         if self.pending_review.is_some() || opacity <= 0. || self.list.is_empty() {
             return None;
@@ -248,18 +271,7 @@ impl State {
             return Some(model);
         }
         let commits = self.tab == Tab::Commits;
-        let (title, other, index, count) = if in_diff {
-            (
-                "Hunks",
-                "",
-                self.hunk.unwrap_or(0),
-                self.changes()?.hunks.len(),
-            )
-        } else if commits {
-            ("Commits", "PRs", self.cursor, p.commits.len())
-        } else {
-            ("PRs", "Commits", self.map_index(), self.map_rows().count())
-        };
+        let (title, other, index, count) = self.list_position(p.commits.len())?;
         let row = |i: usize, key| {
             let text = if in_diff {
                 let changes = self.changes()?;
