@@ -22,7 +22,9 @@ impl Flowchart {
         // The upstream parser silently ignores unknown statements. Only pass it
         // complete chains we can paint, bounding layout before graph expansion.
         static CHAIN: LazyLock<Regex> = LazyLock::new(|| {
-            let node = r"[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*(?:\[[^\[\]]+\]|\([^()]+\)|\{[^{}]+\})?";
+            let id = r"[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*";
+            let label = r#"(?:"[^"]+"|[^"\[\](){}]+)"#;
+            let node = format!(r"{id}(?:\[{label}\]|\({label}\)|\{{{label}\}})?");
             Regex::new(&format!(r"^{node}(?:\s*-->\s*(?:\|[^|]+\|\s*)?{node})+$"))
                 .expect("valid Mermaid chain expression")
         });
@@ -30,9 +32,13 @@ impl Flowchart {
             return None;
         }
         let mut lines = source
-            .split(['\n', ';'])
+            .lines()
             .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.starts_with("%%"));
+            // A Mermaid comment extends to the newline, including semicolons.
+            .filter(|line| !line.starts_with("%%") || line.starts_with("%%{"))
+            .flat_map(|line| line.split(';'))
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let header = lines.next()?;
         let mut words = header.split_whitespace();
         if !matches!(words.next(), Some("flowchart" | "graph"))
@@ -56,8 +62,8 @@ impl Flowchart {
         }
 
         let fonts = RefCell::new(egui::epaint::text::Fonts::new(
-            Default::default(),
-            Default::default(),
+            egui::epaint::text::TextOptions::default(),
+            egui::FontDefinitions::default(),
         ));
         let measure = |label: &str| {
             let size = fonts

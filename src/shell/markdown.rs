@@ -161,3 +161,40 @@ impl Markdown {
         Self(blocks)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mermaid_comments_cannot_inject_edges_after_semicolons() {
+        let doc = Markdown::parse("```mermaid\nflowchart LR\n  %% old; C --> D\nA --> B\n```");
+        let [Block::Flowchart(chart)] = doc.0.as_slice() else {
+            panic!("expected a chart with one uncommented edge");
+        };
+        assert_eq!(chart.flow.edges.len(), 1);
+        let ids: Vec<_> = chart
+            .flow
+            .nodes
+            .iter()
+            .map(|node| node.id.as_str())
+            .collect();
+        assert_eq!(ids, ["A", "B"]);
+    }
+
+    #[test]
+    fn mermaid_malformed_quoted_label_stays_visible_as_source() {
+        let source = "flowchart LR\nA --> B[\"foo]\n";
+        let doc = Markdown::parse(&format!("```mermaid\n{source}```"));
+        let [Block::Line(cell)] = doc.0.as_slice() else {
+            panic!("a partial diagram would hide the malformed label");
+        };
+        assert_eq!(
+            cell.spans
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<String>(),
+            source
+        );
+    }
+}

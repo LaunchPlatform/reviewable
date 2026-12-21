@@ -26,9 +26,9 @@ pub(super) fn show(ui: &mut Ui, chart: &Flowchart) {
                 if let [.., prev, tip] = points.as_slice() {
                     let dir = (*tip - *prev).normalized() * scale;
                     let base = *tip - dir * 8.;
-                    let side = dir.rot90() * 4.;
+                    let wing = dir.rot90() * 4.;
                     painter.add(Shape::convex_polygon(
-                        vec![*tip, base + side, base - side],
+                        vec![*tip, base + wing, base - wing],
                         ink,
                         Stroke::NONE,
                     ));

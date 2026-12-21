@@ -196,7 +196,7 @@ mod tests {
         let doc = Markdown::parse(
             "```mermaid\nflowchart LR\n  A[Select file] --> B[Read pinned local Git blobs]\n```",
         );
-        let output = egui::Context::default().run_ui(Default::default(), |ui| {
+        let output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
             doc.show(ui, &Images::default());
         });
         let labels: Vec<_> = output
