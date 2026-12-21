@@ -102,13 +102,15 @@ fn file_and_range_cards_use_distinct_rows_and_diff_sides() {
         let key = s.book.note(loc);
         for rows in [&split, &unified] {
             let layout = viewer::layout_document(rows, &s.attachments("cache.rs"), 16., |_| 40.);
-            assert!(
-                matches!(layout.strips[0].strip,Strip::Block{key,rows_before:0,span:BlockSpan::Full} if key==file)
-            );
+            assert!(matches!(layout.strips[0].strip,Strip::Block{key,rows_before:0} if key==file));
             let block = layout.strip_for_key(key).unwrap();
             if rows.columns == 2 {
                 assert!(
-                    matches!(block.strip,Strip::Block{rows_before:2,span:BlockSpan::Pane(p),..} if p==side)
+                    matches!(block.strip, Strip::Block { rows_before: 2, .. })
+                        && layout
+                            .review_anchors
+                            .iter()
+                            .any(|a| a.key == key && a.span == BlockSpan::Pane(side))
                 );
             } else {
                 assert!(block.y >= 56.);
@@ -310,4 +312,45 @@ fn long_drafts_leave_room_for_submission() {
         assert!(edit.rect.height() > submit.height());
     })
     .drop_without_applying_deltas();
+}
+
+#[test]
+fn wide_annotations_reach_both_edges_of_the_editor() {
+    let ctx = egui::Context::default();
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        ui.set_width(980.);
+        let bounds = ui.available_rect_before_wrap();
+        let frame = super::widgets::agent_frame(ui).begin(ui);
+        let content = frame.content_ui.max_rect();
+        assert!(
+            (content.left() - bounds.left() - (bounds.right() - content.right())).abs() < 1.,
+            "wide cards lose space to an extra left gutter"
+        );
+        assert!(content.width() > 950.);
+    })
+    .drop_without_applying_deltas();
+}
+
+#[test]
+fn permanent_tab_icons_remain_visible_in_a_narrow_context_panel() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    for width in [235., 360., 570.] {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(width);
+            super::header(
+                ui,
+                crate::ui::explain::PanelExpansion::Normal,
+                None,
+                &mut Vec::new(),
+            );
+        });
+        out.textures_delta.clear();
+        for name in ["path", "list-magnifying-glass"] {
+            let glyph = crate::ui::kit::phosphor_icon(name).unwrap().0;
+            assert!(out.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Text(t)
+                if t.galley.text().contains(glyph) && t.pos.x < width && s.clip_rect.contains(t.pos))),
+                "missing {name} at {width}");
+        }
+    }
 }
