@@ -1933,7 +1933,7 @@ mod tests {
                 "reviewThreads":{"nodes":[{"path":"changed.rs","subjectType":"FILE","line":1,"diffSide":"RIGHT",
                 "comments":{"nodes":[{"id":"a","body":body},{"id":"b","body":"abc"}]}}]}});
             let comments =
-                super::inline_comments(&pr, "org/main", &changes, &super::AtomicBool::default());
+                super::inline_comments(&pr, "Org/Main", &changes, &super::AtomicBool::default());
             let root = &comments[0].1;
             assert_eq!((root.start_line, root.end_line, root.lines), (2, 3, origin));
             assert_eq!(root.body, "test");

@@ -167,9 +167,13 @@ pub(super) fn anchor<'a>(
         format!("L{start}-L{end}")
     };
     let (link, quote) = rest.strip_suffix("\n\n")?.split_once("\n\n")?;
-    let (oid, target) = link
-        .strip_prefix(&format!("[{side} {range}](https://github.com/{repo}/blob/"))?
-        .split_once('/')?;
+    let (linked_repo, blob) = link
+        .strip_prefix(&format!("[{side} {range}](https://github.com/"))?
+        .split_at_checked(repo.len())?;
+    if !linked_repo.eq_ignore_ascii_case(repo) {
+        return None;
+    }
+    let (oid, target) = blob.strip_prefix("/blob/")?.split_once('/')?;
     let link_path = if origin.is_base() {
         encode_path(source_path)
     } else {

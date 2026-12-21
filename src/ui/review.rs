@@ -231,6 +231,10 @@ fn mode_header(ui: &mut Ui, draft: &mut ReviewDraft) -> bool {
                     .clicked();
             }
         }
+        if draft.end_line == 0 {
+            ui.weak("File");
+            return;
+        }
         let lines = range(draft.start_line, draft.end_line);
         if draft.delivery == Delivery::Unavailable {
             ui.weak(lines);
@@ -577,6 +581,41 @@ mod tests {
             );
         }
         frame(ctx, state, vec![Event::PointerMoved(Pos2::ZERO)]);
+    }
+
+    #[test]
+    fn file_discussion_reply_editor_has_no_line_number() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let comments = [crate::ui::fixtures::note("f", 0, 0, "File question")];
+        let mut state = ReviewUi {
+            threads: &mut crate::ui::review::Threads::default(),
+            mapped: None,
+            avatar: &|_| None,
+            comments: &comments,
+            draft: &mut None,
+            edit_id: &mut None,
+            draft_scroll: &mut false,
+            draft_focus: &mut false,
+        };
+        click(&ctx, &mut state, "Reply to this thread…");
+        let out = frame(&ctx, &mut state, vec![]);
+        let labels: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(labels.contains(&"Reply"));
+        assert!(
+            !labels
+                .iter()
+                .any(|s| s.contains("L0") || s.contains("Line 1")),
+            "{labels:?}"
+        );
+        assert_eq!(labels.iter().filter(|&&s| s == "File").count(), 2);
     }
 
     #[test]
