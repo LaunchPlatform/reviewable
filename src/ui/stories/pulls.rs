@@ -1,10 +1,10 @@
 //! Offline GitHub states. Story interactions never send requests.
 use super::{Story, StoryState};
-use crate::ui::pulls::{self, Event, State};
+use crate::ui::pulls::{self, Event, State, Tab};
 use crate::ui::sidebar::SidebarEvent;
 
 pub(super) fn stories() -> Vec<Story> {
-    vec![
+    let mut stories = vec![
         Story {
             group: "Pull requests",
             name: "Connect GitHub",
@@ -100,7 +100,60 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Pull request page",
             make: || Box::new(Fixture(State::sample(), Layout::Page)),
         },
+    ];
+    stories.extend(review_status_stories());
+    stories
+}
+
+fn review_status_stories() -> [Story; 5] {
+    [
+        Story {
+            group: "Pull requests",
+            name: "Review status · Overview",
+            make: || review_status(Tab::Overview, MIXED),
+        },
+        Story {
+            group: "Pull requests",
+            name: "Review status · Approval",
+            make: || review_status(Tab::Review, &[("leopark", "APPROVED")]),
+        },
+        Story {
+            group: "Pull requests",
+            name: "Review status · Disagreement",
+            make: || review_status(Tab::Review, MIXED),
+        },
+        Story {
+            group: "Pull requests",
+            name: "Review status · Unreviewed",
+            make: || review_status(Tab::Review, &[]),
+        },
+        Story {
+            group: "Pull requests",
+            name: "Review status · Overflow",
+            make: || {
+                review_status(
+                    Tab::Review,
+                    &[
+                        ("leopark", "APPROVED"),
+                        ("sam", "COMMENTED"),
+                        ("alex", "DISMISSED"),
+                        ("olivia", "APPROVED"),
+                        ("li", "APPROVED"),
+                        ("sasha", "CHANGES_REQUESTED"),
+                    ],
+                )
+            },
+        },
     ]
+}
+
+const MIXED: &[(&str, &str)] = &[("leopark", "APPROVED"), ("sasha", "CHANGES_REQUESTED")];
+
+fn review_status(tab: Tab, reviewers: &[(&str, &str)]) -> Box<dyn StoryState> {
+    Box::new(Fixture(
+        State::review_status_sample(tab, reviewers),
+        Layout::Page,
+    ))
 }
 
 fn changed_file_fixture() -> Box<dyn StoryState> {

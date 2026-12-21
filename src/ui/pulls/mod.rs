@@ -1774,6 +1774,27 @@ impl State {
         state
     }
 
+    #[cfg(feature = "storybook")]
+    pub(super) fn review_status_sample(tab: Tab, reviewers: &[(&str, &str)]) -> Self {
+        let mut state = Self::own_review_sample();
+        state.tab = tab;
+        state.list[0].author = "maya".into();
+        if let Some(d) = &mut state.details {
+            d.review.summary.clear();
+            d.reviews = reviewers
+                .iter()
+                .map(|&(login, status)| (login.into(), status.into()))
+                .collect();
+            if reviewers
+                .iter()
+                .any(|&(_, status)| status == "CHANGES_REQUESTED")
+            {
+                d.merge_state = "BLOCKED".into();
+            }
+        }
+        state
+    }
+
     pub(super) fn review_sample() -> Self {
         let mut state = Self::sample();
         state.tab = Tab::Review;

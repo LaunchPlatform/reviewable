@@ -118,6 +118,7 @@ pub(super) struct Details {
     pub check_total: usize,
     pub check_state: String,
     pub checks: Vec<(String, String)>,
+    pub review_total: usize,
     pub reviews: Vec<(String, String)>,
     pub changes: Arc<Changes>,
     pub conflict: bool,
@@ -885,7 +886,7 @@ const DETAILS: &str = "query($owner:String!,$name:String!,$number:Int!){
             nodes{id viewerCanUpdate lastEditedAt viewerCanDelete path subjectType line startLine originalLine body replyTo{id} outdated}}}}
         reviewThreads(first:100){nodes{id path subjectType line startLine diffSide isOutdated isResolved viewerCanResolve viewerCanUnresolve
             comments(first:100){totalCount nodes{id viewerCanUpdate lastEditedAt viewerCanDelete fullDatabaseId state createdAt url author{login avatarUrl} body}}}}
-        latestReviews(first:100){nodes{author{login avatarUrl} state}}
+        latestReviews(first:100){totalCount nodes{author{login avatarUrl} state}}
         latest:commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount nodes{
           ... on CheckRun{name conclusion status}
           ... on StatusContext{context state}
@@ -1221,6 +1222,7 @@ fn details(
         check_total: count(&rollup["contexts"]),
         check_state: string(&rollup["state"]),
         checks: checks(rollup),
+        review_total: count(&v["latestReviews"]),
         reviews: items(&v["latestReviews"]["nodes"])
             .map(|r| (string(&r["author"]["login"]), string(&r["state"])))
             .collect(),

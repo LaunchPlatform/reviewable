@@ -223,6 +223,7 @@ fn pull_badge(ui: &Ui, status: PullStatus) -> (&'static str, &'static str, Color
 }
 
 mod list;
+mod review_status;
 use list::list;
 
 fn changes_rect(lower: egui::Rect) -> egui::Rect {
@@ -945,7 +946,7 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
         }
         ui.add_enabled_ui(!s.writing, |ui| merge_controls(ui, s, p, d, event));
     });
-    reviewers(ui, s, d);
+    labels(ui, d);
 }
 
 fn local_notice(ui: &mut Ui, s: &State) {
@@ -1064,34 +1065,7 @@ fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Opt
     }
 }
 
-fn reviewers(ui: &mut Ui, s: &State, d: &Details) {
-    ui.add_space(10.);
-    ui.label(RichText::new("Reviewers").strong().size(15.));
-    if d.reviews.is_empty() {
-        ui.weak("No reviews yet");
-    }
-    for (name, state) in &d.reviews {
-        ui.horizontal_wrapped(|ui| {
-            profile(ui, s, name);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.scope(|ui| {
-                    status_icon(
-                        ui,
-                        match state.as_str() {
-                            "APPROVED" => Status::Passed,
-                            "CHANGES_REQUESTED" => Status::Failed,
-                            _ => Status::Pending,
-                        },
-                    );
-                })
-                .response
-                .on_hover_text(state);
-            });
-        });
-        if state != "APPROVED" {
-            ui.weak(state);
-        }
-    }
+fn labels(ui: &mut Ui, d: &Details) {
     if !d.labels.is_empty() {
         ui.add_space(9.);
         ui.separator();
@@ -1222,6 +1196,25 @@ fn comment_link(
 }
 
 fn review_page(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
+    let width = ui.available_width();
+    if width >= 820. && !d.reviews.is_empty() {
+        ui.horizontal_top(|ui| {
+            let aside = (width * 0.32).clamp(274., 320.);
+            ui.allocate_ui_with_layout(
+                egui::vec2(width - aside - 22., 0.),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| review_content(ui, s, p, d, event),
+            );
+            ui.add_space(14.);
+            ui.vertical(|ui| review_status::details(ui, s, d));
+        });
+    } else {
+        review_status::details(ui, s, d);
+        review_content(ui, s, p, d, event);
+    }
+}
+
+fn review_content(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
     if d.review.stale {
         reload_review(ui, event);
     } else if p.status.is_open() {
@@ -1544,21 +1537,28 @@ fn branch_badge(ui: &mut Ui, name: &str) {
     }
 }
 
+fn status_badge(ui: &mut Ui, icon: &str, status: &str, color: Color32) {
+    Frame::NONE
+        .fill(color.gamma_multiply(0.14))
+        .corner_radius(12.)
+        .inner_margin(egui::Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            let mut label = icon_label(ui, icon, status);
+            for section in &mut label.sections {
+                section.format.color = color;
+            }
+            ui.label(label);
+        });
+}
+
 fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
     title_row(ui, s, p);
     ui.horizontal_wrapped(|ui| {
         let (icon, status, color) = pull_badge(ui, p.status);
-        Frame::NONE
-            .fill(color.gamma_multiply(0.14))
-            .corner_radius(12.)
-            .inner_margin(egui::Margin::symmetric(8, 3))
-            .show(ui, |ui| {
-                let mut label = icon_label(ui, icon, status);
-                for section in &mut label.sections {
-                    section.format.color = color;
-                }
-                ui.label(label);
-            });
+        status_badge(ui, icon, status, color);
+        if let Some(d) = &s.details {
+            review_status::badge(ui, d);
+        }
         profile(ui, s, &p.author);
         let commits = if p.commit_total.max(p.commits.len()) == 1 {
             "commit"
@@ -1632,9 +1632,16 @@ fn page_tabs(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
                     },
                 );
             }
+            let mut atoms = egui::Atoms::new(label);
+            if tab == Tab::Review
+                && let Some(d) = &s.details
+            {
+                review_status::dots(&mut atoms, d);
+            }
             let response = ui
                 .add(
-                    egui::Button::new(label)
+                    egui::Button::new(atoms)
+                        .gap(4.)
                         .frame(false)
                         .min_size(egui::vec2(0., 34.)),
                 )
@@ -2098,6 +2105,14 @@ mod tests {
     }
 
     fn shapes_at(time: f64, paint: impl Fn(&mut egui::Ui)) -> Vec<egui::epaint::ClippedShape> {
+        shapes_at_width(345., time, paint)
+    }
+
+    fn shapes_at_width(
+        width: f32,
+        time: f64,
+        paint: impl Fn(&mut egui::Ui),
+    ) -> Vec<egui::epaint::ClippedShape> {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let mut out = ctx.run_ui(
@@ -2105,7 +2120,7 @@ mod tests {
                 time: Some(time),
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(345., 800.),
+                    egui::vec2(width, 800.),
                 )),
                 ..Default::default()
             },
@@ -2779,7 +2794,120 @@ mod tests {
     }
 
     #[test]
-    fn overview_links_github_handles_in_each_user_role() {
+    fn review_status_keeps_mixed_decisions_separate_from_pending_comments() {
+        let mut state = State::review_sample();
+        let reviews = &mut state.details.as_mut().unwrap().reviews;
+        reviews.push(("sasha".into(), "CHANGES_REQUESTED".into()));
+        let texts = labels(960., |ui| {
+            page(ui, &state);
+        });
+        assert!(texts.iter().any(|s| s.ends_with("Changes requested")));
+        assert!(texts.iter().any(|s| s.ends_with("Approved")));
+        assert!(texts.iter().any(|s| s == "@sasha"));
+        assert!(
+            texts
+                .iter()
+                .any(|s| s.contains("Review") && s.contains("2 pending"))
+        );
+        state.tab = super::Tab::Commits;
+        let texts = labels(960., |ui| {
+            page(ui, &state);
+        });
+        assert!(texts.iter().any(|s| s.ends_with("Changes requested")));
+        assert!(
+            !texts
+                .iter()
+                .any(|s| s == "@sasha" || s.ends_with("1 approval"))
+        );
+    }
+
+    #[test]
+    fn review_status_distinguishes_unloaded_empty_and_comment_only() {
+        let mut state = State::sample();
+        state.tab = super::Tab::Review;
+        let paint = |s: &State| {
+            labels(700., |ui| {
+                page(ui, s);
+            })
+        };
+        assert!(paint(&state).iter().any(|s| s.ends_with("1 approval")));
+        state.details.as_mut().unwrap().reviews[0].1 = "COMMENTED".into();
+        let comments = paint(&state);
+        assert!(comments.iter().any(|s| s.ends_with("Commented")));
+        assert!(
+            !comments
+                .iter()
+                .any(|s| s.ends_with("No reviews") || s.ends_with("1 approval"))
+        );
+        state.details.as_mut().unwrap().reviews.clear();
+        let empty = paint(&state);
+        assert!(empty.iter().any(|s| s.ends_with("No reviews")));
+        assert!(!empty.iter().any(|s| s == "Review details"));
+        state.details = None;
+        assert!(!paint(&state).iter().any(|s| s.ends_with("No reviews")));
+    }
+
+    #[test]
+    fn review_status_moves_beside_the_form_only_when_it_fits() {
+        let state = State::sample();
+        let positions = |width| {
+            let output = shapes_at_width(width, 0., |ui| {
+                super::review_page(
+                    ui,
+                    &state,
+                    &state.list[0],
+                    state.details.as_ref().unwrap(),
+                    &mut None,
+                );
+            });
+            let position = |label: &str| {
+                output
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos),
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            (position("Your review"), position("Review details"))
+        };
+        let (form, details) = positions(820.);
+        assert!(details.x > form.x && (details.y - form.y).abs() < 10.);
+        let (form, details) = positions(819.);
+        assert!(details.y < form.y && (details.x - form.x).abs() < 2.);
+    }
+
+    #[test]
+    fn review_status_caps_dots_without_losing_a_late_change_request() {
+        let mut state = State::review_sample();
+        let d = state.details.as_mut().unwrap();
+        d.reviews = (0..5)
+            .map(|i| (format!("reviewer{i}"), "APPROVED".into()))
+            .collect();
+        d.reviews.push(("sixth".into(), "CHANGES_REQUESTED".into()));
+        let tabs = shapes(|ui| {
+            super::page_tabs(ui, &state, &state.list[0], &mut None);
+        });
+        assert_eq!(
+            tabs.iter()
+                .filter(|s| matches!(s.shape, egui::Shape::Circle(_)))
+                .count(),
+            3
+        );
+        assert!(
+            tabs.iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "+3"))
+        );
+        let texts = labels(960., |ui| {
+            page(ui, &state);
+        });
+        assert!(texts.iter().any(|s| s == "@sixth"));
+        assert!(texts.iter().any(|s| s.ends_with("Changes requested")));
+        assert!(!texts.iter().any(|s| s.ends_with("5 approvals")));
+    }
+
+    #[test]
+    fn profile_links_appear_on_their_respective_tabs() {
         let mut state = State::sample();
         state.list[0].author = "octocat".into();
         let details = state.details.as_mut().unwrap();
@@ -2788,13 +2916,18 @@ mod tests {
         let texts = labels(960., |ui| {
             page(ui, &state);
         });
-        for (handle, count) in [("@octocat", 2), ("@octo-comment", 1), ("@octo-review", 1)] {
+        for (handle, count) in [("@octocat", 2), ("@octo-comment", 1), ("@octo-review", 0)] {
             assert_eq!(
                 texts.iter().filter(|text| *text == handle).count(),
                 count,
                 "{handle}"
             );
         }
+        state.tab = super::Tab::Review;
+        let review = labels(960., |ui| {
+            page(ui, &state);
+        });
+        assert!(review.iter().any(|s| s == "@octo-review"));
     }
 
     #[test]
