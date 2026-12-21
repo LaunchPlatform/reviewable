@@ -5635,6 +5635,7 @@ mod tests {
         let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
         snap.with_ctx(|ctx| {
             let model = app.nav.model(ctx, 1.76, anchor, None).expect("hud visible");
+            assert_eq!(model.list_progress, Some(4.0 / 6.0));
             let above_titles: Vec<&str> = model
                 .siblings_above
                 .iter()

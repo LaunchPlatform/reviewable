@@ -1883,11 +1883,25 @@ mod tests {
     }
 
     #[test]
+    fn zen_map_counts_hunks_across_files_only_with_an_active_hunk() {
+        let mut s = State::sample();
+        s.select_file(1);
+        let map = s.map(egui::Rect::ZERO, 1., 0.).unwrap();
+        assert_eq!(map.list_progress, Some(3.0 / 4.0));
+
+        // A file without a navigable hunk has no position in the PR's hunk list.
+        s.hunk = None;
+        let map = s.map(egui::Rect::ZERO, 1., 0.).unwrap();
+        assert_eq!(map.list_progress, None);
+    }
+
+    #[test]
     fn zen_map_places_previous_commit_immediately_above_current() {
         let mut s = State::sample();
         s.tab = super::Tab::Commits;
         s.cursor = 2;
         let map = s.map(egui::Rect::ZERO, 1., 0.).unwrap();
+        assert_eq!(map.list_progress, Some(1.0));
         assert!(
             map.siblings_above
                 .last()

@@ -641,6 +641,18 @@ fn paint_center_wheel_card(
         rect.top() + 8.0
     };
 
+    // Use the existing bottom inset so the wheel and its click targets never move.
+    if let Some(progress) = model.list_progress {
+        let track = egui::Rect::from_center_size(
+            egui::pos2(rect.center().x, rect.bottom() - 5.0),
+            egui::vec2(rect.width() - 28.0, 3.0),
+        );
+        painter.rect_filled(track, 1.5, card_palette.node_border);
+        let mut fill = track;
+        fill.set_width((track.width() * progress).max(track.height()));
+        painter.rect_filled(fill, 1.5, card_palette.accent);
+    }
+
     let wheel_rect = egui::Rect::from_min_max(
         egui::pos2(rect.left() + 8.0, wheel_top),
         egui::pos2(rect.right() - 8.0, rect.bottom() - 8.0),

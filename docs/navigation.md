@@ -101,6 +101,7 @@ The map displays:
 
 - The parent path to the left (`H`), including each parent's level and active view.
 - The current node in the center, showing its active view and stacked sibling views reachable with `Tab` / `Shift+Tab`.
+- A thin bar along the bottom of the center card shows your position in lists with two or more items. It fills as you advance and shrinks as you move back. In a partial diff, it counts only lines present on the active side.
 - Sibling options above (`K`) and below (`J`), and child nodes to the right (`L`), annotated with their key hints.
 - Real source locations (such as `main.rs:31` rather than opaque indices like `hunk (0)`) when inside a file, since reviewers care about file and line locations rather than hunk numbers.
 
