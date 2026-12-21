@@ -172,6 +172,7 @@ fn header_switch_keeps_the_scrolled_review_row_across_a_deletion() {
         crate::ui::DiffOrigin::GitHub,
     );
     let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
     let mut viewer = PatchState::default();
     let frame = |viewer: &mut PatchState, time, events| {
         let mut output = ctx.run_ui(
@@ -189,13 +190,15 @@ fn header_switch_keeps_the_scrolled_review_row_across_a_deletion() {
             },
         );
         output.textures_delta.clear();
-        let button = |label| {
+        let icon_center = |name| {
+            let (glyph, _) = crate::ui::kit::phosphor_icon(name).unwrap();
+            let icon = glyph.to_string();
             output
                 .shapes
                 .iter()
                 .find_map(|s| {
                     if let egui::Shape::Text(t) = &s.shape
-                        && t.galley.job.text == label
+                        && t.galley.job.text == icon
                     {
                         return Some(t.pos + t.galley.rect.center().to_vec2());
                     }
@@ -203,7 +206,7 @@ fn header_switch_keeps_the_scrolled_review_row_across_a_deletion() {
                 })
                 .unwrap()
         };
-        (button("Unified"), button("Split"))
+        (icon_center("rectangle"), icon_center("columns"))
     };
     let click = |pos| {
         let button = |pressed| egui::Event::PointerButton {
