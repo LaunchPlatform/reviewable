@@ -95,6 +95,7 @@ pub(crate) fn load(
     if (!added && old.is_none()) || (!deleted && new.is_none()) {
         return Ok(None);
     }
+    let old = if old == new { new.clone() } else { old };
     let sources = RevisionText { old, new };
     let timer = crate::timing::Stage::worker("diff");
     let text = diff_text(&sources, retention)?;
@@ -103,4 +104,36 @@ pub(crate) fn load(
     let mut parsed = parse_unified(&text);
     parsed.sources = Some(sources);
     Ok(Some(parsed))
+}
+
+#[test]
+fn identical_session_sides_share_only_inside_a_document() {
+    use crate::test_support::{TempDir, git};
+    let root = TempDir::with_files("identical", &[("a.rs", "fn same() {}\n")]);
+    git(&root, &["init"]);
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "same"]);
+    let id = crate::git::commit_id(&root, "HEAD").unwrap();
+    let open = || {
+        load(
+            &root,
+            &id,
+            &id,
+            DiffPaths {
+                before: "a.rs",
+                current: "a.rs",
+            },
+            None,
+            crate::git::review::Retention::Session,
+            &AtomicBool::default(),
+        )
+        .unwrap()
+        .unwrap()
+        .sources
+        .unwrap()
+    };
+    let first = open();
+    let head = first.new.unwrap();
+    assert!(Arc::ptr_eq(&head, &first.old.unwrap()));
+    assert!(!Arc::ptr_eq(&head, &open().new.unwrap()));
 }

@@ -98,11 +98,36 @@ impl Blob {
         lang: &dyn Language,
         cancel: &AtomicBool,
     ) -> Option<&tree_sitter::Tree> {
+        self.parse_from(lang, cancel, None)
+    }
+
+    fn parse_from(
+        &self,
+        lang: &dyn Language,
+        cancel: &AtomicBool,
+        head: Option<&Self>,
+    ) -> Option<&tree_sitter::Tree> {
         if Some(lang.id()) != self.grammar {
             return None;
         }
         if let Some(tree) = self.tree.get() {
             return Some(tree);
+        }
+        // Only the base depends on the head. Resolve the seed before taking
+        // this blob's parse lock, even when concurrent reviews reverse the pair.
+        let prepare = std::time::Instant::now();
+        let seed = head
+            .filter(|b| b != &self && self.grammar == Some("rust") && b.grammar == self.grammar)
+            .and_then(|b| {
+                super::revision::seed(&b.text, &self.text, || {
+                    if b.ready().is_some() && b.tree.get().is_none() {
+                        return None;
+                    }
+                    b.parse_tree(lang, cancel).cloned()
+                })
+            });
+        if head.is_some() {
+            crate::timing::record("revision-prepare", prepare);
         }
         let _guard = self
             .parse
@@ -114,7 +139,11 @@ impl Blob {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        let _timer = crate::timing::Stage::worker("parse");
+        let _timer = crate::timing::Stage::worker(if seed.is_some() {
+            "parse-incremental"
+        } else {
+            "parse"
+        });
         let mut parser = tree_sitter::Parser::new();
         parser.set_language(&lang.grammar()).ok()?;
         let mut stop = |_: &tree_sitter::ParseState| {
@@ -127,7 +156,7 @@ impl Blob {
         let options = tree_sitter::ParseOptions::new().progress_callback(&mut stop);
         let tree = parser.parse_with_options(
             &mut |i, _| self.text.as_bytes().get(i..).unwrap_or_default(),
-            None,
+            seed.as_ref(),
             Some(options),
         )?;
         Some(self.tree.get_or_init(|| tree))
@@ -138,7 +167,7 @@ impl Blob {
     }
 
     pub(crate) fn colors(&self, path: &str) -> Option<Arc<Highlighted>> {
-        self.paint(path, &AtomicBool::default(), None)
+        self.paint(path, &AtomicBool::default(), None, None)
     }
 
     pub(crate) fn paint(
@@ -146,6 +175,7 @@ impl Blob {
         path: &str,
         cancel: &AtomicBool,
         mut publisher: Option<Publisher>,
+        head: Option<&Self>,
     ) -> Option<Arc<Highlighted>> {
         let _timer = crate::timing::Stage::worker(if self.colors.get().is_some() {
             "colors-hit"
@@ -164,7 +194,7 @@ impl Blob {
             let _hit = crate::timing::Stage::worker("colors-disk-hit");
             return self.colors.get_or_init(|| Some(Arc::new(hit))).clone();
         }
-        let tree = self.parse_tree(lang, cancel)?;
+        let tree = self.parse_from(lang, cancel, head)?;
         let _query = crate::timing::Stage::worker("queries-and-spans");
         let mut progress = || {
             if cancel.load(Ordering::Relaxed) {

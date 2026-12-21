@@ -28,3 +28,19 @@ The navigation trace uses twelve local files, a temporary review store and the a
 Each side has a mailbox scoped to its current document job. After painting, the viewer sends the latest visible source line interval, using head lines for unified views and independent source coordinates for split views. The worker parses the complete blob, including text above the viewport. It runs the same grammar queries against the root in a byte window with 32 lines of overscan on each end, then services scrolling between batches of 1,024 captures. Windows over 128 KiB defer to the full result.
 
 Only the latest sparse window is retained per running side. The UI never waits for it. The complete result always wins, and only complete results feed the normal caches and minimap. A cold full parse is still necessary. Narrow queries add CPU work and are useful only when they beat completion.
+
+## Reusing Rust revisions
+
+The head is the starting point because unified reviews show it first. A base worker looks for a shared prefix and suffix in the two immutable UTF-8 blobs. One exact byte and point edit covers the difference, including any unchanged text between scattered edits. The worker edits a clone of the head tree before parsing the base. It never holds the base parse lock while obtaining the head. Identical identities share one paint job. Language changes, small files (under 32 KiB), head trees with errors and replacements spanning more than a quarter of the shorter file use the independent path. These are conservative heuristics.
+
+The query still covers the entire resulting tree. A lexical change can affect arbitrarily distant lines. The viewport and full cache continue to use the target blob's identity.
+
+```sh
+cargo test --release --locked --lib rust_revision_latency -- --ignored --nocapture
+cargo test --release --locked --lib --no-run
+# Replace TEST_BINARY with the executable printed above. On Linux compare peak RSS.
+/usr/bin/time -v TEST_BINARY rust_revision_memory --ignored
+REVIEWABLE_BENCH_REUSE=1 /usr/bin/time -v TEST_BINARY rust_revision_memory --ignored
+```
+
+The latency test times the second parse (including the edit and tree clone), compares spans against an independent parse outside the timed section and reports five-sample medians. The rename row measures the incremental primitive. Actual identical review sides skip the second paint job. The memory test retains two trees in a fresh process. It does not measure the rest of the GUI.
