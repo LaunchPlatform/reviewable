@@ -178,6 +178,18 @@ fn signature(contents: &Value) -> Option<String> {
 }
 
 #[cfg(test)]
+pub(crate) fn fixture() -> (Arc<Client>, impl Fn(&str) -> (String, u32, u32)) {
+    let (tx, rx) = mpsc::sync_channel(2);
+    let reply = move |text: &str| {
+        let req: Request = rx.try_recv().unwrap();
+        req.result.set(Some(text.to_owned())).unwrap();
+        (req.wake)();
+        (req.file, req.line, req.column)
+    };
+    (Arc::new(Client(tx)), reply)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -220,16 +232,4 @@ mod tests {
         current.result.set(Some("new".into())).unwrap();
         assert_eq!(new.text(), Some("new"));
     }
-}
-
-#[cfg(test)]
-pub(crate) fn fixture() -> (Arc<Client>, impl Fn(&str) -> (String, u32, u32)) {
-    let (tx, rx) = mpsc::sync_channel(2);
-    let reply = move |text: &str| {
-        let req: Request = rx.try_recv().unwrap();
-        req.result.set(Some(text.to_owned())).unwrap();
-        (req.wake)();
-        (req.file, req.line, req.column)
-    };
-    (Arc::new(Client(tx)), reply)
 }

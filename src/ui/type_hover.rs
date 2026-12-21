@@ -102,7 +102,7 @@ mod tests {
             side: 0,
             token: egui::Rect::NOTHING,
             bar: None,
-            offer: Default::default(),
+            offer: crate::ui::hover_toolbar::ToolbarOffer::default(),
             role: NameRole::Value,
             explain: None,
         };
