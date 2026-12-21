@@ -417,6 +417,8 @@ impl super::ReviewApp {
         let (left_cmd, ()) = egui::Sides::new().shrink_left().show(
             ui,
             |ui| {
+                // Sides limits layout width, but overflowing widgets can still intercept hover.
+                ui.shrink_clip_rect(ui.max_rect());
                 let mut cmd = None;
                 if let Some(crate::shell::InternalPage::PullRequest(n)) = self.internal_page() {
                     cmd = events::pull_status(ui, &self.pulls, n);
@@ -424,7 +426,7 @@ impl super::ReviewApp {
                     && let Some(session) = &self.session
                 {
                     if let Some(status) = &self.git_status {
-                        ui.label(status);
+                        ui.add(egui::Label::new(status).truncate());
                     }
                     let trust = session.trust;
                     let truncated = session.tree_truncated;
@@ -458,7 +460,7 @@ impl super::ReviewApp {
                             }
                             super::trust::show_status(ui, trust);
                             if !analysis_running && !self.analysis_note.is_empty() {
-                                ui.label(&self.analysis_note);
+                                ui.add(egui::Label::new(&self.analysis_note).truncate());
                             } else if !analysis_running && session.index_ready {
                                 let swift_files = session.index.has_swift_sources();
                                 if swift_files
@@ -2513,11 +2515,31 @@ mod status_bar_about_tests {
     }
 
     #[test]
-    fn preview_version_shows_identity_only_on_hover_with_a_long_status_message() {
-        let ctx = egui::Context::default();
+    fn preview_version_handles_a_long_error() {
         let mut app = ReviewApp::new(None);
-        app.preview = Some("PR #123 · feature · abc1234".to_owned());
         app.error = Some("Repository error: ".repeat(12));
+        assert_preview_interaction(app);
+    }
+
+    #[test]
+    fn preview_version_handles_a_long_analysis_note() {
+        let dir = crate::test_support::TempDir::with_files("preview-note", &[("lib.rs", "")]);
+        let mut app = ReviewApp::new(None);
+        let mut session = crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            crate::symbols::SymbolIndex::default(),
+            "lib.rs",
+            "",
+        );
+        session.trust = crate::analysis::TrustChoice::Trusted;
+        app.session = Some(session);
+        app.analysis_note = "Could not resolve names: ".repeat(12);
+        assert_preview_interaction(app);
+    }
+
+    fn assert_preview_interaction(mut app: ReviewApp) {
+        let ctx = egui::Context::default();
+        app.preview = Some("PR #123 · feature · abc1234".to_owned());
         let texts = run_frame(&ctx, &mut app, 0.0, Vec::new());
         let label = format!("v{} · Preview", env!("CARGO_PKG_VERSION"));
         let (_, rect) = texts
@@ -5086,9 +5108,10 @@ mod worker_progress_and_repaint_tests {
             let _ = run_frame_with_output(&mut app, &ctx, f64::from(step) * 0.1);
         }
         let (fs_idle_texts, _) = run_frame_with_output(&mut app, &ctx, 0.4);
-        let version = version_label(env!("CARGO_PKG_VERSION"));
+        let preview = format!("{} · Preview", version_label(env!("CARGO_PKG_VERSION")));
+        assert_eq!(fs_idle_texts.iter().filter(|t| *t == &preview).count(), 1);
         assert!(
-            !fs_idle_texts.iter().any(|t| t == &version),
+            !fs_idle_texts.iter().any(|t| t == "GitHub"),
             "Zen Fullscreen hides the bottom status bar"
         );
         let fs_idle_viewport = app
@@ -5128,7 +5151,7 @@ mod worker_progress_and_repaint_tests {
             .expect("Zen Fullscreen analysis overlay must expose Cancel");
         let (_, badge) = overlay_items
             .iter()
-            .find(|(text, _)| text.ends_with(" · Preview"))
+            .find(|(text, _)| text == &preview)
             .expect("Zen Fullscreen keeps the preview visible");
         assert!(badge.top() > cancel_rect.bottom());
 
