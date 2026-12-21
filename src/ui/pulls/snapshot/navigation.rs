@@ -92,12 +92,13 @@ fn rust_review_navigation() {
                                 .show(ui, center, Some(0), None, (&rev.base, &rev.head), &|_| None);
                         },
                     );
-                    for (k, visible) in [true, viewer.visible_color()].into_iter().enumerate() {
-                        if visible && !seen[k] {
-                            samples[k].push(start.elapsed());
-                            seen[k] = true;
-                        }
-                    }
+                    observe(
+                        &mut samples,
+                        &mut seen,
+                        [true, viewer.visible_color()],
+                        start.elapsed(),
+                        Duration::from_millis(dwell),
+                    );
                 }
                 std::thread::sleep(Duration::from_millis(4));
             }
@@ -115,4 +116,44 @@ fn rust_review_navigation() {
             );
         }
     }
+}
+
+fn observe(
+    samples: &mut [Vec<Duration>; 2],
+    seen: &mut [bool; 2],
+    visible: [bool; 2],
+    elapsed: Duration,
+    deadline: Duration,
+) {
+    if elapsed > deadline {
+        return;
+    }
+    for (k, visible) in visible.into_iter().enumerate() {
+        if visible && !seen[k] {
+            samples[k].push(elapsed);
+            seen[k] = true;
+        }
+    }
+}
+
+#[test]
+fn frames_finishing_after_navigation_do_not_count() {
+    let mut times = [Vec::new(), Vec::new()];
+    let mut seen = [false; 2];
+    let dwell = Duration::from_millis(50);
+    observe(
+        &mut times,
+        &mut seen,
+        [true, false],
+        Duration::from_millis(15),
+        dwell,
+    );
+    observe(
+        &mut times,
+        &mut seen,
+        [true, true],
+        Duration::from_millis(62),
+        dwell,
+    );
+    assert_eq!(times, [vec![Duration::from_millis(15)], vec![]]);
 }

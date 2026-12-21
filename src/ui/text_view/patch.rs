@@ -105,8 +105,8 @@ impl PatchState {
     pub(in crate::ui) fn visible_color(&self) -> bool {
         self.code.visible_tokens > 0
     }
-    pub(in crate::ui) fn start_timing(&mut self) {
-        self.first_text = Some(std::time::Instant::now());
+    pub(in crate::ui) fn start_timing(&mut self, start: std::time::Instant) {
+        self.first_text = Some(start);
         self.first_color = self.first_text;
         self.complete = self.first_text;
     }
@@ -354,6 +354,9 @@ impl PatchState {
     ) -> bool {
         if !parsed.lines.is_empty() {
             return true;
+        }
+        if let Some(start) = self.complete.take() {
+            crate::timing::record("no-rows", start);
         }
         self.clear_document();
         ui.monospace(path);
@@ -1944,4 +1947,15 @@ fn rust_review_first_color() {
             );
         }
     }
+}
+
+#[test]
+fn empty_document_finishes_without_cancellation() {
+    let mut viewer = PatchState::default();
+    viewer.start_timing(std::time::Instant::now());
+    let parsed = crate::diff::parse_unified("");
+    let _ = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+        assert!(!viewer.has_rows(ui, &parsed, "empty.rs"));
+    });
+    assert!(viewer.complete.is_none());
 }

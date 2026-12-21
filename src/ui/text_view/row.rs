@@ -783,7 +783,12 @@ pub(super) fn paint_row(
             galley: &galley,
         };
         handle_span_pointer(&ctx, span, ownership, env);
-        if ui.is_rect_visible(span_rect) {
+        if ui.is_visible()
+            && text_visible(
+                span_painter.clip_rect(),
+                galley.rect.translate(text_pos.to_vec2()),
+            )
+        {
             env.code.visible_tokens += span.tokens.len();
         }
         env.code.geoms.push(RowGeom {
@@ -1555,4 +1560,16 @@ pub(super) fn gutter_label(kind: Option<LineKind>, no: Option<u32>) -> String {
         (Some(LineKind::Removed), None) => "-".to_owned(),
         _ => String::new(),
     }
+}
+
+fn text_visible(clip: egui::Rect, text: egui::Rect) -> bool {
+    clip.intersect(text).is_positive()
+}
+
+#[test]
+fn collapsed_split_pane_is_not_visible() {
+    let text = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(120., 20.));
+    let clip = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(0., 20.));
+    assert!(!text_visible(clip, text));
+    assert!(text_visible(text, text));
 }
