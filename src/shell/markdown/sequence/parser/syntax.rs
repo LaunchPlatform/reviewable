@@ -11,32 +11,74 @@ pub(super) fn word(s: &str) -> (&str, &str) {
 // of a physical line, including any further semicolon-separated statements.
 pub(super) fn statements(line: &str) -> impl Iterator<Item = &str> {
     static TOKENS: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?:&?#|&)[a-zA-Z0-9]+;|;|#").expect("sequence delimiters"));
-    let mut tokens = TOKENS.find_iter(line);
+        LazyLock::new(|| Regex::new(r"#[a-zA-Z0-9]+;|;|#").expect("sequence delimiters"));
+    let mut separators = TOKENS.find_iter(line).filter(|t| t.as_str() == ";");
     let mut rest = Some(0);
     std::iter::from_fn(move || {
         let start = rest.take()?;
-        // A literal %% in a label does not turn the remaining messages into a comment.
-        if line[start..].trim_start().starts_with("%%") {
+        let end = separators.next().map_or(line.len(), |token| {
+            rest = Some(token.end());
+            token.start()
+        });
+        let statement = line[start..end].trim();
+        if statement.starts_with("%%") {
             return None;
         }
-        for token in tokens.by_ref() {
-            match token.as_str() {
-                ";" => rest = Some(token.end()),
-                "#" => {}
-                _ => continue,
+        if statement.contains('#') {
+            let scope = comment_scope(statement);
+            if let Some(comment) = TOKENS.find_iter(scope).find(|t| t.as_str() == "#") {
+                rest = None;
+                return Some(
+                    statement[..statement.len() - scope.len() + comment.start()].trim_end(),
+                );
             }
-            return Some(line[start..token.start()].trim());
         }
-        Some(line[start..].trim())
+        Some(statement)
     })
     .filter(|s| !s.is_empty())
 }
 
+// A raw hash starts a comment in labels, but belongs to the participant ID in
+// declarations, activation commands and message endpoints.
+fn comment_scope(statement: &str) -> &str {
+    let (key, tail) = word(statement);
+    let (key, tail) = if key.eq_ignore_ascii_case("create") {
+        word(tail)
+    } else {
+        (key, tail)
+    };
+    let key = key.to_ascii_lowercase();
+    match key.as_str() {
+        "activate" | "deactivate" | "destroy" => "",
+        "actor" | "participant" => {
+            let after_id = if let Some((_, config)) = tail.split_once("@{") {
+                config.split_once('}').map_or("", |(_, s)| s.trim_start())
+            } else {
+                word(tail).1
+            };
+            let (keyword, alias) = word(after_id);
+            if keyword.eq_ignore_ascii_case("as") {
+                alias
+            } else {
+                ""
+            }
+        }
+        _ => {
+            if let Some((ids, text)) = statement.split_once(':')
+                && !statement.starts_with('#')
+                && (matches!(key.as_str(), "note" | "link" | "links")
+                    || super::message::is_signal(ids))
+            {
+                return text;
+            }
+            statement
+        }
+    }
+}
+
 pub(super) fn label(s: &str) -> Option<Label> {
-    static SPECIAL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)<br\s*/?>|(?:&?#|&)[a-z0-9]+;").expect("line break or entity")
-    });
+    static SPECIAL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)<br\s*/?>|#[a-z0-9]+;").expect("line break or entity"));
     let text = s.trim();
     let prefix = text.strip_prefix(':').unwrap_or(text);
     let (text, wrap) = if let Some(s) = prefix.strip_prefix("wrap:") {
@@ -48,56 +90,51 @@ pub(super) fn label(s: &str) -> Option<Label> {
     };
     let mut out = String::with_capacity(text.len());
     let mut start = 0;
+    // Avoid repeatedly invoking the Markdown reader on the same entity in
+    // long labels. The map stays empty for ordinary text and numeric codes.
+    let mut names = BTreeMap::new();
     for token in SPECIAL.find_iter(text) {
         out.push_str(&text[start..token.start()]);
         let entity = token.as_str();
         if entity.starts_with('<') {
             out.push('\n');
         } else {
-            let code = entity
-                .trim_start_matches('&')
-                .trim_start_matches('#')
-                .trim_end_matches(';');
-            let c = match code {
-                "amp" => '&',
-                "lt" => '<',
-                "gt" => '>',
-                "quot" => '"',
-                "apos" => '\'',
-                "nbsp" => '\u{a0}',
-                "semi" => ';',
-                _ if code.starts_with(|ch: char| ch.is_ascii_digit()) => {
-                    char::from_u32(code.parse().ok()?)?
+            let code = entity.trim_start_matches('#').trim_end_matches(';');
+            if code.starts_with(|ch: char| ch.is_ascii_digit()) {
+                let ch = char::from_u32(code.parse().ok()?)?;
+                if ch.is_control() && ch != '\n' {
+                    return None;
                 }
-                _ => {
-                    // Reuse the Markdown reader's HTML5 entity table. The token
-                    // consists solely of a bounded ASCII alphanumeric name.
-                    if code.len() > 32 {
-                        return None;
-                    }
-                    let named = format!("&{code};");
-                    let pulldown_cmark::Event::Text(decoded) =
-                        pulldown_cmark::Parser::new(&named).nth(1)?
-                    else {
-                        return None;
-                    };
-                    if decoded.as_ref() == named || decoded.contains(char::is_control) {
-                        return None;
-                    }
-                    out.push_str(&decoded);
-                    start = token.end();
-                    continue;
-                }
-            };
-            if c.is_control() && c != '\n' {
-                return None;
+                out.push(ch);
+            } else {
+                use std::collections::btree_map::Entry;
+                let value = match names.entry(code) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => entry.insert(named_entity(code)?),
+                };
+                out.push_str(value);
             }
-            out.push(c);
         }
         start = token.end();
     }
     out.push_str(&text[start..]);
     Some(Label { text: out, wrap })
+}
+
+// Reuse the Markdown reader's HTML5 entity table. Only a bounded ASCII
+// alphanumeric name reaches this helper.
+fn named_entity(code: &str) -> Option<String> {
+    if code.len() > 32 {
+        return None;
+    }
+    let named = format!("&{code};");
+    let pulldown_cmark::Event::Text(decoded) = pulldown_cmark::Parser::new(&named).nth(1)? else {
+        return None;
+    };
+    if decoded.as_ref() == named || decoded.contains(char::is_control) {
+        return None;
+    }
+    Some(decoded.into_string())
 }
 
 pub(super) fn color_prefix(text: &str) -> (Option<Color32>, &str) {
@@ -219,4 +256,31 @@ pub(super) fn links(person: &mut Participant, keyword: &str, text: &str) -> Opti
         person.links.push((key, url));
     }
     Some(())
+}
+
+// Metadata values consume a physical line, including any semicolons. Their
+// source remains available in the viewer without drawing an extra title.
+pub(super) fn accessibility<'a>(
+    line: &str,
+    lines: &mut impl Iterator<Item = &'a str>,
+) -> Option<bool> {
+    let Some(key) = line.get(..8) else {
+        return Some(false);
+    };
+    let description = key.eq_ignore_ascii_case("accDescr");
+    if !description && !key.eq_ignore_ascii_case("accTitle") {
+        return Some(false);
+    }
+    let value = line[8..].trim_start();
+    if description && value.starts_with('{') {
+        let mut part = value;
+        while !part.contains('}') {
+            part = lines.next()?;
+        }
+        if !part.split_once('}')?.1.trim().is_empty() {
+            return None;
+        }
+        return Some(true);
+    }
+    Some(value.starts_with(':'))
 }

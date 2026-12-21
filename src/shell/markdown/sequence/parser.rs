@@ -157,24 +157,24 @@ use syntax::{label, word};
 const MAX_PARTICIPANTS: usize = 64;
 const MAX_EVENTS: usize = 512;
 
-#[derive(Default)]
-struct Life {
-    depth: u8,
-    destroyed: bool,
+enum Activation<'a> {
+    Start(&'a str),
+    End(&'a str),
 }
 
-enum Pending {
+enum Pending<'a> {
     Create(usize),
-    Destroy(usize),
+    Destroy(&'a str),
 }
 
 struct Parser<'a> {
     model: Model,
     ids: HashMap<&'a str, usize>,
-    life: Vec<Life>,
+    destroyed: [bool; MAX_PARTICIPANTS],
+    activations: Vec<(usize, Activation<'a>)>,
     frames: Vec<Frame>,
     group: Option<Group>,
-    pending: Option<Pending>,
+    pending: Option<Pending<'a>>,
     numbers: message::Numbers,
 }
 
@@ -192,7 +192,8 @@ pub(super) fn parse(source: &str, cancelled: &impl Fn() -> bool) -> Option<Model
             wrap: false,
         },
         ids: HashMap::new(),
-        life: vec![],
+        destroyed: [false; MAX_PARTICIPANTS],
+        activations: vec![],
         frames: vec![],
         group: None,
         pending: None,
@@ -202,6 +203,9 @@ pub(super) fn parse(source: &str, cancelled: &impl Fn() -> bool) -> Option<Model
     if lines.next_if(|line| line.trim() == "---").is_some() {
         parser.frontmatter(&mut lines)?;
     }
+    // Mermaid applies init settings to the entire diagram, including earlier
+    // messages. Collect borrowed statements while processing the directives.
+    let mut statements = Vec::new();
     let mut header = false;
     while let Some(line) = lines.next() {
         if cancelled() {
@@ -212,15 +216,11 @@ pub(super) fn parse(source: &str, cancelled: &impl Fn() -> bool) -> Option<Model
             parser.directive(line, &mut lines)?;
             continue;
         }
-        if header && word(line).0.eq_ignore_ascii_case("accDescr") && word(line).1.starts_with('{')
-        {
-            let mut part = word(line).1;
-            while !part.contains('}') {
-                part = lines.next()?;
-            }
-            if !part.split_once('}')?.1.trim().is_empty() {
-                return None;
-            }
+        if line.contains("%%{") {
+            // Inline directives can be followed by more messages on this line.
+            return None;
+        }
+        if header && syntax::accessibility(line, &mut lines)? {
             continue;
         }
         for statement in syntax::statements(line) {
@@ -228,10 +228,7 @@ pub(super) fn parse(source: &str, cancelled: &impl Fn() -> bool) -> Option<Model
                 return None;
             }
             if header {
-                parser.statement(statement)?;
-                if parser.model.events.len() > MAX_EVENTS {
-                    return None;
-                }
+                statements.push(statement);
             } else if statement.eq_ignore_ascii_case("sequenceDiagram") {
                 header = true;
             } else {
@@ -239,23 +236,37 @@ pub(super) fn parse(source: &str, cancelled: &impl Fn() -> bool) -> Option<Model
             }
         }
     }
-    (parser.frames.is_empty()
-        && parser.group.is_none()
-        && parser.pending.is_none()
-        && !parser.ids.is_empty())
-    .then_some(parser.model)
+    for statement in statements {
+        if cancelled() {
+            return None;
+        }
+        parser.statement(statement)?;
+        if parser.model.events.len() + parser.activations.len() > MAX_EVENTS {
+            return None;
+        }
+    }
+    if !parser.frames.is_empty()
+        || parser.group.is_some()
+        || parser.pending.is_some()
+        || parser.ids.is_empty()
+    {
+        return None;
+    }
+    parser.resolve_activations()?;
+    Some(parser.model)
 }
 
 impl<'a> Parser<'a> {
     fn participant(&mut self, id: &'a str) -> Option<usize> {
         let id = id.trim();
         if let Some(&i) = self.ids.get(id) {
-            return (!self.life[i].destroyed).then_some(i);
+            return (!self.destroyed[i]).then_some(i);
         }
         if self.ids.len() >= MAX_PARTICIPANTS
             || id.is_empty()
             || id.contains(['<', '>', ':', ',', '+', '|'])
             || id.contains("@{")
+            || id.contains("%%")
             || id.starts_with('-')
             || id.ends_with('-')
             || id.contains("()")
@@ -265,7 +276,6 @@ impl<'a> Parser<'a> {
         }
         let index = self.ids.len();
         self.ids.insert(id, index);
-        self.life.push(Life::default());
         self.model.participants.push(Participant {
             label: label(id)?,
             kind: Kind::Participant,
@@ -279,7 +289,11 @@ impl<'a> Parser<'a> {
         if self.group.is_some() && self.ids.contains_key(id) {
             return None;
         }
+        let next = self.ids.len();
         let i = self.participant(id)?;
+        if i < next && alias.is_none() {
+            return Some(i);
+        }
         let actor = &mut self.model.participants[i];
         actor.kind = kind;
         if let Some(alias) = alias {
@@ -318,7 +332,9 @@ impl<'a> Parser<'a> {
                 self.model.events.push(Event::Create(i));
             }
             "destroy" => {
-                self.pending = Some(Pending::Destroy(self.participant(rest)?));
+                // The following message, not this directive, determines
+                // the order of any previously unseen participants.
+                self.pending = Some(Pending::Destroy(rest));
             }
             "box" => {
                 let (color, title) = syntax::color_prefix(rest);
@@ -330,16 +346,18 @@ impl<'a> Parser<'a> {
                 });
             }
             "activate" | "deactivate" => {
-                let i = self.participant(rest)?;
-                if keyword == "activate" {
-                    self.activate(i)?;
-                } else {
-                    self.deactivate(i)?;
+                if self.ids.get(rest).is_some_and(|&i| self.destroyed[i]) {
+                    return None;
                 }
+                let change = if keyword == "activate" {
+                    Activation::Start(rest)
+                } else {
+                    Activation::End(rest)
+                };
+                self.activations.push((self.model.events.len(), change));
             }
             "autonumber" => self.numbers.configure(rest)?,
             "title" | "title:" => self.model.title = label(rest)?.text,
-            "acctitle:" | "accdescr:" => {} // Accessibility metadata has no visible counterpart.
             "note" => self.note(rest)?,
             "link" | "links" => {
                 let (id, links) = rest.split_once(':')?;
@@ -439,20 +457,38 @@ impl<'a> Parser<'a> {
         Some(())
     }
 
-    fn activate(&mut self, i: usize) -> Option<()> {
-        let depth = &mut self.life[i].depth;
-        if *depth >= 16 {
-            return None;
+    // Unlike notes and messages, an activation can reference a lane before
+    // its declaration, without determining its order. Resolve all changes
+    // together so shorthand and explicit commands share one stack per lane.
+    fn resolve_activations(&mut self) -> Option<()> {
+        if self.activations.is_empty() {
+            return Some(());
         }
-        *depth += 1;
-        self.model.events.push(Event::Activate(i));
-        Some(())
-    }
-
-    fn deactivate(&mut self, i: usize) -> Option<()> {
-        let depth = &mut self.life[i].depth;
-        *depth = depth.checked_sub(1)?;
-        self.model.events.push(Event::Deactivate(i));
+        let mut depth = [0u8; MAX_PARTICIPANTS];
+        let mut rest = std::mem::take(&mut self.model.events).into_iter();
+        let mut events = Vec::with_capacity(rest.len() + self.activations.len());
+        let mut previous = 0;
+        for &(position, ref change) in &self.activations {
+            events.extend(rest.by_ref().take(position - previous));
+            previous = position;
+            events.push(match change {
+                Activation::Start(name) => {
+                    let &i = self.ids.get(name)?;
+                    if depth[i] >= 16 {
+                        return None;
+                    }
+                    depth[i] += 1;
+                    Event::Activate(i)
+                }
+                Activation::End(name) => {
+                    let &i = self.ids.get(name)?;
+                    depth[i] = depth[i].checked_sub(1)?;
+                    Event::Deactivate(i)
+                }
+            });
+        }
+        events.extend(rest);
+        self.model.events = events;
         Some(())
     }
 }

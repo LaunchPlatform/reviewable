@@ -33,7 +33,7 @@ fn an_escaped_semicolon_cannot_split_a_label_or_a_comment_into_more_events() {
     let model = parse(
         "sequenceDiagram; A->>B: a#59;b<br />#35;42: #9829;
     %% B->>A: ignored; A-xB: also ignored
-    note over B,A: foo &amp; bar;B-)A: ok",
+    note over B,A: foo #amp; bar;B-)A: ok",
         &|| false,
     )
     .expect("entities and comments");
@@ -318,4 +318,201 @@ fn multiword_ids_do_not_absorb_a_distinct_alias_or_link_sender() {
         m.events.as_slice(),
         [Event::Message { from: 1, to: 2, .. }]
     ));
+}
+
+#[test]
+fn html_prefix_does_not_steal_a_mermaid_statement_separator() {
+    let m = parse("sequenceDiagram\nA->B: &amp; C->D: second", &|| false).expect("two messages");
+    assert!(matches!(m.events.as_slice(),[
+        Event::Message {from:0,to:1,label:a,..},Event::Message {from:2,to:3,label:b,..}
+    ] if a.text=="&amp" && b.text=="second"));
+}
+
+#[test]
+fn destroy_is_not_an_implicit_declaration_and_redeclarations_keep_the_first_symbol() {
+    let m = parse(
+        "sequenceDiagram
+        actor A
+        participant A
+        destroy C
+        B-xC: retire",
+        &|| false,
+    )
+    .expect("destruction with implicit endpoints");
+    assert_eq!(m.participants[0].kind, Kind::Actor);
+    assert_eq!(m.participants[1].label.text, "B");
+    assert!(matches!(
+        m.events.as_slice(),
+        [Event::Message { from: 1, to: 2, .. }, Event::Destroy(2)]
+    ));
+}
+
+#[test]
+fn accessibility_metadata_does_not_create_messages_from_semicolons() {
+    let m = parse(
+        "sequenceDiagram
+    accTitle:Transfer;A-xB: ignored
+    accDescr : Overview;B->>A: ignored
+    accDescr{
+       B->>A: ignored
+    }
+    X->>Y: Send",
+        &|| false,
+    )
+    .expect("accessibility fields");
+    assert_eq!(m.participants[0].label.text, "X");
+    assert!(matches!(
+        m.events.as_slice(),
+        [Event::Message { from: 0, to: 1, .. }]
+    ));
+}
+
+#[test]
+fn reverse_heads_do_not_reverse_activation_or_creation_operands() {
+    let m = parse(
+        "sequenceDiagram
+    A/|-+B: start
+    B->>-A: stop
+    create participant C
+    A/|--+C: birth
+    C//- -A: done",
+        &|| false,
+    )
+    .expect("activation and creation use lexical endpoints");
+    assert!(matches!(
+        m.events.as_slice(),
+        [
+            Event::Message { from: 1, to: 0, .. },
+            Event::Activate(1),
+            Event::Message { from: 1, to: 0, .. },
+            Event::Deactivate(1),
+            Event::Create(2),
+            Event::Message { from: 2, to: 0, .. },
+            Event::Activate(2),
+            Event::Message { from: 0, to: 2, .. },
+            Event::Deactivate(2)
+        ]
+    ));
+    assert!(
+        parse(
+            "sequenceDiagram\ncreate participant C\nC/|-A: birth",
+            &|| false
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn early_activations_preserve_first_declaration_order_and_stack_identity() {
+    let m = parse(
+        "sequenceDiagram
+    activate B
+    A->B: hello
+    B->>-A: ready",
+        &|| false,
+    )
+    .expect("activation before first message");
+    assert_eq!(m.participants[0].label.text, "A");
+    assert!(matches!(
+        m.events.as_slice(),
+        [
+            Event::Activate(1),
+            Event::Message { from: 0, to: 1, .. },
+            Event::Message { from: 1, to: 0, .. },
+            Event::Deactivate(1)
+        ]
+    ));
+    assert!(parse("sequenceDiagram\nactivate B\nA->C: hello", &|| false).is_none());
+}
+
+#[test]
+fn configured_numbering_stays_visible_after_autonumber_off() {
+    let m = parse(
+        r#"%%{init: {"sequence": {"showSequenceNumbers":true}}}%%
+    sequenceDiagram
+    A->B: x
+    autonumber off
+    B->A: y"#,
+        &|| false,
+    )
+    .expect("configured numbering");
+    assert!(matches!(m.events.as_slice(),[
+        Event::Message{number:Some(a),..},Event::Message{number:Some(b),..}
+    ] if a=="1" && b=="2"));
+}
+
+#[test]
+fn hash_in_a_lane_id_cannot_start_a_comment_or_change_activation_targets() {
+    let model = parse(
+        "sequenceDiagram
+    A->>B: test
+    participant A#1 as Bob; B->>A: ping
+    activate A#1
+    Note over A#1,B: private
+    A#1->>-B: done
+    participant A#2 ; B->>A#2: ping",
+        &|| false,
+    )
+    .expect("distinct ids containing hashes");
+    assert_eq!(model.participants[2].label.text, "Bob");
+    assert_eq!(model.participants[3].label.text, "A#2");
+    assert!(matches!(
+        model.events.as_slice(),
+        [
+            Event::Message { from: 0, to: 1, .. },
+            Event::Message { from: 1, to: 0, .. },
+            Event::Activate(2),
+            Event::Note {
+                first: 1,
+                last: 2,
+                ..
+            },
+            Event::Message { from: 2, to: 1, .. },
+            Event::Deactivate(2),
+            Event::Message { from: 1, to: 3, .. }
+        ]
+    ));
+}
+
+#[test]
+fn hashes_in_labels_still_hide_the_rest_of_the_physical_line() {
+    let model = parse(
+        "sequenceDiagram
+    participant A#1 as Bob # note; B->A: hidden
+    A#1->B: visible # comment; B->A: hidden",
+        &|| false,
+    )
+    .expect("hash comments");
+    assert_eq!(model.participants[0].label.text, "Bob");
+    assert!(
+        matches!(model.events.as_slice(),[Event::Message{from:0,to:1,label,..}] if label.text=="visible")
+    );
+}
+
+#[test]
+fn ambiguous_inline_directives_and_percent_in_ids_cannot_hide_or_insert_messages() {
+    for source in [
+        r#"A->>B: test; %%{init:{"theme":"dark"}}%%; B->>A: pass"#,
+        "A->>B: test\nA%%->>B: bogus; B->>A: ping",
+    ] {
+        assert!(
+            parse(&format!("sequenceDiagram\n{source}"), &|| false).is_none(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn init_directives_apply_to_the_entire_diagram() {
+    let model = parse(
+        r#"sequenceDiagram
+    A->B: first
+    %%{init: {"sequence": {"showSequenceNumbers":true}}}%%
+    B->A: second"#,
+        &|| false,
+    )
+    .expect("diagram-level settings");
+    assert!(matches!(model.events.as_slice(),[
+        Event::Message{number:Some(a),..},Event::Message{number:Some(b),..}
+    ] if a=="1" && b=="2"));
 }

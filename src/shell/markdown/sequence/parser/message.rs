@@ -1,6 +1,6 @@
 //! Tokenize only the part before the first colon. A label can itself include
 //! arrows, JSON, URLs, or more colons.
-use super::{Arrow, Central, Event, Head, Parser, Pending, label};
+use super::{Activation, Arrow, Central, Event, Head, Parser, Pending, label};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -21,7 +21,8 @@ impl<'a> Parser<'a> {
         let right = actors[op.end()..].trim_start();
         let start = left.strip_suffix("()");
         let end = right.strip_prefix("()");
-        let from = self.participant(start.unwrap_or(left))?;
+        let sender = start.unwrap_or(left).trim();
+        let from = self.participant(sender)?;
         let (change, receiver) = if right.starts_with(['+', '-']) {
             if start.is_some() {
                 return None;
@@ -32,8 +33,9 @@ impl<'a> Parser<'a> {
         };
         let to = self.participant(receiver)?;
         let (mut arrow, reverse) = arrow(op.as_str())?;
-        // Reverse arrows must preserve the original order of implicit actors.
-        let (from, to, at_start, at_end) = if reverse {
+        // Reverse only the visual path. Declarations, activations and
+        // lifecycle directives always refer to the lexical endpoints.
+        let (visual_from, visual_to, at_start, at_end) = if reverse {
             (to, from, end.is_some(), start.is_some())
         } else {
             (from, to, start.is_some(), end.is_some())
@@ -45,24 +47,28 @@ impl<'a> Parser<'a> {
             (false, false) => Central::None,
         };
         self.model.events.push(Event::Message {
-            from,
-            to,
+            from: visual_from,
+            to: visual_to,
             label: label(text)?,
             arrow,
             number: self.numbers.next(),
         });
-        match change {
-            Some(true) => self.activate(to)?,
-            Some(false) => self.deactivate(from)?,
-            None => {}
+        if let Some(activate) = change {
+            let action = if activate {
+                Activation::Start(receiver.trim())
+            } else {
+                Activation::End(sender)
+            };
+            self.activations.push((self.model.events.len(), action));
         }
         match self.pending.take() {
             Some(Pending::Create(i)) if i != to || from == to => return None,
-            Some(Pending::Destroy(i)) => {
+            Some(Pending::Destroy(id)) => {
+                let &i = self.ids.get(id)?;
                 if i != from && i != to {
                     return None;
                 }
-                self.life[i].destroyed = true;
+                self.destroyed[i] = true;
                 self.model.events.push(Event::Destroy(i));
             }
             _ => {}
@@ -100,7 +106,8 @@ fn arrow(op: &str) -> Option<(Arrow, bool)> {
 // Mermaid increments by up to two decimal places, even when numbers are
 // temporarily hidden. Store hundredths rather than accumulating floats.
 pub(super) struct Numbers {
-    pub(super) visible: bool,
+    pub(super) configured: bool,
+    visible: bool,
     current: u64,
     step: u64,
 }
@@ -108,6 +115,7 @@ pub(super) struct Numbers {
 impl Default for Numbers {
     fn default() -> Self {
         Self {
+            configured: false,
             visible: false,
             current: 100,
             step: 100,
@@ -142,7 +150,7 @@ impl Numbers {
         let n = self.current;
         // Both operands start at most u32::MAX * 100 + 99, for at most 512 events.
         self.current += self.step;
-        self.visible.then(|| {
+        (self.configured || self.visible).then(|| {
             if n.is_multiple_of(100) {
                 return (n / 100).to_string();
             }

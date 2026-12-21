@@ -206,10 +206,13 @@ impl Plot<'_> {
         let up = (badge.y / 2.).max(6.);
         let y = self.y + (size.y + up + 5.).max(half.y);
         let direction = if from <= to { 1. } else { -1. };
-        let mut start = self.edge(from, direction, 0.);
+        // A reverse half-arrow can activate its visual start. Self-calls
+        // leave the old stack before returning to the new activation.
+        let extra =
+            |id| f32::from(matches!(events.get(index + 1), Some(Event::Activate(i)) if *i == id));
+        let mut start = self.edge(from, direction, if from == to { 0. } else { extra(from) });
         let target = if from == to { 1. } else { -direction };
-        let activating = matches!(events.get(index+1), Some(Event::Activate(id)) if *id==to);
-        let mut end = self.edge(to, target, if activating { 1. } else { 0. });
+        let mut end = self.edge(to, target, extra(to));
         let mut below = up;
         if let Some(id) = inline {
             let lane = &mut self.lanes[id];
@@ -247,7 +250,15 @@ impl Plot<'_> {
             (vec![pos2(start, y), pos2(end, y)], end)
         };
         self.items.push(Primitive::Message { points, arrow });
-        self.include(Rangef::new(start, far).as_positive());
+        // The shaft stops at a bar's near edge. Enclose the entire stack
+        // even when its outermost activation started before this frame.
+        self.include(
+            Rangef::new(
+                self.edge(from.min(to), -1., 0.),
+                self.edge(from.max(to), 1., 0.),
+            )
+            .union(Rangef::new(start, far).as_positive()),
+        );
         let center = pos2(start.midpoint(far), y - up - 5. - size.y / 2.);
         if !label.is_empty() {
             self.items
@@ -427,6 +438,11 @@ pub(super) fn prepare(
         }
     }
     for rect in plot.bars {
+        // An activation on the terminal message to a destroyed lifeline
+        // would start inside the participant box, after its own end.
+        if !rect.is_positive() {
+            return None;
+        }
         items.push(Primitive::Panel {
             rect,
             kind: Panel::Activation,

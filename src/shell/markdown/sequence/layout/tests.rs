@@ -259,3 +259,69 @@ fn actor_creation_points_to_the_symbol() {
         .unwrap();
     assert!(symbol.expand(6.).contains(*arrow));
 }
+
+#[test]
+fn activation_on_a_destroyed_receiver_cannot_extend_past_its_last_row() {
+    let model = parser::parse("sequenceDiagram\ndestroy B\nA->>+B: close", &|| false).unwrap();
+    let prepared = prepare(model, &measure, &|| false);
+    assert!(
+        prepared.is_none(),
+        "an activation starting inside the terminal participant box must fall back to source: {prepared:?}"
+    );
+}
+
+#[test]
+fn reverse_signal_starts_at_the_new_activation_border() {
+    let diagram = scene("A/|-+B: start\nB->>-A: stop");
+    let start = diagram
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Primitive::Message { points, .. } => Some(points[0]),
+            _ => None,
+        })
+        .unwrap();
+    let bar = diagram
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Primitive::Panel {
+                kind: Panel::Activation,
+                rect,
+            } => Some(rect),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(start, bar.left_top());
+}
+
+#[test]
+fn frames_enclose_both_existing_activation_stacks() {
+    let diagram = scene(&format!(
+        "participant A\nparticipant B\n{}loop\nA->>B: x\nend",
+        "activate A\nactivate B\n".repeat(16)
+    ));
+    let frame = diagram
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Primitive::Panel {
+                kind: Panel::Frame,
+                rect,
+            } => Some(rect),
+            _ => None,
+        })
+        .unwrap();
+    for item in &diagram.items {
+        if let Primitive::Panel {
+            kind: Panel::Activation,
+            rect,
+        } = item
+        {
+            assert!(
+                frame.left() < rect.left() && frame.right() > rect.right(),
+                "{rect:?} crosses {frame:?}"
+            );
+        }
+    }
+}

@@ -87,6 +87,10 @@ fn fence_text(
     }
 }
 
+fn is_mermaid(kind: &CodeBlockKind<'_>) -> bool {
+    matches!(kind, CodeBlockKind::Fenced(info) if info.split_whitespace().next().is_some_and(|s| s.eq_ignore_ascii_case("mermaid")))
+}
+
 impl Markdown {
     #[cfg(test)]
     pub(crate) fn parse(source: &str) -> Self {
@@ -113,12 +117,9 @@ impl Markdown {
         let mut strike = false;
         let (mut strong, mut emphasis, mut heading, mut code) = (false, false, false, false);
         let mut destination: Option<Arc<str>> = None;
-        for (event, range) in Parser::new_ext(
-            source,
-            Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH,
-        )
-        .into_offset_iter()
-        {
+        let options =
+            Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+        for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
             if cancel.load(Ordering::Relaxed) {
                 return Self::default();
             }
@@ -158,9 +159,10 @@ impl Markdown {
                 Event::End(TagEnd::Emphasis) => emphasis = false,
                 Event::Start(Tag::CodeBlock(kind)) => {
                     code = true;
-                    mermaid = charts.has_capacity()
-                        && cell.spans.is_empty()
-                        && matches!(kind, CodeBlockKind::Fenced(info) if info.split_whitespace().next().is_some_and(|s| s.eq_ignore_ascii_case("mermaid")));
+                    mermaid = charts.has_capacity() && is_mermaid(&kind);
+                    if mermaid {
+                        cell.finish(&mut blocks, None, cancel);
+                    }
                 }
                 Event::Start(Tag::Link { dest_url, .. }) => {
                     destination = (dest_url.starts_with("https://")
@@ -183,7 +185,7 @@ impl Markdown {
                     cell.push(text.into_string(), Style::Code, destination.clone());
                 }
                 Event::Text(text) if mermaid => {
-                    cell.push(fence_text(source, range, text), style, None)
+                    cell.push(fence_text(source, range, text), style, None);
                 }
                 Event::Text(text) => cell.push(text.into_string(), style, destination.clone()),
                 Event::SoftBreak => cell.push(" ", style, destination.clone()),
@@ -202,9 +204,7 @@ impl Markdown {
                 _ => {}
             }
         }
-        if !cell.spans.is_empty() {
-            blocks.push(Block::Line(cell));
-        }
+        cell.finish(&mut blocks, None, cancel);
         Self(blocks)
     }
 }
@@ -212,6 +212,22 @@ impl Markdown {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tight_list_fences_keep_bullets_out_of_the_diagram_source() {
+        let doc = Markdown::parse("- ```mermaid\n  sequenceDiagram\n  A->>B: hi\n  ```\n- next");
+        let [
+            Block::Line(prefix),
+            Block::Diagram(chart),
+            Block::Line(next),
+        ] = &doc.0[..]
+        else {
+            panic!("the list marker must not prevent rendering: {doc:?}");
+        };
+        assert_eq!(prefix.spans[0].text, "• ");
+        assert_eq!(chart.source, "sequenceDiagram\nA->>B: hi\n");
+        assert_eq!(next.spans.last().unwrap().text, "next");
+    }
 
     #[test]
     fn mermaid_comments_cannot_inject_edges_after_semicolons() {

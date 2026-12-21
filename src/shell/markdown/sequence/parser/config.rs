@@ -81,7 +81,7 @@ impl Parser<'_> {
         let value = value.as_bool()?;
         match name {
             "mirrorActors" => self.model.mirror = value,
-            "showSequenceNumbers" => self.numbers.visible = value,
+            "showSequenceNumbers" => self.numbers.configured = value,
             "wrap" => self.model.wrap = value,
             "useMaxWidth" => {} // Native wrapping and scrolling always bound the layout.
             _ => return None,
