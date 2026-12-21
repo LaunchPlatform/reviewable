@@ -64,15 +64,16 @@ pub(in crate::ui) struct Controls {
     pub action: Action,
 }
 
-pub(super) fn annotation(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+pub(in crate::ui) fn annotation<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
     card(ui)
         .outer_margin(egui::Margin::symmetric(4, 2))
         .inner_margin(egui::Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 8.;
-            content(ui);
-        });
+            content(ui)
+        })
+        .inner
 }
 
 /// The caller owns the resolution state until its provider confirms the change.

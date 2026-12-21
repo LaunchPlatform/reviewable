@@ -365,18 +365,17 @@ pub(super) fn paint_inline_block(
     );
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     if key == DRAFT_KEY {
-        if let Some(draft) = state
-            .draft
-            .as_ref()
-            .filter(|d| d.delivery == Delivery::Sending)
-        {
-            thread::annotation(&mut child, |ui| saved::sending(ui, draft, state));
-        } else {
-            thread::card(&child).show(&mut child, |ui| {
-                ui.set_width(ui.available_width());
+        thread::annotation(&mut child, |ui| {
+            if let Some(draft) = state
+                .draft
+                .as_ref()
+                .filter(|d| d.delivery == Delivery::Sending)
+            {
+                saved::sending(ui, draft, state);
+            } else {
                 edit(ui, state);
-            });
-        }
+            }
+        });
     } else if let Ok(index) = usize::try_from(key) {
         saved::show(&mut child, index, state);
     }
@@ -577,6 +576,41 @@ mod tests {
             );
         }
         frame(ctx, state, vec![Event::PointerMoved(Pos2::ZERO)]);
+    }
+
+    #[test]
+    fn inline_draft_separates_mode_buttons_from_editor() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        // The code viewport stacks source rows without vertical spacing.
+        ctx.global_style_mut(|style| style.spacing.item_spacing.y = 0.);
+        let mut state = ReviewUi {
+            threads: &mut super::Threads::default(),
+            mapped: None,
+            avatar: &|_| None,
+            comments: &[],
+            draft: &mut Some(ReviewDraft::from_lines("f", 73, 82, 1, LineOrigin::Review)),
+            edit_id: &mut None,
+            draft_scroll: &mut false,
+            draft_focus: &mut false,
+        };
+        let visuals = &ctx.global_style().visuals;
+        for mode in [super::ComposerMode::Review, super::ComposerMode::Ask] {
+            state.draft.as_mut().unwrap().mode = mode;
+            let out = frame(&ctx, &mut state, vec![]);
+            let rect = |fill| {
+                out.shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Rect(r) if r.fill == fill => Some(r.rect),
+                        _ => None,
+                    })
+                    .expect("painted rectangle")
+            };
+            let selected = rect(visuals.selection.bg_fill);
+            let editor = rect(visuals.text_edit_bg_color());
+            assert_eq!(editor.top() - selected.bottom(), 7., "{mode:?}");
+        }
     }
 
     #[test]

@@ -8,8 +8,8 @@ mod diagrams;
 mod review;
 
 use crate::ui::review::thread::{
-    Anchor, InputMode, Readiness, accent, card, collapse_button, composer, green, icon_label,
-    primary, red,
+    Anchor, InputMode, Readiness, accent, annotation, card, collapse_button, composer, green,
+    icon_label, primary, red,
 };
 
 const MODELS: [&str; 3] = ["Claude Sonnet 4", "GPT-5", "Gemini 2.5 Pro"];
@@ -495,17 +495,15 @@ impl Example {
             return;
         }
         if let Some(draft) = &mut self.input {
-            let action = card(ui)
-                .show(ui, |ui| {
-                    crate::ui::review::composer(
-                        ui,
-                        draft,
-                        &mut false,
-                        &mut None,
-                        crate::ui::review::RangeStatus::Inline,
-                    )
-                })
-                .inner;
+            let action = annotation(ui, |ui| {
+                crate::ui::review::composer(
+                    ui,
+                    draft,
+                    &mut false,
+                    &mut None,
+                    crate::ui::review::RangeStatus::Inline,
+                )
+            });
             if action.is_some() {
                 self.input = None;
             }
