@@ -31,6 +31,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Test release signing script
+        run: bash scripts/test-sign-release.sh
+
       - name: Install Rust toolchain
         run: |
           rustup show active-toolchain

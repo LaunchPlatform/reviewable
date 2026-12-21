@@ -8,6 +8,8 @@ Usage: sign-release <tag> [--dry-run]
 Download SHA256SUMS.txt from a GitHub Release, detach-sign it locally with the
 pinned GPG release key, verify the signature, and upload SHA256SUMS.txt.asc.
 
+Defaults to github.com/LaunchPlatform/reviewable. Set GH_REPO to override.
+
 Options:
   --dry-run   Download, sign, and verify locally without uploading to GitHub.
   -h, --help  Show this help message.
@@ -73,8 +75,12 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-echo "Downloading SHA256SUMS.txt from release '${tag}'..."
-gh release download "$tag" --pattern SHA256SUMS.txt --dir "$tmp"
+repo="${GH_REPO:-github.com/LaunchPlatform/reviewable}"
+echo "Downloading SHA256SUMS.txt from ${repo} release '${tag}'..."
+if ! gh release download "$tag" --repo "$repo" --pattern SHA256SUMS.txt --dir "$tmp"; then
+  echo "Check access to ${repo} with 'gh auth status' and run 'gh auth login' if needed." >&2
+  exit 1
+fi
 
 echo ""
 echo "SHA256SUMS.txt for release '${tag}':"
@@ -134,5 +140,5 @@ if [ "$dry_run" = "true" ]; then
   exit 0
 fi
 
-gh release upload "$tag" "$tmp/SHA256SUMS.txt.asc" --clobber
+gh release upload "$tag" --repo "$repo" "$tmp/SHA256SUMS.txt.asc" --clobber
 echo "Uploaded SHA256SUMS.txt.asc to release '${tag}'."
