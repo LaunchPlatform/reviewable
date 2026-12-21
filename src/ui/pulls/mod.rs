@@ -226,6 +226,7 @@ pub(super) struct State {
     browser: context::Browser,
     predicted: Option<usize>,
     document: document::Load,
+    warming: document::Warming,
     preview: preview::Preview,
     pending_review: Option<Request>,
     approved_once: bool,
@@ -479,6 +480,7 @@ impl State {
         }
         self.viewer.get_mut().start_timing(start);
         self.predicted = None;
+        self.warming.navigate(start);
         self.document.select(i);
         self.hunk = self
             .changes()
@@ -1010,6 +1012,7 @@ impl State {
         self.context.catalog = Arc::default();
         self.predicted = None;
         self.document = document::Load::default();
+        self.warming = document::Warming::default();
         self.visit.pending = None;
         self.visit.requested_hunk = None;
         self.park_commit();

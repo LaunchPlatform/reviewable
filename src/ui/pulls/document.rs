@@ -175,8 +175,10 @@ impl State {
     pub(super) fn poll_document(&mut self, ctx: &egui::Context) {
         if !self.approved_once && !self.current().is_some_and(|p| p.trusted) {
             self.document = Load::default();
+            self.warming = Warming::default();
             return;
         }
+        self.poll_warming(ctx);
         let Some(i) = self
             .changes()
             .and_then(|c| c.next_file(self.file, self.predicted))
@@ -202,23 +204,7 @@ impl State {
                 Priority::Prefetch
             };
             match Worker::queued(priority, ctx.clone(), move |cancel| {
-                let result = document(revisions, &file, cancel)?;
-                if !visible
-                    && let Center::Diff { parsed, .. } = &result.0
-                    && let Some(s) = &parsed.sources
-                {
-                    for (blob, path) in [
-                        (&s.new, file.path.as_str()),
-                        (&s.old, file.diff_paths().before),
-                    ] {
-                        if !cancel.load(std::sync::atomic::Ordering::Relaxed)
-                            && let Some(b) = blob
-                        {
-                            b.colors(path);
-                        }
-                    }
-                }
-                Ok(result)
+                document(revisions, &file, cancel)
             }) {
                 Ok(job) => self.document.worker = Some(job),
                 Err(err) => self.document.error = Some(err.to_string()),
@@ -527,4 +513,131 @@ fn predictions_fill_unused_slots_at_list_edges() {
     assert!(changes.targets(Some(9), Some(3)).contains(&Some(8)));
     changes.direction = -1;
     assert!(changes.targets(Some(0), Some(3)).contains(&Some(1)));
+}
+
+use std::time::{Duration, Instant};
+const SETTLE: Duration = Duration::from_millis(160);
+
+#[derive(Default)]
+pub(super) struct Warming {
+    selected: Option<Instant>,
+    resume: Option<Instant>,
+    active: Option<(u64, Instant)>,
+    worker: Option<Worker<()>>,
+    finished: std::collections::VecDeque<u64>,
+}
+
+impl Warming {
+    fn stop(&mut self) {
+        if let Some((_, start)) = self.active.take() {
+            crate::timing::record("syntax-prefetch-cancelled", start);
+        }
+        self.worker = None;
+    }
+    pub(super) fn navigate(&mut self, now: Instant) {
+        self.stop();
+        // A short burst should spend its budget on getting text ready.
+        self.resume = self
+            .selected
+            .replace(now)
+            .filter(|&previous| now.duration_since(previous) < SETTLE)
+            .map(|_| now + SETTLE);
+    }
+}
+
+impl State {
+    fn poll_warming(&mut self, ctx: &egui::Context) {
+        if Worker::poll(&mut self.warming.worker).is_some()
+            && let Some((id, start)) = self.warming.active.take()
+        {
+            crate::timing::record("syntax-prefetch-finished", start);
+            self.warming.finished.push_front(id);
+            self.warming.finished.truncate(FILE_LIMIT);
+        }
+        if let Some(wait) = self
+            .warming
+            .resume
+            .and_then(|t| t.checked_duration_since(Instant::now()))
+        {
+            ctx.request_repaint_after(wait);
+            return;
+        }
+        let Some(changes) = self.changes() else {
+            self.warming.stop();
+            return;
+        };
+        if self
+            .file
+            .is_some_and(|i| matches!(changes.patches.get(i), None | Some(Center::None)))
+        {
+            self.warming.stop();
+            return;
+        }
+        let target = changes
+            .targets(self.file, self.predicted)
+            .into_iter()
+            .flatten()
+            .filter(|&i| Some(i) != self.file)
+            .find_map(|i| {
+                let Center::Diff { id, parsed, .. } = changes.patches.get(i)? else {
+                    return None;
+                };
+                let sources = parsed.sources.as_ref()?;
+                if self.warming.finished.contains(id)
+                    || [&sources.new, &sources.old]
+                        .into_iter()
+                        .flatten()
+                        .all(|b| b.ready().is_some())
+                {
+                    return None;
+                }
+                Some((*id, Arc::clone(parsed), changes.files[i].clone()))
+            });
+        let Some((id, parsed, file)) = target else {
+            self.warming.stop();
+            return;
+        };
+        if self.warming.active.is_some_and(|(active, _)| active == id) {
+            return;
+        }
+        self.warming.stop();
+        let worker = Worker::queued(Priority::Prefetch, ctx.clone(), move |cancel| {
+            if std::thread::available_parallelism().is_ok_and(|cores| cores.get() <= 2) {
+                return;
+            }
+            if let Some(s) = &parsed.sources {
+                for (blob, path) in [
+                    (&s.new, file.path.as_str()),
+                    (&s.old, file.diff_paths().before),
+                ] {
+                    if let Some(b) = blob {
+                        b.prefetch(path, cancel);
+                    }
+                }
+            }
+        });
+        if let Ok(worker) = worker {
+            self.warming.worker = Some(worker);
+            self.warming.active = Some((id, Instant::now()));
+        }
+    }
+}
+
+#[test]
+fn rapid_steps_cancel_warming_until_navigation_settles() {
+    let start = Instant::now();
+    let mut warming = Warming::default();
+    warming.navigate(start);
+    assert!(warming.resume.is_none());
+    let cancel = Arc::default();
+    let (_tx, rx) = std::sync::mpsc::channel();
+    warming.worker = Some(Worker::fixture(Arc::clone(&cancel), rx));
+    warming.navigate(start + Duration::from_millis(50));
+    assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(
+        warming.resume,
+        Some(start + Duration::from_millis(50) + SETTLE)
+    );
+    warming.navigate(start + Duration::from_secs(1));
+    assert!(warming.resume.is_none());
 }

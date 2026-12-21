@@ -56,6 +56,7 @@ impl State {
         // Keep already painted documents, but requeue a read that raced
         // fetching a missing blob in a partial clone.
         self.document = super::document::Load::default();
+        self.warming = super::document::Warming::default();
         details.changes = Arc::new(changes);
     }
 }
