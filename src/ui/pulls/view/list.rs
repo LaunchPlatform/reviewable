@@ -660,19 +660,40 @@ mod tests {
         super::kit::install_fonts(&ctx);
         let s = State::list_sample();
         frame(&ctx, &s, vec![]);
-        let click = |pos| {
-            let button = |pressed| egui::Event::PointerButton {
+        let click = |pos, button| {
+            let pointer = |pressed| egui::Event::PointerButton {
                 pos,
-                button: egui::PointerButton::Primary,
+                button,
                 pressed,
                 modifiers: Modifiers::NONE,
             };
-            frame(&ctx, &s, vec![egui::Event::PointerMoved(pos), button(true)]);
-            frame(&ctx, &s, vec![button(false)])
+            assert_eq!(
+                frame(
+                    &ctx,
+                    &s,
+                    vec![egui::Event::PointerMoved(pos), pointer(true)]
+                ),
+                (None, vec![])
+            );
+            frame(&ctx, &s, vec![pointer(false)])
         };
-        assert_eq!(click(pos2(36., 110.)), (Some(Event::Open(0)), vec![]));
-        assert_eq!(click(pos2(97., 110.)), (Some(Event::Open(0)), vec![]));
-        assert_eq!(click(pos2(300., 110.)), (Some(Event::Expand(160)), vec![]));
-        assert_eq!(click(pos2(120., 86.)), (Some(Event::Open(0)), vec![]));
+        for pos in [pos2(36., 110.), pos2(97., 110.)] {
+            assert_eq!(
+                click(pos, egui::PointerButton::Primary),
+                (Some(Event::Open(0)), vec![])
+            );
+            assert_eq!(
+                click(pos, egui::PointerButton::Middle),
+                (Some(Event::OpenTab(0)), vec![])
+            );
+        }
+        assert_eq!(
+            click(pos2(300., 110.), egui::PointerButton::Primary),
+            (Some(Event::Expand(160)), vec![])
+        );
+        assert_eq!(
+            click(pos2(120., 86.), egui::PointerButton::Primary),
+            (Some(Event::Open(0)), vec![])
+        );
     }
 }
