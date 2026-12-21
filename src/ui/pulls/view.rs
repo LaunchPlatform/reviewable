@@ -1652,7 +1652,6 @@ fn review_event(viewer: &mut crate::ui::text_view::PatchState) -> Option<Event> 
 fn project_viewer(s: &State) -> std::cell::RefMut<'_, crate::ui::text_view::PatchState> {
     let mut viewer = s.viewer.borrow_mut();
     viewer.project = s.project_index();
-    viewer.analyzing = s.analysis_visible(crate::ui::app::PROGRESS_SHOW_DELAY);
     viewer
 }
 

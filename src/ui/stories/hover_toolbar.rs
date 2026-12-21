@@ -6,6 +6,7 @@ use crate::ui::hover_toolbar::Header;
 use crate::ui::hover_toolbar::HoverToolbarEvent;
 use crate::ui::hover_toolbar::HoverToolbarProps;
 use crate::ui::hover_toolbar::ToolbarOffer;
+use crate::ui::type_hover::Phase;
 
 const GROUP: &str = "Hover toolbar";
 
@@ -18,8 +19,23 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: GROUP,
-            name: "Analyzing project",
-            make: || Box::new(Fixture::new(Placement::Analyzing)),
+            name: "Preparing project",
+            make: || Box::new(Fixture::new(Placement::Project(Phase::Preparing))),
+        },
+        Story {
+            group: GROUP,
+            name: "Indexing symbols",
+            make: || Box::new(Fixture::new(Placement::Project(Phase::Indexing))),
+        },
+        Story {
+            group: GROUP,
+            name: "Analyzing Rust types",
+            make: || Box::new(Fixture::new(Placement::Project(Phase::Analyzing))),
+        },
+        Story {
+            group: GROUP,
+            name: "Syntax only",
+            make: || Box::new(Fixture::new(Placement::Project(Phase::SyntaxOnly))),
         },
         Story {
             group: GROUP,
@@ -52,7 +68,7 @@ pub(super) fn stories() -> Vec<Story> {
 #[derive(Clone, Copy)]
 enum Placement {
     Unavailable,
-    Analyzing,
+    Project(Phase),
     Loading,
     Inline,
     Typed,
@@ -151,7 +167,7 @@ impl StoryState for Fixture {
                 ..Default::default()
             });
         let status = match self.placement {
-            Placement::Analyzing => Some(Header::Analyzing),
+            Placement::Project(phase) => Some(Header::Project(phase)),
             Placement::Unavailable => Some(Header::Unavailable),
             Placement::Loading => Some(Header::Loading),
             _ => info.as_ref().map(Header::Ready),

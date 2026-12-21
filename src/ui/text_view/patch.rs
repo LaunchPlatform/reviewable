@@ -64,7 +64,7 @@ pub(in crate::ui) struct PatchState {
     pub(in crate::ui) definition_tab: Option<(ExplainPane, crate::shell::PullFile)>,
     chrome: CenterChrome,
     pub(in crate::ui) project: Option<Arc<SymbolIndex>>,
-    pub(in crate::ui) analyzing: bool,
+    pub(in crate::ui) phase: Option<crate::ui::type_hover::Phase>,
     file_index: Option<Arc<SymbolIndex>>,
     pub(in crate::ui) destination: Option<crate::shell::PullFile>,
     code: CodeState,

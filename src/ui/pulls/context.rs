@@ -2,6 +2,7 @@
 //! worker receivers, so late results cannot be published into the next tab.
 use super::{Center, CommitSelection, State, Worker, tree};
 use crate::symbols::SymbolIndex;
+use crate::ui::type_hover::Phase;
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -67,6 +68,47 @@ impl State {
     }
 
     pub(in crate::ui) fn poll_context(
+        &mut self,
+        ctx: &egui::Context,
+        root: &std::path::Path,
+        trust: crate::analysis::TrustChoice,
+    ) {
+        self.poll_tree(ctx, root, trust);
+        self.viewer.get_mut().phase = self.hover_phase(trust, crate::ui::app::PROGRESS_SHOW_DELAY);
+    }
+
+    pub(super) fn hover_phase(
+        &self,
+        trust: crate::analysis::TrustChoice,
+        delay: std::time::Duration,
+    ) -> Option<Phase> {
+        if self.preview.changes.is_some() && self.worker.is_some() && self.trusted_review(trust) {
+            return self
+                .started
+                .filter(|t| t.elapsed() >= delay)
+                .map(|_| Phase::Preparing);
+        }
+        let context = &self.context;
+        if !context.analysis.eligible {
+            return Some(Phase::SyntaxOnly);
+        }
+        let phase = if context.loader.is_some() {
+            Phase::Preparing
+        } else if context.indexing.is_some() {
+            Phase::Indexing
+        } else if self.analysis_visible(std::time::Duration::ZERO) {
+            Phase::Analyzing
+        } else {
+            return Some(Phase::SyntaxOnly);
+        };
+        // Keep the indicator visible as the same revision moves between workers.
+        context
+            .started
+            .filter(|t| t.elapsed() >= delay)
+            .map(|_| phase)
+    }
+
+    fn poll_tree(
         &mut self,
         ctx: &egui::Context,
         root: &std::path::Path,
@@ -210,6 +252,42 @@ impl State {
 mod tests {
     use super::*;
     use crate::ui::pulls::{Event, NavKey};
+    #[test]
+    fn hover_tracks_tree_and_index_workers_without_restarting_the_delay() {
+        use crate::analysis::TrustChoice::Trusted;
+        use std::time::{Duration, Instant};
+        let mut s = State::sample();
+        s.context.started = Some(Instant::now());
+        s.context.loader = Some(Worker::fixture(
+            Arc::default(),
+            std::sync::mpsc::channel().1,
+        ));
+        assert_eq!(
+            s.hover_phase(Trusted, Duration::ZERO),
+            Some(Phase::SyntaxOnly)
+        );
+        s.context.analysis.eligible = true;
+        assert_eq!(s.hover_phase(Trusted, Duration::MAX), None);
+        assert_eq!(
+            s.hover_phase(Trusted, Duration::ZERO),
+            Some(Phase::Preparing)
+        );
+        s.context.loader = None;
+        s.context.indexing = Some(Worker::fixture(
+            Arc::default(),
+            std::sync::mpsc::channel().1,
+        ));
+        assert_eq!(
+            s.hover_phase(Trusted, Duration::ZERO),
+            Some(Phase::Indexing)
+        );
+        s.context.indexing = None;
+        assert_eq!(
+            s.hover_phase(Trusted, Duration::ZERO),
+            Some(Phase::SyntaxOnly)
+        );
+    }
+
     fn ready() -> State {
         use crate::test_support::{TempDir, git};
         let root = TempDir::with_files(

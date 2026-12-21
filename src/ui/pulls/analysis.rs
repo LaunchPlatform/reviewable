@@ -20,14 +20,14 @@ type ResultIndex = Result<Arc<SymbolIndex>, String>;
 
 #[derive(Default)]
 pub(super) struct Analysis {
-    eligible: bool,
+    pub(super) eligible: bool,
     worker: Option<Worker<ResultIndex>>,
     started: Option<Instant>,
     result: Option<ResultIndex>,
 }
 
 impl State {
-    fn can_analyze(&self, trust: TrustChoice) -> bool {
+    pub(super) fn trusted_review(&self, trust: TrustChoice) -> bool {
         trust == TrustChoice::Trusted
             && !self.approved_once
             && self.current().is_some_and(|p| {
@@ -35,9 +35,14 @@ impl State {
                     && p.identity
                         .as_ref()
                         .is_some_and(|author| author.repository.eq_ignore_ascii_case(&self.repo))
-                    && self.reviewed_oid().is_some_and(|oid| {
-                        oid == p.head || p.commits.iter().any(|(id, _)| id == oid)
-                    })
+            })
+    }
+
+    fn can_analyze(&self, trust: TrustChoice) -> bool {
+        self.trusted_review(trust)
+            && self.current().is_some_and(|p| {
+                self.reviewed_oid()
+                    .is_some_and(|oid| oid == p.head || p.commits.iter().any(|(id, _)| id == oid))
             })
     }
 
@@ -264,12 +269,45 @@ mod tests {
     }
 
     #[test]
+    fn hover_tracks_cached_review_until_metadata_refresh_stops() {
+        use crate::ui::type_hover::Phase;
+        let mut s = trusted();
+        s.preview.changes = Some(super::super::Changes::default());
+        s.worker = Some(Worker::fixture(
+            Arc::default(),
+            std::sync::mpsc::channel().1,
+        ));
+        s.started = Some(Instant::now());
+        assert_eq!(
+            s.hover_phase(TrustChoice::Syntax, Duration::ZERO),
+            Some(Phase::SyntaxOnly)
+        );
+        assert_eq!(
+            s.hover_phase(TrustChoice::Trusted, Duration::ZERO),
+            Some(Phase::Preparing)
+        );
+        s.worker = None;
+        assert_eq!(
+            s.hover_phase(TrustChoice::Trusted, Duration::ZERO),
+            Some(Phase::SyntaxOnly)
+        );
+    }
+
+    #[test]
     fn demoting_either_grant_or_cancelling_drops_even_a_queued_result() {
+        use crate::ui::type_hover::Phase;
         for action in ["project", "author", "cancel"] {
             let mut s = trusted();
             let flag = Arc::new(AtomicBool::default());
             let (tx, rx) = std::sync::mpsc::channel();
             s.context.analysis.worker = Some(Worker::fixture(Arc::clone(&flag), rx));
+            s.context.started = Some(Instant::now());
+            s.context.analysis.started = Some(Instant::now());
+            s.context.analysis.eligible = true;
+            assert_eq!(
+                s.hover_phase(TrustChoice::Trusted, Duration::ZERO),
+                Some(Phase::Analyzing)
+            );
             tx.send(Ok(Arc::new(SymbolIndex::default()))).ok().unwrap();
             match action {
                 "project" => s.poll_review_analysis(
@@ -282,6 +320,10 @@ mod tests {
             }
             assert!(flag.load(Ordering::Relaxed));
             assert_eq!(s.analysis_status().0, "Syntax only");
+            assert_eq!(
+                s.hover_phase(TrustChoice::Trusted, Duration::ZERO),
+                Some(Phase::SyntaxOnly)
+            );
         }
     }
 

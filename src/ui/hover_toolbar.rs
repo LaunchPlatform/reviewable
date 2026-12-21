@@ -42,7 +42,7 @@ pub(in crate::ui) struct HoverToolbarReport {
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) enum Header<'a> {
-    Analyzing,
+    Project(super::type_hover::Phase),
     Unavailable,
     Loading,
     Ready(&'a crate::analysis::hover::Info),
@@ -117,10 +117,19 @@ pub(in crate::ui) fn show(
                             ui.weak("Type unavailable").on_hover_text(UNAVAILABLE_HINT);
                         }
                         Header::Loading => status(ui, "Inferring type…"),
-                        Header::Analyzing => status(
-                            ui,
-                            "Analyzing project… Types will appear when analysis finishes.",
-                        ),
+                        Header::Project(phase) => {
+                            use super::type_hover::Phase;
+                            match phase {
+                                Phase::Preparing => status(ui, "Preparing project…"),
+                                Phase::Indexing => status(ui, "Indexing symbols…"),
+                                Phase::Analyzing => status(ui, "Analyzing Rust types…"),
+                                Phase::SyntaxOnly => {
+                                    ui.weak("Syntax only").on_hover_text(
+                                        "Rust type inference is unavailable for this revision.",
+                                    );
+                                }
+                            }
+                        }
                     }
                     if actions {
                         ui.add_space(2.);
@@ -357,6 +366,7 @@ mod tests {
     fn status_and_type_paint_above_horizontal_icon_actions() {
         use super::Header;
         use crate::analysis::hover::{Info, Target};
+        use crate::ui::type_hover::Phase;
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let info = Info {
@@ -378,11 +388,15 @@ mod tests {
             },
         };
         for (top, expected) in [
-            (Header::Analyzing, "Analyzing project"),
+            (Header::Project(Phase::Preparing), "Preparing project"),
+            (Header::Project(Phase::Indexing), "Indexing symbols"),
+            (Header::Project(Phase::Analyzing), "Analyzing Rust types"),
+            (Header::Project(Phase::SyntaxOnly), "Syntax only"),
             (Header::Loading, "Inferring type"),
             (Header::Ready(&info), "Context"),
         ] {
             let mut text = Vec::new();
+            let mut spinning = false;
             for _ in 0..4 {
                 let input = egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -395,6 +409,10 @@ mod tests {
                     props.previous = Some(super::show(ui, &props, Some(top)).rect);
                 });
                 text.clear();
+                spinning = output
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Path(p) if p.points.len() == 10));
                 for clipped in &output.shapes {
                     if let egui::Shape::Text(t) = &clipped.shape {
                         text.push((
@@ -411,6 +429,11 @@ mod tests {
                     .unwrap_or_else(|| panic!("{needle} missing in {text:?}"))
                     .1
             };
+            assert_eq!(
+                spinning,
+                !matches!(top, Header::Ready(_) | Header::Project(Phase::SyntaxOnly)),
+                "{expected}"
+            );
             let row = find("References");
             assert!(find(expected).bottom() < row.top(), "{text:?}");
             for (label, icon) in [

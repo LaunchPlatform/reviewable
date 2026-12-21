@@ -677,11 +677,9 @@ pub(super) fn update_hover_toolbar(
         *current = None;
         return;
     }
-    let signature = signature.map(|(info, _)| info).or_else(|| {
-        source
-            .analyzing(current.as_ref())
-            .then_some(super::hover_toolbar::Header::Analyzing)
-    });
+    let signature = signature
+        .map(|(info, _)| info)
+        .or_else(|| source.header(current.as_ref()));
     let toolbar = if matches!(drag, super::text_view::DragState::Dragging)
         || (signature.is_none() && current.as_ref().is_some_and(|hover| hover.offer.is_empty()))
     {
@@ -1457,6 +1455,28 @@ impl super::ReviewApp {
         }
     }
 
+    fn hover_phase(&self) -> Option<super::type_hover::Phase> {
+        use super::type_hover::Phase;
+        let session = self.session.as_ref()?;
+        if session.trust != crate::analysis::TrustChoice::Trusted {
+            return Some(Phase::SyntaxOnly);
+        }
+        if let Some(wait) = &self.analysis_wait {
+            return wait
+                .progress_visible(self.progress_show_delay)
+                .then_some(Phase::Analyzing);
+        }
+        // The before-side index may still be running after current-side analysis stops.
+        if !session.index_ready
+            && let Some(wait) = &self.index_wait
+        {
+            return wait
+                .progress_visible(self.progress_show_delay)
+                .then_some(Phase::Indexing);
+        }
+        Some(Phase::SyntaxOnly)
+    }
+
     fn finish_code_interactions(
         &mut self,
         ui: &mut egui::Ui,
@@ -1512,6 +1532,7 @@ impl super::ReviewApp {
             super::text_view::DragState::Idle
         };
         let hover_hit = hit.map(|hit| self.hover_hit_for(hit));
+        let phase = self.hover_phase();
         update_hover_toolbar(
             ui,
             &mut self.code,
@@ -1521,18 +1542,7 @@ impl super::ReviewApp {
                     .session
                     .as_ref()
                     .and_then(|s| s.index_for(super::explain::ExplainPane::Current)),
-                analyzing: self
-                    .analysis_wait
-                    .as_ref()
-                    .is_some_and(|w| w.progress_visible(self.progress_show_delay))
-                    || (self
-                        .session
-                        .as_ref()
-                        .is_some_and(|s| s.trust == crate::analysis::TrustChoice::Trusted)
-                        && self
-                            .index_wait
-                            .as_ref()
-                            .is_some_and(|w| w.progress_visible(self.progress_show_delay))),
+                phase,
             },
             hover_hit,
             drag,
@@ -4635,6 +4645,7 @@ mod worker_progress_and_repaint_tests {
 
     #[test]
     fn index_progress_renders_quietly_in_status_bar_and_cooperative_cancel_keeps_session() {
+        use crate::ui::type_hover::Phase;
         let (_dir, mut app) = app_with_file_session("ui-index-progress");
         // A minimap completion requests an immediate repaint unrelated to progress animation.
         app.cancel_minimap_by_user();
@@ -4651,7 +4662,13 @@ mod worker_progress_and_repaint_tests {
             rx,
         });
 
-        // Run a few frames so egui finishes initial layout sizing.
+        let session = app.session.as_mut().unwrap();
+        session.trust = TrustChoice::Trusted;
+        session.index_ready = false;
+        assert_eq!(app.hover_phase(), Some(Phase::Indexing));
+        app.session.as_mut().unwrap().index_ready = true;
+        assert_eq!(app.hover_phase(), Some(Phase::SyntaxOnly));
+
         for step in 0..3 {
             let _ = run_frame_with_output(&mut app, &ctx, f64::from(step) * 0.1);
         }
@@ -4687,6 +4704,7 @@ mod worker_progress_and_repaint_tests {
 
     #[test]
     fn analysis_progress_status_bar_cancel_is_non_destructive_and_preserves_trust() {
+        use crate::ui::type_hover::Phase;
         let (_dir, mut app) = app_with_file_session("ui-ra-progress");
         // A minimap completion requests an immediate repaint unrelated to progress animation.
         app.cancel_minimap_by_user();
@@ -4725,7 +4743,9 @@ mod worker_progress_and_repaint_tests {
             "visible analysis progress must not tight-loop at 0ms, got {repaint_delay:?}"
         );
 
+        assert_eq!(app.hover_phase(), Some(Phase::Analyzing));
         app.apply(Cmd::CancelAnalysis);
+        assert_eq!(app.hover_phase(), Some(Phase::SyntaxOnly));
         assert!(cancel.load(Ordering::Relaxed));
         assert!(app.analysis_wait.is_none());
         assert_eq!(

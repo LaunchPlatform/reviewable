@@ -28,10 +28,18 @@ pub(super) struct Pending {
     jump: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Phase {
+    Preparing,
+    Indexing,
+    Analyzing,
+    SyntaxOnly,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Source<'a> {
     pub index: Option<&'a SymbolIndex>,
-    pub analyzing: bool,
+    pub phase: Option<Phase>,
 }
 
 fn rust_name(hover: &Hover) -> bool {
@@ -42,10 +50,13 @@ fn rust_name(hover: &Hover) -> bool {
 }
 
 impl Source<'_> {
-    pub(super) fn analyzing(&self, hover: Option<&Hover>) -> bool {
-        self.analyzing
-            && hover.is_some_and(rust_name)
-            && self.index.is_none_or(|index| index.rust_hover.is_none())
+    pub(super) fn header(self, hover: Option<&Hover>) -> Option<Header<'static>> {
+        if !hover.is_some_and(rust_name)
+            || self.index.is_some_and(|index| index.rust_hover.is_some())
+        {
+            return None;
+        }
+        self.phase.map(Header::Project)
     }
 }
 
@@ -321,14 +332,17 @@ mod tests {
         assert!(pending.is_none());
         let mut source = Source {
             index: Some(&index),
-            analyzing: true,
+            phase: Some(Phase::Indexing),
         };
-        assert!(source.analyzing(Some(&hover)));
+        assert!(matches!(
+            source.header(Some(&hover)),
+            Some(Header::Project(Phase::Indexing))
+        ));
         hover.explain = Some(ExplainPane::Before);
-        assert!(!source.analyzing(Some(&hover)));
+        assert!(source.header(Some(&hover)).is_none());
         hover.explain = None;
-        source.analyzing = false;
-        assert!(!source.analyzing(Some(&hover)));
+        source.phase = None;
+        assert!(source.header(Some(&hover)).is_none());
     }
 
     #[test]
