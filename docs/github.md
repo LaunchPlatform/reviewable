@@ -105,6 +105,12 @@ Reviewable verifies the expected commit IDs before displaying a comparison. If a
 A file visit records its repository, PR, comparison and path. For example, `reviewable://github.com/org/repo/pull/42/files/src/lib.rs` identifies the file within PR #42. Commit and range addresses add `commit/<sha>` or `compare/<base>...<head>` before `files/`. The app keeps up to four full documents per cached review. Public GitHub avatar thumbnails are shared in memory across the account and PR views.
 
 
+### Navigating review files
+
+The pull request icon and number identify review tabs. A dot marks every tab in the active PR. Hover over a tab for the title, branch, revision and full path.
+
+Files, search results and symbol jumps open the diff whenever the destination changed in the active PR or commit comparison. Unchanged files open read-only at the reviewed revision. Following a link from an unchanged file back to a changed file returns you to the diff.
+
 ### Diagnosing review loading
 
 When the Changed files pane has no cached list to show, it displays the active step and Cancel immediately. The bar animates while the amount of work is unknown. Cancel stops the current load. Retry loading files resumes the same comparison.

@@ -26,10 +26,6 @@ pub(super) struct Browser {
 }
 
 impl State {
-    pub(in crate::ui) fn take_destination(&mut self) -> Option<crate::shell::PullFile> {
-        self.viewer.get_mut().destination.take()
-    }
-
     pub(in crate::ui) fn browsed_path(&self) -> Option<&str> {
         self.browser
             .target
@@ -156,6 +152,7 @@ impl State {
         self.visit.pending = None;
         self.viewer.get_mut().clear_document();
         self.visit.changed = true;
+        self.restore_file();
     }
 
     fn poll_browser(&mut self, ctx: &egui::Context) {

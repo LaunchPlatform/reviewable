@@ -71,6 +71,9 @@ pub(crate) struct PullFile {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PullVisit {
+    pub title: String,
+    pub branch: String,
+    pub diff_span: Option<(usize, usize)>,
     pub file: Option<PullFile>,
     pub repository: String,
     pub cursor: usize,
@@ -412,13 +415,14 @@ pub(crate) fn tab_label(view: &ViewSnapshot) -> String {
     match view.kind {
         ViewKind::Internal(page) => page.title(),
         ViewKind::PullCommits(n) => format!("PR #{n} commits"),
-        ViewKind::PullDiff(_) if view.path.is_empty() => {
-            format!("Commit {}", crate::git::short_oid(&view.review))
+        ViewKind::PullDiff(n) if view.path.is_empty() => {
+            format!("#{n} · Commit {}", crate::git::short_oid(&view.review))
         }
-        ViewKind::PullDiff(_) if view.pull.as_ref().is_some_and(|p| p.file.is_some()) => {
-            name.to_owned()
+        ViewKind::PullDiff(n) if view.pull.as_ref().is_some_and(|p| p.file.is_some()) => {
+            format!("#{n} · {name}")
         }
-        ViewKind::Diff | ViewKind::PullDiff(_) => format!("{name} diff"),
+        ViewKind::PullDiff(n) => format!("#{n} · {name} diff"),
+        ViewKind::Diff => format!("{name} diff"),
         ViewKind::File => name.to_owned(),
         ViewKind::None => "New tab".to_owned(),
     }

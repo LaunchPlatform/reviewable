@@ -13,8 +13,10 @@ impl PageIcon {
     pub(super) fn of(view: &ViewSnapshot) -> Option<Self> {
         match view.kind {
             ViewKind::Internal(page) => Self::internal(page),
-            ViewKind::PullCommits(n) => Self::internal(InternalPage::PullRequest(n)),
-            ViewKind::File | ViewKind::Diff | ViewKind::PullDiff(_) => {
+            ViewKind::PullCommits(n) | ViewKind::PullDiff(n) => {
+                Self::internal(InternalPage::PullRequest(n))
+            }
+            ViewKind::File | ViewKind::Diff => {
                 (!view.path.is_empty()).then(|| Self::File(file_icon(&view.path, EntryKind::File)))
             }
             ViewKind::None => None,

@@ -2083,7 +2083,7 @@ mod tests {
         app.pulls.approved_once = true;
         assert_eq!(first.path, "src/nav.rs");
         assert!(first.address.contains("/pull/248/files/src/nav.rs"));
-        assert_eq!(crate::shell::tab_label(&first), "nav.rs diff");
+        assert_eq!(crate::shell::tab_label(&first), "#248 · nav.rs diff");
         app.apply(Cmd::PullRequest(Event::File(1)));
         assert_ne!(app.tabs.active().view.address, first.address);
         for (cmd, file) in [

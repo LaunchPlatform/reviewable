@@ -268,7 +268,13 @@ impl State {
             }
             return;
         }
-        let local = self.visit.requested_hunk.take().unwrap_or(local);
+        let requested = self.visit.requested_hunk.take();
+        let local = self
+            .viewer
+            .get_mut()
+            .initial_hunk(&changes.patches[i])
+            .or(requested)
+            .unwrap_or(local);
         self.hunk = (!range.is_empty()).then(|| range.start + local.min(range.len() - 1));
         self.visit.changed = true;
         self.viewer.get_mut().reveal = self.hunk.is_some();

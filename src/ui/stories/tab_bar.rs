@@ -23,6 +23,17 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: GROUP,
+            name: "Active review and other tabs",
+            make: || {
+                let mut strip = TabStrip::new(view("src/main.rs", ViewKind::File, 0, ""));
+                for n in [152, 159, 152] {
+                    strip.open_new(view("src/view.rs", ViewKind::PullDiff(n), 0, ""));
+                }
+                Box::new(Fixture::new(strip))
+            },
+        },
+        Story {
+            group: GROUP,
             name: "Several tabs",
             make: || {
                 let mut strip = TabStrip::new(view("src/main.rs", ViewKind::Diff, 0, ""));

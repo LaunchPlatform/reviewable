@@ -520,6 +520,19 @@ impl PatchState {
         }
     }
 
+    // Full-context unified rows map directly to head lines, even in split mode.
+    pub(in crate::ui) fn initial_hunk(&self, center: &Center) -> Option<usize> {
+        let (line, _) = self.initial_line?;
+        if self.initial_pane != Some(ExplainPane::Current) {
+            return None;
+        }
+        let Center::Diff { cache, .. } = center else {
+            return None;
+        };
+        let row = crate::idx(line.checked_sub(1)?);
+        super::scroll::hunk_near_row(&cache.hunk_marks, DiffMode::Unified, row)
+    }
+
     pub(in crate::ui) fn file_mode(&mut self) {
         self.access = ReviewAccess::ReadOnly;
         self.chrome = CenterChrome::ReviewFile;
