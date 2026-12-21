@@ -88,6 +88,24 @@ cargo run -- C:\path\to\your\repo
 
 This prototype was built and tested on Linux (`cargo build` with the pinned toolchain). It was not run on Windows.
 
+### Faster iteration after a pull
+
+From the Reviewable checkout, run this to build and open the checkout itself:
+
+```bat
+cargo fast .
+```
+
+The first run builds dependencies in `target/fast`. Keep that directory between
+pulls so Cargo can reuse the work. This profile keeps incremental compilation
+and debug assertions, but skips debug symbols to reduce compile and link time
+on Windows. Use `cargo run --bin reviewable -- .` when you need debugger
+support or detailed backtraces.
+
+The app embeds the Git revision for diagnostics, so even a docs-only pull can
+trigger a rebuild. Cargo's `Finished` line shows how long the build took.
+Any delay after `Running` is app startup.
+
 ## Linux, macOS, or WSL with devenv
 
 [devenv](https://devenv.sh/getting-started/) provides Rust, rustfmt, clippy, a C compiler (`cc`), pkg-config, and git. `rust-toolchain.toml` still selects 1.99.1 when the shell's cargo is rustup.
