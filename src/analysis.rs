@@ -619,7 +619,10 @@ fn initialize_server(conn: &mut Conn, root: &Path, cancel: &AtomicBool) -> Resul
                 "diagnostics": { "enable": false },
                 "cachePriming": { "enable": false },
                 "cargo": {
-                    "autoreload": false,
+                    // rust-analyzer reloads the crate graph during startup as
+                    // dependencies appear. Suppressing this leaves even cached
+                    // crates unresolved. File watching stays client-controlled.
+                    "autoreload": true,
                     "features": "all",
                     "buildScripts": { "enable": false },
                     "extraArgs": ["--offline"]

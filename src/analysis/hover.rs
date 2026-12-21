@@ -110,7 +110,9 @@ fn query(conn: &mut Conn, root: &std::path::Path, req: &Request) -> Option<Strin
             }),
         )
         .ok()?;
-    let Ok(response) = conn.wait_id(id, &req.cancel, Duration::from_secs(3)) else {
+    // The first type query can load a large dependency graph. Leaving the
+    // token still cancels promptly via wait_id's short polling interval.
+    let Ok(response) = conn.wait_id(id, &req.cancel, Duration::from_secs(30)) else {
         let _ = conn.notify("$/cancelRequest", &json!({"id": id}));
         return None;
     };
@@ -149,7 +151,7 @@ fn signature(contents: &Value) -> Option<String> {
         header.lines().next()?
     };
     let mut result = code.lines().map(str::trim).collect::<Vec<_>>().join(" ");
-    if result.is_empty() {
+    if result.is_empty() || result.contains("{unknown}") {
         return None;
     }
     if let Some((end, _)) = result.char_indices().nth(180) {
@@ -205,6 +207,14 @@ mod tests {
             signature(&json!("é".repeat(300))).unwrap().chars().count(),
             181
         );
+    }
+
+    #[test]
+    fn unknown_types_do_not_add_a_placeholder_to_the_toolbar() {
+        for text in ["let ctx: {unknown}", "let pointer: Option<{unknown}>"] {
+            let response = json!({"kind":"markdown","value":format!("\n```rust\n{text}\n```\n\n---\nno Drop")});
+            assert_eq!(signature(&response), None);
+        }
     }
 
     #[test]

@@ -354,7 +354,7 @@ mod tests {
                 let _ = tx.send(());
             })
             .unwrap();
-        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        rx.recv_timeout(Duration::from_secs(45)).unwrap();
         assert_eq!(ticket.text(), Some("let number: u32"));
         let helper = resolved.symbol_at("src/other.rs", 2, "helper").unwrap();
         assert!(helper.address.contains(&oid));
@@ -401,7 +401,7 @@ mod tests {
                 let _ = tx.send(());
             })
             .unwrap();
-        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        rx.recv_timeout(Duration::from_secs(45)).unwrap();
         assert_eq!(ticket.text(), Some("let count: usize"));
         drop(client);
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -409,5 +409,35 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(!path.exists());
+    }
+
+    #[test]
+    #[ignore = "requires rust-analyzer, rust-src and cached egui dependencies"]
+    fn rust_hover_infers_dependency_method_results() {
+        let files = tree::Sources::from([
+            ("Cargo.toml".into(), "[package]\nname = 'hover_sample'\nversion = '0.1.0'\nedition = '2024'\n[dependencies]\negui = '0.37'\n".into()),
+            ("src/lib.rs".into(), "pub fn show(ui: &egui::Ui) {\n    let ctx = ui.ctx();\n    let pointer = ctx.input(|input| input.pointer.hover_pos());\n}".into()),
+        ]);
+        let cancel = AtomicBool::default();
+        let oid = "a".repeat(40);
+        let index = SymbolIndex::reviewed_tree(
+            &files,
+            &oid,
+            crate::git::review::Retention::Session,
+            &cancel,
+        );
+        let local = tempfile::tempdir().unwrap();
+        let resolved = analyze(Arc::new(index), &files, local.path(), &oid, &cancel).unwrap();
+        let client = resolved.rust_hover.as_ref().unwrap();
+        for (line, expected) in [(1, "let ctx: &Context"), (2, "let pointer: Option<Pos2>")] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ticket = client
+                .request("src/lib.rs", line, 8, move || {
+                    let _ = tx.send(());
+                })
+                .unwrap();
+            rx.recv_timeout(Duration::from_secs(45)).unwrap();
+            assert_eq!(ticket.text(), Some(expected));
+        }
     }
 }
