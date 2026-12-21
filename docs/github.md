@@ -119,3 +119,9 @@ Set `REVIEWABLE_CACHE_DIAGNOSTICS=1` before launching Reviewable. Compare the fi
 ### Diagnosing file switches
 
 Set `REVIEWABLE_CACHE_DIAGNOSTICS=1` before launching Reviewable to log elapsed times for Git reads, fetching, diff generation, parsing, highlighting, indexing and the first text and color frames. The frame measurements end when egui paints the document. Run `cargo test --release --locked --lib rust_highlight_latency -- --ignored --nocapture` for a separate single-side Rust syntax benchmark. Replace `rust_highlight_latency` with `rust_review_first_color` to include local Git reads, diff generation and a headless egui frame. Both probes use synthetic Rust files.
+
+### Reopening trusted comparisons
+
+For trusted reviews, Reviewable caches the file list, rename paths, line statistics and hunk counts under the exact resolved Git base and head IDs. These summaries share the code cache's eviction budget. They contain no source text, credentials, comment ranges or write permissions. **Review once** bypasses this disk cache. Object availability is still checked, and damaged or missing entries fall back to a local Git comparison.
+
+To measure file-list construction separately from fetching, point `REVIEWABLE_BENCH_REPO` at a local repository with at least six commits on the first-parent chain and run `cargo test --release --locked --lib comparison_cache_latency -- --ignored --nocapture`. The probe uses a temporary cache and checks all restored fields against Git.

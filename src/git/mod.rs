@@ -164,7 +164,7 @@ fn one_status_line(text: &str) -> String {
     cut
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ChangedFile {
     /// Navigation stops in this file, including context-only renames.
     pub(crate) hunk_count: usize,
@@ -177,7 +177,7 @@ pub(crate) struct ChangedFile {
 /// Added and removed lines for one changed file.
 ///
 /// A rename or a binary file keeps a short marker. Those are not line counts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum FileStat {
     Lines { added: u32, removed: u32 },
     Binary,
