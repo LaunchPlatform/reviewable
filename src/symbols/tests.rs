@@ -3853,3 +3853,74 @@ fn run() {
         );
     }
 }
+
+#[test]
+fn external_rust_calls_do_not_target_unrelated_free_functions() {
+    // A repository's only "now" is unrelated to Instant::now. An unresolved
+    // module must not pick a free function in the same file, either.
+    let code = "use std::time::Instant;
+fn read() {}
+fn caller() {
+    Instant::now();
+    std::fs::read(\"input\");
+}";
+    let temp = TempDir::with_files(
+        "foreign-qualifier",
+        &[("src/lib.rs", code), ("src/auth.rs", "pub fn now() {}")],
+    );
+    let index = index_repo(&temp);
+    let path = index.textual_call_path("caller");
+    assert!(path.callees.is_empty(), "{:?}", path.callees);
+    for (name, line, file) in [("now", 4, "src/auth.rs"), ("read", 5, "src/lib.rs")] {
+        let target = symbol(&index, name, file);
+        let refs = index.references_for_address(&target.address).unwrap();
+        assert!(refs.sites.is_empty(), "{name}: {:?}", refs.sites);
+        let text = index.line_text("src/lib.rs", line).unwrap();
+        let col = value_col(text, name);
+        assert!(
+            index
+                .resolve_at_byte(name, "src/lib.rs", line, col)
+                .is_none(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn qualified_rust_calls_keep_their_owner_despite_a_free_function_collision() {
+    // A same-named function in the calling file must not override an
+    // associated function defined elsewhere.
+    let code = "mod view;
+use crate::view::Request;
+fn row() {}
+fn caller() {
+    Request::row();
+    crate::view::Request::row();
+    let _ = Some(Request::row);
+}";
+    let temp = TempDir::with_files(
+        "qualified-type",
+        &[
+            ("src/lib.rs", code),
+            (
+                "src/view.rs",
+                "pub struct Request; impl Request { pub fn row() {} }",
+            ),
+        ],
+    );
+    let index = index_repo(&temp);
+    let caller = symbol(&index, "caller", "src/lib.rs");
+    let row = symbol(&index, "row", "src/view.rs");
+    let sites = super::sites_for_edge(&index, &caller.address, &row.address);
+    assert_eq!(sites.iter().map(|s| s.line).collect::<Vec<_>>(), [5, 6, 7]);
+    let unrelated = symbol(&index, "row", "src/lib.rs");
+    assert!(index.call_path_for(&unrelated.address).chains.is_empty());
+    for line in [5, 6, 7] {
+        let text = index.line_text("src/lib.rs", line).unwrap();
+        let hit = index
+            .resolve_at_byte("row", "src/lib.rs", line, value_col(text, "row"))
+            .unwrap();
+        assert!(hit.unique);
+        assert_eq!(hit.best.address, row.address);
+    }
+}
