@@ -359,6 +359,17 @@ mod tests {
     }
 
     #[test]
+    fn unknown_fields_keep_the_enclosing_declaration() {
+        let response = json!({"kind":"markdown","value":"```rust\napp::toolbar\n```\n\n```rust\npub(super) struct Props<T> {\n    pub token: {unknown},\n    pub offer: T,\n}\n```"});
+        assert_eq!(
+            signature(&response).as_deref(),
+            Some("pub(super) struct Props<T>")
+        );
+        let unknown_header = json!({"kind":"markdown","value":"```rust\nstruct Props<T = {unknown}> {\n    token: T,\n}\n```"});
+        assert!(signature(&unknown_header).is_none());
+    }
+
+    #[test]
     fn unknown_types_do_not_add_a_placeholder_to_the_toolbar() {
         for text in ["let ctx: {unknown}", "let pointer: Option<{unknown}>"] {
             let response = json!({"kind":"markdown","value":format!("\n```rust\n{text}\n```\n\n---\nno Drop")});
