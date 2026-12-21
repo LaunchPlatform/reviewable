@@ -186,6 +186,8 @@ impl super::SymbolIndex {
         }
         self.modules.module_spans = built.spans;
         self.modules.syntax_spans = syntax_spans;
+        group_by_file(&mut self.modules.module_spans);
+        group_by_file(&mut self.modules.syntax_spans);
         self.modules.syntax_calls = syntax_calls;
         self.modules.queries = built.queries;
         self.modules.has_swift_sources = self.files.iter().any(|file| file.grammar == "swift");
@@ -360,6 +362,7 @@ impl super::SymbolIndex {
                 target: SpanTarget::Indexed(target_index),
             });
         }
+        group_by_file(&mut self.modules.semantic_spans);
         self.rebuild_call_graph_cancellable(cancel);
         self.revision = self.revision.saturating_add(1);
     }
@@ -522,6 +525,11 @@ impl super::SymbolIndex {
     }
 }
 
+// Keep equal-width ties in their original order within each file.
+fn group_by_file(spans: &mut [SpanHit]) {
+    spans.sort_by(|a, b| a.file.cmp(&b.file));
+}
+
 fn symbol_covering<'a>(
     spans: &[SpanHit],
     indexed: &'a [Symbol],
@@ -530,8 +538,12 @@ fn symbol_covering<'a>(
     byte: u32,
 ) -> Option<&'a Symbol> {
     let mut best: Option<(u32, SpanTarget)> = None;
-    for span in spans {
-        if span.file != file || byte < span.start || byte >= span.end {
+    let first = spans.partition_point(|span| span.file.as_str() < file);
+    for span in &spans[first..] {
+        if span.file != file {
+            break;
+        }
+        if byte < span.start || byte >= span.end {
             continue;
         }
         let width = span.end.saturating_sub(span.start);
@@ -772,10 +784,17 @@ fn unresolved_calls(
     syntax_resolved: &HashSet<(&str, u32)>,
     indexed_fn_names: &HashSet<&str>,
     module_calls: &[(usize, Option<usize>)],
-) -> Vec<AnalysisQuery> {
+    cancel: &AtomicBool,
+) -> Option<Vec<AnalysisQuery>> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     let targets: HashMap<_, _> = module_calls.iter().copied().collect();
     let mut unresolved_calls = Vec::new();
     for (slot, call) in index.tree.calls.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         if targets
             .get(&slot)
             .map_or(!call.target.is_empty(), Option::is_some)
@@ -797,13 +816,16 @@ fn unresolved_calls(
             name: call.name.clone(),
         });
     }
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     unresolved_calls.sort_by(|left, right| {
         left.file
             .cmp(&right.file)
             .then_with(|| left.start.cmp(&right.start))
     });
 
-    unresolved_calls
+    Some(unresolved_calls)
 }
 
 fn queue_macro_calls(
@@ -886,13 +908,16 @@ fn build_modules(
         }
     }
     let module_calls = module_calls(index, &mods, &infos, &libraries, &types, &mut spans, cancel);
-    let unresolved_calls = unresolved_calls(
+    let Some(unresolved_calls) = unresolved_calls(
         index,
         present,
         syntax_resolved,
         indexed_fn_names,
         &module_calls,
-    );
+        cancel,
+    ) else {
+        return empty_built();
+    };
     // Queue unresolved calls to repo-defined functions first so `use` imports
     // and stdlib method calls never starve call-graph resolution.
     let total_cap = rust_query_limit();
