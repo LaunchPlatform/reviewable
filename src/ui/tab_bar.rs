@@ -347,7 +347,10 @@ fn collect_tab_hits(
             },
             close: ButtonHit {
                 hovered: close.as_ref().is_some_and(egui::Response::hovered),
-                clicked: close.as_ref().is_some_and(egui::Response::clicked),
+                clicked: (slots.len() > 1 && tab.middle_clicked())
+                    || close
+                        .as_ref()
+                        .is_some_and(|button| button.clicked() || button.middle_clicked()),
             },
         });
     }
@@ -491,7 +494,8 @@ fn place_tabs(
             egui::pos2(x, strip.top()),
             egui::vec2(width, strip.height()),
         );
-        let close = show_close.then(|| {
+        // A fixed-size close target must never extend into the previous tab.
+        let close = (show_close && width >= TAB_PAD_X + CLOSE_W).then(|| {
             egui::Rect::from_center_size(
                 egui::pos2(rect.right() - TAB_PAD_X - CLOSE_W * 0.5, rect.center().y),
                 egui::vec2(CLOSE_W, CLOSE_W),
@@ -1060,24 +1064,23 @@ mod tests {
     }
 
     #[test]
-    fn tab_menu_targets_the_clicked_review_without_selecting_on_right_click() {
+    fn tab_clicks_respect_the_target_and_keep_the_last_tab_open() {
         use super::{TabAction, TabBarEvent, TabBarLabels};
         use crate::shell::{TabStrip, ViewKind};
         use crate::ui::fixtures::view;
         let mut strip = TabStrip::new(view("src/view.rs", ViewKind::PullDiff(152), 0, ""));
         let id = strip.active().id;
-        strip.open_new(view("src/view.rs", ViewKind::PullDiff(159), 0, ""));
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
-        let labels = TabBarLabels::of(&strip);
-        let frame = |events| {
+        let frame = |strip: &TabStrip, events| {
+            let labels = TabBarLabels::of(strip);
             let mut event = None;
             let out = ctx.run_ui(
                 egui::RawInput {
                     events,
                     ..Default::default()
                 },
-                |ui| event = super::show(ui, &labels.props(&strip)),
+                |ui| event = super::show(ui, &labels.props(strip)),
             );
             let mut text = Vec::new();
             for shape in &out.shapes {
@@ -1090,34 +1093,48 @@ mod tests {
             out.drop_without_applying_deltas();
             (event, text)
         };
-        let click = |pos, button| {
+        let click = |strip: &TabStrip, pos, button| {
             let press = |pressed| egui::Event::PointerButton {
                 pos,
                 button,
                 pressed,
                 modifiers: egui::Modifiers::NONE,
             };
-            frame(vec![
-                egui::Event::PointerMoved(pos),
-                press(true),
-                press(false),
-            ])
+            frame(
+                strip,
+                vec![egui::Event::PointerMoved(pos), press(true), press(false)],
+            )
             .0
         };
-        let find = |label: &str| {
-            frame(vec![])
+        let find = |strip: &TabStrip, label: &str| {
+            frame(strip, vec![])
                 .1
                 .into_iter()
                 .find(|(t, _)| t.contains(label))
                 .unwrap_or_else(|| panic!("missing {label}"))
                 .1
         };
-        let pos = find("#152");
-        assert_eq!(click(pos, egui::PointerButton::Secondary), None);
-        frame(vec![]);
-        let open = find("Open PR #152");
+        let middle = egui::PointerButton::Middle;
+        assert_eq!(click(&strip, find(&strip, "#152"), middle), None);
+
+        strip.open_new(view("src/view.rs", ViewKind::PullDiff(159), 0, ""));
         assert_eq!(
-            click(open, egui::PointerButton::Primary),
+            click(&strip, find(&strip, "#159"), middle),
+            Some(TabBarEvent::Close(1))
+        );
+
+        let pos = find(&strip, "#152");
+        assert_eq!(click(&strip, pos, middle), Some(TabBarEvent::Close(0)));
+        let close = crate::ui::kit::phosphor_icon("x").unwrap().0.to_string();
+        assert_eq!(
+            click(&strip, find(&strip, &close), middle),
+            Some(TabBarEvent::Close(0))
+        );
+        assert_eq!(click(&strip, pos, egui::PointerButton::Secondary), None);
+        frame(&strip, vec![]);
+        let open = find(&strip, "Open PR #152");
+        assert_eq!(
+            click(&strip, open, egui::PointerButton::Primary),
             Some(TabBarEvent::Menu(id, TabAction::OpenPull))
         );
     }
@@ -1170,6 +1187,41 @@ mod tests {
         }
         assert_eq!(row.forward.step.min.x - row.back.menu.max.x, row.gap);
         assert!(row.back.bounds().max.x < row.forward.bounds().min.x);
+    }
+
+    #[test]
+    fn crowded_tabs_keep_middle_clicks_inside_the_target_tab() {
+        let strip = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., super::TAB_H));
+        let slots = super::place_tabs(strip, 120., &[90.; 40], super::CloseButton::Shown);
+        let pos = slots[0].rect.center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Middle,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let ctx = egui::Context::default();
+        let mut closed = Vec::new();
+        for events in [
+            vec![],
+            vec![egui::Event::PointerMoved(pos), press(true), press(false)],
+        ] {
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    closed = super::collect_tab_hits(ui, &slots, &[], &mut None)
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, hit)| hit.close.clicked.then_some(i))
+                        .collect();
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        assert_eq!(closed, [0]);
     }
 
     #[test]
