@@ -510,7 +510,7 @@ fn row(ui: &mut Ui, s: &State, i: usize, p: &Pull, number_width: f32) -> Option<
     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
     // Include both child buttons for right-clicks only. Keep the popup tied
     // to this PR even if a refresh changes its position in the list.
-    let mut target = r.clone().union(toggle.clone());
+    let mut target = r.union(toggle.clone());
     if let Some(button) = &pending {
         target |= button.clone();
     }
