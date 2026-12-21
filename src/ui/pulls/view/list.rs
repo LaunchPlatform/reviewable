@@ -387,7 +387,7 @@ fn row(ui: &mut Ui, s: &State, i: usize, p: &Pull) -> Option<Event> {
     let unit = font(ui).size / 13.;
     let selected = s.selected == Some(i);
     // Move counts below the author when the handle would be reduced to an ellipsis.
-    let minimum = 186.
+    let minimum = 192.
         + if p.pending_count > 0 { 40. } else { 0. }
         + if p.status == PullStatus::Draft {
             34.
@@ -395,9 +395,9 @@ fn row(ui: &mut Ui, s: &State, i: usize, p: &Pull) -> Option<Event> {
             0.
         };
     let height = if ui.available_width() < minimum * unit {
-        75.
+        81.
     } else {
-        54.
+        60.
     };
     let (rect, r) =
         ui.allocate_exact_size(vec2(ui.available_width(), height * unit), Sense::click());
@@ -445,9 +445,9 @@ fn row(ui: &mut Ui, s: &State, i: usize, p: &Pull) -> Option<Event> {
             egui::StrokeKind::Inside,
         );
     }
-    let inner = rect.shrink2(vec2(9., 4. * unit));
+    let inner = rect.shrink2(vec2(12., 6. * unit));
     title(ui, p, &s.filter, inner.with_max_y(inner.top() + 22. * unit));
-    let toggle = metadata(ui, s, p, inner.with_min_y(inner.top() + 25. * unit));
+    let toggle = metadata(ui, s, p, inner.with_min_y(inner.top() + 27. * unit));
     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
     if toggle.clicked() {
         Some(Event::Expand(p.number))
