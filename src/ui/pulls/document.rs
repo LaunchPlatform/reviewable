@@ -157,6 +157,14 @@ impl State {
         };
         match result {
             Ok(Ok((center, base))) => {
+                // A missing blob can still arrive with the Git refresh. Leave the
+                // slot unfilled until promotion resets the load and retries it.
+                if self.preview.changes.is_some()
+                    && matches!(&center, Center::Diff { parsed, .. } if parsed.sources.is_none())
+                {
+                    self.document.error = Some("Waiting for refreshed Git objects…".into());
+                    return;
+                }
                 self.install_document(i, center, base);
                 ctx.request_repaint();
             }
@@ -208,6 +216,8 @@ impl State {
             changes
         } else if let Some(details) = &mut self.details {
             Arc::make_mut(&mut details.changes)
+        } else if let Some(changes) = &mut self.preview.changes {
+            changes
         } else {
             return;
         };
@@ -361,4 +371,28 @@ fn github_replies_attach_to_the_resolved_comparison() {
         root.address,
         crate::symbols::line_note_address(Some("branch-point"), "old.rs", 1, 1)
     );
+}
+
+#[test]
+fn a_missing_preview_blob_is_retried_after_fetch() {
+    let ctx = egui::Context::default();
+    let mut state = State::sample();
+    let mut details = state.details.take().unwrap();
+    let changes = Arc::make_mut(&mut details.changes);
+    changes.patches[0] = Center::None;
+    state.preview.changes = Some(changes.clone());
+    state.select_file(0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    state.document.file = Some(0);
+    state.document.worker = Some(Worker::fixture(Arc::default(), rx));
+    let unavailable = Center::diff(
+        "src/nav.rs".into(),
+        crate::diff::parse_unified(""),
+        super::DiffOrigin::GitHub,
+    );
+    assert!(tx.send(Ok((unavailable, String::new()))).is_ok());
+    state.poll_document(&ctx);
+    state.install_details(&ctx, State::sample().list.remove(0), details);
+    assert!(matches!(state.changes().unwrap().patches[0], Center::None));
+    assert!(state.document.file.is_none());
 }
