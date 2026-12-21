@@ -846,13 +846,14 @@ impl PatchState {
                 continue;
             }
             let side = input.clone();
+            let unified = self.mode() == DiffMode::Unified;
             let index = usize::from(old == ExplainPane::Before);
             let (view, publisher) = crate::highlight::Viewport::pair(ctx.clone());
             self.viewports[index] = Some(view);
             self.paint_jobs[index] =
                 Worker::queued(Priority::Visible, ctx.clone(), move |cancel| {
                     if let Some(blob) = side.blob(old) {
-                        let head = if old == ExplainPane::Before {
+                        let head = if unified && old == ExplainPane::Before {
                             side.blob(ExplainPane::Current)
                         } else {
                             None

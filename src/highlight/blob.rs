@@ -115,6 +115,7 @@ impl Blob {
         }
         // Only the base depends on the head. Resolve the seed before taking
         // this blob's parse lock, even when concurrent reviews reverse the pair.
+        let prepare = std::time::Instant::now();
         let seed = head
             .filter(|b| b != &self && self.grammar == Some("rust") && b.grammar == self.grammar)
             .and_then(|b| {
@@ -125,6 +126,9 @@ impl Blob {
                     b.parse_tree(lang, cancel).cloned()
                 })
             });
+        if head.is_some() {
+            crate::timing::record("revision-prepare", prepare);
+        }
         let _guard = self
             .parse
             .lock()

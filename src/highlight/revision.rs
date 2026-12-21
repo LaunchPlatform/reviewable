@@ -80,7 +80,11 @@ mod tests {
             ("delete", base[..base.len() / 4].into(), false),
             ("rename", base.into(), true),
             ("rewrite", "const X:u8=3;\n".repeat(base.len() / 14), false),
-            ("boundary", base.replacen("//", "/*", 1), true),
+            (
+                "boundary",
+                base.replacen("} // note */", "} /* open", 1),
+                true,
+            ),
         ]
     }
 
@@ -150,4 +154,28 @@ fn rust_revision_memory() {
         .and_then(|_| seed(&base, &after, || Some(first.clone())));
     let second = parser.parse(&after, old.as_ref()).unwrap();
     std::hint::black_box((first, second));
+}
+
+#[test]
+fn changed_comment_boundary_matches_full_in_both_directions() {
+    use crate::git::review::Retention::Session;
+    use crate::highlight::Blob;
+    use std::sync::atomic::AtomicBool;
+    let plain = format!(
+        "// start\nfn affected() {{}}\n// */\n{}",
+        "fn other() {}\n".repeat(3000)
+    );
+    let comment = plain.replacen("//", "/*", 1);
+    for (head, base) in [(&plain, &comment), (&comment, &plain)] {
+        let source = Blob::new("x.rs", head.clone(), Session);
+        let target = Blob::new("x.rs", base.clone(), Session);
+        let actual = target
+            .paint("x.rs", &AtomicBool::default(), None, Some(&source))
+            .unwrap();
+        assert_eq!(
+            *actual,
+            crate::highlight::highlight_source("x.rs", base).unwrap()
+        );
+        assert_ne!(actual.lines[1], source.colors("x.rs").unwrap().lines[1]);
+    }
 }
