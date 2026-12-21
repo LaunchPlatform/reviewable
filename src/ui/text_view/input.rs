@@ -272,7 +272,7 @@ impl crate::ui::ReviewApp {
         let from_menu = self.code.copy_menu;
         self.code.copy_menu = false;
         // eframe turns Ctrl+C and Cmd+C into Event::Copy before a Key event exists.
-        // The path field keeps that event when it is focused. A code selection copies
+        // A text editor keeps that event when it is focused. A code selection copies
         // otherwise, including when some other widget still holds focus.
         let copy_keys = ctx.input(|input| {
             input
@@ -285,6 +285,7 @@ impl crate::ui::ReviewApp {
             .is_some_and(|id| ctx.memory(|mem| mem.has_focus(id)));
         if !from_menu
             && (!copy_keys
+                || ctx.text_edit_focused()
                 || path_focused
                 || self.global_search.input_focused
                 || self.find_has_focus(ctx))

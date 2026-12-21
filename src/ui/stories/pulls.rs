@@ -7,13 +7,13 @@ pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
             group: "Pull requests",
-            name: "Search open PRs",
-            make: || Box::new(Fixture(State::list_sample(), Layout::List)),
+            name: "Connect GitHub",
+            make: || Box::new(Fixture(State::signed_out(), Layout::Workspace)),
         },
         Story {
             group: "Pull requests",
-            name: "Connect GitHub",
-            make: || Box::new(Fixture(State::signed_out(), Layout::Workspace)),
+            name: "Search open PRs",
+            make: || Box::new(Fixture(State::list_sample(), Layout::List)),
         },
         Story {
             group: "Pull requests",

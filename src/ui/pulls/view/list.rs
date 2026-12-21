@@ -22,14 +22,9 @@ fn icon(ui: &Ui, name: &str, rect: Rect, color: Color32) {
     }
 }
 
-fn search(ui: &mut Ui, s: &State, count: usize, hits: usize) -> Option<Event> {
-    let id = ui.make_persistent_id("pull-filter");
-    let mut query = s.filter.clone();
-    let mut face = font(ui);
-    let unit = face.size / 13.;
-    face.size = 12. * unit;
-    let shortcut = s.viewer.borrow().zen == crate::ui::NavMode::Off;
-    if shortcut
+fn focus_on_slash(ui: &Ui, id: egui::Id) {
+    if ui.is_enabled()
+        && !ui.ctx().any_popup_open()
         && !ui.ctx().egui_wants_keyboard_input()
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Slash))
     {
@@ -38,6 +33,18 @@ fn search(ui: &mut Ui, s: &State, count: usize, hits: usize) -> Option<Event> {
                 .retain(|e| !matches!(e, egui::Event::Text(t) if t == "/"));
         });
         ui.ctx().memory_mut(|m| m.request_focus(id));
+    }
+}
+
+fn search(ui: &mut Ui, s: &State, count: usize, hits: usize) -> Option<Event> {
+    let id = ui.make_persistent_id("pull-filter");
+    let mut query = s.filter.clone();
+    let mut face = font(ui);
+    let unit = face.size / 13.;
+    face.size = 12. * unit;
+    let shortcut = s.viewer.borrow().zen == crate::ui::NavMode::Off;
+    if shortcut {
+        focus_on_slash(ui, id);
     }
     let focused = ui.ctx().memory(|m| m.has_focus(id));
     // egui releases focus before widgets see Escape.
@@ -48,6 +55,9 @@ fn search(ui: &mut Ui, s: &State, count: usize, hits: usize) -> Option<Event> {
         ui.ctx().memory_mut(|m| m.surrender_focus(id));
     }
     let (outer, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28. * unit), Sense::hover());
+    if focused && !ui.ctx().memory(|m| m.had_focus_last_frame(id)) {
+        ui.scroll_to_rect(outer, Some(Align::Min));
+    }
     let rect = outer.shrink2(vec2(8., 0.));
     let color = muted(ui);
     let border = if focused {
@@ -219,7 +229,15 @@ fn controls(ui: &mut Ui, p: &Pull, face: &FontId, s: &State) -> Response {
     let size = ui.painter().layout_no_wrap(count, face.clone(), color);
     let (area, toggle) =
         ui.allocate_exact_size(vec2(size.size().x + 36. * unit, 21. * unit), Sense::click());
-    if toggle.hovered() {
+    toggle.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            ui.is_enabled(),
+            expanded,
+            format!("Toggle commits for #{}", p.number),
+        )
+    });
+    if toggle.hovered() || toggle.has_focus() {
         ui.painter()
             .rect_filled(area, 4., ui.visuals().widgets.hovered.bg_fill);
     }
@@ -383,6 +401,14 @@ fn row(ui: &mut Ui, s: &State, i: usize, p: &Pull) -> Option<Event> {
     };
     let (rect, r) =
         ui.allocate_exact_size(vec2(ui.available_width(), height * unit), Sense::click());
+    r.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            ui.is_enabled(),
+            selected,
+            format!("#{} {}", p.number, p.title),
+        )
+    });
     if selected && ui.data_mut(|d| d.get_temp::<u64>(r.id) != Some(s.generation)) {
         ui.data_mut(|d| d.insert_temp(r.id, s.generation));
         r.scroll_to_me(None);
@@ -411,6 +437,14 @@ fn row(ui: &mut Ui, s: &State, i: usize, p: &Pull) -> Option<Event> {
         rect.bottom(),
         ui.visuals().widgets.noninteractive.bg_stroke,
     );
+    if r.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            0.,
+            Stroke::new(1., ui.visuals().hyperlink_color),
+            egui::StrokeKind::Inside,
+        );
+    }
     let inner = rect.shrink2(vec2(9., 4. * unit));
     title(ui, p, &s.filter, inner.with_max_y(inner.top() + 22. * unit));
     let toggle = metadata(ui, s, p, inner.with_min_y(inner.top() + 25. * unit));
@@ -424,9 +458,7 @@ fn row(ui: &mut Ui, s: &State, i: usize, p: &Pull) -> Option<Event> {
     }
 }
 
-pub(super) fn list(ui: &mut Ui, s: &State) -> Option<Event> {
-    let count = s.open_pulls().count();
-    let rows: Vec<_> = s.filtered_pulls().collect();
+fn header(ui: &mut Ui, s: &State, count: usize, hits: usize) -> Option<Event> {
     let mut event = None;
     ui.horizontal(|ui| {
         ui.set_height(30.);
@@ -448,11 +480,28 @@ pub(super) fn list(ui: &mut Ui, s: &State) -> Option<Event> {
             });
         });
     });
-    event = search(ui, s, count, rows.len()).or(event);
+    event = search(ui, s, count, hits).or(event);
     ui.add_space(6.);
+    event
+}
+
+pub(super) fn list(ui: &mut Ui, s: &State) -> Option<Event> {
+    let count = s.open_pulls().count();
+    let rows: Vec<_> = s.filtered_pulls().collect();
+    let mut event = None;
+    // In a short split pane the header must scroll too, or it can cover
+    // the entire viewport at large interface font sizes.
+    let compact = ui.available_height() < font(ui).size * 11.;
+    if !compact {
+        event = header(ui, s, count, rows.len());
+    }
     egui::ScrollArea::vertical()
+        .min_scrolled_height(0.)
         .id_salt("pull-list")
         .show(ui, |ui| {
+            if compact {
+                event = header(ui, s, count, rows.len());
+            }
             if count == 0 {
                 ui.weak("No open pull requests.");
             } else if rows.is_empty() {
