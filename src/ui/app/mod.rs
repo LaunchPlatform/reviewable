@@ -486,7 +486,8 @@ impl super::ReviewApp {
                     ui.label("No repository open.");
                 }
                 if let Some(error) = &self.error {
-                    ui.label(egui::RichText::new(error).color(ui.visuals().error_fg_color));
+                    let message = egui::RichText::new(error).color(ui.visuals().error_fg_color);
+                    ui.add(egui::Label::new(message).truncate());
                 }
                 cmd
             },
@@ -2512,17 +2513,34 @@ mod status_bar_about_tests {
     }
 
     #[test]
-    fn preview_identity_stays_visible_when_the_status_message_is_long() {
+    fn preview_version_shows_identity_only_on_hover_with_a_long_status_message() {
         let ctx = egui::Context::default();
         let mut app = ReviewApp::new(None);
         app.preview = Some("PR #123 · feature · abc1234".to_owned());
         app.error = Some("Repository error: ".repeat(12));
         let texts = run_frame(&ctx, &mut app, 0.0, Vec::new());
+        let label = format!("v{} · Preview", env!("CARGO_PKG_VERSION"));
         let (_, rect) = texts
             .iter()
-            .find(|(text, _)| text == "PREVIEW  PR #123 · feature · abc1234")
-            .expect("the preview replaces the ordinary version badge");
-        assert!(rect.left() >= 0.0 && rect.right() <= WIDTH);
+            .find(|(text, _)| text == &label)
+            .expect("the version button marks a preview build");
+        assert!(rect.right() > WIDTH - 32.0 && rect.right() <= WIDTH);
+        assert!(!texts.iter().any(|(text, _)| text.contains("PR #123")));
+
+        let pointer = egui::Event::PointerMoved(rect.center());
+        let _ = run_frame(&ctx, &mut app, 0.1, vec![pointer]);
+        for step in 2..=12 {
+            let _ = run_frame(&ctx, &mut app, f64::from(step) * 0.1, Vec::new());
+        }
+        let hovered = run_frame(&ctx, &mut app, 1.3, Vec::new());
+        assert!(
+            hovered
+                .iter()
+                .any(|(text, _)| text.contains("PR #123 · feature · abc1234"))
+        );
+
+        click_at(&ctx, &mut app, rect.center(), 1.4);
+        assert_eq!(app.about, AboutState::Open);
     }
 
     #[test]
@@ -5110,7 +5128,7 @@ mod worker_progress_and_repaint_tests {
             .expect("Zen Fullscreen analysis overlay must expose Cancel");
         let (_, badge) = overlay_items
             .iter()
-            .find(|(text, _)| text == "PREVIEW  PR #123 · abc12345")
+            .find(|(text, _)| text.ends_with(" · Preview"))
             .expect("Zen Fullscreen keeps the preview visible");
         assert!(badge.top() > cancel_rect.bottom());
 

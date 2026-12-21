@@ -146,10 +146,10 @@ falls back to the same branch name, or refreshes the last detached preview.
 To recover edits, switch back to the original branch and use
 the printed `git stash apply --index` command.
 
-An amber PREVIEW badge at the bottom right identifies the target and short
-commit ID. PRs include a branch name when an authenticated GitHub CLI
-confirms it for the fetched commit. Older builds get a click-through
-Windows overlay. The installer
+The version button at the bottom right shows “Preview” on preview builds.
+Hover over it to see the target and short commit ID. PR previews include the
+branch name when an authenticated GitHub CLI confirms it for the fetched
+commit. Older builds get a click-through Windows overlay. The installer
 keeps `preview.cmd` and `.reviewable-preview.py` local via Git's info/exclude
 so they survive switching branches. Run `python -I scripts/test_preview.py`
 to test switching against a disposable local remote.
