@@ -259,11 +259,24 @@ impl crate::ui::ReviewApp {
             self.pulls
                 .sync_trust(&self.preferences.settings().trusted_pr_authors);
         }
+        if let Event::ReviewComment(view, new_tab) = event {
+            self.navigate(
+                &view,
+                if new_tab {
+                    TabTarget::NewTab
+                } else {
+                    TabTarget::Current
+                },
+            );
+            return;
+        }
         let target = match event {
-            Event::Browse(_, true) | Event::OpenTab(_) | Event::FileTab(_) => {
-                Some(TabTarget::NewTab)
-            }
+            Event::OpenReview(_, true)
+            | Event::Browse(_, true)
+            | Event::OpenTab(_)
+            | Event::FileTab(_) => Some(TabTarget::NewTab),
             Event::Browse(_, false)
+            | Event::OpenReview(_, false)
             | Event::Open(_)
             | Event::Tab(_)
             | Event::Commit(..)

@@ -129,6 +129,7 @@ fn restore_target_for(
         crate::shell::ViewKind::None
         | crate::shell::ViewKind::Internal(_)
         | crate::shell::ViewKind::PullDiff(_)
+        | crate::shell::ViewKind::PullReview(_)
         | crate::shell::ViewKind::PullCommits(_) => super::app::RestoreTarget::None,
         crate::shell::ViewKind::Diff => {
             if let Some(line) = scroll_to {

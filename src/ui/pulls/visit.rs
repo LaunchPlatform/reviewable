@@ -42,7 +42,7 @@ impl State {
         self.snapshot_at(self.file, self.browser.target.clone())
     }
 
-    fn snapshot_at(
+    pub(super) fn snapshot_at(
         &self,
         file: Option<usize>,
         browser: Option<crate::shell::PullFile>,
@@ -106,6 +106,9 @@ impl State {
             } else {
                 view.address = scope;
             }
+        } else if self.tab == Tab::Review {
+            view.kind = ViewKind::PullReview(n);
+            view.address = format!("{root}/review");
         } else if self.tab == Tab::Commits {
             view.kind = ViewKind::PullCommits(n);
             view.address = format!("{root}/commits");
@@ -232,7 +235,9 @@ impl State {
             } else {
                 self.handle(Event::Open(i), ctx, root);
             }
-            if matches!(view.kind, ViewKind::PullCommits(_)) {
+            if matches!(view.kind, ViewKind::PullReview(_)) {
+                self.tab = Tab::Review;
+            } else if matches!(view.kind, ViewKind::PullCommits(_)) {
                 self.tab = Tab::Commits;
                 self.expanded.insert(n);
             }

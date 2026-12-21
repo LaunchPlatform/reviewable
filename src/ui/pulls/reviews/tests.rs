@@ -169,8 +169,11 @@ fn pending_pages_include_replies_and_outdated_comments() {
     assert_eq!(pending_count(pr), 2);
     let review = load(&api, "org/main", pr, &AtomicBool::default(), None).unwrap();
     assert_eq!(
-        review.comments[1],
-        ("a · L9 · Reply · Outdated · edited".into(), "second".into())
+        (
+            review.comments[1].label.as_str(),
+            review.comments[1].body.as_str()
+        ),
+        ("a · L9 · Reply · Outdated · edited", "second")
     );
     assert_eq!(review.edit_id(1), Some("c2"));
     assert_eq!(review.delete_id(1), None);
@@ -208,7 +211,11 @@ fn failed_verdict_preserves_content_for_retry_then_refreshes() {
     let review = &mut state.details.as_mut().unwrap().review;
     review.pull_id = "pr".into();
     review.id = Some("pending".into());
-    review.comments.push(("lib.rs · L3".into(), "first".into()));
+    review.comments.push(super::PendingComment {
+        label: "lib.rs · L3".into(),
+        body: "first".into(),
+        ..Default::default()
+    });
     review.snapshot = original_snapshot();
     let ctx = egui::Context::default();
     let root = std::path::Path::new(".");
@@ -512,7 +519,7 @@ fn deleting_then_editing_a_pending_comment_preserves_the_review() {
     assert_eq!(calls.lock().unwrap().len(), 4);
     assert_eq!(state.list[0].pending_count, 1);
     assert_eq!(
-        state.details.as_ref().unwrap().review.comments[0].1,
+        state.details.as_ref().unwrap().review.comments[0].body,
         "first"
     );
     state.handle(Event::EditPending(0, "revised".into()), &ctx, root);
@@ -521,10 +528,8 @@ fn deleting_then_editing_a_pending_comment_preserves_the_review() {
     assert_eq!(calls.lock().unwrap().len(), 8);
     assert_eq!(state.list[0].pending_count, 1);
     let review = state.details.unwrap().review;
-    assert_eq!(
-        review.comments[0],
-        ("lib.rs · L3 · edited".into(), "revised".into())
-    );
+    assert_eq!(review.comments[0].label, "lib.rs · L3 · edited");
+    assert_eq!(review.comments[0].body, "revised");
     assert_eq!(review.snapshot.comments[0].1, "revised");
     assert_eq!(review.summary, "keep me");
 }
@@ -905,8 +910,11 @@ fn off_patch_pending_creates_or_extends_a_file_thread_without_publishing() {
         )
         .unwrap();
         assert_eq!(
-            review.comments[0],
-            ("src/a #.rs · Current L2–4".into(), "Why?".into())
+            (
+                review.comments[0].label.as_str(),
+                review.comments[0].body.as_str()
+            ),
+            ("src/a #.rs · Current L2–4", "Why?")
         );
         assert_eq!(review.snapshot.comments[0].1, input["body"]);
         let mut state = State::sample();

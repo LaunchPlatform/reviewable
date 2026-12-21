@@ -206,7 +206,7 @@ fn metadata_label(ui: &mut Ui, text: &str, face: &FontId, color: Color32) {
     );
 }
 
-fn controls(ui: &mut Ui, p: &Pull, face: &FontId, s: &State) -> Response {
+fn controls(ui: &mut Ui, p: &Pull, face: &FontId, s: &State) -> (Response, Option<Response>) {
     let expanded = s.expanded.contains(&p.number);
     let unit = face.size / 12.;
     let color = muted(ui);
@@ -244,7 +244,7 @@ fn controls(ui: &mut Ui, p: &Pull, face: &FontId, s: &State) -> Response {
         size,
         color,
     );
-    if p.pending_count > 0 {
+    let pending = (p.pending_count > 0).then(|| {
         let (fill, ink) = if ui.visuals().dark_mode {
             (
                 Color32::from_rgb(69, 52, 28),
@@ -260,7 +260,7 @@ fn controls(ui: &mut Ui, p: &Pull, face: &FontId, s: &State) -> Response {
             .painter()
             .layout_no_wrap(p.pending_count.to_string(), face.clone(), ink);
         let (badge, r) =
-            ui.allocate_exact_size(vec2(n.size().x + 24. * unit, 18. * unit), Sense::hover());
+            ui.allocate_exact_size(vec2(n.size().x + 24. * unit, 18. * unit), Sense::click());
         ui.painter().rect(
             badge,
             4.,
@@ -282,18 +282,19 @@ fn controls(ui: &mut Ui, p: &Pull, face: &FontId, s: &State) -> Response {
             n,
             ink,
         );
-        r.on_hover_text(format!(
-            "Your pending review comments: {} (not submitted)",
-            p.pending_count
-        ));
-    }
-    toggle
+        let label = format!("Open review · {} pending", p.pending_count);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
+        r.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(label)
+    });
+    let toggle = toggle
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(if expanded {
             "Hide commits"
         } else {
             "Show commits"
-        })
+        });
+    (toggle, pending)
 }
 
 // Measure before filtering so typing never shifts the avatar column.
@@ -318,7 +319,13 @@ fn number_width(ui: &Ui, s: &State) -> f32 {
     })
 }
 
-fn metadata(ui: &mut Ui, s: &State, p: &Pull, rect: Rect, number_width: f32) -> Response {
+fn metadata(
+    ui: &mut Ui,
+    s: &State,
+    p: &Pull,
+    rect: Rect,
+    number_width: f32,
+) -> (Response, Option<Response>) {
     let mut face = font(ui);
     let unit = face.size / 13.;
     face.size = 12. * unit;
@@ -464,7 +471,7 @@ fn row(ui: &mut Ui, s: &State, i: usize, p: &Pull, number_width: f32) -> Option<
     }
     let inner = rect.shrink2(vec2(12., 6. * unit));
     title(ui, p, &s.filter, inner.with_max_y(inner.top() + 22. * unit));
-    let toggle = metadata(
+    let (toggle, pending) = metadata(
         ui,
         s,
         p,
@@ -472,7 +479,14 @@ fn row(ui: &mut Ui, s: &State, i: usize, p: &Pull, number_width: f32) -> Option<
         number_width,
     );
     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if toggle.clicked() {
+    if let Some(button) = pending
+        && (button.clicked() || button.middle_clicked())
+    {
+        Some(Event::OpenReview(
+            i,
+            button.middle_clicked() || ui.input(|input| input.modifiers.command),
+        ))
+    } else if toggle.clicked() {
         Some(Event::Expand(p.number))
     } else if r.middle_clicked() || r.clicked() && ui.input(|i| i.modifiers.command) {
         Some(Event::OpenTab(i))
