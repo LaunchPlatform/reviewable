@@ -1731,6 +1731,17 @@ impl State {
     }
 
     #[cfg(feature = "storybook")]
+    pub(super) fn approval_sample() -> Self {
+        let mut state = Self::sample();
+        state.tab = Tab::Review;
+        if let Some(d) = &mut state.details {
+            d.review.verdict = reviews::Verdict::Approve;
+            d.review.summary = "Looks good. Thanks for covering Shift+Tab in the tests.".into();
+        }
+        state
+    }
+
+    #[cfg(feature = "storybook")]
     pub(super) fn own_review_sample() -> Self {
         let mut state = Self::sample();
         state.tab = Tab::Review;

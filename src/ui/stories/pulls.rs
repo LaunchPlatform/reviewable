@@ -62,6 +62,11 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: "Pull requests",
+            name: "Approve a pull request",
+            make: || Box::new(Fixture(State::approval_sample(), Layout::Page)),
+        },
+        Story {
+            group: "Pull requests",
             name: "Review your own pull request",
             make: || Box::new(Fixture(State::own_review_sample(), Layout::Page)),
         },
@@ -88,15 +93,7 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             group: "Pull requests",
             name: "Changed file diff",
-            make: || {
-                let mut state = State::sample();
-                state.handle(
-                    Event::File(0),
-                    &egui::Context::default(),
-                    std::path::Path::new("."),
-                );
-                Box::new(Fixture(state, Layout::Workspace))
-            },
+            make: changed_file_fixture,
         },
         Story {
             group: "Pull requests",
@@ -104,6 +101,16 @@ pub(super) fn stories() -> Vec<Story> {
             make: || Box::new(Fixture(State::sample(), Layout::Page)),
         },
     ]
+}
+
+fn changed_file_fixture() -> Box<dyn StoryState> {
+    let mut state = State::sample();
+    state.handle(
+        Event::File(0),
+        &egui::Context::default(),
+        std::path::Path::new("."),
+    );
+    Box::new(Fixture(state, Layout::Workspace))
 }
 
 fn commit_range_fixture() -> Box<dyn StoryState> {

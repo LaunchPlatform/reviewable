@@ -1220,6 +1220,54 @@ fn review_page(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option
     }
 }
 
+fn review_summary(
+    ui: &mut Ui,
+    s: &State,
+    review: &super::reviews::Review,
+    event: &mut Option<Event>,
+) {
+    let mut field = Frame::new()
+        .fill(ui.visuals().text_edit_bg_color())
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .corner_radius(6)
+        .inner_margin(8)
+        .begin(ui);
+    {
+        let ui = &mut field.content_ui;
+        let mut summary = review.summary.clone();
+        let editor = egui::TextEdit::multiline(&mut summary)
+            .id_salt(("verdict-body", s.number()))
+            .frame(Frame::NONE)
+            .desired_rows(3)
+            .desired_width(f32::INFINITY)
+            .hint_text("Leave a review summary…");
+        let input = ScrollArea::vertical()
+            .id_salt(("verdict-scroll", s.number()))
+            .max_height(120.)
+            .show(ui, |ui| ui.add(editor))
+            .inner;
+        if input.changed() {
+            *event = Some(Event::Summary(summary));
+        }
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            let mut include = s.includes_attribution(review);
+            if ui
+                .checkbox(&mut include, "Reviewed with")
+                .on_hover_text("Include this footer in this review only")
+                .changed()
+            {
+                *event = Some(Event::SetAttribution(include));
+            }
+            ui.hyperlink_to("Reviewable", env!("CARGO_PKG_REPOSITORY"));
+        });
+        if input.has_focus() {
+            field.frame.stroke = ui.visuals().selection.stroke;
+        }
+    }
+    field.end(ui);
+}
+
 fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) {
     use super::reviews::{Kind, Verdict};
     let review = &d.review;
@@ -1236,55 +1284,35 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
         });
         pending_comments(ui, s, review, event);
         ui.add_enabled_ui(!sending, |ui| {
-            let mut field = Frame::new()
-                .fill(ui.visuals().text_edit_bg_color())
-                .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                .corner_radius(6)
-                .inner_margin(8)
-                .begin(ui);
-            {
-                let ui = &mut field.content_ui;
-                let mut summary = review.summary.clone();
-                let editor = egui::TextEdit::multiline(&mut summary)
-                    .id_salt(("verdict-body", s.number()))
-                    .frame(Frame::NONE)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Leave a review summary…");
-                let input = ScrollArea::vertical()
-                    .id_salt(("verdict-scroll", s.number()))
-                    .max_height(120.)
-                    .show(ui, |ui| ui.add(editor))
-                    .inner;
-                if input.changed() {
-                    *event = Some(Event::Summary(summary));
-                }
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    let mut include = s.includes_attribution(review);
-                    if ui
-                        .checkbox(&mut include, "Reviewed with")
-                        .on_hover_text("Include this footer in this review only")
-                        .changed()
-                    {
-                        *event = Some(Event::SetAttribution(include));
-                    }
-                    ui.hyperlink_to("Reviewable", env!("CARGO_PKG_REPOSITORY"));
-                });
-                if input.has_focus() {
-                    field.frame.stroke = ui.visuals().selection.stroke;
-                }
-            }
-            field.end(ui);
+            review_summary(ui, s, review, event);
             ui.add_space(4.);
             ui.horizontal_wrapped(|ui| {
                 ui.strong("Review type");
-                for (choice, label) in [
-                    (Verdict::Comment, "Comment"),
-                    (Verdict::Approve, "Approve"),
-                    (Verdict::RequestChanges, "Request changes"),
+                for (choice, label, icon, color) in [
+                    (
+                        Verdict::Comment,
+                        "Comment",
+                        "chat-circle",
+                        ui.visuals().hyperlink_color,
+                    ),
+                    (
+                        Verdict::Approve,
+                        "Approve",
+                        "check-circle",
+                        sidebar::added_count_color(ui),
+                    ),
+                    (
+                        Verdict::RequestChanges,
+                        "Request changes",
+                        "pencil-simple",
+                        ui.visuals().warn_fg_color,
+                    ),
                 ] {
                     let enabled = !review.own_pr || choice == Verdict::Comment;
+                    let label = kit::phosphor_icon(icon).map_or_else(
+                        || egui::WidgetText::from(label),
+                        |(glyph, font)| kit::icon_label(ui, glyph, font, color, label).into(),
+                    );
                     if ui
                         .add_enabled(
                             enabled,
@@ -3139,7 +3167,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let fill = egui::Color32::from_rgb(21, 43, 65);
-        let mut output = ctx.run_ui(Default::default(), |ui| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.visuals_mut().text_edit_bg_color = Some(fill);
             page(ui, &state);
         });
