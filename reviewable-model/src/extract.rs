@@ -1129,6 +1129,61 @@ mod tests {
         u32::try_from(pos).expect("symbol id fits u32")
     }
 
+    // A shadowing declaration must not steal reads in its own initializer.
+    // Check both the definition lookup and the published reference targets.
+    fn check_shadowed_reads(src: &str, expected: &[usize]) {
+        let file = crate::model::publish(parse("rust", src));
+        let bindings = named(&file, "item");
+        assert_eq!(bindings.len(), 2);
+        let name = bindings[0].name;
+        let sites: Vec<_> = file.sites.iter().filter(|site| site.name == name).collect();
+        assert_eq!(sites.len(), expected.len());
+        for (site, &binding) in sites.into_iter().zip(expected) {
+            let id = symbol_id(&file, bindings[binding]);
+            assert_eq!(resolve_name(&file, name, site.start), Some(id), "{site:?}");
+            assert_eq!(site.target, id, "{site:?}");
+        }
+    }
+
+    #[test]
+    fn rust_let_initializer_reads_the_previous_binding() {
+        check_shadowed_reads(
+            "fn f(item: Option<u8>) -> Option<u8> { let item = item?; Some(item) }",
+            &[0, 1],
+        );
+    }
+
+    #[test]
+    fn rust_let_else_reads_the_previous_binding_until_success() {
+        check_shadowed_reads(
+            "fn f(item: Option<u8>) { let Some(item) = item else { return failed(item) }; ok(item); }",
+            &[0, 0, 1],
+        );
+    }
+
+    #[test]
+    fn rust_for_pattern_only_shadows_in_the_body() {
+        check_shadowed_reads(
+            "fn f(item: &[u8]) { for item in item { read(item); } after(item); }",
+            &[0, 1, 0],
+        );
+    }
+
+    #[test]
+    fn rust_destructuring_does_not_bind_constructors_or_path_segments() {
+        let src = "fn f(Pair(a, b): Pair) {
+    let Some(c) = a else { return };
+    for module::Item(d) in b { apply(|Wrap(e)| e + d + c); }
+}";
+        let file = parse("rust", src);
+        for name in ["Pair", "Some", "module", "Item", "Wrap"] {
+            assert!(named(&file, name).is_empty(), "spurious binding for {name}");
+        }
+        for name in ["a", "b", "c", "d", "e"] {
+            assert_eq!(named(&file, name).len(), 1, "missing binding for {name}");
+        }
+    }
+
     #[test]
     fn rust_conditional_bindings_shadow_only_after_success() {
         let src = "fn run(pair: Option<u8>) {
