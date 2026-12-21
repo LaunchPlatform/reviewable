@@ -71,14 +71,6 @@ fn color_context_wash_hover() -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(144, 178, 232, 76)
 }
 
-fn color_viewport_fill() -> egui::Color32 {
-    egui::Color32::from_rgba_unmultiplied(255, 255, 255, 20)
-}
-
-fn color_viewport_stroke() -> egui::Color32 {
-    egui::Color32::from_rgba_unmultiplied(255, 255, 255, 62)
-}
-
 fn color_active_stroke() -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(255, 255, 255, 185)
 }
@@ -605,26 +597,12 @@ fn paint_viewport_lens(
         egui::pos2(content_rect.right(), lens_bottom),
     );
     let flash = flash.clamp(0.0, 1.0);
-    let fill = if flash <= 0.0 {
-        color_viewport_fill()
-    } else {
-        egui::Color32::from_rgba_unmultiplied(
-            255,
-            255,
-            255,
-            crate::ui::kit::clamped_u8(20.0 + flash * 46.0),
-        )
-    };
-    let stroke = if flash <= 0.0 {
-        color_viewport_stroke()
-    } else {
-        egui::Color32::from_rgba_unmultiplied(
-            255,
-            244,
-            214,
-            crate::ui::kit::clamped_u8(62.0 + flash * 150.0),
-        )
-    };
+    let fill = egui::Color32::from_white_alpha(36)
+        .lerp_to_gamma(egui::Color32::from_white_alpha(66), flash);
+    let stroke = egui::Color32::from_white_alpha(100).lerp_to_gamma(
+        egui::Color32::from_rgba_unmultiplied(255, 244, 214, 212),
+        flash,
+    );
     painter.rect_filled(lens_rect, 2.0, fill);
     painter.rect_stroke(
         lens_rect,
@@ -1088,6 +1066,35 @@ mod tests {
         );
         out1.drop_without_applying_deltas();
         emitted
+    }
+
+    #[test]
+    fn viewport_stays_visible_after_the_flash_fades() {
+        let ctx = egui::Context::default();
+        for (flash, fill, stroke) in [(0., 36, 100), (0.01, 36, 101), (1., 66, 212)] {
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                super::paint_viewport_lens(
+                    ui.painter(),
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(40., 400.)),
+                    Some(MinimapViewport {
+                        top_frac: 0.25,
+                        bottom_frac: 0.5,
+                    }),
+                    flash,
+                );
+            });
+            let mut alphas = (0, 0);
+            for shape in &output.shapes {
+                if let egui::Shape::Rect(rect) = &shape.shape
+                    && rect.rect == egui::Rect::from_x_y_ranges(0.0..=40.0, 100.0..=200.0)
+                {
+                    alphas.0 = alphas.0.max(rect.fill.a());
+                    alphas.1 = alphas.1.max(rect.stroke.color.a());
+                }
+            }
+            output.drop_without_applying_deltas();
+            assert_eq!(alphas, (fill, stroke), "flash {flash}");
+        }
     }
 
     #[test]
