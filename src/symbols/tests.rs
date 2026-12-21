@@ -75,6 +75,27 @@ impl Type {
     assert!(sites.iter().all(|site| site.path == caller.path));
 }
 
+// The diagram must warn when the second hop hides a path, even with one direct
+// caller. Exactly three eligible grandparents still fit.
+#[test]
+fn call_path_reports_omitted_grandcallers() {
+    let temp = temp_dir();
+    let src = "
+fn leaf() {}
+fn middle() { leaf(); middle(); }
+fn a() { middle(); }
+fn b() { middle(); }
+fn c() { middle(); }";
+    temp.write("lib.rs", src);
+    let complete = index_repo(&temp).textual_call_path("leaf");
+    assert_eq!(complete.chains.len(), 3);
+    assert!(!complete.truncated);
+    temp.write("lib.rs", &format!("{src}\nfn d() {{ middle(); }}"));
+    let partial = index_repo(&temp).textual_call_path("leaf");
+    assert_eq!(partial.chains.len(), 3);
+    assert!(partial.truncated);
+}
+
 #[test]
 fn method_and_qualified_calls_are_callers() {
     let temp = temp_dir();

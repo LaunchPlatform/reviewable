@@ -882,13 +882,6 @@ pub(crate) fn line_note_address(commit: Option<&str>, path: &str, start: u32, en
     line_span_address(commit, path, start, end)
 }
 
-fn same_symbol(left: &Symbol, right: &Symbol) -> bool {
-    if !left.address.is_empty() && left.address == right.address {
-        return true;
-    }
-    left.path == right.path && left.start_line == right.start_line && left.name == right.name
-}
-
 fn call_targets_symbol(call_target: &str, symbol: &Symbol) -> bool {
     let Some((path, fragment)) = call_target.rsplit_once('#') else {
         return false;

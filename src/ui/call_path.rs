@@ -27,18 +27,21 @@ pub(in crate::ui) struct CallPathView {
     pub diagram: Diagram,
     /// Test callers removed. This is what the panel draws until Show tests is on.
     pub production: Diagram,
+    production_truncated: bool,
 }
 
 impl CallPathView {
     pub(in crate::ui) fn new(path: CallPath, index: &SymbolIndex) -> Self {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let production = crate::graph::diagram(&path.without_tests(), index);
+        let filtered = index.production_call_path(&path);
+        let production = crate::graph::diagram(&filtered, index);
         let diagram = crate::graph::diagram(&path, index);
         Self {
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             path,
             diagram,
             production,
+            production_truncated: filtered.truncated,
         }
     }
 }
@@ -239,7 +242,12 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CallPathProps<'_>) -> CallP
     stroke_path_rows(ui, path_rect, &listed.rects, &painted.focus);
     stroke_edge_arrows(ui, path_rect, &fitted, &listed.arrows, &painted.focus.edges);
     store_edge_pin(ui, pin_id, pin.as_ref());
-    if path.truncated {
+    let truncated = if show_tests {
+        path.truncated
+    } else {
+        props.view.production_truncated
+    };
+    if truncated {
         ui.label("Not every caller is shown.");
     }
     report
@@ -2027,6 +2035,44 @@ mod tests {
             &mut cmds,
         );
         cmds
+    }
+
+    #[test]
+    fn call_path_test_grandparents_do_not_hide_a_production_caller() {
+        let temp = crate::test_support::TempDir::new("filtered-callers");
+        temp.write(
+            "lib.rs",
+            "
+fn leaf() {}
+fn middle() { leaf(); }
+#[test] fn a() { middle(); }
+#[test] fn b() { middle(); }
+#[test] fn c() { middle(); }
+fn visible() { middle(); }",
+        );
+        let index = crate::symbols::index_repo(&temp);
+        let path = index.textual_call_path("leaf");
+        assert!(path.truncated);
+        let view = super::CallPathView::new(path, &index);
+        assert!(
+            view.production
+                .nodes
+                .iter()
+                .any(|node| node.name == "visible")
+        );
+        assert!(view.production.nodes.iter().all(|node| !node.test));
+    }
+
+    #[test]
+    fn call_path_keeps_distinct_same_line_callers() {
+        let temp = crate::test_support::TempDir::new("same-line");
+        temp.write("src/lib.rs", "fn leaf(){} mod a {pub fn run(){crate::leaf();}} mod b {pub fn run(){crate::a::run();}}");
+        let index = crate::symbols::index_repo(&temp);
+        let path = index.textual_call_path("leaf");
+        assert_eq!(path.chains.len(), 1);
+        let chain = &path.chains[0];
+        assert_eq!(chain.len(), 3);
+        assert_ne!(chain[0].address, chain[1].address);
     }
 
     #[test]
