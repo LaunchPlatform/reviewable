@@ -160,7 +160,9 @@ impl Sources {
         }
         let name = source.get(id.byte_range())?;
         let ty = source.get(decl.child_by_field_name("type")?.byte_range())?;
-        if ty == "_" {
+        // Compacting lines can make a comment swallow the actual type.
+        // Skip this fallback when the annotation contains comment markers.
+        if ty == "_" || ty.contains("//") || ty.contains("/*") {
             return None;
         }
         super::compact(&format!("{name}: {ty}"))
@@ -273,7 +275,10 @@ mod tests {
             "uri": uri,
             "range": {"start": {"line": 0, "character": 5}, "end": {"line": 0, "character": 6}}
         });
-        for annotation in ["& // Token\n missing::Ui", "Option</* Token */ missing::Ui>"] {
+        for annotation in [
+            "& // Token\n missing::Ui",
+            "Option</* Token */ missing::Ui>",
+        ] {
             let src = format!("fn f(x: {annotation}) {{}}");
             let sources = Sources::new(vec![("sample.rs".into(), src)]);
             assert_eq!(sources.declared(&root, &loc, &AtomicBool::default()), None);
