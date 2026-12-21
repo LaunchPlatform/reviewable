@@ -4235,3 +4235,41 @@ mod b { fn caller() { super::task(); let _ = Some(super::task); } }";
     let refs = index.references_for_address(&work.address).unwrap();
     assert_eq!(refs.sites.iter().filter(|site| site.line == 3).count(), 2);
 }
+
+#[test]
+fn rust_shadowed_owner_keeps_generic_impl() {
+    let code = "struct Wrap<T>(T);
+impl<T> Wrap<T> { fn new(v:T)->Self { Self(v) } }
+fn caller(){ let _=Wrap::new(1); }";
+    let temp = TempDir::with_files("generic-owner", &[("src/lib.rs", code)]);
+    let index = index_repo(&temp);
+    assert_eq!(index.textual_call_path("caller").callees.len(), 1);
+}
+
+#[test]
+fn rust_shadowed_owner_keeps_split_impl() {
+    let code = "mod methods;
+struct Wrap;
+fn caller(){ let _=Wrap::new(); }";
+    let temp = TempDir::with_files(
+        "split-owner",
+        &[
+            ("src/lib.rs", code),
+            (
+                "src/methods.rs",
+                "use crate::Wrap; impl Wrap { pub fn new() -> Self { Self } }",
+            ),
+        ],
+    );
+    let index = index_repo(&temp);
+    assert_eq!(index.textual_call_path("caller").callees.len(), 1);
+}
+
+#[test]
+fn rust_shadowed_owner_grouped_absolute_use() {
+    assert_no_owner_edge(
+        "mod std { pub mod mem { pub fn drop(_: u8) {} } }
+fn caller() { use {::std::mem}; mem::drop(1u8); }",
+        "drop",
+    );
+}
