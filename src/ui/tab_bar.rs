@@ -347,9 +347,10 @@ fn collect_tab_hits(
             },
             close: ButtonHit {
                 hovered: close.as_ref().is_some_and(egui::Response::hovered),
-                clicked: close.as_ref().is_some_and(|button| {
-                    button.clicked() || button.middle_clicked() || tab.middle_clicked()
-                }),
+                clicked: (slots.len() > 1 && tab.middle_clicked())
+                    || close
+                        .as_ref()
+                        .is_some_and(|button| button.clicked() || button.middle_clicked()),
             },
         });
     }
@@ -493,7 +494,8 @@ fn place_tabs(
             egui::pos2(x, strip.top()),
             egui::vec2(width, strip.height()),
         );
-        let close = show_close.then(|| {
+        // A fixed-size close target must never extend into the previous tab.
+        let close = (show_close && width >= TAB_PAD_X + CLOSE_W).then(|| {
             egui::Rect::from_center_size(
                 egui::pos2(rect.right() - TAB_PAD_X - CLOSE_W * 0.5, rect.center().y),
                 egui::vec2(CLOSE_W, CLOSE_W),
@@ -1185,6 +1187,41 @@ mod tests {
         }
         assert_eq!(row.forward.step.min.x - row.back.menu.max.x, row.gap);
         assert!(row.back.bounds().max.x < row.forward.bounds().min.x);
+    }
+
+    #[test]
+    fn crowded_tabs_keep_middle_clicks_inside_the_target_tab() {
+        let strip = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., super::TAB_H));
+        let slots = super::place_tabs(strip, 120., &[90.; 40], super::CloseButton::Shown);
+        let pos = slots[0].rect.center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Middle,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let ctx = egui::Context::default();
+        let mut closed = Vec::new();
+        for events in [
+            vec![],
+            vec![egui::Event::PointerMoved(pos), press(true), press(false)],
+        ] {
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    closed = super::collect_tab_hits(ui, &slots, &[], &mut None)
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, hit)| hit.close.clicked.then_some(i))
+                        .collect();
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        assert_eq!(closed, [0]);
     }
 
     #[test]
