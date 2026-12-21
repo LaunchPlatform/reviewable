@@ -3853,3 +3853,75 @@ fn run() {
         );
     }
 }
+
+#[test]
+fn rust_call_paths_preserve_qualified_constant_reads() {
+    // A qualified constant argument looks like a callback until its owner is known.
+    let temp = TempDir::with_files(
+        "qualified-constant",
+        &[(
+            "src/lib.rs",
+            "const LIMIT: u8 = 1;\nfn run() { consume(crate::LIMIT); consume(external::LIMIT); }",
+        )],
+    );
+    let index = index_repo(&temp);
+    let limit = index
+        .symbols
+        .iter()
+        .find(|item| item.name == "LIMIT" && item.kind == "const")
+        .unwrap();
+    let refs = index.references_for_address(&limit.address).unwrap();
+    assert_eq!(refs.sites.len(), 1);
+    assert_eq!(refs.sites[0].access, super::ReferenceAccess::Read);
+    assert_eq!(refs.sites[0].start, "fn run() { consume(crate::".len());
+    assert_eq!(refs.sites[0].enclosing, "run");
+}
+
+#[test]
+fn rust_call_paths_follow_repeated_super_in_callbacks() {
+    // A second super is a path segment even though it is a keyword.
+    let temp = TempDir::with_files(
+        "super-callback",
+        &[(
+            "src/lib.rs",
+            "fn f() {}\nmod a { mod b { fn run() { consume(super::super::f); } } }",
+        )],
+    );
+    let index = index_repo(&temp);
+    let caller = symbol(&index, "run", "src/lib.rs");
+    let target = symbol(&index, "f", "src/lib.rs");
+    let sites = super::sites_for_edge(&index, &caller.address, &target.address);
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].text, "super::super::f");
+    assert_eq!(
+        index.call_edge_kind(&caller.address, &target.address),
+        super::CallEdgeKind::Value
+    );
+}
+
+#[test]
+fn rust_call_paths_absolute_extern_skips_a_local_alias() {
+    // A leading :: bypasses even a block-local alias for the same module spelling.
+    let temp = TempDir::with_files(
+        "absolute-extern",
+        &[(
+            "src/lib.rs",
+            "mod local { pub mod mem { pub fn drop(_: u8) {} } }
+fn run() {
+    use crate::local as std;
+    ::std::mem::drop(1);
+    std::mem::drop(2);
+}",
+        )],
+    );
+    let index = index_repo(&temp);
+    let caller = symbol(&index, "run", "src/lib.rs");
+    let target = symbol(&index, "drop", "src/lib.rs");
+    let sites = super::sites_for_edge(&index, &caller.address, &target.address);
+    assert_eq!(sites.iter().map(|site| site.line).collect::<Vec<_>>(), [5]);
+    let refs = index.references_for_address(&target.address).unwrap();
+    assert_eq!(
+        refs.sites.iter().map(|site| site.line).collect::<Vec<_>>(),
+        [5]
+    );
+}
