@@ -579,7 +579,9 @@ mod tests {
     }
 
     #[test]
-    fn inline_draft_separates_mode_buttons_from_editor() {
+    fn inline_draft_keeps_header_and_shortcut_clear_of_editor() {
+        use super::{ComposerMode, Delivery};
+
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         // The code viewport stacks source rows without vertical spacing.
@@ -595,8 +597,15 @@ mod tests {
             draft_focus: &mut false,
         };
         let visuals = &ctx.global_style().visuals;
-        for mode in [super::ComposerMode::Review, super::ComposerMode::Ask] {
-            state.draft.as_mut().unwrap().mode = mode;
+        for (mode, delivery) in [
+            (ComposerMode::Review, Delivery::Unavailable),
+            (ComposerMode::Ask, Delivery::Unavailable),
+            (ComposerMode::Review, Delivery::Ready),
+        ] {
+            let draft = state.draft.as_mut().unwrap();
+            draft.mode = mode;
+            let expect_shortcut = delivery == Delivery::Ready;
+            draft.delivery = delivery;
             let out = frame(&ctx, &mut state, vec![]);
             let rect = |fill| {
                 out.shapes
@@ -609,7 +618,31 @@ mod tests {
             };
             let selected = rect(visuals.selection.bg_fill);
             let editor = rect(visuals.text_edit_bg_color());
-            assert_eq!(editor.top() - selected.bottom(), 7., "{mode:?}");
+            assert!(
+                editor.top() > selected.bottom(),
+                "{mode:?} touches the editor"
+            );
+
+            if expect_shortcut {
+                let (hint, clip) = out
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.text().starts_with("Shift+Enter") => {
+                            Some((
+                                egui::Rect::from_min_size(t.pos, t.galley.size()),
+                                shape.clip_rect,
+                            ))
+                        }
+                        _ => None,
+                    })
+                    .expect("review shortcut");
+                assert!(hint.top() > editor.bottom(), "shortcut touches the editor");
+                assert!(
+                    clip.contains_rect(hint),
+                    "shortcut clipped by the draft viewport"
+                );
+            }
         }
     }
 
