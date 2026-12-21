@@ -752,7 +752,11 @@ fn build_modules(
             return empty_built();
         }
         for import in &info.imports {
-            let owner = module_at(&mods, file, import.at);
+            let owner = if import.absolute {
+                None
+            } else {
+                module_at(&mods, file, import.at)
+            };
             import
                 .tree
                 .bind_types(&mods, owner, None, import, &mut info.bindings);
@@ -836,7 +840,8 @@ fn build_modules(
 struct Import {
     at: u32,
     scope: std::ops::Range<u32>,
-    exported: bool,
+    module_level: bool,
+    absolute: bool,
     tree: Export,
 }
 
@@ -936,7 +941,9 @@ fn add_exports<'a>(
             return;
         }
         for import in &info.imports {
-            if import.exported
+            // Private names are also reachable through super from descendants.
+            if import.module_level
+                && !import.absolute
                 && let Some(owner) = module_at(mods, file, import.at)
             {
                 import.tree.register(mods, owner, owner, &mut exports);
@@ -1132,7 +1139,21 @@ fn module_calls(
             } else {
                 None
             };
-            let first_module = if absolute {
+            // Try the visible type before giving up on a shadowed module.
+            // A type parameter or alias cannot justify a same-spelling guess.
+            let shadowed = !absolute
+                && imported.is_none()
+                && matches!(first.kind, SegKind::Name)
+                && info.bindings.get(&first.name).is_some_and(|bindings| {
+                    bindings.iter().any(|binding| {
+                        (local.is_none() || binding.shadows_module)
+                            && binding.scope.contains(&raw.at)
+                            && module_at(mods, &raw.file, binding.at) == Some(start)
+                    })
+                });
+            let first_module = if shadowed {
+                None
+            } else if absolute {
                 library
             } else {
                 imported.or(local).or(library)
@@ -1146,26 +1167,13 @@ fn module_calls(
                     .and_then(|owner| types.methods.get(&(owner, name.name.as_str())))
                 {
                     bindings.push((slot, *target));
-                } else if !compatible_owner(index, slot, prefix, mods) {
+                } else if (shadowed && (rest.is_empty() || local.is_some()))
+                    || !compatible_owner(index, slot, prefix, mods)
+                {
                     bindings.push((slot, None));
                 }
                 continue;
             };
-            // Never jump through a shadowed name when its binding is unresolved.
-            if !absolute
-                && imported.is_none()
-                && matches!(first.kind, SegKind::Name)
-                && info.bindings.get(&first.name).is_some_and(|bindings| {
-                    bindings.iter().any(|binding| {
-                        (local.is_none() || binding.shadows_module)
-                            && binding.scope.contains(&raw.at)
-                            && module_at(mods, &raw.file, binding.at) == Some(start)
-                    })
-                })
-            {
-                bindings.push((slot, None));
-                continue;
-            }
             let target = values.get(&(module, name.name.as_str())).copied().flatten();
             // Qualified arguments are provisionally callbacks. A constant
             // gets a reference and a jump, never a caller edge.
@@ -1469,7 +1477,7 @@ fn type_binding(node: Node<'_>, src: &str) -> Option<(String, TypeBinding)> {
     Some((
         node_text(src, name).to_owned(),
         TypeBinding {
-            shadows_module: parent.kind() == "block",
+            shadows_module: parent.kind() == "block" || node.kind() == "type_parameter",
             at: node_start(node),
             scope: node_start(parent)..node_end(parent),
             target: TypeTarget::Declaration(node_start(name)),
@@ -1489,9 +1497,6 @@ fn module_item(mut node: Node<'_>) -> bool {
 }
 
 fn named_export(node: Node<'_>, src: &str) -> Option<Export> {
-    if node_text(src, node).starts_with("::") {
-        return None;
-    }
     if matches!(node.kind(), "scoped_use_list" | "use_list") {
         let (prefix, list) = if node.kind() == "use_list" {
             (Vec::new(), node)
@@ -1606,10 +1611,8 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
             info.imports.push(Import {
                 at: node_start(node),
                 scope: node_start(parent)..node_end(parent),
-                exported: module_item(node)
-                    && node
-                        .named_child(0)
-                        .is_some_and(|child| child.kind() == "visibility_modifier"),
+                module_level: module_item(node),
+                absolute: node_text(src, arg).starts_with("::"),
                 tree,
             });
         }
@@ -1873,6 +1876,10 @@ impl<'a> TypePaths<'a> {
         mods: &[Mod],
         info: &FileInfo,
     ) -> Option<usize> {
+        // Absolute paths bypass local aliases, including in variant and field lookups.
+        if raw.at < segments.first()?.start {
+            return None;
+        }
         let (qualifier, prefix) = segments.split_last()?;
         let target = if prefix.is_empty() {
             match info.visible_type(&qualifier.name, raw, mods)? {
