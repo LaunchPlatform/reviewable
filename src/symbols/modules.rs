@@ -556,6 +556,8 @@ struct TypeBinding {
 }
 
 enum TypeTarget {
+    Opaque,
+    AbsoluteImport,
     Declaration(u32),
     Import {
         module: Option<usize>,
@@ -752,11 +754,7 @@ fn build_modules(
             return empty_built();
         }
         for import in &info.imports {
-            let owner = if import.absolute {
-                None
-            } else {
-                module_at(&mods, file, import.at)
-            };
+            let owner = module_at(&mods, file, import.at);
             import
                 .tree
                 .bind_types(&mods, owner, None, import, &mut info.bindings);
@@ -841,11 +839,11 @@ struct Import {
     at: u32,
     scope: std::ops::Range<u32>,
     module_level: bool,
-    absolute: bool,
     tree: Export,
 }
 
 struct Export {
+    absolute: bool,
     prefix: Vec<Seg>,
     item: ExportItem,
 }
@@ -897,14 +895,21 @@ impl Export {
                 shadows_module: true,
                 at: import.at,
                 scope: import.scope.clone(),
-                target: TypeTarget::Import {
-                    module,
-                    original: original.to_owned(),
+                target: if self.absolute {
+                    TypeTarget::AbsoluteImport
+                } else {
+                    TypeTarget::Import {
+                        module,
+                        original: original.to_owned(),
+                    }
                 },
             });
     }
 
     fn register<'a>(&'a self, mods: &[Mod], owner: usize, start: usize, exports: &mut Exports<'a>) {
+        if self.absolute {
+            return;
+        }
         let Some(module) = self
             .prefix
             .iter()
@@ -943,7 +948,6 @@ fn add_exports<'a>(
         for import in &info.imports {
             // Private names are also reachable through super from descendants.
             if import.module_level
-                && !import.absolute
                 && let Some(owner) = module_at(mods, file, import.at)
             {
                 import.tree.register(mods, owner, owner, &mut exports);
@@ -1067,6 +1071,7 @@ fn call_sites<'a>(
             // Rust requires an explicit receiver or path to call an associated
             // function. A bare helper cannot recurse into an enclosing method.
             let key = match infos[path].visible_binding(&call.name, path, call.start, mods) {
+                Some(TypeTarget::AbsoluteImport) => None,
                 Some(TypeTarget::Import { module, original }) => {
                     module.map(|m| (m, original.as_str()))
                 }
@@ -1128,12 +1133,22 @@ fn module_calls(
             }
             // An explicit import can supply the first module or shadow an
             // outer one, including in a block-local `use ... as ...`.
-            let imported = if !absolute
-                && matches!(first.kind, SegKind::Name)
-                && let Some(TypeTarget::Import {
-                    module: Some(owner),
-                    original,
-                }) = info.visible_type(&first.name, raw, mods)
+            let visible = if !absolute && matches!(first.kind, SegKind::Name) {
+                info.visible_type(&first.name, raw, mods)
+            } else {
+                None
+            };
+            if matches!(
+                visible,
+                Some(TypeTarget::Opaque | TypeTarget::AbsoluteImport)
+            ) {
+                bindings.push((slot, None));
+                continue;
+            }
+            let imported = if let Some(TypeTarget::Import {
+                module: Some(owner),
+                original,
+            }) = visible
             {
                 mods[*owner].children.get(original).copied()
             } else {
@@ -1141,7 +1156,8 @@ fn module_calls(
             };
             // Try the visible type before giving up on a shadowed module.
             // A type parameter or alias cannot justify a same-spelling guess.
-            let shadowed = !absolute
+            let shadowed = (local.is_some() || library.is_some())
+                && !absolute
                 && imported.is_none()
                 && matches!(first.kind, SegKind::Name)
                 && info.bindings.get(&first.name).is_some_and(|bindings| {
@@ -1167,9 +1183,7 @@ fn module_calls(
                     .and_then(|owner| types.methods.get(&(owner, name.name.as_str())))
                 {
                     bindings.push((slot, *target));
-                } else if (shadowed && (rest.is_empty() || local.is_some()))
-                    || !compatible_owner(index, slot, prefix, mods)
-                {
+                } else if shadowed || !compatible_owner(index, slot, prefix, mods) {
                     bindings.push((slot, None));
                 }
                 continue;
@@ -1480,7 +1494,11 @@ fn type_binding(node: Node<'_>, src: &str) -> Option<(String, TypeBinding)> {
             shadows_module: parent.kind() == "block" || node.kind() == "type_parameter",
             at: node_start(node),
             scope: node_start(parent)..node_end(parent),
-            target: TypeTarget::Declaration(node_start(name)),
+            target: if matches!(node.kind(), "type_item" | "type_parameter") {
+                TypeTarget::Opaque
+            } else {
+                TypeTarget::Declaration(node_start(name))
+            },
         },
     ))
 }
@@ -1496,7 +1514,8 @@ fn module_item(mut node: Node<'_>) -> bool {
     false
 }
 
-fn named_export(node: Node<'_>, src: &str) -> Option<Export> {
+fn named_export(node: Node<'_>, src: &str, inherited_absolute: bool) -> Option<Export> {
+    let absolute = inherited_absolute || node_text(src, node).starts_with("::");
     if matches!(node.kind(), "scoped_use_list" | "use_list") {
         let (prefix, list) = if node.kind() == "use_list" {
             (Vec::new(), node)
@@ -1509,9 +1528,10 @@ fn named_export(node: Node<'_>, src: &str) -> Option<Export> {
         let mut cursor = list.walk();
         let children = list
             .named_children(&mut cursor)
-            .filter_map(|child| named_export(child, src))
+            .filter_map(|child| named_export(child, src, absolute))
             .collect();
         return Some(Export {
+            absolute,
             prefix,
             item: ExportItem::Group(children),
         });
@@ -1525,6 +1545,7 @@ fn named_export(node: Node<'_>, src: &str) -> Option<Export> {
     if path.kind() == "self" {
         let alias = alias.map(|name| node_text(src, name).to_owned());
         return (alias.as_deref() != Some("_")).then_some(Export {
+            absolute,
             prefix: Vec::new(),
             item: ExportItem::SelfImport(alias),
         });
@@ -1539,6 +1560,7 @@ fn named_export(node: Node<'_>, src: &str) -> Option<Export> {
         |name| node_text(src, name).to_owned(),
     );
     (exposed != "_").then_some(Export {
+        absolute,
         prefix,
         item: ExportItem::Name {
             original: original.name,
@@ -1606,13 +1628,12 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
         collect_use_idents(node, src, file, &mut info.uses);
         if let Some(parent) = node.parent()
             && let Some(arg) = node.child_by_field_name("argument")
-            && let Some(tree) = named_export(arg, src)
+            && let Some(tree) = named_export(arg, src, false)
         {
             info.imports.push(Import {
                 at: node_start(node),
                 scope: node_start(parent)..node_end(parent),
                 module_level: module_item(node),
-                absolute: node_text(src, arg).starts_with("::"),
                 tree,
             });
         }
@@ -1883,6 +1904,7 @@ impl<'a> TypePaths<'a> {
         let (qualifier, prefix) = segments.split_last()?;
         let target = if prefix.is_empty() {
             match info.visible_type(&qualifier.name, raw, mods)? {
+                TypeTarget::Opaque | TypeTarget::AbsoluteImport => return None,
                 TypeTarget::Declaration(byte) => {
                     *self.declarations.get(&(raw.file.as_str(), *byte))?
                 }
