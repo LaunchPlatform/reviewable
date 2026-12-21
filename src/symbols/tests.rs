@@ -4077,3 +4077,61 @@ fn rejected_rust_calls_are_eligible_for_semantic_lookup() {
             .any(|q| q.file == "src/lib.rs" && q.start == byte && q.name == "now")
     );
 }
+
+#[test]
+fn rust_method_parameters_do_not_become_the_receiver() {
+    // A first explicit parameter can share a method name with its enclosing
+    // impl. Neither a turbofish nor a regular call should imply recursion.
+    let src = "struct Source;
+impl Source {
+    fn parse(url: &str) {
+        let _ = url.parse::<u32>();
+    }
+    fn len(&self, text: &str) -> usize {
+        text.len()
+    }
+    fn size(&self) -> usize { self.len(\"\") }
+}";
+    let temp = TempDir::with_files("rust-first-parameter", &[("src/lib.rs", src)]);
+    let index = index_repo(&temp);
+    for (line, name, expected) in [(4, "parse", vec![]), (7, "len", vec![9])] {
+        let target = symbol(&index, name, "src/lib.rs");
+        let path = index.call_path_for(&target.address);
+        assert!(path.callees.is_empty(), "{name}: {:?}", path.callees);
+        let refs = index.references_for_address(&target.address).unwrap();
+        assert_eq!(
+            refs.sites.iter().map(|r| r.line).collect::<Vec<_>>(),
+            expected
+        );
+        let text = index.line_text("src/lib.rs", line).unwrap();
+        let col = u32::try_from(text.find(name).unwrap()).unwrap();
+        assert!(
+            index
+                .resolve_at_byte(name, "src/lib.rs", line, col)
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn rust_first_parameter_does_not_call_another_files_impl() {
+    // Matching impl names in different files must not turn str::get into
+    // a call to a separate cache's get method.
+    let temp = TempDir::with_files(
+        "rust-cross-impl-parameter",
+        &[
+            (
+                "src/lib.rs",
+                "mod avatar; struct Cache; impl Cache { fn prefix(&self, id: &str) { id.get(..2); } }",
+            ),
+            (
+                "src/avatar.rs",
+                "struct Cache; impl Cache { fn get(&self) {} }",
+            ),
+        ],
+    );
+    let index = index_repo(&temp);
+    let get = symbol(&index, "get", "src/avatar.rs");
+    let callers = index.call_path_for(&get.address);
+    assert!(callers.chains.is_empty(), "{:?}", callers.chains);
+}
