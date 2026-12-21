@@ -31,6 +31,7 @@ fn diff_text(
             .iter()
             .find(|(k, _)| k == &key)
     {
+        let _hit = crate::timing::Stage::worker("diff-memory-hit");
         return Ok(Arc::clone(text));
     }
     let text: Arc<str> =
@@ -95,8 +96,10 @@ pub(crate) fn load(
         return Ok(None);
     }
     let sources = RevisionText { old, new };
-    let _timer = crate::timing::Stage::worker("diff");
+    let timer = crate::timing::Stage::worker("diff");
     let text = diff_text(&sources, retention)?;
+    drop(timer);
+    let _parse = crate::timing::Stage::worker("diff-parse");
     let mut parsed = parse_unified(&text);
     parsed.sources = Some(sources);
     Ok(Some(parsed))

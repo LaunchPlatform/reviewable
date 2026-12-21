@@ -1,0 +1,24 @@
+# Timing local pull request files
+
+Run from the workspace root on an otherwise idle machine. Use a release build, the pinned toolchain and one benchmark thread.
+
+```sh
+cargo test --release --locked --lib rust_review_first_color -- --ignored --nocapture
+cargo test --release --locked --lib rust_highlight_latency -- --ignored --nocapture
+cargo test --release --locked --lib rust_review_navigation -- --ignored --nocapture
+REVIEWABLE_CACHE_DIAGNOSTICS=1 cargo run --release --locked -- /path/to/checkout
+```
+
+The last command streams best-effort timings to local stderr via the existing bounded queue. It accepts static labels and durations only. Keep this off for benchmark comparisons. Durations overlap across jobs and nested stages. Event labels such as hits and misses are counters, so ignore their durations. A busy queue can drop events.
+
+| Question | Signals |
+| --- | --- |
+| Did prediction help? | `prediction-miss` for a wrong explicit prediction, `prefetch-in-flight` for an unfinished document, `prefetch-hit` for a resident document installed speculatively, `document-hit` for other resident documents, `document-miss` otherwise. Repeat visits can hit the same prefetched document. |
+| Where did the time go? | `queue-visible`, `queue-prefetch`, `queue-analysis`, `git-read` per blob, `diff` including possible `diff-memory-hit`, `diff-parse`, `parse`, `queries-and-spans`. |
+| What was reused? | `viewer-hit`, `colors-memory-hit`, `colors-hit`, `colors-disk-lookup` including `colors-decode-validate`, and `colors-disk-hit`. A document miss may still reuse either blob. |
+| What reached the user? | Selection through `first-text-frame`, `first-color-frame` (visible token-bearing row), and `highlight-finished-frame` (all side jobs settled, including unsupported inputs). `layout-paint` covers preparation and egui painting per pending frame. These stop before GPU presentation. Plain files may never emit a color event. |
+| What was abandoned? | `document-superseded`, `prefetch-cancelled`, `switch-superseded` describe elapsed time at abandonment, including queue time. They are not CPU samples. |
+
+The first benchmark measures 20 independent session loads per size, from local Git through egui at 1200 × 800, then a fresh viewer over the same prepared document. It uses the original repeated-function Rust workload with one edit, including a case near the 1,000,000-byte Git document limit. The smaller model indexing limit does not cap the Git blob color path. The single-side benchmark isolates syntax from rendering.
+
+The navigation trace uses twelve local files, a temporary review store and the actual selection, worker and painting paths. J/K advances every 50 ms. Fixed shuffled jumps and repeated visits have 250 ms dwell. Ready counts include all resident documents. Latency percentiles include only observed frames, so compare counts first. The polling interval and frame cost limit resolution. No network, remote review or checkout modifications are required.

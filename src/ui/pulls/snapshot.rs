@@ -244,3 +244,6 @@ fn local_replacements_bypass_cached_comparisons() {
         git::review::changed_files(&dir, &base, &head, &AtomicBool::default()).unwrap()
     );
 }
+
+#[cfg(test)]
+mod navigation;

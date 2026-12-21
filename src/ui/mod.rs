@@ -1460,6 +1460,7 @@ struct CodeState {
     selection: Option<CodeSelection>,
     focused: bool,
     geoms: Vec<RowGeom>,
+    visible_tokens: usize,
     deletion_marks: Vec<DeletionGeom>,
     /// Code pane this frame. Nav and explain sit outside it. A floating
     /// scrollbar is inside it but claims the pointer itself. Hover hides when

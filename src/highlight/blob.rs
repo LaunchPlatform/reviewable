@@ -116,6 +116,7 @@ impl Blob {
                     .flatten()
                     .map(|c| cache_path(&c, lang.id(), &self.id));
                 if let Some(hit) = disk.as_deref().and_then(|p| read(p, &self.text)) {
+                    let _hit = crate::timing::Stage::worker("colors-disk-hit");
                     return Some(Arc::new(hit));
                 }
                 let tree = self.tree(lang)?;
@@ -151,10 +152,13 @@ fn cache_path(cache: &Cache, grammar: &str, id: &str) -> PathBuf {
         .join(format!("{id}.json"))
 }
 fn read(path: &Path, text: &str) -> Option<Highlighted> {
+    let _lookup = crate::timing::Stage::worker("colors-disk-lookup");
     if std::fs::metadata(path).ok()?.len() > 16 * 1024 * 1024 {
         return None;
     }
-    let colors: Highlighted = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let bytes = std::fs::read(path).ok()?;
+    let _decode = crate::timing::Stage::worker("colors-decode-validate");
+    let colors: Highlighted = serde_json::from_slice(&bytes).ok()?;
     let mut lines = text.split_terminator('\n');
     if colors.source_lines.is_some() {
         return None;
