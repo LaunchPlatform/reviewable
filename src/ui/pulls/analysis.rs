@@ -573,7 +573,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local rust-analyzer component"]
-    fn rust_hover_without_definition_queries_releases_snapshot() {
+    fn rust_hover_keeps_reload_inputs_until_the_last_client_closes() {
         let mut files = sources();
         files.remove("src/other.rs");
         files.insert(
@@ -596,16 +596,25 @@ mod tests {
         let (result, client) = provider.run(Workspace::PullRequest(dir), &cancel, |_| {});
         assert!(matches!(result, AnalysisOutcome::Ready(_)), "{result:?}");
         let client = client.unwrap();
-        assert_eq!(path.exists(), cfg!(windows));
+        // A late rust-analyzer reload reads the manifest from disk, even
+        // after the server has received every document via didOpen.
+        let manifest = path.join("Cargo.toml");
+        assert_eq!(
+            std::fs::read_to_string(&manifest).unwrap(),
+            files["Cargo.toml"]
+        );
+        let other = Arc::clone(&client);
+        drop(client);
         let (tx, rx) = std::sync::mpsc::channel();
-        let ticket = client
+        let ticket = other
             .request("src/lib.rs", 0, 16, move || {
                 let _ = tx.send(());
             })
             .unwrap();
         rx.recv_timeout(Duration::from_secs(45)).unwrap();
         assert_eq!(ticket.text(), Some("let count: usize"));
-        drop(client);
+        assert!(manifest.is_file());
+        drop(other);
         let deadline = Instant::now() + Duration::from_secs(5);
         while path.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
