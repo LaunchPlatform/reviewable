@@ -653,4 +653,41 @@ mod tests {
             );
         }
     }
+
+    // Without cached dependencies the analyzer says "ui: &{unknown}" even
+    // though the parameter names its type. Both declaration and use should
+    // retain the written type without inventing a type-definition target.
+    #[test]
+    #[ignore = "requires a local rust-analyzer component"]
+    fn rust_hover_preserves_written_types_without_dependencies() {
+        let mut files = sources();
+        files.remove("src/other.rs");
+        files.insert(
+            "src/lib.rs".into(),
+            "pub fn show(ui: &missing::Ui) {\n    let _ = ui;\n}".into(),
+        );
+        let cancel = AtomicBool::default();
+        let oid = "a".repeat(40);
+        let index = SymbolIndex::reviewed_tree(
+            &files,
+            &oid,
+            crate::git::review::Retention::Session,
+            &cancel,
+        );
+        let local = tempfile::tempdir().unwrap();
+        let resolved =
+            analyze(Arc::new(index), &files, local.path(), &oid, &cancel, |_| {}).unwrap();
+        let client = resolved.rust_hover.as_ref().unwrap();
+        for (line, column) in [(0, 12), (1, 12)] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ticket = client
+                .request("src/lib.rs", line, column, move || {
+                    let _ = tx.send(());
+                })
+                .unwrap();
+            rx.recv_timeout(Duration::from_secs(45)).unwrap();
+            assert_eq!(ticket.text(), Some("ui: &missing::Ui"));
+            assert!(ticket.info().unwrap().targets.is_empty());
+        }
+    }
 }
