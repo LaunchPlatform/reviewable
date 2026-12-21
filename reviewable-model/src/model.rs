@@ -1184,6 +1184,15 @@ fn receiver_param_is(file: &PackedFile, fn_id: u32, qualifier: &str) -> bool {
     if method.role != ROLE_METHOD {
         return false;
     }
+    // Rust impls and traits have a dedicated self token, as do Swift
+    // extensions. Their first ordinary parameter is never the receiver.
+    if file
+        .symbols
+        .get(idx(method.parent))
+        .is_some_and(|parent| matches!(parent.kind, KIND_IMPL | KIND_TRAIT))
+    {
+        return false;
+    }
     let mut best: Option<(u32, &str)> = None;
     for symbol in &file.symbols {
         if symbol.parent != fn_id || symbol.kind != KIND_VAR || symbol.role != ROLE_PARAM {
