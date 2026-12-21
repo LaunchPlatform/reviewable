@@ -147,11 +147,7 @@ fn push_qualifier<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) -> Option<()> {
                 push_qualifier(path, out)?;
             }
             let name = node.child_by_field_name("name")?;
-            if name.kind() != "identifier" {
-                return None;
-            }
-            out.push(name);
-            Some(())
+            push_qualifier(name, out)
         }
         _ => None,
     }
