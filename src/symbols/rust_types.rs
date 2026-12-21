@@ -987,7 +987,7 @@ fn is_type_def_kind(kind: &str) -> bool {
     )
 }
 
-fn type_key(label: &str) -> &str {
+pub(super) fn type_key(label: &str) -> &str {
     let mut ty = label
         .rsplit_once(" for ")
         .map_or(label, |(_, ty)| ty)

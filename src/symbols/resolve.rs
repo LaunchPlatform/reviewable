@@ -221,6 +221,11 @@ impl SymbolIndex {
         if let Some(file_index) = self.file_at.get(from_file).copied() {
             let packed = &self.files[file_index].model;
             let byte = byte_for(packed, line, column);
+            // A semantic or module link above may supersede this rejection.
+            // Without one, falling back to a bare name would resurrect it.
+            if column.is_some() && self.rejected_call(from_file, byte) {
+                return None;
+            }
             if column.is_some()
                 && let Some(site) = self.type_site_at(file_index, byte, name)
             {

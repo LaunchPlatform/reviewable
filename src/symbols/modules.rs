@@ -72,6 +72,8 @@ pub(super) struct ModuleIndex {
     module_symbols: Vec<Symbol>,
     module_spans: Vec<SpanHit>,
     syntax_spans: Vec<SpanHit>,
+    /// Calls whose syntax rules out a provisional match by name.
+    rejected_calls: HashMap<String, Vec<(u32, u32)>>,
     syntax_calls: Vec<ResolvedCall>,
     semantic_spans: Vec<SpanHit>,
     semantic_calls: Vec<ResolvedCall>,
@@ -168,8 +170,16 @@ impl super::SymbolIndex {
         // Apply project-dependent bindings only to this snapshot. Blob and
         // tree archives must remain reusable with different crate roots.
         let tree = std::sync::Arc::make_mut(&mut self.tree);
+        self.modules.rejected_calls.clear();
         for (slot, target) in built.module_calls {
             let call = &mut tree.calls[slot];
+            if target.is_none() && !call.target.is_empty() {
+                self.modules
+                    .rejected_calls
+                    .entry(tree.paths[crate::idx(call.path_index)].clone())
+                    .or_default()
+                    .push((call.start, call.end));
+            }
             call.target.clear();
             call.candidates.clear();
             if let Some(target) = target {
@@ -437,6 +447,13 @@ impl super::SymbolIndex {
             site.end,
             site.ref_kind == REF_VALUE,
         ))
+    }
+
+    pub(super) fn rejected_call(&self, file: &str, byte: u32) -> bool {
+        self.modules
+            .rejected_calls
+            .get(file)
+            .is_some_and(|spans| super::packed::span_hit(spans, byte))
     }
 
     /// A module path, typed Rust call, or rust-analyzer hit covering this column, tightest first.
@@ -766,7 +783,7 @@ fn build_modules(
         .map(|(path, info)| (path.clone(), info.tests.iter().copied().collect()))
         .collect();
     Built {
-        module_calls: module_calls(index, &mods, &infos, &libraries, cancel),
+        module_calls: module_calls(index, &mods, &infos, &libraries, &types, cancel),
         symbols,
         spans,
         queries,
@@ -914,16 +931,11 @@ fn add_exports<'a>(
     }
 }
 
-/// A scoped call can appear to be a local call in a single blob. Once
-/// the qualifier names a module, only a unique free function there can win.
-fn module_calls(
-    index: &super::SymbolIndex,
+fn module_functions<'a>(
+    index: &'a super::SymbolIndex,
     mods: &[Mod],
-    infos: &BTreeMap<String, FileInfo>,
-    libraries: &LibraryRoots,
-    cancel: &AtomicBool,
-) -> Vec<(usize, Option<usize>)> {
-    use reviewable_model::model::{CALL_SCOPED, KIND_FN, KIND_MOD};
+) -> HashMap<FunctionKey<'a>, Option<usize>> {
+    use reviewable_model::model::{KIND_FN, KIND_MOD};
 
     let mut functions = HashMap::new();
     for (slot, &(file_id, packed_id)) in index.origin.iter().enumerate() {
@@ -943,17 +955,94 @@ fn module_calls(
                 .or_insert(Some(slot));
         }
     }
-    add_exports(&mut functions, mods, infos, cancel);
+    functions
+}
+
+fn method_owner(index: &super::SymbolIndex, id: usize) -> Option<&str> {
+    let (file_id, packed_id) = index.origin[id];
+    let file = &index.files[crate::idx(file_id)];
+    if file.grammar != "rust" {
+        return None;
+    }
+    let symbol = &file.model.symbols[crate::idx(packed_id)];
+    let parent = file.model.symbols.get(crate::idx(symbol.parent))?;
+    matches!(
+        parent.kind,
+        reviewable_model::model::KIND_IMPL | reviewable_model::model::KIND_TRAIT
+    )
+    .then(|| file.model.strings[crate::idx(parent.name)].as_str())
+}
+
+fn provisional_target(
+    index: &super::SymbolIndex,
+    call: &reviewable_model::tree::TreeCall,
+) -> Option<usize> {
+    if call.target.is_empty() {
+        return None;
+    }
+    index
+        .by_name
+        .get(&call.name)?
+        .iter()
+        .copied()
+        .find(|&id| super::call_targets_symbol(&call.target, &index.symbols[id]))
+}
+
+// Rebind bare Rust calls to free functions and collect paths for the module walk.
+fn call_sites<'a>(
+    index: &'a super::SymbolIndex,
+    mods: &[Mod],
+    infos: &BTreeMap<String, FileInfo>,
+    functions: &HashMap<FunctionKey<'_>, Option<usize>>,
+    bindings: &mut Vec<(usize, Option<usize>)>,
+    cancel: &AtomicBool,
+) -> HashMap<(&'a str, u32), usize> {
+    use reviewable_model::model::{CALL_BARE, CALL_SCOPED};
     let mut sites = HashMap::new();
+
     for (slot, call) in index.tree.calls.iter().enumerate() {
-        if call.form == CALL_SCOPED
-            && let Some(path) = index.tree.paths.get(crate::idx(call.path_index))
-            && infos.contains_key(path)
-        {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let Some(path) = index.tree.paths.get(crate::idx(call.path_index)) else {
+            continue;
+        };
+        if !infos.contains_key(path) {
+            continue;
+        }
+        if call.form == CALL_SCOPED {
             sites.insert((path.as_str(), call.start), slot);
+        } else if call.form == CALL_BARE
+            && let Some(id) = provisional_target(index, call)
+            && method_owner(index, id).is_some()
+            && let Some(module) = module_at(mods, path, call.start)
+        {
+            // Rust requires an explicit receiver or path to call an associated
+            // function. A bare helper cannot recurse into an enclosing method.
+            let target = functions
+                .get(&(module, call.name.as_str()))
+                .copied()
+                .flatten();
+            bindings.push((slot, target));
         }
     }
+    sites
+}
+
+/// A scoped call can appear to be a local call in a single blob. Once
+/// the qualifier names a module, only a unique free function there can win.
+fn module_calls(
+    index: &super::SymbolIndex,
+    mods: &[Mod],
+    infos: &BTreeMap<String, FileInfo>,
+    libraries: &LibraryRoots,
+    types: &TypePaths<'_>,
+    cancel: &AtomicBool,
+) -> Vec<(usize, Option<usize>)> {
+    let mut functions = module_functions(index, mods);
+    add_exports(&mut functions, mods, infos, cancel);
     let mut bindings = Vec::new();
+    let sites = call_sites(index, mods, infos, &functions, &mut bindings, cancel);
     for info in infos.values() {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -1000,6 +1089,14 @@ fn module_calls(
                 rest.iter()
                     .try_fold(root, |cursor, seg| step_module(mods, cursor, seg))
             }) else {
+                if let Some(target) = types
+                    .resolve_type(raw, prefix, mods, info)
+                    .and_then(|owner| types.methods.get(&(owner, name.name.as_str())))
+                {
+                    bindings.push((slot, *target));
+                } else if !compatible_owner(index, slot, prefix, mods) {
+                    bindings.push((slot, None));
+                }
                 continue;
             };
             // Never jump through a shadowed name when its binding is unresolved.
@@ -1025,6 +1122,28 @@ fn module_calls(
         }
     }
     bindings
+}
+
+// A Rust path that did not walk to a module can still name an associated
+// function or a module brought into scope by a glob. A file-level guess
+// like Instant::now -> auth::now has neither owner and must be discarded.
+fn compatible_owner(index: &super::SymbolIndex, slot: usize, prefix: &[Seg], mods: &[Mod]) -> bool {
+    let call = &index.tree.calls[slot];
+    let Some(owner) = prefix.last() else {
+        return false;
+    };
+    if call.target.is_empty() || owner.name == "Self" {
+        return true;
+    }
+    let Some(target) = provisional_target(index, call) else {
+        return false;
+    };
+    let symbol = &index.symbols[target];
+    if let Some(ty) = method_owner(index, target) {
+        return super::rust_types::type_key(ty) == owner.name;
+    }
+    module_at(mods, &symbol.path, index.name_byte(target))
+        .is_some_and(|module| mods[module].target_name == owner.name)
 }
 
 fn harvest_swift_queries(index: &super::SymbolIndex) -> Vec<AnalysisQuery> {
@@ -1570,6 +1689,7 @@ struct TypePaths<'a> {
     definitions: HashMap<(&'a str, Option<usize>, &'a str), Option<usize>>,
     fields: HashMap<(usize, &'a str), Option<usize>>,
     variants: HashMap<(usize, &'a str), Option<usize>>,
+    methods: HashMap<(usize, &'a str), Option<usize>>,
     declarations: HashMap<(&'a str, u32), usize>,
     names: HashSet<&'a str>,
 }
@@ -1617,6 +1737,27 @@ impl<'a> TypePaths<'a> {
                 members
                     .entry((parent, name))
                     .and_modify(|slot| *slot = None)
+                    .or_insert(Some(slot));
+            }
+        }
+        // An inherent impl can precede its declaration. Only associate a
+        // simple owner in the same module, and retain ambiguity across impls.
+        for (slot, symbol) in index.symbols.iter().enumerate() {
+            if !symbol.is_function() {
+                continue;
+            }
+            let Some(owner) = method_owner(index, slot) else {
+                continue;
+            };
+            let module = module_at(mods, &symbol.path, index.name_byte(slot));
+            if let Some(&Some(ty)) = paths
+                .definitions
+                .get(&(symbol.path.as_str(), module, owner))
+            {
+                paths
+                    .methods
+                    .entry((ty, &symbol.name))
+                    .and_modify(|target| *target = None)
                     .or_insert(Some(slot));
             }
         }
