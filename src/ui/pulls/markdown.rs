@@ -1,5 +1,6 @@
 //! Render worker-parsed Markdown. Only overview images enter the consent flow.
 mod flowchart;
+mod selection;
 mod sequence;
 use super::images::{Images, Source};
 use crate::shell::markdown::{
@@ -66,11 +67,13 @@ fn diagram(ui: &mut Ui, chart: &Diagram) {
         Drawing::Sequence(_) => "Sequence diagram",
     };
     view.show(ui, title, &chart.source, |ui| {
-        let response = match &chart.drawing {
-            Drawing::Chart(chart) => chart.draw(ui),
-            Drawing::Flowchart(flow) => flowchart::draw(ui, flow),
-            Drawing::Sequence(scene) => sequence::draw(ui, scene),
-        };
+        let response = ui
+            .push_id(id, |ui| match &chart.drawing {
+                Drawing::Chart(chart) => chart.draw(ui),
+                Drawing::Flowchart(flow) => flowchart::draw(ui, flow),
+                Drawing::Sequence(scene) => sequence::draw(ui, scene),
+            })
+            .inner;
         response.context_menu(|ui| {
             if ui.button("Copy Mermaid source").clicked() {
                 ui.ctx().copy_text(chart.source.clone());
@@ -91,7 +94,7 @@ impl crate::shell::markdown::diagrams::Chart {
         egui::ScrollArea::horizontal()
             .id_salt(ui.next_auto_id())
             .show(ui, |ui| {
-                let (rect, response) = ui.allocate_exact_size(frame.size, egui::Sense::click());
+                let (rect, mut response) = ui.allocate_exact_size(frame.size, egui::Sense::click());
                 if ui.is_rect_visible(rect) {
                     // Hand off the worker's Arc only when this theme becomes visible.
                     // The document owns the texture so navigation releases it.
@@ -108,6 +111,22 @@ impl crate::shell::markdown::diagrams::Chart {
                         egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
                         egui::Color32::WHITE,
                     );
+                    // Only the highlight should be visible above the rendered glyphs.
+                    ui.shrink_clip_rect(rect);
+                    let highlight = ui.visuals().hyperlink_color.gamma_multiply(0.35);
+                    ui.visuals_mut().selection.bg_fill = highlight;
+                    ui.visuals_mut().selection.stroke.color = egui::Color32::TRANSPARENT;
+                    for (index, label) in frame.labels.iter().enumerate() {
+                        let bounds = label.bounds.translate(rect.min.to_vec2());
+                        if ui.is_rect_visible(bounds) {
+                            let galley = ui.painter().layout_no_wrap(
+                                label.text.clone(),
+                                egui::FontId::proportional(label.size),
+                                egui::Color32::TRANSPARENT,
+                            );
+                            selection::label(ui, &mut response, index, bounds.center(), galley);
+                        }
+                    }
                 }
                 response
             })
@@ -251,6 +270,89 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mermaid_drag_copies_rendered_text_without_the_fence_or_neighboring_labels() {
+        use egui::{Event, OutputCommand, PointerButton, Shape};
+        for (source, label) in [
+            ("flowchart LR\nA[Select file] --> B[Read]", "Select file"),
+            ("flowchart LR\nA -->|Cached| B", "Cached"),
+            ("sequenceDiagram\nAlice->>Bob: Read file", "Read file"),
+            ("sequenceDiagram\nAlice->>Bob: Read file", "Alice"),
+            ("classDiagram\nReview *-- Comment : contains", "Review"),
+        ] {
+            let doc = Document::parse(&format!("```mermaid\n{source}\n```"));
+            let ctx = egui::Context::default();
+            crate::ui::kit::install_fonts(&ctx);
+            let frame = |events| {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| doc.show_body(ui),
+                );
+                out.textures_delta.clear();
+                out
+            };
+            let out = frame(vec![]);
+            let bounds = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.galley.rect.translate(t.pos.to_vec2()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label} in {source}"));
+            let button = |pos, pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let start = bounds.shrink(0.5).left_center();
+            let end = bounds.shrink(0.5).right_center();
+            frame(vec![Event::PointerMoved(start), button(start, true)]);
+            frame(vec![Event::PointerMoved(end)]);
+            frame(vec![button(end, false)]);
+            let copied = frame(vec![Event::Copy]);
+            let texts: Vec<_> = copied
+                .platform_output
+                .commands
+                .iter()
+                .filter_map(|cmd| {
+                    if let OutputCommand::CopyText(text) = cmd {
+                        Some(text.as_str())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            assert_eq!(texts, [label], "{source}");
+
+            // Label hit targets must still forward secondary clicks to the canvas.
+            let secondary = |pressed| Event::PointerButton {
+                pos: bounds.center(),
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![
+                Event::PointerMoved(bounds.center()),
+                secondary(true),
+                secondary(false),
+            ]);
+            let menu = frame(vec![]);
+            assert!(
+                menu.shapes.iter().any(|s| {
+                    matches!(&s.shape, Shape::Text(t) if t.galley.text() == "Copy Mermaid source")
+                }),
+                "no source menu over {label}"
+            );
+        }
+    }
 
     #[test]
     fn mermaid_toolbar_toggles_one_chart_and_copies_its_exact_source() {

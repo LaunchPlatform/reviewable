@@ -1,6 +1,6 @@
 //! Draw prepared paths using the current theme. No parsing during a repaint.
 use crate::shell::markdown::LABEL_SIZE;
-use egui::{Align2, FontId, Rect, Sense, Shape, Stroke, StrokeKind, Ui, vec2};
+use egui::{FontId, Rect, Sense, Shape, Stroke, StrokeKind, Ui, vec2};
 use egui_mermaid::layout;
 
 pub(super) fn draw(ui: &mut Ui, flow: &layout::Flow) -> egui::Response {
@@ -9,11 +9,12 @@ pub(super) fn draw(ui: &mut Ui, flow: &layout::Flow) -> egui::Response {
     egui::ScrollArea::horizontal()
         .id_salt(ui.next_auto_id())
         .show(ui, |ui| {
-            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
             if !ui.is_rect_visible(rect) {
                 return response;
             }
-            let painter = ui.painter_at(rect);
+            ui.shrink_clip_rect(rect);
+            let painter = ui.painter();
             let at = |(x, y)| rect.min + vec2(x, y) * scale;
             let visuals = ui.visuals();
             let ink = visuals.text_color();
@@ -34,15 +35,21 @@ pub(super) fn draw(ui: &mut Ui, flow: &layout::Flow) -> egui::Response {
                 }
                 painter.add(Shape::line(points, Stroke::new(1.3, ink)));
             }
-            for edge in &flow.edges {
+            for (index, edge) in flow.edges.iter().enumerate() {
                 if !edge.label.is_empty() {
                     let galley = painter.layout_no_wrap(edge.label.clone(), font.clone(), ink);
                     let tag = Rect::from_center_size(at(edge.label_at), galley.size());
                     painter.rect_filled(tag.expand(2.), 2., fill);
-                    painter.galley(tag.min, galley, ink);
+                    super::selection::label(
+                        ui,
+                        &mut response,
+                        ("edge", index),
+                        tag.center(),
+                        galley,
+                    );
                 }
             }
-            for node in &flow.nodes {
+            for (index, node) in flow.nodes.iter().enumerate() {
                 let center = at((node.x, node.y));
                 let bounds = Rect::from_center_size(center, vec2(node.w, node.h) * scale);
                 if !painter.clip_rect().intersects(bounds) {
@@ -67,13 +74,8 @@ pub(super) fn draw(ui: &mut Ui, flow: &layout::Flow) -> egui::Response {
                     };
                     painter.rect(bounds, radius, fill, stroke, StrokeKind::Inside);
                 }
-                painter.text(
-                    center,
-                    Align2::CENTER_CENTER,
-                    &node.label,
-                    font.clone(),
-                    ink,
-                );
+                let galley = painter.layout_no_wrap(node.label.clone(), font.clone(), ink);
+                super::selection::label(ui, &mut response, ("node", index), center, galley);
             }
             response
         })

@@ -5,6 +5,56 @@ use std::fmt::Write as _;
 use oxmaid::text::{FontStyle, arial_width};
 use roxmltree::{Document, Node};
 
+pub(crate) struct Label {
+    pub(crate) bounds: egui::Rect,
+    pub(crate) text: String,
+    pub(crate) size: f32,
+}
+
+/// Keep the text and logical coordinates from the same tree that produced
+/// the pixels. Raster resolution and the user's display scale are independent.
+pub(super) fn collect(tree: &resvg::usvg::Tree) -> Vec<Label> {
+    use resvg::usvg::{Group, Node};
+
+    fn visit(group: &Group, labels: &mut Vec<Label>) {
+        for node in group.children() {
+            match node {
+                Node::Group(child) if child.opacity().get() > 0. => visit(child, labels),
+                Node::Text(t) => {
+                    let Some(span) = t
+                        .layouted()
+                        .iter()
+                        .find(|s| s.visible && !s.positioned_glyphs.is_empty())
+                    else {
+                        continue;
+                    };
+                    let bounds = t.abs_bounding_box();
+                    let text = t
+                        .chunks()
+                        .iter()
+                        .map(resvg::usvg::TextChunk::text)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    labels.push(Label {
+                        bounds: egui::Rect::from_min_size(
+                            egui::pos2(bounds.x(), bounds.y()),
+                            egui::vec2(bounds.width(), bounds.height()),
+                        ),
+                        text,
+                        size: (span.font_size.get() * t.abs_transform().get_scale().1)
+                            .clamp(1., 96.),
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut labels = Vec::new();
+    visit(tree.root(), &mut labels);
+    labels
+}
+
 /// Some diagram families still emit XHTML even with `htmlLabels: false`.
 /// Replace whole boxes, never copying arbitrary HTML or its attributes into SVG.
 pub(super) fn normalize(svg: &str) -> Option<Cow<'_, str>> {

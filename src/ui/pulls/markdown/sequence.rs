@@ -15,16 +15,17 @@ pub(super) fn draw(ui: &mut Ui, scene: &Scene) -> Response {
     egui::ScrollArea::horizontal()
         .id_salt(ui.next_auto_id())
         .show(ui, |ui| {
-            let (rect, response) = ui.allocate_exact_size(scene.size, Sense::click());
+            let (rect, mut response) = ui.allocate_exact_size(scene.size, Sense::click());
             if ui.is_rect_visible(rect) {
-                paint(ui, scene, rect);
+                ui.shrink_clip_rect(rect);
+                paint(ui, scene, rect, &mut response);
             }
             response
         })
         .inner
 }
 
-fn paint(ui: &mut Ui, scene: &Scene, rect: Rect) {
+fn paint(ui: &mut Ui, scene: &Scene, rect: Rect, response: &mut Response) {
     let p = ui.painter_at(rect);
     let offset = rect.min.to_vec2();
     let mut colors = Colors {
@@ -54,7 +55,9 @@ fn paint(ui: &mut Ui, scene: &Scene, rect: Rect) {
             }
             Primitive::Panel { rect, kind } => colors.panel(&p, rect.translate(offset), *kind),
             Primitive::Text { rect, label, kind } => {
-                colors.text(&p, rect.translate(offset), label, *kind);
+                let rect = rect.translate(offset);
+                let galley = colors.text(&p, rect, label, *kind);
+                super::selection::label(ui, response, id, rect.center(), galley);
             }
             Primitive::Symbol { rect, kind } => {
                 colors.participant(&p, rect.translate(offset), *kind);
@@ -122,7 +125,13 @@ impl Colors {
         p.rect(rect, radius, fill, stroke, StrokeKind::Inside);
     }
 
-    fn text(&self, p: &Painter, rect: Rect, label: &str, kind: Text) {
+    fn text(
+        &self,
+        p: &Painter,
+        rect: Rect,
+        label: &str,
+        kind: Text,
+    ) -> std::sync::Arc<egui::Galley> {
         let ink = match kind {
             Text::Title | Text::Tag => self.accent,
             Text::Number => self.canvas,
@@ -148,7 +157,7 @@ impl Colors {
                 }
             }
         }
-        p.galley(rect.center() - galley.rect.center().to_vec2(), galley, ink);
+        galley
     }
 }
 
