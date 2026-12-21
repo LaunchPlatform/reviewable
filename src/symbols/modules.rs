@@ -350,7 +350,7 @@ impl super::SymbolIndex {
         self.revision = self.revision.saturating_add(1);
     }
 
-    pub(super) fn enum_path_targets(&self) -> HashMap<(&str, u32), usize> {
+    pub(super) fn module_targets(&self) -> HashMap<(&str, u32), usize> {
         self.modules
             .module_spans
             .iter()
@@ -554,7 +554,7 @@ enum SegKind {
     Name,
 }
 
-/// A bare enum qualifier binds in the innermost block or module that
+/// A bare type name binds in the innermost block or module that
 /// declares or explicitly imports it. Items are visible before declaration.
 struct TypeBinding {
     at: u32,
@@ -573,6 +573,9 @@ enum TypeTarget {
 
 #[derive(Default)]
 struct FileInfo {
+    // Parameter name byte -> declared type, receiver byte -> dotted field.
+    parameters: HashMap<u32, RawPath>,
+    fields: HashMap<u32, Seg>,
     imports: Vec<Import>,
     bindings: HashMap<String, Vec<TypeBinding>>,
     source_len: u32,
@@ -581,6 +584,31 @@ struct FileInfo {
     uses: Vec<AnalysisQuery>,
     methods: Vec<AnalysisQuery>,
     tests: Vec<u32>,
+}
+
+impl FileInfo {
+    fn visible_type(&self, name: &str, raw: &RawPath, mods: &[Mod]) -> Option<&TypeTarget> {
+        let visible = self
+            .bindings
+            .get(name)?
+            .iter()
+            .filter(|binding| binding.scope.contains(&raw.at));
+        let nearest = visible
+            .clone()
+            .min_by_key(|binding| binding.scope.end - binding.scope.start)?;
+        if visible
+            .filter(|binding| binding.scope == nearest.scope)
+            .count()
+            != 1
+        {
+            return None;
+        }
+        // A child module does not inherit its parent's unqualified names.
+        if module_at(mods, &raw.file, nearest.at) != module_at(mods, &raw.file, raw.at) {
+            return None;
+        }
+        Some(&nearest.target)
+    }
 }
 
 fn parse_rust_files(
@@ -683,7 +711,7 @@ fn build_modules(
         push_query_capped(&mut queries, &mut seen, query.clone(), CALL_QUERY_CAP);
     }
     let total_cap = queries.len().saturating_add(QUERY_CAP);
-    let enums = EnumPaths::new(index, &mods);
+    let types = TypePaths::new(index, &mods);
     for (file, info) in &mut infos {
         if cancel.load(Ordering::Relaxed) {
             return empty_built();
@@ -694,8 +722,11 @@ fn build_modules(
                 .tree
                 .bind_types(&mods, owner, None, import, &mut info.bindings);
         }
+        if let Some(model) = index.packed(file) {
+            types.link_fields(model, info, &mods, &mut spans);
+        }
         for raw in &info.paths {
-            if let Some(pair) = enums.resolve(raw, &mods, info) {
+            if let Some(pair) = types.resolve_variant(raw, &mods, info) {
                 spans.extend(pair);
             }
             if matches!(
@@ -729,13 +760,11 @@ fn build_modules(
             push_query_capped(&mut queries, &mut seen, ident.clone(), total_cap);
         }
     }
-    let mut tests = HashMap::new();
-    for (path, info) in &infos {
-        if info.tests.is_empty() {
-            continue;
-        }
-        tests.insert(path.clone(), info.tests.iter().copied().collect());
-    }
+    let tests = infos
+        .iter()
+        .filter(|(_, info)| !info.tests.is_empty())
+        .map(|(path, info)| (path.clone(), info.tests.iter().copied().collect()))
+        .collect();
     Built {
         module_calls: module_calls(index, &mods, &infos, &libraries, cancel),
         symbols,
@@ -1215,12 +1244,21 @@ fn decl_from(item: Node<'_>, src: &str) -> Decl {
 fn type_binding(node: Node<'_>, src: &str) -> Option<(String, TypeBinding)> {
     if !matches!(
         node.kind(),
-        "enum_item" | "struct_item" | "union_item" | "type_item" | "mod_item" | "trait_item"
+        "enum_item"
+            | "struct_item"
+            | "union_item"
+            | "type_item"
+            | "mod_item"
+            | "trait_item"
+            | "type_parameter"
     ) {
         return None;
     }
     let name = node.child_by_field_name("name")?;
-    let parent = node.parent()?;
+    let mut parent = node.parent()?;
+    if node.kind() == "type_parameter" {
+        parent = parent.parent()?;
+    }
     Some((
         node_text(src, name).to_owned(),
         TypeBinding {
@@ -1298,6 +1336,36 @@ fn named_export(node: Node<'_>, src: &str) -> Option<Export> {
 }
 
 fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
+    if node.kind() == "parameter"
+        && let Some(name) = node.child_by_field_name("pattern")
+        && name.kind() == "identifier"
+        && let Some(mut ty) = node.child_by_field_name("type")
+    {
+        while ty.kind() == "reference_type"
+            && let Some(inner) = ty.child_by_field_name("type")
+        {
+            ty = inner;
+        }
+        if let Some(path) = scoped_path(ty, src, file) {
+            info.parameters.insert(node_start(name), path);
+        }
+    }
+    if node.kind() == "field_expression"
+        && let Some(receiver) = node.child_by_field_name("value")
+        && receiver.kind() == "identifier"
+        && let Some(field) = node.child_by_field_name("field")
+        && field.kind() == "field_identifier"
+    {
+        info.fields.insert(
+            node_start(receiver),
+            Seg {
+                kind: SegKind::Name,
+                start: node_start(field),
+                end: node_end(field),
+                name: node_text(src, field).to_owned(),
+            },
+        );
+    }
     if let Some((name, binding)) = type_binding(node, src) {
         info.bindings.entry(name).or_default().push(binding);
     }
@@ -1477,19 +1545,23 @@ fn collect_use_idents(node: Node<'_>, src: &str, file: &str, out: &mut Vec<Analy
 
 /// Tree-sitter parses the qualifier in `OpenKind::Reconcile` as a value
 /// identifier. Its type role depends on this snapshot's module tree and
-/// enum definitions, so keep the correction out of the blob cache.
+/// enum definitions. Field accesses on typed parameters also need the module
+/// tree to identify their struct. Keep both links out of the blob cache.
 #[derive(Default)]
-struct EnumPaths<'a> {
+struct TypePaths<'a> {
     definitions: HashMap<(&'a str, Option<usize>, &'a str), Option<usize>>,
+    fields: HashMap<(usize, &'a str), Option<usize>>,
     variants: HashMap<(usize, &'a str), Option<usize>>,
     declarations: HashMap<(&'a str, u32), usize>,
     names: HashSet<&'a str>,
 }
 
-impl<'a> EnumPaths<'a> {
+impl<'a> TypePaths<'a> {
     fn new(index: &'a super::SymbolIndex, mods: &[Mod]) -> Self {
         use reviewable_model::model::KIND_ENUM;
+        use reviewable_model::model::KIND_FIELD;
         use reviewable_model::model::KIND_MOD;
+        use reviewable_model::model::KIND_STRUCT;
         use reviewable_model::model::ROLE_VARIANT;
 
         let mut paths = Self::default();
@@ -1500,7 +1572,7 @@ impl<'a> EnumPaths<'a> {
             }
             let symbol = &file.model.symbols[crate::idx(packed_id)];
             let name = index.symbols[slot].name.as_str();
-            if symbol.kind == KIND_ENUM {
+            if matches!(symbol.kind, KIND_ENUM | KIND_STRUCT) {
                 paths
                     .declarations
                     .insert((&file.path, symbol.name_byte), slot);
@@ -1516,11 +1588,15 @@ impl<'a> EnumPaths<'a> {
                     .entry((&file.path, module, name))
                     .and_modify(|target| *target = None)
                     .or_insert(Some(slot));
-            } else if symbol.role == ROLE_VARIANT
+            } else if symbol.kind == KIND_FIELD
                 && let Some(parent) = index.symbol_position(file_id, symbol.parent)
             {
-                paths
-                    .variants
+                let members = if symbol.role == ROLE_VARIANT {
+                    &mut paths.variants
+                } else {
+                    &mut paths.fields
+                };
+                members
                     .entry((parent, name))
                     .and_modify(|slot| *slot = None)
                     .or_insert(Some(slot));
@@ -1529,30 +1605,48 @@ impl<'a> EnumPaths<'a> {
         paths
     }
 
-    fn resolve(&self, raw: &RawPath, mods: &[Mod], info: &FileInfo) -> Option<[SpanHit; 2]> {
-        let [prefix @ .., qualifier, variant] = raw.segments.as_slice() else {
-            return None;
-        };
-        let target = if prefix.is_empty() {
-            let bindings = info.bindings.get(&qualifier.name)?;
-            let visible = bindings
-                .iter()
-                .filter(|binding| binding.scope.contains(&raw.at));
-            let nearest = visible
-                .clone()
-                .min_by_key(|binding| binding.scope.end - binding.scope.start)?;
-            if visible
-                .filter(|binding| binding.scope == nearest.scope)
-                .count()
-                != 1
+    // Follow the packed receiver binding, never the receiver spelling. A later
+    // let or a closure parameter can shadow the typed parameter.
+    fn link_fields(
+        &self,
+        model: &reviewable_model::PackedFile,
+        info: &FileInfo,
+        mods: &[Mod],
+        spans: &mut Vec<SpanHit>,
+    ) {
+        if info.fields.is_empty() || info.parameters.is_empty() {
+            return;
+        }
+        let field_bytes: HashSet<_> = model.field_spans.iter().map(|&(start, _)| start).collect();
+        for site in &model.sites {
+            if let Some(field) = info.fields.get(&site.start)
+                && field_bytes.contains(&field.start)
+                && let Some(binding) = model.symbols.get(crate::idx(site.target))
+                && (binding.scope_start..binding.scope_end).contains(&site.start)
+                && let Some(ty) = info.parameters.get(&binding.name_byte)
+                && let Some(owner) = self.resolve_type(ty, &ty.segments, mods, info)
+                && let Some(&Some(index)) = self.fields.get(&(owner, field.name.as_str()))
             {
-                return None;
+                spans.push(SpanHit {
+                    file: ty.file.clone(),
+                    start: field.start,
+                    end: field.end,
+                    target: SpanTarget::Indexed(index),
+                });
             }
-            // A child module does not inherit its parent's unqualified names.
-            if module_at(mods, &raw.file, nearest.at) != module_at(mods, &raw.file, raw.at) {
-                return None;
-            }
-            match &nearest.target {
+        }
+    }
+
+    fn resolve_type(
+        &self,
+        raw: &RawPath,
+        segments: &[Seg],
+        mods: &[Mod],
+        info: &FileInfo,
+    ) -> Option<usize> {
+        let (qualifier, prefix) = segments.split_last()?;
+        let target = if prefix.is_empty() {
+            match info.visible_type(&qualifier.name, raw, mods)? {
                 TypeTarget::Declaration(byte) => {
                     *self.declarations.get(&(raw.file.as_str(), *byte))?
                 }
@@ -1565,8 +1659,32 @@ impl<'a> EnumPaths<'a> {
                 return None;
             }
             let module = module_at(mods, &raw.file, raw.at)?;
-            self.definition(module, prefix, &qualifier.name, mods)?
+            // A block-local alias may hide a child module with the same name.
+            let first = &prefix[0];
+            if matches!(first.kind, SegKind::Name)
+                && let TypeTarget::Import {
+                    module: owner,
+                    original,
+                } = info.visible_type(&first.name, raw, mods)?
+            {
+                let imported = *mods[(*owner)?].children.get(original)?;
+                self.definition(imported, &prefix[1..], &qualifier.name, mods)?
+            } else {
+                self.definition(module, prefix, &qualifier.name, mods)?
+            }
         };
+        Some(target)
+    }
+
+    fn resolve_variant(
+        &self,
+        raw: &RawPath,
+        mods: &[Mod],
+        info: &FileInfo,
+    ) -> Option<[SpanHit; 2]> {
+        let (variant, ty) = raw.segments.split_last()?;
+        let qualifier = ty.last()?;
+        let target = self.resolve_type(raw, ty, mods, info)?;
         // Bind both tokens so the variant cannot fall through to a same-named constant.
         let variant_target = (*self.variants.get(&(target, variant.name.as_str()))?)?;
         Some(

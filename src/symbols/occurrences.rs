@@ -164,10 +164,12 @@ impl SymbolIndex {
         if !resolved.unique {
             return None;
         }
-        // Several fields of this name in the open file are not one symbol.
-        // A file that declares none still is, when resolution found one field.
+        // A precise link can distinguish repeated fields in the same file.
         if self.role_at(path, line, byte_col) == NameRole::Field
             && repeated_field(&file.model, name)
+            && self
+                .linked_symbol(path, Some(line), Some(byte_col))
+                .is_none()
         {
             return None;
         }

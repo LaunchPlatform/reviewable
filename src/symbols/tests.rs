@@ -3565,3 +3565,129 @@ fn outer() {
         );
     }
 }
+
+#[test]
+fn typed_parameter_links_field_to_imported_struct() {
+    let temp = temp_dir();
+    temp.write("src/lib.rs", "mod pulls; struct State { generation: u64 }");
+    temp.write(
+        "src/pulls/mod.rs",
+        "mod view; pub enum Event {}\npub struct State { generation: u64 }",
+    );
+    let path = "src/pulls/view.rs";
+    temp.write(
+        path,
+        "\
+use super::{State, Event};
+fn changed(s: &State) -> u64 {
+    let value = s.generation;
+    let s = unknown();
+    value + s.generation
+}
+",
+    );
+    let index = index_repo(&temp);
+    let target = index
+        .symbol_address("src/pulls/mod.rs", 2, 19, "generation")
+        .unwrap();
+    assert_eq!(
+        index.symbol_address(path, 3, 18, "generation").as_ref(),
+        Some(&target)
+    );
+    assert_eq!(index.symbol_address(path, 5, 14, "generation"), None);
+    let list = index.references_for_address(&target).unwrap();
+    assert_eq!(
+        list.sites
+            .iter()
+            .map(|site| (site.path.as_str(), site.line))
+            .collect::<Vec<_>>(),
+        [(path, 3)]
+    );
+}
+
+#[test]
+fn field_binding_distinguishes_methods_and_shadowed_types() {
+    let temp = temp_dir();
+    let path = "src/lib.rs";
+    temp.write(
+        path,
+        "\
+struct A { generation: u64 }
+struct B { generation: u64 }
+impl B { fn generation(&self) {} }
+fn change(s: &mut B) {
+    s.generation = 1;
+    s.generation();
+}
+fn generic<B>(s: &B) { let _ = s.generation; }
+",
+    );
+    let index = index_repo(&temp);
+    let target = index.symbol_address(path, 2, 11, "generation").unwrap();
+    assert_eq!(
+        index.symbol_address(path, 5, 6, "generation").as_ref(),
+        Some(&target)
+    );
+    let list = index.references_for_address(&target).unwrap();
+    assert_eq!(
+        list.sites.iter().map(|site| site.line).collect::<Vec<_>>(),
+        [5]
+    );
+    assert_eq!(
+        index
+            .resolve_at_byte("generation", path, 6, 6)
+            .unwrap()
+            .best
+            .start_line,
+        3
+    );
+}
+
+#[test]
+fn parameter_type_module_alias_does_not_jump_to_hidden_module() {
+    let temp = temp_dir();
+    let path = "src/lib.rs";
+    temp.write(
+        path,
+        "\
+mod m;
+mod other;
+fn outer() {
+    use crate::other as m;
+    fn f(s: &m::State) { let _ = s.generation; }
+}
+",
+    );
+    for file in ["src/m.rs", "src/other.rs"] {
+        temp.write(file, "pub struct State { pub generation: u64 }");
+    }
+    let index = index_repo(&temp);
+    let expected = index
+        .symbol_address("src/other.rs", 1, 24, "generation")
+        .unwrap();
+    assert_eq!(
+        index.symbol_address(path, 5, 35, "generation"),
+        Some(expected)
+    );
+}
+
+#[test]
+fn field_receiver_cannot_reuse_another_functions_parameter() {
+    let temp = temp_dir();
+    temp.write("src/a.rs", "pub struct A { pub generation: u64 }");
+    temp.write(
+        "src/b.rs",
+        "pub struct B { pub generation: u64 } pub static VALUE: B = B { generation: 1 };",
+    );
+    let path = "src/lib.rs";
+    temp.write(
+        path,
+        "\
+mod a; mod b;
+fn one(s: &a::A) {}
+fn two() { use b::VALUE as s; let _ = s.generation; }
+",
+    );
+    let index = index_repo(&temp);
+    assert_eq!(index.symbol_address(path, 3, 41, "generation"), None);
+}

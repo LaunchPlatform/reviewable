@@ -187,9 +187,23 @@ impl SymbolIndex {
             return None;
         }
         if let Some(best) = self.linked_symbol(from_file, line, column) {
+            // A typed receiver determines the jump. Keep other fields with
+            // this spelling available in Explain.
+            let alternatives = if role == NameRole::Field && best.is_field() {
+                self.by_name
+                    .get(name)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|&index| self.symbols.get(index))
+                    .filter(|symbol| symbol.is_field() && symbol.address != best.address)
+                    .take(8)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             return Some(Resolved {
                 best,
-                alternatives: Vec::new(),
+                alternatives,
                 unique: true,
             });
         }
