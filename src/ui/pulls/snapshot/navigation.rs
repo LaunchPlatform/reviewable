@@ -79,7 +79,7 @@ fn rust_review_navigation() {
                 state.poll_document(&ctx);
                 if let Some(center) = state.review_document() {
                     let mut viewer = state.viewer.borrow_mut();
-                    let _ = ctx.run_ui(
+                    let mut output = ctx.run_ui(
                         egui::RawInput {
                             screen_rect: Some(egui::Rect::from_min_size(
                                 egui::Pos2::ZERO,
@@ -92,6 +92,7 @@ fn rust_review_navigation() {
                                 .show(ui, center, Some(0), None, (&rev.base, &rev.head), &|_| None);
                         },
                     );
+                    output.textures_delta.clear();
                     observe(
                         &mut samples,
                         &mut seen,

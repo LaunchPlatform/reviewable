@@ -1894,7 +1894,7 @@ fn rust_review_first_color() {
             .unwrap();
             let center = Center::diff("probe.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
             let frame = |viewer: &mut PatchState| {
-                let _ = ctx.run_ui(
+                let mut output = ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
@@ -1906,6 +1906,7 @@ fn rust_review_first_color() {
                         viewer.show(ui, &center, Some(0), None, (&base, &head), &|_| None);
                     },
                 );
+                output.textures_delta.clear();
             };
             let mut viewer = PatchState::default();
             frame(&mut viewer);
@@ -1954,8 +1955,9 @@ fn empty_document_finishes_without_cancellation() {
     let mut viewer = PatchState::default();
     viewer.start_timing(std::time::Instant::now());
     let parsed = crate::diff::parse_unified("");
-    let _ = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+    let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
         assert!(!viewer.has_rows(ui, &parsed, "empty.rs"));
     });
+    output.textures_delta.clear();
     assert!(viewer.complete.is_none());
 }
