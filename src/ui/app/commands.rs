@@ -69,6 +69,7 @@ impl crate::ui::ReviewApp {
             Cmd::SelectLater(index) => self.select_later_visit(index),
             Cmd::SelectTab(index) => self.apply_select_tab(index),
             Cmd::CloseTab(index) => self.close_tab(index),
+            Cmd::TabMenu(id, action) => self.apply_tab_menu(id, action),
             Cmd::RevealHunk {
                 line,
                 row,

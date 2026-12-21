@@ -243,6 +243,7 @@ pub(in crate::ui) fn tab_bar(
         TabBarEvent::Later(index) => Cmd::SelectLater(index),
         TabBarEvent::Select(index) => Cmd::SelectTab(index),
         TabBarEvent::Close(index) => Cmd::CloseTab(index),
+        TabBarEvent::Menu(id, action) => Cmd::TabMenu(id, action),
     });
 }
 

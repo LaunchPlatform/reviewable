@@ -68,6 +68,84 @@ pub(in crate::ui) enum TabBarEvent {
     Later(usize),
     Select(usize),
     Close(usize),
+    Menu(u64, TabAction),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum TabAction {
+    OpenPull,
+    OpenPullNewTab,
+    Duplicate,
+    Close,
+    CloseOthers,
+    CloseRight,
+}
+
+fn menu_button(ui: &mut egui::Ui, icon: &str, title: &str) -> egui::Response {
+    let label = super::kit::phosphor_icon(icon).map_or_else(
+        || egui::WidgetText::from(title),
+        |(glyph, font)| {
+            super::kit::icon_label(ui, glyph, font, egui::Color32::PLACEHOLDER, title).into()
+        },
+    );
+    ui.button(label)
+}
+
+fn menu_item(ui: &mut egui::Ui, icon: &str, title: &str) -> bool {
+    if menu_button(ui, icon, title).clicked() {
+        ui.close();
+        return true;
+    }
+    false
+}
+
+fn tab_menu(
+    ui: &mut egui::Ui,
+    entries: &[crate::shell::TabState],
+    index: usize,
+) -> Option<TabAction> {
+    use crate::shell::{InternalPage, ViewKind};
+    let view = &entries.get(index)?.view;
+    if let Some(InternalPage::PullRequest(n)) = view.kind.workspace()
+        && !matches!(view.kind, ViewKind::Internal(_))
+    {
+        let open = menu_button(ui, "git-pull-request", &format!("Open PR #{n}"));
+        if open.middle_clicked() || open.clicked() && ui.input(|i| i.modifiers.command) {
+            ui.close();
+            return Some(TabAction::OpenPullNewTab);
+        }
+        if open.clicked() {
+            ui.close();
+            return Some(TabAction::OpenPull);
+        }
+    }
+    if !view.path.is_empty() && menu_item(ui, "copy", "Copy relative path") {
+        ui.ctx().copy_text(view.path.clone());
+    }
+    if view.pull.is_some()
+        && !view.review.is_empty()
+        && menu_item(ui, "git-commit", "Copy revision")
+    {
+        ui.ctx().copy_text(view.review.clone());
+    }
+    if menu_item(ui, "tabs", "Duplicate tab") {
+        return Some(TabAction::Duplicate);
+    }
+    ui.separator();
+    ui.add_enabled_ui(entries.len() > 1, |ui| {
+        if menu_item(ui, "x", "Close tab") {
+            return Some(TabAction::Close);
+        }
+        if menu_item(ui, "x-circle", "Close other tabs") {
+            return Some(TabAction::CloseOthers);
+        }
+        ui.add_enabled_ui(index + 1 < entries.len(), |ui| {
+            menu_item(ui, "arrow-line-right", "Close tabs to the right")
+        })
+        .inner
+        .then_some(TabAction::CloseRight)
+    })
+    .inner
 }
 
 const ICON_SPACE: f32 = 26.;
@@ -119,7 +197,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
         CloseButton::Hidden
     };
     let slots = place_tabs(strip, history_right, &text_widths, close_button);
-    let hits = collect_tab_hits(ui, &slots, props.entries);
+    let hits = collect_tab_hits(ui, &slots, props.entries, &mut event);
 
     let stroke = seam_stroke(ui);
     ui.painter()
@@ -211,6 +289,7 @@ fn collect_tab_hits(
     ui: &mut egui::Ui,
     slots: &[TabSlot],
     entries: &[crate::shell::TabState],
+    event: &mut Option<TabBarEvent>,
 ) -> Vec<TabHit> {
     let mut hits = Vec::with_capacity(slots.len());
     for (index, slot) in slots.iter().enumerate() {
@@ -223,6 +302,11 @@ fn collect_tab_hits(
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let tab = if let Some(entry) = entry {
+            tab.context_menu(|ui| {
+                if let Some(action) = tab_menu(ui, entries, index) {
+                    *event = Some(TabBarEvent::Menu(entry.id, action));
+                }
+            });
             tab.on_hover_ui(|ui| {
                 let view = &entry.view;
                 if let (Some(crate::shell::InternalPage::PullRequest(n)), Some(pull)) =
@@ -972,6 +1056,69 @@ mod tests {
                 Some(PageIcon::File(FileIcon::Python)),
                 Some(PageIcon::Phosphor(glyph, font.family)),
             ]
+        );
+    }
+
+    #[test]
+    fn tab_menu_targets_the_clicked_review_without_selecting_on_right_click() {
+        use super::{TabAction, TabBarEvent, TabBarLabels};
+        use crate::shell::{TabStrip, ViewKind};
+        use crate::ui::fixtures::view;
+        let mut strip = TabStrip::new(view("src/view.rs", ViewKind::PullDiff(152), 0, ""));
+        let id = strip.active().id;
+        strip.open_new(view("src/view.rs", ViewKind::PullDiff(159), 0, ""));
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let labels = TabBarLabels::of(&strip);
+        let frame = |events| {
+            let mut event = None;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| event = super::show(ui, &labels.props(&strip)),
+            );
+            let mut text = Vec::new();
+            for shape in &out.shapes {
+                visit_tab_shapes(&shape.shape, &mut |s| {
+                    if let egui::Shape::Text(t) = s {
+                        text.push((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5));
+                    }
+                });
+            }
+            out.drop_without_applying_deltas();
+            (event, text)
+        };
+        let click = |pos, button| {
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![
+                egui::Event::PointerMoved(pos),
+                press(true),
+                press(false),
+            ])
+            .0
+        };
+        let find = |label: &str| {
+            frame(vec![])
+                .1
+                .into_iter()
+                .find(|(t, _)| t.contains(label))
+                .unwrap_or_else(|| panic!("missing {label}"))
+                .1
+        };
+        let pos = find("#152");
+        assert_eq!(click(pos, egui::PointerButton::Secondary), None);
+        frame(vec![]);
+        let open = find("Open PR #152");
+        assert_eq!(
+            click(open, egui::PointerButton::Primary),
+            Some(TabBarEvent::Menu(id, TabAction::OpenPull))
         );
     }
 

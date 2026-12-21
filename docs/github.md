@@ -111,6 +111,8 @@ The pull request icon and number identify review tabs. A dot marks every tab in 
 
 Files, search results and symbol jumps open the diff whenever the destination changed in the active PR or commit comparison. Unchanged files open read-only at the reviewed revision. Following a link from an unchanged file back to a changed file returns you to the diff.
 
+Right-click a review file or diff tab and choose **Open PR** to see its overview in that tab. **Back** returns to the file. Ctrl-click, Cmd-click or middle-click **Open PR** to open the overview in a new tab. You can also copy the relative path or reviewed commit ID. **Duplicate tab** opens the same view with its own history. **Close other tabs** and **Close tabs to the right** use the tab you right-clicked as their reference point.
+
 ### Diagnosing review loading
 
 When the Changed files pane has no cached list to show, it displays the active step and Cancel immediately. The bar animates while the amount of work is unknown. Cancel stops the current load. Retry loading files resumes the same comparison.

@@ -725,8 +725,50 @@ impl super::ReviewApp {
         self.restore(&view, selection, RestoreScroll::Keep, None);
     }
 
+    pub(super) fn apply_tab_menu(&mut self, id: u64, action: super::tab_bar::TabAction) {
+        use super::tab_bar::TabAction;
+        let Some(index) = self.tabs.tabs().iter().position(|t| t.id == id) else {
+            return;
+        };
+        match action {
+            TabAction::OpenPull | TabAction::OpenPullNewTab => {
+                let Some(page @ crate::shell::InternalPage::PullRequest(_)) =
+                    self.tabs.tabs()[index].view.kind.workspace()
+                else {
+                    return;
+                };
+                let mut overview = page.snapshot();
+                // Preserve the repository guard even when opening a background
+                // tab, but do not restore its file or commit comparison.
+                overview.pull = self.tabs.tabs()[index].view.pull.clone();
+                if let Some(visit) = overview.pull.as_mut() {
+                    visit.file = None;
+                    visit.diff_span = None;
+                    visit.anchor_oid = None;
+                }
+                if action == TabAction::OpenPullNewTab {
+                    self.navigate(&overview, TabTarget::NewTab);
+                } else {
+                    self.select_tab(index);
+                    self.navigate(&overview, TabTarget::Current);
+                }
+            }
+            TabAction::Duplicate => {
+                self.sync_tab();
+                let view = self.tabs.tabs()[index].view.clone();
+                self.navigate(&view, TabTarget::NewTab);
+            }
+            TabAction::Close => self.close_tabs_by_id(&[id]),
+            TabAction::CloseOthers => self.close_except(id),
+            TabAction::CloseRight => self.close_after(index),
+        }
+    }
+
     pub(super) fn close_other_tabs(&mut self) {
-        let active_id = self.tabs.active().id;
+        self.close_except(self.tabs.active().id);
+    }
+
+    fn close_except(&mut self, active_id: u64) {
         let closing: Vec<u64> = self
             .tabs
             .tabs()
@@ -738,7 +780,10 @@ impl super::ReviewApp {
     }
 
     pub(super) fn close_tabs_to_the_right(&mut self) {
-        let active = self.tabs.active_index();
+        self.close_after(self.tabs.active_index());
+    }
+
+    fn close_after(&mut self, active: usize) {
         let closing: Vec<u64> = self
             .tabs
             .tabs()

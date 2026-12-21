@@ -1707,6 +1707,7 @@ enum Cmd {
     SelectEarlier(usize),
     SelectLater(usize),
     SelectTab(usize),
+    TabMenu(u64, tab_bar::TabAction),
     CloseTab(usize),
     PullRequest(pulls::Event),
     StepHunk(nav::NavKey),
