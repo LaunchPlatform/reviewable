@@ -127,40 +127,15 @@ impl super::SymbolIndex {
             .filter(|symbol| symbol.is_function())
             .map(|symbol| symbol.name.as_str())
             .collect();
-        let mut unresolved_calls: Vec<AnalysisQuery> = Vec::new();
         let syntax_resolved: HashSet<(&str, u32)> = syntax_calls
             .iter()
             .map(|call| (call.path.as_str(), call.start))
             .collect();
-        for call in &self.tree.calls {
-            if !call.target.is_empty() || !indexed_fn_names.contains(call.name.as_str()) {
-                continue;
-            }
-            let Some(path) = self.tree.paths.get(crate::idx(call.path_index)) else {
-                continue;
-            };
-            if !rust_files.contains_key(path)
-                || syntax_resolved.contains(&(path.as_str(), call.start))
-            {
-                continue;
-            }
-            unresolved_calls.push(AnalysisQuery {
-                file: path.clone(),
-                start: call.start,
-                end: call.end,
-                name: call.name.clone(),
-            });
-        }
-        unresolved_calls.sort_by(|left, right| {
-            left.file
-                .cmp(&right.file)
-                .then_with(|| left.start.cmp(&right.start))
-        });
         let built = build_modules(
             manifests,
             &rust_files,
             &indexed_fn_names,
-            &unresolved_calls,
+            &syntax_resolved,
             self,
             cancel,
         );
@@ -173,7 +148,7 @@ impl super::SymbolIndex {
         self.modules.rejected_calls.clear();
         for (slot, target) in built.module_calls {
             let call = &mut tree.calls[slot];
-            if target.is_none() && !call.target.is_empty() {
+            if target.is_none() && (call.value || !call.target.is_empty()) {
                 self.modules
                     .rejected_calls
                     .entry(tree.paths[crate::idx(call.path_index)].clone())
@@ -605,11 +580,21 @@ struct FileInfo {
 
 impl FileInfo {
     fn visible_type(&self, name: &str, raw: &RawPath, mods: &[Mod]) -> Option<&TypeTarget> {
+        self.visible_binding(name, &raw.file, raw.at, mods)
+    }
+
+    fn visible_binding(
+        &self,
+        name: &str,
+        file: &str,
+        at: u32,
+        mods: &[Mod],
+    ) -> Option<&TypeTarget> {
         let visible = self
             .bindings
             .get(name)?
             .iter()
-            .filter(|binding| binding.scope.contains(&raw.at));
+            .filter(|binding| binding.scope.contains(&at));
         let nearest = visible
             .clone()
             .min_by_key(|binding| binding.scope.end - binding.scope.start)?;
@@ -621,7 +606,7 @@ impl FileInfo {
             return None;
         }
         // A child module does not inherit its parent's unqualified names.
-        if module_at(mods, &raw.file, nearest.at) != module_at(mods, &raw.file, raw.at) {
+        if module_at(mods, file, nearest.at) != module_at(mods, file, at) {
             return None;
         }
         Some(&nearest.target)
@@ -703,11 +688,53 @@ fn module_tree(
     (mods, libraries)
 }
 
+// Queue after the module walk. That walk can validate a previously
+// ambiguous call or reject a previously unique display-name match.
+fn unresolved_calls(
+    index: &super::SymbolIndex,
+    rust_files: &BTreeMap<String, String>,
+    syntax_resolved: &HashSet<(&str, u32)>,
+    indexed_fn_names: &HashSet<&str>,
+    module_calls: &[(usize, Option<usize>)],
+) -> Vec<AnalysisQuery> {
+    let targets: HashMap<_, _> = module_calls.iter().copied().collect();
+    let mut unresolved_calls = Vec::new();
+    for (slot, call) in index.tree.calls.iter().enumerate() {
+        if targets
+            .get(&slot)
+            .map_or(!call.target.is_empty(), Option::is_some)
+            || !indexed_fn_names.contains(call.name.as_str())
+        {
+            continue;
+        }
+        let Some(path) = index.tree.paths.get(crate::idx(call.path_index)) else {
+            continue;
+        };
+        if !rust_files.contains_key(path) || syntax_resolved.contains(&(path.as_str(), call.start))
+        {
+            continue;
+        }
+        unresolved_calls.push(AnalysisQuery {
+            file: path.clone(),
+            start: call.start,
+            end: call.end,
+            name: call.name.clone(),
+        });
+    }
+    unresolved_calls.sort_by(|left, right| {
+        left.file
+            .cmp(&right.file)
+            .then_with(|| left.start.cmp(&right.start))
+    });
+
+    unresolved_calls
+}
+
 fn build_modules(
     manifests: &BTreeMap<String, String>,
     files: &BTreeMap<String, String>,
     indexed_fn_names: &HashSet<&str>,
-    unresolved_calls: &[AnalysisQuery],
+    syntax_resolved: &HashSet<(&str, u32)>,
     index: &super::SymbolIndex,
     cancel: &AtomicBool,
 ) -> Built {
@@ -719,15 +746,6 @@ fn build_modules(
     let mut spans = Vec::new();
     let mut queries = Vec::new();
     let mut seen = HashSet::new();
-    // Queue unresolved calls to repo-defined functions first so `use` imports
-    // and stdlib method calls never starve call-graph resolution.
-    for query in unresolved_calls {
-        if queries.len() >= CALL_QUERY_CAP {
-            break;
-        }
-        push_query_capped(&mut queries, &mut seen, query.clone(), CALL_QUERY_CAP);
-    }
-    let total_cap = queries.len().saturating_add(QUERY_CAP);
     let types = TypePaths::new(index, &mods);
     for (file, info) in &mut infos {
         if cancel.load(Ordering::Relaxed) {
@@ -738,6 +756,28 @@ fn build_modules(
             import
                 .tree
                 .bind_types(&mods, owner, None, import, &mut info.bindings);
+        }
+    }
+    let module_calls = module_calls(index, &mods, &infos, &libraries, &types, &mut spans, cancel);
+    let unresolved_calls = unresolved_calls(
+        index,
+        files,
+        syntax_resolved,
+        indexed_fn_names,
+        &module_calls,
+    );
+    // Queue unresolved calls to repo-defined functions first so `use` imports
+    // and stdlib method calls never starve call-graph resolution.
+    for query in unresolved_calls {
+        if queries.len() >= CALL_QUERY_CAP {
+            break;
+        }
+        push_query_capped(&mut queries, &mut seen, query, CALL_QUERY_CAP);
+    }
+    let total_cap = queries.len().saturating_add(QUERY_CAP);
+    for (file, info) in &infos {
+        if cancel.load(Ordering::Relaxed) {
+            return empty_built();
         }
         if let Some(model) = index.packed(file) {
             types.link_fields(model, info, &mods, &mut spans);
@@ -783,7 +823,7 @@ fn build_modules(
         .map(|(path, info)| (path.clone(), info.tests.iter().copied().collect()))
         .collect();
     Built {
-        module_calls: module_calls(index, &mods, &infos, &libraries, &types, &mut spans, cancel),
+        module_calls,
         symbols,
         spans,
         queries,
@@ -1019,8 +1059,14 @@ fn call_sites<'a>(
         {
             // Rust requires an explicit receiver or path to call an associated
             // function. A bare helper cannot recurse into an enclosing method.
-            let target = values
-                .get(&(module, call.name.as_str()))
+            let key = match infos[path].visible_binding(&call.name, path, call.start, mods) {
+                Some(TypeTarget::Import { module, original }) => {
+                    module.map(|m| (m, original.as_str()))
+                }
+                _ => Some((module, call.name.as_str())),
+            };
+            let target = key
+                .and_then(|key| values.get(&key))
                 .copied()
                 .flatten()
                 .filter(|&id| index.symbols[id].is_function());
@@ -1151,8 +1197,13 @@ fn compatible_owner(index: &super::SymbolIndex, slot: usize, prefix: &[Seg], mod
     let Some(owner) = prefix.last() else {
         return false;
     };
-    if call.target.is_empty() || owner.name == "Self" {
+    if owner.name == "Self" {
         return true;
+    }
+    // Even without a provisional edge, a qualified callback can fall
+    // through to an unrelated local function during a later click.
+    if call.target.is_empty() {
+        return !call.value;
     }
     let Some(target) = provisional_target(index, call) else {
         return false;
