@@ -64,7 +64,7 @@ impl Markdown {
         let mut header = false;
         let mut cell = Cell::default();
         let mut mermaid = false;
-        let mut diagram_budget = 8;
+        let mut charts = flowchart::Charts::default();
         let mut strike = false;
         let (mut strong, mut emphasis, mut heading, mut code) = (false, false, false, false);
         let mut destination: Option<Arc<str>> = None;
@@ -108,7 +108,7 @@ impl Markdown {
                 Event::End(TagEnd::Emphasis) => emphasis = false,
                 Event::Start(Tag::CodeBlock(kind)) => {
                     code = true;
-                    mermaid = diagram_budget > 0
+                    mermaid = charts.has_capacity()
                         && cell.spans.is_empty()
                         && matches!(kind, CodeBlockKind::Fenced(info) if info.split_whitespace().next().is_some_and(|s| s.eq_ignore_ascii_case("mermaid")));
                 }
@@ -139,9 +139,8 @@ impl Markdown {
                     TagEnd::Heading(_) | TagEnd::Paragraph | TagEnd::Item | TagEnd::CodeBlock,
                 ) => {
                     if std::mem::take(&mut mermaid) {
-                        diagram_budget -= 1;
                         let source = cell.spans.iter().map(|s| s.text.as_str()).collect();
-                        if let Some(chart) = Flowchart::parse(source) {
+                        if let Some(chart) = charts.parse(source) {
                             blocks.push(Block::Flowchart(Box::new(chart)));
                             cell = Cell::default();
                         }

@@ -17,8 +17,19 @@ impl PartialEq for Flowchart {
 
 pub(crate) const LABEL_SIZE: f32 = 13.;
 
-impl Flowchart {
-    pub(super) fn parse(source: String) -> Option<Self> {
+// Share font setup across charts, dropping the atlas and labels with the parse.
+#[derive(Default)]
+pub(super) struct Charts {
+    attempts: usize,
+    fonts: Option<RefCell<egui::epaint::text::Fonts>>,
+}
+
+impl Charts {
+    pub(super) fn has_capacity(&self) -> bool {
+        self.attempts < 8
+    }
+
+    pub(super) fn parse(&mut self, source: String) -> Option<Flowchart> {
         // The upstream parser silently ignores unknown statements. Only pass it
         // complete chains we can paint, bounding layout before graph expansion.
         static CHAIN: LazyLock<Regex> = LazyLock::new(|| {
@@ -28,6 +39,7 @@ impl Flowchart {
             Regex::new(&format!(r"^{node}(?:\s*-->\s*(?:\|[^|]+\|\s*)?{node})+$"))
                 .expect("valid Mermaid chain expression")
         });
+        self.attempts += 1;
         if source.len() > 8192 {
             return None;
         }
@@ -61,10 +73,16 @@ impl Flowchart {
             return None;
         }
 
-        let fonts = RefCell::new(egui::epaint::text::Fonts::new(
-            egui::epaint::text::TextOptions::default(),
-            egui::FontDefinitions::default(),
-        ));
+        // Bound soft breaks before measuring untrusted multiline labels.
+        if input.matches("\\n").count() + input.matches("<br").count() > 32 {
+            return None;
+        }
+        let fonts = self.fonts.get_or_insert_with(|| {
+            RefCell::new(egui::epaint::text::Fonts::new(
+                egui::epaint::text::TextOptions::default(),
+                egui::FontDefinitions::default(),
+            ))
+        });
         let measure = |label: &str| {
             let size = fonts
                 .borrow_mut()
@@ -80,13 +98,14 @@ impl Flowchart {
         let Diagram::Flow(flow) = layout::parse(&input, &measure) else {
             return None;
         };
-        (flow.edges.len() == edges
+        (flow.size.1 <= 2048.
+            && flow.edges.len() == edges
             && flow.nodes.iter().all(|n| {
                 matches!(
                     n.shape,
                     layout::Shape::Rect | layout::Shape::Round | layout::Shape::Diamond
                 )
             }))
-        .then_some(Self { source, flow })
+        .then_some(Flowchart { source, flow })
     }
 }

@@ -180,6 +180,10 @@ mod tests {
                 "mermaid",
                 "flowchart LR\nA --> B\nsubgraph lost\nC --> D\nend",
             ),
+            (
+                "mermaid",
+                &format!("graph TD\nA[{}] --> B", "y\\n".repeat(2_000)),
+            ),
             ("mermaid", &format!("graph TD\n{}", "A --> B\n".repeat(500))),
         ] {
             let doc = Document::parse(&format!("```{language}\n{source}\n```"));

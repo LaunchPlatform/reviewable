@@ -970,6 +970,9 @@ pub(super) fn inline_comments(
         draft.address = crate::symbols::line_note_address(oid.as_str(), path, start, end);
         let root = comments.len();
         for node in items(&thread["comments"]["nodes"]) {
+            if cancel.load(Ordering::Relaxed) {
+                return comments;
+            }
             let Some(id) = node["id"].as_str() else {
                 continue;
             };
@@ -1198,6 +1201,7 @@ fn details(
         merge_state: string(&v["mergeStateStatus"]),
         mergeable: v["mergeable"] == "MERGEABLE",
         comments: items(&v["comments"]["nodes"])
+            .take_while(|_| !cancel.load(Ordering::Relaxed))
             .map(|c| {
                 (
                     string(&c["author"]["login"]),

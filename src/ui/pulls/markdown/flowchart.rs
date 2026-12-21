@@ -46,6 +46,9 @@ pub(super) fn show(ui: &mut Ui, chart: &Flowchart) {
             for node in &flow.nodes {
                 let center = at((node.x, node.y));
                 let bounds = Rect::from_center_size(center, vec2(node.w, node.h) * scale);
+                if !painter.clip_rect().intersects(bounds) {
+                    continue;
+                }
                 if node.shape == layout::Shape::Diamond {
                     painter.add(Shape::convex_polygon(
                         vec![
