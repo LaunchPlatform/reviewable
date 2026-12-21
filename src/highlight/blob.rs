@@ -76,7 +76,13 @@ impl Blob {
             .and_then(|i| recent.remove(i))
             .unwrap_or(entry);
         recent.push_front(Arc::clone(&blob));
-        recent.truncate(12);
+        let evicted = if recent.len() > 12 {
+            recent.pop_back()
+        } else {
+            None
+        };
+        drop(recent);
+        drop(evicted);
         blob
     }
 
@@ -219,6 +225,9 @@ impl Blob {
             return Some(hit);
         }
         let lang = for_highlight(Path::new(path))?;
+        if Some(lang.id()) != self.grammar {
+            return None;
+        }
         let disk = (self.retention == crate::git::review::Retention::Persistent)
             .then(Cache::project)
             .flatten()
@@ -432,5 +441,17 @@ fn cancelled_small_parse_leaves_tree_uninitialized() {
     );
     let lang = for_highlight(Path::new("a.rs")).unwrap();
     assert!(blob.parse_tree(lang, &AtomicBool::new(true)).is_none());
+    assert!(blob.tree.get().is_none());
+}
+
+#[test]
+fn speculative_lookup_cannot_publish_another_grammar() {
+    let blob = Blob::new(
+        "file.rs",
+        "fn a() {}\n".into(),
+        crate::git::review::Retention::Session,
+    );
+    blob.prefetch("file.py", &AtomicBool::default());
+    assert!(blob.ready().is_none());
     assert!(blob.tree.get().is_none());
 }

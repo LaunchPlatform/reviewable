@@ -523,12 +523,35 @@ pub(super) struct Warming {
     selected: Option<Instant>,
     resume: Option<Instant>,
     active: Option<(u64, Instant)>,
-    worker: Option<Worker<()>>,
+    worker: Option<Worker<Outcome>>,
     finished: std::collections::VecDeque<u64>,
 }
 
+enum Outcome {
+    Prepared,
+    Skipped,
+}
+
 impl Warming {
+    fn poll(&mut self) {
+        if let Some(result) = Worker::poll(&mut self.worker)
+            && let Some((id, start)) = self.active.take()
+        {
+            let label = match result {
+                Ok(Outcome::Prepared) => "syntax-prefetch-finished",
+                Ok(Outcome::Skipped) => "syntax-prefetch-skipped",
+                Err(_) => "syntax-prefetch-failed",
+            };
+            crate::timing::record(label, start);
+            if result.is_ok() {
+                self.finished.push_front(id);
+                self.finished.truncate(FILE_LIMIT);
+            }
+        }
+    }
+
     fn stop(&mut self) {
+        self.poll();
         if let Some((_, start)) = self.active.take() {
             crate::timing::record("syntax-prefetch-cancelled", start);
         }
@@ -547,13 +570,7 @@ impl Warming {
 
 impl State {
     fn poll_warming(&mut self, ctx: &egui::Context) {
-        if Worker::poll(&mut self.warming.worker).is_some()
-            && let Some((id, start)) = self.warming.active.take()
-        {
-            crate::timing::record("syntax-prefetch-finished", start);
-            self.warming.finished.push_front(id);
-            self.warming.finished.truncate(FILE_LIMIT);
-        }
+        self.warming.poll();
         if let Some(wait) = self
             .warming
             .resume
@@ -582,6 +599,9 @@ impl State {
                 let Center::Diff { id, parsed, .. } = changes.patches.get(i)? else {
                     return None;
                 };
+                if self.warming.active.is_some_and(|(active, _)| active == *id) {
+                    return Some((*id, parsed, i));
+                }
                 let sources = parsed.sources.as_ref()?;
                 if self.warming.finished.contains(id)
                     || [&sources.new, &sources.old]
@@ -591,30 +611,42 @@ impl State {
                 {
                     return None;
                 }
-                Some((*id, Arc::clone(parsed), changes.files[i].clone()))
+                Some((*id, parsed, i))
             });
-        let Some((id, parsed, file)) = target else {
+        let Some((id, parsed, i)) = target else {
             self.warming.stop();
             return;
         };
         if self.warming.active.is_some_and(|(active, _)| active == id) {
             return;
         }
+        let parsed = Arc::downgrade(parsed);
+        let file = changes.files[i].clone();
         self.warming.stop();
         let worker = Worker::queued(Priority::Prefetch, ctx.clone(), move |cancel| {
             if std::thread::available_parallelism().is_ok_and(|cores| cores.get() <= 2) {
-                return;
+                return Outcome::Skipped;
             }
+            let Some(parsed) = parsed.upgrade() else {
+                return Outcome::Skipped;
+            };
+            let mut outcome = Outcome::Skipped;
             if let Some(s) = &parsed.sources {
                 for (blob, path) in [
                     (&s.new, file.path.as_str()),
                     (&s.old, file.diff_paths().before),
                 ] {
-                    if let Some(b) = blob {
+                    if let Some(b) = blob
+                        && b.ready().is_none()
+                    {
                         b.prefetch(path, cancel);
+                        if b.ready().is_some() {
+                            outcome = Outcome::Prepared;
+                        }
                     }
                 }
             }
+            outcome
         });
         if let Ok(worker) = worker {
             self.warming.worker = Some(worker);
@@ -640,4 +672,15 @@ fn rapid_steps_cancel_warming_until_navigation_settles() {
     );
     warming.navigate(start + Duration::from_secs(1));
     assert!(warming.resume.is_none());
+}
+
+#[test]
+fn disconnected_worker_is_not_successful_warming() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    drop(tx);
+    let mut state = State::default();
+    state.warming.active = Some((123, Instant::now()));
+    state.warming.worker = Some(Worker::fixture(Arc::default(), rx));
+    state.poll_warming(&egui::Context::default());
+    assert!(!state.warming.finished.contains(&123));
 }
