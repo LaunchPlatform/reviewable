@@ -40,6 +40,7 @@ pub(super) fn review_layout(
         env.review.draft.as_ref(),
         env.review.threads,
     );
+    attachments.extend_from_slice(&env.code.agent_blocks);
     for block in &mut attachments {
         block.measured_height_bits = env.code.review_heights.get(&block.key).map(|h| h.to_bits());
     }

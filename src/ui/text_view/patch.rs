@@ -563,7 +563,9 @@ impl PatchState {
                 );
                 ui.ctx().request_repaint();
             }
-            explain::place_explain_click(&mut self.panes, pane, info);
+            if hit.jump || hit.new_tab || ui.input(|i| i.pointer.primary_clicked()) {
+                explain::place_explain_click(&mut self.panes, pane, info);
+            }
         }
     }
 
@@ -1170,6 +1172,22 @@ fn pr_explain_inspects_both_sides_of_a_renamed_file() {
             .unwrap();
         let pos = row.origin + egui::vec2(36., 6.);
         frame(&mut viewer, vec![egui::Event::PointerMoved(pos)]);
+        if side == 0 {
+            assert!(viewer.panes.before.is_none());
+        } else {
+            assert!(viewer.panes.current.is_none());
+        }
+        for pressed in [true, false] {
+            frame(
+                &mut viewer,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
     }
     viewer.split = false;
     viewer.jump = Some(Jump::definition(ExplainPane::Before, 1));

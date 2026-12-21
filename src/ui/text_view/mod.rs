@@ -282,34 +282,66 @@ fn paint_center_header(
     mode: &mut DiffMode,
     chrome: CenterChrome,
 ) {
-    ui.horizontal_wrapped(|ui| match center {
+    let (path, diff, notice) = match center {
+        Center::None => {
+            ui.label("No file selected");
+            return;
+        }
         Center::Diff { path, .. } if chrome == CenterChrome::ReviewFile => {
-            ui.monospace(path);
-            ui.label("Read only");
+            (path, false, "Read only")
         }
         Center::Diff { path, fallback, .. } => {
-            ui.monospace(path);
-            ui.label("diff");
-            if *fallback {
-                ui.label("Loaded with git.");
-            }
-            for layout in [DiffMode::Unified, DiffMode::Split] {
-                ui.selectable_value(mode, layout, layout.button_label(ui))
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-            }
+            (path, true, if *fallback { "Loaded with git." } else { "" })
         }
         Center::File {
             path, truncated, ..
-        } => {
-            ui.monospace(path);
-            ui.label("Read only");
+        } => (
+            path,
+            false,
             if *truncated {
-                ui.label("Showing the first 1 MB.");
-            }
-        }
-        Center::None => {
-            ui.label("No file selected");
-        }
+                "Read only · Showing the first 1 MB."
+            } else {
+                "Read only"
+            },
+        ),
+    };
+    ui.scope(|ui| {
+        super::context::widgets::style(ui);
+        egui::Frame::new()
+            .fill(ui.visuals().panel_fill)
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .corner_radius(6)
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().button_padding.y = 5.;
+                let narrow = ui.available_width() < 415.;
+                let label = |ui: &mut egui::Ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(path).size(16.)).truncate())
+                        .on_hover_text(path);
+                    if !notice.is_empty() {
+                        ui.weak(notice);
+                    }
+                };
+                if narrow {
+                    label(ui);
+                }
+                ui.horizontal(|ui| {
+                    if !narrow {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(
+                                (ui.available_width() - if diff { 270. } else { 104. }).max(10.),
+                                30.,
+                            ),
+                            egui::Layout::top_down(egui::Align::Min),
+                            label,
+                        );
+                    }
+                    if super::context::widgets::buttons(ui, diff.then_some(mode)) {
+                        super::context::whole(ui.ctx());
+                    }
+                });
+            });
     });
 }
 
@@ -469,6 +501,9 @@ fn paint_document(
         paint_center_header(ui, center, view.mode, chrome);
     }
     reset_code_for_view(code, document_key(center, paint_mode), open_deletion);
+    if let Center::File { path, .. } | Center::Diff { path, .. } = center {
+        super::context::blocks(ui.ctx(), path, code);
+    }
     let (active_hunk_line, hunk_flash) = code.prepare_minimap(ui, center, highlights, paint_mode);
     let zen_line = view.zen_line.filter(|_| {
         matches!(

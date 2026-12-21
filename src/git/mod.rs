@@ -52,7 +52,7 @@ pub(crate) enum DiffRange {
 }
 
 /// Whether the active diff compares two branches or two explicit commits.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum CompareKind {
     #[default]
     Branches,

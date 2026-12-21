@@ -55,7 +55,11 @@ fn author(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut Review
     }
 }
 
-fn anchor(state: &ReviewUi<'_>, lines: crate::shell::LineOrigin, end: u32) -> Anchor {
+pub(in crate::ui) fn anchor(
+    state: &ReviewUi<'_>,
+    lines: crate::shell::LineOrigin,
+    end: u32,
+) -> Anchor {
     if lines.is_base() {
         if state.mapped.is_some_and(|m| {
             m.omitted

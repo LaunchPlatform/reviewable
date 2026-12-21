@@ -3,7 +3,7 @@ use super::viewer::{DRAFT_KEY, LineAttachment, comment_text_rows};
 use crate::shell::{ComposerMode, Delivery, ReviewComment, ReviewDraft};
 use egui::{Frame, Key, Modifiers, Ui};
 
-mod saved;
+pub(super) mod saved;
 pub(super) mod thread;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -318,11 +318,10 @@ pub(super) fn composer(
     let focused = ui.is_enabled() && ui.memory(|m| m.has_focus(id));
     let key = |mods, key| focused && ui.input_mut(|i| i.consume_key(mods, key));
     let escape = key(Modifiers::NONE, Key::Escape);
-    let submit = if focused && draft.mode == ComposerMode::Review {
-        take_submission(ui)
-    } else {
-        None
-    };
+    let ask_submit = draft.mode == ComposerMode::Ask && key(Modifiers::COMMAND, Key::Enter);
+    let submit = (focused && draft.mode == ComposerMode::Review)
+        .then(|| take_submission(ui))
+        .flatten();
     let tab = key(Modifiers::SHIFT, Key::Tab) || key(Modifiers::NONE, Key::Tab);
     if tab && !reply && !draft.confirming {
         draft.mode = if draft.mode == ComposerMode::Ask {
@@ -346,7 +345,7 @@ pub(super) fn composer(
         ui.memory_mut(|m| m.request_focus(id));
     }
     let hint = if ask {
-        "Ask AI is coming soon…"
+        "Ask about this code…"
     } else if reply {
         "Reply to this thread…"
     } else {
@@ -380,7 +379,12 @@ pub(super) fn composer(
                     return None;
                 }
                 if ask {
-                    ui.weak("Coming soon · Tab to review");
+                    if super::context::ask(ui, draft, ask_submit.then_some(())) {
+                        if draft.body.is_empty() {
+                            return Some(Action::Discard);
+                        }
+                        draft.mode = ComposerMode::Review;
+                    }
                     return None;
                 }
                 if draft.delivery == Delivery::Unavailable {
@@ -424,7 +428,9 @@ pub(super) fn paint_inline_block(
             .max_rect(rect),
     );
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
-    if key == DRAFT_KEY {
+    if super::context::is_note(key) {
+        super::context::inline(&mut child, key, state);
+    } else if key == DRAFT_KEY {
         thread::annotation(&mut child, |ui| {
             if let Some(draft) = state
                 .draft

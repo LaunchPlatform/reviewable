@@ -11,7 +11,7 @@ use crate::ui::explain::ExplainRepo;
 use crate::ui::explain::ExplainUiState;
 use crate::ui::fixtures;
 
-const GROUP: &str = "Explain";
+const GROUP: &str = "Symbol inspection";
 
 const DIFF: &str = "\
 @@ -1,6 +1,9 @@
@@ -150,7 +150,7 @@ impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(format!("Last event: {}", self.last));
-            if !self.state.open && ui.button("Show explain").clicked() {
+            if !self.state.open && ui.button("Show context").clicked() {
                 self.state.open = true;
             }
         });

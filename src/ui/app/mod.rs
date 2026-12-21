@@ -260,7 +260,7 @@ impl super::ReviewApp {
                     && ui
                         .button("Fullscreen")
                         .on_hover_text(
-                            "Enter Zen Fullscreen — hide the left sidebar and keep Explain next to the code (F)",
+                            "Enter Zen Fullscreen — hide the left sidebar and keep Context next to the code (F)",
                         )
                         .clicked()
                 {
@@ -1280,7 +1280,7 @@ impl super::ReviewApp {
                     editor_symbol.as_deref(),
                     cmds,
                 );
-            } else if ui.button("›").on_hover_text("Show explain").clicked() {
+            } else if ui.button("›").on_hover_text("Show context").clicked() {
                 self.explain_ui.open = true;
             }
         });
@@ -1361,7 +1361,13 @@ impl super::ReviewApp {
                     deletion_popup: &mut self.deletion_popup,
                     review: super::review::ReviewUi {
                         threads: &mut crate::ui::review::Threads::default(),
-                        mapped: None,
+                        mapped: self
+                            .session
+                            .as_ref()
+                            .and_then(|session| match &session.center {
+                                Center::Diff { cache, .. } => Some(&cache.mapped_unified),
+                                _ => None,
+                            }),
                         avatar: &|_| None,
                         comments: &[],
                         draft: &mut self.draft,
@@ -1524,7 +1530,7 @@ impl super::ReviewApp {
                     role: hit.role,
                     explain: hit.explain,
                 });
-            } else {
+            } else if ui.input(|i| i.pointer.primary_clicked()) {
                 cmds.push(Cmd::Focus {
                     name: hit.name.clone(),
                     file: hit.file.clone(),
@@ -1781,14 +1787,14 @@ impl super::ReviewApp {
         }
         let (scroll, pulse) = self.prepare_frame_jump(ui.ctx());
         let zen_fullscreen = self.is_zen_fullscreen();
-        if !zen_fullscreen {
+        if !zen_fullscreen && !self.explain_ui.expanded {
             egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &mut cmds));
         }
         let ask = self
             .session
             .as_ref()
             .is_some_and(|session| session.trust == crate::analysis::TrustChoice::Ask);
-        if ask && !zen_fullscreen {
+        if ask && !zen_fullscreen && !self.explain_ui.expanded {
             let package = self
                 .session
                 .as_ref()
@@ -1801,7 +1807,7 @@ impl super::ReviewApp {
                 super::trust::TrustBannerEvent::None => {}
             });
         }
-        if !zen_fullscreen {
+        if !zen_fullscreen && !self.explain_ui.expanded {
             self.paint_status_bar(ui, &mut cmds);
         }
         let area = ui.available_rect_before_wrap();
@@ -1815,7 +1821,9 @@ impl super::ReviewApp {
             .draft
             .as_ref()
             .is_some_and(|draft| draft.source == crate::shell::DraftSource::Zen);
+        self.prepare_context(ui.ctx());
         let hit = self.paint_columns(ui, area, scroll, pulse, open_path.as_deref(), &mut cmds);
+        self.finish_context(ui.ctx());
         self.finish_frame_interactions(ui, hit.as_ref(), open_path.as_deref(), &mut cmds);
         if zen_fullscreen {
             let anchor = self.zen_fullscreen_anchor(area);
@@ -1870,6 +1878,7 @@ impl super::ReviewApp {
 
 impl eframe::App for super::ReviewApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        super::context::poll(ctx);
         self.github.sync_pages(&self.tabs);
         self.github.poll(ctx);
         self.poll_background(ctx);

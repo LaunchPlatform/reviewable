@@ -3625,7 +3625,7 @@ mod tests {
             "Explain keeps its width, divider at {explain_x}"
         );
         assert!(
-            full_text.iter().any(|text| text == "Explain"),
+            full_text.iter().any(|text| text == "Context"),
             "Explain column is painted in Zen Fullscreen, got {full_text:?}"
         );
         // The exit pill is hidden on its sizing pass. The next frame places it.
@@ -3639,7 +3639,7 @@ mod tests {
             .expect("Zen Fullscreen exit pill is painted");
         let explain_label = rects
             .iter()
-            .find(|(text, _)| text == "Explain")
+            .find(|(text, _)| text == "Context")
             .map(|(_, rect)| *rect)
             .expect("Explain title is painted");
         assert_exit_pill_sits_in_the_code_corner(chip, explain_label, explain_x, screen);
@@ -3801,7 +3801,7 @@ mod tests {
             "Zen Fullscreen should keep the diff rows, got {full:?}"
         );
         assert!(
-            full.iter().any(|text| text == "Explain"),
+            full.iter().any(|text| text == "Context"),
             "Zen Fullscreen should keep the explain column, got {full:?}"
         );
         let full_viewport = app.code.viewport.expect("Zen Fullscreen paints the code");
