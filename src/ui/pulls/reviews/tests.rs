@@ -194,6 +194,51 @@ fn changed_head_or_pending_batch_prevents_verdict() {
 }
 
 #[test]
+fn attribution_is_optional_per_review_and_never_counts_as_feedback() {
+    let mut state = State::sample();
+    let ctx = egui::Context::default();
+    let root = std::path::Path::new(".");
+    let review = |s: &State| s.details.as_ref().unwrap().review.can_submit();
+    assert!(!review(&state));
+    state.handle(Event::SetVerdict(Verdict::RequestChanges), &ctx, root);
+    assert!(!review(&state));
+    state.handle(Event::SetVerdict(Verdict::Comment), &ctx, root);
+    state.handle(Event::Summary("Looks good".into()), &ctx, root);
+    let body = |s: &State| s.submission_body(&s.details.as_ref().unwrap().review);
+    state.handle(Event::SetAttribution(false), &ctx, root);
+    assert_eq!(body(&state), "Looks good");
+    state.sync_pull_settings(&crate::settings::UserSettings {
+        review_attribution: crate::settings::ReviewAttribution::Omit,
+        ..Default::default()
+    });
+    state.handle(Event::SetAttribution(true), &ctx, root);
+    assert!(body(&state).starts_with("Looks good\n\n---\n\nReviewed with"));
+    assert_eq!(state.submission_body(&super::Review::default()), "");
+}
+
+#[test]
+fn a_replaced_pending_review_does_not_inherit_a_one_time_opt_in() {
+    let mut state = State::sample();
+    state.sync_pull_settings(&crate::settings::UserSettings {
+        review_attribution: crate::settings::ReviewAttribution::Omit,
+        ..Default::default()
+    });
+    let mut old = super::Review {
+        id: Some("old".into()),
+        attribution: Some(true),
+        ..Default::default()
+    };
+    for id in [None, Some("replacement".into())] {
+        let mut next = super::Review {
+            id,
+            ..Default::default()
+        };
+        next.restore_edits(&mut old);
+        assert!(!state.includes_attribution(&next));
+    }
+}
+
+#[test]
 fn failed_verdict_preserves_content_for_retry_then_refreshes() {
     let (api, calls) = fixture(vec![
         snapshot(&[pending()]),
@@ -236,7 +281,7 @@ fn failed_verdict_preserves_content_for_retry_then_refreshes() {
     assert_eq!(calls.len(), 5);
     assert_eq!(
         calls[3].1["variables"]["input"],
-        json!({"pullRequestReviewId":"pending","body":"needs work","event":"REQUEST_CHANGES"})
+        json!({"pullRequestReviewId":"pending","body":"needs work\n\n---\n\nReviewed with [Reviewable](https://github.com/LaunchPlatform/reviewable)","event":"REQUEST_CHANGES"})
     );
 }
 
@@ -290,6 +335,10 @@ fn saved_verdict_with_failed_refresh_disables_resubmission() {
     state.handle(Event::SubmitReview, &ctx, root);
     wait(&mut state);
     assert!(state.details.as_ref().unwrap().review.stale);
+    assert_eq!(
+        calls.lock().unwrap()[1].1["variables"]["input"]["body"],
+        "Reviewed with [Reviewable](https://github.com/LaunchPlatform/reviewable)"
+    );
     state.handle(Event::SetVerdict(Verdict::Approve), &ctx, root);
     state.handle(Event::SubmitReview, &ctx, root);
     assert!(!state.writing);
@@ -500,6 +549,7 @@ fn deleting_then_editing_a_pending_comment_preserves_the_review() {
     let ctx = egui::Context::default();
     let root = std::path::Path::new(".");
     state.handle(Event::Summary("keep me".into()), &ctx, root);
+    state.handle(Event::SetAttribution(false), &ctx, root);
     state.handle(Event::EditPending(1, "no permission".into()), &ctx, root);
     assert!(!state.writing);
     state.handle(Event::DeletePending(0), &ctx, root);
@@ -523,6 +573,7 @@ fn deleting_then_editing_a_pending_comment_preserves_the_review() {
     assert_eq!(review.comments[0].body, "revised");
     assert_eq!(review.snapshot.comments[0].1, "revised");
     assert_eq!(review.summary, "keep me");
+    assert_eq!(review.attribution, Some(false));
 }
 
 #[test]

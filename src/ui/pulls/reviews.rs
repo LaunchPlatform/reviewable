@@ -47,6 +47,7 @@ pub(super) struct Review {
     pub comments: Vec<PendingComment>,
     pub verdict: Verdict,
     pub summary: String,
+    pub attribution: Option<bool>,
     pub edited: bool,
     pub error: Option<String>,
 }
@@ -183,6 +184,10 @@ impl Review {
             if let Some(error) = previous.errors.remove(&comment.id) {
                 self.errors.insert(comment.id.clone(), error);
             }
+        }
+        // Adding the first pending comment gives the current draft its first ID.
+        if previous.id.is_none() || previous.id == self.id {
+            self.attribution = previous.attribution;
         }
         self.error = previous.error.take();
     }
@@ -835,6 +840,27 @@ impl State {
         Ok(Action::Line(draft, reply))
     }
 
+    pub(super) fn includes_attribution(&self, review: &Review) -> bool {
+        review
+            .attribution
+            .unwrap_or(self.review_attribution == crate::settings::ReviewAttribution::Include)
+    }
+
+    fn submission_body(&self, review: &Review) -> String {
+        const FOOTER: &str = concat!(
+            "Reviewed with [Reviewable](",
+            env!("CARGO_PKG_REPOSITORY"),
+            ")"
+        );
+        if !self.includes_attribution(review) {
+            return review.summary.clone();
+        }
+        if review.summary.trim().is_empty() {
+            return FOOTER.to_owned();
+        }
+        format!("{}\n\n---\n\n{FOOTER}", review.summary)
+    }
+
     pub(super) fn send_review(&mut self, ctx: &egui::Context, event: &super::Event) {
         let Some(pull) = self.current() else { return };
         let Some(details) = self.details.as_ref() else {
@@ -860,7 +886,7 @@ impl State {
             }
             super::Event::SubmitReview if review.can_submit() => (
                 Kind::Verdict,
-                Action::Submit(review.verdict, review.summary.clone()),
+                Action::Submit(review.verdict, self.submission_body(review)),
             ),
             super::Event::ToggleThread(index)
                 if self.commit.is_none() && self.browser.target.is_none() =>

@@ -195,6 +195,7 @@ pub(super) enum Event {
     DeletePending(usize),
     SetVerdict(reviews::Verdict),
     Summary(String),
+    SetAttribution(bool),
     SubmitReview,
     ReloadReview,
     Close,
@@ -270,6 +271,7 @@ pub(super) struct State {
     review_stage: reviews::Stage,
     confirm: bool,
     file_comments: file_comment::Policy,
+    review_attribution: crate::settings::ReviewAttribution,
     defaults: MergeDefaults,
     pub(super) checkout: Option<Checkout>,
     pub(super) refreshed_branches: Option<crate::git::BranchCatalog>,
@@ -1159,7 +1161,9 @@ impl State {
             return true;
         }
         match event {
-            Event::Summary(_) | Event::SetVerdict(_) => self.sending(Kind::Verdict),
+            Event::Summary(_) | Event::SetVerdict(_) | Event::SetAttribution(_) => {
+                self.sending(Kind::Verdict)
+            }
             Event::Comment | Event::Edit(_) => self.sending(Kind::Discussion),
             Event::SubmitReview => self.batch_busy(),
             Event::SendLine
@@ -1230,6 +1234,7 @@ impl State {
     }
 
     pub(super) fn sync_pull_settings(&mut self, settings: &crate::settings::UserSettings) {
+        self.review_attribution = settings.review_attribution;
         self.file_comments = if settings.review_file_comments {
             file_comment::Policy::Quote
         } else {
@@ -1396,6 +1401,10 @@ impl State {
         };
         let review = &mut details.review;
         match event {
+            Event::SetAttribution(include) => {
+                review.attribution = Some(include);
+                return;
+            }
             Event::Summary(text) => review.summary = text,
             Event::SetVerdict(choice) => review.verdict = choice,
             _ => return,
@@ -1514,7 +1523,9 @@ impl State {
             | Event::DeletePending(_)
             | Event::DeleteInline(_)
             | Event::ToggleThread(_) => self.send_review(ctx, &event),
-            Event::Summary(_) | Event::SetVerdict(_) => self.edit_review(event),
+            Event::Summary(_) | Event::SetVerdict(_) | Event::SetAttribution(_) => {
+                self.edit_review(event);
+            }
             Event::AllowRepoImages
             | Event::LeaveReview
             | Event::Connect
@@ -1716,6 +1727,28 @@ impl State {
             ..Pull::default()
         })
         .collect();
+        state
+    }
+
+    #[cfg(feature = "storybook")]
+    pub(super) fn approval_sample() -> Self {
+        let mut state = Self::sample();
+        state.tab = Tab::Review;
+        if let Some(d) = &mut state.details {
+            d.review.verdict = reviews::Verdict::Approve;
+            d.review.summary = "Looks good. Thanks for covering Shift+Tab in the tests.".into();
+        }
+        state
+    }
+
+    #[cfg(feature = "storybook")]
+    pub(super) fn own_review_sample() -> Self {
+        let mut state = Self::sample();
+        state.tab = Tab::Review;
+        if let Some(d) = &mut state.details {
+            d.review.own_pr = true;
+            d.review.summary = "I added a test for Shift+Tab and updated the shortcut list.".into();
+        }
         state
     }
 

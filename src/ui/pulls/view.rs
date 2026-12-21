@@ -1220,6 +1220,54 @@ fn review_page(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option
     }
 }
 
+fn review_summary(
+    ui: &mut Ui,
+    s: &State,
+    review: &super::reviews::Review,
+    event: &mut Option<Event>,
+) {
+    let mut field = Frame::new()
+        .fill(ui.visuals().text_edit_bg_color())
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .corner_radius(6)
+        .inner_margin(8)
+        .begin(ui);
+    {
+        let ui = &mut field.content_ui;
+        let mut summary = review.summary.clone();
+        let editor = egui::TextEdit::multiline(&mut summary)
+            .id_salt(("verdict-body", s.number()))
+            .frame(Frame::NONE)
+            .desired_rows(3)
+            .desired_width(f32::INFINITY)
+            .hint_text("Leave a review summary…");
+        let input = ScrollArea::vertical()
+            .id_salt(("verdict-scroll", s.number()))
+            .max_height(120.)
+            .show(ui, |ui| ui.add(editor))
+            .inner;
+        if input.changed() {
+            *event = Some(Event::Summary(summary));
+        }
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            let mut include = s.includes_attribution(review);
+            if ui
+                .checkbox(&mut include, "Reviewed with")
+                .on_hover_text("Include a link to Reviewable in this review to help more people discover the app! You can change the default in Settings → Pull requests.")
+                .changed()
+            {
+                *event = Some(Event::SetAttribution(include));
+            }
+            ui.hyperlink_to("Reviewable", env!("CARGO_PKG_REPOSITORY"));
+        });
+        if input.has_focus() {
+            field.frame.stroke = ui.visuals().selection.stroke;
+        }
+    }
+    field.end(ui);
+}
+
 fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) {
     use super::reviews::{Kind, Verdict};
     let review = &d.review;
@@ -1236,39 +1284,59 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
         });
         pending_comments(ui, s, review, event);
         ui.add_enabled_ui(!sending, |ui| {
-            let mut summary = review.summary.clone();
-            if ui
-                .add(
-                    egui::TextEdit::multiline(&mut summary)
-                        .id_salt(("verdict-body", s.number()))
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Leave a review summary…"),
-                )
-                .changed()
-            {
-                *event = Some(Event::Summary(summary));
-            }
+            review_summary(ui, s, review, event);
+            ui.add_space(4.);
             ui.horizontal_wrapped(|ui| {
-                for (choice, label) in [
-                    (Verdict::Comment, "Comment"),
-                    (Verdict::Approve, "Approve"),
-                    (Verdict::RequestChanges, "Request changes"),
+                ui.spacing_mut().item_spacing = egui::vec2(18., 12.);
+                ui.strong("Review type");
+                for (choice, label, icon, color) in [
+                    (
+                        Verdict::Comment,
+                        "Comment",
+                        "chat-circle",
+                        ui.visuals().hyperlink_color,
+                    ),
+                    (
+                        Verdict::Approve,
+                        "Approve",
+                        "check-circle",
+                        sidebar::added_count_color(ui),
+                    ),
+                    (
+                        Verdict::RequestChanges,
+                        "Request changes",
+                        "pencil-simple",
+                        ui.visuals().warn_fg_color,
+                    ),
                 ] {
-                    if review.own_pr && choice != Verdict::Comment {
-                        continue;
+                    let enabled = !review.own_pr || choice == Verdict::Comment;
+                    let label = kit::phosphor_icon(icon).map_or_else(
+                        || egui::WidgetText::from(label),
+                        |(glyph, font)| kit::icon_label(ui, glyph, font, color, label).into(),
+                    );
+                    let selected = review.verdict == choice;
+                    let background = ui.painter().add(egui::Shape::Noop);
+                    let option = ui.add_enabled(enabled, egui::RadioButton::new(selected, label));
+                    if selected {
+                        ui.painter().set(
+                            background,
+                            egui::epaint::RectShape::new(
+                                option.rect.expand2(egui::vec2(6., 3.)),
+                                6.,
+                                color.gamma_multiply(0.14),
+                                (1., color.gamma_multiply(0.65)),
+                                egui::StrokeKind::Inside,
+                            ),
+                        );
                     }
-                    if ui
-                        .selectable_label(review.verdict == choice, label)
-                        .clicked()
-                    {
+                    if option.clicked() {
                         *event = Some(Event::SetVerdict(choice));
                     }
                 }
             });
         });
         if review.own_pr {
-            ui.weak("You can only leave a comment on your own pull request.");
+            ui.weak("GitHub only allows comments on your own pull request.");
         }
         if let Some(message) = &review.error {
             ui.colored_label(ui.visuals().error_fg_color, message);
@@ -3099,6 +3167,50 @@ mod tests {
         assert!(view.split);
         assert_eq!(view.path, "src/nav.rs");
         assert_eq!((view.highlight_side, view.line), (Some(0), 1));
+    }
+
+    #[test]
+    fn review_footer_is_inside_the_summary_field() {
+        use egui::Shape;
+        let mut state = State::sample();
+        state.tab = super::Tab::Review;
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let fill = egui::Color32::from_rgb(21, 43, 65);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.visuals_mut().text_edit_bg_color = Some(fill);
+            page(ui, &state);
+        });
+        output.textures_delta.clear();
+        let center = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.rect.center().to_vec2())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let summary = center("Leave a review summary…");
+        let footer = center("Reviewed with");
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Rect(r) if r.fill == fill && r.rect.contains(summary) && r.rect.contains(footer)
+        )), "the summary and footer must share one input background");
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn review_footer_can_be_disabled_below_a_long_summary() {
+        let mut state = State::sample();
+        state.details.as_mut().unwrap().review.summary = "Feedback\n".repeat(100);
+        state.tab = super::Tab::Review;
+        assert_eq!(
+            click_text(|ui| page(ui, &state), "Reviewed with"),
+            super::Event::SetAttribution(false)
+        );
     }
 
     #[test]
