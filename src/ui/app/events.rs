@@ -170,10 +170,11 @@ pub(in crate::ui) fn folder_picker(
 }
 
 /// Draws the bottom-bar version button and returns [`Cmd::ToggleAbout`] when clicked.
-pub(in crate::ui) fn version_badge(ui: &mut egui::Ui) -> Option<Cmd> {
+pub(in crate::ui) fn version_badge(ui: &mut egui::Ui, preview: Option<&str>) -> Option<Cmd> {
     let props = AboutProps::current();
-    (crate::ui::about::show_version_button(ui, props.version) == Some(VersionBadgeEvent::Clicked))
-        .then_some(Cmd::ToggleAbout)
+    (crate::ui::about::show_version_button(ui, props.version, preview)
+        == Some(VersionBadgeEvent::Clicked))
+    .then_some(Cmd::ToggleAbout)
 }
 
 /// Draws the "About Reviewable" dialog window.

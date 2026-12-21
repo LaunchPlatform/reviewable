@@ -1,2 +1,7 @@
 [alias]
-fast = ["run", "--profile", "fast", "--bin", "reviewable", "--"]
+fast = [
+    "run", "--profile", "fast", "--bin", "reviewable",
+    "--config", "env.REVIEWABLE_FAST='1'",
+    "--config", "target.x86_64-pc-windows-msvc.linker='rust-lld.exe'",
+    "--",
+]

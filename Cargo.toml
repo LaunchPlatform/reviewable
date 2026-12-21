@@ -13,8 +13,8 @@ description = "Desktop prototype for reading a local Git diff and the structure 
 resolver = "3"
 members = [".", "reviewable-model"]
 
-# Keep dev's incremental builds and assertions, but skip debug symbols and
-# the cost of producing a PDB on Windows MSVC.
+# Keep dev's incremental builds and assertions, but skip Rust debug info.
+# The Windows linker can still produce a PDB.
 [profile.fast]
 inherits = "dev"
 debug = false

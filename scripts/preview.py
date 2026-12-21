@@ -1,0 +1,276 @@
+"""Preview a trusted GitHub PR head or branch in the local Reviewable checkout."""
+import argparse
+import ctypes
+from ctypes import wintypes
+import msvcrt
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+import tomllib
+import uuid
+import psutil
+
+ROOT = (Path(__file__).resolve().parent if Path(__file__).name == ".reviewable-preview.py"
+        else Path.cwd().resolve())
+GIT = "git"
+CARGO = "cargo"
+
+
+def install():
+    """Keep both files in this checkout even when switching to an older PR."""
+    shim = ROOT / "preview.cmd"
+    script = ROOT / ".reviewable-preview.py"
+    command = '@echo off\npython -I "%~dp0.reviewable-preview.py" %*\n'
+    if shim.exists() and shim.read_text() != command:
+        sys.exit("Refusing to replace an existing preview.cmd")
+    if script.exists() and not script.read_bytes().startswith(b'"""Preview a trusted GitHub'):
+        sys.exit("Refusing to replace an existing .reviewable-preview.py")
+    if git("ls-files", "--", shim.name, script.name):
+        sys.exit("Cannot install over tracked files.")
+    exclude = Path(git("rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    with exclude.open("a+b") as file:
+        file.seek(0)
+        lines = file.read().splitlines()
+        for name in (b"/preview.cmd", b"/.reviewable-preview.py"):
+            if name not in lines:
+                file.write(b"\n" + name + b"\n")
+    script.write_bytes(Path(__file__).read_bytes())
+    shim.write_text(command)
+    print("Installed .\\preview.cmd in", ROOT)
+
+
+def git(*args, capture=True):
+    result = subprocess.run([GIT, *args], cwd=ROOT, check=True,
+                            stdout=subprocess.PIPE if capture else None)
+    if capture:
+        return result.stdout.decode("utf-8", errors="replace").strip()
+
+
+def check_state(gitdir):
+    for state in ("rebase-apply", "rebase-merge", "sequencer", "MERGE_HEAD",
+                  "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_START", "index.lock"):
+        if (gitdir / state).exists():
+            sys.exit(f"Finish the Git operation first ({state}).")
+    if git("ls-files", "--unmerged"):
+        sys.exit("Resolve the unmerged files first.")
+
+
+def dirty():
+    return bool(git("status", "--porcelain=v1", "--untracked-files=all",
+                    "--ignore-submodules=none"))
+
+
+def identity(target, commit, remote):
+    parts = []
+    branch = target
+    if target.isascii() and target.isdecimal():
+        parts.append(f"PR #{target}")
+        # Fork PRs or multiple matching branches have no unambiguous local name.
+        branch = ""
+        try:
+            refs = git("ls-remote", "--heads", remote)
+            names = [line.split("refs/heads/", 1)[1] for line in refs.splitlines()
+                     if line.startswith(commit + "\trefs/heads/")]
+            if len(names) == 1:
+                branch = names[0]
+        except subprocess.CalledProcessError:
+            pass
+    if branch:
+        parts.append(branch if len(branch) <= 26 else branch[:9] + "…" + branch[-16:])
+    parts.append(commit[:8])
+    return " · ".join(parts)
+
+
+def legacy_badge(hwnd, label, cargo):
+    """Attach a click-through badge to an older build's client area."""
+    import tkinter as tk
+
+    user = ctypes.windll.user32
+    user.SetProcessDPIAware()
+    badge = tk.Tk()
+    badge.withdraw()
+    badge.overrideredirect(True)
+    tk.Label(badge, text="PREVIEW  " + label, font=("Segoe UI", 10, "bold"),
+             bg="#ffbf2f", fg="black", padx=7, pady=2).pack()
+    badge.update_idletasks()
+    window = user.GetParent(badge.winfo_id())
+    # GWLP_HWNDPARENT sets the owner. The badge follows the app in the Z order.
+    user.SetWindowLongPtrW(window, -8, hwnd)
+    # WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT
+    user.SetWindowLongW(window, -20, user.GetWindowLongW(window, -20) | 0x08080020)
+    user.SetLayeredWindowAttributes(window, 0, 255, 2)
+    badge.deiconify()
+    width, height = badge.winfo_reqwidth(), badge.winfo_reqheight()
+    rect = wintypes.RECT()
+    point = wintypes.POINT()
+    try:
+        while cargo.poll() is None and user.GetClientRect(hwnd, ctypes.byref(rect)):
+            if user.IsIconic(hwnd) or not user.IsWindowVisible(hwnd):
+                user.ShowWindow(window, 0)
+            else:
+                point.x, point.y = rect.right - width - 5, rect.bottom - height - 3
+                user.ClientToScreen(hwnd, ctypes.byref(point))
+                user.SetWindowPos(window, 0, point.x, point.y, width, height, 0x0054)
+            badge.update()
+            time.sleep(0.08)
+    finally:
+        badge.destroy()
+
+
+def label_window(cargo, label):
+    """Older commits have no preview badge. Label only this Cargo child's window."""
+    user = ctypes.windll.user32
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
+        wintypes.LPCWSTR, wintypes.UINT, wintypes.UINT, ctypes.c_void_p]
+    title = "PREVIEW  " + label + "  —  Reviewable"
+    root = psutil.Process(cargo.pid)
+    found = []
+    while cargo.poll() is None:
+        children = set()
+        for child in root.children(recursive=True):
+            try:
+                if child.name().lower() == "reviewable.exe":
+                    children.add(child.pid)
+            except psutil.NoSuchProcess:
+                continue
+        if children:
+            @callback
+            def visit(hwnd, _):
+                pid = wintypes.DWORD()
+                user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                if pid.value in children and user.IsWindowVisible(hwnd):
+                    text = ctypes.create_unicode_buffer(256)
+                    user.GetWindowTextW(hwnd, text, 256)
+                    if text.value == "Reviewable":
+                        if user.SendMessageTimeoutW(hwnd, 12, 0, title, 2, 1000, None):
+                            found.append(hwnd)
+                            return False
+                return True
+            user.EnumWindows(visit, 0)
+            if found:
+                native = ROOT / "src/ui/app/mod.rs"
+                if not native.exists() or b'REVIEWABLE_PREVIEW' not in native.read_bytes():
+                    legacy_badge(found[0], label, cargo)
+                return
+        time.sleep(0.25)
+
+
+def launch(label):
+    env = {**os.environ, "REVIEWABLE_PREVIEW": label}
+    print("PREVIEW  " + label, flush=True)
+    config = ROOT / ".cargo/config.toml"
+    aliases = tomllib.loads(config.read_text(encoding="utf-8")).get("alias", {}) if config.exists() else {}
+    command = [CARGO, "fast", "."]
+    if "fast" not in aliases:
+        # Commits predating the alias can reuse the same fast target directory.
+        command = [CARGO, "run", "--profile", "fast", "--bin", "reviewable",
+                   "--config", "profile.fast.inherits='dev'", "--config", "profile.fast.debug=false",
+                   "--config", "target.x86_64-pc-windows-msvc.linker='rust-lld.exe'", "--", "."]
+    with subprocess.Popen(command, cwd=ROOT, env=env) as cargo:
+        try:
+            label_window(cargo, label)
+        except (psutil.Error, OSError) as error:
+            print(f"Window title unavailable: {error}", file=sys.stderr)
+        return cargo.wait()
+
+
+def switch(target, gitdir):
+    check_state(gitdir)
+    old = git("rev-parse", "--verify", "HEAD")
+    branch = git("branch", "--show-current")
+    state = gitdir / "preview-target"
+    previous = ""
+    saved = ""
+    if state.is_file():
+        previous, _, saved = state.read_text(encoding="utf-8").partition(" ")
+    if target is None:
+        if branch:
+            target = branch
+        elif old == previous and saved:
+            target = saved
+        else:
+            sys.exit("Detached HEAD with no matching preview. Specify a PR or branch.")
+    remote = "github.com" if "github.com" in git("remote").splitlines() else "origin"
+    if re.fullmatch("[0-9]+", target):
+        if target.startswith("0"):
+            sys.exit("Use a positive PR number without leading zeros.")
+        source = f"refs/pull/{target}/head"
+    else:
+        source = f"refs/heads/{target}"
+        if target.startswith("-") or target == "HEAD":
+            sys.exit("Expected a branch name or PR number.")
+        git("check-ref-format", source)
+    temp = "refs/preview-fetch/" + uuid.uuid4().hex
+    print(f"Fetching {remote} {source} …", flush=True)
+    git("fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head",
+        "--refmap=", remote, f"{source}:{temp}", capture=False)
+    try:
+        commit = git("rev-parse", "--verify", temp + "^{commit}")
+        check_state(gitdir)
+        if old != git("rev-parse", "HEAD") or branch != git("branch", "--show-current"):
+            sys.exit("Checkout changed while fetching. Retry preview.")
+        if dirty():
+            message = f"preview {target} from {branch or old[:12]} at {old[:12]}"
+            git("stash", "push", "--include-untracked", "--message", message, capture=False)
+            stash = git("rev-parse", "refs/stash")
+            print(f"Saved work. After returning to {branch or old}, run "
+                  f"git stash apply --index {stash}", flush=True)
+            if dirty():
+                sys.exit("Changes remain after stashing. Stopping before checkout.")
+        if not branch and old not in (commit, previous) and not git("for-each-ref", "--count=1",
+                "--contains", old, "--format=%(refname)", "refs/heads", "refs/remotes"):
+            if git("rev-list", "--max-count=1", old, "--not", commit):
+                backup = "preview-saved/" + old
+                if not git("branch", "--list", backup):
+                    git("branch", backup, old)
+                    print(f"Preserved detached commit on {backup}", flush=True)
+        git("checkout", "--detach", "--no-overwrite-ignore", commit, capture=False)
+        if git("rev-parse", "HEAD") != commit or dirty():
+            sys.exit("Checkout changed. Stopping before launch.")
+        state.write_text(f"{commit} {target}", encoding="utf-8")
+        print(f"Previewing {target} at {commit[:12]} in {ROOT}", flush=True)
+        label = identity(target, commit, remote)
+        if git("rev-parse", "HEAD") != commit or dirty():
+            sys.exit("Checkout changed while resolving preview details.")
+        return label
+    finally:
+        git("update-ref", "-d", temp)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="preview", description=__doc__,
+        epilog="Stashes staged, unstaged and untracked work, checks out the exact "
+               "commit detached, then runs cargo fast . Only preview trusted code.")
+    parser.add_argument("--install", action="store_true", help="install in the current checkout")
+    parser.add_argument("target", nargs="?", metavar="PR_NUMBER_OR_BRANCH",
+                        help="defaults to the current branch or last detached preview")
+    args = parser.parse_args()
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"):
+        os.environ.pop(key, None)
+    if Path(git("rev-parse", "--show-toplevel")).resolve() != ROOT.resolve():
+        sys.exit("Expected the Reviewable checkout.")
+    if args.install:
+        return install()
+    gitdir = Path(git("rev-parse", "--absolute-git-dir"))
+    with (gitdir / "preview.lock").open("a+b") as lock:
+        lock.seek(0)
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            sys.exit("Another preview is active. Close it first.")
+        return launch(switch(args.target, gitdir))
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except subprocess.CalledProcessError as error:
+        sys.exit(f"Git failed ({error.cmd[1]}). Check git status and git stash list.")
+    except OSError as error:
+        sys.exit(str(error))

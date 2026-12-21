@@ -83,14 +83,24 @@ pub(in crate::ui) fn version_label(version: &str) -> String {
     format!("v{version}")
 }
 
-/// Draws the subtle clickable version number for the rightmost side of the status bar.
+/// Shows the current version or a high-contrast preview badge at the right edge.
 pub(in crate::ui) fn show_version_button(
     ui: &mut egui::Ui,
     version: &str,
+    preview: Option<&str>,
 ) -> Option<VersionBadgeEvent> {
-    let label = version_label(version);
+    let button = if let Some(identity) = preview {
+        let label = egui::RichText::new(format!("PREVIEW  {identity}"))
+            .strong()
+            .color(egui::Color32::BLACK);
+        egui::Button::new(label)
+            .fill(egui::Color32::from_rgb(255, 191, 47))
+            .stroke(egui::Stroke::NONE)
+    } else {
+        egui::Button::new(version_label(version)).frame_when_inactive(false)
+    };
     let response = ui
-        .add(egui::Button::new(label).frame_when_inactive(false))
+        .add(button)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("About Reviewable");
     response.clicked().then_some(VersionBadgeEvent::Clicked)

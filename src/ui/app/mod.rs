@@ -105,6 +105,9 @@ impl super::ReviewApp {
             let _ = repaint_lock.set(ctx);
         }
         let mut app = Self {
+            preview: std::env::var("REVIEWABLE_PREVIEW")
+                .ok()
+                .filter(|label| !label.trim().is_empty() && !label.contains(char::is_control)),
             path_input,
             session: None,
             error: None,
@@ -488,7 +491,7 @@ impl super::ReviewApp {
                 cmd
             },
             |ui| {
-                if let Some(cmd) = events::version_badge(ui) {
+                if let Some(cmd) = events::version_badge(ui, self.preview.as_deref()) {
                     right_cmds.push(cmd);
                 }
                 if let Some(cmd) = events::github_badge(ui, &self.github.view) {
@@ -2491,6 +2494,20 @@ mod status_bar_about_tests {
         assert!(texts.iter().any(|(t, r)| t == &logo
             && r.right() <= handle.left()
             && (r.center().y - handle.center().y).abs() < 5.));
+    }
+
+    #[test]
+    fn preview_identity_stays_visible_when_the_status_message_is_long() {
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        app.preview = Some("PR #123 · feature · abc1234".to_owned());
+        app.error = Some("Repository error: ".repeat(12));
+        let texts = run_frame(&ctx, &mut app, 0.0, Vec::new());
+        let (_, rect) = texts
+            .iter()
+            .find(|(text, _)| text == "PREVIEW  PR #123 · feature · abc1234")
+            .expect("the preview replaces the ordinary version badge");
+        assert!(rect.left() >= 0.0 && rect.right() <= WIDTH);
     }
 
     #[test]
