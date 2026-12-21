@@ -161,9 +161,15 @@ fn query(
     let uri = file_uri(&root.join(&req.file)).ok()?;
     let params =
         json!({"textDocument":{"uri":uri},"position":{"line":req.line,"character":req.column}});
-    let read = |conn: &mut Conn| {
+    let mut unknown = false;
+    let mut read = |conn: &mut Conn| {
         let response = ask(conn, req, "textDocument/hover", &params)?;
         let contents = response.pointer("/result/contents")?;
+        unknown = contents["value"].as_str().is_some_and(|text| {
+            text.split("\n---")
+                .next()
+                .is_some_and(|header| header.contains("{unknown}"))
+        });
         Some((
             signature(contents)?,
             contents["value"].as_str().and_then(module_path),
@@ -173,7 +179,7 @@ fn query(
     // drain() returns after a single quiet poll, so use an explicit deadline.
     // Do not retry a full timeout or hold up a newer hover.
     let started = std::time::Instant::now();
-    let (text, module) = read(conn).or_else(|| {
+    let resolved = read(conn).or_else(|| {
         if started.elapsed() >= Duration::from_secs(30) {
             return None;
         }
@@ -184,7 +190,21 @@ fn query(
             }
         }
         read(conn)
-    })?;
+    });
+    let Some((text, module)) = resolved else {
+        if !unknown {
+            return None;
+        }
+        let reply = ask(conn, req, "textDocument/definition", &params)?;
+        let text = sources.declared(root, &reply["result"], &req.cancel)?;
+        // The annotation is exact source text, not an inferred concrete
+        // type. Keep it distinct and do not synthesize clickable targets.
+        return Some(Info {
+            text,
+            module: Some("Declared type".into()),
+            ..Info::default()
+        });
+    };
     let tokens = crate::highlight::highlight_source("hover.rs", &text)
         .and_then(|mut h| h.lines.pop())
         .unwrap_or_default();
@@ -273,6 +293,22 @@ fn signature(contents: &Value) -> Option<String> {
         }
         header.lines().next()?
     };
+    // Rust-analyzer expands fields below a nominal type's declaration.
+    // Keep the complete header when only the body failed to resolve.
+    if let Some((first, fields)) = code.split_once('\n')
+        && fields.contains("{unknown}")
+        && fields.trim_end().ends_with('}')
+        && let Some(header) = first.trim_end().strip_suffix(" {")
+        && header
+            .split_whitespace()
+            .any(|word| matches!(word, "struct" | "enum" | "union"))
+    {
+        return compact(header);
+    }
+    compact(code)
+}
+
+fn compact(code: &str) -> Option<String> {
     let mut result = code.lines().map(str::trim).collect::<Vec<_>>().join(" ");
     if result.is_empty() || result.contains("{unknown}") {
         return None;
@@ -332,6 +368,17 @@ mod tests {
             signature(&json!("é".repeat(300))).unwrap().chars().count(),
             181
         );
+    }
+
+    #[test]
+    fn unknown_fields_keep_the_enclosing_declaration() {
+        let response = json!({"kind":"markdown","value":"```rust\napp::toolbar\n```\n\n```rust\npub(super) struct Props<T> {\n    pub token: {unknown},\n    pub offer: T,\n}\n```"});
+        assert_eq!(
+            signature(&response).as_deref(),
+            Some("pub(super) struct Props<T>")
+        );
+        let unknown_header = json!({"kind":"markdown","value":"```rust\nstruct Props<T = {unknown}> {\n    token: T,\n}\n```"});
+        assert!(signature(&unknown_header).is_none());
     }
 
     #[test]
