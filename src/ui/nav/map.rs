@@ -644,7 +644,7 @@ fn paint_center_wheel_card(
     };
 
     // Use the existing bottom inset so the wheel and its click targets never move.
-    if let Some(progress) = model.list_progress {
+    if let Some(progress) = animated_list_progress(ui, model) {
         let track = egui::Rect::from_center_size(
             egui::pos2(rect.center().x, rect.bottom() - 5.0),
             egui::vec2(rect.width() - 28.0, 3.0),
@@ -660,6 +660,25 @@ fn paint_center_wheel_card(
         egui::pos2(rect.right() - 8.0, rect.bottom() - 8.0),
     );
     paint_rolling_wheel(ui, wheel_rect, model, &card_palette, events);
+}
+
+/// Interpolate only within a visible list. A new card starts at its own position.
+fn animated_list_progress(ui: &egui::Ui, model: &NavMapModel<'_>) -> Option<f32> {
+    let target = model.list_progress?;
+    let id = ui.make_persistent_id("zen-list-progress");
+    let frame = ui.ctx().cumulative_frame_nr();
+    let continuous = ui.data_mut(|data| {
+        let last = data.get_temp_mut_or_default::<Option<u64>>(id);
+        last.replace(frame)
+            .is_some_and(|previous| frame.saturating_sub(previous) <= 1)
+    });
+    let new_card = matches!(
+        model.transition.map(|tr| tr.kind),
+        Some(TransitionKind::LevelIn | TransitionKind::LevelOut | TransitionKind::ViewSwitch(_))
+    );
+    // Retarget from the painted width on rapid keys, without queueing old steps.
+    let duration = if continuous && !new_card { 0.14 } else { 0.0 };
+    Some(ui.ctx().animate_value_with_time(id, target, duration))
 }
 
 fn paint_center_view_header(
@@ -2021,6 +2040,57 @@ mod tests {
             rows, 1,
             "ancestor pill title must stay on one line so it never overlaps the subtitle"
         );
+    }
+
+    #[test]
+    fn zen_progress_animates_reverses_and_resets_between_lists() {
+        let ctx = egui::Context::default();
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200., 800.));
+        let mut model = crate::ui::pulls::State::sample()
+            .map(anchor, 1., 0.)
+            .unwrap();
+        let mut frame = |time, progress, transition| {
+            model.list_progress = progress;
+            model.transition = transition;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(anchor),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    show(ui, &model);
+                },
+            );
+            let mut widths = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(r) if (r.rect.height() - 3.).abs() < 0.01 => Some(r.rect.width()),
+                _ => None,
+            });
+            let fraction = widths
+                .next()
+                .zip(widths.next())
+                .map(|(track, fill)| fill / track);
+            output.drop_without_applying_deltas();
+            fraction
+        };
+        frame(0., Some(0.25), None);
+        assert!((frame(0.02, Some(0.25), None).unwrap() - 0.25).abs() < 0.01);
+        frame(0.04, Some(1.), None);
+        let mid = frame(0.10, Some(1.), None).unwrap();
+        assert!((0.26..0.99).contains(&mid), "fill jumped to {mid}");
+        let turn = frame(0.11, Some(0.2), None).unwrap();
+        assert!((turn - mid).abs() < 0.1);
+        let reverse = frame(0.17, Some(0.2), None).unwrap();
+        assert!(reverse < turn && reverse > 0.2);
+        assert!((frame(0.35, Some(0.2), None).unwrap() - 0.2).abs() < 0.01);
+        let switch = super::TransitionView {
+            kind: super::TransitionKind::ViewSwitch(super::ViewStep::Next),
+            progress: 0.1,
+            eased: 0.3,
+        };
+        assert!((frame(0.36, Some(0.9), Some(switch)).unwrap() - 0.9).abs() < 0.01);
+        assert!(frame(0.38, None, None).is_none());
+        assert!((frame(0.4, Some(0.3), None).unwrap() - 0.3).abs() < 0.01);
     }
 
     #[test]
