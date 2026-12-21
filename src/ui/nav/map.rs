@@ -600,7 +600,9 @@ fn paint_center_wheel_card(
         .max(flash_strength(model.key_flash, NavKey::ShiftTab));
     let level_flash =
         flash_strength(model.key_flash, NavKey::H).max(flash_strength(model.key_flash, NavKey::L));
-    let border_boost = tab_flash.max(level_flash * 0.65);
+    // Keep the incoming mode legible through the middle of the switch.
+    let pulse = z_motion.map_or(0.0, |m| (PI * m.progress).sin());
+    let border_boost = tab_flash.max(level_flash * 0.65).max(pulse);
 
     let painter = ui.painter();
     // Soft elevated drop shadow so the center card floats crisply over code without any outer box.
@@ -625,7 +627,7 @@ fn paint_center_wheel_card(
     painter.rect_stroke(
         rect,
         12.0,
-        egui::Stroke::new(1.5 + border_boost * 0.5, border),
+        egui::Stroke::new(1.5 + border_boost * 0.5 + pulse, border),
         egui::StrokeKind::Inside,
     );
 
@@ -1049,6 +1051,14 @@ fn view_stack_motion(transition: Option<TransitionView>) -> Option<ZStackMotion>
     })
 }
 
+impl ZStackMotion {
+    // Let the eye follow the cards before the spring settles them into place.
+    fn travel(self) -> f32 {
+        let t = self.progress;
+        t * t * (2.0 - t)
+    }
+}
+
 /// Projects a continuous Z-depth (`0.0` = front active card, `1.0+` = deeper behind,
 /// negative = elevated slightly closer in front) into a perspective-shifted card rect.
 fn z_card_rect(front: egui::Rect, depth: f32) -> egui::Rect {
@@ -1070,16 +1080,16 @@ fn animated_front_card_frame(base: egui::Rect, motion: Option<ZStackMotion>) -> 
     match m.step {
         // Tab: incoming card steps forward from depth 1 -> 0 with a lively spring settle.
         ViewStep::Next => {
-            let k = ease_out_back(m.progress, 1.45);
+            let k = ease_out_back(m.travel(), 1.45);
             let depth = 1.0 - k;
             let alpha = (0.68 + 0.32 * clarity).clamp(0.0, 1.0);
             (z_card_rect(base, depth), alpha)
         }
         // Shift+Tab: new card drops down onto the front of the stack from translucent to crystal clear.
         ViewStep::Prev => {
-            let k = ease_out_back(m.progress, 1.65);
+            let k = ease_out_back(m.travel(), 1.65);
             let rem = 1.0 - k;
-            let drop_rect = z_card_rect(base, -0.55 * rem).translate(egui::vec2(0.0, -24.0 * rem));
+            let drop_rect = z_card_rect(base, -0.55 * rem).translate(egui::vec2(0.0, -42.0 * rem));
             let alpha = (0.08 + 0.92 * clarity).clamp(0.0, 1.0);
             (drop_rect, alpha)
         }
@@ -1106,7 +1116,7 @@ fn paint_recessed_z_tabs(
         && m.step == ViewStep::Next
         && let Some(departing) = stack.behind.last()
     {
-        let k = ease_out_back(m.progress, 1.15);
+        let k = ease_out_back(m.travel(), 1.15);
         let clarity = ease_out_quart(m.progress);
         let target_depth = narrow_f32(count) + 0.95;
         let depth = target_depth * k;
@@ -1132,7 +1142,7 @@ fn paint_recessed_z_tabs(
         let rest_fade = if idx == 0 { 0.90 } else { 0.68 };
         let (depth, depth_fade) = match motion {
             Some(m) if m.step == ViewStep::Next => {
-                let k = ease_out_back(m.progress, 1.35);
+                let k = ease_out_back(m.travel(), 1.35);
                 let clarity = ease_out_quart(m.progress);
                 if idx + 1 == count {
                     // Newly deepest tab fades cleanly in at its resting back lip.
@@ -1146,7 +1156,7 @@ fn paint_recessed_z_tabs(
                 }
             }
             Some(m) if m.step == ViewStep::Prev => {
-                let k = ease_out_back(m.progress, 1.45);
+                let k = ease_out_back(m.travel(), 1.45);
                 let clarity = ease_out_quart(m.progress);
                 // Every existing card pushes one layer deeper (0 -> 1, 1 -> 2, ...).
                 let from_depth = rest_depth - 1.0;
@@ -2011,6 +2021,22 @@ mod tests {
             rows, 1,
             "ancestor pill title must stay on one line so it never overlaps the subtitle"
         );
+    }
+
+    #[test]
+    fn stack_switch_remains_visible_after_the_first_few_frames() {
+        let base = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320., 160.));
+        for step in [super::ViewStep::Next, super::ViewStep::Prev] {
+            let (rect, alpha) = super::animated_front_card_frame(
+                base,
+                Some(super::ZStackMotion {
+                    step,
+                    progress: 0.25,
+                }),
+            );
+            assert!(base.top() - rect.top() >= 12., "{step:?}: {rect:?}");
+            assert!(alpha > 0.45);
+        }
     }
 
     #[test]

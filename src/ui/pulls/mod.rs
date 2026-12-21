@@ -243,6 +243,7 @@ pub(super) struct State {
     anchor: Option<usize>,
     file: Option<usize>,
     hunk: Option<usize>,
+    hud: navigation::Hud,
     viewer: std::cell::RefCell<super::text_view::PatchState>,
     tab: Tab,
     worker: Option<Worker<Result<Response, Failure>>>,
@@ -1893,6 +1894,145 @@ mod tests {
             Path::new("."),
         );
         assert_eq!(s.cursor, 1);
+    }
+
+    fn wheel_app() -> crate::ui::ReviewApp {
+        use crate::ui::{ReviewApp, SideTab, fixtures};
+        let mut app = ReviewApp::new(None);
+        app.side_tab = SideTab::Pulls;
+        app.pulls = State::sample();
+        let _ = app.repaint_ctx.set(egui::Context::default());
+        app.session = Some(fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "local",
+        ));
+        app.nav_mode = crate::ui::NavMode::Zen;
+        app
+    }
+
+    #[test]
+    fn zen_pull_motion_tracks_tabs_depth_and_line_modes() {
+        use crate::ui::{
+            Cmd,
+            nav::{TransitionKind, ViewStep},
+        };
+        let mut app = wheel_app();
+        let mut now = 1.;
+        let mut press = |key, kind| {
+            now += 1.;
+            app.frame_time = now;
+            app.apply(Cmd::NavKey(key));
+            let map = app.pulls.map(egui::Rect::ZERO, 1., now + 0.06).unwrap();
+            assert_eq!(map.transition.map(|tr| tr.kind), Some(kind), "{key:?}");
+            assert_eq!(map.key_flash.map(|flash| flash.key), Some(key));
+            let settled = app.pulls.map(egui::Rect::ZERO, 1., now + 0.6).unwrap();
+            assert!(settled.transition.is_none() && settled.key_flash.is_none());
+            map.view_stack.unwrap().current
+        };
+        let next = TransitionKind::ViewSwitch(ViewStep::Next);
+        let prev = TransitionKind::ViewSwitch(ViewStep::Prev);
+        assert_eq!(press(NavKey::Tab, next), "Commits");
+        assert_eq!(press(NavKey::ShiftTab, prev), "PRs");
+        let layout = press(NavKey::L, TransitionKind::LevelIn);
+        assert_ne!(press(NavKey::Tab, next), layout);
+        assert_eq!(press(NavKey::ShiftTab, prev), layout);
+        press(NavKey::J, TransitionKind::SiblingNext);
+        press(NavKey::K, TransitionKind::SiblingPrev);
+        let lines = press(NavKey::L, TransitionKind::LevelIn);
+        assert_ne!(press(NavKey::Tab, next), lines);
+        assert_eq!(press(NavKey::ShiftTab, prev), lines);
+        press(NavKey::H, TransitionKind::LevelOut);
+        assert_eq!(press(NavKey::H, TransitionKind::LevelOut), "PRs");
+    }
+
+    #[test]
+    fn zen_pull_wheel_only_rolls_when_the_previous_pr_remains_visible() {
+        use crate::ui::Cmd;
+        for (filter, status, rolls) in [
+            ("", super::PullStatus::Open, true),
+            ("#158", super::PullStatus::Open, false),
+            ("", super::PullStatus::Merged, false),
+        ] {
+            let mut app = wheel_app();
+            app.pulls = State::list_sample();
+            app.pulls.list[1].status = status;
+            app.pulls.list[2].trusted = true;
+            app.pulls.set_filter(filter.into());
+            app.frame_time = 1.;
+            app.apply(Cmd::NavKey(NavKey::J));
+            let map = app.pulls.map(egui::Rect::ZERO, 1., 1.04).unwrap();
+            assert!(map.current.title.starts_with("#158 "));
+            assert_eq!(map.transition.is_some(), rolls, "filter {filter}");
+            if rolls {
+                assert!(
+                    map.siblings_above
+                        .last()
+                        .unwrap()
+                        .title
+                        .starts_with("#159 ")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn zen_pull_wheel_rolls_on_taps_and_tracks_repeats() {
+        use crate::ui::Cmd;
+        let mut app = wheel_app();
+        app.pulls.tab = Tab::Commits;
+        let mut press = |key, now| {
+            app.frame_time = now;
+            app.apply(Cmd::NavKey(key));
+            app.pulls.map(egui::Rect::ZERO, 1., now + 0.04).unwrap()
+        };
+        let first = press(NavKey::J, 1.);
+        assert!(first.current.title.contains("Continue across files"));
+        let motion = first.transition.expect("a tap starts the wheel");
+        assert!((0.13..0.15).contains(&motion.progress));
+        let repeat = press(NavKey::J, 1.1);
+        assert!(repeat.current.title.contains("Highlight the active hunk"));
+        assert!(repeat.transition.is_none());
+        let back = press(NavKey::K, 2.);
+        assert!(back.current.title.contains("Continue across files"));
+        assert_ne!(back.transition.unwrap().kind, motion.kind);
+        assert!(
+            app.pulls
+                .map(egui::Rect::ZERO, 1., 2.3)
+                .unwrap()
+                .transition
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn zen_pull_wheel_moves_across_files_and_stops_at_the_edge() {
+        use crate::ui::Cmd;
+        let mut app = wheel_app();
+        app.pulls.select_file(0);
+        for (now, index) in [(1., 1), (2., 2), (3., 3)] {
+            app.frame_time = now;
+            app.apply(Cmd::NavKey(NavKey::J));
+            assert_eq!(app.pulls.hunk, Some(index));
+            assert!(
+                app.pulls
+                    .map(egui::Rect::ZERO, 1., now)
+                    .unwrap()
+                    .transition
+                    .is_some()
+            );
+        }
+        app.frame_time = 4.;
+        app.apply(Cmd::NavKey(NavKey::J));
+        assert_eq!(app.pulls.hunk, Some(3));
+        assert!(
+            app.pulls
+                .map(egui::Rect::ZERO, 1., 4.)
+                .unwrap()
+                .transition
+                .is_none()
+        );
     }
 
     #[test]

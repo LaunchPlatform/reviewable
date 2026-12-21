@@ -26,6 +26,7 @@ pub(in crate::ui) use state::NavHover;
 pub(in crate::ui) use state::NavKey;
 pub(in crate::ui) use state::NavLevel;
 pub(in crate::ui) use state::NavMapModel;
+pub(in crate::ui) use state::NavMotion;
 pub(in crate::ui) use state::NavNodeLabel;
 pub(in crate::ui) use state::NavState;
 #[cfg(feature = "storybook")]
@@ -33,6 +34,7 @@ pub(in crate::ui) use state::SelectionAction;
 pub(in crate::ui) use state::StackedViewTab;
 #[cfg(feature = "storybook")]
 pub(in crate::ui) use state::TargetView;
+pub(in crate::ui) use state::TransitionKind;
 pub(in crate::ui) use state::TransitionView;
 pub(in crate::ui) use state::ViewStack;
 pub(in crate::ui) use state::ViewStep;

@@ -1187,9 +1187,11 @@ impl crate::ui::ReviewApp {
     pub(super) fn apply_nav_key(&mut self, key: NavKey, now: f64) {
         if self.pull_navigation() {
             self.nav.reveal_at(now);
+            let from = self.pulls.hud_position();
             if let Some(event) = self.pulls.zen_at(Some(key), now) {
                 self.apply(Cmd::PullRequest(event));
             }
+            self.pulls.finish_hud_key(from, key, now);
             return;
         }
         let Some(snap) = OwnedNavSnapshot::from_app(self) else {
@@ -1896,7 +1898,7 @@ impl crate::ui::ReviewApp {
         else {
             return;
         };
-        self.nav.set_composer_mode(mode);
+        self.nav.set_composer_mode(mode, self.frame_time);
     }
 
     fn focus_nav_composer(&mut self) {
@@ -2232,6 +2234,33 @@ mod tests {
         frame(&mut app);
         assert_eq!(app.draft.as_ref().unwrap().body, "Still editing");
     }
+    #[test]
+    fn focused_composer_mode_changes_wake_and_animate_the_stack_once() {
+        use crate::ui::nav::{TransitionKind, ViewStep};
+        let mut app = test_app();
+        for key in [NavKey::L, NavKey::L, NavKey::V, NavKey::Tab] {
+            app.apply_nav_key(key, 1.);
+        }
+        app.sync_zen_composer();
+        app.frame_time = 5.;
+        app.draft.as_mut().unwrap().mode = crate::shell::ComposerMode::Review;
+        app.mirror_composer_mode_to_nav();
+        app.frame_time = 5.1;
+        app.mirror_composer_mode_to_nav();
+        super::OwnedNavSnapshot::from_app(&app)
+            .unwrap()
+            .with_ctx(|ctx| {
+                let model = app.nav.model(ctx, 5.1, egui::Rect::ZERO, None).unwrap();
+                assert_eq!(model.view_stack.unwrap().current, "Review comment");
+                let tr = model.transition.unwrap();
+                assert_eq!(tr.kind, TransitionKind::ViewSwitch(ViewStep::Next));
+                assert!(
+                    tr.progress > 0.2,
+                    "painting again must not restart the switch"
+                );
+            });
+    }
+
     #[test]
     fn zen_visual_lines_start_idle_then_offer_ask_and_review() {
         let mut app = test_app();

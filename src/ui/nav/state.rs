@@ -483,6 +483,16 @@ struct KeyFlash {
     started_at: f64,
 }
 
+/// Timing shared by the local and pull request wheels. Each wheel owns its current move.
+#[derive(Clone, Debug, Default)]
+pub(in crate::ui) struct NavMotion {
+    transition: Option<NavTransition>,
+    key_flash: Option<KeyFlash>,
+    /// Time of the last `J` or `K` during a wheel move.
+    /// A new `J` or `K` in this time stops the move. The new row stays in the center.
+    rapid_sibling_at: Option<f64>,
+}
+
 /// Persistent keyboard navigation state owned by the review window (or a story).
 #[derive(Clone, Debug, Default)]
 pub(in crate::ui) struct NavState {
@@ -496,13 +506,9 @@ pub(in crate::ui) struct NavState {
     pending_g_at: Option<f64>,
     shown_at: Option<f64>,
     last_input_at: Option<f64>,
-    transition: Option<NavTransition>,
-    key_flash: Option<KeyFlash>,
+    motion: NavMotion,
     /// Keep the map visible while the user hovers over it.
     hovered_at: Option<f64>,
-    /// Time of the last `J` or `K` during a wheel move.
-    /// A new `J` or `K` in this time stops the move. The new row stays in the center.
-    rapid_sibling_at: Option<f64>,
     /// Row from the last `J` or `K`.
     /// The wheel and the next key use this row until the session shows the same row.
     pending_branch: Option<String>,
@@ -538,7 +544,21 @@ impl NavState {
         self.selection_action
     }
 
-    pub(in crate::ui) fn set_composer_mode(&mut self, mode: crate::shell::ComposerMode) {
+    /// Focused editors consume Tab themselves. Only replay a change the HUD hasn't seen.
+    pub(in crate::ui) fn set_composer_mode(&mut self, mode: SelectionAction, now: f64) {
+        if self.selection_action == mode {
+            return;
+        }
+        if self.visual_anchor.is_some() || self.level == NavLevel::Selection {
+            let step = if self.selection_action.step(ViewStep::Next) == mode {
+                ViewStep::Next
+            } else {
+                ViewStep::Prev
+            };
+            self.reveal_at(now);
+            self.motion
+                .start_transition(TransitionKind::ViewSwitch(step), now);
+        }
         self.selection_action = mode;
     }
 
@@ -563,7 +583,7 @@ impl NavState {
     }
 
     pub(in crate::ui) fn last_key_at(&self) -> Option<f64> {
-        self.key_flash.map(|flash| flash.started_at)
+        self.motion.key_flash.map(|flash| flash.started_at)
     }
 
     pub(in crate::ui) const fn line_cursor(&self) -> u32 {
@@ -762,8 +782,7 @@ impl NavState {
         self.shown_at = None;
         self.last_input_at = None;
         self.hovered_at = None;
-        self.transition = None;
-        self.key_flash = None;
+        self.motion = NavMotion::default();
         if self.level == NavLevel::Selection {
             self.level = NavLevel::Line;
         }
@@ -795,10 +814,7 @@ impl NavState {
         }
         self.pending_g_at = Some(now);
         self.touch_hud(now);
-        self.key_flash = Some(KeyFlash {
-            key: NavKey::Top,
-            started_at: now,
-        });
+        self.motion.flash(NavKey::Top, now);
         None
     }
 
@@ -812,10 +828,7 @@ impl NavState {
     ) -> Option<NavEffect> {
         self.pending_g_at = None;
         self.touch_hud(now);
-        self.key_flash = Some(KeyFlash {
-            key,
-            started_at: now,
-        });
+        self.motion.flash(key, now);
         match key {
             NavKey::H => self.step_left(ctx, now),
             NavKey::L => self.step_right(ctx, now),
@@ -874,7 +887,7 @@ impl NavState {
     /// Whether the HUD is currently animating or waiting to auto-hide, so the host
     /// should keep repainting.
     pub(in crate::ui) fn needs_repaint(&self, now: f64) -> bool {
-        if self.transition_view(now).is_some() || self.key_flash_view(now).is_some() {
+        if self.motion.transition_view(now).is_some() || self.motion.key_flash_view(now).is_some() {
             return true;
         }
         let opacity = self.opacity(now);
@@ -941,8 +954,8 @@ impl NavState {
             extra_hint,
             visual_banner,
             notice,
-            transition: self.transition_view(now),
-            key_flash: self.key_flash_view(now),
+            transition: self.motion.transition_view(now),
+            key_flash: self.motion.key_flash_view(now),
         })
     }
 
@@ -952,8 +965,17 @@ impl NavState {
         }
         self.last_input_at = Some(now);
     }
+}
 
-    fn start_transition(&mut self, kind: TransitionKind, now: f64) {
+impl NavMotion {
+    pub(in crate::ui) fn flash(&mut self, key: NavKey, now: f64) {
+        self.key_flash = Some(KeyFlash {
+            key,
+            started_at: now,
+        });
+    }
+
+    pub(in crate::ui) fn start_transition(&mut self, kind: TransitionKind, now: f64) {
         let duration = match kind {
             TransitionKind::ViewSwitch(_) => VIEW_TRANSITION_SECS,
             TransitionKind::LevelIn | TransitionKind::LevelOut => LEVEL_TRANSITION_SECS,
@@ -968,7 +990,7 @@ impl NavState {
 
     /// Moves the wheel for one `J` or `K`.
     /// If the next `J` or `K` occurs before the move ends, the move stops. The new row stays in the center.
-    fn begin_sibling_motion(&mut self, kind: TransitionKind, now: f64) {
+    pub(in crate::ui) fn begin_sibling_motion(&mut self, kind: TransitionKind, now: f64) {
         let spring_still_running = self.transition.as_ref().is_some_and(|tr| {
             matches!(
                 tr.kind,
@@ -987,7 +1009,7 @@ impl NavState {
         self.start_transition(kind, now);
     }
 
-    fn transition_view(&self, now: f64) -> Option<TransitionView> {
+    pub(in crate::ui) fn transition_view(&self, now: f64) -> Option<TransitionView> {
         let tr = self.transition?;
         let elapsed = (now - tr.started_at).max(0.0);
         if elapsed >= tr.duration {
@@ -1001,7 +1023,7 @@ impl NavState {
         })
     }
 
-    fn key_flash_view(&self, now: f64) -> Option<KeyFlashView> {
+    pub(in crate::ui) fn key_flash_view(&self, now: f64) -> Option<KeyFlashView> {
         let flash = self.key_flash?;
         let elapsed = (now - flash.started_at).max(0.0);
         if elapsed >= KEY_FLASH_SECS {
@@ -1013,7 +1035,9 @@ impl NavState {
             intensity: remain * remain,
         })
     }
+}
 
+impl NavState {
     fn step_left(&mut self, ctx: &NavContext<'_>, now: f64) -> Option<NavEffect> {
         let next = match self.level {
             NavLevel::Project => return None,
@@ -1033,7 +1057,7 @@ impl NavState {
             NavLevel::Selection => NavLevel::Line,
         };
         self.level = next;
-        self.start_transition(TransitionKind::LevelOut, now);
+        self.motion.start_transition(TransitionKind::LevelOut, now);
         None
     }
 
@@ -1041,7 +1065,7 @@ impl NavState {
         match self.level {
             NavLevel::Project => {
                 self.level = NavLevel::Target;
-                self.start_transition(TransitionKind::LevelIn, now);
+                self.motion.start_transition(TransitionKind::LevelIn, now);
                 None
             }
             NavLevel::Target => {
@@ -1050,7 +1074,7 @@ impl NavState {
                 }
                 self.visual_commit_anchor = None;
                 self.level = NavLevel::Hunk;
-                self.start_transition(TransitionKind::LevelIn, now);
+                self.motion.start_transition(TransitionKind::LevelIn, now);
                 let first = ctx.files.first()?;
                 if self.shown_file(ctx) != Some(first.path) {
                     self.preview_file(first.path);
@@ -1069,12 +1093,12 @@ impl NavState {
                     if ctx.line_count == 0 {
                         return None;
                     }
-                    self.start_transition(TransitionKind::LevelIn, now);
+                    self.motion.start_transition(TransitionKind::LevelIn, now);
                     self.level = NavLevel::Line;
                     let line = self.sync_line_cursor(ctx);
                     Some(NavEffect::FocusLine(line))
                 } else {
-                    self.start_transition(TransitionKind::LevelIn, now);
+                    self.motion.start_transition(TransitionKind::LevelIn, now);
                     self.level = NavLevel::Hunk;
                     Some(NavEffect::RevealHunk(ctx.active_hunk.unwrap_or(0)))
                 }
@@ -1084,7 +1108,7 @@ impl NavState {
                     return None;
                 }
                 self.level = NavLevel::Line;
-                self.start_transition(TransitionKind::LevelIn, now);
+                self.motion.start_transition(TransitionKind::LevelIn, now);
                 let line = Self::active_hunk_anchor_line(ctx);
                 self.line_cursor = line;
                 Some(NavEffect::FocusLine(line))
@@ -1092,7 +1116,7 @@ impl NavState {
             NavLevel::Line => {
                 if self.visual_anchor.is_some() {
                     self.level = NavLevel::Selection;
-                    self.start_transition(TransitionKind::LevelIn, now);
+                    self.motion.start_transition(TransitionKind::LevelIn, now);
                 }
                 None
             }
@@ -1117,14 +1141,14 @@ impl NavState {
                     let focus = self.shown_branch(ctx);
                     let next = step_slice(ctx.branches, |b| b.name == focus, dir)?;
                     self.preview_branch(next.name);
-                    self.begin_sibling_motion(tr, now);
+                    self.motion.begin_sibling_motion(tr, now);
                     Some(NavEffect::SelectBranch(next.name.to_owned()))
                 }
                 TargetView::Commits => {
                     let current_oid = self.shown_commit(ctx).unwrap_or("");
                     let next = step_slice(ctx.commits, |c| c.oid == current_oid, dir)?;
                     self.preview_commit(next.oid);
-                    self.begin_sibling_motion(tr, now);
+                    self.motion.begin_sibling_motion(tr, now);
                     if let Some(anchor_oid) = self.visual_commit_anchor.clone() {
                         Some(NavEffect::SelectCommitRange {
                             anchor_oid,
@@ -1139,7 +1163,7 @@ impl NavState {
                 let current = self.shown_file(ctx).unwrap_or("");
                 let next = step_slice(ctx.files, |f| f.path == current, dir)?;
                 self.preview_file(next.path);
-                self.begin_sibling_motion(tr, now);
+                self.motion.begin_sibling_motion(tr, now);
                 Some(NavEffect::OpenFile {
                     path: next.path.to_owned(),
                     landing: FileLanding::Keep,
@@ -1159,7 +1183,7 @@ impl NavState {
                     SiblingDir::Prev => ViewStep::Prev,
                 };
                 self.selection_action = self.selection_action.step(step);
-                self.begin_sibling_motion(tr, now);
+                self.motion.begin_sibling_motion(tr, now);
                 None
             }
         }
@@ -1180,7 +1204,7 @@ impl NavState {
                     if !ctx.hunks.is_empty() {
                         let next_idx = ctx.active_hunk.map_or(0, |idx| idx + 1);
                         if next_idx < ctx.hunks.len() {
-                            self.begin_sibling_motion(tr, now);
+                            self.motion.begin_sibling_motion(tr, now);
                             return Some(NavEffect::RevealHunk(next_idx));
                         }
                     }
@@ -1190,7 +1214,7 @@ impl NavState {
                         && let Some(idx) = ctx.active_hunk
                         && idx > 0
                     {
-                        self.begin_sibling_motion(tr, now);
+                        self.motion.begin_sibling_motion(tr, now);
                         return Some(NavEffect::RevealHunk(idx - 1));
                     }
                 }
@@ -1217,7 +1241,7 @@ impl NavState {
         };
         let next_file = step_slice(ctx.files, |f| f.path == current, dir)?;
         self.preview_file(next_file.path);
-        self.begin_sibling_motion(tr, now);
+        self.motion.begin_sibling_motion(tr, now);
         Some(NavEffect::OpenFile {
             path: next_file.path.to_owned(),
             landing,
@@ -1254,7 +1278,8 @@ impl NavState {
     }
 
     fn cycle_view(&mut self, step: ViewStep, ctx: &NavContext<'_>, now: f64) -> Option<NavEffect> {
-        self.start_transition(TransitionKind::ViewSwitch(step), now);
+        self.motion
+            .start_transition(TransitionKind::ViewSwitch(step), now);
         match self.level {
             NavLevel::Project => None,
             NavLevel::Target => {
@@ -1362,7 +1387,7 @@ impl NavState {
         match self.level {
             NavLevel::Selection => {
                 self.level = NavLevel::Line;
-                self.start_transition(TransitionKind::LevelOut, now);
+                self.motion.start_transition(TransitionKind::LevelOut, now);
                 None
             }
             NavLevel::Line if self.visual_anchor.is_some() => {
@@ -1397,7 +1422,7 @@ impl NavState {
                     let tr = target.transition?;
                     let name = ctx.branches[target.index].name;
                     self.preview_branch(name);
-                    self.begin_sibling_motion(tr, now);
+                    self.motion.begin_sibling_motion(tr, now);
                     Some(NavEffect::SelectBranch(name.to_owned()))
                 }
                 TargetView::Commits => {
@@ -1408,7 +1433,7 @@ impl NavState {
                     let tr = target.transition?;
                     let oid = ctx.commits[target.index].oid;
                     self.preview_commit(oid);
-                    self.begin_sibling_motion(tr, now);
+                    self.motion.begin_sibling_motion(tr, now);
                     let oid = oid.to_owned();
                     if let Some(anchor_oid) = self.visual_commit_anchor.clone() {
                         Some(NavEffect::SelectCommitRange {
@@ -1428,7 +1453,7 @@ impl NavState {
                 let tr = target.transition?;
                 let path = ctx.files[target.index].path;
                 self.preview_file(path);
-                self.begin_sibling_motion(tr, now);
+                self.motion.begin_sibling_motion(tr, now);
                 Some(NavEffect::OpenFile {
                     path: path.to_owned(),
                     landing: FileLanding::Keep,
@@ -1440,7 +1465,7 @@ impl NavState {
             NavLevel::Hunk => {
                 let target = jump_index(ctx.hunks.len(), ctx.active_hunk, jump)?;
                 if let Some(tr) = target.transition {
-                    self.begin_sibling_motion(tr, now);
+                    self.motion.begin_sibling_motion(tr, now);
                 }
                 Some(NavEffect::RevealHunk(target.index))
             }
@@ -1466,7 +1491,7 @@ impl NavState {
                     .position(|a| *a == self.selection_action);
                 let target = jump_index(SelectionAction::ALL.len(), current, jump)?;
                 if let Some(tr) = target.transition {
-                    self.begin_sibling_motion(tr, now);
+                    self.motion.begin_sibling_motion(tr, now);
                 }
                 self.selection_action = SelectionAction::ALL[target.index];
                 None
@@ -1494,7 +1519,7 @@ impl NavState {
             }
         };
         self.preview_file(path);
-        self.begin_sibling_motion(tr, now);
+        self.motion.begin_sibling_motion(tr, now);
         Some(NavEffect::OpenFile {
             path: path.to_owned(),
             landing,
@@ -1527,7 +1552,7 @@ impl NavState {
             } else {
                 TransitionKind::SiblingPrev
             };
-            self.begin_sibling_motion(tr, now);
+            self.motion.begin_sibling_motion(tr, now);
         }
         self.line_cursor = clamped;
         Some(NavEffect::FocusLine(clamped))
