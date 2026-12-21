@@ -72,7 +72,7 @@ impl SymbolIndex {
                 break;
             }
             let grand_indexes = self.caller_indexes(caller_index);
-            let kept_grands: Vec<usize> = {
+            let mut kept_grands: Vec<usize> = {
                 let caller = &self.symbols[caller_index];
                 grand_indexes
                     .iter()
@@ -82,9 +82,13 @@ impl SymbolIndex {
                             .get(index)
                             .is_some_and(|grand| !same_symbol(grand, caller))
                     })
-                    .take(MAX_GRAND)
+                    .take(MAX_GRAND + 1)
                     .collect()
             };
+            if kept_grands.len() > MAX_GRAND {
+                truncated = true;
+                kept_grands.truncate(MAX_GRAND);
+            }
             if kept_grands.is_empty() {
                 chains.push(self.chain(caller_index, &[], Some(target_index)));
                 continue;
