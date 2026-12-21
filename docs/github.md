@@ -110,7 +110,7 @@ For Rust, Reviewable writes the reviewed Rust sources, Cargo manifests and lockf
 
 ## Review context
 
-In the **PRs** sidebar, search open pull requests by title, source or target branch, author, or number. A partial name such as `review-timestamps` matches `codex/review-timestamps`. Search ignores case and requires every term to match. Use `@author` or `#145` to narrow the results.
+In the **PRs** sidebar, filter the loaded open pull requests by title, source or target branch, author, or number. A partial name such as `review-timestamps` matches `codex/review-timestamps`. Search ignores case and requires every term to match. A leading `@` searches authors and a leading `#` searches PR numbers. If a branch starts with either character, omit it from your search. For example, search for `145-tool` to find `#145-tool`.
 
 In the status bar, click **PR #118** (or the active PR number) to return to its overview. Click **Worktree** to return to the local session. Back and Forward follow both visits. The short commit ID identifies the revision used for navigation.
 
