@@ -12,12 +12,14 @@ description: >-
 
 Read the applicable AGENTS.md files. Identify the user's acceptance criteria
 and the intended base branch. Preserve unrelated work. Implement the request
-on a topic branch, run the relevant checks and inspect the full base-to-head
-diff before committing and pushing the intended files.
+on a topic branch and run the relevant checks. Stage only the intended files
+and inspect `git diff --cached`. Commit, then inspect `git diff <base>...HEAD`
+for the complete PR scope before pushing.
 
 Open a draft PR with the change summary and actual check results. Reuse the
-matching PR if one exists. Confirm its URL, base and head commits. If publication
-fails, report the blocker without claiming the PR was reviewed.
+matching PR if one exists, preserving its status unless the user requests a
+change. Confirm the URL, base and head commits. If publication fails, stop
+and report the blocker.
 
 ## 2. Challenge the published diff
 
@@ -33,8 +35,8 @@ Use a prompt like this:
 > no issues. Return your report privately. Do not edit files, publish feedback
 > or delegate further.
 
-Wait for the report. If the reviewer cannot run, disclose the missing review
-and keep the PR in draft.
+Wait for the report. If the reviewer cannot finish, report the missing
+review as a blocker and leave the PR status unchanged.
 
 ## 3. Decide and verify
 
@@ -56,5 +58,6 @@ Before inviting human review, link the PR and summarize:
 - What you fixed, how you verified it and what remains open or disputed.
 - Which checks passed, failed, are pending or could not run.
 
-Keep the PR in draft if a blocking issue remains. Respect the user's requested
-PR status. Leave merging and reviewer notifications to the user unless asked.
+If blockers remain, explain them and leave the PR status unchanged. Otherwise,
+after the briefing, mark a newly opened PR ready unless the user wants a draft.
+Leave merging and reviewer requests to the user unless asked.
