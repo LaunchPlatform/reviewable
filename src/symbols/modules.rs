@@ -842,8 +842,14 @@ struct Import {
     tree: Export,
 }
 
+#[derive(Clone, Copy)]
+enum ImportRoot {
+    Relative,
+    Absolute,
+}
+
 struct Export {
-    absolute: bool,
+    root: ImportRoot,
     prefix: Vec<Seg>,
     item: ExportItem,
 }
@@ -895,7 +901,7 @@ impl Export {
                 shadows_module: true,
                 at: import.at,
                 scope: import.scope.clone(),
-                target: if self.absolute {
+                target: if matches!(self.root, ImportRoot::Absolute) {
                     TypeTarget::AbsoluteImport
                 } else {
                     TypeTarget::Import {
@@ -907,7 +913,7 @@ impl Export {
     }
 
     fn register<'a>(&'a self, mods: &[Mod], owner: usize, start: usize, exports: &mut Exports<'a>) {
-        if self.absolute {
+        if matches!(self.root, ImportRoot::Absolute) {
             return;
         }
         let Some(module) = self
@@ -1138,21 +1144,16 @@ fn module_calls(
             } else {
                 None
             };
-            if matches!(
-                visible,
-                Some(TypeTarget::Opaque | TypeTarget::AbsoluteImport)
-            ) {
-                bindings.push((slot, None));
-                continue;
-            }
-            let imported = if let Some(TypeTarget::Import {
-                module: Some(owner),
-                original,
-            }) = visible
-            {
-                mods[*owner].children.get(original).copied()
-            } else {
-                None
+            let imported = match visible {
+                Some(TypeTarget::Opaque | TypeTarget::AbsoluteImport) => {
+                    bindings.push((slot, None));
+                    continue;
+                }
+                Some(TypeTarget::Import {
+                    module: Some(owner),
+                    original,
+                }) => mods[*owner].children.get(original).copied(),
+                _ => None,
             };
             // Try the visible type before giving up on a shadowed module.
             // A type parameter or alias cannot justify a same-spelling guess.
@@ -1514,8 +1515,12 @@ fn module_item(mut node: Node<'_>) -> bool {
     false
 }
 
-fn named_export(node: Node<'_>, src: &str, inherited_absolute: bool) -> Option<Export> {
-    let absolute = inherited_absolute || node_text(src, node).starts_with("::");
+fn named_export(node: Node<'_>, src: &str, parent: ImportRoot) -> Option<Export> {
+    let root = if node_text(src, node).starts_with("::") {
+        ImportRoot::Absolute
+    } else {
+        parent
+    };
     if matches!(node.kind(), "scoped_use_list" | "use_list") {
         let (prefix, list) = if node.kind() == "use_list" {
             (Vec::new(), node)
@@ -1528,10 +1533,10 @@ fn named_export(node: Node<'_>, src: &str, inherited_absolute: bool) -> Option<E
         let mut cursor = list.walk();
         let children = list
             .named_children(&mut cursor)
-            .filter_map(|child| named_export(child, src, absolute))
+            .filter_map(|child| named_export(child, src, root))
             .collect();
         return Some(Export {
-            absolute,
+            root,
             prefix,
             item: ExportItem::Group(children),
         });
@@ -1545,7 +1550,7 @@ fn named_export(node: Node<'_>, src: &str, inherited_absolute: bool) -> Option<E
     if path.kind() == "self" {
         let alias = alias.map(|name| node_text(src, name).to_owned());
         return (alias.as_deref() != Some("_")).then_some(Export {
-            absolute,
+            root,
             prefix: Vec::new(),
             item: ExportItem::SelfImport(alias),
         });
@@ -1560,7 +1565,7 @@ fn named_export(node: Node<'_>, src: &str, inherited_absolute: bool) -> Option<E
         |name| node_text(src, name).to_owned(),
     );
     (exposed != "_").then_some(Export {
-        absolute,
+        root,
         prefix,
         item: ExportItem::Name {
             original: original.name,
@@ -1628,7 +1633,7 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
         collect_use_idents(node, src, file, &mut info.uses);
         if let Some(parent) = node.parent()
             && let Some(arg) = node.child_by_field_name("argument")
-            && let Some(tree) = named_export(arg, src, false)
+            && let Some(tree) = named_export(arg, src, ImportRoot::Relative)
         {
             info.imports.push(Import {
                 at: node_start(node),
