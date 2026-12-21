@@ -81,6 +81,7 @@ pub(in crate::ui) struct PatchState {
     document: Option<u64>,
     first_text: Option<std::time::Instant>,
     first_color: Option<std::time::Instant>,
+    complete: Option<std::time::Instant>,
     recent: std::collections::VecDeque<CachedReview>,
     job: Option<Worker<Reviewed>>,
     paint_jobs: [Option<Worker<Option<Arc<crate::highlight::Highlighted>>>>; 2],
@@ -100,9 +101,14 @@ pub(in crate::ui) struct PatchState {
 }
 
 impl PatchState {
+    #[cfg(test)]
+    pub(in crate::ui) fn visible_color(&self) -> bool {
+        self.code.visible_tokens > 0
+    }
     pub(in crate::ui) fn start_timing(&mut self) {
         self.first_text = Some(std::time::Instant::now());
         self.first_color = self.first_text;
+        self.complete = self.first_text;
     }
     pub(in crate::ui) fn open_find(&mut self, center: &Center) {
         self.search
@@ -198,6 +204,9 @@ impl PatchState {
     }
 
     pub(in crate::ui) fn clear_document(&mut self) {
+        if let Some(start) = self.complete.take() {
+            crate::timing::record("switch-superseded", start);
+        }
         self.park_review();
         *self = Self {
             recent: std::mem::take(&mut self.recent),
@@ -240,6 +249,7 @@ impl PatchState {
             base,
             head,
         };
+        let layout = self.complete.map(|_| std::time::Instant::now());
         let jump = self.prepare_document(ui, center, &source);
         let target = self.mode();
         let mode = self.painted_mode();
@@ -308,6 +318,9 @@ impl PatchState {
             self.jump = Some(jump);
             ui.ctx().request_repaint();
         }
+        if let Some(start) = layout {
+            crate::timing::record("layout-paint", start);
+        }
         self.record_frames();
         self.interact(ui, center, path, hit, &mut cmds);
         self.finish(ui, center, mode);
@@ -321,10 +334,12 @@ impl PatchState {
         if let Some(start) = self.first_text.take() {
             crate::timing::record("first-text-frame", start);
         }
-        if self
-            .colors
-            .as_ref()
-            .is_some_and(|c| c.new_side.is_some() || c.old_side.is_some())
+        if self.paint_jobs.iter().all(Option::is_none)
+            && let Some(start) = self.complete.take()
+        {
+            crate::timing::record("highlight-finished-frame", start);
+        }
+        if self.code.visible_tokens > 0
             && let Some(start) = self.first_color.take()
         {
             crate::timing::record("first-color-frame", start);
@@ -737,6 +752,9 @@ impl PatchState {
                 .position(|e| e.id == id && e.pull == self.pull)
                 && let Some(entry) = self.recent.remove(i)
             {
+                if let Some(start) = self.complete {
+                    crate::timing::record("viewer-hit", start);
+                }
                 self.reviewed = entry.reviewed;
                 self.colors = Some(entry.colors);
             } else {
@@ -759,6 +777,9 @@ impl PatchState {
                     if let Some(blob) = input.blob(old) {
                         *slot = blob.ready();
                         if slot.is_some() {
+                            if let Some(start) = self.complete {
+                                crate::timing::record("colors-memory-hit", start);
+                            }
                             continue;
                         }
                     } else if parsed.sources.is_some() {
@@ -1837,7 +1858,7 @@ fn rust_review_first_color() {
     use crate::test_support::{TempDir, git};
     use std::time::{Duration, Instant};
     let ctx = egui::Context::default();
-    for size in [100_000, 500_000] {
+    for size in [100_000, 500_000, 990_000] {
         let line = "pub fn work(a: usize) -> usize { let b = a + 1; b * 2 }\n";
         let text = line.repeat(size / line.len());
         let root = TempDir::with_files("review-latency", &[("probe.rs", &text)]);
@@ -1850,6 +1871,8 @@ fn rust_review_first_color() {
         let head = crate::git::commit_id(&root, "HEAD").unwrap();
         let mut cold = Vec::new();
         let mut warm = Vec::new();
+        let mut full = Vec::new();
+        let mut plain = Vec::new();
         for _ in 0..20 {
             let start = Instant::now();
             let parsed = document::load(
@@ -1882,29 +1905,43 @@ fn rust_review_first_color() {
                 );
             };
             let mut viewer = PatchState::default();
+            frame(&mut viewer);
+            plain.push(start.elapsed());
             loop {
                 frame(&mut viewer);
-                if viewer.colors.as_ref().is_some_and(|c| c.new_side.is_some()) {
+                if viewer.code.visible_tokens > 0 {
                     break;
                 }
                 assert!(start.elapsed() < Duration::from_secs(10));
                 std::thread::sleep(Duration::from_millis(2));
             }
             cold.push(start.elapsed());
+            while viewer.paint_jobs.iter().any(Option::is_some) {
+                assert!(start.elapsed() < Duration::from_secs(30));
+                std::thread::sleep(Duration::from_millis(2));
+                frame(&mut viewer);
+            }
+            full.push(start.elapsed());
             let mut prefetched = PatchState::default();
             let next = Instant::now();
             frame(&mut prefetched);
             warm.push(next.elapsed());
             assert!(prefetched.colors.as_ref().unwrap().new_side.is_some());
         }
-        cold.sort();
-        warm.sort();
-        println!(
-            "{} bytes, local Git through colored frame p50 {:?} p95 {:?}, prepared frame p95 {:?}",
-            text.len(),
-            cold[9],
-            cold[18],
-            warm[18]
-        );
+        for (name, mut samples) in [
+            ("text", plain),
+            ("color", cold),
+            ("full", full),
+            ("prepared", warm),
+        ] {
+            samples.sort();
+            println!(
+                "{} bytes {name} p50 {:?} p95 {:?} max {:?}",
+                text.len(),
+                samples[9],
+                samples[18],
+                samples[19]
+            );
+        }
     }
 }

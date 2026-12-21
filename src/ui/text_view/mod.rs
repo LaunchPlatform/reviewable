@@ -373,6 +373,7 @@ fn before_path(session: &Session) -> Option<&str> {
 }
 
 fn clear_row_geometry(code: &mut CodeState) {
+    code.visible_tokens = 0;
     code.geoms.clear();
     code.deletion_marks.clear();
     code.frame.scrolled = false;

@@ -166,10 +166,19 @@ impl<T: Send + 'static> Worker<T> {
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
+        let queued = std::time::Instant::now();
         let task = Task {
             priority,
             cancel: Arc::clone(&cancel),
             run: Box::new(move || {
+                crate::timing::record(
+                    match priority {
+                        Priority::Visible => "queue-visible",
+                        Priority::Prefetch => "queue-prefetch",
+                        _ => "queue-analysis",
+                    },
+                    queued,
+                );
                 let _wake = WakeOnDrop(Some(move || ctx.request_repaint()));
                 let sender = tx;
                 run_job(&flag, &sender, work);

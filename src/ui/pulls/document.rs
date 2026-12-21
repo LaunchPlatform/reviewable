@@ -16,7 +16,46 @@ pub(super) struct Load {
     pub(super) error: Option<String>,
 }
 
+impl Drop for Load {
+    fn drop(&mut self) {
+        if self.worker.is_some()
+            && let Some(start) = self.started
+        {
+            crate::timing::record(
+                if self.visible {
+                    "document-superseded"
+                } else {
+                    "prefetch-cancelled"
+                },
+                start,
+            );
+        }
+    }
+}
+
 impl Load {
+    pub(super) fn measure_selection(
+        &self,
+        i: usize,
+        changes: Option<&Changes>,
+        predicted: Option<usize>,
+    ) {
+        let now = std::time::Instant::now();
+        if predicted.is_some_and(|p| p != i) {
+            crate::timing::record("prediction-miss", now);
+        }
+        let label = if changes.is_some_and(|c| c.prefetched.contains(&i)) {
+            "prefetch-hit"
+        } else if !self.visible && self.started_for(i).is_some() {
+            "prefetch-in-flight"
+        } else if changes.is_some_and(|c| c.recent.contains(&i)) {
+            "document-hit"
+        } else {
+            "document-miss"
+        };
+        crate::timing::record(label, now);
+    }
+
     pub(super) fn started_for(&self, i: usize) -> Option<std::time::Instant> {
         self.started
             .filter(|_| self.file == Some(i) && self.worker.is_some())
@@ -113,6 +152,9 @@ impl Changes {
         self.hunks
             .splice(start..start + old, (0..count).map(|h| (i, h)));
         self.files[i].hunk_count = count;
+        if selected != Some(i) {
+            self.prefetched.push(i);
+        }
         self.patches[i] = center;
         self.recent.push_back(i);
         if self.recent.len() > FILE_LIMIT
@@ -122,6 +164,7 @@ impl Changes {
                 .position(|&j| !self.targets(selected, predicted).contains(&Some(j)))
             && let Some(evicted) = self.recent.remove(slot)
         {
+            self.prefetched.retain(|&j| j != evicted);
             self.patches[evicted] = Center::None;
         }
         start..start + count
@@ -335,7 +378,9 @@ fn selecting_prefetch_requeues_visible_diff_without_waiting_for_both_colors() {
     let mut load = Load {
         file: Some(1),
         worker: Some(Worker::fixture(Arc::default(), rx)),
-        ..Default::default()
+        visible: false,
+        started: None,
+        error: None,
     };
     load.select(1);
     assert!(

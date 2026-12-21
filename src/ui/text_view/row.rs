@@ -783,6 +783,9 @@ pub(super) fn paint_row(
             galley: &galley,
         };
         handle_span_pointer(&ctx, span, ownership, env);
+        if ui.is_rect_visible(span_rect) {
+            env.code.visible_tokens += span.tokens.len();
+        }
         env.code.geoms.push(RowGeom {
             id: response.id,
             row,

@@ -58,3 +58,5 @@ The writer handles serialization, directory creation, locking, rotation and clea
 ## Follow-up
 
 Consider a built-in operation export if manual extraction proves cumbersome.
+
+For local PR performance traces and benchmark methodology, see [file-switch timings](file-switch.md).

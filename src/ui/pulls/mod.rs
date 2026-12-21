@@ -103,6 +103,7 @@ struct Changes {
     direction: isize,
     revisions: Revisions,
     recent: std::collections::VecDeque<usize>,
+    prefetched: Vec<usize>,
 
     files: Vec<ChangedFile>,
     patches: Vec<Center>,
@@ -459,6 +460,8 @@ impl State {
     }
 
     fn select_file(&mut self, i: usize) {
+        self.document
+            .measure_selection(i, self.changes(), self.predicted);
         self.browser = context::Browser::default();
         self.visit.requested_hunk = None;
         if self.file != Some(i) {
