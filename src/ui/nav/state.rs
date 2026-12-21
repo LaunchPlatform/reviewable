@@ -545,12 +545,24 @@ impl NavState {
     }
 
     /// Focused editors consume Tab themselves. Only replay a change the HUD hasn't seen.
-    pub(in crate::ui) fn set_composer_mode(&mut self, mode: SelectionAction, now: f64) {
+    pub(in crate::ui) fn set_composer_mode(
+        &mut self,
+        mode: SelectionAction,
+        key: Option<NavKey>,
+        now: f64,
+    ) {
         if self.selection_action == mode {
             return;
         }
         if self.visual_anchor.is_some() || self.level == NavLevel::Selection {
-            let step = if self.selection_action.step(ViewStep::Next) == mode {
+            let step = if let Some(key) = key {
+                self.motion.flash(key, now);
+                if key == NavKey::Tab {
+                    ViewStep::Next
+                } else {
+                    ViewStep::Prev
+                }
+            } else if self.selection_action.step(ViewStep::Next) == mode {
                 ViewStep::Next
             } else {
                 ViewStep::Prev
@@ -1936,33 +1948,27 @@ impl NavState {
                     key: NavKey::Tab,
                 }],
             }),
-            NavLevel::Line if self.visual_anchor.is_some() => Some(self.mode_stack(context)),
+            NavLevel::Line if self.visual_anchor.is_some() => {
+                Some(Self::mode_stack(self.selection_action, context))
+            }
             NavLevel::File | NavLevel::Hunk | NavLevel::Line => {
                 Some(self.layout_stack(context, ctx.split_left_oid, ctx.split_right_oid))
             }
-            NavLevel::Selection => Some(self.mode_stack(context)),
+            NavLevel::Selection => Some(Self::mode_stack(self.selection_action, context)),
         }
     }
 
-    fn mode_stack(&self, context: Option<String>) -> ViewStack {
+    pub(in crate::ui) fn mode_stack(mode: SelectionAction, context: Option<String>) -> ViewStack {
         ViewStack {
-            current: self.selection_action.label().to_owned(),
+            current: mode.label().to_owned(),
             context,
             behind: vec![
                 StackedViewTab {
-                    label: self
-                        .selection_action
-                        .step(ViewStep::Next)
-                        .label()
-                        .to_owned(),
+                    label: mode.step(ViewStep::Next).label().to_owned(),
                     key: NavKey::Tab,
                 },
                 StackedViewTab {
-                    label: self
-                        .selection_action
-                        .step(ViewStep::Prev)
-                        .label()
-                        .to_owned(),
+                    label: mode.step(ViewStep::Prev).label().to_owned(),
                     key: NavKey::ShiftTab,
                 },
             ],

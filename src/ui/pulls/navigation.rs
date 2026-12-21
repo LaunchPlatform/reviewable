@@ -17,12 +17,14 @@ enum List {
 pub(in crate::ui) struct HudPosition {
     list: List,
     row: Option<usize>,
+    composer: Option<crate::shell::ComposerMode>,
 }
 
 #[derive(Default)]
 pub(super) struct Hud {
     destination: Option<HudPosition>,
     motion: NavMotion,
+    pending_commit: Option<u64>,
 }
 
 impl State {
@@ -45,7 +47,11 @@ impl State {
             }
             _ => (List::Pulls, None),
         };
-        HudPosition { list, row }
+        HudPosition {
+            list,
+            row,
+            composer: self.viewer.borrow().zen_composer_mode(),
+        }
     }
 
     // Commands can be rejected or reset the diff viewer. Animate the resulting HUD
@@ -53,7 +59,12 @@ impl State {
     pub(in crate::ui) fn finish_hud_key(&mut self, from: HudPosition, key: NavKey, now: f64) {
         use TransitionKind::{LevelIn, LevelOut, SiblingNext, SiblingPrev, ViewSwitch};
         let to = self.hud_position();
-        if to.list == List::Lines {
+        self.hud.pending_commit = (matches!(key, NavKey::L | NavKey::Enter)
+            && matches!(to.list, List::Commits(_))
+            && self.commit.is_some()
+            && self.worker.is_some())
+        .then_some(self.generation);
+        if to.list == List::Lines && to.composer.is_none() {
             self.hud = Hud::default();
             return;
         }
@@ -70,11 +81,37 @@ impl State {
                 NavKey::Tab => motion.start_transition(ViewSwitch(ViewStep::Next), now),
                 NavKey::ShiftTab => motion.start_transition(ViewSwitch(ViewStep::Prev), now),
                 NavKey::L | NavKey::Enter => motion.start_transition(LevelIn, now),
+                NavKey::H | NavKey::Escape
+                    if matches!(from.list, List::Commits(_)) && to.list == List::Pulls =>
+                {
+                    motion.start_transition(ViewSwitch(ViewStep::Prev), now);
+                }
                 NavKey::H | NavKey::Escape => motion.start_transition(LevelOut, now),
                 _ => *motion = NavMotion::default(),
             }
         }
         motion.flash(key, now);
+    }
+
+    pub(super) fn enter_loaded_commit(&mut self, now: f64) {
+        if self.hud.pending_commit.take() == Some(self.generation) && self.file.is_some() {
+            self.hud.destination = Some(self.hud_position());
+            self.hud
+                .motion
+                .start_transition(TransitionKind::LevelIn, now);
+        }
+    }
+
+    pub(in crate::ui) fn composer_tab(&mut self, key: NavKey, now: f64) -> bool {
+        let Some(from) = self.hud.destination else {
+            return false;
+        };
+        let mode = self.viewer.borrow().zen_composer_mode();
+        if mode.is_none() || mode == from.composer || from.composer.is_none() {
+            return false;
+        }
+        self.finish_hud_key(from, key, now);
+        true
     }
 
     fn hud_transition(&self, now: f64) -> Option<TransitionView> {
@@ -185,6 +222,19 @@ impl State {
         opacity: f32,
         now: f64,
     ) -> Option<NavMapModel<'static>> {
+        let mut model = self.list_map(anchor, opacity, now)?;
+        if let Some(mode) = self.viewer.borrow().zen_composer_mode() {
+            let context = model.view_stack.and_then(|stack| stack.context);
+            model.view_stack = Some(crate::ui::nav::NavState::mode_stack(mode, context));
+            if let Some(tr) = self.hud_transition(now) {
+                model.transition = Some(tr);
+                model.key_flash = self.hud.motion.key_flash_view(now);
+            }
+        }
+        Some(model)
+    }
+
+    fn list_map(&self, anchor: egui::Rect, opacity: f32, now: f64) -> Option<NavMapModel<'static>> {
         if self.pending_review.is_some() || opacity <= 0. || self.list.is_empty() {
             return None;
         }

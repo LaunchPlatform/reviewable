@@ -433,6 +433,26 @@ impl PatchState {
         }
     }
 
+    #[cfg(test)]
+    pub(in crate::ui) fn open_zen_draft_for_test(&mut self) {
+        let key = (248, "base".to_string(), "head".to_string());
+        self.active_book = Some(key.clone());
+        let book = self.books.entry(key).or_default();
+        book.draft = Some(ReviewDraft::from_lines(
+            "src/nav.rs",
+            1,
+            2,
+            1,
+            LineOrigin::Review,
+        ));
+        book.start_visual();
+    }
+
+    pub(in crate::ui) fn zen_composer_mode(&self) -> Option<crate::shell::ComposerMode> {
+        let draft = self.books.get(self.active_book.as_ref()?)?.draft.as_ref()?;
+        (draft.source == crate::shell::DraftSource::Zen).then_some(draft.mode)
+    }
+
     pub(in crate::ui) fn annotation_key(&mut self, key: crate::ui::nav::NavKey) -> bool {
         self.active_book
             .as_ref()
