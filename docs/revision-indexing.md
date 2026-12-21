@@ -126,9 +126,9 @@ requests its type or signature from the same rust-analyzer process.
 The toolbar displays a compact line of plain text, even for a local with
 no navigation actions. A missing response leaves the regular actions intact.
 The worker uses indexed source text and keeps the connection until the
-last copy of that analyzed index is dropped. The PR snapshot directory
-is released after indexing on Unix. On Windows the server locks its working
-directory, so the worker cleans up when the server exits. Hovering never
+last copy of that analyzed index is dropped. A PR server can reload Cargo metadata
+even after indexing. Its temporary Rust sources and Cargo manifests stay on
+disk until the worker stops the server and removes that snapshot. Hovering never
 starts a server or changes trust.
 Only the current pane supports Rust type information.
 

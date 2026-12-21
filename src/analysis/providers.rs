@@ -146,10 +146,9 @@ impl Provider {
             ),
         });
         let root = super::analyzer_root(root);
-        // Windows locks the child's working directory. Release the snapshot
-        // after reaping the child there, and immediately after indexing elsewhere.
-        if cfg!(windows)
-            && let Workspace::PullRequest(dir) = workspace
+        // rust-analyzer may reload Cargo metadata after reporting quiescence.
+        // didOpen preserves editor text but cannot replace the manifest on disk.
+        if let Workspace::PullRequest(dir) = workspace
             && let Some(conn) = &mut connection
         {
             conn.snapshot = Some(dir);
