@@ -5,6 +5,7 @@ use crate::ui::DiffMode;
 use crate::ui::kit;
 use egui::{Align, Align2, Color32, FontId, Layout, RichText, Stroke, Ui, vec2};
 
+pub(super) mod context;
 mod diagrams;
 mod review;
 
@@ -710,8 +711,7 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
 mod tests {
     use super::{Example, Format, MODELS, REVIEW};
 
-    pub(super) fn click(story: &mut Example, text: &str) {
-        use super::StoryState;
+    pub(super) fn click(story: &mut impl super::StoryState, text: &str) {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let mut pos = egui::Pos2::ZERO;
