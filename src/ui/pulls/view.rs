@@ -1287,6 +1287,7 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
             review_summary(ui, s, review, event);
             ui.add_space(4.);
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(18., 12.);
                 ui.strong("Review type");
                 for (choice, label, icon, color) in [
                     (
@@ -1313,13 +1314,22 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
                         || egui::WidgetText::from(label),
                         |(glyph, font)| kit::icon_label(ui, glyph, font, color, label).into(),
                     );
-                    if ui
-                        .add_enabled(
-                            enabled,
-                            egui::RadioButton::new(review.verdict == choice, label),
-                        )
-                        .clicked()
-                    {
+                    let selected = review.verdict == choice;
+                    let background = ui.painter().add(egui::Shape::Noop);
+                    let option = ui.add_enabled(enabled, egui::RadioButton::new(selected, label));
+                    if selected {
+                        ui.painter().set(
+                            background,
+                            egui::epaint::RectShape::new(
+                                option.rect.expand2(egui::vec2(6., 3.)),
+                                6.,
+                                color.gamma_multiply(0.14),
+                                (1., color.gamma_multiply(0.65)),
+                                egui::StrokeKind::Inside,
+                            ),
+                        );
+                    }
+                    if option.clicked() {
                         *event = Some(Event::SetVerdict(choice));
                     }
                 }
