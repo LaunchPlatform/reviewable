@@ -425,26 +425,37 @@ impl StoryState for Example {
 
 impl Example {
     fn split_row(&mut self, ui: &mut Ui, number: u8, code: &str, jump: Option<Target>) {
-        let before = match number {
-            42 => "    if let Some(t) = self.remove(&id) {",
-            43 => "        return t;",
-            _ => code,
-        };
-        ui.columns(2, |cols| {
-            for (col, (side, text)) in cols
-                .iter_mut()
-                .zip([(Side::Deleted, before), (Side::Added, code)])
-            {
-                let target = Target { side, line: number };
-                let color = side.color(col);
-                let row = code_line(col, number, text, (before != code).then_some(color));
-                if matches!(self.format, Format::Upstream) {
-                    self.review.line(col, row, target);
-                }
-                self.view.mark_row(col, row, target, jump);
+        split_code_line(ui, number, code, |col, row, target| {
+            if matches!(self.format, Format::Upstream) {
+                self.review.line(col, row, target);
             }
+            self.view.mark_row(col, row, target, jump);
         });
     }
+}
+
+fn split_code_line(
+    ui: &mut Ui,
+    number: u8,
+    code: &str,
+    mut inspect: impl FnMut(&mut Ui, egui::Rect, Target),
+) {
+    let before = match number {
+        42 => "    if let Some(t) = self.remove(&id) {",
+        43 => "        return t;",
+        _ => code,
+    };
+    ui.columns(2, |cols| {
+        for (col, (side, text)) in cols
+            .iter_mut()
+            .zip([(Side::Deleted, before), (Side::Added, code)])
+        {
+            let target = Target { side, line: number };
+            let color = side.color(col);
+            let row = code_line(col, number, text, (before != code).then_some(color));
+            inspect(col, row, target);
+        }
+    });
 }
 
 const SOURCE: [(u8, &str); 8] = [

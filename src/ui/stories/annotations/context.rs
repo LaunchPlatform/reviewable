@@ -1,7 +1,7 @@
 //! Context is a local interaction study. The story owns all chats and navigation.
 use super::{
-    Conversation, MODELS, Mode, REVIEW, SOURCE, Source, Story, StoryState, View, accent, card,
-    code_line, collapse_button, green, kit,
+    Conversation, DiffMode, MODELS, Mode, REVIEW, SOURCE, Source, Story, StoryState, View, accent,
+    card, code_line, collapse_button, green, kit,
 };
 use crate::ui::{call_path::CallPathView, fixtures};
 use egui::{Align, Color32, Frame, Layout, RichText, ScrollArea, Stroke, Ui, vec2};
@@ -434,33 +434,76 @@ impl StoryState for Preview {
 }
 
 impl Preview {
-    fn editor(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
+    fn toolbar(&mut self, ui: &mut Ui) {
+        let frame = Frame::new()
+            .fill(ui.visuals().panel_fill)
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .corner_radius(6)
+            .inner_margin(egui::Margin::symmetric(8, 4));
+        frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
             if let Some((file, _)) = &self.inspection.location {
-                if ui.button("Back").clicked() {
+                let back = ui
+                    .horizontal(|ui| {
+                        let back = ui.button("Back").clicked();
+                        ui.monospace(file);
+                        back
+                    })
+                    .inner;
+                if back {
                     self.inspection.location = None;
-                } else {
-                    ui.monospace(file);
                 }
+            } else if ui.available_width() < 415. {
+                ui.label("src/cache.rs");
+                ui.horizontal(|ui| self.diff_buttons(ui));
             } else {
-                ui.monospace("src/cache.rs");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("src/cache.rs").size(16.));
+                    self.diff_buttons(ui);
+                });
             }
             if self.layout == Pane::Hidden && ui.button("Show context").clicked() {
                 self.layout = Pane::Docked;
             }
-            if self.inspection.location.is_none() {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Ask AI").clicked() {
-                        self.inline.dismissed = false;
-                        self.inline.collapsed = false;
-                        self.inline.mode = Mode::Editing;
-                        self.reveal_code = true;
-                    }
-                    ui.weak("Line 43");
-                });
+        });
+    }
+
+    fn diff_buttons(&mut self, ui: &mut Ui) {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            ui.spacing_mut().button_padding.x = 6.;
+            if ui
+                .button(super::icon_label(ui, "sparkle", "Ask AI", accent(ui)))
+                .clicked()
+            {
+                self.inline.dismissed = false;
+                self.inline.collapsed = false;
+                self.inline.mode = Mode::Editing;
+                self.reveal_code = true;
+            }
+            for mode in [DiffMode::Split, DiffMode::Unified] {
+                let split = mode == DiffMode::Split;
+                let selected = self.view.split == split;
+                let button = egui::Button::new(mode.button_label(ui))
+                    .frame(selected)
+                    .min_size(vec2(if split { 66. } else { 84. }, 30.));
+                let response = ui.add(button);
+                if response.clicked() {
+                    self.view.split = split;
+                }
+                if selected {
+                    ui.painter().hline(
+                        response.rect.shrink(3.).x_range(),
+                        response.rect.bottom() - 1.,
+                        Stroke::new(2., accent(ui)),
+                    );
+                }
             }
         });
-        ui.separator();
+    }
+
+    fn editor(&mut self, ui: &mut Ui) {
+        self.toolbar(ui);
         ui.add_space(16.);
         ScrollArea::both()
             .id_salt("source")
@@ -470,13 +513,26 @@ impl Preview {
                 if self.inspection.source(ui) {
                     return;
                 }
+                if self.view.split {
+                    ui.set_width(ui.available_width().max(640.));
+                    ui.columns(2, |cols| {
+                        cols[0].colored_label(super::red(&cols[0]), "− Original");
+                        cols[1].colored_label(green(&cols[1]), "+ Review");
+                    });
+                }
                 for (n, code) in SOURCE {
                     let highlight = match n {
                         42 => Some(green(ui)),
                         43 => Some(accent(ui)),
                         _ => None,
                     };
-                    let rect = code_line(ui, n, code, highlight);
+                    let rect = if self.view.split {
+                        ui.scope(|ui| super::split_code_line(ui, n, code, |_, _, _| {}))
+                            .response
+                            .rect
+                    } else {
+                        code_line(ui, n, code, highlight)
+                    };
                     if n == 43 {
                         if std::mem::take(&mut self.reveal_code) {
                             ui.scroll_to_rect(rect, Some(Align::Center));
@@ -576,6 +632,21 @@ mod tests {
         preview.sessions.select(Tab::References);
         click(&mut preview, "Claude Sonnet 4");
         assert_eq!(preview.sessions.selected, Tab::Chat(0));
+    }
+
+    #[test]
+    fn switching_diff_modes_preserves_the_inline_draft() {
+        use super::super::tests::click;
+        let mut preview = Preview::new(Tab::References);
+        click(&mut preview, "Close reply");
+        click(&mut preview, "Split");
+        assert!(preview.view.split);
+        click(&mut preview, "Ask AI");
+        assert_eq!(preview.inline.mode, super::Mode::Editing);
+        click(&mut preview, "Unified");
+        assert!(!preview.view.split);
+        assert_eq!(preview.inline.draft, "What if the file changes?");
+        assert_eq!(preview.sessions.selected, Tab::References);
     }
 
     fn reply() -> Message {
