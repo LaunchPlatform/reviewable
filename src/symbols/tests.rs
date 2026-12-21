@@ -883,14 +883,8 @@ fn local_let_is_not_a_toolbar_target_and_beats_a_far_function() {
     assert_eq!(item.best.kind, "binding");
     assert_eq!(item.best.start_line, 3);
     assert!(item.best.end_line < 8);
-    assert_eq!(
-        index
-            .resolve_at("item", "src/near.rs", Some(8))
-            .unwrap()
-            .best
-            .path,
-        "src/near.rs"
-    );
+    // The loop has ended. A name lookup here must not resurrect its item.
+    assert!(index.resolve_at("item", "src/near.rs", Some(8)).is_none());
     assert_eq!(
         index
             .resolve_at("value", "app.py", Some(3))
