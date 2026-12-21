@@ -3173,6 +3173,7 @@ fn inline_comments_keep_minimap_viewport_and_scrub_aligned_with_code_rows() {
         editing: false,
         collapsed: false,
         reply_box: false,
+        measured_height_bits: None,
         body_lines: 40,
     }];
     let layout = crate::ui::viewer::layout_document(
@@ -4197,4 +4198,66 @@ fn narrow_diff_never_drops_a_rail_mid_move() {
             assert!(pane.width() >= crate::ui::minimap::MIN_CODE_WIDTH);
         }
     }
+}
+
+#[test]
+fn long_review_threads_expand_in_the_document_and_reflow_on_resize() {
+    let mut app = crate::ui::ReviewApp::new(None);
+    let path = "src/lib.rs";
+    app.session = Some(crate::ui::fixtures::file_session(
+        "/tmp/reviewable-long-review".into(),
+        crate::symbols::SymbolIndex::default(),
+        path,
+        "first\nsecond\n",
+    ));
+    let body = "A long review line that wraps several times in a narrow pane. ".repeat(3);
+    app.comments
+        .push(crate::ui::fixtures::note(path, 1, 1, &body.repeat(15)));
+    let code = format!("```rust\n{}```", "another line\n".repeat(32));
+    let mut reply = crate::ui::fixtures::note(path, 1, 1, &code);
+    reply.reply_to = Some(0);
+    app.comments.push(reply);
+    for comment in &mut app.comments {
+        comment.markdown = Some(std::sync::Arc::new(
+            crate::shell::markdown::Markdown::parse(&comment.body),
+        ));
+    }
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let mut height = |width, time| {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 450.));
+        let _ = paint_center_cmds(&mut app, &ctx, screen, vec![], time);
+        let layout = &app.code.viewer_layout.as_ref().unwrap().layout;
+        let card = layout.strip_for_key(0).unwrap();
+        let next = super::document::find_code_strip(layout, 1).unwrap();
+        assert!((next.y - card.y - card.height).abs() < 1.);
+        card.height
+    };
+    let wide = height(1100., 0.);
+    assert!(wide > 32. * 16., "reply lines were clipped at {wide}");
+    let narrow = height(480., 0.1);
+    assert!(
+        narrow > wide + 100.,
+        "wrapped root needs more space: {narrow} vs {wide}"
+    );
+    assert!((height(1100., 0.2) - wide).abs() < 1.);
+
+    // A wheel event over the body should move the document itself.
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100., 450.));
+    let events = vec![
+        egui::Event::PointerMoved(egui::pos2(150., 200.)),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., -120.),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ];
+    let _ = paint_center_cmds(&mut app, &ctx, screen, events, 0.3);
+    let _ = paint_center_cmds(&mut app, &ctx, screen, vec![], 0.4);
+    assert!(
+        app.code.scroll_offset.unwrap().y > 0.,
+        "wheel was trapped inside the thread"
+    );
 }

@@ -235,9 +235,13 @@ impl State {
                 );
             }
         }
-        self.viewer
-            .get_mut()
-            .update_threads(number, &revisions.base, &revisions.head, incoming);
+        self.viewer.get_mut().update_threads(
+            number,
+            &revisions.base,
+            &revisions.head,
+            details.viewer_handle.take(),
+            incoming,
+        );
     }
 
     fn install_document(&mut self, i: usize, center: Center, base: String) {

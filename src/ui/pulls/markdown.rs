@@ -1,145 +1,49 @@
-//! Parse on the request worker. Raw HTML stays inert.
+//! Render worker-parsed Markdown. Only overview images enter the consent flow.
 use super::images::{Images, Source};
-use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd};
+use crate::shell::markdown::{Block, Cell, Markdown as Document, Span, Style};
+use egui::{RichText, Ui};
+use pulldown_cmark::Alignment;
 
 #[derive(Default)]
 pub(super) struct Markdown {
-    blocks: Vec<Block>,
+    document: Document,
     pub(super) sources: Vec<Source>,
-}
-
-enum Block {
-    Line(Cell),
-    Table(Vec<Alignment>, Vec<Vec<Cell>>),
-}
-
-#[derive(Default)]
-struct Cell {
-    spans: Vec<egui::RichText>,
-    images: Vec<usize>,
 }
 
 impl Markdown {
     pub(super) fn parse(source: &str) -> Self {
-        let mut doc = Self::default();
-        let mut cells = 0;
-        let mut row = Vec::new();
-        let mut images = Vec::new();
-        let mut strike = false;
-        let mut header = false;
-        let mut line = Vec::new();
-        let (mut strong, mut emphasis, mut heading, mut code) = (false, false, false, false);
-        for event in Parser::new_ext(
-            source,
-            Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH,
-        ) {
-            match event {
-                Event::Start(Tag::Table(columns)) => {
-                    doc.blocks.push(Block::Table(columns, Vec::new()));
-                }
-                // Sparse rows expand into many empty cells. Keep work per frame bounded.
-                Event::Start(Tag::TableCell) => {
-                    cells += 1;
-                    if cells > 1024 {
-                        return Self::plain(source);
-                    }
-                }
-                Event::Start(Tag::TableHead) => header = true,
-                Event::End(TagEnd::TableCell) => row.push(Cell {
-                    spans: std::mem::take(&mut line),
-                    images: std::mem::take(&mut images),
-                }),
-                Event::End(TagEnd::TableHead | TagEnd::TableRow) => {
-                    header = false;
-                    if let Some(Block::Table(_, rows)) = doc.blocks.last_mut() {
-                        rows.push(std::mem::take(&mut row));
-                    }
-                }
-                Event::Start(Tag::Image { dest_url, .. }) => {
-                    line.push(egui::RichText::new("Image ").weak());
-                    if let Some(src) = Source::parse(&dest_url) {
-                        images.push(doc.sources.len());
-                        doc.sources.push(src);
-                    }
-                }
-                Event::Start(Tag::Strikethrough) => strike = true,
-                Event::End(TagEnd::Strikethrough) => strike = false,
-                Event::Start(Tag::Heading { .. }) => heading = true,
-                Event::Start(Tag::Strong) => strong = true,
-                Event::End(TagEnd::Strong) => strong = false,
-                Event::Start(Tag::Emphasis) => emphasis = true,
-                Event::End(TagEnd::Emphasis) => emphasis = false,
-                Event::Start(Tag::CodeBlock(_)) => code = true,
-                Event::Start(Tag::Item) => line.push(egui::RichText::new("• ")),
-                Event::TaskListMarker(done) => {
-                    task_marker(&mut line, if done { "check" } else { "square" });
-                }
-                Event::Code(text) => line.push(egui::RichText::new(text).code()),
-                Event::Text(text) => {
-                    let mut span = egui::RichText::new(text);
-                    if heading {
-                        span = span.strong().size(15.);
-                    }
-                    if strike {
-                        span = span.strikethrough();
-                    }
-                    if strong || header {
-                        span = span.strong();
-                    }
-                    if emphasis {
-                        span = span.italics();
-                    }
-                    if code {
-                        span = span.code();
-                    }
-                    line.push(span);
-                }
-                Event::SoftBreak => line.push(egui::RichText::new(" ")),
-                Event::HardBreak
-                | Event::End(
-                    TagEnd::Heading(_) | TagEnd::Paragraph | TagEnd::Item | TagEnd::CodeBlock,
-                ) => {
-                    if !line.is_empty() {
-                        doc.blocks.push(Block::Line(Cell {
-                            spans: std::mem::take(&mut line),
-                            images: std::mem::take(&mut images),
-                        }));
-                    }
-                    heading = false;
-                    code = false;
-                }
-                _ => {}
-            }
+        let mut sources = Vec::new();
+        let document = Document::with_images(source, |url| {
+            sources.push(Source::parse(url)?);
+            Some(sources.len() - 1)
+        });
+        if matches!(document.0.as_slice(), [Block::Plain(_)]) {
+            sources.clear();
         }
-        if !line.is_empty() {
-            doc.blocks.push(Block::Line(Cell {
-                spans: line,
-                images,
-            }));
-        }
-        doc
+        Self { document, sources }
     }
 
-    fn plain(source: &str) -> Self {
-        Self {
-            blocks: vec![Block::Line(Cell {
-                spans: vec![
-                    egui::RichText::new("Large table shown as plain text.\n").weak(),
-                    egui::RichText::new(source).monospace(),
-                ],
-                images: Vec::new(),
-            })],
-            sources: Vec::new(),
-        }
-    }
-
-    pub(super) fn show(&self, ui: &mut egui::Ui, images: &Images) {
-        if self.blocks.is_empty() {
+    pub(super) fn show(&self, ui: &mut Ui, images: &Images) {
+        if self.document.0.is_empty() {
             ui.weak("No description provided.");
         }
-        for block in &self.blocks {
+        self.document.render(ui, Some((images, &self.sources)));
+    }
+}
+
+impl Document {
+    pub(in crate::ui) fn show_body(&self, ui: &mut Ui) {
+        self.render(ui, None);
+    }
+
+    fn render(&self, ui: &mut Ui, images: Option<(&Images, &[Source])>) {
+        for block in &self.0 {
             match block {
-                Block::Line(cell) => self.cell(ui, cell, images, egui::Align::Min),
+                Block::Plain(source) => {
+                    ui.weak("Large table shown as plain text.");
+                    ui.monospace(source);
+                }
+                Block::Line(cell) => show_cell(ui, cell, images, egui::Align::Min),
                 Block::Table(columns, rows) => {
                     let gap = ui.spacing().item_spacing.x;
                     let width = ((ui.available_width() + gap) / crate::count_f32(columns.len())
@@ -170,7 +74,7 @@ impl Markdown {
                                                 egui::Layout::top_down(align),
                                                 |ui| {
                                                     ui.set_width(width);
-                                                    self.cell(ui, cell, images, align);
+                                                    show_cell(ui, cell, images, align);
                                                 },
                                             );
                                         }
@@ -182,40 +86,80 @@ impl Markdown {
             }
         }
     }
+}
 
-    fn cell(&self, ui: &mut egui::Ui, cell: &Cell, images: &Images, align: egui::Align) {
-        let mut job = egui::text::LayoutJob::default();
-        for span in &cell.spans {
-            span.clone().append_to(
-                &mut job,
-                ui.style(),
-                egui::FontSelection::Default,
-                egui::Align::Center,
-            );
-        }
-        for section in &mut job.sections {
-            section.format.line_height = Some(section.format.font_id.size * 1.45);
-        }
-        ui.add(egui::Label::new(job).wrap().halign(align));
+fn show_cell(ui: &mut Ui, cell: &Cell, images: Option<(&Images, &[Source])>, align: egui::Align) {
+    if cell.spans.iter().any(|span| span.link.is_some()) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            for spans in cell.spans.chunk_by(|a, b| a.link == b.link) {
+                run(ui, spans, align);
+            }
+        });
+    } else if !cell.spans.is_empty() {
+        run(ui, &cell.spans, align);
+    }
+    if let Some((textures, sources)) = images {
         for &index in &cell.images {
-            if let Some(texture) = images.texture(&self.sources[index]) {
+            if let Some(texture) = textures.texture(&sources[index]) {
                 ui.add(egui::Image::new(texture).max_width(ui.available_width()));
             }
         }
     }
 }
 
-fn task_marker(line: &mut Vec<egui::RichText>, name: &str) {
-    line.pop();
-    if let Some((icon, font)) = crate::ui::kit::phosphor_icon(name) {
-        line.push(egui::RichText::new(icon.to_string()).font(font));
-        line.push(egui::RichText::new(" "));
+fn run(ui: &mut Ui, spans: &[Span], align: egui::Align) {
+    let mut job = egui::text::LayoutJob::default();
+    let mut append = |span: RichText| {
+        span.append_to(
+            &mut job,
+            ui.style(),
+            egui::FontSelection::Default,
+            egui::Align::Center,
+        );
+    };
+    for span in spans {
+        let mut text = RichText::new(&span.text);
+        match span.style {
+            Style::Text {
+                strong,
+                emphasis,
+                heading,
+                strike,
+            } => {
+                if strike {
+                    text = text.strikethrough();
+                }
+                if heading {
+                    text = text.strong().size(15.);
+                }
+                if strong {
+                    text = text.strong();
+                }
+                if emphasis {
+                    text = text.italics();
+                }
+            }
+            Style::Image => text = text.weak(),
+            Style::Code => text = text.code(),
+            Style::Task(done) => {
+                if let Some((icon, font)) =
+                    crate::ui::kit::phosphor_icon(if done { "check" } else { "square" })
+                {
+                    append(RichText::new(icon.to_string()).font(font));
+                    text = RichText::new(" ");
+                }
+            }
+        }
+        append(text);
+    }
+    for section in &mut job.sections {
+        section.format.line_height = Some(section.format.font_id.size * 1.45);
+    }
+    if let Some(link) = spans[0].link.as_deref() {
+        ui.hyperlink_to(job, link);
     } else {
-        line.push(egui::RichText::new(if name == "check" {
-            "[x] "
-        } else {
-            "[ ] "
-        }));
+        ui.add(egui::Label::new(job).wrap().halign(align));
     }
 }
 
@@ -227,7 +171,7 @@ mod tests {
     fn sparse_tables_fall_back_to_plain_text() {
         let source = format!("| A | B | C |\n| - | - | - |\n{}", "| one |\n".repeat(400));
         let doc = Markdown::parse(&source);
-        assert!(matches!(doc.blocks.as_slice(), [Block::Line(_)]));
+        assert!(matches!(doc.document.0.as_slice(), [Block::Plain(_)]));
     }
 
     #[test]

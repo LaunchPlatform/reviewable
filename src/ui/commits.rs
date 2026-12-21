@@ -727,6 +727,7 @@ fn show_changes_pane(
                 "change",
                 props.changes,
                 props.selected_path,
+                None,
                 |_| {},
             ) {
                 *event = Some(CommitsEvent::Change { path, command });

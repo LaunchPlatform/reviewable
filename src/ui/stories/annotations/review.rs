@@ -54,6 +54,15 @@ impl Author {
     fn show(self, ui: &mut Ui) {
         let texture = self.portrait.unwrap_or(Portrait::Placeholder).texture(ui);
         thread::author(ui, self.handle, self.profile, Some(texture.id()));
+        if self.profile.is_some() {
+            crate::ui::review::timestamp(
+                ui,
+                &crate::shell::ReviewTime {
+                    created: jiff::Timestamp::now() - std::time::Duration::from_secs(7200),
+                    url: "https://github.com/acme/reviewable/pull/248#discussion_r1".into(),
+                },
+            );
+        }
     }
 }
 
@@ -88,10 +97,13 @@ impl Thread {
             resolved: self.resolved,
             action: thread::Action::Available,
         };
-        let toggle = thread::show(ui, &mut controls, self.body, |ui, part| match part {
+        let toggle = thread::show(ui, &mut controls, |ui, part| match part {
             Part::Header => {
                 view.header(ui, self.provider, self.target, self.target.line);
                 self.author.show(ui);
+            }
+            Part::Body => {
+                ui.label(self.body);
             }
             Part::Replies => {
                 for (author, body) in self.replies {

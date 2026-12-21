@@ -3,8 +3,7 @@ use super::{ReviewComment, ReviewDraft, ReviewUi, thread};
 use egui::Ui;
 use thread::Anchor;
 
-fn author(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut ReviewUi<'_>) {
-    let handle = comment.author.as_str();
+fn identity(ui: &mut Ui, handle: &str, avatar: Option<egui::TextureId>) {
     let login = handle.trim_start_matches('@');
     let profile = (handle.starts_with('@')
         && !login.is_empty()
@@ -12,7 +11,18 @@ fn author(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut Review
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
     .then(|| format!("https://github.com/{login}"));
-    thread::author(ui, handle, profile.as_deref(), (state.avatar)(login));
+    thread::author(ui, handle, profile.as_deref(), avatar);
+}
+
+fn author(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut ReviewUi<'_>) {
+    identity(
+        ui,
+        &comment.author,
+        (state.avatar)(comment.author.trim_start_matches('@')),
+    );
+    if let Some(time) = &comment.time {
+        super::timestamp(ui, time);
+    }
     if let Some(id) = &comment.delete_id
         && !state.threads.read_only
         && state.threads.busy.is_none()
@@ -30,10 +40,8 @@ fn author(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut Review
     }
 }
 
-fn header(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>) {
-    thread::provider(ui, "github-logo", "GitHub", "Review");
-    let end = c.end_line;
-    let anchor = if c.lines.is_base() {
+fn anchor(state: &ReviewUi<'_>, lines: crate::shell::LineOrigin, end: u32) -> Anchor {
+    if lines.is_base() {
         if state.mapped.is_some_and(|m| {
             m.omitted
                 .binary_search_by_key(&end, |&(old, _)| old)
@@ -51,12 +59,42 @@ fn header(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>
         Anchor::Added
     } else {
         Anchor::Review
-    };
-    if anchor.link(ui, c.start_line, end) {
+    }
+}
+
+pub(super) fn sending(ui: &mut Ui, draft: &ReviewDraft, state: &ReviewUi<'_>) {
+    ui.horizontal_wrapped(|ui| {
+        if draft.reply_to.is_none() {
+            thread::provider(ui, "github-logo", "GitHub", "Review");
+            let range = anchor(state, draft.lines, draft.end_line);
+            ui.label(range.label(ui, draft.start_line, draft.end_line).0);
+        }
+        identity(
+            ui,
+            state.threads.viewer_handle.as_deref().unwrap_or("You"),
+            (state.avatar)(""),
+        );
+        ui.add(egui::Spinner::new().size(14.).color(thread::accent(ui)))
+            .on_hover_text("Sending to GitHub…");
+    });
+    ui.label(&draft.body);
+}
+
+fn header(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>) {
+    thread::provider(ui, "github-logo", "GitHub", "Review");
+    if anchor(state, c.lines, c.end_line).link(ui, c.start_line, c.end_line) {
         state.threads.highlight = Some(index);
         state.threads.jump = Some(index);
     }
     author(ui, index, c, state);
+}
+
+fn body(ui: &mut Ui, comment: &ReviewComment) {
+    if let Some(markdown) = &comment.markdown {
+        markdown.show_body(ui);
+    } else {
+        ui.label(&comment.body);
+    }
 }
 
 fn replies(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>) {
@@ -67,7 +105,7 @@ fn replies(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_
         .filter(|(_, r)| r.reply_to == Some(index) && r.path == c.path)
     {
         ui.horizontal_wrapped(|ui| author(ui, i, reply, state));
-        ui.label(&reply.body);
+        body(ui, reply);
     }
     if let Some((i, error)) = &state.threads.error
         && *i == index
@@ -78,6 +116,14 @@ fn replies(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_
         .draft
         .as_ref()
         .is_some_and(|d| d.reply_to == Some(index));
+    if let Some(draft) = state
+        .draft
+        .as_ref()
+        .filter(|d| editing && d.delivery == super::Delivery::Sending)
+    {
+        sending(ui, draft, state);
+        return;
+    }
     if !editing && (c.resolved || state.threads.read_only) {
         return;
     }
@@ -139,8 +185,9 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
         resolved: c.resolved,
         action,
     };
-    let toggle = thread::show(ui, &mut controls, &c.body, |ui, part| match part {
+    let toggle = thread::show(ui, &mut controls, |ui, part| match part {
         thread::Part::Header => header(ui, index, c, state),
+        thread::Part::Body => body(ui, c),
         thread::Part::Replies => replies(ui, index, c, state),
     });
     if controls.collapsed {

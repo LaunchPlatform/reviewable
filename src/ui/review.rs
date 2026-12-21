@@ -18,6 +18,7 @@ pub(super) enum RangeStatus {
 
 #[derive(Default)]
 pub(super) struct Threads {
+    pub viewer_handle: Option<String>,
     pub collapsed: std::collections::HashSet<usize>,
     pub highlight: Option<usize>,
     pub jump: Option<usize>,
@@ -95,6 +96,7 @@ pub(super) fn inline_attachments(
             collapsed: threads.collapsed.contains(&index),
             reply_box: !comment.resolved && !threads.read_only,
             editing: draft.is_some_and(|d| d.path == path && d.reply_to == Some(index)),
+            measured_height_bits: None,
             body_lines: comment_text_rows(&comment.body)
                 + replies.get(&index).copied().unwrap_or_default(),
         });
@@ -118,6 +120,7 @@ pub(super) fn inline_attachments(
             collapsed: false,
             reply_box: false,
             editing: true,
+            measured_height_bits: None,
             body_lines: 0,
         });
     }
@@ -283,44 +286,41 @@ pub(super) fn paint_inline_block(
     rect: egui::Rect,
     key: u64,
     state: &mut ReviewUi<'_>,
-) {
+) -> f32 {
     if rect.width() < 10. || rect.height() < 10. {
-        return;
+        return rect.height();
     }
-    ui.scope_builder(
+    // The document already reserved this strip. A separate child lets the
+    // thread report its natural height without advancing the code cursor.
+    let mut child = ui.new_child(
         egui::UiBuilder::new()
             .id_salt(("review", key))
             .max_rect(rect),
-        |ui| {
-            ui.set_clip_rect(rect.intersect(ui.clip_rect()));
-            egui::ScrollArea::vertical()
-                .max_height(rect.height())
-                .show(ui, |ui| {
-                    if key == DRAFT_KEY {
-                        thread::card(ui).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            edit(ui, state);
-                        });
-                    } else if let Ok(index) = usize::try_from(key) {
-                        saved::show(ui, index, state);
-                    }
-                });
-        },
     );
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    if key == DRAFT_KEY {
+        if let Some(draft) = state
+            .draft
+            .as_ref()
+            .filter(|d| d.delivery == Delivery::Sending)
+        {
+            thread::annotation(&mut child, |ui| saved::sending(ui, draft, state));
+        } else {
+            thread::card(&child).show(&mut child, |ui| {
+                ui.set_width(ui.available_width());
+                edit(ui, state);
+            });
+        }
+    } else if let Ok(index) = usize::try_from(key) {
+        saved::show(&mut child, index, state);
+    }
+    child.min_rect().height().ceil()
 }
 
 fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
     let Some(draft) = state.draft.as_mut() else {
         return;
     };
-    if draft.delivery == Delivery::Sending {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label("Sending to GitHub…");
-        });
-        ui.label(&draft.body);
-        return;
-    }
     let action = composer(
         ui,
         draft,
@@ -487,9 +487,13 @@ mod tests {
             .shapes
             .iter()
             .find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text().ends_with(label) => {
-                    Some(t.pos + t.galley.size() * 0.5)
-                }
+                egui::Shape::Text(t) if t.galley.text().ends_with(label) => Some(
+                    t.pos
+                        + t.galley.rows[0]
+                            .rect_without_leading_space()
+                            .center()
+                            .to_vec2(),
+                ),
                 _ => None,
             })
             .expect("visible button");
@@ -613,6 +617,52 @@ mod tests {
     }
 
     #[test]
+    fn sending_review_keeps_annotation_header_and_body() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut draft = ReviewDraft::from_lines("f", 8, 5, 0, LineOrigin::Base);
+        draft.delivery = crate::shell::Delivery::Sending;
+        draft.body = "Check the return value".into();
+        let mut state = ReviewUi {
+            threads: &mut crate::ui::review::Threads::default(),
+            mapped: None,
+            avatar: &|_| None,
+            comments: &[],
+            draft: &mut Some(draft),
+            edit_id: &mut None,
+            draft_scroll: &mut false,
+            draft_focus: &mut false,
+        };
+        let out = frame(&ctx, &mut state, vec![]);
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Path(path) if !path.closed && path.points.len() > 4)), "missing loading indicator");
+        let labels: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect();
+        for expected in [
+            "GitHub",
+            "Review",
+            "Original lines 5–8",
+            "You",
+            "Check the return value",
+        ] {
+            assert!(
+                labels.iter().any(|t| t.ends_with(expected)),
+                "missing {expected} in {labels:?}"
+            );
+        }
+        assert!(
+            !labels
+                .iter()
+                .any(|t| matches!(*t, "Pending" | "Comment now" | "Sending to GitHub…"))
+        );
+    }
+
+    #[test]
     fn keyboard_submission_keeps_replies_on_their_root() {
         let ctx = egui::Context::default();
         let mut state = ReviewUi {
@@ -650,9 +700,10 @@ mod tests {
         assert_eq!(reply.address, state.comments[0].address);
         assert_eq!(reply.body, "An answer");
         assert_eq!(state.comments.len(), 1);
+        state.threads.viewer_handle = Some("@reviewer".into());
         state.draft.as_mut().unwrap().delivery = crate::shell::Delivery::Sending;
         let output = frame(&ctx, &mut state, vec![]);
-        for label in ["An answer", "Sending to GitHub…"] {
+        for label in ["An answer", "@reviewer"] {
             assert!(
                 output
                     .shapes
@@ -714,6 +765,157 @@ fn discard_stays_at_the_top_right_when_the_header_wraps() {
         assert!(
             icon.distance(corner) < 24.,
             "icon {icon:?} moved away from {corner:?}"
+        );
+    }
+}
+
+fn time_label(created: jiff::Timestamp, now: jiff::Timestamp) -> String {
+    let seconds = now.as_second() - created.as_second();
+    match seconds {
+        -59..60 => "just now".into(),
+        60..3600 => format!("{}m ago", seconds / 60),
+        3600..86_400 => format!("{}h ago", seconds / 3600),
+        86_400..604_800 => format!("{}d ago", seconds / 86_400),
+        _ => created.strftime("%b %-d, %Y").to_string(),
+    }
+}
+
+pub(super) fn timestamp(ui: &mut Ui, time: &crate::shell::ReviewTime) {
+    let now = jiff::Timestamp::now();
+    let label = time_label(time.created, now);
+    let response = if time.url.starts_with("https://github.com/") {
+        let link = thread::icon_label(ui, "clock", &label, ui.visuals().hyperlink_color);
+        ui.hyperlink_to(link, &time.url)
+    } else {
+        ui.label(thread::icon_label(
+            ui,
+            "clock",
+            &label,
+            ui.visuals().weak_text_color(),
+        ))
+    };
+    if ui.is_rect_visible(response.rect)
+        && (now.as_second() - time.created.as_second()).abs() < 604_800
+    {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(60));
+    }
+    response.on_hover_ui(|ui| {
+        ui.label(time.created.strftime("%Y-%m-%d %H:%M:%S UTC").to_string());
+    });
+}
+
+#[test]
+fn review_time_switches_from_relative_to_calendar_dates() {
+    let start: jiff::Timestamp = "2026-01-02T03:04:05Z".parse().unwrap();
+    for (seconds, expected) in [
+        (0, "just now"),
+        (60, "1m ago"),
+        (7200, "2h ago"),
+        (86_400, "1d ago"),
+        (604_800, "Jan 2, 2026"),
+    ] {
+        assert_eq!(
+            time_label(start, start + std::time::Duration::from_secs(seconds)),
+            expected
+        );
+    }
+}
+
+#[test]
+fn timestamp_hover_and_click_use_the_exact_comment() {
+    let ctx = egui::Context::default();
+    super::kit::install_fonts(&ctx);
+    let glyph = super::kit::phosphor_icon("clock").unwrap().0;
+    let expected = format!("{glyph}Jan 2, 2020");
+    let time = crate::shell::ReviewTime {
+        created: "2020-01-02T03:04:05Z".parse().unwrap(),
+        url: "https://github.com/o/r/pull/1#discussion_r42".into(),
+    };
+    let paint = |seconds, events| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                time: Some(seconds),
+                events,
+                ..Default::default()
+            },
+            |ui| timestamp(ui, &time),
+        );
+        out.textures_delta.clear();
+        out
+    };
+    let pos = paint(0., vec![])
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == expected => {
+                let row = &t.galley.rows[0];
+                Some(t.pos + row.pos.to_vec2() + row.glyphs[0].logical_rect().center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("visible timestamp");
+    paint(0.1, vec![egui::Event::PointerMoved(pos)]);
+    paint(1., vec![]);
+    let hover = paint(1.1, vec![]);
+    assert!(hover.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("2020-01-02 03:04:05 UTC"))));
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: Modifiers::NONE,
+    };
+    paint(1.2, vec![button(true)]);
+    let click = paint(1.3, vec![button(false)]);
+    assert!(
+        click
+            .platform_output
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, egui::OutputCommand::OpenUrl(link) if link.url == time.url))
+    );
+}
+
+#[test]
+fn dated_thread_keeps_the_collapse_control_inside_the_card() {
+    let ctx = egui::Context::default();
+    super::kit::install_fonts(&ctx);
+    let mut root = crate::ui::fixtures::note("f", 1000, 1200, "test");
+    root.author = "@a-very-long-github-reviewer-handle".into();
+    root.submitted = true;
+    root.can_toggle = true;
+    root.time = Some(crate::shell::ReviewTime {
+        created: "2020-01-02T03:04:05Z".parse().unwrap(),
+        url: "https://github.com/o/r/pull/1#discussion_r1".into(),
+    });
+    let mut state = ReviewUi {
+        threads: &mut Threads::default(),
+        mapped: None,
+        avatar: &|_| None,
+        comments: &[root],
+        draft: &mut None,
+        edit_id: &mut None,
+        draft_scroll: &mut false,
+        draft_focus: &mut false,
+    };
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(535., 220.));
+        paint_inline_block(ui, rect, 0, &mut state);
+    });
+    output.textures_delta.clear();
+    let collapse = super::kit::phosphor_icon("caret-down")
+        .unwrap()
+        .0
+        .to_string();
+    let glyph = super::kit::phosphor_icon("clock").unwrap().0;
+    for label in [format!("{glyph}Jan 2, 2020"), collapse] {
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t)
+            if t.galley.text() == label && t.pos.x + t.galley.size().x <= 535.)),
+            "clipped {label}"
         );
     }
 }

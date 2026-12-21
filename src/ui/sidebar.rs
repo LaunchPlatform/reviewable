@@ -306,6 +306,7 @@ pub(in crate::ui) fn show_change_rows(
     id_prefix: &'static str,
     changes: &[ChangedFile],
     selected: Option<&str>,
+    comment_counts: Option<&std::collections::HashMap<String, usize>>,
     mut hover: impl FnMut(usize),
 ) -> Option<(String, bool)> {
     let mut picked = None;
@@ -331,7 +332,11 @@ pub(in crate::ui) fn show_change_rows(
         } else {
             RowState::Idle
         };
-        let (job, shortened) = change_job(ui, file, text_budget, state, &metrics);
+        let count = comment_counts
+            .and_then(|counts| counts.get(&file.path))
+            .copied()
+            .unwrap_or_default();
+        let (job, shortened) = change_job(ui, file, text_budget, state, &metrics, count);
         let mut response = show_change_row(
             ui,
             (id_prefix, index, file.path.as_str()),
@@ -346,7 +351,13 @@ pub(in crate::ui) fn show_change_rows(
         if reveal_selection && matches!(state, RowState::Selected) {
             response.scroll_to_me(None);
         }
-        if shortened {
+        if count > 0 {
+            let suffix = if count == 1 { "" } else { "s" };
+            response = response.on_hover_text(format!(
+                "{}\n{count} review comment{suffix}",
+                full_change_path(file)
+            ));
+        } else if shortened {
             response = response.on_hover_text(full_change_path(file));
         }
         if response.clicked() || response.middle_clicked() {
@@ -938,14 +949,49 @@ fn fit_change_parts<F: FnMut(&str) -> f32>(
     }
 }
 
+struct CommentBadge {
+    icon: char,
+    font: egui::FontId,
+    number: String,
+    width: f32,
+}
+
+impl CommentBadge {
+    fn new(ui: &egui::Ui, metrics: &ChangeRowMetrics, count: usize) -> Option<Self> {
+        (count > 0).then(|| {
+            let (icon, mut font) = super::kit::phosphor_icon("chat-circle")
+                .unwrap_or_else(|| ('#', metrics.text_font.clone()));
+            font.size = metrics.text_font.size;
+            let number = format!(" {count}");
+            let width = ui.ctx().fonts_mut(|fonts| {
+                fonts.glyph_width(&font, icon)
+                    + number
+                        .chars()
+                        .map(|ch| fonts.glyph_width(&metrics.text_font, ch))
+                        .sum::<f32>()
+                    + 6.
+            });
+            Self {
+                icon,
+                font,
+                number,
+                width,
+            }
+        })
+    }
+}
+
 fn change_job(
     ui: &egui::Ui,
     file: &ChangedFile,
     max_width: f32,
     state: RowState,
     metrics: &ChangeRowMetrics,
+    count: usize,
 ) -> (egui::text::LayoutJob, bool) {
-    let (mut fitted, gap, removed_pad) = ui.ctx().fonts_mut(|fonts| {
+    let badge = CommentBadge::new(ui, metrics, count);
+    let max_width = max_width - badge.as_ref().map_or(0., |b| b.width);
+    let (mut fitted, mut gap, removed_pad) = ui.ctx().fonts_mut(|fonts| {
         let mut measure = Measure {
             text: |text: &str| {
                 text.chars()
@@ -1008,6 +1054,19 @@ fn change_job(
             PathPart::Text(text) => job.append(text, 0., text_format(color)),
             PathPart::Shorthand => job.append(&metrics.icon_glyph, 0., icon_format.clone()),
         }
+    }
+    if let Some(badge) = badge {
+        let color = ui.visuals().hyperlink_color;
+        job.append(
+            &badge.icon.to_string(),
+            gap + 6.,
+            egui::TextFormat {
+                font_id: badge.font,
+                ..text_format(color)
+            },
+        );
+        job.append(&badge.number, 0., text_format(color));
+        gap = 0.;
     }
     match file.stat.list_mark() {
         Some(FileListMark::Counts { added, removed }) => {
@@ -1305,8 +1364,10 @@ mod tests {
 
                 for width in [180.0_f32, 240.0, 280.0, 360.0] {
                     let budget = width - 2.0 * ui.spacing().button_padding.x;
-                    for file in &files {
-                        let (job, _) = change_job(ui, file, budget, RowState::Idle, &metrics);
+                    for (file, count) in files.iter().flat_map(|file| [(file, 0), (file, 12)]) {
+                        let (job, _) =
+                            change_job(ui, file, budget, RowState::Idle, &metrics, count);
+                        assert_eq!(job.text.contains(" 12"), count > 0);
                         if width > 350. && file.path.starts_with("beanhub/") {
                             assert!(job.text.starts_with("M  access_token.py"));
                         }

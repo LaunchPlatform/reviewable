@@ -53,6 +53,7 @@ pub(super) struct LineAttachment {
     pub(super) reply_box: bool,
     pub(super) collapsed: bool,
     pub(super) editing: bool,
+    pub(super) measured_height_bits: Option<u32>,
     pub(super) body_lines: usize,
 }
 
@@ -222,8 +223,12 @@ pub(super) fn comment_text_rows(body: &str) -> usize {
     }
 }
 
-/// Bound tall comments and let the card scroll for wrapped text and narrow panes.
+/// Reserve space before the first paint. Once visible, use the measured card
+/// height, including wrapped text, Markdown, replies and controls.
 pub(super) fn review_block_height(block: &LineAttachment) -> f32 {
+    if let Some(bits) = block.measured_height_bits {
+        return f32::from_bits(bits);
+    }
     if block.key == DRAFT_KEY {
         return 178.;
     }
@@ -237,7 +242,7 @@ pub(super) fn review_block_height(block: &LineAttachment) -> f32 {
     } else {
         28.
     };
-    70. + footer + 18. * f32::from(u16::try_from(block.body_lines.min(16)).unwrap_or(16))
+    70. + footer + 18. * crate::count_f32(block.body_lines)
 }
 
 #[cfg(test)]
@@ -408,6 +413,7 @@ mod tests {
             collapsed: false,
             reply_box: false,
             editing: false,
+            measured_height_bits: None,
             body_lines: 1,
         }
     }

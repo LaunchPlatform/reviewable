@@ -349,8 +349,15 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
     ScrollArea::vertical().id_salt("pull-files").show(ui, |ui| {
         let selected = s.file.and_then(|i| c.files.get(i)).map(|f| f.path.as_str());
         let mut hovered = None;
+        let counts = s
+            .details
+            .as_ref()
+            .filter(|_| s.commit.is_none())
+            .map(|d| &d.comment_counts);
         if let Some((path, new_tab)) =
-            sidebar::show_change_rows(ui, "pull", &c.files, selected, |i| hovered = Some(i))
+            sidebar::show_change_rows(ui, "pull", &c.files, selected, counts, |i| {
+                hovered = Some(i);
+            })
             && let Some(i) = c.files.iter().position(|f| f.path == path)
         {
             action = Some(if new_tab {
@@ -614,7 +621,7 @@ fn message_card(
     ui: &mut Ui,
     s: &State,
     user: &str,
-    when: &str,
+    when: Option<&crate::shell::ReviewTime>,
     role: Option<&str>,
     body: &super::Markdown,
 ) {
@@ -633,7 +640,9 @@ fn message_card(
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     profile(ui, s, user);
-                    ui.weak(when);
+                    if let Some(time) = when {
+                        crate::ui::review::timestamp(ui, time);
+                    }
                     if let Some(role) = role {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             badge(ui, role, ui.visuals().text_color());
@@ -655,7 +664,7 @@ fn discussion(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) {
         badge(ui, &d.comments.len().to_string(), ui.visuals().text_color());
     });
     for (user, when, text) in &d.comments {
-        message_card(ui, s, user, when, None, text);
+        message_card(ui, s, user, when.as_ref(), None, text);
     }
     ui.add_space(6.);
     let mut draft = s.draft.clone();
@@ -1205,8 +1214,16 @@ fn overview(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Ev
             });
         });
     }
-    let description =
-        |ui: &mut Ui| message_card(ui, s, &p.author, &d.created, Some("Author"), &d.body);
+    let description = |ui: &mut Ui| {
+        message_card(
+            ui,
+            s,
+            &p.author,
+            d.created.as_ref(),
+            Some("Author"),
+            &d.body,
+        );
+    };
     let width = ui.available_width();
     if width >= 590. {
         ui.horizontal_top(|ui| {

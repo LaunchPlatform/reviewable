@@ -48,6 +48,7 @@ pub(in crate::ui) fn collapse_button(ui: &mut Ui, collapsed: &mut bool) {
 
 pub(in crate::ui) enum Part {
     Header,
+    Body,
     Replies,
 }
 
@@ -63,17 +64,25 @@ pub(in crate::ui) struct Controls {
     pub action: Action,
 }
 
+pub(super) fn annotation(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+    card(ui)
+        .outer_margin(egui::Margin::symmetric(4, 2))
+        .inner_margin(egui::Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 8.;
+            content(ui);
+        });
+}
+
 /// The caller owns the resolution state until its provider confirms the change.
 pub(in crate::ui) fn show(
     ui: &mut Ui,
     controls: &mut Controls,
-    body: &str,
     mut content: impl FnMut(&mut Ui, Part),
 ) -> bool {
     let mut toggle = false;
-    card(ui).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 7.;
+    annotation(ui, |ui| {
         let actions = |ui: &mut Ui| {
             collapse_button(ui, &mut controls.collapsed);
             if matches!(controls.action, Action::Busy) {
@@ -99,25 +108,23 @@ pub(in crate::ui) fn show(
                 ui.weak("Resolved");
             }
         };
-        if ui.available_width() >= 510. {
-            ui.horizontal(|ui| {
-                content(ui, Part::Header);
-                ui.with_layout(Layout::right_to_left(Align::Center), actions);
-            });
+        // Reserve actions first so a long handle or date wraps inside the card.
+        let action_width = if ui.available_width() >= 510. {
+            132.
         } else {
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                ui.allocate_ui_with_layout(
-                    egui::vec2(64., 24.),
-                    Layout::right_to_left(Align::Center),
-                    actions,
-                );
-                ui.vertical(|ui| {
-                    ui.horizontal_wrapped(|ui| content(ui, Part::Header));
-                });
-            });
-        }
+            64.
+        };
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - action_width - ui.spacing().item_spacing.x).max(0.);
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, 24.),
+                Layout::left_to_right(Align::Center).with_main_wrap(true),
+                |ui| content(ui, Part::Header),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), actions);
+        });
         if !controls.collapsed {
-            ui.label(body);
+            content(ui, Part::Body);
             ui.indent("thread", |ui| content(ui, Part::Replies));
         }
     });
@@ -258,7 +265,7 @@ pub(in crate::ui) enum Anchor {
 }
 
 impl Anchor {
-    pub(in crate::ui) fn link(self, ui: &mut Ui, start: u32, end: u32) -> bool {
+    pub(super) fn label(self, ui: &Ui, start: u32, end: u32) -> (RichText, &'static str) {
         let (prefix, color, hint) = match self {
             Self::Added => ("Added line", green(ui), "Highlight added lines"),
             Self::Deleted => ("Deleted line", red(ui), "Show original line in Split"),
@@ -270,8 +277,11 @@ impl Anchor {
         } else {
             format!("{prefix} {end}")
         };
-        ui.link(RichText::new(label).strong().color(color))
-            .on_hover_text(hint)
-            .clicked()
+        (RichText::new(label).strong().color(color), hint)
+    }
+
+    pub(in crate::ui) fn link(self, ui: &mut Ui, start: u32, end: u32) -> bool {
+        let (label, hint) = self.label(ui, start, end);
+        ui.link(label).on_hover_text(hint).clicked()
     }
 }

@@ -104,6 +104,7 @@ egui = "0.37"
 gix = { version = "0.90.0", default-features = false, features = ["basic", "sha1", "blocking-network-client"] }
 # Phosphor glyphs via iconflow. The crate is MIT; Phosphor Icons are MIT.
 # egui-phosphor 0.14 depends on egui ^0.36 and does not build with egui 0.37.
+jiff = "0.2"
 iconflow = { version = "2.1.0", default-features = false, features = ["pack-phosphor"] }
 directories = "6"
 tempfile = "3"

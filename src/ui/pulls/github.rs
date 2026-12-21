@@ -2,6 +2,7 @@
 use super::snapshot::Checkout;
 use super::{Changes, Markdown, Pull, PullStatus};
 use crate::github::{Error, MergeMethod, Operation, Repositories};
+use crate::shell::ReviewTime;
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -92,7 +93,7 @@ pub(super) enum Response {
     Switched(super::Checkout, Option<CleanupReport>),
     Reviewed,
     Closed,
-    Commented(String, Markdown),
+    Commented(String, Option<ReviewTime>, Markdown),
 }
 
 #[derive(Default)]
@@ -102,11 +103,13 @@ pub(super) struct Details {
     pub source: Option<Branch>,
     pub deletable: Option<Branch>,
     pub review: super::reviews::Review,
+    pub viewer_handle: Option<String>,
     pub inline: Option<Vec<(String, crate::shell::ReviewComment)>>,
     pub avatars: std::collections::HashMap<String, String>,
     pub body: Markdown,
-    pub comments: Vec<(String, String, Markdown)>,
-    pub created: String,
+    pub comments: Vec<(String, Option<ReviewTime>, Markdown)>,
+    pub created: Option<ReviewTime>,
+    pub comment_counts: std::collections::HashMap<String, usize>,
     pub labels: Vec<String>,
     pub merge_state: String,
     pub mergeable: bool,
@@ -408,6 +411,7 @@ fn execute_request(
             let reply = api.request(&repo, Operation::Comment(n, &head, &body), cancel)?;
             Ok(Response::Commented(
                 string(&reply.data["user"]["login"]),
+                review_time(&reply.data["created_at"], &reply.data["html_url"]),
                 Markdown::parse(&body),
             ))
         }
@@ -426,12 +430,11 @@ fn avatars(pr: &Value) -> std::collections::HashMap<String, String> {
         .collect()
 }
 
-fn date(value: &Value) -> String {
-    value
-        .as_str()
-        .and_then(|v| v.get(..10))
-        .unwrap_or_default()
-        .to_owned()
+fn review_time(created: &Value, url: &Value) -> Option<ReviewTime> {
+    Some(ReviewTime {
+        created: created.as_str()?.parse().ok()?,
+        url: string(url),
+    })
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -846,26 +849,41 @@ const BRANCH: &str = "query($owner:String!,$name:String!,$number:Int!,$branch:St
     }}}";
 
 const DETAILS: &str = "query($owner:String!,$name:String!,$number:Int!){
-      viewer{avatarUrl}
+      viewer{login avatarUrl}
       repository(owner:$owner,name:$name){pullRequest(number:$number){
-        id viewerDidAuthor body createdAt mergeable mergeStateStatus number title author{login avatarUrl ... on User{id}}
+        id viewerDidAuthor body createdAt url mergeable mergeStateStatus number title author{login avatarUrl ... on User{id}}
         isCrossRepository repository{id nameWithOwner viewerPermission defaultBranchRef{name}
             mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}
         headRefOid headRefName baseRefName baseRefOid isDraft state
         commits(first:100){totalCount nodes{commit{oid messageHeadline}}}
         labels(first:100){nodes{name}}
-        comments(first:100){nodes{author{login avatarUrl} createdAt body}}
+        comments(first:100){nodes{author{login avatarUrl} createdAt url body}}
         pending:reviews(first:1,states:[PENDING]){nodes{id viewerDidAuthor body comments(first:100){
             totalCount pageInfo{hasNextPage endCursor}
             nodes{id viewerCanDelete path subjectType line startLine originalLine body replyTo{id} outdated}}}}
         reviewThreads(first:100){nodes{id path subjectType line startLine diffSide isOutdated isResolved viewerCanResolve viewerCanUnresolve
-            comments(first:100){nodes{id viewerCanDelete fullDatabaseId state author{login avatarUrl} body}}}}
+            comments(first:100){totalCount nodes{id viewerCanDelete fullDatabaseId state createdAt url author{login avatarUrl} body}}}}
         latestReviews(first:100){nodes{author{login avatarUrl} state}}
         latest:commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount nodes{
           ... on CheckRun{name conclusion status}
           ... on StatusContext{context state}
         }}}}}}
       }}}";
+
+// File-level threads need no line anchor. GitHub's total also includes replies
+// beyond the first page we render inline.
+fn comment_counts(pr: &Value) -> std::collections::HashMap<String, usize> {
+    let mut counts = std::collections::HashMap::new();
+    for thread in items(&pr["reviewThreads"]["nodes"]) {
+        if thread["isOutdated"] == true {
+            continue;
+        }
+        if let Some(path) = thread["path"].as_str() {
+            *counts.entry(path.to_owned()).or_default() += count(&thread["comments"]);
+        }
+    }
+    counts
+}
 
 // Thread coordinates are valid only for the current PR comparison.
 pub(super) fn inline_comments(pr: &Value) -> Vec<(String, crate::shell::ReviewComment)> {
@@ -920,6 +938,7 @@ pub(super) fn inline_comments(pr: &Value) -> Vec<(String, crate::shell::ReviewCo
             };
             let mut comment = draft.pending();
             comment.delete_id = (node["viewerCanDelete"] == true).then(|| id.to_owned());
+            comment.time = review_time(&node["createdAt"], &node["url"]);
             comment.author = format!("@{}", node["author"]["login"].as_str().unwrap_or("ghost"));
             comment.body = string(&node["body"]);
             if draft.reply_to.is_none()
@@ -927,6 +946,9 @@ pub(super) fn inline_comments(pr: &Value) -> Vec<(String, crate::shell::ReviewCo
             {
                 comment.github_body = Some(std::mem::replace(&mut comment.body, a.text.to_owned()));
             }
+            comment.markdown = Some(Arc::new(crate::shell::markdown::Markdown::parse(
+                &comment.body,
+            )));
             comment.thread_id = string(&thread["id"]);
             comment.resolved = thread["isResolved"] == true;
             comment.can_toggle = thread[if comment.resolved {
@@ -1089,13 +1111,18 @@ fn details(
         source: source(v),
         deletable: manual_cleanup(api, repo, &current, cancel),
         review: super::reviews::load(api, repo, v, cancel)?,
+        viewer_handle: page.data["data"]["viewer"]["login"]
+            .as_str()
+            .filter(|login| !login.is_empty())
+            .map(|login| format!("@{login}")),
         inline: Some(inline_comments(v)),
         avatars: avatars(v)
             .into_iter()
             .chain(avatar_url(&page.data["data"]["viewer"]).map(|url| (String::new(), url)))
             .collect(),
         body: Markdown::parse(&string(&v["body"])),
-        created: date(&v["createdAt"]),
+        created: review_time(&v["createdAt"], &v["url"]),
+        comment_counts: comment_counts(v),
         labels: items(&v["labels"]["nodes"])
             .map(|label| string(&label["name"]))
             .collect(),
@@ -1105,7 +1132,7 @@ fn details(
             .map(|c| {
                 (
                     string(&c["author"]["login"]),
-                    date(&c["createdAt"]),
+                    review_time(&c["createdAt"], &c["url"]),
                     Markdown::parse(&string(&c["body"])),
                 )
             })
@@ -1750,7 +1777,7 @@ mod tests {
             ("POST", "/repos/org/main/issues/7/comments") => {
                 assert_eq!(body(), json!({"body":"Hello"}));
                 response = response.status(201);
-                json!({"id":1,"user":{"login":"maya"}})
+                json!({"id":42,"user":{"login":"maya"}, "created_at":"2026-03-02T10:15:20Z", "html_url":"https://github.com/org/main/pull/7#issuecomment-42"})
             }
             _ => unreachable!("unexpected GitHub request"),
         };
@@ -2308,7 +2335,7 @@ mod tests {
             }
         }
         assert!(
-            matches!(run(Request::Comment("org/main".into(),7,"abc".into(),"Hello".into())),Ok(Response::Commented(login,_)) if login=="maya")
+            matches!(run(Request::Comment("org/main".into(),7,"abc".into(),"Hello".into())),Ok(Response::Commented(login,Some(time),_)) if login=="maya" && time.url == "https://github.com/org/main/pull/7#issuecomment-42" && time.created.to_string()=="2026-03-02T10:15:20Z")
         );
         assert!(matches!(
             run(Request::Merge("org/main".into(), revision())),
@@ -2422,7 +2449,7 @@ fn inline_threads_keep_the_root_and_skip_outdated_ranges() {
     let pr = serde_json::json!({"baseRefOid":"base","reviewThreads":{"nodes":[
         {"id":"thread","viewerCanResolve":true,"path":"f","line":8,"startLine":5,"diffSide":"LEFT","comments":{"nodes":[
             {"id":"a","author":{"login":"maya"},"body":"Why?"},
-            {"id":"b","author":{"login":"alex"},"body":"Because."}]}},
+            {"id":"b","author":{"login":"alex"},"body":"Because.","createdAt":"2026-02-03T14:15:16Z","url":"https://github.com/o/r/pull/1#discussion_r2"}]}},
         {"path":"f","line":9,"isOutdated":true,"diffSide":"RIGHT","comments":{"nodes":[{"id":"c"}]}}
     ]}});
     let comments = inline_comments(&pr);
@@ -2432,10 +2459,119 @@ fn inline_threads_keep_the_root_and_skip_outdated_ranges() {
     assert!(comments[0].1.can_toggle);
     assert_eq!(comments[0].1.thread_id, "thread");
     assert_eq!(reply.author, "@alex");
+    assert!(comments[0].1.time.is_none());
+    let time = reply.time.as_ref().unwrap();
+    assert_eq!(time.created.to_string(), "2026-02-03T14:15:16Z");
+    assert_eq!(time.url, "https://github.com/o/r/pull/1#discussion_r2");
     assert_eq!((reply.start_line, reply.end_line), (5, 8));
     assert!(reply.lines.is_base());
     assert_eq!(
         reply.address,
         crate::symbols::line_note_address(Some("base"), "f", 5, 8)
     );
+}
+
+#[test]
+fn details_request_comment_timestamps_and_permalinks() {
+    assert!(DETAILS.contains("fullDatabaseId state createdAt url"));
+    assert!(DETAILS.contains("createdAt url body"));
+    assert!(DETAILS.contains("createdAt url mergeable"));
+}
+
+#[test]
+fn file_counts_include_native_file_threads_and_all_replies() {
+    let pr = serde_json::json!({"reviewThreads":{"nodes":[
+        {"path":"a","subjectType":"FILE","line":null,"comments":{"totalCount":2,"nodes":[{"id":"root","body":"File note"},{"id":"reply"}]}},
+        {"path":"a","line":7,"diffSide":"RIGHT","isResolved":true,"comments":{"totalCount":103,"nodes":[{"id":"line"}]}},
+        {"path":"b","line":1,"diffSide":"LEFT","comments":{"totalCount":1,"nodes":[{"id":"pending","state":"PENDING"}]}},
+        {"path":"b","isOutdated":true,"comments":{"totalCount":9}}
+    ]}});
+    assert_eq!(
+        comment_counts(&pr),
+        std::collections::HashMap::from([("a".into(), 105), ("b".into(), 1)])
+    );
+}
+
+#[test]
+fn inline_thread_renders_markdown_and_preserves_github_source() {
+    let source = "**Read** [the docs](https://example.org/guide)";
+    let reply = "Try this:\n\n```rust\nlet n = 1;\n```";
+    let pr = serde_json::json!({"reviewThreads":{"nodes":[
+        {"path":"lib.rs","line":1,"diffSide":"RIGHT","comments":{"nodes":[
+            {"id":"root","body":source},{"id":"reply","body":reply}
+        ]}}
+    ]}});
+    let comments = inline_comments(&pr)
+        .into_iter()
+        .map(|(_, c)| c)
+        .collect::<Vec<_>>();
+    assert_eq!(comments[0].body, source);
+    assert_eq!(comments[1].body, reply);
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let paint = |events| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let mut state = crate::ui::review::ReviewUi {
+                    threads: &mut crate::ui::review::Threads::default(),
+                    mapped: None,
+                    avatar: &|_| None,
+                    comments: &comments,
+                    draft: &mut None,
+                    edit_id: &mut None,
+                    draft_scroll: &mut false,
+                    draft_focus: &mut false,
+                };
+                crate::ui::review::paint_inline_block(
+                    ui,
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600., 450.)),
+                    0,
+                    &mut state,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        out
+    };
+    let out = paint(vec![]);
+    let texts = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        texts.iter().any(|t| t.galley.text().trim() == "Read"),
+        "raw Markdown in root"
+    );
+    assert!(
+        texts.iter().any(|t| t.galley.text().trim() == "let n = 1;"
+            && t.galley.job.sections[0].format.font_id.family == egui::FontFamily::Monospace),
+        "reply code must be monospaced"
+    );
+    let link = texts
+        .iter()
+        .find(|t| t.galley.text() == "the docs")
+        .expect("link label");
+    let pos = link.pos
+        + link.galley.rows[0]
+            .rect_without_leading_space()
+            .center()
+            .to_vec2();
+    paint(vec![egui::Event::PointerMoved(pos)]);
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: egui::Modifiers::NONE,
+    };
+    paint(vec![button(true)]);
+    let click = paint(vec![button(false)]);
+    assert!(click.platform_output.commands.iter().any(|cmd| matches!(cmd, egui::OutputCommand::OpenUrl(link) if link.url == "https://example.org/guide")));
 }

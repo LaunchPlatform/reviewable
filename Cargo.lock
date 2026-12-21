@@ -4483,6 +4483,7 @@ dependencies = [
  "gix",
  "iconflow",
  "image",
+ "jiff",
  "keyring",
  "pulldown-cmark",
  "reviewable-model",

@@ -813,10 +813,10 @@ impl State {
                 }
             }
             Ok(Response::Reviewed) => self.refresh_after_review(ctx),
-            Ok(Response::Commented(login, body)) => {
+            Ok(Response::Commented(login, time, body)) => {
                 self.draft.clear();
                 if let Some(details) = &mut self.details {
-                    details.comments.push((login, "Just now".into(), body));
+                    details.comments.push((login, time, body));
                 }
             }
         }
@@ -1736,7 +1736,11 @@ impl State {
                 body: Markdown::parse(
                     "## Summary\nMove between changes without leaving the keyboard. The new shortcuts follow the same file order as the changed files pane.\n\n### What changed\n- Use `J` and `K` to move between hunks.\n- Continue into the next file at the last hunk.\n- Keep the active hunk visible in the minimap.\n\n### Testing\n- [x] Unit tests pass locally\n- [x] Checked unified and split diffs",
                 ),
-                created: "2h ago".into(),
+                created: Some(crate::shell::ReviewTime {
+                    created: jiff::Timestamp::now() - std::time::Duration::from_secs(7200),
+                    url: "https://github.com/acme/reviewable/pull/248".into(),
+                }),
+                comment_counts: [("src/nav.rs".into(), 2)].into(),
                 labels: vec!["enhancement".into(), "navigation".into()],
                 mergeable: true,
                 merge_state: "CLEAN".into(),
@@ -1747,7 +1751,10 @@ impl State {
                 reviews: vec![("Leo Park".into(), "APPROVED".into())],
                 comments: vec![(
                     "Leo Park".into(),
-                    "1h ago".into(),
+                    Some(crate::shell::ReviewTime {
+                        created: jiff::Timestamp::now() - std::time::Duration::from_secs(3600),
+                        url: "https://github.com/acme/reviewable/pull/248#issuecomment-1".into(),
+                    }),
                     Markdown::parse(
                         "The new highlight makes it much easier to follow the jump. Tested both directions across files.",
                     ),

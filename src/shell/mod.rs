@@ -4,6 +4,7 @@
 //! Nothing here talks to a language model, a review host, or a browser.
 
 mod history;
+pub(crate) mod markdown;
 mod review;
 
 pub(crate) use history::DiffEndpoints;
@@ -17,7 +18,8 @@ pub(crate) use history::tab_label;
 pub(crate) use history::{PullFile, PullVisit};
 pub(crate) use history::{TabState, TabStrip};
 pub(crate) use review::{
-    ComposerMode, Delivery, DraftSource, LineOrigin, ReviewComment, ReviewDraft, ordered_lines,
+    ComposerMode, Delivery, DraftSource, LineOrigin, ReviewComment, ReviewDraft, ReviewTime,
+    ordered_lines,
 };
 
 /// No symbol-to-docs index is built. Callers must not open a browser.
