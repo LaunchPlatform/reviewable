@@ -189,7 +189,20 @@ def launch(label):
         return cargo.wait()
 
 
-def resolve_target(target, branch, old, state):
+def read_preview(state):
+    """Missing or damaged history cannot identify a detached preview."""
+    try:
+        saved = json.loads(state.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if isinstance(saved, dict) and all(
+        isinstance(saved.get(key), str) for key in ("commit", "remote", "target")
+    ):
+        return saved
+    return {}
+
+
+def resolve_target(target, branch, old, saved):
     remotes = git("remote").splitlines()
     remote = "github.com" if "github.com" in remotes else "origin"
     if target is None:
@@ -203,10 +216,8 @@ def resolve_target(target, branch, old, state):
                 target = ref
             else:
                 target = "refs/heads/" + branch
-        elif state.is_file():
-            saved = json.loads(state.read_text(encoding="utf-8"))
-            if old == saved["commit"]:
-                remote, target = saved["remote"], saved["target"]
+        elif old == saved.get("commit"):
+            remote, target = saved["remote"], saved["target"]
         if not target:
             sys.exit("Detached HEAD with no matching preview. Specify a PR or branch.")
     elif not re.fullmatch("[0-9]+", target):
@@ -230,8 +241,9 @@ def switch(target, gitdir):
     old = git("rev-parse", "--verify", "HEAD")
     branch = git("branch", "--show-current")
     state = gitdir / "preview-target.json"
-    remote, target, source = resolve_target(target, branch, old, state)
-    previous = json.loads(state.read_text(encoding="utf-8"))["commit"] if state.exists() else None
+    saved = read_preview(state)
+    remote, target, source = resolve_target(target, branch, old, saved)
+    previous = saved.get("commit")
     temp = "refs/preview-fetch/" + uuid.uuid4().hex
     print(f"Fetching {remote} {source} …", flush=True)
     git("fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head",

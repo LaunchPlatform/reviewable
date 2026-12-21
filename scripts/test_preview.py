@@ -68,6 +68,10 @@ def exercise(folder):
     run()
     assert git(local, "rev-parse", "HEAD") == latest
     assert git(local, "rev-parse", "main") == original
+    # Corrupt preview metadata must neither select a target nor block explicit recovery.
+    (local / ".git/preview-target.json").write_text('{"commit":')
+    with unittest.TestCase().assertRaisesRegex(SystemExit, "Specify a PR or branch"):
+        run()
     run("123")
     assert git(local, "rev-parse", "HEAD") == head and not git(local, "status", "--porcelain")
     assert launched[-1].startswith("PR #123 · ") and launched[-1].endswith(head[:8])
