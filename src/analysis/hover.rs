@@ -1,6 +1,6 @@
 //! One rust-analyzer connection per analyzed index. Only the worker owns the
-//! subprocess. PR checkouts can be removed after indexing. Dropping the last client
-//! disconnects the queue without waiting on the UI thread.
+//! subprocess. The connection owns any PR checkout. Dropping the last
+//! client disconnects the queue without waiting on the UI thread.
 use super::{Conn, file_uri};
 use serde_json::{Value, json};
 use std::path::PathBuf;

@@ -72,7 +72,7 @@ fn run_gui(path: Option<String>) -> ExitCode {
         viewport,
         ..Default::default()
     };
-    match eframe::run_native(
+    let result = eframe::run_native(
         "Reviewable",
         native_options,
         Box::new(move |cc| {
@@ -81,7 +81,9 @@ fn run_gui(path: Option<String>) -> ExitCode {
                 cc.egui_ctx.clone(),
             )))
         }),
-    ) {
+    );
+    reviewable::wait_for_pr_cleanup();
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             diagnostics.startup_failed();
