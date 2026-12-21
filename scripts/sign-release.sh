@@ -8,7 +8,7 @@ Usage: sign-release <tag> [--dry-run]
 Download SHA256SUMS.txt from a GitHub Release, detach-sign it locally with the
 pinned GPG release key, verify the signature, and upload SHA256SUMS.txt.asc.
 
-Defaults to github.com/LaunchPlatform/reviewable. Set GH_REPO to override.
+Uses the GitHub push URL of origin. Set GH_REPO to override.
 
 Options:
   --dry-run   Download, sign, and verify locally without uploading to GitHub.
@@ -75,7 +75,17 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-repo="${GH_REPO:-github.com/LaunchPlatform/reviewable}"
+# Match the destination of the tag pushed by release.sh, including on forks.
+repo="${GH_REPO:-}"
+if [ -z "$repo" ]; then
+  origin="$(git remote get-url --push origin 2>/dev/null || true)"
+  if [[ "$origin" =~ ^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+)/?$ ]]; then
+    repo="github.com/${BASH_REMATCH[2]%.git}"
+  else
+    echo "Cannot determine the GitHub repository from origin. Set GH_REPO to HOST/OWNER/REPO." >&2
+    exit 1
+  fi
+fi
 echo "Downloading SHA256SUMS.txt from ${repo} release '${tag}'..."
 if ! gh release download "$tag" --repo "$repo" --pattern SHA256SUMS.txt --dir "$tmp"; then
   echo "Check access to ${repo} with 'gh auth status' and run 'gh auth login' if needed." >&2
