@@ -3,7 +3,7 @@
 use super::{State, Worker, tree};
 use crate::analysis::{
     AnalysisOutcome, AnalyzerKind, TrustChoice,
-    providers::{Provider, SwiftBuildDescription, Workspace},
+    providers::{PrSnapshot, Provider, SwiftBuildDescription, Workspace},
 };
 use crate::symbols::SymbolIndex;
 use std::{
@@ -205,14 +205,14 @@ fn analyze(
 
 // Only materialize regular Rust sources and Cargo manifests. Do not inherit
 // PR toolchain overrides, Cargo configuration, symlinks or build products.
-fn rust_snapshot(sources: &tree::Sources, cancel: &AtomicBool) -> io::Result<tempfile::TempDir> {
+fn rust_snapshot(sources: &tree::Sources, cancel: &AtomicBool) -> io::Result<PrSnapshot> {
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    let dir = builder.prefix("reviewable-pr-").tempdir()?;
+    let dir = PrSnapshot::new(builder.prefix("reviewable-pr-").tempdir()?);
     for (path, text) in sources {
         if cancel.load(Ordering::Relaxed) {
             return Err(io::ErrorKind::Interrupted.into());
@@ -483,6 +483,22 @@ mod tests {
         .collect()
     }
 
+    // On process exit Rust can terminate a detached worker before it has
+    // reaped its child and removed the private review directory.
+    #[test]
+    fn shutdown_allows_the_worker_to_remove_its_pr_sources() {
+        let dir = rust_snapshot(&sources(), &AtomicBool::default()).unwrap();
+        let path = dir.path().to_owned();
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            drop(dir);
+        });
+        crate::wait_for_pr_cleanup();
+        let removed = !path.exists();
+        worker.join().unwrap();
+        assert!(removed, "PR sources still present when the process exits");
+    }
+
     #[test]
     fn rust_sources_are_temporary_and_exclude_tool_overrides() {
         let cancel = AtomicBool::default();
@@ -573,7 +589,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local rust-analyzer component"]
-    fn rust_hover_without_definition_queries_releases_snapshot() {
+    fn rust_hover_keeps_reload_inputs_until_the_last_client_closes() {
         let mut files = sources();
         files.remove("src/other.rs");
         files.insert(
@@ -596,20 +612,26 @@ mod tests {
         let (result, client) = provider.run(Workspace::PullRequest(dir), &cancel, |_| {});
         assert!(matches!(result, AnalysisOutcome::Ready(_)), "{result:?}");
         let client = client.unwrap();
-        assert_eq!(path.exists(), cfg!(windows));
+        // A late rust-analyzer reload reads the manifest from disk, even
+        // after the server has received every document via didOpen.
+        let manifest = path.join("Cargo.toml");
+        assert_eq!(
+            std::fs::read_to_string(&manifest).unwrap(),
+            files["Cargo.toml"]
+        );
+        let other = Arc::clone(&client);
+        drop(client);
         let (tx, rx) = std::sync::mpsc::channel();
-        let ticket = client
+        let ticket = other
             .request("src/lib.rs", 0, 16, move || {
                 let _ = tx.send(());
             })
             .unwrap();
         rx.recv_timeout(Duration::from_secs(45)).unwrap();
         assert_eq!(ticket.text(), Some("let count: usize"));
-        drop(client);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while path.exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        assert!(manifest.is_file());
+        drop(other);
+        crate::wait_for_pr_cleanup();
         assert!(!path.exists());
     }
 
@@ -651,6 +673,43 @@ mod tests {
                     .iter()
                     .any(|t| t.external.is_some() && t.name == name)
             );
+        }
+    }
+
+    // Without cached dependencies the analyzer says "ui: &{unknown}" even
+    // though the parameter names its type. Both declaration and use should
+    // retain the written type without inventing a type-definition target.
+    #[test]
+    #[ignore = "requires a local rust-analyzer component"]
+    fn rust_hover_preserves_written_types_without_dependencies() {
+        let mut files = sources();
+        files.remove("src/other.rs");
+        files.insert(
+            "src/lib.rs".into(),
+            "pub fn show(ui: &missing::Ui) {\n    let _ = ui;\n}".into(),
+        );
+        let cancel = AtomicBool::default();
+        let oid = "a".repeat(40);
+        let index = SymbolIndex::reviewed_tree(
+            &files,
+            &oid,
+            crate::git::review::Retention::Session,
+            &cancel,
+        );
+        let local = tempfile::tempdir().unwrap();
+        let resolved =
+            analyze(Arc::new(index), &files, local.path(), &oid, &cancel, |_| {}).unwrap();
+        let client = resolved.rust_hover.as_ref().unwrap();
+        for (line, column) in [(0, 12), (1, 12)] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ticket = client
+                .request("src/lib.rs", line, column, move || {
+                    let _ = tx.send(());
+                })
+                .unwrap();
+            rx.recv_timeout(Duration::from_secs(45)).unwrap();
+            assert_eq!(ticket.text(), Some("ui: &missing::Ui"));
+            assert!(ticket.info().unwrap().targets.is_empty());
         }
     }
 }

@@ -547,7 +547,7 @@ where
 }
 
 struct Conn {
-    snapshot: Option<tempfile::TempDir>,
+    snapshot: Option<providers::PrSnapshot>,
     child: Child,
     stdin: std::process::ChildStdin,
     rx: mpsc::Receiver<Value>,
@@ -644,7 +644,7 @@ fn initialize_server(conn: &mut Conn, root: &Path, cancel: &AtomicBool) -> Resul
 
 // A hover can target any indexed Rust file, including files without
 // definition queries. Register their snapshot text before workspace load
-// settles and before a temporary PR checkout can be removed.
+// settles so hovers use the same revision as navigation.
 fn open_documents(
     conn: &mut Conn,
     root: &Path,

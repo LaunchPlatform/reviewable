@@ -4307,3 +4307,17 @@ fn pending_base_does_not_borrow_a_head_block_comment() {
         "base context inherited a head comment"
     );
 }
+
+#[test]
+fn diff_button_accessible_names_exclude_decorative_glyphs() {
+    use super::DiffMode;
+
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        for (mode, name) in [(DiffMode::Unified, "Unified"), (DiffMode::Split, "Split")] {
+            assert_eq!(mode.button_label(ui).text().as_deref(), Some(name));
+        }
+    });
+    output.textures_delta.clear();
+}

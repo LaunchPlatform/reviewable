@@ -10,8 +10,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use super::AnalysisOutcome;
 use super::AnalysisProgress;
@@ -28,9 +30,40 @@ pub(crate) enum SwiftBuildDescription {
     Present,
 }
 
+static PR_SNAPSHOTS: LazyLock<Arc<()>> = LazyLock::new(|| Arc::new(()));
+
+#[derive(Debug)]
+pub(crate) struct PrSnapshot {
+    dir: tempfile::TempDir,
+    // Fields drop in order. Publish completion only after directory cleanup.
+    _pending: Arc<()>,
+}
+
+impl PrSnapshot {
+    pub(crate) fn new(dir: tempfile::TempDir) -> Self {
+        Self {
+            dir,
+            _pending: Arc::clone(&PR_SNAPSHOTS),
+        }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+/// Give PR workers time to remove private sources after the native event loop exits.
+/// Never call this from a frame or wait indefinitely on a busy analyzer.
+pub fn wait_for_pr_cleanup() {
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while Arc::strong_count(&PR_SNAPSHOTS) > 1 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 pub(crate) enum Workspace<'a> {
     Checkout(&'a Path, Option<&'a str>),
-    PullRequest(tempfile::TempDir),
+    PullRequest(PrSnapshot),
 }
 
 pub(crate) struct Provider {
@@ -146,10 +179,9 @@ impl Provider {
             ),
         });
         let root = super::analyzer_root(root);
-        // Windows locks the child's working directory. Release the snapshot
-        // after reaping the child there, and immediately after indexing elsewhere.
-        if cfg!(windows)
-            && let Workspace::PullRequest(dir) = workspace
+        // rust-analyzer may reload Cargo metadata after reporting quiescence.
+        // didOpen preserves editor text but cannot replace the manifest on disk.
+        if let Workspace::PullRequest(dir) = workspace
             && let Some(conn) = &mut connection
         {
             conn.snapshot = Some(dir);

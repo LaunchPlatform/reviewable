@@ -92,6 +92,82 @@ pub(super) struct Sources {
 }
 
 impl Sources {
+    // A missing dependency can turn even an explicit annotation into
+    // {unknown}. Use the analyzer's exact definition, never a name search.
+    pub(super) fn declared(
+        &self,
+        root: &Path,
+        result: &Value,
+        cancel: &AtomicBool,
+    ) -> Option<String> {
+        let (file, line) = super::super::first_location(Some(result), root)?;
+        let source = self.files.get(&file)?;
+        let loc = result.get(0).unwrap_or(result);
+        let range = loc
+            .get("range")
+            .or_else(|| loc.get("targetSelectionRange"))?;
+        if range["start"]["line"] != range["end"]["line"] || cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let row = usize::try_from(line.checked_sub(1)?).ok()?;
+        let units: Vec<_> = source.lines().nth(row)?.encode_utf16().collect();
+        let point = |key: &str| {
+            let n = usize::try_from(range[key]["character"].as_u64()?).ok()?;
+            let prefix = String::from_utf16(units.get(..n)?).ok()?;
+            Some(tree_sitter::Point::new(row, prefix.len()))
+        };
+        let (start, end) = (point("start")?, point("end")?);
+        if start >= end {
+            return None;
+        }
+
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_rust::LANGUAGE.into())
+            .ok()?;
+        let mut stop = |_: &tree_sitter::ParseState| {
+            if cancel.load(Ordering::Relaxed) {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        };
+        let options = tree_sitter::ParseOptions::new().progress_callback(&mut stop);
+        let tree = parser.parse_with_options(
+            &mut |i, _| source.as_bytes().get(i..).unwrap_or_default(),
+            None,
+            Some(options),
+        )?;
+        let id = tree
+            .root_node()
+            .named_descendant_for_point_range(start, end)?;
+        if !matches!(id.kind(), "identifier" | "field_identifier")
+            || id.start_position() != start
+            || id.end_position() != end
+        {
+            return None;
+        }
+        let decl = id.parent()?;
+        let field = match decl.kind() {
+            "parameter" | "let_declaration" => "pattern",
+            "field_declaration" | "const_item" | "static_item" => "name",
+            _ => return None,
+        };
+        // Destructuring and ref bindings may have a different type from
+        // the whole pattern. Do not project the annotation onto them.
+        if decl.child_by_field_name(field)? != id || decl.has_error() {
+            return None;
+        }
+        let name = source.get(id.byte_range())?;
+        let ty = source.get(decl.child_by_field_name("type")?.byte_range())?;
+        // Compacting lines can make a comment swallow the actual type.
+        // Skip this fallback when the annotation contains comment markers.
+        if ty == "_" || ty.contains("//") || ty.contains("/*") {
+            return None;
+        }
+        super::compact(&format!("{name}: {ty}"))
+    }
+
     fn dependency(&mut self, path: &Path) -> Option<Arc<Source>> {
         if let Some((_, source)) = self.dependencies.iter().find(|(p, _)| p == path) {
             return Some(Arc::clone(source));
@@ -191,6 +267,54 @@ pub(super) fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn comments_must_not_obscure_the_declared_type_in_a_single_line_hover() {
+        let root = std::env::temp_dir();
+        let uri = crate::analysis::file_uri(&root.join("sample.rs")).unwrap();
+        let loc = serde_json::json!({
+            "uri": uri,
+            "range": {"start": {"line": 0, "character": 5}, "end": {"line": 0, "character": 6}}
+        });
+        for annotation in [
+            "& // Token\n missing::Ui",
+            "Option</* Token */ missing::Ui>",
+        ] {
+            let src = format!("fn f(x: {annotation}) {{}}");
+            let sources = Sources::new(vec![("sample.rs".into(), src)]);
+            assert_eq!(sources.declared(&root, &loc, &AtomicBool::default()), None);
+        }
+    }
+
+    #[test]
+    fn source_types_require_a_unique_exact_declaration_not_a_pattern_component() {
+        let root = std::env::temp_dir();
+        let uri = crate::analysis::file_uri(&root.join("sample.rs")).unwrap();
+        let loc = |line: u32, a: usize, b: usize| serde_json::json!({"uri":uri,"range":{"start":{"line":line,"character":a},"end":{"line":line,"character":b}}});
+        let src = "fn show(/*🦀*/ ui: &missing::Ui) {
+    let mut value: Option<missing::Item> = None;
+    let (a, b): (A, B) = pair;
+    let ref other: Item = value;
+}
+struct Data { field: missing::Field }";
+        let sources = Sources::new(vec![("sample.rs".into(), src.into())]);
+        let read = |result: &Value| sources.declared(&root, result, &AtomicBool::default());
+        let ui = loc(0, 15, 17);
+        let value = loc(1, 12, 17);
+        assert_eq!(read(&ui).as_deref(), Some("ui: &missing::Ui"));
+        assert_eq!(
+            read(&value).as_deref(),
+            Some("value: Option<missing::Item>")
+        );
+        assert_eq!(
+            read(&loc(5, 14, 19)).as_deref(),
+            Some("field: missing::Field")
+        );
+        assert!(read(&loc(2, 9, 10)).is_none());
+        assert!(read(&loc(3, 12, 17)).is_none());
+        assert!(read(&loc(1, 12, 15)).is_none());
+        assert!(read(&serde_json::json!([ui, value])).is_none());
+    }
+
     #[cfg(unix)]
     #[test]
     fn dependency_files_cannot_escape_the_source_root() {

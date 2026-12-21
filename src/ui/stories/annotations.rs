@@ -1,6 +1,7 @@
 //! Inline agent explanations. All content, including replies, is local to Storybook.
 
 use super::{Story, StoryState};
+use crate::ui::DiffMode;
 use crate::ui::kit;
 use egui::{Align, Align2, Color32, FontId, Layout, RichText, Stroke, Ui, vec2};
 
@@ -337,12 +338,22 @@ impl StoryState for Example {
                     ui.monospace("src/cache.rs");
                     ui.separator();
                     if ui
-                        .selectable_value(&mut self.view.split, false, "Unified")
+                        .selectable_value(
+                            &mut self.view.split,
+                            false,
+                            DiffMode::Unified.button_label(ui),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
                     {
                         self.view.highlighted = None;
                     }
-                    ui.selectable_value(&mut self.view.split, true, "Split");
+                    ui.selectable_value(
+                        &mut self.view.split,
+                        true,
+                        DiffMode::Split.button_label(ui),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
                     ui.label("Local preview");
                 });
                 ui.separator();

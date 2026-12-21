@@ -783,7 +783,7 @@ fn build_modules(
         .map(|(path, info)| (path.clone(), info.tests.iter().copied().collect()))
         .collect();
     Built {
-        module_calls: module_calls(index, &mods, &infos, &libraries, &types, cancel),
+        module_calls: module_calls(index, &mods, &infos, &libraries, &types, &mut spans, cancel),
         symbols,
         spans,
         queries,
@@ -811,8 +811,8 @@ enum ExportItem {
     Name { original: String, exposed: String },
 }
 
-type FunctionKey<'a> = (usize, &'a str);
-type Exports<'a> = HashMap<FunctionKey<'a>, Vec<FunctionKey<'a>>>;
+type ValueKey<'a> = (usize, &'a str);
+type Exports<'a> = HashMap<ValueKey<'a>, Vec<ValueKey<'a>>>;
 
 impl Export {
     // Walk shared prefixes once. An unresolved import still shadows outer names.
@@ -885,7 +885,7 @@ impl Export {
 }
 
 fn add_exports<'a>(
-    functions: &mut HashMap<FunctionKey<'a>, Option<usize>>,
+    values: &mut HashMap<ValueKey<'a>, Option<usize>>,
     mods: &[Mod],
     infos: &'a BTreeMap<String, FileInfo>,
     cancel: &AtomicBool,
@@ -903,12 +903,12 @@ fn add_exports<'a>(
             }
         }
     }
-    // Only propagate from actual functions. Types can legally be exported
+    // Only propagate from actual values. Types can legally be exported
     // under the same name. Each binding can become unique, then ambiguous
     // at most once, so even cyclic re-exports terminate.
     let mut pending: Vec<_> = exports
         .keys()
-        .filter(|key| functions.contains_key(*key))
+        .filter(|key| values.contains_key(*key))
         .copied()
         .collect();
     while let Some(key) = pending.pop() {
@@ -918,44 +918,44 @@ fn add_exports<'a>(
         let Some(aliases) = exports.get(&key) else {
             continue;
         };
-        let target = functions[&key];
+        let target = values[&key];
         for &alias in aliases {
-            let next = match functions.get(&alias) {
+            let next = match values.get(&alias) {
                 None => target,
                 Some(Some(old)) if Some(*old) != target => None,
                 _ => continue,
             };
-            functions.insert(alias, next);
+            values.insert(alias, next);
             pending.push(alias);
         }
     }
 }
 
-fn module_functions<'a>(
+fn module_values<'a>(
     index: &'a super::SymbolIndex,
     mods: &[Mod],
-) -> HashMap<FunctionKey<'a>, Option<usize>> {
-    use reviewable_model::model::{KIND_FN, KIND_MOD};
+) -> HashMap<ValueKey<'a>, Option<usize>> {
+    use reviewable_model::model::{KIND_CONST, KIND_FN, KIND_MOD};
 
-    let mut functions = HashMap::new();
+    let mut values = HashMap::new();
     for (slot, &(file_id, packed_id)) in index.origin.iter().enumerate() {
         let file = &index.files[crate::idx(file_id)];
         let symbol = &file.model.symbols[crate::idx(packed_id)];
         if file.grammar != "rust"
-            || symbol.kind != KIND_FN
+            || !matches!(symbol.kind, KIND_FN | KIND_CONST)
             || (symbol.parent != NONE
                 && file.model.symbols[crate::idx(symbol.parent)].kind != KIND_MOD)
         {
             continue;
         }
         if let Some(module) = module_at(mods, &file.path, symbol.name_byte) {
-            functions
+            values
                 .entry((module, index.symbols[slot].name.as_str()))
                 .and_modify(|target| *target = None)
                 .or_insert(Some(slot));
         }
     }
-    functions
+    values
 }
 
 fn method_owner(index: &super::SymbolIndex, id: usize) -> Option<&str> {
@@ -993,7 +993,7 @@ fn call_sites<'a>(
     index: &'a super::SymbolIndex,
     mods: &[Mod],
     infos: &BTreeMap<String, FileInfo>,
-    functions: &HashMap<FunctionKey<'_>, Option<usize>>,
+    values: &HashMap<ValueKey<'_>, Option<usize>>,
     bindings: &mut Vec<(usize, Option<usize>)>,
     cancel: &AtomicBool,
 ) -> HashMap<(&'a str, u32), usize> {
@@ -1019,10 +1019,11 @@ fn call_sites<'a>(
         {
             // Rust requires an explicit receiver or path to call an associated
             // function. A bare helper cannot recurse into an enclosing method.
-            let target = functions
+            let target = values
                 .get(&(module, call.name.as_str()))
                 .copied()
-                .flatten();
+                .flatten()
+                .filter(|&id| index.symbols[id].is_function());
             bindings.push((slot, target));
         }
     }
@@ -1037,12 +1038,13 @@ fn module_calls(
     infos: &BTreeMap<String, FileInfo>,
     libraries: &LibraryRoots,
     types: &TypePaths<'_>,
+    spans: &mut Vec<SpanHit>,
     cancel: &AtomicBool,
 ) -> Vec<(usize, Option<usize>)> {
-    let mut functions = module_functions(index, mods);
-    add_exports(&mut functions, mods, infos, cancel);
+    let mut values = module_values(index, mods);
+    add_exports(&mut values, mods, infos, cancel);
     let mut bindings = Vec::new();
-    let sites = call_sites(index, mods, infos, &functions, &mut bindings, cancel);
+    let sites = call_sites(index, mods, infos, &values, &mut bindings, cancel);
     for info in infos.values() {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -1066,7 +1068,11 @@ fn module_calls(
                 .filter(|(name, _)| matches!(first.kind, SegKind::Name) && first.name == *name)
                 .map(|(_, root)| *root);
             // A leading :: selects the extern crate even under a local alias.
-            let absolute = raw.at < first.start && library.is_some();
+            let absolute = raw.at < first.start;
+            if absolute && library.is_none() {
+                bindings.push((slot, None));
+                continue;
+            }
             // An explicit import can supply the first module or shadow an
             // outer one, including in a block-local `use ... as ...`.
             let imported = if !absolute
@@ -1114,11 +1120,24 @@ fn module_calls(
                 bindings.push((slot, None));
                 continue;
             }
-            let target = functions
-                .get(&(module, name.name.as_str()))
-                .copied()
-                .flatten();
-            bindings.push((slot, target));
+            let target = values.get(&(module, name.name.as_str())).copied().flatten();
+            // Qualified arguments are provisionally callbacks. A constant
+            // gets a reference and a jump, never a caller edge.
+            if let Some(target) = target
+                && !index.symbols[target].is_function()
+            {
+                if index.tree.calls[slot].value {
+                    spans.push(SpanHit {
+                        file: raw.file.clone(),
+                        start: name.start,
+                        end: name.end,
+                        target: SpanTarget::Indexed(target),
+                    });
+                }
+                bindings.push((slot, None));
+            } else {
+                bindings.push((slot, target));
+            }
         }
     }
     bindings
