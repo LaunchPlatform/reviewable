@@ -63,6 +63,27 @@ struct Pull {
     commits: Vec<(String, String)>,
 }
 
+impl Pull {
+    fn matches(&self, filter: &str) -> bool {
+        if filter.trim().is_empty() {
+            return true;
+        }
+        let title = self.title.to_lowercase();
+        let author = self.author.to_lowercase();
+        let number = self.number.to_string();
+        filter.split_whitespace().all(|word| {
+            let word = word.to_lowercase();
+            if let Some(login) = word.strip_prefix('@') {
+                author.contains(login)
+            } else if let Some(id) = word.strip_prefix('#') {
+                number.contains(id)
+            } else {
+                title.contains(&word) || author.contains(&word) || number.contains(&word)
+            }
+        })
+    }
+}
+
 #[derive(Clone, Default)]
 struct Revisions {
     base: String,
@@ -116,6 +137,7 @@ pub(super) enum Tab {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Event {
     Refresh,
+    Filter(String),
     Connect,
     Settings,
     Back,
@@ -199,6 +221,8 @@ pub(super) struct State {
     visit: visit::Visit,
     repo: String,
     list: Vec<Pull>,
+    filter: String,
+    authors: Pictures,
     lookup: Option<u64>,
     expanded: HashSet<u64>,
     selected: Option<usize>,
@@ -327,6 +351,10 @@ impl State {
             .iter()
             .enumerate()
             .filter(|(_, p)| p.status.is_open())
+    }
+
+    fn filtered_pulls(&self) -> impl DoubleEndedIterator<Item = (usize, &Pull)> {
+        self.open_pulls().filter(|(_, p)| p.matches(&self.filter))
     }
 
     pub(super) fn has_pulls(&self) -> bool {
@@ -649,6 +677,7 @@ impl State {
 
     fn poll_review(&mut self, ctx: &egui::Context, grants: &[crate::settings::PrAuthor]) {
         self.pictures.poll(ctx);
+        self.authors.poll(ctx);
         // The animated bar already schedules repaints. Drain only the active
         // request and display its latest stage, skipping short-lived steps.
         if let Some(rx) = &self.phases
@@ -713,6 +742,12 @@ impl State {
                 }
                 self.repo = repo;
                 self.list = list;
+                let authors = self
+                    .open_pulls()
+                    .filter_map(|(_, p)| Some((p.author.clone(), p.avatar_url.clone()?)))
+                    .collect();
+                let first = self.list.first().map_or("", |p| p.author.as_str());
+                self.authors.start(ctx, first, &authors);
                 self.sync_trust(grants);
                 self.viewer.get_mut().validate_books(|n, owner| {
                     self.list
@@ -1053,7 +1088,7 @@ impl State {
 
     fn switch_view(&mut self, tab: Tab, ctx: &egui::Context) {
         if self.selected.is_none() {
-            let first = self.open_pulls().next().map(|(i, _)| i);
+            let first = self.filtered_pulls().next().map(|(i, _)| i);
             if let Some(i) = first {
                 self.select_pull(i);
                 self.start(ctx, self.details_request(i));
@@ -1123,6 +1158,8 @@ impl State {
                         .clone()
                 })
                 .into(),
+            filter: std::mem::take(&mut self.filter),
+            authors: std::mem::take(&mut self.authors),
             pictures: Pictures {
                 textures: std::mem::take(&mut self.pictures.textures),
                 ..Pictures::default()
@@ -1312,6 +1349,16 @@ impl State {
         review.error = None;
     }
 
+    fn toggle_commits(&mut self, number: u64) {
+        if !self.expanded.insert(number) {
+            self.expanded.remove(&number);
+        }
+    }
+
+    pub(super) fn set_filter(&mut self, query: String) {
+        self.filter = query;
+    }
+
     pub(super) fn handle(&mut self, event: Event, ctx: &egui::Context, root: &Path) {
         if (self.writing && event != Event::CancelMerge) || self.blocked(&event) {
             return;
@@ -1329,12 +1376,9 @@ impl State {
             Event::CancelChanges(generation) => self.cancel_changes(generation),
             Event::RetryTree => self.context = context::Context::default(),
             Event::Browse(file, _) => self.browse(file),
+            Event::Filter(query) => self.set_filter(query),
             Event::Refresh => self.refresh_list(ctx, root),
-            Event::Expand(n) => {
-                if !self.expanded.insert(n) {
-                    self.expanded.remove(&n);
-                }
-            }
+            Event::Expand(n) => self.toggle_commits(n),
             Event::Open(i) | Event::OpenTab(i) => {
                 if i >= self.list.len() {
                     return;
@@ -1452,7 +1496,8 @@ impl State {
             Event::RetryReview | Event::Refresh | Event::TrustAuthor | Event::ReviewOnce => {
                 *self = Self::sample();
             }
-            Event::Open(_) | Event::OpenTab(_) => {
+            Event::Open(i) | Event::OpenTab(i) => {
+                self.selected = Some(i);
                 self.reset_page();
                 self.tab = Tab::Overview;
             }
@@ -1517,6 +1562,70 @@ impl State {
         state.apply_cleanup(Some(github::CleanupReport::CheckedOut(
             "Remote branch removed. Local branch diff-shortcuts is checked out here.".into(),
         )));
+        state
+    }
+
+    pub(super) fn list_sample() -> Self {
+        let mut state = Self::sample();
+        state.repo = "LaunchPlatform/reviewable".into();
+        state.selected = Some(1);
+        state.list = [
+            (
+                160,
+                "Let reviewers move deleted lines vertically in unified diffs",
+                4,
+                0,
+            ),
+            (
+                159,
+                "Edit GitHub review comments and mark edited comments",
+                2,
+                3,
+            ),
+            (158, "Show clickable review comments on the minimap", 1, 0),
+            (157, "Make the minimap viewport easier to see at rest", 3, 0),
+            (156, "Show list progress in the Zen navigation HUD", 2, 1),
+            (155, "Show Rust types on hover and jump to definition", 5, 0),
+            (
+                153,
+                "Document where local Git diverges from GitHub comment routing",
+                1,
+                0,
+            ),
+            (
+                152,
+                "Warm PR diffs and syntax colors on sustained row hover",
+                3,
+                0,
+            ),
+        ]
+        .into_iter()
+        .map(|(number, title, commit_total, pending_count)| Pull {
+            number,
+            title: title.into(),
+            author: "fangpenlin".into(),
+            commit_total,
+            pending_count,
+            status: if number == 152 {
+                PullStatus::Draft
+            } else {
+                PullStatus::Open
+            },
+            commits: (0..commit_total)
+                .map(|i| {
+                    (
+                        format!("{number:04x}{i:03x}"),
+                        if i == 0 {
+                            title.to_owned()
+                        } else {
+                            format!("Update test case {i}")
+                        },
+                    )
+                })
+                .collect(),
+            ..Pull::default()
+        })
+        .collect();
         state
     }
 
