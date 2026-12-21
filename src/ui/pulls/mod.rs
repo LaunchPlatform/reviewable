@@ -243,7 +243,7 @@ pub(super) struct State {
     anchor: Option<usize>,
     file: Option<usize>,
     hunk: Option<usize>,
-    wheel: navigation::Wheel,
+    hud: navigation::Hud,
     viewer: std::cell::RefCell<super::text_view::PatchState>,
     tab: Tab,
     worker: Option<Worker<Result<Response, Failure>>>,
@@ -1910,6 +1910,41 @@ mod tests {
         ));
         app.nav_mode = crate::ui::NavMode::Zen;
         app
+    }
+
+    #[test]
+    fn zen_pull_motion_tracks_tabs_depth_and_line_modes() {
+        use crate::ui::{
+            Cmd,
+            nav::{TransitionKind, ViewStep},
+        };
+        let mut app = wheel_app();
+        let mut now = 1.;
+        let mut press = |key, kind| {
+            now += 1.;
+            app.frame_time = now;
+            app.apply(Cmd::NavKey(key));
+            let map = app.pulls.map(egui::Rect::ZERO, 1., now + 0.06).unwrap();
+            assert_eq!(map.transition.map(|tr| tr.kind), Some(kind), "{key:?}");
+            assert_eq!(map.key_flash.map(|flash| flash.key), Some(key));
+            let settled = app.pulls.map(egui::Rect::ZERO, 1., now + 0.6).unwrap();
+            assert!(settled.transition.is_none() && settled.key_flash.is_none());
+            map.view_stack.unwrap().current
+        };
+        let next = TransitionKind::ViewSwitch(ViewStep::Next);
+        let prev = TransitionKind::ViewSwitch(ViewStep::Prev);
+        assert_eq!(press(NavKey::Tab, next), "Commits");
+        assert_eq!(press(NavKey::ShiftTab, prev), "PRs");
+        let layout = press(NavKey::L, TransitionKind::LevelIn);
+        assert_ne!(press(NavKey::Tab, next), layout);
+        assert_eq!(press(NavKey::ShiftTab, prev), layout);
+        press(NavKey::J, TransitionKind::SiblingNext);
+        press(NavKey::K, TransitionKind::SiblingPrev);
+        let lines = press(NavKey::L, TransitionKind::LevelIn);
+        assert_ne!(press(NavKey::Tab, next), lines);
+        assert_eq!(press(NavKey::ShiftTab, prev), lines);
+        press(NavKey::H, TransitionKind::LevelOut);
+        assert_eq!(press(NavKey::H, TransitionKind::LevelOut), "PRs");
     }
 
     #[test]

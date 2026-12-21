@@ -487,19 +487,10 @@ struct KeyFlash {
 #[derive(Clone, Debug, Default)]
 pub(in crate::ui) struct NavMotion {
     transition: Option<NavTransition>,
+    key_flash: Option<KeyFlash>,
     /// Time of the last `J` or `K` during a wheel move.
     /// A new `J` or `K` in this time stops the move. The new row stays in the center.
     rapid_sibling_at: Option<f64>,
-}
-
-impl NavMotion {
-    pub(in crate::ui) fn step(&mut self, key: NavKey, now: f64) {
-        match key {
-            NavKey::J => self.begin_sibling_motion(TransitionKind::SiblingNext, now),
-            NavKey::K => self.begin_sibling_motion(TransitionKind::SiblingPrev, now),
-            _ => *self = Self::default(),
-        }
-    }
 }
 
 /// Persistent keyboard navigation state owned by the review window (or a story).
@@ -516,7 +507,6 @@ pub(in crate::ui) struct NavState {
     shown_at: Option<f64>,
     last_input_at: Option<f64>,
     motion: NavMotion,
-    key_flash: Option<KeyFlash>,
     /// Keep the map visible while the user hovers over it.
     hovered_at: Option<f64>,
     /// Row from the last `J` or `K`.
@@ -554,7 +544,21 @@ impl NavState {
         self.selection_action
     }
 
-    pub(in crate::ui) fn set_composer_mode(&mut self, mode: crate::shell::ComposerMode) {
+    /// Focused editors consume Tab themselves. Only replay a change the HUD hasn't seen.
+    pub(in crate::ui) fn set_composer_mode(&mut self, mode: SelectionAction, now: f64) {
+        if self.selection_action == mode {
+            return;
+        }
+        if self.visual_anchor.is_some() || self.level == NavLevel::Selection {
+            let step = if self.selection_action.step(ViewStep::Next) == mode {
+                ViewStep::Next
+            } else {
+                ViewStep::Prev
+            };
+            self.reveal_at(now);
+            self.motion
+                .start_transition(TransitionKind::ViewSwitch(step), now);
+        }
         self.selection_action = mode;
     }
 
@@ -579,7 +583,7 @@ impl NavState {
     }
 
     pub(in crate::ui) fn last_key_at(&self) -> Option<f64> {
-        self.key_flash.map(|flash| flash.started_at)
+        self.motion.key_flash.map(|flash| flash.started_at)
     }
 
     pub(in crate::ui) const fn line_cursor(&self) -> u32 {
@@ -779,7 +783,6 @@ impl NavState {
         self.last_input_at = None;
         self.hovered_at = None;
         self.motion = NavMotion::default();
-        self.key_flash = None;
         if self.level == NavLevel::Selection {
             self.level = NavLevel::Line;
         }
@@ -811,10 +814,7 @@ impl NavState {
         }
         self.pending_g_at = Some(now);
         self.touch_hud(now);
-        self.key_flash = Some(KeyFlash {
-            key: NavKey::Top,
-            started_at: now,
-        });
+        self.motion.flash(NavKey::Top, now);
         None
     }
 
@@ -828,10 +828,7 @@ impl NavState {
     ) -> Option<NavEffect> {
         self.pending_g_at = None;
         self.touch_hud(now);
-        self.key_flash = Some(KeyFlash {
-            key,
-            started_at: now,
-        });
+        self.motion.flash(key, now);
         match key {
             NavKey::H => self.step_left(ctx, now),
             NavKey::L => self.step_right(ctx, now),
@@ -890,7 +887,7 @@ impl NavState {
     /// Whether the HUD is currently animating or waiting to auto-hide, so the host
     /// should keep repainting.
     pub(in crate::ui) fn needs_repaint(&self, now: f64) -> bool {
-        if self.motion.transition_view(now).is_some() || self.key_flash_view(now).is_some() {
+        if self.motion.transition_view(now).is_some() || self.motion.key_flash_view(now).is_some() {
             return true;
         }
         let opacity = self.opacity(now);
@@ -958,7 +955,7 @@ impl NavState {
             visual_banner,
             notice,
             transition: self.motion.transition_view(now),
-            key_flash: self.key_flash_view(now),
+            key_flash: self.motion.key_flash_view(now),
         })
     }
 
@@ -971,7 +968,14 @@ impl NavState {
 }
 
 impl NavMotion {
-    fn start_transition(&mut self, kind: TransitionKind, now: f64) {
+    pub(in crate::ui) fn flash(&mut self, key: NavKey, now: f64) {
+        self.key_flash = Some(KeyFlash {
+            key,
+            started_at: now,
+        });
+    }
+
+    pub(in crate::ui) fn start_transition(&mut self, kind: TransitionKind, now: f64) {
         let duration = match kind {
             TransitionKind::ViewSwitch(_) => VIEW_TRANSITION_SECS,
             TransitionKind::LevelIn | TransitionKind::LevelOut => LEVEL_TRANSITION_SECS,
@@ -986,7 +990,7 @@ impl NavMotion {
 
     /// Moves the wheel for one `J` or `K`.
     /// If the next `J` or `K` occurs before the move ends, the move stops. The new row stays in the center.
-    fn begin_sibling_motion(&mut self, kind: TransitionKind, now: f64) {
+    pub(in crate::ui) fn begin_sibling_motion(&mut self, kind: TransitionKind, now: f64) {
         let spring_still_running = self.transition.as_ref().is_some_and(|tr| {
             matches!(
                 tr.kind,
@@ -1018,10 +1022,8 @@ impl NavMotion {
             eased: ease_out_cubic(raw),
         })
     }
-}
 
-impl NavState {
-    fn key_flash_view(&self, now: f64) -> Option<KeyFlashView> {
+    pub(in crate::ui) fn key_flash_view(&self, now: f64) -> Option<KeyFlashView> {
         let flash = self.key_flash?;
         let elapsed = (now - flash.started_at).max(0.0);
         if elapsed >= KEY_FLASH_SECS {
@@ -1033,7 +1035,9 @@ impl NavState {
             intensity: remain * remain,
         })
     }
+}
 
+impl NavState {
     fn step_left(&mut self, ctx: &NavContext<'_>, now: f64) -> Option<NavEffect> {
         let next = match self.level {
             NavLevel::Project => return None,

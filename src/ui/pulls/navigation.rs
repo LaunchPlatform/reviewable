@@ -1,67 +1,85 @@
 //! The PR and commit lists share a Zen level. Opening either leads to its changes.
 use super::{CommitClick, Event, Failure, NavKey, State, Tab};
-use crate::ui::nav::{NavMapModel, NavMotion, NavNodeLabel, StackedViewTab, ViewStack};
+use crate::ui::nav::{
+    FileView, NavLevel, NavMapModel, NavMotion, NavNodeLabel, StackedViewTab, TransitionKind,
+    TransitionView, ViewStack, ViewStep,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum List {
     Pulls,
     Commits(u64),
-    Hunks(u64),
+    Hunks(u64, FileView),
+    Lines,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::ui) struct WheelRow {
+pub(in crate::ui) struct HudPosition {
     list: List,
-    index: usize,
+    row: Option<usize>,
 }
 
 #[derive(Default)]
-pub(super) struct Wheel {
-    destination: Option<WheelRow>,
+pub(super) struct Hud {
+    destination: Option<HudPosition>,
     motion: NavMotion,
 }
 
 impl State {
-    pub(in crate::ui) fn wheel_row(&self) -> Option<WheelRow> {
-        let pull = self.current()?;
-        let (list, index) = if self.file.is_some() {
-            (List::Hunks(pull.number), self.hunk?)
-        } else if self.tab == Tab::Commits {
-            (List::Commits(pull.number), self.cursor)
-        } else {
-            // A merged or filtered-out anchor disappears as soon as we leave it.
-            // It cannot occupy the previous slot during a roll.
-            if !pull.status.is_open() || !pull.matches(&self.filter) {
-                return None;
+    pub(in crate::ui) fn hud_position(&self) -> HudPosition {
+        let (list, row) = match self.current() {
+            Some(pull) if self.file.is_some() => {
+                let viewer = self.viewer.borrow();
+                if matches!(viewer.nav.level(), NavLevel::Line | NavLevel::Selection) {
+                    (List::Lines, None)
+                } else {
+                    (List::Hunks(pull.number, viewer.nav.file_view()), self.hunk)
+                }
             }
-            (List::Pulls, self.selected?)
+            Some(pull) if self.tab == Tab::Commits => {
+                (List::Commits(pull.number), Some(self.cursor))
+            }
+            // A merged or filtered-out anchor disappears when we leave it.
+            Some(pull) if pull.status.is_open() && pull.matches(&self.filter) => {
+                (List::Pulls, self.selected)
+            }
+            _ => (List::Pulls, None),
         };
-        Some(WheelRow { list, index })
+        HudPosition { list, row }
     }
 
-    // A command can be rejected, or open a different file and reset the diff viewer.
-    // Only animate a row change that actually happened on this list.
-    pub(in crate::ui) fn finish_wheel_step(
-        &mut self,
-        from: Option<WheelRow>,
-        key: NavKey,
-        now: f64,
-    ) {
-        if !matches!(key, NavKey::J | NavKey::K) {
-            self.wheel = Wheel::default();
+    // Commands can be rejected or reset the diff viewer. Animate the resulting HUD
+    // position only after the command has run. Line mode owns its own motion.
+    pub(in crate::ui) fn finish_hud_key(&mut self, from: HudPosition, key: NavKey, now: f64) {
+        use TransitionKind::{LevelIn, LevelOut, SiblingNext, SiblingPrev, ViewSwitch};
+        let to = self.hud_position();
+        if to.list == List::Lines {
+            self.hud = Hud::default();
             return;
         }
-        let to = self.wheel_row();
-        if self.wheel.destination != from {
-            self.wheel = Wheel::default();
+        let motion = &mut self.hud.motion;
+        if self.hud.destination != Some(from) {
+            *motion = NavMotion::default();
         }
-        if let (Some(old), Some(new)) = (from, to)
-            && old.list == new.list
-            && old.index != new.index
-        {
-            self.wheel.destination = to;
-            self.wheel.motion.step(key, now);
+        self.hud.destination = Some(to);
+        if from != to {
+            let sibling = from.list == to.list && from.row.is_some() && to.row.is_some();
+            match key {
+                NavKey::J if sibling => motion.begin_sibling_motion(SiblingNext, now),
+                NavKey::K if sibling => motion.begin_sibling_motion(SiblingPrev, now),
+                NavKey::Tab => motion.start_transition(ViewSwitch(ViewStep::Next), now),
+                NavKey::ShiftTab => motion.start_transition(ViewSwitch(ViewStep::Prev), now),
+                NavKey::L | NavKey::Enter => motion.start_transition(LevelIn, now),
+                NavKey::H | NavKey::Escape => motion.start_transition(LevelOut, now),
+                _ => *motion = NavMotion::default(),
+            }
         }
+        motion.flash(key, now);
+    }
+
+    fn hud_transition(&self, now: f64) -> Option<TransitionView> {
+        let transition = self.hud.motion.transition_view(now)?;
+        (self.hud.destination == Some(self.hud_position())).then_some(transition)
     }
 
     fn open_neighbor(&self, key: NavKey) -> Option<Event> {
@@ -264,12 +282,8 @@ impl State {
             wheel_boundaries: vec![],
             overflow: crate::ui::nav::MapOverflow::default(),
             notice: None,
-            transition: if self.wheel.destination == self.wheel_row() {
-                self.wheel.motion.transition_view(now)
-            } else {
-                None
-            },
-            key_flash: None,
+            transition: self.hud_transition(now),
+            key_flash: self.hud.motion.key_flash_view(now),
         })
     }
 }

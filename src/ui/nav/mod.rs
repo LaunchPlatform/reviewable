@@ -34,6 +34,7 @@ pub(in crate::ui) use state::SelectionAction;
 pub(in crate::ui) use state::StackedViewTab;
 #[cfg(feature = "storybook")]
 pub(in crate::ui) use state::TargetView;
+pub(in crate::ui) use state::TransitionKind;
 pub(in crate::ui) use state::TransitionView;
 pub(in crate::ui) use state::ViewStack;
 pub(in crate::ui) use state::ViewStep;
