@@ -722,9 +722,13 @@ fn show_changes_pane(
                     CommitSelection::Pair { .. } => "No changed files between these commits.",
                 };
                 paint_single_line_weak(ui, empty);
-            } else if let Some((path, command)) =
-                super::sidebar::show_change_rows(ui, "change", props.changes, props.selected_path)
-            {
+            } else if let Some((path, command)) = super::sidebar::show_change_rows(
+                ui,
+                "change",
+                props.changes,
+                props.selected_path,
+                |_| {},
+            ) {
                 *event = Some(CommitsEvent::Change { path, command });
             }
         });

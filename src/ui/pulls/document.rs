@@ -43,8 +43,33 @@ impl Changes {
         ]
     }
 
-    fn next_file(&self, selected: Option<usize>) -> Option<usize> {
-        Self::window(selected, self.direction)
+    fn targets(
+        &self,
+        selected: Option<usize>,
+        predicted: Option<usize>,
+    ) -> [Option<usize>; FILE_LIMIT] {
+        let mut window = Self::window(selected, self.direction);
+        // Bring the predicted row forward without duplicating it, or
+        // displace only the last speculative slot on a distant jump.
+        if let Some(i) = predicted.filter(|&i| Some(i) != selected && i < self.files.len()) {
+            let first = usize::from(selected.is_some());
+            let end = window
+                .iter()
+                .position(|&j| j == Some(i))
+                .or_else(|| {
+                    window
+                        .iter()
+                        .position(|j| j.is_none_or(|n| n >= self.files.len()))
+                })
+                .unwrap_or(FILE_LIMIT - 1);
+            window[first..=end].rotate_right(1);
+            window[first] = Some(i);
+        }
+        window
+    }
+
+    fn next_file(&self, selected: Option<usize>, predicted: Option<usize>) -> Option<usize> {
+        self.targets(selected, predicted)
             .into_iter()
             .flatten()
             .find(|&i| matches!(self.patches.get(i), Some(Center::None)))
@@ -75,6 +100,7 @@ impl Changes {
         center: Center,
         base: String,
         selected: Option<usize>,
+        predicted: Option<usize>,
     ) -> std::ops::Range<usize> {
         self.revisions.base = base;
 
@@ -93,7 +119,7 @@ impl Changes {
             && let Some(slot) = self
                 .recent
                 .iter()
-                .position(|&j| !Self::window(selected, self.direction).contains(&Some(j)))
+                .position(|&j| !self.targets(selected, predicted).contains(&Some(j)))
             && let Some(evicted) = self.recent.remove(slot)
         {
             self.patches[evicted] = Center::None;
@@ -108,7 +134,10 @@ impl State {
             self.document = Load::default();
             return;
         }
-        let Some(i) = self.changes().and_then(|c| c.next_file(self.file)) else {
+        let Some(i) = self
+            .changes()
+            .and_then(|c| c.next_file(self.file, self.predicted))
+        else {
             self.document = Load::default();
             return;
         };
@@ -157,6 +186,14 @@ impl State {
         };
         match result {
             Ok(Ok((center, base))) => {
+                // A missing blob can still arrive with the Git refresh. Leave the
+                // slot unfilled until promotion resets the load and retries it.
+                if self.preview.changes.is_some()
+                    && matches!(&center, Center::Diff { parsed, .. } if parsed.sources.is_none())
+                {
+                    self.document.error = Some("Waiting for refreshed Git objects…".into());
+                    return;
+                }
                 self.install_document(i, center, base);
                 ctx.request_repaint();
             }
@@ -208,6 +245,8 @@ impl State {
             changes
         } else if let Some(details) = &mut self.details {
             Arc::make_mut(&mut details.changes)
+        } else if let Some(changes) = &mut self.preview.changes {
+            changes
         } else {
             return;
         };
@@ -215,7 +254,7 @@ impl State {
             .hunk
             .and_then(|h| changes.hunks.get(h))
             .map_or(0, |&(_, h)| h);
-        let range = changes.install(i, center, base, self.file);
+        let range = changes.install(i, center, base, self.file, self.predicted);
         if self.file != Some(i) {
             if let Some(selected) = self.file
                 && i < selected
@@ -361,4 +400,76 @@ fn github_replies_attach_to_the_resolved_comparison() {
         root.address,
         crate::symbols::line_note_address(Some("branch-point"), "old.rs", 1, 1)
     );
+}
+
+#[test]
+fn a_missing_preview_blob_is_retried_after_fetch() {
+    let ctx = egui::Context::default();
+    let mut state = State::sample();
+    let mut details = state.details.take().unwrap();
+    let changes = Arc::make_mut(&mut details.changes);
+    changes.patches[0] = Center::None;
+    state.preview.changes = Some(changes.clone());
+    state.select_file(0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    state.document.file = Some(0);
+    state.document.worker = Some(Worker::fixture(Arc::default(), rx));
+    let unavailable = Center::diff(
+        "src/nav.rs".into(),
+        crate::diff::parse_unified(""),
+        super::DiffOrigin::GitHub,
+    );
+    assert!(tx.send(Ok((unavailable, String::new()))).is_ok());
+    state.poll_document(&ctx);
+    state.install_details(&ctx, State::sample().list.remove(0), details);
+    assert!(matches!(state.changes().unwrap().patches[0], Center::None));
+    assert!(state.document.file.is_none());
+}
+
+#[test]
+fn prediction_respects_visible_work_and_four_document_limit() {
+    let mut state = State::sample();
+    let changes = Arc::make_mut(&mut state.details.as_mut().unwrap().changes);
+    let ready = changes.patches[0].clone();
+    changes.files.resize(10, changes.files[0].clone());
+    changes.patches = (0..10).map(|_| Center::None).collect();
+    changes.hunks.clear();
+    for file in &mut changes.files {
+        file.hunk_count = 0;
+    }
+    changes.recent.clear();
+    let selected = Some(3);
+    let predicted = Some(9);
+    assert_eq!(changes.next_file(selected, predicted), selected);
+    for i in [3, 4, 5, 2] {
+        changes.install(i, ready.clone(), String::new(), selected, None);
+    }
+    assert_eq!(changes.next_file(selected, predicted), predicted);
+    changes.install(9, ready, String::new(), selected, predicted);
+    assert_eq!(changes.recent.len(), FILE_LIMIT);
+    assert!(matches!(changes.patches[2], Center::None));
+    assert_eq!(changes.next_file(selected, predicted), None);
+    assert_eq!(
+        changes.targets(selected, Some(5)),
+        [Some(3), Some(5), Some(4), Some(2)]
+    );
+    state.handle(
+        super::Event::Predict(9),
+        &egui::Context::default(),
+        std::path::Path::new("."),
+    );
+    assert_eq!(state.predicted, Some(9));
+    assert!(state.file.is_none());
+    state.select_file(9);
+    assert!(state.predicted.is_none());
+    assert!(state.review_document().is_some());
+}
+
+#[test]
+fn predictions_fill_unused_slots_at_list_edges() {
+    let mut changes = State::sample().changes().unwrap().clone();
+    changes.files.resize(10, changes.files[0].clone());
+    assert!(changes.targets(Some(9), Some(3)).contains(&Some(8)));
+    changes.direction = -1;
+    assert!(changes.targets(Some(0), Some(3)).contains(&Some(1)));
 }

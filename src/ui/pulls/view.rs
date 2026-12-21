@@ -379,6 +379,33 @@ fn loading_changes(ui: &mut Ui, s: &State) -> Option<Event> {
     .then_some(Event::CancelChanges(s.generation))
 }
 
+fn predict_row(ui: &Ui, s: &State, hovered: Option<usize>) -> Option<Event> {
+    type Dwell = (usize, Option<f64>);
+    const DWELL: f64 = 0.080;
+    let id = ui.make_persistent_id(("predict-file", s.generation));
+    let now = ui.input(|i| i.time);
+    let Some(row) = hovered else {
+        ui.data_mut(|data| data.remove::<Dwell>(id));
+        return None;
+    };
+    let since = ui.data_mut(|data| {
+        if let Some((_, start)) = data.get_temp::<Dwell>(id).filter(|&(i, _)| i == row) {
+            return start;
+        }
+        data.insert_temp(id, (row, Some(now)));
+        Some(now)
+    })?;
+    let remaining = DWELL - (now - since);
+    if remaining > 0.0 {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+        return None;
+    }
+    // Fire once per dwell so keyboard navigation can reclaim the window.
+    ui.data_mut(|data| data.insert_temp(id, (row, None::<f64>)));
+    (s.predicted != Some(row)).then_some(Event::Predict(row))
+}
+
 fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
     if s.loading_changes() {
         return loading_changes(ui, s);
@@ -396,7 +423,14 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
     let mut action = None;
     let font = egui::TextStyle::Button.resolve(ui.style());
     let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), 22.));
-    commits::paint_changes_heading(ui, rect, &c.files, &font);
+    if s.preview.changes.is_some() {
+        ui.put(
+            rect,
+            egui::Label::new("Cached files · Refreshing…").truncate(),
+        );
+    } else {
+        commits::paint_changes_heading(ui, rect, &c.files, &font);
+    }
     if let Some((selection, _)) = &s.commit {
         use crate::git::short_oid;
         match selection {
@@ -434,7 +468,9 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
     }
     ScrollArea::vertical().id_salt("pull-files").show(ui, |ui| {
         let selected = s.file.and_then(|i| c.files.get(i)).map(|f| f.path.as_str());
-        if let Some((path, new_tab)) = sidebar::show_change_rows(ui, "pull", &c.files, selected)
+        let mut hovered = None;
+        if let Some((path, new_tab)) =
+            sidebar::show_change_rows(ui, "pull", &c.files, selected, |i| hovered = Some(i))
             && let Some(i) = c.files.iter().position(|f| f.path == path)
         {
             action = Some(if new_tab {
@@ -442,6 +478,9 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
             } else {
                 Event::File(i)
             });
+        }
+        if action.is_none() {
+            action = predict_row(ui, s, hovered);
         }
         if c.files.is_empty() {
             ui.weak("No changed files.");
@@ -525,7 +564,9 @@ pub(in crate::ui) fn review_git(ui: &mut Ui, s: &State, ratio: f32) -> Option<Si
         event = Some(SidebarEvent::GitSplitRatio(ratio));
     }
     kit::column_ui(ui, changes_rect(lower), "review-changes", |ui| {
-        if let Some(action) = changed(ui, s) {
+        if let Some(action) = changed(ui, s)
+            && (event.is_none() || !matches!(action, Event::Predict(_)))
+        {
             event = Some(SidebarEvent::PullRequest(action));
         }
     });
@@ -578,7 +619,9 @@ pub(in crate::ui) fn column(ui: &mut Ui, s: &State, ratio: f32) -> Option<Sideba
         event = Some(SidebarEvent::GitSplitRatio(ratio));
     }
     kit::column_ui(ui, changes_rect(lower), "pull-lower", |ui| {
-        if let Some(action) = changed(ui, s) {
+        if let Some(action) = changed(ui, s)
+            && (event.is_none() || !matches!(action, Event::Predict(_)))
+        {
             event = Some(SidebarEvent::PullRequest(action));
         }
     });
@@ -2840,4 +2883,29 @@ mod tests {
             assert!(texts.iter().any(|s| s == "Connect GitHub"));
         }
     }
+}
+
+#[test]
+fn only_a_settled_row_predicts_a_file() {
+    let ctx = egui::Context::default();
+    let state = State::sample();
+    let frame = |time, row| {
+        let mut event = None;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| event = predict_row(ui, &state, row),
+        );
+        output.textures_delta.clear();
+        event
+    };
+    assert_eq!(frame(0.0, Some(0)), None);
+    assert_eq!(frame(0.06, Some(1)), None);
+    assert_eq!(frame(0.10, Some(1)), None);
+    assert_eq!(frame(0.15, Some(1)), Some(Event::Predict(1)));
+    assert_eq!(frame(0.16, Some(1)), None);
+    assert_eq!(frame(0.17, None), None);
+    assert_eq!(frame(0.25, Some(1)), None);
 }

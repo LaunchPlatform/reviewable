@@ -40,7 +40,8 @@ impl State {
 
     pub(in crate::ui) fn reviewed_oid(&self) -> Option<&str> {
         let p = self.current()?;
-        if p.status == super::PullStatus::Unavailable
+        if self.preview.changes.is_some()
+            || p.status == super::PullStatus::Unavailable
             || self.pending_review.is_some()
             || !(p.trusted || self.approved_once)
         {

@@ -306,6 +306,7 @@ pub(in crate::ui) fn show_change_rows(
     id_prefix: &'static str,
     changes: &[ChangedFile],
     selected: Option<&str>,
+    mut hover: impl FnMut(usize),
 ) -> Option<(String, bool)> {
     let mut picked = None;
     let selection_id = ui.make_persistent_id((id_prefix, "selected-file"));
@@ -339,6 +340,9 @@ pub(in crate::ui) fn show_change_rows(
             row_width,
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if response.hovered() && matches!(state, RowState::Idle) {
+            hover(index);
+        }
         if reveal_selection && matches!(state, RowState::Selected) {
             response.scroll_to_me(None);
         }

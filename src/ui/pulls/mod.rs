@@ -7,6 +7,7 @@ mod file_comment;
 mod github;
 mod markdown;
 mod navigation;
+mod preview;
 mod ranges;
 mod reviews;
 mod snapshot;
@@ -132,6 +133,7 @@ pub(super) enum Event {
     RetryRanges,
     CancelChanges(u64),
     Browse(crate::shell::PullFile, bool),
+    Predict(usize),
     File(usize),
     FileTab(usize),
     Step(NavKey),
@@ -188,7 +190,9 @@ pub(super) struct State {
     git_root: std::path::PathBuf,
     context: context::Context,
     browser: context::Browser,
+    predicted: Option<usize>,
     document: document::Load,
+    preview: preview::Preview,
     pending_review: Option<Request>,
     approved_once: bool,
     visit_store: Option<Arc<crate::git::review::Store>>,
@@ -344,7 +348,10 @@ impl State {
         if let Some((_, c)) = &self.commit {
             return Some(c);
         }
-        Some(&self.details.as_ref()?.changes)
+        self.details
+            .as_ref()
+            .map(|d| d.changes.as_ref())
+            .or(self.preview.changes.as_ref())
     }
 
     fn step(&mut self, key: NavKey) {
@@ -403,6 +410,13 @@ impl State {
         }
     }
 
+    fn predict_file(&mut self, i: usize, ctx: &egui::Context) {
+        if self.file != Some(i) && self.changes().is_some_and(|c| i < c.files.len()) {
+            self.predicted = Some(i);
+            ctx.request_repaint();
+        }
+    }
+
     fn select_file(&mut self, i: usize) {
         self.browser = context::Browser::default();
         self.visit.requested_hunk = None;
@@ -414,9 +428,12 @@ impl State {
                 c.direction = if i < previous { -1 } else { 1 };
             } else if let Some(d) = &mut self.details {
                 Arc::make_mut(&mut d.changes).direction = if i < previous { -1 } else { 1 };
+            } else if let Some(c) = &mut self.preview.changes {
+                c.direction = if i < previous { -1 } else { 1 };
             }
         }
         self.viewer.get_mut().start_timing();
+        self.predicted = None;
         self.document.select(i);
         self.hunk = self
             .changes()
@@ -504,6 +521,7 @@ impl State {
             self.pending_review = Some(request);
             return;
         }
+        self.start_preview(ctx, &request);
         self.phase = crate::timing::Phase::Starting;
         self.phases = Some(rx);
         self.started = Some(std::time::Instant::now());
@@ -584,6 +602,7 @@ impl State {
     pub(super) fn poll(&mut self, ctx: &egui::Context, grants: &[crate::settings::PrAuthor]) {
         self.poll_viewer(ctx);
         self.poll_review(ctx, grants);
+        self.poll_preview();
         self.poll_document(ctx);
         self.poll_ranges();
     }
@@ -661,7 +680,13 @@ impl State {
             self.finish_write(Some(message));
             return;
         }
+        if result.is_err() && self.preview.changes.is_some() {
+            let pending = self.file.and_then(|_| self.snapshot());
+            self.reset_page();
+            self.visit.pending = pending;
+        }
         self.apply_response(ctx, grants, result);
+        self.preview = preview::Preview::default();
     }
 
     fn apply_response(
@@ -792,7 +817,14 @@ impl State {
         {
             self.confirm = false;
         }
-        if prior.head != pull.head || prior.base_oid != pull.base_oid || prior.base != pull.base {
+        if prior.head != pull.head
+            || prior.base_oid != pull.base_oid
+            || prior.base != pull.base
+            || self.preview.changes.as_ref().is_some_and(|c| {
+                c.revisions.base != details.changes.revisions.base
+                    || c.revisions.head != details.changes.revisions.head
+            })
+        {
             // A force-push or retarget can reorder files, hunks and commit rows.
             let path = self
                 .file
@@ -816,6 +848,7 @@ impl State {
                 details.review.edited = true;
             }
         }
+        self.promote_preview(&mut details);
         self.pictures.start(ctx, &pull.author, &details.avatars);
         pull.trusted = self.list[index].trusted;
         self.list[index] = pull;
@@ -917,8 +950,10 @@ impl State {
     }
 
     fn reset_page(&mut self) {
+        self.preview = preview::Preview::default();
         self.browser = context::Browser::default();
         self.context.catalog = Arc::default();
+        self.predicted = None;
         self.document = document::Load::default();
         self.visit.pending = None;
         self.visit.requested_hunk = None;
@@ -1025,7 +1060,9 @@ impl State {
             }
         }
         let from_commit = self.commit.is_some();
+        let preview = std::mem::take(&mut self.preview);
         self.reset_page();
+        self.preview = preview;
         self.tab = tab;
         self.anchor = None;
         if let Some(n) = self.number() {
@@ -1039,6 +1076,25 @@ impl State {
     }
 
     fn blocked(&self, event: &Event) -> bool {
+        if self.preview.changes.is_some()
+            && matches!(
+                event,
+                Event::Comment
+                    | Event::Merge
+                    | Event::Confirm
+                    | Event::DeleteBranch
+                    | Event::SwitchAndRetry(_)
+                    | Event::SendLine
+                    | Event::SubmitReview
+                    | Event::DeletePending(_)
+                    | Event::DeleteInline(_)
+                    | Event::ToggleThread(_)
+                    | Event::ReloadReview
+                    | Event::RetryReview
+            )
+        {
+            return true;
+        }
         self.pending_review.is_some()
             && !matches!(
                 event,
@@ -1222,6 +1278,7 @@ impl State {
             // Drop signals the fetch and disconnects even a reply already in flight.
             self.worker = None;
             self.phases = None;
+            self.preview = preview::Preview::default();
             self.started = None;
             self.generation += 1;
             self.error = Some(Failure::Message(
@@ -1297,6 +1354,7 @@ impl State {
             }
             Event::Cursor(i) => self.cursor = i,
             Event::Anchor => self.anchor = self.anchor.is_none().then_some(self.cursor),
+            Event::Predict(i) => self.predict_file(i, ctx),
             Event::File(i) | Event::FileTab(i) => self.select_file(i),
             Event::Step(key) => self.step(key),
             Event::Hunk { from, to } => {
