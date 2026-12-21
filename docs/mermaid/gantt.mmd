@@ -1,0 +1,9 @@
+gantt
+    title Release checklist
+    dateFormat YYYY-MM-DD
+    section Review
+    Read changes :done, read, 2026-12-01, 2d
+    Run tests :active, tests, after read, 3d
+    section Publish
+    Update notes :notes, 2026-12-04, 2d
+    Cut build :build, after tests, 1d

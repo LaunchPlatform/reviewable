@@ -3,6 +3,7 @@ use super::snapshot::Checkout;
 use super::{Changes, Markdown, Pull, PullStatus};
 use crate::github::{Error, MergeMethod, Operation, Repositories};
 use crate::shell::ReviewTime;
+use crate::shell::markdown::DiagramBudget;
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -123,8 +124,14 @@ pub(super) struct Details {
 }
 
 impl Details {
-    pub(super) fn load_comments(&mut self, pr: &Value, repo: &str, cancel: &AtomicBool) {
-        let inline = inline_comments(pr, repo, &self.changes, cancel);
+    pub(super) fn load_comments(
+        &mut self,
+        pr: &Value,
+        repo: &str,
+        cancel: &AtomicBool,
+        budget: &mut DiagramBudget,
+    ) {
+        let inline = inline_comments(pr, repo, &self.changes, cancel, budget);
         self.comment_index = super::reviews::CommentIndex::build(
             &self.changes.files,
             &inline,
@@ -428,7 +435,7 @@ fn execute_request(
             Ok(Response::Commented(
                 string(&reply.data["user"]["login"]),
                 review_time(&reply.data["created_at"], &reply.data["html_url"]),
-                Markdown::parse_cancelable(&body, cancel),
+                Markdown::parse_cancelable(&body, cancel, &mut DiagramBudget::default()),
             ))
         }
     }
@@ -916,6 +923,7 @@ pub(super) fn inline_comments(
     repo: &str,
     changes: &Changes,
     cancel: &AtomicBool,
+    budget: &mut DiagramBudget,
 ) -> Vec<(String, crate::shell::ReviewComment)> {
     use crate::shell::{LineOrigin, ReviewDraft};
     let mut comments = Vec::new();
@@ -993,7 +1001,7 @@ pub(super) fn inline_comments(
                 comment.github_body = Some(std::mem::replace(&mut comment.body, a.text.to_owned()));
             }
             comment.markdown = Some(Arc::new(
-                crate::shell::markdown::Markdown::parse_cancelable(&comment.body, cancel),
+                crate::shell::markdown::Markdown::parse_cancelable(&comment.body, cancel, budget),
             ));
             comment.thread_id = string(&thread["id"]);
             comment.resolved = thread["isResolved"] == true;
@@ -1178,6 +1186,8 @@ fn details(
             })
         }
     };
+    // Description, conversation and inline replies are retained together.
+    let mut budget = DiagramBudget::default();
     let mut details = Details {
         discussion_error: None,
         methods: merge_methods(&v["repository"]),
@@ -1194,7 +1204,7 @@ fn details(
             .into_iter()
             .chain(avatar_url(&page.data["data"]["viewer"]).map(|url| (String::new(), url)))
             .collect(),
-        body: Markdown::parse_cancelable(&string(&v["body"]), cancel),
+        body: Markdown::parse_cancelable(&string(&v["body"]), cancel, &mut budget),
         created: review_time(&v["createdAt"], &v["url"]),
         labels: items(&v["labels"]["nodes"])
             .map(|label| string(&label["name"]))
@@ -1207,7 +1217,7 @@ fn details(
                 (
                     string(&c["author"]["login"]),
                     review_time(&c["createdAt"], &c["url"]),
-                    Markdown::parse_cancelable(&string(&c["body"]), cancel),
+                    Markdown::parse_cancelable(&string(&c["body"]), cancel, &mut budget),
                 )
             })
             .collect(),
@@ -1221,7 +1231,7 @@ fn details(
         changes,
         ranges,
     };
-    details.load_comments(v, repo, cancel);
+    details.load_comments(v, repo, cancel, &mut budget);
     Ok(Response::Details(Box::new(current), Box::new(details)))
 }
 
@@ -1954,8 +1964,13 @@ mod tests {
             let pr = serde_json::json!({"headRefOid":changes.revisions.head,"baseRefOid":changes.revisions.base,
                 "reviewThreads":{"nodes":[{"path":"changed.rs","subjectType":"FILE","line":1,"diffSide":"RIGHT",
                 "comments":{"nodes":[{"id":"a","body":body},{"id":"b","body":"abc"}]}}]}});
-            let comments =
-                super::inline_comments(&pr, "Org/Main", &changes, &super::AtomicBool::default());
+            let comments = super::inline_comments(
+                &pr,
+                "Org/Main",
+                &changes,
+                &super::AtomicBool::default(),
+                &mut super::DiagramBudget::default(),
+            );
             let root = &comments[0].1;
             assert_eq!((root.start_line, root.end_line, root.lines), (2, 3, origin));
             assert_eq!(root.body, "test");
@@ -1984,6 +1999,7 @@ mod tests {
                     "org/main",
                     &changes,
                     &super::AtomicBool::default(),
+                    &mut super::DiagramBudget::default(),
                 );
                 assert_eq!(comments[0].1.subject, expected);
                 assert_eq!(comments[0].1.body, replacement);
@@ -2003,6 +2019,7 @@ mod tests {
                 "org/main",
                 &changes,
                 &super::AtomicBool::default(),
+                &mut super::DiagramBudget::default(),
             );
             assert_eq!(comments[0].1.path, "changed.rs");
             assert_eq!(comments[0].1.end_line, 3);
@@ -2567,6 +2584,62 @@ mod tests {
 }
 
 #[test]
+fn inline_replies_share_raster_limits_and_keep_overflow_as_source() {
+    use crate::shell::markdown::{Block, Drawing};
+    let source = include_str!("../../../docs/mermaid/xychart.mmd");
+    let replies = (0..8)
+        .map(|n| {
+            serde_json::json!({
+                "id": n.to_string(), "body": format!("```mermaid\n{source}```")
+            })
+        })
+        .collect::<Vec<_>>();
+    let pr = serde_json::json!({"reviewThreads":{"nodes":[
+        {"path":"lib.rs","line":1,"diffSide":"RIGHT","comments":{"nodes":replies}}
+    ]}});
+    let comments = inline_comments(
+        &pr,
+        "org/main",
+        &Changes::default(),
+        &AtomicBool::default(),
+        &mut DiagramBudget::default(),
+    );
+    let mut pixels = 0;
+    let mut saw_source = false;
+    for (_, comment) in &comments {
+        match comment.markdown.as_ref().unwrap().0.as_slice() {
+            [Block::Diagram(diagram)] => {
+                let Drawing::Chart(chart) = &diagram.drawing else {
+                    panic!("expected raster chart")
+                };
+                pixels += chart.light.image.pixels.len() + chart.dark.image.pixels.len();
+            }
+            [Block::Line(code)] => {
+                saw_source = true;
+                assert_eq!(
+                    code.spans
+                        .iter()
+                        .map(|span| span.text.as_str())
+                        .collect::<String>(),
+                    source
+                );
+            }
+            _ => panic!("lost reply"),
+        }
+    }
+    assert_eq!(comments.len(), 8);
+    assert!(
+        pixels > 8_000_000,
+        "each reply gets a fresh document allowance"
+    );
+    assert!(
+        pixels <= 16_000_000,
+        "all replies share a single load allowance"
+    );
+    assert!(saw_source, "show source once the load allowance is spent");
+}
+
+#[test]
 fn inline_threads_keep_the_root_and_skip_outdated_ranges() {
     let pr = serde_json::json!({"baseRefOid":"base","reviewThreads":{"nodes":[
         {"id":"thread","viewerCanResolve":true,"path":"f","line":8,"startLine":5,"diffSide":"LEFT","comments":{"nodes":[
@@ -2574,7 +2647,13 @@ fn inline_threads_keep_the_root_and_skip_outdated_ranges() {
             {"id":"b","author":{"login":"alex"},"body":"Because.","createdAt":"2026-02-03T14:15:16Z","url":"https://github.com/o/r/pull/1#discussion_r2"}]}},
         {"path":"f","line":9,"isOutdated":true,"diffSide":"RIGHT","comments":{"nodes":[{"id":"c"}]}}
     ]}});
-    let comments = inline_comments(&pr, "org/main", &Changes::default(), &AtomicBool::default());
+    let comments = inline_comments(
+        &pr,
+        "org/main",
+        &Changes::default(),
+        &AtomicBool::default(),
+        &mut DiagramBudget::default(),
+    );
     assert_eq!(comments.len(), 2);
     let reply = &comments[1].1;
     assert_eq!(reply.reply_to, Some(0));
@@ -2623,10 +2702,16 @@ fn inline_thread_renders_markdown_and_preserves_github_source() {
             {"id":"root","body":source},{"id":"reply","body":reply}
         ]}}
     ]}});
-    let comments = inline_comments(&pr, "org/main", &Changes::default(), &AtomicBool::default())
-        .into_iter()
-        .map(|(_, c)| c)
-        .collect::<Vec<_>>();
+    let comments = inline_comments(
+        &pr,
+        "org/main",
+        &Changes::default(),
+        &AtomicBool::default(),
+        &mut DiagramBudget::default(),
+    )
+    .into_iter()
+    .map(|(_, c)| c)
+    .collect::<Vec<_>>();
     assert_eq!(comments[0].body, source);
     assert_eq!(comments[1].body, reply);
     let ctx = egui::Context::default();
@@ -2706,8 +2791,13 @@ fn file_discussions_ignore_placeholder_lines_and_keep_replies() {
              "comments":{"nodes":[{"id":"a","body":"**note**"},{"id":"b","body":"reply"}]}},
             {"path":"f","subjectType":"LINE","line":1,"diffSide":"RIGHT","comments":{"nodes":[{"id":"c"}]}}
         ]}});
-        let comments =
-            inline_comments(&pr, "org/main", &Changes::default(), &AtomicBool::default());
+        let comments = inline_comments(
+            &pr,
+            "org/main",
+            &Changes::default(),
+            &AtomicBool::default(),
+            &mut DiagramBudget::default(),
+        );
         assert_eq!(comments.len(), 3);
         assert_eq!(comments[0].1.end_line, 0);
         assert_eq!(comments[0].1.body, "**note**");

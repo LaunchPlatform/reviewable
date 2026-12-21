@@ -1,0 +1,7 @@
+C4Context
+    title Change review
+    Person(dev, "Developer", "Prepares patches")
+    System(app, "Reviewable", "Shows changes")
+    System_Ext(git, "Git host", "Stores commits")
+    Rel(dev, app, "Reviews")
+    Rel(app, git, "Reads")

@@ -17,13 +17,13 @@ mod folder_picker;
 mod github;
 mod global_search;
 mod hover_toolbar;
+mod mermaid;
 mod minimap;
 mod nav;
 
 mod progress;
 mod pulls;
 mod references;
-mod sequences;
 mod settings;
 mod sidebar;
 mod sticky_scope;
@@ -64,7 +64,8 @@ pub fn all() -> Vec<Story> {
     [
         sidebar::stories(),
         pulls::stories(),
-        sequences::stories(),
+        mermaid::sequences(),
+        mermaid::diagrams(),
         commits::stories(),
         global_search::stories(),
         tab_bar::stories(),
@@ -480,6 +481,50 @@ mod tests {
                 assert!(
                     start.elapsed() < Duration::from_secs(5),
                     "no diagram controls for {title}"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    #[test]
+    fn diagram_stories_paint_their_prepared_textures() {
+        use std::time::{Duration, Instant};
+
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let code = crate::ui::kit::phosphor_icon("code").unwrap().0.to_string();
+        let stories: Vec<_> = super::all()
+            .into_iter()
+            .filter(|s| s.group == "Mermaid diagrams")
+            .collect();
+        assert!(!stories.is_empty(), "the diagram gallery is missing");
+        for story in stories {
+            let mut state = (story.make)();
+            let start = Instant::now();
+            loop {
+                state.logic(&ctx);
+                let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    super::stage(ui, &story, state.as_mut());
+                });
+                let painted = out.shapes.iter().any(|shape| {
+                    shape.shape.texture_id() != egui::TextureId::default()
+                        && shape
+                            .clip_rect
+                            .intersects(shape.shape.visual_bounding_rect())
+                });
+                let toolbar = out
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == code));
+                out.drop_without_applying_deltas();
+                if painted && toolbar {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "{} did not draw a diagram and source controls",
+                    story.name
                 );
                 std::thread::sleep(Duration::from_millis(5));
             }

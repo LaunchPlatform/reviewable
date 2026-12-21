@@ -2,7 +2,9 @@
 mod flowchart;
 mod sequence;
 use super::images::{Images, Source};
-use crate::shell::markdown::{Block, Cell, Diagram, Drawing, Markdown as Document, Span, Style};
+use crate::shell::markdown::{
+    Block, Cell, Diagram, DiagramBudget, Drawing, Markdown as Document, Span, Style,
+};
 use egui::{RichText, Ui};
 use pulldown_cmark::Alignment;
 use std::sync::atomic::AtomicBool;
@@ -16,10 +18,18 @@ pub(super) struct Markdown {
 impl Markdown {
     #[cfg(any(test, feature = "storybook"))]
     pub(super) fn parse(source: &str) -> Self {
-        Self::parse_cancelable(source, &AtomicBool::new(false))
+        Self::parse_cancelable(
+            source,
+            &AtomicBool::new(false),
+            &mut DiagramBudget::default(),
+        )
     }
 
-    pub(super) fn parse_cancelable(source: &str, cancel: &AtomicBool) -> Self {
+    pub(super) fn parse_cancelable(
+        source: &str,
+        cancel: &AtomicBool,
+        budget: &mut DiagramBudget,
+    ) -> Self {
         let mut sources = Vec::new();
         let document = Document::with_images(
             source,
@@ -28,6 +38,7 @@ impl Markdown {
                 Some(sources.len() - 1)
             },
             cancel,
+            budget,
         );
         if matches!(document.0.as_slice(), [Block::Plain(_)]) {
             sources.clear();
@@ -50,11 +61,13 @@ fn diagram(ui: &mut Ui, chart: &Diagram) {
         .data(|data| data.get_temp::<View>(id))
         .unwrap_or_default();
     let title = match &chart.drawing {
+        Drawing::Chart(chart) => chart.title,
         Drawing::Flowchart(_) => "Flowchart",
         Drawing::Sequence(_) => "Sequence diagram",
     };
     view.show(ui, title, &chart.source, |ui| {
         let response = match &chart.drawing {
+            Drawing::Chart(chart) => chart.draw(ui),
             Drawing::Flowchart(flow) => flowchart::draw(ui, flow),
             Drawing::Sequence(scene) => sequence::draw(ui, scene),
         };
@@ -66,6 +79,40 @@ fn diagram(ui: &mut Ui, chart: &Diagram) {
         });
     });
     ui.data_mut(|data| data.insert_temp(id, view));
+}
+
+impl crate::shell::markdown::diagrams::Chart {
+    fn draw(&self, ui: &mut Ui) -> egui::Response {
+        let frame = if ui.visuals().dark_mode {
+            &self.dark
+        } else {
+            &self.light
+        };
+        egui::ScrollArea::horizontal()
+            .id_salt(ui.next_auto_id())
+            .show(ui, |ui| {
+                let (rect, response) = ui.allocate_exact_size(frame.size, egui::Sense::click());
+                if ui.is_rect_visible(rect) {
+                    // Hand off the worker's Arc only when this theme becomes visible.
+                    // The document owns the texture so navigation releases it.
+                    let texture = frame.texture.get_or_init(|| {
+                        ui.ctx().load_texture(
+                            self.title,
+                            std::sync::Arc::clone(&frame.image),
+                            egui::TextureOptions::LINEAR,
+                        )
+                    });
+                    ui.painter().image(
+                        texture.id(),
+                        rect,
+                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                        egui::Color32::WHITE,
+                    );
+                }
+                response
+            })
+            .inner
+    }
 }
 
 impl Document {
@@ -215,6 +262,17 @@ mod tests {
         check_toolbar("sequenceDiagram\r\n  %% begin\r\n  A->>B: Select\r\n");
     }
 
+    #[test]
+    fn class_diagrams_use_the_mermaid_toolbar_and_keep_original_source() {
+        let input = "classDiagram\n  Review *-- Comment : contains\n";
+        let doc = Document::parse(&format!("```mermaid\n{input}```"));
+        let [Block::Diagram(chart)] = &doc.0[..] else {
+            panic!("class diagram was left as plain code");
+        };
+        assert_eq!(chart.source, input);
+        check_toolbar(input);
+    }
+
     fn check_toolbar(source: &str) {
         use egui::{Event, OutputCommand, PointerButton, Shape};
         let displayed = source.trim_end().replace("\r\n", "\n");
@@ -224,7 +282,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let frame = |events| {
-            let mut out = ctx.run_ui(
+            ctx.run_ui(
                 egui::RawInput {
                     events,
                     ..Default::default()
@@ -232,9 +290,7 @@ mod tests {
                 |ui| {
                     doc.show(ui, &Images::default());
                 },
-            );
-            out.textures_delta.clear();
-            out
+            )
         };
         let position = |out: &egui::FullOutput, label: &str| {
             out.shapes.iter().find_map(|shape| match &shape.shape {
@@ -256,6 +312,18 @@ mod tests {
             frame(vec![Event::PointerMoved(pos), button(true), button(false)])
         };
         let initial = frame(vec![]);
+        let chart = source.starts_with("class");
+        let uploaded = |out: &egui::FullOutput| {
+            out.textures_delta
+                .set
+                .iter()
+                .filter(|(id, _)| **id != egui::TextureId::default())
+                .count()
+        };
+        if chart {
+            assert_eq!(uploaded(&initial), 1);
+            assert_eq!(uploaded(&frame(vec![])), 0);
+        }
         click(&initial, "code");
         let code = frame(vec![]);
         assert!(position(&code, &displayed).is_some());
@@ -284,7 +352,16 @@ mod tests {
         assert!(position(&feedback, &icon("check")).is_some());
         click(&feedback, "eye");
         let restored = frame(vec![]);
-        assert!(position(&restored, "Select").is_some());
+        if chart {
+            assert_eq!(uploaded(&restored), 0);
+            assert!(restored.shapes.iter().any(|s| matches!(&s.shape,
+                Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default())));
+            ctx.set_theme(egui::Theme::Light);
+            assert_eq!(uploaded(&frame(vec![])), 1);
+            assert_eq!(uploaded(&frame(vec![])), 0);
+        } else {
+            assert!(position(&restored, "Select").is_some());
+        }
         assert!(position(&restored, &displayed).is_none());
     }
 
@@ -297,7 +374,7 @@ mod tests {
             ("mermaid", "flowchart LR\nA -->"),
             (
                 "mermaid",
-                "flowchart LR\nA --> B\nsubgraph lost\nC --> D\nend",
+                "flowchart LR\nA --> B\nsubgraph unclosed\nC --> D",
             ),
             (
                 "mermaid",

@@ -1,0 +1,11 @@
+erDiagram
+    REVIEW ||--o{ COMMENT : includes
+    REVIEW {
+        int id PK
+        string title
+    }
+    COMMENT {
+        int id PK
+        int review_id FK
+        string body
+    }

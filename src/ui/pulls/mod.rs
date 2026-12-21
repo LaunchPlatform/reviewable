@@ -1772,6 +1772,7 @@ impl State {
                 &serde_json::json!({"reviewThreads":{"nodes":inline}}),
                 "acme/reviewable",
                 &std::sync::atomic::AtomicBool::default(),
+                &mut crate::shell::markdown::DiagramBudget::default(),
             );
         }
         state.install_threads();
