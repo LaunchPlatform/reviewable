@@ -1634,7 +1634,12 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
             viewer.file_mode();
             viewer.project = s.project_index();
 
-            viewer.show(ui, center, None, None, (oid, oid), &|_| None);
+            let (base, old_path) = s
+                .browser
+                .comparison
+                .as_ref()
+                .map_or((oid, None), |(base, path)| (base.as_str(), path.as_deref()));
+            viewer.show(ui, center, None, old_path, (base, oid), &|_| None);
         } else {
             ui.monospace(&target.path);
             if s.needs_changes()

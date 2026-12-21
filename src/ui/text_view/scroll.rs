@@ -189,7 +189,11 @@ impl CodeState {
 }
 
 /// Hunk spans are ordered in display space, even when edits share a source line.
-fn hunk_near_row(marks: &[crate::diff::HunkMark], mode: DiffMode, row: usize) -> Option<usize> {
+pub(super) fn hunk_near_row(
+    marks: &[crate::diff::HunkMark],
+    mode: DiffMode,
+    row: usize,
+) -> Option<usize> {
     let span = |mark: &crate::diff::HunkMark| {
         if mode == DiffMode::Split {
             (mark.split_row, mark.split_end_row)

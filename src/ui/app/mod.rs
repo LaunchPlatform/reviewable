@@ -1629,9 +1629,9 @@ impl super::ReviewApp {
         {
             self.navigate(&dest, super::tabs::TabTarget::NewTab);
         } else if self.in_review()
-            && let Some(file) = self.pulls.take_destination()
+            && let Some(dest) = self.pulls.take_destination()
         {
-            self.apply(Cmd::PullRequest(super::pulls::Event::Browse(file, false)));
+            self.navigate(&dest, super::tabs::TabTarget::Current);
         }
         self.poll_picker(ctx);
         self.poll_trust(ctx);

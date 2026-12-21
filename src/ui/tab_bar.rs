@@ -8,6 +8,7 @@ use crate::shell::ViewSnapshot;
 
 /// What the strip shows. History rows are formatted when their menu opens.
 pub(in crate::ui) struct TabBarProps<'a> {
+    pub entries: &'a [crate::shell::TabState],
     pub tabs: &'a [String],
     pub icons: &'a [Option<PageIcon>],
     pub active: usize,
@@ -45,8 +46,9 @@ impl TabBarLabels {
         }
     }
 
-    pub(in crate::ui) fn props<'a>(&'a self, strip: &crate::shell::TabStrip) -> TabBarProps<'a> {
+    pub(in crate::ui) fn props<'a>(&'a self, strip: &'a crate::shell::TabStrip) -> TabBarProps<'a> {
         TabBarProps {
+            entries: strip.tabs(),
             tabs: &self.tabs,
             icons: &self.icons,
             active: strip.active_index(),
@@ -92,15 +94,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
         egui::pos2(strip.left() + STRIP_PAD_X, history_top),
         egui::pos2(strip.right(), history_top + history_h),
     );
-    let mut history_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt("tab-history")
-            .max_rect(history_rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    history_ui.set_clip_rect(history_rect.intersect(history_ui.clip_rect()));
-    history_controls(&mut history_ui, props, &mut event);
-
+    let history_right = show_history(ui, history_rect, props, &mut event);
     let font = tab_font(ui);
     let text_widths: Vec<f32> = props
         .tabs
@@ -124,13 +118,8 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
     } else {
         CloseButton::Hidden
     };
-    let slots = place_tabs(
-        strip,
-        history_ui.min_rect().right(),
-        &text_widths,
-        close_button,
-    );
-    let hits = collect_tab_hits(ui, &slots);
+    let slots = place_tabs(strip, history_right, &text_widths, close_button);
+    let hits = collect_tab_hits(ui, &slots, props.entries);
 
     let stroke = seam_stroke(ui);
     ui.painter()
@@ -165,6 +154,11 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
             &font,
             color,
         );
+        if slot.rect.width() >= 20. && active_review(props.entries, props.active, index) {
+            let dot = slot.rect.left_top() + egui::vec2(6., 7.);
+            ui.painter()
+                .circle_filled(dot, 2.5, ui.visuals().hyperlink_color);
+        }
         if let Some(close) = slot.close {
             let color = if hits[index].close.hovered || index == props.active {
                 ui.visuals().text_color()
@@ -184,16 +178,72 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
     event
 }
 
-fn collect_tab_hits(ui: &mut egui::Ui, slots: &[TabSlot]) -> Vec<TabHit> {
+fn show_history(
+    ui: &mut egui::Ui,
+    history_rect: egui::Rect,
+    props: &TabBarProps<'_>,
+    event: &mut Option<TabBarEvent>,
+) -> f32 {
+    let mut history_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("tab-history")
+            .max_rect(history_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    history_ui.set_clip_rect(history_rect.intersect(history_ui.clip_rect()));
+    history_controls(&mut history_ui, props, event);
+
+    history_ui.min_rect().right()
+}
+
+fn active_review(entries: &[crate::shell::TabState], active: usize, index: usize) -> bool {
+    let review = |i: usize| {
+        let view = &entries.get(i)?.view;
+        let crate::shell::InternalPage::PullRequest(n) = view.kind.workspace()? else {
+            return None;
+        };
+        Some((n, view.pull.as_ref().map(|p| p.repository.as_str())))
+    };
+    review(active).is_some_and(|key| review(index) == Some(key))
+}
+
+fn collect_tab_hits(
+    ui: &mut egui::Ui,
+    slots: &[TabSlot],
+    entries: &[crate::shell::TabState],
+) -> Vec<TabHit> {
     let mut hits = Vec::with_capacity(slots.len());
     for (index, slot) in slots.iter().enumerate() {
+        let entry = entries.get(index);
         let tab = ui
             .interact(
                 slot.rect,
-                ui.make_persistent_id(("tab", index)),
+                ui.make_persistent_id(("tab", entry.map(|e| e.id), index)),
                 egui::Sense::click(),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let tab = if let Some(entry) = entry {
+            tab.on_hover_ui(|ui| {
+                let view = &entry.view;
+                if let (Some(crate::shell::InternalPage::PullRequest(n)), Some(pull)) =
+                    (view.kind.workspace(), &view.pull)
+                {
+                    ui.strong(format!("PR #{n} · {}", pull.title));
+                    ui.label(format!("{} · {}", pull.repository, pull.branch));
+                    if !view.review.is_empty() {
+                        ui.monospace(&view.review);
+                    }
+                }
+                if view.path.is_empty() || view.pull.is_none() {
+                    ui.label(crate::shell::tab_label(view));
+                }
+                if !view.path.is_empty() {
+                    ui.monospace(&view.path);
+                }
+            })
+        } else {
+            tab
+        };
         let close = slot.close.map(|rect| {
             ui.interact(
                 rect,
@@ -1004,6 +1054,7 @@ mod tests {
         let ctx = egui::Context::default();
         let tabs = vec!["explain.rs diff".to_owned(), "notes.rs diff".to_owned()];
         let props = super::TabBarProps {
+            entries: &[],
             tabs: &tabs,
             icons: &[],
             active: 1,
@@ -1086,5 +1137,27 @@ mod tests {
             }
             other => visit(other),
         }
+    }
+}
+
+#[test]
+fn active_review_tracks_matching_tabs_only() {
+    use crate::shell::{TabStrip, ViewKind, ViewSnapshot};
+    let mut strip = TabStrip::new(ViewSnapshot::blank());
+    for n in [152, 159, 152] {
+        strip.open_new(crate::ui::fixtures::view(
+            "view.rs",
+            ViewKind::PullDiff(n),
+            0,
+            "",
+        ));
+    }
+    for (active, expected) in [(0, vec![]), (1, vec![1, 3]), (2, vec![2])] {
+        assert_eq!(
+            (0..4)
+                .filter(|&i| active_review(strip.tabs(), active, i))
+                .collect::<Vec<_>>(),
+            expected
+        );
     }
 }

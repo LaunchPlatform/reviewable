@@ -1452,6 +1452,7 @@ enum PendingMinimapScroll {
 
 #[derive(Default)]
 struct CodeState {
+    open_review_diff: Option<u32>,
     split_divider: Option<egui::Rect>,
     split_track: Option<egui::Rect>,
     divider_drag: bool,
