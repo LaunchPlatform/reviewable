@@ -197,28 +197,13 @@ fn title(ui: &Ui, p: &Pull, query: &str, area: Rect) {
     );
 }
 
-fn link(ui: &mut Ui, text: &str, url: Option<String>, face: &FontId, color: Color32) {
-    let sense = if url.is_some() {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let r = ui.add(
+fn metadata_label(ui: &mut Ui, text: &str, face: &FontId, color: Color32) {
+    ui.add(
         egui::Label::new(egui::RichText::new(text).font(face.clone()).color(color))
             .truncate()
             .selectable(false)
-            .sense(sense),
+            .sense(Sense::hover()),
     );
-    if let Some(url) = url {
-        let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-        if r.hovered() || r.has_focus() {
-            ui.painter()
-                .hline(r.rect.x_range(), r.rect.bottom(), Stroke::new(1., color));
-        }
-        if r.clicked() || r.middle_clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-        }
-    }
 }
 
 fn controls(ui: &mut Ui, p: &Pull, face: &FontId, s: &State) -> Response {
@@ -371,9 +356,8 @@ fn metadata(ui: &mut Ui, s: &State, p: &Pull, rect: Rect, number_width: f32) -> 
     icon(&line, glyph, r, color);
     resp.on_hover_text(status);
     let number = format!("#{}", p.number);
-    let target = format!("https://github.com/{}/pull/{}", s.repo, p.number);
     let avatar_x = line.cursor().left() + number_width + line.spacing().item_spacing.x;
-    link(&mut line, &number, Some(target), &face, color);
+    metadata_label(&mut line, &number, &face, color);
     line.add_space((avatar_x - line.cursor().left()).max(0.));
     if line.available_width() > 23. * unit {
         let (avatar, _) = line.allocate_exact_size(vec2(17., 17.) * unit, Sense::hover());
@@ -400,13 +384,7 @@ fn metadata(ui: &mut Ui, s: &State, p: &Pull, rect: Rect, number_width: f32) -> 
                 Color32::WHITE,
             );
         }
-        let login = &p.author;
-        let target = (!login.is_empty()
-            && login
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
-        .then(|| format!("https://github.com/{login}"));
-        link(&mut line, login, target, &face, muted(ui));
+        metadata_label(&mut line, &p.author, &face, muted(ui));
     }
     if let Some(label) = draft {
         let size = label.size() + vec2(10., 4.) * unit;
@@ -677,33 +655,45 @@ mod tests {
     }
 
     #[test]
-    fn links_and_commit_toggle_do_not_open_the_row() {
+    fn number_and_author_open_the_row_and_commit_toggle_expands_it() {
         let ctx = Context::default();
         super::kit::install_fonts(&ctx);
         let s = State::list_sample();
         frame(&ctx, &s, vec![]);
-        let click = |pos| {
-            let button = |pressed| egui::Event::PointerButton {
+        let click = |pos, button| {
+            let pointer = |pressed| egui::Event::PointerButton {
                 pos,
-                button: egui::PointerButton::Primary,
+                button,
                 pressed,
                 modifiers: Modifiers::NONE,
             };
-            frame(&ctx, &s, vec![egui::Event::PointerMoved(pos), button(true)]);
-            frame(&ctx, &s, vec![button(false)])
+            assert_eq!(
+                frame(
+                    &ctx,
+                    &s,
+                    vec![egui::Event::PointerMoved(pos), pointer(true)]
+                ),
+                (None, vec![])
+            );
+            frame(&ctx, &s, vec![pointer(false)])
         };
+        for pos in [pos2(36., 110.), pos2(97., 110.)] {
+            assert_eq!(
+                click(pos, egui::PointerButton::Primary),
+                (Some(Event::Open(0)), vec![])
+            );
+            assert_eq!(
+                click(pos, egui::PointerButton::Middle),
+                (Some(Event::OpenTab(0)), vec![])
+            );
+        }
         assert_eq!(
-            click(pos2(36., 110.)),
-            (
-                None,
-                vec!["https://github.com/LaunchPlatform/reviewable/pull/160".into()]
-            )
+            click(pos2(300., 110.), egui::PointerButton::Primary),
+            (Some(Event::Expand(160)), vec![])
         );
         assert_eq!(
-            click(pos2(97., 110.)),
-            (None, vec!["https://github.com/fangpenlin".into()])
+            click(pos2(120., 86.), egui::PointerButton::Primary),
+            (Some(Event::Open(0)), vec![])
         );
-        assert_eq!(click(pos2(300., 110.)), (Some(Event::Expand(160)), vec![]));
-        assert_eq!(click(pos2(120., 86.)), (Some(Event::Open(0)), vec![]));
     }
 }
