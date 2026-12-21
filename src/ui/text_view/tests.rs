@@ -4321,3 +4321,40 @@ fn diff_button_accessible_names_exclude_decorative_glyphs() {
     });
     output.textures_delta.clear();
 }
+
+#[test]
+fn opening_a_reply_near_the_bottom_reveals_the_posting_controls() {
+    let mut app = crate::ui::ReviewApp::new(None);
+    let path = "src/lib.rs";
+    app.session = Some(crate::ui::fixtures::file_session(
+        "/tmp/reviewable-reply".into(),
+        crate::symbols::SymbolIndex::default(),
+        path,
+        &"line\n".repeat(80),
+    ));
+    app.comments
+        .push(crate::ui::fixtures::note(path, 14, 14, "Question"));
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900., 420.));
+    let fully_visible = |app: &crate::ui::ReviewApp| {
+        let layout = &app.code.viewer_layout.as_ref().unwrap().layout;
+        let card = layout.strip_for_key(0).unwrap();
+        let top = app.code.scroll_offset.unwrap().y;
+        card.y >= top && card.y + card.height <= top + app.code.viewport.unwrap().height() + 1.
+    };
+    let _ = paint_center_cmds(&mut app, &ctx, screen, vec![], 0.);
+    assert!(fully_visible(&app), "compact thread should fit");
+    let mut draft = crate::shell::ReviewDraft::reply(0, &app.comments[0]);
+    draft.delivery = crate::shell::Delivery::Ready;
+    app.draft = Some(draft);
+    app.review_flags.draft_focus = true;
+    app.review_flags.draft_scroll = true;
+    for time in [0.1, 0.2, 0.4, 0.6, 1.] {
+        let _ = paint_center_cmds(&mut app, &ctx, screen, vec![], time);
+    }
+    assert!(
+        fully_visible(&app),
+        "expanded reply extends outside the viewport"
+    );
+}
