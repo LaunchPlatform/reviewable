@@ -267,14 +267,8 @@ impl Preview {
                 if back {
                     self.inspection.location = None;
                 }
-            } else if ui.available_width() < 415. {
-                ui.label("src/cache.rs");
-                ui.horizontal(|ui| self.diff_buttons(ui));
             } else {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("src/cache.rs").size(16.));
-                    self.diff_buttons(ui);
-                });
+                self.diff_toolbar(ui);
             }
             if self.layout == Pane::Hidden && ui.button("Show context").clicked() {
                 self.layout = Pane::Docked;
@@ -282,13 +276,13 @@ impl Preview {
         });
     }
 
-    fn diff_buttons(&mut self, ui: &mut Ui) {
+    fn diff_toolbar(&mut self, ui: &mut Ui) {
         let mut mode = if self.view.split {
             DiffMode::Split
         } else {
             DiffMode::Unified
         };
-        if crate::ui::context::widgets::buttons(ui, Some(&mut mode)) {
+        if crate::ui::context::widgets::toolbar(ui, "src/cache.rs", "", Some(&mut mode)) {
             self.inline.dismissed = false;
             self.inline.collapsed = false;
             self.inline.mode = Mode::Editing;
