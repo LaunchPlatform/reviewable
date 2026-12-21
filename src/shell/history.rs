@@ -2,6 +2,7 @@
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InternalPage {
+    RustSource(u64),
     Cli,
     Settings,
     GitHub,
@@ -11,6 +12,7 @@ pub(crate) enum InternalPage {
 impl InternalPage {
     pub(crate) fn address(self) -> String {
         match self {
+            Self::RustSource(id) => format!("reviewable://rust-source/{id}"),
             Self::Cli => "reviewable://cli".into(),
             Self::Settings => "reviewable://settings".into(),
             Self::GitHub => "reviewable://settings/github".into(),
@@ -20,6 +22,7 @@ impl InternalPage {
 
     pub(crate) fn title(self) -> String {
         match self {
+            Self::RustSource(_) => "Rust source".into(),
             Self::Cli => "Shell command (revw)".into(),
             Self::Settings => "User Settings".into(),
             Self::GitHub => "GitHub connection".into(),
@@ -104,6 +107,7 @@ pub(crate) struct DiffEndpoints {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ViewSnapshot {
+    pub(crate) source: Option<std::sync::Arc<crate::analysis::hover::Source>>,
     pub(crate) pull: Option<PullVisit>,
     pub(crate) endpoints: Option<DiffEndpoints>,
     pub(crate) reference: Option<ReferenceTarget>,
@@ -124,8 +128,20 @@ pub(crate) struct ViewSnapshot {
 }
 
 impl ViewSnapshot {
+    pub(crate) fn dependency(target: &crate::analysis::hover::Target) -> Option<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let source = target.external.clone()?;
+        let mut view = InternalPage::RustSource(NEXT.fetch_add(1, Ordering::Relaxed)).snapshot();
+        view.name.clone_from(&target.name);
+        view.line = target.line;
+        view.source = Some(source);
+        Some(view)
+    }
+
     pub(crate) fn blank() -> Self {
         Self {
+            source: None,
             pull: None,
             endpoints: None,
             reference: None,
@@ -219,7 +235,10 @@ pub(crate) fn history_label(view: &ViewSnapshot) -> String {
         return format!("{} · PR #{n}{scope}", view.path);
     }
     if let ViewKind::Internal(page) = view.kind {
-        return page.title();
+        return view.source.as_ref().map_or_else(
+            || page.title(),
+            |s| format!("{} · {}#L{}", view.name, s.label, view.line),
+        );
     }
     if view.kind == ViewKind::None || view.path.is_empty() {
         return "New tab".to_owned();
@@ -420,6 +439,7 @@ pub(crate) fn tab_label(view: &ViewSnapshot) -> String {
         .filter(|name| !name.is_empty())
         .unwrap_or("New tab");
     match view.kind {
+        ViewKind::Internal(InternalPage::RustSource(_)) => format!("{} · Rust", view.name),
         ViewKind::Internal(page) => page.title(),
         ViewKind::PullReview(n) => format!("PR #{n} review"),
         ViewKind::PullCommits(n) => format!("PR #{n} commits"),

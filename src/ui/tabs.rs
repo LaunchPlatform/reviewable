@@ -213,6 +213,7 @@ impl super::ReviewApp {
             )
         };
         crate::shell::ViewSnapshot {
+            source: None,
             pull: None,
             endpoints,
             reference,
@@ -488,6 +489,7 @@ impl super::ReviewApp {
         scroll_mode: RestoreScroll,
         jump_span: Option<(usize, usize)>,
     ) {
+        self.code.type_hover = None;
         self.tab_sync = None;
         let jump_span = view
             .reference
@@ -1149,6 +1151,44 @@ mod tests {
             app.zen_fullscreen == crate::ui::ZenFullscreen::Active,
             "F should toggle fullscreen on GitHub"
         );
+    }
+
+    #[test]
+    fn rust_source_tabs_keep_the_snapshot_across_history_and_close() {
+        use crate::analysis::hover::{Source, Target};
+        use crate::shell::InternalPage;
+        use crate::ui::Cmd;
+        let mut app = crate::ui::ReviewApp::new(None);
+        app.apply(Cmd::OpenPage(
+            InternalPage::Settings,
+            super::TabTarget::Current,
+        ));
+        let source = std::sync::Arc::new(Source {
+            label: "dep-1/src/lib.rs".into(),
+            lines: vec!["pub struct User;".into(); 200],
+            syntax: None,
+        });
+        app.apply(Cmd::TypeDefinition(Target {
+            name: "User".into(),
+            line: 125,
+            external: Some(source),
+            ..Default::default()
+        }));
+        assert_eq!(app.tabs.tabs().len(), 2);
+        let view = app.tabs.active().view.clone();
+        assert_eq!(crate::shell::tab_label(&view), "User · Rust");
+        assert!(!view.address.contains("dep-1"));
+        assert_eq!(view.line, 125);
+        let ctx = egui::Context::default();
+        run_frame(&ctx, &mut app, vec![], 0.1);
+        app.apply(Cmd::OpenPage(
+            InternalPage::GitHub,
+            super::TabTarget::Current,
+        ));
+        app.apply(Cmd::Back);
+        assert_eq!(app.tabs.active().view, view);
+        app.close_tab(app.tabs.active_index());
+        assert_eq!(app.internal_page(), Some(InternalPage::Settings));
     }
 
     #[test]

@@ -8,6 +8,13 @@ use std::time::{Duration, Instant};
 
 const DELAY: Duration = Duration::from_millis(200);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Hidden,
+    Signature,
+    Linked,
+}
+
 pub(super) struct Pending {
     client: Weak<Client>,
     file: String,
@@ -15,7 +22,8 @@ pub(super) struct Pending {
     column: u32,
     since: Instant,
     ticket: Option<Ticket>,
-    visible: bool,
+    visible: Stage,
+    jump: bool,
 }
 
 pub(super) fn update<'a>(
@@ -23,7 +31,18 @@ pub(super) fn update<'a>(
     ctx: &egui::Context,
     index: Option<&SymbolIndex>,
     hover: Option<&Hover>,
-) -> Option<&'a str> {
+) -> Option<(&'a crate::analysis::hover::Info, bool)> {
+    // An explicit click survives pointer motion. A new click, a changed
+    // analyzer or restoring a different document cancels it.
+    if let Some(p) = pending.as_ref().filter(|p| p.jump && p.ticket.is_some()) {
+        let same = index
+            .and_then(|idx| idx.rust_hover.as_ref())
+            .is_some_and(|client| Weak::ptr_eq(&p.client, &Arc::downgrade(client)));
+        if same && !ctx.input(|i| i.pointer.any_pressed() || i.key_pressed(egui::Key::Escape)) {
+            return pending.as_mut()?.reply(ctx, hover);
+        }
+        *pending = None;
+    }
     let target = (|| {
         let hover = hover?;
         let index = index?;
@@ -54,11 +73,25 @@ pub(super) fn update<'a>(
             column,
             since: Instant::now(),
             ticket: None,
-            visible: false,
+            visible: Stage::Hidden,
+            jump: false,
         });
     }
     let state = pending.as_mut()?;
-    if let Some(delay) = DELAY.checked_sub(state.since.elapsed()) {
+    if ctx.input(|i| {
+        super::text_view::jump_modifiers(i.modifiers)
+            && i.modifiers.shift
+            && i.pointer.primary_clicked()
+            && i.pointer.interact_pos().is_some_and(|p| {
+                hover.token.contains(p) && !hover.bar.is_some_and(|bar| bar.contains(p))
+            })
+    }) {
+        state.jump = true;
+    }
+    if state.ticket.is_none()
+        && !state.jump
+        && let Some(delay) = DELAY.checked_sub(state.since.elapsed())
+    {
         ctx.request_repaint_after(delay);
         return None;
     }
@@ -70,28 +103,131 @@ pub(super) fn update<'a>(
         }
         let character = u32::try_from(text.get(..byte)?.encode_utf16().count()).ok()?;
         let wake = ctx.clone();
-        state.ticket = client.request(&hover.file, line.checked_sub(1)?, character, move || {
-            wake.request_repaint();
-        });
+        let preview = ctx.clone();
+        state.ticket = client.request_with_preview(
+            &hover.file,
+            line.checked_sub(1)?,
+            character,
+            move || preview.request_repaint(),
+            move || {
+                wake.request_repaint();
+            },
+        );
         if state.ticket.is_none() {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
     }
-    let text = state.ticket.as_ref()?.text()?;
-    // Hold the original hit targets steady until the pointer leaves the bar.
-    if !state.visible
-        && hover.bar.is_some_and(|bar| {
+    state.reply(ctx, Some(hover))
+}
+
+impl Pending {
+    fn reply(
+        &mut self,
+        ctx: &egui::Context,
+        hover: Option<&Hover>,
+    ) -> Option<(&crate::analysis::hover::Info, bool)> {
+        let ticket = self.ticket.as_ref()?;
+        if self.jump {
+            if ticket.complete() {
+                self.jump = false;
+            }
+            return ticket.info().map(|info| (info, true));
+        }
+        // Keep existing hit targets steady while the pointer is on the bar.
+        let over_bar = hover?.bar.is_some_and(|bar| {
             ctx.input(|i| {
                 i.pointer
                     .interact_pos()
                     .is_some_and(|pos| bar.contains(pos))
             })
-        })
-    {
-        return None;
+        });
+        if !over_bar {
+            self.visible = if ticket.info().is_some() {
+                Stage::Linked
+            } else if ticket.preview().is_some() {
+                Stage::Signature
+            } else {
+                Stage::Hidden
+            };
+        }
+        let info = match self.visible {
+            Stage::Hidden => return None,
+            Stage::Signature => ticket.preview()?,
+            Stage::Linked => ticket.info()?,
+        };
+        Some((info, false))
     }
-    state.visible = true;
-    Some(text)
+}
+pub(super) fn shortcut(ui: &egui::Ui, hit: &super::IdentHit, index: Option<&SymbolIndex>) -> bool {
+    hit.explain != Some(ExplainPane::Before)
+        && std::path::Path::new(&hit.file)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+        && index.is_some_and(|i| i.rust_hover.is_some())
+        && ui.input(|i| {
+            super::text_view::jump_modifiers(i.modifiers)
+                && i.modifiers.shift
+                && i.pointer.primary_clicked()
+        })
+}
+
+pub(super) fn source_page(ui: &mut egui::Ui, id: u64, view: &crate::shell::ViewSnapshot) {
+    let Some(source) = &view.source else {
+        return;
+    };
+    let metrics = super::appearance::code_metrics(ui.ctx());
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(&view.name);
+        ui.monospace(&source.label);
+        ui.weak("Read only");
+    });
+    ui.separator();
+    let row = crate::idx(view.line.saturating_sub(1));
+    let key = ("dependency", id);
+    let mut scroll = egui::ScrollArea::both()
+        .id_salt(key)
+        .auto_shrink([false, false]);
+    if egui::scroll_area::State::load(ui.ctx(), ui.make_persistent_id(egui::IdSalt::new(key)))
+        .is_none()
+    {
+        scroll = scroll.vertical_scroll_offset(
+            crate::count_f32(row.saturating_sub(5)) * (metrics.row_h + ui.spacing().item_spacing.y),
+        );
+    }
+    scroll.show_rows(ui, metrics.row_h, source.lines.len(), |ui, rows| {
+        for i in rows {
+            let line = &source.lines[i];
+            let spans = source
+                .syntax
+                .as_ref()
+                .and_then(|s| s.lines.get(i))
+                .map_or(&[][..], Vec::as_slice);
+            let job = super::text_view::code_job(
+                line,
+                spans,
+                ui.visuals().text_color(),
+                super::text_view::CodeWrap::Scroll,
+                &metrics.font,
+                super::appearance::Shade::current(ui),
+            );
+            ui.horizontal(|ui| {
+                ui.set_height(metrics.row_h);
+                if i == row {
+                    ui.painter().rect_filled(
+                        ui.available_rect_before_wrap(),
+                        0.,
+                        ui.visuals().selection.bg_fill,
+                    );
+                }
+                ui.label(
+                    egui::RichText::new(format!("{:>5}", i + 1))
+                        .font(metrics.font.clone())
+                        .weak(),
+                );
+                ui.add(egui::Label::new(job).extend().selectable(true));
+            });
+        }
+    });
 }
 
 #[cfg(test)]
@@ -126,7 +262,7 @@ mod tests {
             explain: None,
         };
         let read = |pending: &mut Option<Pending>, index: &SymbolIndex, hover: &Hover| {
-            update(pending, &ctx, Some(index), Some(hover)).map(str::to_owned)
+            update(pending, &ctx, Some(index), Some(hover)).map(|(s, _)| s.text.clone())
         };
         assert_eq!(read(&mut pending, &index, &hover), None);
         assert!(pending.as_ref().unwrap().ticket.is_none());
@@ -156,6 +292,102 @@ mod tests {
         assert!(pending.is_none());
     }
 
+    #[test]
+    fn shortcut_skips_debounce_and_fires_once() {
+        let ctx = egui::Context::default();
+        let dir = TempDir::with_files("hover-shortcut", &[("main.rs", "fn main() {}")]);
+        let mut index = index_repo(&dir);
+        let (client, reply) = fixture();
+        index.rust_hover = Some(client);
+        let mut pending = None;
+        let pos = egui::pos2(80., 80.);
+        let hover = Hover {
+            file: "main.rs".into(),
+            name: "main".into(),
+            line: Some(1),
+            column: Some(3),
+            start: 3,
+            end: 7,
+            side: 0,
+            token: egui::Rect::from_center_size(pos, egui::vec2(40., 18.)),
+            bar: None,
+            offer: crate::ui::hover_toolbar::ToolbarOffer::default(),
+            role: NameRole::Value,
+            explain: None,
+        };
+        let modifiers = egui::Modifiers::CTRL | egui::Modifiers::SHIFT;
+        for pressed in [true, false] {
+            let events = vec![
+                egui::Event::ModifiersChanged(modifiers),
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers,
+                },
+            ];
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    assert!(update(&mut pending, ui.ctx(), Some(&index), Some(&hover)).is_none());
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        reply("fn main()");
+        for jump in [true, false] {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                assert_eq!(
+                    update(
+                        &mut pending,
+                        ui.ctx(),
+                        Some(&index),
+                        (!jump).then_some(&hover)
+                    )
+                    .map(|(_, jump)| jump),
+                    Some(jump)
+                );
+            })
+            .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn dependency_scroll_starts_at_definition_then_preserves_user_offset() {
+        let ctx = egui::Context::default();
+        let mut view = crate::shell::ViewSnapshot::blank();
+        view.source = Some(Arc::new(crate::analysis::hover::Source {
+            label: "dep.rs".into(),
+            lines: vec!["struct A;".into(); 300],
+            syntax: None,
+        }));
+        view.line = 160;
+        for first in [true, false] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 500.),
+                )),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                source_page(ui, 42, &view);
+                let key = ui.make_persistent_id(egui::IdSalt::new(("dependency", 42u64)));
+                let state = egui::scroll_area::State::load(ui.ctx(), key).unwrap();
+                if first {
+                    assert!(state.clamped_offset().y > 1000.);
+                    egui::scroll_area::State::default().store(ui.ctx(), key);
+                } else {
+                    assert!((state.clamped_offset().y).abs() < 1.);
+                }
+            })
+            .drop_without_applying_deltas();
+        }
+    }
     #[test]
     fn arriving_type_does_not_move_definition_between_press_and_release() {
         use crate::ui::{Cmd, app::events, hover_toolbar::ToolbarOffer};
@@ -191,7 +423,12 @@ mod tests {
                 },
                 |ui| {
                     let signature = update(pending, ui.ctx(), Some(&index), Some(hover));
-                    hover.bar = events::hover_toolbar(ui, Some(hover), signature, &mut cmds);
+                    hover.bar = events::hover_toolbar(
+                        ui,
+                        Some(hover),
+                        signature.map(|(s, _)| s),
+                        &mut cmds,
+                    );
                 },
             )
             .drop_without_applying_deltas();

@@ -606,7 +606,7 @@ fn initialize_server(conn: &mut Conn, root: &Path, cancel: &AtomicBool) -> Resul
             "rootUri": root_uri,
             "workspaceFolders": [{ "uri": root_uri, "name": folder_name }],
             "capabilities": {
-                "textDocument": { "hover": { "contentFormat": ["markdown", "plaintext"] } },
+                "textDocument": { "typeDefinition": {"linkSupport": true}, "hover": { "contentFormat": ["markdown", "plaintext"] } },
                 "experimental": {
                     // Without this opt-in the server never sends experimental/serverStatus,
                     // so the wait below sits until the deadline after loading has finished.

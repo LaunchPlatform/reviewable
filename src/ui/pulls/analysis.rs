@@ -332,7 +332,7 @@ mod tests {
     #[ignore = "requires a local rust-analyzer component"]
     fn rust_analyzer_resolves_the_pr_without_a_matching_checkout() {
         let mut files = sources();
-        files.insert("src/lib.rs".into(), "mod other;\npub fn caller() { other::make().helper(); }\nfn local() { let number = 42u32; }\n".into());
+        files.insert("src/lib.rs".into(), "mod other;\npub fn caller() { other::make().helper(); }\nfn local() { let number = 42u32; }\nfn make_review() { let item = other::make(); }\n".into());
         let cancel = AtomicBool::default();
         let oid = "a".repeat(40);
         let index = Arc::new(SymbolIndex::reviewed_tree(
@@ -356,6 +356,21 @@ mod tests {
             .unwrap();
         rx.recv_timeout(Duration::from_secs(45)).unwrap();
         assert_eq!(ticket.text(), Some("let number: u32"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ticket = resolved
+            .rust_hover
+            .as_ref()
+            .unwrap()
+            .request("src/lib.rs", 3, 23, move || {
+                let _ = tx.send(());
+            })
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(45)).unwrap();
+        let target = &ticket.info().unwrap().targets[0];
+        assert_eq!(target.name, "Review");
+        assert_eq!(target.path, "src/other.rs");
+        assert_eq!(target.line, 1);
+        assert!(target.primary && target.external.is_none());
         let helper = resolved.symbol_at("src/other.rs", 2, "helper").unwrap();
         assert!(helper.address.contains(&oid));
         let path = resolved.call_path_for(&helper.address);
@@ -438,6 +453,11 @@ mod tests {
                 .unwrap();
             rx.recv_timeout(Duration::from_secs(45)).unwrap();
             assert_eq!(ticket.text(), Some(expected));
+            let info = ticket.info().unwrap();
+            assert!(
+                info.targets.iter().any(|t| t.external.is_some()
+                    && t.name == if line == 1 { "Context" } else { "Pos2" })
+            );
         }
     }
 }

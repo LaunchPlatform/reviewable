@@ -156,7 +156,7 @@ impl Provider {
         }
         let hover = connection
             .filter(|_| matches!(outcome, AnalysisOutcome::Ready(_)))
-            .and_then(|conn| super::hover::start(conn, root));
+            .and_then(|conn| super::hover::start(conn, root, self.files.clone()));
         (outcome, hover)
     }
 

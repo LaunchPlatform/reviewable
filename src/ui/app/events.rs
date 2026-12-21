@@ -89,7 +89,7 @@ pub(in crate::ui) fn minimap(
 pub(in crate::ui) fn hover_toolbar(
     ui: &egui::Ui,
     hover: Option<&Hover>,
-    signature: Option<&str>,
+    signature: Option<&crate::analysis::hover::Info>,
     cmds: &mut Vec<Cmd>,
 ) -> Option<egui::Rect> {
     let hover = hover?;
@@ -100,6 +100,11 @@ pub(in crate::ui) fn hover_toolbar(
     };
     let report = crate::ui::hover_toolbar::show(ui, &props, signature);
     match report.event {
+        Some(HoverToolbarEvent::TypeDefinition(i)) => {
+            if let Some(target) = signature.and_then(|s| s.targets.get(i)) {
+                cmds.push(Cmd::TypeDefinition(target.clone()));
+            }
+        }
         Some(HoverToolbarEvent::CallPath) => cmds.push(Cmd::CallPath {
             name: hover.name.clone(),
             file: hover.file.clone(),
@@ -861,6 +866,9 @@ pub(super) fn internal_page(
     cmds: &mut Vec<Cmd>,
 ) {
     match page {
+        crate::shell::InternalPage::RustSource(id) => {
+            crate::ui::type_hover::source_page(ui, id, &app.tabs.active().view);
+        }
         crate::shell::InternalPage::Cli => cli_install(ui, app, cmds),
         crate::shell::InternalPage::Settings => settings_page(ui, &app.preferences, cmds),
         crate::shell::InternalPage::PullRequest(n) => {

@@ -60,6 +60,7 @@ pub(in crate::ui) struct PatchState {
     pub(in crate::ui) initial_comment: Option<String>,
     pub(in crate::ui) initial_line: Option<(u32, Option<(usize, usize)>)>,
     pub(in crate::ui) initial_pane: Option<ExplainPane>,
+    pub(in crate::ui) dependency_tab: Option<Box<crate::shell::ViewSnapshot>>,
     pub(in crate::ui) definition_tab: Option<(ExplainPane, crate::shell::PullFile)>,
     chrome: CenterChrome,
     pub(in crate::ui) project: Option<Arc<SymbolIndex>>,
@@ -770,6 +771,7 @@ impl PatchState {
             self.colors = None;
             self.reviewed = Reviewed::default();
             self.panes = explain::ExplainPanes::default();
+            self.code.type_hover = None;
             self.interactions = inspection::Interactions::default();
             self.jump = None;
             self.pulse = None;

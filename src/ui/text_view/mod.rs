@@ -68,7 +68,6 @@ pub(super) use pointer::ClickKind;
 #[cfg(test)]
 pub(super) use pointer::JumpModifier;
 pub(super) use pointer::ctrl_or_cmd;
-#[cfg(test)]
 pub(super) use pointer::jump_modifiers;
 #[cfg(test)]
 pub(super) use pointer::pointer_wants_jump;

@@ -666,6 +666,14 @@ pub(super) fn update_hover_toolbar(
     *current = super::text_view::settle_hover(current.take(), pointer, hover_hit, drag, scroll);
     let signature =
         super::type_hover::update(&mut code.type_hover, ui.ctx(), index, current.as_ref());
+    if let Some((info, true)) = signature {
+        if let Some(target) = info.targets.first().filter(|t| t.primary) {
+            cmds.push(Cmd::TypeDefinition(target.clone()));
+        }
+        *current = None;
+        return;
+    }
+    let signature = signature.map(|(info, _)| info);
     let toolbar = if matches!(drag, super::text_view::DragState::Dragging)
         || (signature.is_none() && current.as_ref().is_some_and(|hover| hover.offer.is_empty()))
     {
@@ -1446,7 +1454,15 @@ impl super::ReviewApp {
             .selection
             .as_ref()
             .is_some_and(|selection| selection.dragging);
-        if let Some(hit) = hit {
+        if let Some(hit) = hit
+            && !super::type_hover::shortcut(
+                ui,
+                hit,
+                self.session
+                    .as_ref()
+                    .and_then(|s| s.index_for(super::explain::ExplainPane::Current)),
+            )
+        {
             if hit.jump || hit.new_tab {
                 let from_diff = self
                     .session

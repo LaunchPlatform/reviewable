@@ -122,7 +122,19 @@ impl StoryState for Fixture {
             ui,
             &props,
             matches!(self.placement, Placement::Typed)
-                .then_some("fn render(frame: &Frame) -> usize"),
+                .then(|| crate::analysis::hover::Info {
+                    text: "let result: Result<User, Error>".into(),
+                    module: Some("app::model".into()),
+                    targets: ["Result", "User", "Error"]
+                        .map(|name| crate::analysis::hover::Target {
+                            name: name.into(),
+                            primary: name == "Result",
+                            ..Default::default()
+                        })
+                        .into(),
+                    ..Default::default()
+                })
+                .as_ref(),
         );
         if report.event == Some(HoverToolbarEvent::CallPath) {
             self.clicks += 1;

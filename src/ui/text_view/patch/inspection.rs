@@ -125,7 +125,11 @@ impl PatchState {
             cmds,
         );
         app::apply_menu(&mut self.code, &mut actions.pins, Some(center), cmds);
-        self.inspect(ui, path, hit);
+        self.inspect(
+            ui,
+            path,
+            hit.filter(|h| !crate::ui::type_hover::shortcut(ui, h, Some(&self.reviewed.current))),
+        );
         for cmd in cmds.iter() {
             if self.symbol_action(cmd, path) {
                 ui.ctx().request_repaint();
@@ -134,6 +138,14 @@ impl PatchState {
     }
 
     fn symbol_action(&mut self, cmd: &Cmd, path: &str) -> bool {
+        if let Cmd::TypeDefinition(target) = cmd {
+            if let Some(view) = crate::shell::ViewSnapshot::dependency(target) {
+                self.dependency_tab = Some(Box::new(view));
+            } else {
+                self.go_to(path, ExplainPane::Current, &target.path, target.line, None);
+            }
+            return true;
+        }
         let pane = match cmd {
             Cmd::CallPath { explain, .. }
             | Cmd::References { explain, .. }

@@ -145,6 +145,7 @@ mod tests {
 
     fn place(path: &str, line: u32) -> ViewSnapshot {
         ViewSnapshot {
+            source: None,
             pull: None,
             endpoints: None,
             reference: None,

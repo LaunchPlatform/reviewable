@@ -1621,6 +1621,7 @@ struct MinimapHunkFlash {
 }
 
 enum Cmd {
+    TypeDefinition(crate::analysis::hover::Target),
     OpenPath,
     Drop(drop_overlay::DropOutcome),
     CancelOpen,
