@@ -786,7 +786,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let mut draft = ReviewDraft::from_lines("f", 8, 5, 0, LineOrigin::Base);
-        draft.delivery = crate::shell::Delivery::Sending;
+        draft.delivery = crate::shell::Delivery::Ready;
         draft.body = "Check the return value".into();
         let mut state = ReviewUi {
             threads: &mut crate::ui::review::Threads::default(),
@@ -798,7 +798,21 @@ mod tests {
             draft_scroll: &mut false,
             draft_focus: &mut false,
         };
+        let card_top = |out: &egui::FullOutput| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.fill == ctx.global_style().visuals.window_fill() => {
+                        Some((r.rect.left_top(), r.rect.right_top()))
+                    }
+                    _ => None,
+                })
+                .expect("annotation card")
+        };
+        let editing = card_top(&frame(&ctx, &mut state, vec![]));
+        state.draft.as_mut().unwrap().delivery = crate::shell::Delivery::Sending;
         let out = frame(&ctx, &mut state, vec![]);
+        assert_eq!(card_top(&out), editing, "card shifted when sending");
         assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Path(path) if !path.closed && path.points.len() > 4)), "missing loading indicator");
         let labels: Vec<_> = out
             .shapes

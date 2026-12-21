@@ -387,14 +387,13 @@ impl Review {
                 .iter()
                 .filter(|p| p.kind == Kind::Comment && p.target == target)
             {
-                card(ui).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
+                thread::annotation(ui, |ui| {
                     post.show(ui, view, Source::GitHub);
                 });
             }
             if let Some(draft) = self.drafts.get_mut(&target) {
                 let mut close = false;
-                card(ui).show(ui, |ui| {
+                thread::annotation(ui, |ui| {
                     ui.horizontal(|ui| {
                         view.header(ui, Source::GitHub, target, target.line);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
