@@ -79,14 +79,33 @@ Install these three tools, then open a new terminal so `git` and `cargo` are on 
 Then:
 
 ```bat
-git clone --branch cursor/review-prototype-456b https://amendable.io/r/fangpenlin/reviewable.git
+git clone https://github.com/LaunchPlatform/reviewable.git
 cd reviewable
-cargo run -- C:\path\to\your\repo
+cargo fast C:\path\to\your\repo
 ```
 
-`cargo run --release -- C:\path\to\your\repo` is the same app with a slower build and a faster window. A folder can also be chosen with Browse inside the app.
+For an optimized build, use `cargo run --release --bin reviewable -- C:\path\to\your\repo`. You can also choose a folder with Browse inside the app.
 
 This prototype was built and tested on Linux (`cargo build` with the pinned toolchain). It was not run on Windows.
+
+### Faster iteration after a pull
+
+Run `cargo fast` from the Reviewable checkout so Cargo can find the alias in
+`.cargo/config.toml`. To open the checkout itself, run
+
+```bat
+cargo fast .
+```
+
+The first run builds dependencies in a separate directory (`target/fast` by
+default). Keep it between pulls so Cargo can reuse the work. This profile keeps
+incremental compilation and debug assertions, but skips debug symbols to reduce
+compile and link time on Windows. Use `cargo run --bin reviewable -- .` when you need
+debugger support or detailed backtraces.
+
+The app embeds the Git revision for diagnostics, so even a docs-only pull can
+trigger a rebuild. Cargo's `Finished` line shows how long the build took.
+The time from `Running` until the window appears is launch time.
 
 ## Linux, macOS, or WSL with devenv
 
