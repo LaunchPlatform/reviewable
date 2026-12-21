@@ -18,7 +18,7 @@ Makes code review so enjoyable, you'll beg for more.
 - **Minimap.** On a long file the change is a small mark. Click it to jump there.
 - **User Settings.** Choose a theme, adjust interface and code fonts, and show or hide the Zen navigation map. Open Settings from the toolbar or press Ctrl+, (Cmd+, on macOS). Ctrl/Cmd-click or middle-click Settings to open it in a new tab.
 - **GitHub.** [Connect your GitHub account](docs/github.md) and see which repositories you have granted access to. Local review works without signing in.
-- **PRs.** Review GitHub pull requests, commits, changed files, checks and discussion. Use **Prev hunk** and **Next hunk** to cross file boundaries in either PRs or Git.
+- **PRs.** Review GitHub pull requests, commits, changed files, checks and discussion. Right-click a PR to open it in a new tab, visit the PR or author on GitHub, or copy the branch name, PR link or title. Use **Prev hunk** and **Next hunk** to cross file boundaries in either PRs or Git.
 
 **PRs** opens by default. Choose **Connect GitHub** in **PRs** and follow the [GitHub App sign-in steps](docs/github.md). If the repository is missing, choose **Manage repository selection**. Reviewable checks the GitHub.com remote (preferring `origin`) against the connected repositories and lists up to 100 open PRs. Select **Git** for local review without signing in.
 

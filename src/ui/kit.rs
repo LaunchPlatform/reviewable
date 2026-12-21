@@ -48,6 +48,22 @@ pub fn phosphor_icon(name: &str) -> Option<(char, egui::FontId)> {
     ))
 }
 
+pub(super) fn menu_button(ui: &mut egui::Ui, icon: &str, title: &str) -> egui::Response {
+    let label = phosphor_icon(icon).map_or_else(
+        || egui::WidgetText::from(title),
+        |(glyph, font)| icon_label(ui, glyph, font, egui::Color32::PLACEHOLDER, title).into(),
+    );
+    ui.button(label)
+}
+
+pub(super) fn menu_item(ui: &mut egui::Ui, icon: &str, title: &str) -> bool {
+    if menu_button(ui, icon, title).clicked() {
+        ui.close();
+        return true;
+    }
+    false
+}
+
 /// Keep an icon and its label on the same button-height line.
 pub(super) fn icon_label(
     ui: &egui::Ui,
