@@ -4314,9 +4314,10 @@ fn diff_button_accessible_names_exclude_decorative_glyphs() {
 
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
-    let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
         for (mode, name) in [(DiffMode::Unified, "Unified"), (DiffMode::Split, "Split")] {
             assert_eq!(mode.button_label(ui).text().as_deref(), Some(name));
         }
     });
+    output.textures_delta.clear();
 }
