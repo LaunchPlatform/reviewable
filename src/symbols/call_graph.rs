@@ -47,7 +47,7 @@ impl SymbolIndex {
 
     pub(crate) fn production_call_path(&self, path: &CallPath) -> CallPath {
         // A capped list may have dropped production callers behind tests.
-        if path.truncated && self.function_index_by_address(&path.address).is_some() {
+        if self.function_index_by_address(&path.address).is_some() {
             return self.call_path_with_filter(&path.address, |id| !self.name_byte_is_test(id));
         }
         path.without_tests()
