@@ -365,18 +365,17 @@ pub(super) fn paint_inline_block(
     );
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     if key == DRAFT_KEY {
-        if let Some(draft) = state
-            .draft
-            .as_ref()
-            .filter(|d| d.delivery == Delivery::Sending)
-        {
-            thread::annotation(&mut child, |ui| saved::sending(ui, draft, state));
-        } else {
-            thread::card(&child).show(&mut child, |ui| {
-                ui.set_width(ui.available_width());
+        thread::annotation(&mut child, |ui| {
+            if let Some(draft) = state
+                .draft
+                .as_ref()
+                .filter(|d| d.delivery == Delivery::Sending)
+            {
+                saved::sending(ui, draft, state);
+            } else {
                 edit(ui, state);
-            });
-        }
+            }
+        });
     } else if let Ok(index) = usize::try_from(key) {
         saved::show(&mut child, index, state);
     }
@@ -579,6 +578,112 @@ mod tests {
         frame(ctx, state, vec![Event::PointerMoved(Pos2::ZERO)]);
     }
 
+    fn painted_rect(out: &egui::FullOutput, fill: egui::Color32) -> egui::Rect {
+        out.shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(r) if r.fill == fill => Some(r.rect),
+                _ => None,
+            })
+            .expect("painted rectangle")
+    }
+
+    #[test]
+    fn editing_a_lone_comment_does_not_reserve_an_empty_reply_row() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut root = crate::ui::fixtures::note("f", 73, 82, "One comment");
+        root.submitted = true;
+        root.edit_id = Some("root".into());
+        let mut state = ReviewUi {
+            threads: &mut super::Threads::default(),
+            mapped: None,
+            avatar: &|_| None,
+            comments: &[root],
+            draft: &mut None,
+            edit_id: &mut None,
+            draft_scroll: &mut false,
+            draft_focus: &mut false,
+        };
+        let bottom_padding = |out: &egui::FullOutput| {
+            let visuals = &ctx.global_style().visuals;
+            let card = painted_rect(out, visuals.window_fill());
+            let editor = painted_rect(out, visuals.text_edit_bg_color());
+            card.bottom() - editor.bottom()
+        };
+        let reply_padding = bottom_padding(&frame(&ctx, &mut state, vec![]));
+        let pencil = crate::ui::kit::phosphor_icon("pencil-simple")
+            .unwrap()
+            .0
+            .to_string();
+        click(&ctx, &mut state, &pencil);
+        assert!(state.threads.editors.contains_key(&0));
+        let edit_padding = bottom_padding(&frame(&ctx, &mut state, vec![]));
+        assert_eq!(
+            edit_padding, reply_padding,
+            "empty reply row below the editor"
+        );
+    }
+
+    #[test]
+    fn inline_draft_keeps_header_and_shortcut_clear_of_editor() {
+        use super::{ComposerMode, Delivery};
+
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        // The code viewport stacks source rows without vertical spacing.
+        ctx.global_style_mut(|style| style.spacing.item_spacing.y = 0.);
+        let mut state = ReviewUi {
+            threads: &mut super::Threads::default(),
+            mapped: None,
+            avatar: &|_| None,
+            comments: &[],
+            draft: &mut Some(ReviewDraft::from_lines("f", 73, 82, 1, LineOrigin::Review)),
+            edit_id: &mut None,
+            draft_scroll: &mut false,
+            draft_focus: &mut false,
+        };
+        let visuals = &ctx.global_style().visuals;
+        for (mode, delivery) in [
+            (ComposerMode::Review, Delivery::Unavailable),
+            (ComposerMode::Ask, Delivery::Unavailable),
+            (ComposerMode::Review, Delivery::Ready),
+        ] {
+            let draft = state.draft.as_mut().unwrap();
+            draft.mode = mode;
+            let expect_shortcut = delivery == Delivery::Ready;
+            draft.delivery = delivery;
+            let out = frame(&ctx, &mut state, vec![]);
+            let selected = painted_rect(&out, visuals.selection.bg_fill);
+            let editor = painted_rect(&out, visuals.text_edit_bg_color());
+            assert!(
+                editor.top() > selected.bottom(),
+                "{mode:?} touches the editor"
+            );
+
+            if expect_shortcut {
+                let (hint, clip) = out
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.text().starts_with("Shift+Enter") => {
+                            Some((
+                                egui::Rect::from_min_size(t.pos, t.galley.size()),
+                                shape.clip_rect,
+                            ))
+                        }
+                        _ => None,
+                    })
+                    .expect("review shortcut");
+                assert!(hint.top() > editor.bottom(), "shortcut touches the editor");
+                assert!(
+                    clip.contains_rect(hint),
+                    "shortcut clipped by the draft viewport"
+                );
+            }
+        }
+    }
+
     #[test]
     fn github_thread_uses_annotation_header_and_groups_pending_replies() {
         let ctx = egui::Context::default();
@@ -719,7 +824,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let mut draft = ReviewDraft::from_lines("f", 8, 5, 0, LineOrigin::Base);
-        draft.delivery = crate::shell::Delivery::Sending;
+        draft.delivery = crate::shell::Delivery::Ready;
         draft.body = "Check the return value".into();
         let mut state = ReviewUi {
             threads: &mut crate::ui::review::Threads::default(),
@@ -731,7 +836,21 @@ mod tests {
             draft_scroll: &mut false,
             draft_focus: &mut false,
         };
+        let card_top = |out: &egui::FullOutput| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.fill == ctx.global_style().visuals.window_fill() => {
+                        Some((r.rect.left_top(), r.rect.right_top()))
+                    }
+                    _ => None,
+                })
+                .expect("annotation card")
+        };
+        let editing = card_top(&frame(&ctx, &mut state, vec![]));
+        state.draft.as_mut().unwrap().delivery = crate::shell::Delivery::Sending;
         let out = frame(&ctx, &mut state, vec![]);
+        assert_eq!(card_top(&out), editing, "card shifted when sending");
         assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Path(path) if !path.closed && path.points.len() > 4)), "missing loading indicator");
         let labels: Vec<_> = out
             .shapes

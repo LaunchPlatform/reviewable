@@ -96,6 +96,11 @@ impl Thread {
             collapsed: self.collapsed,
             resolved: self.resolved,
             action: thread::Action::Available,
+            show_replies: !self.resolved
+                || !self.replies.is_empty()
+                || posts
+                    .iter()
+                    .any(|p| p.kind == Kind::Reply && p.target == self.target),
         };
         let toggle = thread::show(ui, &mut controls, |ui, part| match part {
             Part::Header => {
@@ -387,14 +392,13 @@ impl Review {
                 .iter()
                 .filter(|p| p.kind == Kind::Comment && p.target == target)
             {
-                card(ui).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
+                thread::annotation(ui, |ui| {
                     post.show(ui, view, Source::GitHub);
                 });
             }
             if let Some(draft) = self.drafts.get_mut(&target) {
                 let mut close = false;
-                card(ui).show(ui, |ui| {
+                thread::annotation(ui, |ui| {
                     ui.horizontal(|ui| {
                         view.header(ui, Source::GitHub, target, target.line);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
