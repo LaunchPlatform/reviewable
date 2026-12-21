@@ -89,7 +89,7 @@ pub(in crate::ui) fn minimap(
 pub(in crate::ui) fn hover_toolbar(
     ui: &egui::Ui,
     hover: Option<&Hover>,
-    signature: Option<&crate::analysis::hover::Info>,
+    signature: Option<crate::ui::hover_toolbar::Header<'_>>,
     cmds: &mut Vec<Cmd>,
 ) -> Option<egui::Rect> {
     let hover = hover?;
@@ -101,7 +101,7 @@ pub(in crate::ui) fn hover_toolbar(
     let report = crate::ui::hover_toolbar::show(ui, &props, signature);
     match report.event {
         Some(HoverToolbarEvent::TypeDefinition(i)) => {
-            if let Some(target) = signature.and_then(|s| s.targets.get(i)) {
+            if let Some(target) = signature.and_then(|s| s.info()?.targets.get(i)) {
                 cmds.push(Cmd::TypeDefinition(target.clone()));
             }
         }

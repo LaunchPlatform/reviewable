@@ -647,7 +647,7 @@ pub(super) fn update_hover_toolbar(
     ui: &egui::Ui,
     code: &mut CodeState,
     current: &mut Option<super::Hover>,
-    index: Option<&crate::symbols::SymbolIndex>,
+    source: super::type_hover::Source<'_>,
     hover_hit: Option<super::text_view::HoverHit>,
     drag: super::text_view::DragState,
     cmds: &mut Vec<Cmd>,
@@ -664,16 +664,24 @@ pub(super) fn update_hover_toolbar(
         super::text_view::ScrollActivity::Steady
     };
     *current = super::text_view::settle_hover(current.take(), pointer, hover_hit, drag, scroll);
-    let signature =
-        super::type_hover::update(&mut code.type_hover, ui.ctx(), index, current.as_ref());
-    if let Some((info, true)) = signature {
+    let signature = super::type_hover::update(
+        &mut code.type_hover,
+        ui.ctx(),
+        source.index,
+        current.as_ref(),
+    );
+    if let Some((super::hover_toolbar::Header::Ready(info), true)) = signature {
         if let Some(target) = info.targets.first().filter(|t| t.primary) {
             cmds.push(Cmd::TypeDefinition(target.clone()));
         }
         *current = None;
         return;
     }
-    let signature = signature.map(|(info, _)| info);
+    let signature = signature.map(|(info, _)| info).or_else(|| {
+        source
+            .analyzing(current.as_ref())
+            .then_some(super::hover_toolbar::Header::Analyzing)
+    });
     let toolbar = if matches!(drag, super::text_view::DragState::Dragging)
         || (signature.is_none() && current.as_ref().is_some_and(|hover| hover.offer.is_empty()))
     {
@@ -1499,9 +1507,24 @@ impl super::ReviewApp {
             ui,
             &mut self.code,
             &mut self.hover,
-            self.session
-                .as_ref()
-                .and_then(|s| s.index_for(super::explain::ExplainPane::Current)),
+            super::type_hover::Source {
+                index: self
+                    .session
+                    .as_ref()
+                    .and_then(|s| s.index_for(super::explain::ExplainPane::Current)),
+                analyzing: self
+                    .analysis_wait
+                    .as_ref()
+                    .is_some_and(|w| w.progress_visible(self.progress_show_delay))
+                    || (self
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.trust == crate::analysis::TrustChoice::Trusted)
+                        && self
+                            .index_wait
+                            .as_ref()
+                            .is_some_and(|w| w.progress_visible(self.progress_show_delay))),
+            },
             hover_hit,
             drag,
             cmds,

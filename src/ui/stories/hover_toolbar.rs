@@ -2,6 +2,7 @@
 
 use super::Story;
 use super::StoryState;
+use crate::ui::hover_toolbar::Header;
 use crate::ui::hover_toolbar::HoverToolbarEvent;
 use crate::ui::hover_toolbar::HoverToolbarProps;
 use crate::ui::hover_toolbar::ToolbarOffer;
@@ -10,6 +11,16 @@ const GROUP: &str = "Hover toolbar";
 
 pub(super) fn stories() -> Vec<Story> {
     vec![
+        Story {
+            group: GROUP,
+            name: "Analyzing project",
+            make: || Box::new(Fixture::new(Placement::Analyzing)),
+        },
+        Story {
+            group: GROUP,
+            name: "Inferring type",
+            make: || Box::new(Fixture::new(Placement::Loading)),
+        },
         Story {
             group: GROUP,
             name: "Rust type on hover",
@@ -35,6 +46,8 @@ pub(super) fn stories() -> Vec<Story> {
 
 #[derive(Clone, Copy)]
 enum Placement {
+    Analyzing,
+    Loading,
     Inline,
     Typed,
     /// Paint the name at the very top of the window, so the bar flips below it.
@@ -118,24 +131,25 @@ impl StoryState for Fixture {
             previous: self.previous,
             offer: self.offer,
         };
-        let report = crate::ui::hover_toolbar::show(
-            ui,
-            &props,
-            matches!(self.placement, Placement::Typed)
-                .then(|| crate::analysis::hover::Info {
-                    text: "let result: Result<User, Error>".into(),
-                    module: Some("app::model".into()),
-                    targets: ["Result", "User", "Error"]
-                        .map(|name| crate::analysis::hover::Target {
-                            name: name.into(),
-                            primary: name == "Result",
-                            ..Default::default()
-                        })
-                        .into(),
-                    ..Default::default()
-                })
-                .as_ref(),
-        );
+        let info =
+            matches!(self.placement, Placement::Typed).then(|| crate::analysis::hover::Info {
+                text: "let result: Result<User, Error>".into(),
+                module: Some("app::model".into()),
+                targets: ["Result", "User", "Error"]
+                    .map(|name| crate::analysis::hover::Target {
+                        name: name.into(),
+                        primary: name == "Result",
+                        ..Default::default()
+                    })
+                    .into(),
+                ..Default::default()
+            });
+        let status = match self.placement {
+            Placement::Analyzing => Some(Header::Analyzing),
+            Placement::Loading => Some(Header::Loading),
+            _ => info.as_ref().map(Header::Ready),
+        };
+        let report = crate::ui::hover_toolbar::show(ui, &props, status);
         if report.event == Some(HoverToolbarEvent::CallPath) {
             self.clicks += 1;
         }

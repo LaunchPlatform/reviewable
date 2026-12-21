@@ -1,6 +1,6 @@
 //! One hover generation per code view. The ticket owns its reply slot, so
 //! a late response can never update a newer token or a replacement index.
-use super::{Hover, explain::ExplainPane};
+use super::{Hover, explain::ExplainPane, hover_toolbar::Header};
 use crate::analysis::hover::{Client, Ticket};
 use crate::symbols::SymbolIndex;
 use std::sync::{Arc, Weak};
@@ -11,6 +11,7 @@ const DELAY: Duration = Duration::from_millis(200);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Hidden,
+    Loading,
     Signature,
     Linked,
 }
@@ -26,12 +27,33 @@ pub(super) struct Pending {
     jump: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Source<'a> {
+    pub index: Option<&'a SymbolIndex>,
+    pub analyzing: bool,
+}
+
+fn rust_name(hover: &Hover) -> bool {
+    hover.explain != Some(ExplainPane::Before)
+        && std::path::Path::new(&hover.file)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+}
+
+impl Source<'_> {
+    pub(super) fn analyzing(&self, hover: Option<&Hover>) -> bool {
+        self.analyzing
+            && hover.is_some_and(rust_name)
+            && self.index.is_none_or(|index| index.rust_hover.is_none())
+    }
+}
+
 pub(super) fn update<'a>(
     pending: &'a mut Option<Pending>,
     ctx: &egui::Context,
     index: Option<&SymbolIndex>,
     hover: Option<&Hover>,
-) -> Option<(&'a crate::analysis::hover::Info, bool)> {
+) -> Option<(Header<'a>, bool)> {
     // An explicit click survives pointer motion. A new click, a changed
     // analyzer or restoring a different document cancels it.
     if let Some(p) = pending.as_ref().filter(|p| p.jump && p.ticket.is_some()) {
@@ -47,11 +69,7 @@ pub(super) fn update<'a>(
         let hover = hover?;
         let index = index?;
         let client = index.rust_hover.as_ref()?;
-        if hover.explain == Some(ExplainPane::Before)
-            || !std::path::Path::new(&hover.file)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
-        {
+        if !rust_name(hover) {
             return None;
         }
         Some((client, hover, hover.line?, hover.column?, index))
@@ -121,17 +139,13 @@ pub(super) fn update<'a>(
 }
 
 impl Pending {
-    fn reply(
-        &mut self,
-        ctx: &egui::Context,
-        hover: Option<&Hover>,
-    ) -> Option<(&crate::analysis::hover::Info, bool)> {
+    fn reply(&mut self, ctx: &egui::Context, hover: Option<&Hover>) -> Option<(Header<'_>, bool)> {
         let ticket = self.ticket.as_ref()?;
         if self.jump {
             if ticket.complete() {
                 self.jump = false;
             }
-            return ticket.info().map(|info| (info, true));
+            return ticket.info().map(|info| (Header::Ready(info), true));
         }
         // Keep existing hit targets steady while the pointer is on the bar.
         let over_bar = hover?.bar.is_some_and(|bar| {
@@ -141,21 +155,27 @@ impl Pending {
                     .is_some_and(|pos| bar.contains(pos))
             })
         });
-        if !over_bar {
+        if !over_bar
+            || (self.visible == Stage::Loading
+                && !ctx.input(|i| i.pointer.primary_down() || i.pointer.primary_released()))
+        {
             self.visible = if ticket.info().is_some() {
                 Stage::Linked
             } else if ticket.preview().is_some() {
                 Stage::Signature
+            } else if !ticket.complete() {
+                Stage::Loading
             } else {
                 Stage::Hidden
             };
         }
         let info = match self.visible {
             Stage::Hidden => return None,
+            Stage::Loading => return Some((Header::Loading, false)),
             Stage::Signature => ticket.preview()?,
             Stage::Linked => ticket.info()?,
         };
-        Some((info, false))
+        Some((Header::Ready(info), false))
     }
 }
 pub(super) fn shortcut(ui: &egui::Ui, hit: &super::IdentHit, index: Option<&SymbolIndex>) -> bool {
@@ -262,12 +282,17 @@ mod tests {
             explain: None,
         };
         let read = |pending: &mut Option<Pending>, index: &SymbolIndex, hover: &Hover| {
-            update(pending, &ctx, Some(index), Some(hover)).map(|(s, _)| s.text.clone())
+            update(pending, &ctx, Some(index), Some(hover))
+                .and_then(|(s, _)| Some(s.info()?.text.clone()))
         };
         assert_eq!(read(&mut pending, &index, &hover), None);
         assert!(pending.as_ref().unwrap().ticket.is_none());
         pending.as_mut().unwrap().since -= DELAY;
         assert_eq!(read(&mut pending, &index, &hover), None);
+        assert!(matches!(
+            update(&mut pending, &ctx, Some(&index), Some(&hover)),
+            Some((Header::Loading, false))
+        ));
         assert_eq!(
             reply("let item: i32"),
             (
@@ -290,6 +315,16 @@ mod tests {
         index.rust_hover = None;
         assert_eq!(read(&mut pending, &index, &hover), None);
         assert!(pending.is_none());
+        let mut source = Source {
+            index: Some(&index),
+            analyzing: true,
+        };
+        assert!(source.analyzing(Some(&hover)));
+        hover.explain = Some(ExplainPane::Before);
+        assert!(!source.analyzing(Some(&hover)));
+        hover.explain = None;
+        source.analyzing = false;
+        assert!(!source.analyzing(Some(&hover)));
     }
 
     #[test]
@@ -437,7 +472,8 @@ mod tests {
         pending.as_mut().unwrap().since -= DELAY;
         paint(&mut hover, &mut pending, vec![]);
         let original = hover.bar.unwrap();
-        let pos = original.center();
+        // Click the action below the progress row.
+        let pos = original.left_bottom() + egui::vec2(28., -17.);
         let button = |pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,

@@ -119,7 +119,10 @@ impl PatchState {
             ui,
             &mut self.code,
             &mut actions.hover,
-            Some(&self.reviewed.current),
+            crate::ui::type_hover::Source {
+                index: Some(&self.reviewed.current),
+                analyzing: self.analyzing,
+            },
             hover_hit,
             drag,
             cmds,
