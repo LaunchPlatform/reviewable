@@ -344,6 +344,7 @@ impl SelectionInput<'_> {
         let swallow = !matches!(target, DeletionClick::Outside);
         if !matches!(target, DeletionClick::InsideFrame) {
             self.code.deletion_selection = None;
+            self.code.deletion_position = super::DeletionPosition::default();
         }
         deletion_click(self.open_deletion, target);
         if swallow || on_gutter.is_some() {

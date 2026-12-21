@@ -1455,6 +1455,7 @@ struct CodeState {
     split_track: Option<egui::Rect>,
     divider_drag: bool,
     deletion_selection: Option<CodeSelection>,
+    deletion_position: text_view::DeletionPosition,
     selection: Option<CodeSelection>,
     focused: bool,
     geoms: Vec<RowGeom>,

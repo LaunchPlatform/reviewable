@@ -14,6 +14,7 @@ use crate::diff::UnifiedRow;
 use crate::highlight::Highlighted;
 use crate::highlight::TokenSpan;
 use crate::symbols::SymbolIndex;
+pub(super) use deletions::DeletionPosition;
 use deletions::deletion_gutter_extra;
 use deletions::paint_deletion_marks;
 use deletions::show_deletion_frame;
@@ -426,6 +427,7 @@ fn paint_document(
     let prior_viewport = code.viewport;
     if deletion_popup.is_none() || open_deletion.is_none() {
         code.deletion_selection = None;
+        code.deletion_position = DeletionPosition::default();
     }
     *review.edit_id = None;
     *deletion_popup = None;
