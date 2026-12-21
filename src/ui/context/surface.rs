@@ -45,7 +45,7 @@ fn input(ui: &mut Ui, value: &mut Input, hint: &str, focus: Option<u64>) -> (boo
     let (edit, clicked) = thread::composer(
         ui,
         &mut value.draft,
-        thread::InputMode::New(hint),
+        thread::InputMode::Agent(hint),
         |ui, ready| actions(ui, &mut value.model, ready),
     );
     if focus.is_some() {
@@ -97,13 +97,17 @@ pub(in crate::ui) fn header(
         if let Some(tab) = request {
             sessions.select(tab);
         }
-        let prev = (sessions.selected, sessions.chats.len());
+        let snapshot = |sessions: &super::Sessions<Input, Message>| {
+            (
+                sessions.selected,
+                sessions.chats.iter().filter(|c| c.open).count(),
+            )
+        };
+        let prev = snapshot(sessions);
         if let Some(event) = sessions.header(ui, expanded) {
             events.push(event);
         }
-        if prev != (sessions.selected, sessions.chats.len())
-            || ui.input(|i| i.pointer.any_released())
-        {
+        if prev != snapshot(sessions) {
             s.dirty = true;
         }
         let selected = sessions.selected;
@@ -215,27 +219,25 @@ impl State {
         }
     }
     pub(super) fn whole(&mut self) {
+        self.compose(None);
+    }
+    pub(super) fn compose(&mut self, lines: Option<Range>) {
         let Some(doc) = self.document.clone() else {
             return;
         };
         let location = Location {
             document: doc,
-            lines: None,
+            lines,
         };
         let key = self
             .book
             .notes
             .iter()
             .find(|n| {
-                n.location.lines.is_none()
+                n.location.lines == location.lines
                     && n.location.document.matches(&location.document)
                     && !n.dismissed
-                    && !self
-                        .book
-                        .sessions
-                        .chats
-                        .iter()
-                        .any(|c| c.messages.iter().any(|m| m.thread == Some(n.key)))
+                    && !self.book.has_turns(n.key)
             })
             .map(|n| n.key);
         let key = key.unwrap_or_else(|| self.book.note(location));
@@ -253,7 +255,12 @@ impl State {
         self.book
             .notes
             .iter()
-            .filter(|n| !n.dismissed && doc.view.path == path && n.location.document.matches(doc))
+            .filter(|n| {
+                !n.dismissed
+                    && doc.view.path == path
+                    && n.location.document.matches(doc)
+                    && (n.editing || self.book.has_turns(n.key))
+            })
             .map(|n| {
                 let lines = n.location.lines.as_ref();
                 let base = lines.is_some_and(|r| r.base);
@@ -312,7 +319,7 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
         ui.data_mut(|d| d.insert_temp(id, selected));
         if ready
             && (send || shortcut.is_some())
-            && let Some(document) = s.document.clone()
+            && let Some(document) = s.document.clone().filter(|d| d.view.path == draft.path)
         {
             let lines = (draft.end_line != 0).then_some(Range {
                 base: draft.lines.is_base(),
@@ -343,6 +350,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
         let Some(n) = s.book.notes.iter_mut().find(|n| n.key == key) else {
             return;
         };
+        let prev = (n.dismissed, n.collapsed);
         let mut turns: Vec<_> = s
             .book
             .sessions
@@ -417,9 +425,9 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
         if turns.is_empty() && n.dismissed {
             n.dismissed = false;
             n.editing = false;
-            n.collapsed = true;
+            n.collapsed = false;
         }
-        if ui.input(|i| i.pointer.any_released()) {
+        if prev != (n.dismissed, n.collapsed) || open.is_some() {
             s.dirty = true;
         }
         if let Some((i, id)) = open {
@@ -463,6 +471,14 @@ fn note_header(
     open: &mut Option<(usize, u64)>,
 ) {
     let width = ui.available_width();
+    if width < 405. && !turns.is_empty() {
+        ui.label(thread::icon_label(
+            ui,
+            "sparkle",
+            "Agent",
+            ui.visuals().strong_text_color(),
+        ));
+    }
     if width >= 405. && !turns.is_empty() {
         thread::provider(ui, "sparkle", "Agent", "Annotation");
     }

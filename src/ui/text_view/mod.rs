@@ -287,6 +287,12 @@ fn paint_center_header(
             ui.label("No file selected");
             return;
         }
+        Center::Diff { path, parsed, .. }
+            if parsed.binary || (parsed.lines.is_empty() && parsed.rows.is_empty()) =>
+        {
+            ui.monospace(path);
+            return;
+        }
         Center::Diff { path, .. } if chrome == CenterChrome::ReviewFile => {
             (path, false, "Read only")
         }
@@ -484,6 +490,10 @@ fn paint_document(
         ..
     } = view;
     let prior_viewport = code.viewport;
+    let original = session
+        .and_then(before_path)
+        .or_else(|| reviewed.map(|r| r.old_path.as_str()));
+    super::context::source_path(ui.ctx(), original);
     if deletion_popup.is_none() || open_deletion.is_none() {
         code.deletion_selection = None;
         code.deletion_position = DeletionPosition::default();
@@ -524,9 +534,7 @@ fn paint_document(
         before_index: session
             .and_then(|s| s.index_for(super::explain::ExplainPane::Before))
             .or_else(|| reviewed.map(|r| &r.before)),
-        before_path: session
-            .and_then(before_path)
-            .or_else(|| reviewed.map(|r| r.old_path.as_str())),
+        before_path: original,
         pulse: view.pulse,
         nav_line_pulse: view.nav_line_pulse,
         nav_split_focus: view.nav_split_focus,
@@ -646,6 +654,8 @@ pub(super) fn empty_state(ui: &mut egui::Ui) {
 
 fn update_diff_viewport(
     ui: &egui::Ui,
+    layout: &super::viewer::ViewerLayout,
+    origin: Option<f32>,
     viewport: Option<egui::Rect>,
     diff_layout: crate::diff::DiffLayout,
     env: &mut PaintEnv<'_>,
@@ -661,18 +671,38 @@ fn update_diff_viewport(
         let columns = split_columns(viewport.width(), env.split_ratio, env.split_reveal);
         let frame = PaneFrame::split_gap(viewport, columns.left, columns.gap);
         *env.find_frame = Some(frame);
+        // Full-width file discussions own their pointer input across both panes.
+        let leading_bottom = layout
+            .strips
+            .iter()
+            .take_while(|p| {
+                matches!(
+                    p.strip,
+                    super::viewer::Strip::Block {
+                        rows_before: 0,
+                        span: super::viewer::BlockSpan::Full,
+                        ..
+                    }
+                )
+            })
+            .last()
+            .and_then(|p| origin.map(|top| top + p.y + p.height));
+        let mut track = viewport;
+        if let Some(bottom) = leading_bottom {
+            track.min.y = bottom.clamp(viewport.top(), viewport.bottom());
+        }
         let x = viewport.left() + columns.left + columns.gap * 0.5;
         let divider_rect = egui::Rect::from_min_max(
-            egui::pos2(x - SPLIT_DIVIDER_HALF_W, viewport.top()),
+            egui::pos2(x - SPLIT_DIVIDER_HALF_W, track.top()),
             egui::pos2(x + SPLIT_DIVIDER_HALF_W, viewport.bottom()),
         )
         .intersect(viewport);
         env.code.split_track = Some(viewport);
         let dragging = env.code.divider_drag;
-        let show_grip = columns.left >= DIVIDER_MIN_LEFT || dragging;
+        let show_grip = track.height() > 0. && (columns.left >= DIVIDER_MIN_LEFT || dragging);
         env.code.split_divider = show_grip.then_some(divider_rect);
         if show_grip {
-            paint_split_grip(ui, viewport, divider_rect, x, env);
+            paint_split_grip(ui, track, divider_rect, x, env);
         }
         if let Some(side) = env.nav_split_focus {
             let index = usize::from(side);
@@ -1102,7 +1132,7 @@ pub(super) fn show_diff(
         env,
         cmds,
     );
-    update_diff_viewport(ui, viewport, diff_layout, env);
+    update_diff_viewport(ui, &layout, origin, viewport, diff_layout, env);
     if let Some(map_rect) = map_rect {
         paint_minimap_rail(
             ui,
@@ -1237,6 +1267,11 @@ fn show_open_deletion_popup(
     let mark = model.marks.get(index)?;
     let (rect, deleted) =
         show_deletion_frame(ui, &anchor, mark, env.tab_id, path, old_side, env.code);
+    if let Some((start, end)) = env.code.asked_deleted.take() {
+        super::context::deleted(ui.ctx(), start, end);
+        *env.open_deletion = None;
+        return None;
+    }
     *env.deletion_popup = Some(rect);
     deleted
 }

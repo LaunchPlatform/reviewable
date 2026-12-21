@@ -260,6 +260,7 @@ pub(in crate::ui) fn primary(ui: &mut Ui, icon: &str, label: &str, ready: Readin
 pub(in crate::ui) enum InputMode<'a> {
     #[cfg(feature = "storybook")]
     New(&'a str),
+    Agent(&'a str),
     Edit {
         id: egui::Id,
         original: &'a str,
@@ -284,6 +285,13 @@ pub(in crate::ui) fn composer<R>(
                 .desired_width(f32::INFINITY)
                 .desired_rows(2);
             let edit = match mode {
+                InputMode::Agent(hint) => {
+                    egui::ScrollArea::vertical()
+                        .id_salt("agent-input")
+                        .max_height(120.)
+                        .show(ui, |ui| ui.add(input.hint_text(hint)))
+                        .inner
+                }
                 #[cfg(feature = "storybook")]
                 InputMode::New(hint) => ui.add(input.hint_text(hint)),
                 InputMode::Edit { id, .. } => {

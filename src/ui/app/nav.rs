@@ -5088,6 +5088,24 @@ mod tests {
     }
 
     #[test]
+    fn split_divider_starts_below_the_whole_file_composer() {
+        let ctx = egui::Context::default();
+        let mut app = split_test_app();
+        let _ = paint_split_frame(&ctx, &mut app, 1.0, Vec::new());
+        let initial = app.code.split_divider.unwrap();
+        crate::ui::context::whole(&ctx);
+        let _ = paint_split_frame(&ctx, &mut app, 1.1, Vec::new());
+        let _ = paint_split_frame(&ctx, &mut app, 1.2, Vec::new());
+        assert_eq!(app.code.agent_blocks.len(), 1);
+        let divider = app.code.split_divider.unwrap();
+        assert!(
+            divider.top() > initial.top() + 80.,
+            "divider intercepts the file draft"
+        );
+        assert!((divider.bottom() - initial.bottom()).abs() < 1.);
+    }
+
+    #[test]
     fn split_divider_shows_resize_cursor_and_drags_without_selecting_text() {
         let ctx = egui::Context::default();
         let mut app = split_test_app();

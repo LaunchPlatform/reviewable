@@ -12,7 +12,7 @@ Makes code review so enjoyable, you'll beg for more.
 - **Call path to here.** A diagram of how the code reached this function, from the names in the tree.
 - **Jump to the call.** Click a path and land on the line that called it.
 - **Zen mode.** Vim-like keys and a nav map. H, J, K, and L move through the changes.
-- **Zen fullscreen.** F fills the screen and keeps the explain column. Tab opens the two panes, and they stay until you switch back.
+- **Zen fullscreen.** F fills the screen and keeps the Context column. Tab opens the two panes, and they stay until you switch back.
 - **Back and forward.** Each tab keeps its own history.
 - **Highlight a name.** Hover lights one binding. Pin a color and it stays on that symbol while you scroll.
 - **Minimap.** On a long file the change is a small mark. Click it to jump there.
@@ -52,11 +52,11 @@ Under **Settings → Pull requests**, you can check the cleanup box by default a
 
 Use **Call paths** and **References** to revisit inspections. The blue underline follows the visible tab. A green dot marks the conversation that receives inline questions. Select **+** to start another chat, or use **History** to reopen a conversation with its draft.
 
-Use **Ask AI** in the toolbar for a whole file. For a line or range, click or drag the line numbers and choose **Ask AI**. Select a model and press **Submit** or Ctrl/Cmd+Enter. The responses are simulated. Try asking for a diagram or a code example. Send `/fail` to exercise the failure state.
+Use **Ask AI** in the toolbar for a whole file. For a line or range, click or drag the line numbers and choose **Ask AI**. In Unified, open a deletion marker and right-click the deleted text to ask about the original lines. Select a model and press **Submit** or Ctrl/Cmd+Enter. The responses are simulated. Try asking for a diagram or a code example. Send `/fail` to exercise the failure state.
 
 Click an underlined model to return to its message. Click a source location in chat to find the code. Dismissing an annotation leaves the message in history. **Restore in code** becomes available when the matching source is open.
 
-Reviewable stores chat text, source locations and inline answers in `context-v1.json` in its local application data directory. This file is plain text. Avoid entering secrets.
+Reviewable stores chat text, source locations and inline answers in `context-v1.json` in its local application data directory. This file is plain text. Avoid entering secrets. Only one running instance can save chat history at a time. A second instance keeps chats in memory until it exits.
 
 ## Coming soon
 

@@ -1080,20 +1080,24 @@ fn show_frame(
         (true, false) => paint_result(ui, ExplainPane::Current, &paint, events),
         (false, true) => paint_pane(ui, ExplainPane::Before, &paint, events),
         _ => {
-            paint_index_status(ui, repo);
-            ui.weak(if tab == Tab::Paths {
-                "Choose Call path to here on a function."
-            } else {
-                "Choose References on a symbol."
-            })
-            .on_hover_text(super::shortcut::CommandKey::current(ui.ctx()).hold_to_jump());
-            let (file, lines) = repo.diff.unwrap_or(("", &[]));
-            for pane in [ExplainPane::Current, ExplainPane::Before] {
-                if let Some(cursor) = cursor_in(panes, pane) {
-                    ui.separator();
-                    show_cursor(ui, cursor, pane, file, lines, events);
-                }
-            }
+            egui::ScrollArea::vertical()
+                .id_salt("symbol-details")
+                .show(ui, |ui| {
+                    paint_index_status(ui, repo);
+                    ui.weak(if tab == Tab::Paths {
+                        "Choose Call path to here on a function."
+                    } else {
+                        "Choose References on a symbol."
+                    })
+                    .on_hover_text(super::shortcut::CommandKey::current(ui.ctx()).hold_to_jump());
+                    let (file, lines) = repo.diff.unwrap_or(("", &[]));
+                    for pane in [ExplainPane::Current, ExplainPane::Before] {
+                        if let Some(cursor) = cursor_in(panes, pane) {
+                            ui.separator();
+                            show_cursor(ui, cursor, pane, file, lines, events);
+                        }
+                    }
+                });
             None
         }
     }
