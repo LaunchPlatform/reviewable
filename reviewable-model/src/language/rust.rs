@@ -138,7 +138,7 @@ fn path_qualifiers(scoped: Node<'_>) -> Option<Vec<Node<'_>>> {
 
 fn push_qualifier<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) -> Option<()> {
     match node.kind() {
-        "identifier" => {
+        "identifier" | "crate" | "self" | "super" => {
             out.push(node);
             Some(())
         }
@@ -147,11 +147,7 @@ fn push_qualifier<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) -> Option<()> {
                 push_qualifier(path, out)?;
             }
             let name = node.child_by_field_name("name")?;
-            if name.kind() != "identifier" {
-                return None;
-            }
-            out.push(name);
-            Some(())
+            push_qualifier(name, out)
         }
         _ => None,
     }
