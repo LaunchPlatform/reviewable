@@ -4135,3 +4135,103 @@ fn rust_first_parameter_does_not_call_another_files_impl() {
     let callers = index.call_path_for(&get.address);
     assert!(callers.chains.is_empty(), "{:?}", callers.chains);
 }
+
+#[test]
+fn rust_shadowed_owner_generic() {
+    assert_no_owner_edge(
+        "mod T { pub fn run() {} }
+trait Job { fn run(); }
+fn caller<T: Job>() { T::run(); }",
+        "run",
+    );
+}
+
+#[test]
+fn rust_shadowed_owner_absolute_use() {
+    assert_no_owner_edge(
+        "mod mem { pub fn drop(_: u8) {} }
+fn caller() { use ::std::mem; mem::drop(1u8); }",
+        "drop",
+    );
+}
+
+#[test]
+fn rust_shadowed_owner_alias() {
+    assert_no_owner_edge(
+        "mod unrelated { pub struct Sources; impl Sources { pub fn new() -> Self { Self } } }
+type Sources = std::collections::BTreeMap<String, String>;
+fn caller() { let _ = Sources::new(); }",
+        "new",
+    );
+}
+
+fn assert_no_owner_edge(code: &str, name: &str) {
+    let temp = TempDir::with_files("shadowed-owner", &[("src/lib.rs", code)]);
+    let index = index_repo(&temp);
+    let path = index.textual_call_path("caller");
+    assert!(path.callees.is_empty(), "{:?}", path.callees);
+    let line = u32::try_from(code.lines().count()).unwrap();
+    let col = value_col(code.lines().last().unwrap(), name);
+    assert!(
+        index
+            .resolve_at_byte(name, "src/lib.rs", line, col)
+            .is_none()
+    );
+}
+
+#[test]
+fn rust_shadowed_owner_imported_type() {
+    let code = "mod Request { pub fn row() {} }
+mod view;
+fn caller() { use crate::view::Request; Request::row(); }";
+    let temp = TempDir::with_files(
+        "shadowed-type",
+        &[
+            ("src/lib.rs", code),
+            (
+                "src/view.rs",
+                "pub struct Request; impl Request { pub fn row() {} }",
+            ),
+        ],
+    );
+    let index = index_repo(&temp);
+    let hit = index
+        .resolve_at_byte(
+            "row",
+            "src/lib.rs",
+            3,
+            value_col(code.lines().last().unwrap(), "row"),
+        )
+        .unwrap();
+    assert_eq!(
+        hit.best.address,
+        symbol(&index, "row", "src/view.rs").address
+    );
+}
+
+#[test]
+fn rust_shadowed_owner_absolute_variant() {
+    let code = "mod fake { pub mod option { pub enum Option { Some(u8) } } }
+fn caller() { use crate::fake as std; let _ = ::std::option::Option::Some(1); }";
+    let temp = TempDir::with_files("absolute-variant", &[("src/lib.rs", code)]);
+    let index = index_repo(&temp);
+    let target = index
+        .symbols
+        .iter()
+        .find(|symbol| symbol.name == "Some")
+        .unwrap();
+    let refs = index.references_for_address(&target.address).unwrap();
+    assert!(refs.sites.is_empty(), "{:?}", refs.sites);
+}
+
+#[test]
+fn rust_shadowed_owner_private_parent_import() {
+    let code = "mod a { pub fn work() {} }
+use crate::a::work as task;
+mod b { fn caller() { super::task(); let _ = Some(super::task); } }";
+    let temp = TempDir::with_files("private-parent-import", &[("src/lib.rs", code)]);
+    let index = index_repo(&temp);
+    let work = symbol(&index, "work", "src/lib.rs");
+    let refs = index.references_for_address(&work.address).unwrap();
+    assert_eq!(refs.sites.iter().filter(|site| site.line == 3).count(), 2);
+}
