@@ -22,3 +22,9 @@ The last command streams best-effort timings to local stderr via the existing bo
 The first benchmark measures 20 independent session loads per size, from local Git through egui at 1200 × 800, then a fresh viewer over the same prepared document. It uses the original repeated-function Rust workload with one edit, including a case near the 1,000,000-byte Git document limit. The smaller model indexing limit does not cap the Git blob color path. The single-side benchmark isolates syntax from rendering.
 
 The navigation trace uses twelve local files, a temporary review store and the actual selection, worker and painting paths. J/K advances every 50 ms. Fixed shuffled jumps and repeated visits have 250 ms dwell. Ready counts include all resident documents. Latency percentiles include only observed frames, so compare counts first. The polling interval and frame cost limit resolution. No network, remote review or checkout modifications are required.
+
+## Visible Rust rows
+
+Each side has a mailbox scoped to its current document job. After painting, the viewer sends the latest visible source line interval, using head lines for unified views and independent source coordinates for split views. The worker parses the complete blob, including text above the viewport. It runs the same grammar queries against the root in a byte window with 32 lines of overscan on each end, then services scrolling between batches of 1,024 captures. Windows over 128 KiB defer to the full result.
+
+Only the latest sparse window is retained per running side. The UI never waits for it. The complete result always wins, and only complete results feed the normal caches and minimap. A cold full parse is still necessary. Narrow queries add CPU work and are useful only when they beat completion.

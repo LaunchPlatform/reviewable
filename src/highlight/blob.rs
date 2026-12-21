@@ -1,12 +1,15 @@
 //! Bounded reuse of immutable Git blobs. Only worker threads may initialize
 //! entries. The UI only inspects already-published spans with `OnceLock::get`.
-use super::{Highlighted, highlight_tree};
+use super::{Highlighted, Publisher, highlight_with};
 use crate::scope_headers::{Family, Scope, family_for_path};
 use reviewable_model::{Cache, Language, ObjectHash, blob_id, for_highlight};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, atomic::AtomicBool},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 #[derive(Debug)]
@@ -16,7 +19,8 @@ pub(crate) struct Blob {
     pub(crate) retention: crate::git::review::Retention,
     grammar: Option<&'static str>,
     family: Family,
-    tree: OnceLock<Option<tree_sitter::Tree>>,
+    tree: OnceLock<tree_sitter::Tree>,
+    parse: Mutex<()>,
     colors: OnceLock<Option<Arc<Highlighted>>>,
     scopes: OnceLock<Vec<Scope>>,
 }
@@ -56,6 +60,7 @@ impl Blob {
             grammar,
             family,
             tree: OnceLock::new(),
+            parse: Mutex::new(()),
             colors: OnceLock::new(),
             scopes: OnceLock::new(),
         });
@@ -85,17 +90,40 @@ impl Blob {
     }
 
     pub(crate) fn tree(&self, lang: &dyn Language) -> Option<&tree_sitter::Tree> {
+        self.parse_tree(lang, &AtomicBool::default())
+    }
+
+    fn parse_tree(&self, lang: &dyn Language, cancel: &AtomicBool) -> Option<&tree_sitter::Tree> {
         if Some(lang.id()) != self.grammar {
             return None;
         }
-        self.tree
-            .get_or_init(|| {
-                let _timer = crate::timing::Stage::worker("parse");
-                let mut parser = tree_sitter::Parser::new();
-                parser.set_language(&lang.grammar()).ok()?;
-                parser.parse(&self.text, None)
-            })
-            .as_ref()
+        if let Some(tree) = self.tree.get() {
+            return Some(tree);
+        }
+        let _guard = self
+            .parse
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(tree) = self.tree.get() {
+            return Some(tree);
+        }
+        let _timer = crate::timing::Stage::worker("parse");
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&lang.grammar()).ok()?;
+        let mut stop = |_: &tree_sitter::ParseState| {
+            if cancel.load(Ordering::Relaxed) {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        };
+        let options = tree_sitter::ParseOptions::new().progress_callback(&mut stop);
+        let tree = parser.parse_with_options(
+            &mut |i, _| self.text.as_bytes().get(i..).unwrap_or_default(),
+            None,
+            Some(options),
+        )?;
+        Some(self.tree.get_or_init(|| tree))
     }
 
     pub(crate) fn ready(&self) -> Option<Arc<Highlighted>> {
@@ -103,25 +131,51 @@ impl Blob {
     }
 
     pub(crate) fn colors(&self, path: &str) -> Option<Arc<Highlighted>> {
+        self.paint(path, &AtomicBool::default(), None)
+    }
+
+    pub(crate) fn paint(
+        &self,
+        path: &str,
+        cancel: &AtomicBool,
+        mut publisher: Option<Publisher>,
+    ) -> Option<Arc<Highlighted>> {
         let _timer = crate::timing::Stage::worker(if self.colors.get().is_some() {
             "colors-hit"
         } else {
             "colors"
         });
+        if let Some(hit) = self.ready() {
+            return Some(hit);
+        }
+        let lang = for_highlight(Path::new(path))?;
+        let disk = (self.retention == crate::git::review::Retention::Persistent)
+            .then(Cache::project)
+            .flatten()
+            .map(|c| cache_path(&c, lang.id(), &self.id));
+        if let Some(hit) = disk.as_deref().and_then(|p| read(p, &self.text)) {
+            let _hit = crate::timing::Stage::worker("colors-disk-hit");
+            return self.colors.get_or_init(|| Some(Arc::new(hit))).clone();
+        }
+        let tree = self.parse_tree(lang, cancel)?;
+        let _query = crate::timing::Stage::worker("queries-and-spans");
+        let mut progress = || {
+            if cancel.load(Ordering::Relaxed) {
+                return false;
+            }
+            if lang.id() == "rust"
+                && let Some(p) = publisher.as_mut()
+            {
+                p.update(lang, &self.text, tree);
+            }
+            true
+        };
+        let result = Arc::new(highlight_with(lang, &self.text, tree, &mut progress)?);
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         self.colors
             .get_or_init(|| {
-                let lang = for_highlight(Path::new(path))?;
-                let disk = (self.retention == crate::git::review::Retention::Persistent)
-                    .then(Cache::project)
-                    .flatten()
-                    .map(|c| cache_path(&c, lang.id(), &self.id));
-                if let Some(hit) = disk.as_deref().and_then(|p| read(p, &self.text)) {
-                    let _hit = crate::timing::Stage::worker("colors-disk-hit");
-                    return Some(Arc::new(hit));
-                }
-                let tree = self.tree(lang)?;
-                let _query = crate::timing::Stage::worker("queries-and-spans");
-                let result = Arc::new(highlight_tree(lang, &self.text, tree)?);
                 if let Some(p) = disk {
                     queue_write(p, Arc::clone(&result));
                 }
@@ -242,7 +296,7 @@ mod tests {
         );
         let colors = once.colors("new.rs").unwrap();
         assert!(Arc::ptr_eq(&colors, &once.ready().unwrap()));
-        let tree = once.tree.get().unwrap().as_ref().unwrap().root_node().id();
+        let tree = once.tree.get().unwrap().root_node().id();
         let index = crate::symbols::SymbolIndex::reviewed_file(
             "new.rs",
             &once,
@@ -250,10 +304,7 @@ mod tests {
             &AtomicBool::default(),
         );
         assert!(index.symbol_at("new.rs", 1, "read_shared_blob").is_some());
-        assert_eq!(
-            tree,
-            once.tree.get().unwrap().as_ref().unwrap().root_node().id()
-        );
+        assert_eq!(tree, once.tree.get().unwrap().root_node().id());
     }
 
     #[test]
