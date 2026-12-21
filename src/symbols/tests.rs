@@ -3691,3 +3691,165 @@ fn two() { use b::VALUE as s; let _ = s.generation; }
     let index = index_repo(&temp);
     assert_eq!(index.symbol_address(path, 3, 41, "generation"), None);
 }
+
+#[test]
+fn rust_call_paths_keep_qualified_callbacks_across_modules() {
+    // A qualified callback can disappear before its defining file is indexed,
+    // or get attributed to a different function with the same spelling.
+    let temp = TempDir::with_files(
+        "qualified-callback",
+        &[
+            ("src/lib.rs", "mod diff; mod ui;"),
+            (
+                "src/diff.rs",
+                "pub fn parse(line: &str) -> usize { line.len() }",
+            ),
+            (
+                "src/ui.rs",
+                r"
+use crate::diff;
+fn parse(_: &str) -> usize { 0 }
+fn index(patch: Option<&str>) {
+    patch.map(crate::diff::parse);
+    patch.map(super::diff::parse);
+    patch.map(diff::parse);
+    patch.map(self::parse);
+}
+",
+            ),
+        ],
+    );
+    let index = index_repo(&temp);
+    let caller = symbol(&index, "index", "src/ui.rs");
+    for (path, expected) in [
+        (
+            "src/diff.rs",
+            vec!["crate::diff::parse", "super::diff::parse", "diff::parse"],
+        ),
+        ("src/ui.rs", vec!["self::parse"]),
+    ] {
+        let target = symbol(&index, "parse", path);
+        let sites = super::sites_for_edge(&index, &caller.address, &target.address);
+        assert_eq!(
+            sites
+                .iter()
+                .map(|site| site.text.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            index.call_edge_kind(&caller.address, &target.address),
+            super::CallEdgeKind::Value
+        );
+        let refs = index.references_for_address(&target.address).unwrap();
+        assert_eq!(
+            refs.sites
+                .iter()
+                .map(|site| site.access)
+                .collect::<Vec<_>>(),
+            vec![super::ReferenceAccess::Value; expected.len()]
+        );
+    }
+}
+
+#[test]
+fn rust_call_paths_see_turbofish_without_calling_the_type_argument() {
+    // An explicit type argument wraps the callee in a generic_function node.
+    let temp = TempDir::with_files(
+        "generic-calls",
+        &[(
+            "src/lib.rs",
+            r"
+struct Input;
+fn build<T>() {}
+impl Input {
+    fn load<T>(&self) {}
+    fn run(&self) {
+        build::<Input>();
+        self.load::<Input>();
+        Some(build::<Input>);
+    }
+}
+",
+        )],
+    );
+    let index = index_repo(&temp);
+    let caller = symbol(&index, "run", "src/lib.rs");
+    for (name, expected) in [
+        (
+            "build",
+            vec![super::ReferenceAccess::Call, super::ReferenceAccess::Value],
+        ),
+        ("load", vec![super::ReferenceAccess::Call]),
+    ] {
+        let target = symbol(&index, name, "src/lib.rs");
+        let path = index.call_path_for(&target.address);
+        assert!(path.chains.iter().any(|chain| chain_has(chain, caller)));
+        assert_eq!(
+            index.call_edge_kind(&caller.address, &target.address),
+            super::CallEdgeKind::Direct
+        );
+        let refs = index.references_for_address(&target.address).unwrap();
+        assert_eq!(
+            refs.sites
+                .iter()
+                .map(|site| site.access)
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+    assert_eq!(index.call_path_for(&caller.address).callees.len(), 2);
+}
+
+#[test]
+fn rust_call_paths_keep_enum_arguments_as_reads() {
+    // A unit variant inside Some has the same path syntax as a callback.
+    let temp = TempDir::with_files(
+        "variant-argument",
+        &[(
+            "src/lib.rs",
+            "enum Event { Retry }\nfn show() { let _ = Some(Event::Retry); }\nfn Retry() {}",
+        )],
+    );
+    let index = index_repo(&temp);
+    let variant = index
+        .symbols
+        .iter()
+        .find(|item| item.name == "Retry" && item.is_field())
+        .unwrap();
+    let refs = index.references_for_address(&variant.address).unwrap();
+    assert_eq!(refs.sites.len(), 1);
+    assert_eq!(refs.sites[0].access, super::ReferenceAccess::Read);
+    assert_eq!(refs.sites[0].enclosing, "show");
+    assert!(index.textual_call_path("Retry").chains.is_empty());
+}
+
+#[test]
+fn rust_call_paths_follow_the_innermost_module_alias() {
+    // A block import can redirect a call away from the outer module.
+    let temp = TempDir::with_files(
+        "call-module-import",
+        &[(
+            "src/lib.rs",
+            r"
+mod api { pub fn show() {} }
+mod view { pub fn show() {} }
+fn run() {
+    api::show();
+    { use crate::view as api; api::show(); }
+}
+",
+        )],
+    );
+    let index = index_repo(&temp);
+    let caller = symbol(&index, "run", "src/lib.rs");
+    for (module, line) in [("api", 5), ("view", 6)] {
+        let target = function_named(&index, "show", "src/lib.rs", Some(module));
+        let sites = super::sites_for_edge(&index, &caller.address, &target.address);
+        assert_eq!(
+            sites.iter().map(|s| s.line).collect::<Vec<_>>(),
+            [line],
+            "{module}"
+        );
+    }
+}
