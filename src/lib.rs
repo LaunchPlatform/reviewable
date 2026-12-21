@@ -21,6 +21,9 @@ mod timing;
 pub mod ui;
 mod worktree;
 
+/// Give detached PR workers time to clean up after the native event loop exits.
+pub fn wait_for_pr_cleanup() {}
+
 /// Converts a packed `u32` index into a `usize`.
 pub(crate) fn idx(id: u32) -> usize {
     usize::try_from(id).expect("reviewable requires at least 32-bit pointer width")

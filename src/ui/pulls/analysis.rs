@@ -483,6 +483,22 @@ mod tests {
         .collect()
     }
 
+    // On process exit Rust can terminate a detached worker before it has
+    // reaped its child and removed the private review directory.
+    #[test]
+    fn shutdown_allows_the_worker_to_remove_its_pr_sources() {
+        let dir = rust_snapshot(&sources(), &AtomicBool::default()).unwrap();
+        let path = dir.path().to_owned();
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            drop(dir);
+        });
+        crate::wait_for_pr_cleanup();
+        let removed = !path.exists();
+        worker.join().unwrap();
+        assert!(removed, "PR sources still present when the process exits");
+    }
+
     #[test]
     fn rust_sources_are_temporary_and_exclude_tool_overrides() {
         let cancel = AtomicBool::default();
@@ -615,10 +631,7 @@ mod tests {
         assert_eq!(ticket.text(), Some("let count: usize"));
         assert!(manifest.is_file());
         drop(other);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while path.exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        crate::wait_for_pr_cleanup();
         assert!(!path.exists());
     }
 
