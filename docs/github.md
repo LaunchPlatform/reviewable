@@ -108,6 +108,8 @@ For Rust, Reviewable writes the reviewed Rust sources, Cargo manifests and lockf
 
 ## Review context
 
+In the **PRs** sidebar, search open pull requests by title, source or target branch, author, or number. A partial name such as `review-timestamps` matches `codex/review-timestamps`. Search ignores case and requires every term to match. Use `@author` or `#145` to narrow the results.
+
 In the status bar, click **PR #118** (or the active PR number) to return to its overview. Click **Worktree** to return to the local session. Back and Forward follow both visits. The short commit ID identifies the revision used for navigation.
 
 GitHub supplies PR metadata, checks, discussions and review actions. Reviewable reads code exclusively from local Git objects. Your Git remote needs its own working SSH or HTTPS authentication. After approval, Reviewable fetches missing objects from the base repository using `refs/pull/<number>/head` and the base branch. This also works for fork PRs. Trusted reviews store fetched tips under `refs/reviewable/pulls/<number>/`. Review once uses a temporary bare repository that can read the local object store. Neither flow checks out a branch or changes your index or working files.
