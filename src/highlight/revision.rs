@@ -2,13 +2,11 @@
 //! changed envelope before asking Tree-sitter to reparse an edited copy.
 use tree_sitter::{InputEdit, Point, Tree};
 
-fn point(bytes: &[u8]) -> Point {
-    let row = bytes.iter().filter(|&&b| b == b'\n').count();
-    let col = bytes
-        .iter()
-        .rposition(|&b| b == b'\n')
-        .map_or(bytes.len(), |i| bytes.len() - i - 1);
-    Point::new(row, col)
+fn point(text: &str) -> Point {
+    Point::new(
+        text.matches('\n').count(),
+        text.rfind('\n').map_or(text.len(), |i| text.len() - i - 1),
+    )
 }
 
 fn edit(before: &str, after: &str) -> Option<InputEdit> {
@@ -44,9 +42,9 @@ fn edit(before: &str, after: &str) -> Option<InputEdit> {
         start_byte: start,
         old_end_byte: old,
         new_end_byte: new,
-        start_position: point(&before.as_bytes()[..start]),
-        old_end_position: point(&before.as_bytes()[..old]),
-        new_end_position: point(&after.as_bytes()[..new]),
+        start_position: point(&before[..start]),
+        old_end_position: point(&before[..old]),
+        new_end_position: point(&after[..new]),
     })
 }
 
