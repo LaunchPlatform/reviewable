@@ -637,7 +637,7 @@ struct FileInfo {
 }
 
 impl FileInfo {
-    fn visible_type(&self, name: &str, raw: &RawPath, mods: &[Mod]) -> Option<&TypeTarget> {
+    fn visible_type(&self, name: &str, raw: &RawPath, mods: &ModuleTree) -> Option<&TypeTarget> {
         self.visible_binding(name, &raw.file, raw.at, mods)
     }
 
@@ -646,7 +646,7 @@ impl FileInfo {
         name: &str,
         file: &str,
         at: u32,
-        mods: &[Mod],
+        mods: &ModuleTree,
     ) -> Option<&TypeTarget> {
         let visible = self
             .bindings
@@ -664,7 +664,7 @@ impl FileInfo {
             return None;
         }
         // A child module does not inherit its parent's unqualified names.
-        if module_at(mods, file, nearest.at) != module_at(mods, file, at) {
+        if mods.at(file, nearest.at) != mods.at(file, at) {
             return None;
         }
         Some(&nearest.target)
@@ -727,7 +727,7 @@ fn module_tree(
     manifests: &BTreeMap<String, String>,
     present: &BTreeSet<String>,
     infos: &BTreeMap<String, FileInfo>,
-) -> (Vec<Mod>, LibraryRoots) {
+) -> (ModuleTree, LibraryRoots) {
     let mut mods = Vec::new();
     let mut claimed = HashSet::new();
     let roots = crate_roots(manifests, present);
@@ -761,7 +761,7 @@ fn module_tree(
         .into_iter()
         .filter_map(|(bin, (name, lib))| Some((*root_ids.get(&bin)?, (name, *root_ids.get(&lib)?))))
         .collect();
-    (mods, libraries)
+    (ModuleTree::new(mods), libraries)
 }
 
 // Queue after the module walk. That walk can validate a previously
@@ -879,7 +879,7 @@ fn build_modules(
             return empty_built();
         }
         for import in &info.imports {
-            let owner = module_at(&mods, file, import.at);
+            let owner = mods.at(file, import.at);
             import
                 .tree
                 .bind_types(&mods, owner, None, import, &mut info.bindings);
@@ -1007,7 +1007,7 @@ impl Export {
     // Walk shared prefixes once. An unresolved import still shadows outer names.
     fn bind_types(
         &self,
-        mods: &[Mod],
+        mods: &ModuleTree,
         start: Option<usize>,
         parent: Option<(Option<usize>, &str)>,
         import: &Import,
@@ -1052,7 +1052,13 @@ impl Export {
             });
     }
 
-    fn register<'a>(&'a self, mods: &[Mod], owner: usize, start: usize, exports: &mut Exports<'a>) {
+    fn register<'a>(
+        &'a self,
+        mods: &ModuleTree,
+        owner: usize,
+        start: usize,
+        exports: &mut Exports<'a>,
+    ) {
         if matches!(self.root, ImportRoot::Absolute) {
             return;
         }
@@ -1082,7 +1088,7 @@ impl Export {
 
 fn add_exports<'a>(
     values: &mut HashMap<ValueKey<'a>, Option<usize>>,
-    mods: &[Mod],
+    mods: &ModuleTree,
     infos: &'a BTreeMap<String, FileInfo>,
     cancel: &AtomicBool,
 ) {
@@ -1094,7 +1100,7 @@ fn add_exports<'a>(
         for import in &info.imports {
             // Private names are also reachable through super from descendants.
             if import.module_level
-                && let Some(owner) = module_at(mods, file, import.at)
+                && let Some(owner) = mods.at(file, import.at)
             {
                 import.tree.register(mods, owner, owner, &mut exports);
             }
@@ -1130,7 +1136,7 @@ fn add_exports<'a>(
 
 fn module_values<'a>(
     index: &'a super::SymbolIndex,
-    mods: &[Mod],
+    mods: &ModuleTree,
 ) -> HashMap<ValueKey<'a>, Option<usize>> {
     use reviewable_model::model::{KIND_CONST, KIND_FN, KIND_MOD};
 
@@ -1145,7 +1151,7 @@ fn module_values<'a>(
         {
             continue;
         }
-        if let Some(module) = module_at(mods, &file.path, symbol.name_byte) {
+        if let Some(module) = mods.at(&file.path, symbol.name_byte) {
             values
                 .entry((module, index.symbols[slot].name.as_str()))
                 .and_modify(|target| *target = None)
@@ -1188,7 +1194,7 @@ fn provisional_target(
 // Rebind bare Rust calls to free functions and collect paths for the module walk.
 fn call_sites<'a>(
     index: &'a super::SymbolIndex,
-    mods: &[Mod],
+    mods: &ModuleTree,
     infos: &BTreeMap<String, FileInfo>,
     values: &HashMap<ValueKey<'_>, Option<usize>>,
     bindings: &mut Vec<(usize, Option<usize>)>,
@@ -1212,7 +1218,7 @@ fn call_sites<'a>(
         } else if call.form == CALL_BARE
             && let Some(id) = provisional_target(index, call)
             && method_owner(index, id).is_some()
-            && let Some(module) = module_at(mods, path, call.start)
+            && let Some(module) = mods.at(path, call.start)
         {
             // Rust requires an explicit receiver or path to call an associated
             // function. A bare helper cannot recurse into an enclosing method.
@@ -1238,7 +1244,7 @@ fn call_sites<'a>(
 /// the qualifier names a module, only a unique free function there can win.
 fn module_calls(
     index: &super::SymbolIndex,
-    mods: &[Mod],
+    mods: &ModuleTree,
     infos: &BTreeMap<String, FileInfo>,
     libraries: &LibraryRoots,
     types: &TypePaths<'_>,
@@ -1263,7 +1269,7 @@ fn module_calls(
             let Some(&slot) = sites.get(&(raw.file.as_str(), name.start)) else {
                 continue;
             };
-            let Some(start) = module_at(mods, &raw.file, raw.at) else {
+            let Some(start) = mods.at(&raw.file, raw.at) else {
                 continue;
             };
             let local = step_module(mods, start, first);
@@ -1305,7 +1311,7 @@ fn module_calls(
                     bindings.iter().any(|binding| {
                         (local.is_none() || binding.shadows_module)
                             && binding.scope.contains(&raw.at)
-                            && module_at(mods, &raw.file, binding.at) == Some(start)
+                            && mods.at(&raw.file, binding.at) == Some(start)
                     })
                 });
             let first_module = if shadowed {
@@ -1355,7 +1361,12 @@ fn module_calls(
 // A Rust path that did not walk to a module can still name an associated
 // function or a module brought into scope by a glob. A file-level guess
 // like Instant::now -> auth::now has neither owner and must be discarded.
-fn compatible_owner(index: &super::SymbolIndex, slot: usize, prefix: &[Seg], mods: &[Mod]) -> bool {
+fn compatible_owner(
+    index: &super::SymbolIndex,
+    slot: usize,
+    prefix: &[Seg],
+    mods: &ModuleTree,
+) -> bool {
     let call = &index.tree.calls[slot];
     let Some(owner) = prefix.last() else {
         return false;
@@ -1375,7 +1386,7 @@ fn compatible_owner(index: &super::SymbolIndex, slot: usize, prefix: &[Seg], mod
     if let Some(ty) = method_owner(index, target) {
         return super::rust_types::type_key(ty) == owner.name;
     }
-    module_at(mods, &symbol.path, index.name_byte(target))
+    mods.at(&symbol.path, index.name_byte(target))
         .is_some_and(|module| mods[module].target_name == owner.name)
 }
 
@@ -1997,7 +2008,7 @@ struct TypePaths<'a> {
 }
 
 impl<'a> TypePaths<'a> {
-    fn new(index: &'a super::SymbolIndex, mods: &[Mod]) -> Self {
+    fn new(index: &'a super::SymbolIndex, mods: &ModuleTree) -> Self {
         use reviewable_model::model::KIND_ENUM;
         use reviewable_model::model::KIND_FIELD;
         use reviewable_model::model::KIND_MOD;
@@ -2021,7 +2032,7 @@ impl<'a> TypePaths<'a> {
                 {
                     continue;
                 }
-                let module = module_at(mods, &file.path, symbol.name_byte);
+                let module = mods.at(&file.path, symbol.name_byte);
                 paths.names.insert(name);
                 paths
                     .definitions
@@ -2051,7 +2062,7 @@ impl<'a> TypePaths<'a> {
             let Some(owner) = method_owner(index, slot) else {
                 continue;
             };
-            let module = module_at(mods, &symbol.path, index.name_byte(slot));
+            let module = mods.at(&symbol.path, index.name_byte(slot));
             if let Some(&Some(ty)) = paths
                 .definitions
                 .get(&(symbol.path.as_str(), module, owner))
@@ -2072,7 +2083,7 @@ impl<'a> TypePaths<'a> {
         &self,
         model: &reviewable_model::PackedFile,
         info: &FileInfo,
-        mods: &[Mod],
+        mods: &ModuleTree,
         spans: &mut Vec<SpanHit>,
     ) {
         if info.fields.is_empty() || info.parameters.is_empty() {
@@ -2102,7 +2113,7 @@ impl<'a> TypePaths<'a> {
         &self,
         raw: &RawPath,
         segments: &[Seg],
-        mods: &[Mod],
+        mods: &ModuleTree,
         info: &FileInfo,
     ) -> Option<usize> {
         // Absolute paths bypass local aliases, including in variant and field lookups.
@@ -2124,7 +2135,7 @@ impl<'a> TypePaths<'a> {
             if !self.names.contains(qualifier.name.as_str()) {
                 return None;
             }
-            let module = module_at(mods, &raw.file, raw.at)?;
+            let module = mods.at(&raw.file, raw.at)?;
             // A block-local alias may hide a child module with the same name.
             let first = &prefix[0];
             if matches!(first.kind, SegKind::Name)
@@ -2145,7 +2156,7 @@ impl<'a> TypePaths<'a> {
     fn resolve_variant(
         &self,
         raw: &RawPath,
-        mods: &[Mod],
+        mods: &ModuleTree,
         info: &FileInfo,
     ) -> Option<[SpanHit; 2]> {
         let (variant, ty) = raw.segments.split_last()?;
@@ -2168,7 +2179,7 @@ impl<'a> TypePaths<'a> {
         mut module: usize,
         prefix: &[Seg],
         name: &str,
-        mods: &[Mod],
+        mods: &ModuleTree,
     ) -> Option<usize> {
         for seg in prefix {
             module = step_module(mods, module, seg)?;
@@ -2180,7 +2191,7 @@ impl<'a> TypePaths<'a> {
     }
 }
 
-fn step_module(mods: &[Mod], cursor: usize, seg: &Seg) -> Option<usize> {
+fn step_module(mods: &ModuleTree, cursor: usize, seg: &Seg) -> Option<usize> {
     match seg.kind {
         SegKind::Crate => Some(crate_of(mods, cursor)),
         SegKind::SelfKw => Some(cursor),
@@ -2191,14 +2202,14 @@ fn step_module(mods: &[Mod], cursor: usize, seg: &Seg) -> Option<usize> {
 
 fn resolve_path(
     raw: &RawPath,
-    mods: &[Mod],
+    mods: &ModuleTree,
     symbols: &mut Vec<Symbol>,
     spans: &mut Vec<SpanHit>,
     queries: &mut Vec<AnalysisQuery>,
     seen: &mut HashSet<(String, u32)>,
     cap: usize,
 ) {
-    let Some(mut cursor) = module_at(mods, &raw.file, raw.at) else {
+    let Some(mut cursor) = mods.at(&raw.file, raw.at) else {
         queue_unresolved(raw, 0, queries, seen, cap);
         return;
     };
@@ -2245,21 +2256,42 @@ fn queue_unresolved(
     }
 }
 
-fn module_at(mods: &[Mod], file: &str, byte: u32) -> Option<usize> {
-    let mut best: Option<(u32, usize)> = None;
-    for (index, module) in mods.iter().enumerate() {
-        if module.body_file != file || byte < module.body_start || byte >= module.body_end {
-            continue;
-        }
-        let width = module.body_end.saturating_sub(module.body_start);
-        if best.is_none_or(|(seen, _)| width < seen) {
-            best = Some((width, index));
-        }
-    }
-    best.map(|(_, index)| index)
+// The module walk repeatedly asks which inline module encloses a name.
+// Search only spans in that file, keeping declaration order on equal widths.
+struct ModuleTree {
+    entries: Vec<Mod>,
+    by_file: HashMap<String, SpanIndex<usize>>,
 }
 
-fn crate_of(mods: &[Mod], mut index: usize) -> usize {
+impl ModuleTree {
+    fn new(entries: Vec<Mod>) -> Self {
+        let mut files = HashMap::new();
+        for (id, module) in entries.iter().enumerate() {
+            files
+                .entry(module.body_file.as_str())
+                .or_insert_with(Vec::new)
+                .push((module.body_start, module.body_end, id));
+        }
+        let by_file = files
+            .into_iter()
+            .map(|(path, spans)| (path.to_owned(), SpanIndex::new(spans.into_iter())))
+            .collect();
+        Self { entries, by_file }
+    }
+
+    fn at(&self, file: &str, byte: u32) -> Option<usize> {
+        self.by_file.get(file)?.tightest(byte)
+    }
+}
+
+impl std::ops::Index<usize> for ModuleTree {
+    type Output = Mod;
+    fn index(&self, id: usize) -> &Mod {
+        &self.entries[id]
+    }
+}
+
+fn crate_of(mods: &ModuleTree, mut index: usize) -> usize {
     while let Some(parent) = mods[index].parent {
         index = parent;
     }
