@@ -117,7 +117,7 @@ fn search(ui: &mut Ui, s: &State, count: usize, hits: usize) -> Option<Event> {
         }
     }
     let hint = if field.width() > 200. * unit {
-        "Filter by title, #number or @author"
+        "Title, branch, #number or @author"
     } else {
         "Filter PRs"
     };
@@ -580,6 +580,24 @@ mod tests {
     use super::{Event, State, list};
     use crate::ui::nav::NavKey;
     use egui::{Context, Key, Modifiers, OutputCommand, Pos2, Rect, pos2, vec2};
+
+    #[test]
+    fn branch_search_matches_partial_names_and_respects_qualifiers() {
+        let pull = super::Pull {
+            number: 145,
+            title: "Link GitHub review timestamps and show per-file comment counts".into(),
+            author: "fangpenlin".into(),
+            branch: "codex/review-timestamps".into(),
+            base: "release/2026".into(),
+            ..Default::default()
+        };
+        assert!(pull.matches("review-timestamps"));
+        assert!(pull.matches("CODEX/review-timestamps @fang #145"));
+        assert!(pull.matches("release/2026 review-timestamps"));
+        assert!(!pull.matches("@codex"));
+        assert!(!pull.matches("#2026"));
+        assert!(!pull.matches("review-timestamps missing"));
+    }
 
     #[test]
     fn filter_keeps_original_indices_and_review_selection() {

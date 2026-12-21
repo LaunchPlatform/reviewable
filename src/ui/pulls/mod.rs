@@ -71,6 +71,8 @@ impl Pull {
         }
         let title = self.title.to_lowercase();
         let author = self.author.to_lowercase();
+        let branch = self.branch.to_lowercase();
+        let base = self.base.to_lowercase();
         let number = self.number.to_string();
         filter.split_whitespace().all(|word| {
             let word = word.to_lowercase();
@@ -79,7 +81,11 @@ impl Pull {
             } else if let Some(id) = word.strip_prefix('#') {
                 number.contains(id)
             } else {
-                title.contains(&word) || author.contains(&word) || number.contains(&word)
+                title.contains(&word)
+                    || author.contains(&word)
+                    || number.contains(&word)
+                    || branch.contains(&word)
+                    || base.contains(&word)
             }
         })
     }
