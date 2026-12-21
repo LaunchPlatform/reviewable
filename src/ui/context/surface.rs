@@ -1,0 +1,524 @@
+use super::{
+    Context, Input, Location, MODELS, Message, Note, Range, State, Status, Tab, widgets, with,
+};
+use crate::shell::{LineOrigin, ReviewDraft};
+use crate::ui::{
+    kit,
+    review::{self, thread},
+    viewer::LineAttachment,
+};
+use egui::{Align, Frame, Key, Layout, Modifiers, RichText, ScrollArea, Ui};
+
+fn model(index: usize) -> &'static str {
+    MODELS.get(index).copied().unwrap_or(MODELS[0])
+}
+pub(in crate::ui) fn actions(ui: &mut Ui, selected: &mut usize, ready: thread::Readiness) -> bool {
+    if ui.available_width() < 238. {
+        return ui
+            .vertical(|ui| {
+                model_picker(ui, selected);
+                thread::primary(ui, "paper-plane-tilt", "Submit", ready)
+            })
+            .inner;
+    }
+    model_picker(ui, selected);
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        thread::primary(ui, "paper-plane-tilt", "Submit", ready)
+    })
+    .inner
+}
+fn model_picker(ui: &mut Ui, selected: &mut usize) {
+    egui::ComboBox::from_id_salt("reply-model")
+        .selected_text(model(*selected))
+        .width(ui.available_width().min(136.))
+        .truncate()
+        .show_ui(ui, |ui| {
+            for (i, name) in MODELS.iter().enumerate() {
+                ui.selectable_value(selected, i, *name);
+            }
+        })
+        .response
+        .on_hover_text("Agent model");
+}
+fn input(ui: &mut Ui, value: &mut Input, hint: &str, focus: Option<u64>) -> (bool, bool, bool) {
+    let old = value.model;
+    let (edit, clicked) = thread::composer(
+        ui,
+        &mut value.draft,
+        thread::InputMode::New(hint),
+        |ui, ready| actions(ui, &mut value.model, ready),
+    );
+    if focus.is_some() {
+        edit.request_focus();
+    }
+    let focused = ui.memory(|m| m.had_focus_last_frame(edit.id));
+    let escape = focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    let submit = clicked
+        || focused
+            && !value.draft.trim().is_empty()
+            && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+    (submit, escape, edit.changed() || old != value.model)
+}
+fn response(ui: &mut Ui, m: &Message, cancel: &mut Option<u64>) {
+    match m.status {
+        Status::Pending => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.weak("Thinking…");
+                if ui.button("Cancel").clicked() {
+                    *cancel = Some(m.id);
+                }
+            });
+        }
+        Status::Cancelled => {
+            ui.weak("Cancelled");
+        }
+        Status::Failed => {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                "Simulated request failed. Try another question.",
+            );
+        }
+        Status::Complete => {
+            if let Some(md) = &m.rendered {
+                md.show_body(ui);
+            }
+        }
+    }
+}
+pub(in crate::ui) fn header(
+    ui: &mut Ui,
+    expanded: crate::ui::explain::PanelExpansion,
+    request: Option<Tab>,
+    events: &mut Vec<crate::ui::explain::ExplainEvent>,
+) -> Tab {
+    with(&ui.ctx().clone(), |s| {
+        let sessions = &mut s.book.sessions;
+        if let Some(tab) = request {
+            sessions.select(tab);
+        }
+        let prev = (sessions.selected, sessions.chats.len());
+        if let Some(event) = sessions.header(ui, expanded) {
+            events.push(event);
+        }
+        if prev != (sessions.selected, sessions.chats.len())
+            || ui.input(|i| i.pointer.any_released())
+        {
+            s.dirty = true;
+        }
+        let selected = sessions.selected;
+        if let Tab::Chat(i) = selected {
+            let width = ui.available_width().min(920.);
+            ui.horizontal_top(|ui| {
+                ui.add_space(
+                    ((ui.available_width() - width) * 0.5 - ui.spacing().item_spacing.x).max(0.),
+                );
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, ui.available_height()),
+                    Layout::top_down(Align::Min),
+                    |ui| ui.push_id(("chat", i), |ui| s.chat(ui, i)),
+                );
+            });
+        }
+        selected
+    })
+}
+impl State {
+    fn chat(&mut self, ui: &mut Ui, i: usize) {
+        let mut submit = None;
+        egui::Panel::bottom("message")
+            .resizable(false)
+            .frame(Frame::NONE.inner_margin(6))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 16.;
+                let value = &mut self.book.sessions.chats[i].input;
+                let (send, _, changed) = input(ui, value, "Ask a follow-up…", None);
+                self.dirty |= changed;
+                if send {
+                    submit = Some(std::mem::take(value));
+                }
+            });
+        let mut cancel = None;
+        ScrollArea::vertical()
+            .id_salt("messages")
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 18.;
+                let chat = &self.book.sessions.chats[i];
+                if chat.messages.is_empty() {
+                    ui.weak("Local simulation · Ask about code or request a diagram.");
+                }
+                for m in &chat.messages {
+                    let r = ui
+                        .push_id(m.id, |ui| {
+                            widgets::bubble(ui, &m.question);
+                            if let Some(key) = m.thread
+                                && let Some(note) =
+                                    self.book.notes.iter_mut().find(|n| n.key == key)
+                            {
+                                thread::card(ui)
+                                    .inner_margin(12)
+                                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.spacing_mut().item_spacing.y = 8.;
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(thread::icon_label(
+                                                ui,
+                                                "sparkle",
+                                                "Agent annotated",
+                                                ui.visuals().strong_text_color(),
+                                            ));
+                                            if ui
+                                                .link(
+                                                    RichText::new(note.location.label())
+                                                        .underline()
+                                                        .color(thread::green(ui)),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.jump = Some(note.location.clone());
+                                                if !note.dismissed {
+                                                    self.reveal_code = Some(key);
+                                                    note.collapsed = false;
+                                                }
+                                            }
+                                        });
+                                        ui.weak(model(m.model));
+                                        response(ui, m, &mut cancel);
+                                        if restore(ui, note, self.document.as_ref()) {
+                                            note.dismissed = false;
+                                            note.collapsed = false;
+                                            self.reveal_code = Some(key);
+                                            self.jump = Some(note.location.clone());
+                                            self.dirty = true;
+                                        }
+                                    });
+                            } else {
+                                ui.strong(model(m.model));
+                                response(ui, m, &mut cancel);
+                            }
+                        })
+                        .response;
+                    if self.reveal_chat == Some(m.id) {
+                        r.scroll_to_me(Some(Align::Center));
+                        self.reveal_chat = None;
+                    }
+                }
+            });
+        if let Some(id) = cancel {
+            self.cancel(id);
+        }
+        if let Some(input) = submit {
+            self.send(ui.ctx(), None, input);
+        }
+    }
+    pub(super) fn whole(&mut self) {
+        let Some(doc) = self.document.clone() else {
+            return;
+        };
+        let location = Location {
+            document: doc,
+            lines: None,
+        };
+        let key = self
+            .book
+            .notes
+            .iter()
+            .find(|n| {
+                n.location.lines.is_none()
+                    && n.location.document.matches(&location.document)
+                    && !n.dismissed
+                    && !self
+                        .book
+                        .sessions
+                        .chats
+                        .iter()
+                        .any(|c| c.messages.iter().any(|m| m.thread == Some(n.key)))
+            })
+            .map(|n| n.key);
+        let key = key.unwrap_or_else(|| self.book.note(location));
+        if let Some(n) = self.book.notes.iter_mut().find(|n| n.key == key) {
+            n.editing = true;
+            n.collapsed = false;
+        }
+        self.focus = Some(key);
+        self.reveal_code = Some(key);
+    }
+    pub(super) fn attachments(&self, path: &str) -> Vec<LineAttachment> {
+        let Some(doc) = &self.document else {
+            return vec![];
+        };
+        self.book
+            .notes
+            .iter()
+            .filter(|n| !n.dismissed && doc.view.path == path && n.location.document.matches(doc))
+            .map(|n| {
+                let lines = n.location.lines.as_ref();
+                let base = lines.is_some_and(|r| r.base);
+                LineAttachment {
+                    side: u8::from(!base),
+                    end_line: lines.map_or(0, |r| r.end),
+                    lines: if base {
+                        LineOrigin::Base
+                    } else {
+                        LineOrigin::Review
+                    },
+                    order: u32::MAX - 1,
+                    key: n.key,
+                    collapsed: n.collapsed,
+                    reply_button: false,
+                    editing: n.editing,
+                    measured_height_bits: None,
+                    body_lines: 5,
+                }
+            })
+            .collect()
+    }
+}
+pub(in crate::ui) fn blocks(ctx: &Context, path: &str, code: &mut crate::ui::CodeState) {
+    with(ctx, |s| {
+        code.agent_blocks = s.attachments(path);
+        if let Some(key) = s.reveal_code
+            && code.agent_blocks.iter().any(|b| b.key == key)
+        {
+            code.pending_minimap_scroll = Some(crate::ui::PendingMinimapScroll::Comment(key));
+            s.highlight = Some((key, ctx.input(|i| i.time) + 1.8));
+            s.reveal_code = None;
+        }
+    });
+}
+pub(in crate::ui) fn whole(ctx: &Context) {
+    with(ctx, State::whole);
+    ctx.request_repaint();
+}
+pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<()>) -> bool {
+    with(&ui.ctx().clone(), |s| {
+        let id = ui.make_persistent_id(("model", draft.editor));
+        let mut selected = ui
+            .data(|d| d.get_temp(id))
+            .unwrap_or_else(|| s.book.model());
+        let ready = !draft.question.trim().is_empty() && s.document.is_some();
+        let send = actions(
+            ui,
+            &mut selected,
+            if ready {
+                thread::Readiness::Ready
+            } else {
+                thread::Readiness::Empty
+            },
+        );
+        ui.data_mut(|d| d.insert_temp(id, selected));
+        if ready
+            && (send || shortcut.is_some())
+            && let Some(document) = s.document.clone()
+        {
+            let lines = (draft.end_line != 0).then_some(Range {
+                base: draft.lines.is_base(),
+                start: draft.start_line,
+                end: draft.end_line,
+            });
+            let key = s.book.note(Location { document, lines });
+            if let Some(n) = s.book.notes.last_mut() {
+                n.editing = false;
+                n.input.model = selected;
+            }
+            s.send(
+                ui.ctx(),
+                Some(key),
+                Input {
+                    draft: std::mem::take(&mut draft.question),
+                    model: selected,
+                },
+            );
+            true
+        } else {
+            false
+        }
+    })
+}
+pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>) {
+    with(&ui.ctx().clone(), |s| {
+        let Some(n) = s.book.notes.iter_mut().find(|n| n.key == key) else {
+            return;
+        };
+        let mut turns: Vec<_> = s
+            .book
+            .sessions
+            .chats
+            .iter()
+            .enumerate()
+            .flat_map(|(i, c)| {
+                c.messages
+                    .iter()
+                    .filter(move |m| m.thread == Some(key))
+                    .map(move |m| (i, m))
+            })
+            .collect();
+        turns.sort_by_key(|(_, m)| m.id);
+        let mut cancel = None;
+        let mut open = None;
+        let mut submit = None;
+        widgets::style(ui);
+        if let Some((target, until)) = s.highlight
+            && target == key
+            && ui.input(|i| i.time) < until
+        {
+            ui.painter()
+                .rect_filled(ui.max_rect(), 5., thread::accent(ui));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        widgets::agent_frame(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 10.;
+            ui.horizontal_wrapped(|ui| {
+                note_header(ui, n, state, &turns, &mut s.jump, &mut s.focus, &mut open);
+            });
+            if n.collapsed {
+                return;
+            }
+            for (idx, (i, m)) in turns.iter().enumerate() {
+                ui.separator();
+                if idx > 0 {
+                    ui.colored_label(thread::accent(ui), format!("You   {}", m.question));
+                }
+                if idx > 0 && ui.link(RichText::new(model(m.model)).underline()).clicked() {
+                    open = Some((*i, m.id));
+                }
+                ui.push_id(m.id, |ui| response(ui, m, &mut cancel));
+            }
+            if n.editing {
+                ui.spacing_mut().item_spacing.y = 16.;
+                let focus = s.focus == Some(key);
+                if focus {
+                    s.focus = None;
+                }
+                let (send, escape, changed) = input(
+                    ui,
+                    &mut n.input,
+                    "Ask about this code…",
+                    focus.then_some(key),
+                );
+                s.dirty |= changed;
+                if send {
+                    submit = Some(Input {
+                        draft: std::mem::take(&mut n.input.draft),
+                        model: n.input.model,
+                    });
+                }
+                if send || escape {
+                    n.editing = false;
+                    ui.ctx().request_repaint();
+                }
+            }
+        });
+        if turns.is_empty() && n.dismissed {
+            n.dismissed = false;
+            n.editing = false;
+            n.collapsed = true;
+        }
+        if ui.input(|i| i.pointer.any_released()) {
+            s.dirty = true;
+        }
+        if let Some((i, id)) = open {
+            s.book.sessions.select(Tab::Chat(i));
+            s.reveal_chat = Some(id);
+            s.open = true;
+        }
+        if let Some(id) = cancel {
+            s.cancel(id);
+        }
+        if let Some(input) = submit {
+            s.send(ui.ctx(), Some(key), input);
+        }
+    });
+}
+
+fn restore(ui: &mut Ui, note: &Note, current: Option<&super::Document>) -> bool {
+    if note.dismissed {
+        let doc = &note.location.document;
+        if current.is_some_and(|d| d.matches(doc)) {
+            if ui.link("Restore in code").clicked() {
+                return true;
+            }
+        } else if current.is_some_and(|d| {
+            d.repo == doc.repo && d.view.path == doc.view.path && d.view.kind == doc.view.kind
+        }) {
+            ui.weak("Outdated · Source changed");
+        } else {
+            ui.weak("Open the source to restore this annotation.");
+        }
+    }
+    false
+}
+fn note_header(
+    ui: &mut Ui,
+    n: &mut Note,
+    state: &review::ReviewUi<'_>,
+    turns: &[(usize, &Message)],
+    jump: &mut Option<Location>,
+    focus: &mut Option<u64>,
+    open: &mut Option<(usize, u64)>,
+) {
+    let width = ui.available_width();
+    if width >= 405. && !turns.is_empty() {
+        thread::provider(ui, "sparkle", "Agent", "Annotation");
+    }
+    if let Some(r) = &n.location.lines {
+        let origin = if r.base {
+            LineOrigin::Base
+        } else {
+            LineOrigin::Review
+        };
+        if review::saved::anchor(state, origin, r.end).link(ui, r.start, r.end) {
+            *jump = Some(n.location.clone());
+        }
+    } else {
+        ui.strong("Whole file");
+    }
+    if let Some((i, m)) = turns.first() {
+        if ui
+            .link(
+                RichText::new(model(m.model))
+                    .underline()
+                    .color(ui.visuals().text_color()),
+            )
+            .clicked()
+        {
+            *open = Some((*i, m.id));
+        }
+    } else {
+        ui.label(thread::icon_label(
+            ui,
+            "sparkle",
+            "Ask AI",
+            thread::accent(ui),
+        ));
+    }
+    widgets::align_actions(ui, width);
+    let label = if n.editing && turns.is_empty() {
+        "Close draft"
+    } else if n.editing {
+        "Close reply"
+    } else if n.input.draft.is_empty() {
+        "Reply"
+    } else {
+        "Resume draft"
+    };
+    let reply = ui.button(label);
+    if reply.clicked()
+        || reply.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab))
+    {
+        n.editing = !n.editing;
+        n.collapsed = false;
+        if n.editing {
+            *focus = Some(n.key);
+        }
+    }
+    thread::collapse_button(ui, &mut n.collapsed);
+    if kit::icon_button(ui, "x", "Dismiss annotation").clicked() {
+        n.dismissed = true;
+    }
+}

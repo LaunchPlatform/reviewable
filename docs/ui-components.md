@@ -17,7 +17,8 @@ src/ui/command_panel.rs    command panel: files, git diffs, and window commands
 src/ui/nav/                keyboard navigation: NavState reducer, floating navigation map
 src/ui/hover_toolbar.rs    the floating bar over a hovered name
 src/ui/sticky_scope.rs     pinned scope names over the code viewport
-src/ui/explain.rs          Explain panel, ExplainUiState, the change classifiers
+src/ui/context/            shared tabs, toolbar, conversations and local history
+src/ui/explain.rs          Context inspections, ExplainUiState, the change classifiers
 src/ui/call_path.rs        call-path diagram and path rows, CallPathView
 src/ui/review.rs           line annotations and threaded replies
 src/ui/review/thread.rs    shared PR and Storybook thread, line links, avatars and reply controls
@@ -45,7 +46,7 @@ The code view (`src/ui/text_view/`) stays app code. It reads the session directl
 
 The find bar owns its keyboard scope. Enter and Escape go to the bar while its field has focus, or while the pointer is over the bar and no other widget had focus when the frame began. The host does not pass in the ids of other fields.
 
-Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `id_salt`), never from a global `Id`. Two hosts, two stories, or the two Explain panes do not share widget memory. Wrap the call in `ui.push_id(...)` when one window shows a component more than once; Explain does this for each pane's diagram.
+Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `id_salt`), never from a global `Id`. Two hosts, two stories, or the two Context panes do not share widget memory. Wrap the call in `ui.push_id(...)` when one window shows a component more than once; Context does this for each pane's diagram.
 
 ## Components and stories
 
@@ -61,7 +62,7 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | Navigation map (`nav::show`) | `NavMapModel` from `NavState::model` | `NavMapReport` (`NavMapEvent::Key`, rect, hover) | Interactive sandbox; Hunk view; Visual line selection; Selection actions; Branches and commits |
 | Hover toolbar (`hover_toolbar::show`) | `HoverToolbarProps { token, previous, offer }` and an optional Rust signature | `HoverToolbarReport { rect, event: CallPath, References, or Definition }` | Rust type on hover, Above the name, Below the name at the top edge, References only |
 | Sticky scopes (`sticky_scope::show`) | `StickyScopeProps { viewport, lines, text_inset, row_height, avoid, edge, column_left }` | `StickyScopeReport { rect, event: Activate { index } }` | Three innermost scopes |
-| Explain (`explain::show`) | `ExplainUiState`, `ExplainProps`, `ExplainRepo` | `ExplainReport` (`ExplainEvent`s, node hover) | Empty; Single; Stacked; Expanded; With graph; Many definitions |
+| Context inspections (`explain::show`) | `ExplainUiState`, `ExplainProps`, `ExplainRepo` | `ExplainReport` (`ExplainEvent`s, node hover) | Empty; Single; Stacked; Expanded; With graph; Many definitions |
 | Call path (`call_path::show`) | `CallPathProps { view: &CallPathView, editor_symbol }` | `CallPathReport` (`CallPathEvent::{Open, CycleEdge}`, node hover) | One caller; Several paths; Shared edge; Recursive visit; No callers; Scan stopped early |
 | References (`references::show`) | `ReferenceProps { list: &ReferenceList }` | `ReferenceReport` (`ReferenceEvent::{OpenDefinition, OpenSite}`) | Reads and writes; Calls and values |
 | Inline annotation (`review::paint_inline_block`) | `ReviewUi` | Updates the draft and requests direct or pending delivery | Review comment, Ask AI |
@@ -76,9 +77,9 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 
 The storybook lists the groups in that order, top to bottom of the review window.
 
-## Context preview
+## Context
 
-Run `cargo run --features storybook --bin storybook -- --component Context`. These stories use local examples and scripted replies. They do not change the review shell or contact a model.
+Run `cargo run --features storybook --bin storybook -- --component Context`. The application and stories share the tab reducer, header, mode buttons, agent card, model selector and submission controls. These stories use local examples and scripted replies. They do not change the review shell or contact a model.
 
 - **Reference filters** and **Caller navigation** use the existing widgets. Toggle Reads or Writes, or click the arrow from helper to target twice to visit both calls.
 - In **Linked chat**, select Parser and then References. The dot stays on Parser. Submitting the inline reply sends it to Parser. The underlined model name returns to the original Cache lookup conversation. Close a chat and reopen it from History to resume its draft.

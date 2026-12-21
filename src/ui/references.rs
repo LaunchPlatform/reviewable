@@ -636,7 +636,7 @@ fn target() {}
             explain: None,
         });
         let panes = &app.session.as_ref().unwrap().explain;
-        assert!(panes.current_refs.is_none());
+        assert!(panes.current_refs.is_some());
         assert!(panes.current_path.is_some());
     }
 }

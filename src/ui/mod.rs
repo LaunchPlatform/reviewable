@@ -8,6 +8,8 @@ mod appearance;
 mod branch_mark;
 mod branch_picker;
 mod call_path;
+mod context;
+pub use context::History;
 mod cli_install;
 mod command_panel;
 mod commit_graph;
@@ -1458,6 +1460,7 @@ enum PendingMinimapScroll {
 
 #[derive(Default)]
 struct CodeState {
+    agent_blocks: Vec<viewer::LineAttachment>,
     type_hover: Option<type_hover::Pending>,
     split_divider: Option<egui::Rect>,
     split_track: Option<egui::Rect>,

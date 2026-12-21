@@ -1,13 +1,9 @@
-//! Explain panel. Tree-sitter structure only.
-//!
-//! A diff review keeps two inspections. The current commit is the upper pane,
-//! and the structure before the commit is the lower pane. Expand lays those
-//! same inspections out left to right.
-
+//! Context panel. Independent source inspections for both sides of a comparison.
 use super::CursorInfo;
 use super::call_path::CallPathEvent;
 use super::call_path::CallPathProps;
 use super::call_path::CallPathView;
+use super::context::widgets::Tab;
 use super::references::ReferenceEvent;
 use super::references::ReferenceProps;
 use crate::diff::DiffLine;
@@ -69,6 +65,7 @@ pub(super) enum SymbolTone {
 
 #[derive(Default)]
 pub(super) struct ExplainPanes {
+    pub(super) requested: std::cell::Cell<Option<Tab>>,
     /// Current commit.
     pub(super) current: Option<CursorInfo>,
     /// Structure before the commit.
@@ -77,7 +74,7 @@ pub(super) struct ExplainPanes {
     pub(super) current_path: Option<CallPathView>,
     /// Call path for the structure before the commit.
     pub(super) before_path: Option<CallPathView>,
-    /// References for the current commit. Opening this clears `current_path`.
+    /// References for the current commit. Independent of call paths.
     pub(super) current_refs: Option<ReferenceList>,
     /// References for the structure before the commit.
     pub(super) before_refs: Option<ReferenceList>,
@@ -204,12 +201,6 @@ pub(super) enum ColorMode {
     Dark,
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum CallPathPresence {
-    Absent,
-    Present,
-}
-
 pub(super) fn explain_layout(expansion: PanelExpansion) -> ExplainLayout {
     match expansion {
         PanelExpansion::Expanded => ExplainLayout::Vertical,
@@ -266,31 +257,19 @@ pub(super) fn place_explain_focus(
     place_explain_click(panes, pane.unwrap_or(ExplainPane::Current), info);
 }
 
-/// Write one side's call path and clear that side's references. The other side stays.
+/// Explicit inspections select a tab without replacing the other result.
 pub(super) fn place_call_path(panes: &mut ExplainPanes, pane: ExplainPane, path: CallPathView) {
+    panes.requested.set(Some(Tab::Paths));
     match pane {
-        ExplainPane::Current => {
-            panes.current_path = Some(path);
-            panes.current_refs = None;
-        }
-        ExplainPane::Before => {
-            panes.before_path = Some(path);
-            panes.before_refs = None;
-        }
+        ExplainPane::Current => panes.current_path = Some(path),
+        ExplainPane::Before => panes.before_path = Some(path),
     }
 }
-
-/// Write one side's references and clear that side's call path. The other side stays.
 pub(super) fn place_references(panes: &mut ExplainPanes, pane: ExplainPane, list: ReferenceList) {
+    panes.requested.set(Some(Tab::References));
     match pane {
-        ExplainPane::Current => {
-            panes.current_refs = Some(list);
-            panes.current_path = None;
-        }
-        ExplainPane::Before => {
-            panes.before_refs = Some(list);
-            panes.before_path = None;
-        }
+        ExplainPane::Current => panes.current_refs = Some(list),
+        ExplainPane::Before => panes.before_refs = Some(list),
     }
 }
 
@@ -325,13 +304,6 @@ pub(super) fn refs_in(panes: &ExplainPanes, pane: ExplainPane) -> Option<&Refere
         ExplainPane::Current => panes.current_refs.as_ref(),
         ExplainPane::Before => panes.before_refs.as_ref(),
     }
-}
-
-fn inspection_open(panes: &ExplainPanes) -> bool {
-    panes.current_path.is_some()
-        || panes.before_path.is_some()
-        || panes.current_refs.is_some()
-        || panes.before_refs.is_some()
 }
 
 /// Salt for a pane's widgets, so two graphs of the same function can both be clicked.
@@ -394,16 +366,6 @@ fn dragged_stack_ratio(area: egui::Rect, pointer_y: f32, current: f32) -> f32 {
     }
     let wanted = (pointer_y - STACK_GAP * 0.5 - area.top()) / total;
     stacked_upper_height(total, wanted) / total
-}
-
-/// Height of the graph strip inside a pane, leaving room for the structure text.
-fn graph_strip_height(available: f32) -> f32 {
-    let reserve = 120.0;
-    if available <= reserve + 80.0 {
-        (available * 0.62).max(48.0)
-    } else {
-        (available - reserve).max(48.0)
-    }
 }
 
 /// Leave the vertical split and select `info` in the pane the link was drawn in.
@@ -851,13 +813,6 @@ fn pane_title(pane: ExplainPane) -> &'static str {
     }
 }
 
-fn empty_pane(pane: ExplainPane) -> &'static str {
-    match pane {
-        ExplainPane::Current => "Click a line from the current commit.",
-        ExplainPane::Before => "Click a line from before this commit.",
-    }
-}
-
 fn cursor_in(panes: &ExplainPanes, pane: ExplainPane) -> Option<&CursorInfo> {
     match pane {
         ExplainPane::Current => panes.current.as_ref(),
@@ -873,6 +828,10 @@ pub(super) fn show_cursor(
     lines: &[DiffLine],
     events: &mut Vec<ExplainEvent>,
 ) {
+    if cursor.pending_index {
+        ui.weak("Indexing…");
+        return;
+    }
     let tone = symbol_tone(classify_cursor(cursor, file, lines));
     let name_color = symbol_tone_color(ui, tone);
     let mut query = egui::RichText::new(&cursor.query).monospace().strong();
@@ -946,77 +905,37 @@ pub(super) fn show_cursor(
     }
 }
 
-pub(super) fn show_cursor_line(ui: &mut egui::Ui, cursor: &CursorInfo) {
-    let detail = cursor.best.as_ref().map_or_else(
-        || cursor.query.clone(),
-        |best| {
-            format!(
-                "{} {}  {}:{}",
-                best.kind, best.name, best.path, best.start_line
-            )
-        },
-    );
-    ui.label(egui::RichText::new(format!("Under cursor: {detail}")).small());
-}
-
-/// Headings Explain draws for a file that is not a diff. The symbol list is not one of them.
-pub(super) fn explain_section_titles(call_path: CallPathPresence) -> &'static [&'static str] {
-    match call_path {
-        CallPathPresence::Present => &[],
-        CallPathPresence::Absent => &["Under cursor"],
-    }
-}
-
 struct ExplainPaint<'a> {
     panes: &'a ExplainPanes,
-    file: &'a str,
-    lines: &'a [DiffLine],
+    tab: Tab,
     editor_symbol: Option<&'a str>,
 }
-
 fn paint_pane(
     ui: &mut egui::Ui,
     pane: ExplainPane,
     paint: &ExplainPaint<'_>,
     events: &mut Vec<ExplainEvent>,
 ) -> Option<String> {
-    ui.label(egui::RichText::new(pane_title(pane)).strong());
-    let mut node_hover = None;
-    if let Some(path) = call_path_in(paint.panes, pane) {
-        let strip = graph_strip_height(ui.available_height());
-        ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), strip),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                node_hover = show_call_path(ui, path, pane, paint.editor_symbol, events);
-            },
-        );
-    }
-    egui::ScrollArea::vertical()
-        .id_salt(("explain-pane", pane_salt(pane)))
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            if let Some(list) = refs_in(paint.panes, pane) {
-                show_references(ui, list, pane, events);
-                match cursor_in(paint.panes, pane) {
-                    Some(cursor) => show_cursor_line(ui, cursor),
-                    None => {
-                        ui.label(egui::RichText::new("Under cursor").small().weak());
-                    }
-                }
-            } else {
-                match cursor_in(paint.panes, pane) {
-                    Some(cursor) => show_cursor(ui, cursor, pane, paint.file, paint.lines, events),
-                    None => {
-                        ui.label(empty_pane(pane));
-                    }
-                }
-            }
-        });
-    node_hover
+    ui.strong(pane_title(pane));
+    paint_result(ui, pane, paint, events)
 }
-
+fn paint_result(
+    ui: &mut egui::Ui,
+    pane: ExplainPane,
+    paint: &ExplainPaint<'_>,
+    events: &mut Vec<ExplainEvent>,
+) -> Option<String> {
+    if paint.tab == Tab::Paths {
+        if let Some(path) = call_path_in(paint.panes, pane) {
+            return show_call_path(ui, path, pane, paint.editor_symbol, events);
+        }
+    } else if let Some(list) = refs_in(paint.panes, pane) {
+        egui::ScrollArea::vertical()
+            .id_salt(("refs", pane_salt(pane)))
+            .show(ui, |ui| show_references(ui, list, pane, events));
+    }
+    None
+}
 fn paint_paired(
     ui: &mut egui::Ui,
     layout: ExplainLayout,
@@ -1094,44 +1013,16 @@ pub(in crate::ui) fn show(
     state: ExplainUiState,
     props: &ExplainProps<'_>,
 ) -> ExplainReport {
+    super::context::widgets::style(ui);
+    ui.painter()
+        .rect_filled(ui.available_rect_before_wrap(), 0., ui.visuals().panel_fill);
     let mut report = ExplainReport::default();
     egui::Frame::new()
-        .inner_margin(egui::Margin::same(EXPLAIN_PAD))
+        .inner_margin(egui::Margin::symmetric(EXPLAIN_PAD, 7))
         .show(ui, |ui| {
             report.node_hover = show_frame(ui, state, props, &mut report.events);
         });
     report
-}
-
-fn show_header(ui: &mut egui::Ui, expansion: PanelExpansion, events: &mut Vec<ExplainEvent>) {
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Explain").strong());
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if super::kit::icon_button(ui, "x", "Hide")
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
-                events.push(ExplainEvent::Hide);
-            }
-            if matches!(expansion, PanelExpansion::Expanded) {
-                if super::kit::icon_button(ui, "corners-in", "Restore the three columns")
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    events.push(ExplainEvent::Restore);
-                }
-            } else if super::kit::icon_button(
-                ui,
-                "corners-out",
-                "Show before and after side by side",
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-            {
-                events.push(ExplainEvent::Expand);
-            }
-        });
-    });
 }
 
 fn show_frame(
@@ -1141,91 +1032,72 @@ fn show_frame(
     events: &mut Vec<ExplainEvent>,
 ) -> Option<String> {
     ui.set_width(ui.available_width());
-    let expansion = if state.expanded {
-        PanelExpansion::Expanded
-    } else {
-        PanelExpansion::Normal
-    };
-    show_header(ui, expansion, events);
-    let mut node_hover = None;
+    ui.spacing_mut().button_padding = egui::vec2(8., 5.);
+    ui.spacing_mut().item_spacing.y = 5.;
+    let request = props.repo.as_ref().and_then(|r| r.panes.requested.take());
+    let tab = super::context::header(
+        ui,
+        if state.expanded {
+            PanelExpansion::Expanded
+        } else {
+            PanelExpansion::Normal
+        },
+        request,
+        events,
+    );
+    if matches!(tab, Tab::Chat(_)) {
+        return None;
+    }
     let Some(repo) = &props.repo else {
-        ui.label("Open a repository to see structure.");
+        ui.weak("Open a repository to see structure.");
         return None;
     };
     let panes = repo.panes;
-    let has_path = inspection_open(panes);
-    let (file, lines) = repo.diff.unwrap_or(("", &[]));
-    if state.expanded || repo.diff.is_some() {
-        if !has_path && paint_index_status(ui, repo) {
-            ui.separator();
+    let paint = ExplainPaint {
+        panes,
+        tab,
+        editor_symbol: props.editor_symbol,
+    };
+    let has = |pane| {
+        if tab == Tab::Paths {
+            call_path_in(panes, pane).is_some()
+        } else {
+            refs_in(panes, pane).is_some()
         }
-        let layout = explain_layout(expansion);
-        return paint_paired(
+    };
+    match (has(ExplainPane::Current), has(ExplainPane::Before)) {
+        (true, true) => paint_paired(
             ui,
-            layout,
-            &ExplainPaint {
-                panes,
-                file,
-                lines,
-                editor_symbol: props.editor_symbol,
-            },
+            explain_layout(if state.expanded {
+                PanelExpansion::Expanded
+            } else {
+                PanelExpansion::Normal
+            }),
+            &paint,
             state.stack_ratio,
             events,
-        );
-    }
-    let show_current_path = panes.current_path.is_some();
-    let show_refs = panes.current_refs.is_some();
-    egui::ScrollArea::vertical()
-        .id_salt("explain-scroll")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            if !has_path && paint_index_status(ui, repo) {
-                ui.separator();
-            }
-            if let Some(list) = &panes.current_refs {
-                show_references(ui, list, ExplainPane::Current, events);
-                match &panes.current {
-                    Some(cursor) => show_cursor_line(ui, cursor),
-                    None => {
-                        ui.label(egui::RichText::new("Under cursor").small().weak());
-                    }
-                }
-            }
-            if let Some(path) = &panes.current_path {
-                node_hover =
-                    show_call_path(ui, path, ExplainPane::Current, props.editor_symbol, events);
-                match &panes.current {
-                    Some(cursor) => show_cursor_line(ui, cursor),
-                    None => {
-                        ui.label(egui::RichText::new("Under cursor").small().weak());
-                    }
-                }
-            }
-            let presence = if show_current_path || show_refs {
-                CallPathPresence::Present
+        ),
+        (true, false) => paint_result(ui, ExplainPane::Current, &paint, events),
+        (false, true) => paint_pane(ui, ExplainPane::Before, &paint, events),
+        _ => {
+            paint_index_status(ui, repo);
+            ui.weak(if tab == Tab::Paths {
+                "Choose Call path to here on a function."
             } else {
-                CallPathPresence::Absent
-            };
-            for title in explain_section_titles(presence) {
-                ui.label(egui::RichText::new(*title).strong());
-                if *title == "Under cursor" {
-                    match &panes.current {
-                        None => {
-                            ui.label(super::shortcut::CommandKey::current(ui.ctx()).hold_to_jump());
-                        }
-                        Some(cursor) if cursor.pending_index => {
-                            ui.label("Indexing…");
-                        }
-                        Some(cursor) => {
-                            show_cursor(ui, cursor, ExplainPane::Current, file, lines, events);
-                        }
-                    }
+                "Choose References on a symbol."
+            })
+            .on_hover_text(super::shortcut::CommandKey::current(ui.ctx()).hold_to_jump());
+            let (file, lines) = repo.diff.unwrap_or(("", &[]));
+            for pane in [ExplainPane::Current, ExplainPane::Before] {
+                if let Some(cursor) = cursor_in(panes, pane) {
+                    ui.separator();
+                    show_cursor(ui, cursor, pane, file, lines, events);
                 }
             }
-        });
-    node_hover
+            None
+        }
+    }
 }
-
 fn paint_index_status(ui: &mut egui::Ui, repo: &ExplainRepo<'_>) -> bool {
     let partial = |index: &SymbolIndex| index.truncated || index.files_skipped > 0;
     let message = if !repo.index_ready {
@@ -1251,7 +1123,7 @@ fn paint_index_status(ui: &mut egui::Ui, repo: &ExplainRepo<'_>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::CallPathPresence;
+
     use super::ColorMode;
     use super::ExplainLayout;
     use super::ExplainPane;
@@ -1276,14 +1148,6 @@ mod tests {
     use crate::ui::fixtures::cursor_named;
     use crate::ui::fixtures::cursor_symbol;
     use crate::ui::fixtures::symbol;
-
-    #[test]
-    fn explain_has_no_symbols_in_this_file_section() {
-        for presence in [CallPathPresence::Absent, CallPathPresence::Present] {
-            let titles = super::explain_section_titles(presence);
-            assert!(titles.iter().all(|title| *title != "Symbols in this file"));
-        }
-    }
 
     #[test]
     fn current_click_fills_the_upper_pane_and_before_click_fills_the_lower() {
@@ -1672,8 +1536,7 @@ mod tests {
             area = ui.available_rect_before_wrap();
             let paint = super::ExplainPaint {
                 panes: &panes,
-                file: "",
-                lines: &[],
+                tab: super::Tab::Paths,
                 editor_symbol: None,
             };
             let mut events = Vec::new();

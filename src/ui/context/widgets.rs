@@ -1,0 +1,282 @@
+use crate::ui::{
+    DiffMode,
+    explain::ExplainEvent,
+    kit,
+    review::thread::{accent, green, icon_label},
+};
+use egui::{Align, Frame, Layout, RichText, ScrollArea, Stroke, Ui, vec2};
+#[derive(Clone, Copy, PartialEq, Debug, serde::Deserialize, serde::Serialize, Default)]
+pub(in crate::ui) enum Tab {
+    #[default]
+    Paths,
+    References,
+    Chat(usize),
+}
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub(in crate::ui) struct Chat<I, M> {
+    pub(in crate::ui) title: String,
+    pub(in crate::ui) open: bool,
+    pub(in crate::ui) input: I,
+    pub(in crate::ui) messages: Vec<M>,
+}
+impl<I: Default, M> Chat<I, M> {
+    pub(in crate::ui) fn new(title: String) -> Self {
+        Self {
+            title,
+            open: true,
+            input: I::default(),
+            messages: Vec::new(),
+        }
+    }
+}
+
+// Indices remain stable when tabs close. History reopens the original session.
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub(in crate::ui) struct Sessions<I, M> {
+    pub(in crate::ui) chats: Vec<Chat<I, M>>,
+    pub(in crate::ui) selected: Tab,
+    pub(in crate::ui) active: Option<usize>,
+}
+impl<I: Default, M> Sessions<I, M> {
+    pub(in crate::ui) fn select(&mut self, tab: Tab) {
+        self.selected = tab;
+        if let Tab::Chat(i) = tab {
+            self.active = Some(i);
+            self.chats[i].open = true;
+        }
+    }
+
+    pub(in crate::ui) fn create(&mut self) -> usize {
+        let i = self.chats.len();
+        self.chats.push(Chat::new(format!("Chat {}", i + 1)));
+        self.select(Tab::Chat(i));
+        i
+    }
+
+    pub(in crate::ui) fn close(&mut self, i: usize) {
+        self.chats[i].open = false;
+        if self.active == Some(i) {
+            self.active = self.chats.iter().rposition(|c| c.open);
+        }
+        if self.selected == Tab::Chat(i) {
+            self.selected = self.active.map_or(Tab::References, Tab::Chat);
+        }
+    }
+
+    pub(in crate::ui) fn submit(&mut self, message: M) {
+        let i = self.active.unwrap_or_else(|| self.create());
+        self.chats[i].messages.push(message);
+        self.select(Tab::Chat(i));
+    }
+}
+
+pub(in crate::ui) fn bubble(ui: &mut Ui, question: &str) {
+    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+        Frame::new()
+            .inner_margin(12)
+            .corner_radius(10)
+            .fill(ui.visuals().widgets.inactive.bg_fill)
+            .show(ui, |ui| {
+                ui.add(egui::Label::new(question).wrap());
+            });
+    });
+}
+
+impl<I: Default, M> Sessions<I, M> {
+    pub(in crate::ui) fn header(
+        &mut self,
+        ui: &mut Ui,
+        expansion: crate::ui::explain::PanelExpansion,
+    ) -> Option<ExplainEvent> {
+        let mut event = None;
+        ui.horizontal(|ui| {
+            ui.set_height(31.);
+            ui.label(RichText::new("Context").strong().size(16.));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if kit::icon_button(ui, "x", "Hide context").clicked() {
+                    event = Some(ExplainEvent::Hide);
+                }
+
+                let (icon, hint) =
+                    if matches!(expansion, crate::ui::explain::PanelExpansion::Expanded) {
+                        ("corners-in", "Restore split view")
+                    } else {
+                        ("corners-out", "Expand context")
+                    };
+                if kit::icon_button(ui, icon, hint).clicked() {
+                    event = Some(
+                        if matches!(expansion, crate::ui::explain::PanelExpansion::Expanded) {
+                            ExplainEvent::Restore
+                        } else {
+                            ExplainEvent::Expand
+                        },
+                    );
+                }
+                ui.menu_button("History", |ui| {
+                    for i in (0..self.chats.len()).rev() {
+                        if ui.button(&self.chats[i].title).clicked() {
+                            self.select(Tab::Chat(i));
+                            ui.close();
+                        }
+                    }
+                });
+            });
+        });
+        ui.separator();
+        self.tabs(ui);
+        ui.separator();
+        ui.add_space(18.);
+        event
+    }
+    fn tabs(&mut self, ui: &mut Ui) {
+        let narrow = ui.available_width() < 450.;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = if narrow { 6. } else { 14. };
+            for (tab, title) in [
+                (Tab::Paths, if narrow { "Paths" } else { "Call paths" }),
+                (Tab::References, if narrow { "Refs" } else { "References" }),
+            ] {
+                if self.tab_button(ui, title, tab).clicked() {
+                    self.select(tab);
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let created = kit::icon_button(ui, "plus", "New chat").clicked();
+                if created {
+                    self.create();
+                }
+                let previous = ui.make_persistent_id("last-active-chat");
+                let changed = ui.data_mut(|d| {
+                    std::mem::replace(
+                        d.get_temp_mut_or_default::<Option<usize>>(previous),
+                        self.active,
+                    )
+                }) != self.active;
+                let width = ui.available_width();
+                ui.allocate_ui_with_layout(
+                    vec2(width, 36.),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ScrollArea::horizontal()
+                            .id_salt("chats")
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.;
+                                for i in 0..self.chats.len() {
+                                    if !self.chats[i].open {
+                                        continue;
+                                    }
+                                    let r = self.tab_button(ui, &self.chats[i].title, Tab::Chat(i));
+                                    if r.clicked() {
+                                        self.select(Tab::Chat(i));
+                                    }
+                                    let close = ui
+                                        .add(egui::Button::new("×").frame(false))
+                                        .on_hover_text("Close chat");
+                                    if (created || changed) && self.active == Some(i) {
+                                        close.scroll_to_me(None);
+                                    }
+                                    if close.clicked() {
+                                        self.close(i);
+                                    }
+                                    ui.add_space(8.);
+                                }
+                            });
+                    },
+                );
+            });
+        });
+    }
+    fn tab_button(&self, ui: &mut Ui, title: &str, tab: Tab) -> egui::Response {
+        let selected = self.selected == tab;
+        let active = matches!(tab,Tab::Chat(i) if self.active==Some(i));
+        let title = if selected {
+            RichText::new(title).size(14.).strong()
+        } else {
+            RichText::new(title).size(14.)
+        };
+        let button = egui::Button::new(title)
+            .frame(false)
+            .min_size(vec2(0., 34.));
+        if active {
+            let (rect, _) = ui.allocate_exact_size(vec2(9., 10.), egui::Sense::hover());
+            ui.painter().circle_filled(rect.center(), 4., green(ui));
+        }
+        let response = ui.add(button);
+        if selected {
+            ui.painter().hline(
+                response.rect.x_range(),
+                response.rect.bottom(),
+                Stroke::new(2., accent(ui)),
+            );
+        }
+        response
+    }
+}
+pub(in crate::ui) fn buttons(ui: &mut Ui, mut mode: Option<&mut DiffMode>) -> bool {
+    let mut ask = false;
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 4.;
+        ui.spacing_mut().button_padding.x = 6.;
+        if ui
+            .button(icon_label(ui, "sparkle", "Ask AI", accent(ui)))
+            .clicked()
+        {
+            ask = true;
+        }
+        let Some(current) = mode.take() else {
+            return;
+        };
+        for mode in [DiffMode::Split, DiffMode::Unified] {
+            let split = mode == DiffMode::Split;
+            let selected = *current == mode;
+            let button = egui::Button::new(mode.button_label(ui))
+                .frame(selected)
+                .min_size(vec2(if split { 66. } else { 84. }, 30.));
+            let response = ui.add(button);
+            if response.clicked() {
+                *current = mode;
+            }
+            if selected {
+                ui.painter().hline(
+                    response.rect.shrink(3.).x_range(),
+                    response.rect.bottom() - 1.,
+                    Stroke::new(2., accent(ui)),
+                );
+            }
+        }
+    });
+    ask
+}
+
+pub(in crate::ui) fn style(ui: &mut Ui) {
+    ui.spacing_mut().button_padding = vec2(8., 5.);
+    ui.spacing_mut().item_spacing.y = 5.;
+    ui.style_mut()
+        .text_styles
+        .insert(egui::TextStyle::Body, egui::FontId::proportional(14.));
+    ui.style_mut()
+        .text_styles
+        .insert(egui::TextStyle::Button, egui::FontId::proportional(14.));
+    if ui.visuals().dark_mode {
+        let v = ui.visuals_mut();
+        v.panel_fill = egui::Color32::from_rgb(17, 20, 25);
+        v.window_fill = egui::Color32::from_rgb(22, 26, 32);
+        v.widgets.inactive.bg_fill = egui::Color32::from_rgb(37, 51, 68);
+        v.override_text_color = Some(egui::Color32::from_rgb(220, 225, 233));
+    }
+}
+
+pub(in crate::ui) fn agent_frame(ui: &Ui) -> Frame {
+    let inset = if ui.available_width() > 550. { 36 } else { 0 };
+    crate::ui::review::thread::card(ui)
+        .outer_margin(egui::Margin {
+            left: inset,
+            ..egui::Margin::ZERO
+        })
+        .stroke(Stroke::new(1., green(ui).gamma_multiply(0.5)))
+}
+pub(in crate::ui) fn align_actions(ui: &mut Ui, width: f32) {
+    let reserve = if width < 600. { 0. } else { 205. };
+    ui.add_space((ui.available_rect_before_wrap().width() - reserve).max(0.));
+}

@@ -72,16 +72,29 @@ fn run_gui(path: Option<String>) -> ExitCode {
         viewport,
         ..Default::default()
     };
+    let mut history = reviewable::ui::History::start()
+        .inspect_err(|_| {
+            write_stderr("Context history unavailable. Chats will only last until exit.");
+        })
+        .ok();
+    let mut context = None;
     let result = eframe::run_native(
         "Reviewable",
         native_options,
-        Box::new(move |cc| {
+        Box::new(|cc| {
+            if let Some(store) = &mut history {
+                store.install(&cc.egui_ctx);
+                context = Some(cc.egui_ctx.clone());
+            }
             Ok(Box::new(reviewable::ui::ReviewApp::new_with_context(
                 path,
                 cc.egui_ctx.clone(),
             )))
         }),
     );
+    if let (Some(store), Some(ctx)) = (history, context) {
+        store.finish(&ctx);
+    }
     reviewable::wait_for_pr_cleanup();
     match result {
         Ok(()) => ExitCode::SUCCESS,
