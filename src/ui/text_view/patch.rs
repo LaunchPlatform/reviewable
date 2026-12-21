@@ -249,13 +249,7 @@ impl PatchState {
         let input = self.patch_scroll_input(ui, scroll);
         let mut cmds = Vec::new();
         let drag = self.pointer(ui);
-        // Keep read-only browsing separate from drafts in the writable diff.
-        let book_base = if self.chrome == CenterChrome::ReviewFile {
-            head
-        } else {
-            base
-        };
-        let key = (self.pull, book_base.to_owned(), head.to_owned());
+        let key = (self.pull, base.to_owned(), head.to_owned());
         self.active_book = Some(key.clone());
         let book = self.books.entry(key).or_default();
         let visual = book.select_navigation(
@@ -537,10 +531,6 @@ impl PatchState {
         };
         let row = crate::idx(line.checked_sub(1)?);
         super::scroll::hunk_near_row(&cache.hunk_marks, DiffMode::Unified, row)
-    }
-
-    pub(in crate::ui) fn take_open_diff(&mut self) -> Option<u32> {
-        self.code.open_review_diff.take()
     }
 
     pub(in crate::ui) fn file_mode(&mut self) {

@@ -109,7 +109,7 @@ A file visit records its repository, PR, comparison and path. For example, `revi
 
 The pull request icon and number identify review tabs. A dot marks every tab in the active PR. Hover over a tab for the title, branch, revision and full path.
 
-Following a definition from a diff keeps the comparison open when the destination changed. Unchanged destinations open as read-only files at the reviewed revision. While browsing files, green bars mark additions and red gutter marks show deletions. The minimap shows where changes are concentrated. Choose **Open diff** to compare the visible lines, then use **Back** to return to the file.
+Files, search results and symbol jumps open the diff whenever the destination changed in the active PR or commit comparison. Unchanged files open read-only at the reviewed revision. Following a link from an unchanged file back to a changed file returns you to the diff.
 
 ### Diagnosing review loading
 

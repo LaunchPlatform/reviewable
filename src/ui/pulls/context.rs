@@ -21,7 +21,6 @@ pub(super) struct Context {
 pub(super) struct Browser {
     pub target: Option<crate::shell::PullFile>,
     pub center: Option<Center>,
-    pub comparison: Option<(String, Option<String>)>,
     pub error: Option<&'static str>,
     worker: Option<Worker<Option<Center>>>,
 }
@@ -153,6 +152,7 @@ impl State {
         self.visit.pending = None;
         self.viewer.get_mut().clear_document();
         self.visit.changed = true;
+        self.restore_file();
     }
 
     fn poll_browser(&mut self, ctx: &egui::Context) {
@@ -167,17 +167,6 @@ impl State {
                 return;
             };
             let path = target.path.clone();
-            let comparison = self.change_index(&path).and_then(|i| {
-                let changes = self.changes()?;
-                Some((
-                    changes.revisions.clone(),
-                    changes.files[i].clone(),
-                    changes.patches.get(i).cloned(),
-                ))
-            });
-            self.browser.comparison = comparison
-                .as_ref()
-                .map(|(rev, file, _)| (rev.base.clone(), file.old_path.clone()));
             let retention = if self.approved_once {
                 crate::git::review::Retention::Session
             } else {
@@ -188,31 +177,6 @@ impl State {
                 ctx.clone(),
                 move |cancel| {
                     let text = tree.sources.get(&path)?;
-                    // Unified rows already project the comparison onto the head.
-                    // Reuse them for file gutters without inserting deleted lines.
-                    if let Some((revisions, file, cached)) = comparison {
-                        let document =
-                            cached
-                                .filter(|c| matches!(c, Center::Diff { .. }))
-                                .or_else(|| {
-                                    super::document::document(revisions, &file, cancel)
-                                        .ok()
-                                        .map(|d| d.0)
-                                });
-                        if let Some(Center::Diff { parsed, .. }) = &document
-                            && parsed
-                                .sources
-                                .as_ref()
-                                .and_then(|s| s.new.as_ref())
-                                .is_some_and(|b| &b.text == text)
-                            && !parsed.lines.is_empty()
-                        {
-                            return document;
-                        }
-                        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                            return None;
-                        }
-                    }
                     let diff = crate::git::full_file_diff(Some(text), Some(text)).ok()?;
                     if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                         return None;
@@ -247,18 +211,11 @@ mod tests {
     use super::*;
     use crate::ui::pulls::{Event, NavKey};
     fn ready() -> State {
-        fixture().0
-    }
-
-    fn fixture() -> (State, crate::test_support::TempDir) {
         use crate::test_support::{TempDir, git};
         let root = TempDir::with_files(
             "review-context",
             &[
-                (
-                    "src/helper.rs",
-                    "pub fn remote_only() {}\nfn obsolete() {}\n",
-                ),
+                ("src/helper.rs", "pub fn remote_only() {}\n"),
                 (
                     "src/main.rs",
                     "mod helper;\nfn main(){ helper::remote_only(); }\n",
@@ -268,17 +225,9 @@ mod tests {
         git(&root, &["init"]);
         git(&root, &["add", "."]);
         git(&root, &["commit", "-m", "sources"]);
-        let base = crate::git::commit_id(&root, "HEAD").unwrap();
-        std::fs::write(
-            root.join("src/helper.rs"),
-            "pub fn remote_only() {}\nfn predict_row() {}\n",
-        )
-        .unwrap();
-        git(&root, &["commit", "-am", "add prediction"]);
         let mut state = State::sample();
         state.list[0].head = crate::git::commit_id(&root, "HEAD").unwrap();
         let rev = &mut Arc::make_mut(&mut state.details.as_mut().unwrap().changes).revisions;
-        rev.base = base;
         rev.head.clone_from(&state.list[0].head);
         rev.store = Some(Arc::new(
             crate::git::review::Store::open(&root, crate::git::review::Retention::Persistent)
@@ -293,86 +242,11 @@ mod tests {
                 crate::analysis::TrustChoice::Syntax,
             );
             if state.context.index.is_some() {
-                return (state, root);
+                return state;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("missing review sources: {:?}", state.context.error)
-    }
-
-    #[test]
-    fn pr_context_browsing_keeps_new_lines_marked() {
-        let (mut state, _root) = fixture();
-        let changes = Arc::make_mut(&mut state.details.as_mut().unwrap().changes);
-        changes.files[0].path = "src/helper.rs".into();
-        changes.patches[0] = Center::None;
-        state.browse(crate::shell::PullFile {
-            path: "src/helper.rs".into(),
-            line: 2,
-            span: None,
-        });
-        let ctx = egui::Context::default();
-        for _ in 0..400 {
-            state.poll_browser(&ctx);
-            if state.review_document().is_some() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        let Some(Center::Diff { cache, .. }) = state.review_document() else {
-            panic!("missing file")
-        };
-        assert_eq!(cache.unified.rows[1].text, "fn predict_row() {}");
-        assert_eq!(cache.unified.rows[1].kind, crate::diff::LineKind::Added);
-        assert_eq!(cache.unified.rows[0].kind, crate::diff::LineKind::Context);
-        assert_eq!(cache.unified.marks.len(), 1);
-        assert_eq!(cache.unified.rows.len(), 2);
-        assert_eq!(
-            crate::shell::tab_label(&state.snapshot().unwrap()),
-            "#248 · helper.rs"
-        );
-        crate::ui::kit::install_fonts(&ctx);
-        state.viewer.get_mut().split = true;
-        let frame = |events| {
-            ctx.run_ui(
-                egui::RawInput {
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    super::super::view::page(ui, &state);
-                },
-            )
-        };
-        let out = frame(vec![]);
-        let pos = out
-            .shapes
-            .iter()
-            .find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text().contains("Open diff") => {
-                    Some(t.pos + t.galley.size() * 0.5)
-                }
-                _ => None,
-            })
-            .expect("open diff action");
-        out.drop_without_applying_deltas();
-        let click = |pressed| egui::Event::PointerButton {
-            pos,
-            pressed,
-            button: egui::PointerButton::Primary,
-            modifiers: egui::Modifiers::NONE,
-        };
-        frame(vec![
-            egui::Event::PointerMoved(pos),
-            click(true),
-            click(false),
-        ])
-        .drop_without_applying_deltas();
-        let dest = state.take_destination().expect("diff destination");
-        assert!(dest.address.ends_with("/files/src/helper.rs"));
-        assert_eq!(dest.line, 2);
-        assert!(dest.split);
-        assert!(dest.pull.unwrap().file.is_none());
     }
 
     #[test]

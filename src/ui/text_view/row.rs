@@ -295,11 +295,7 @@ fn paint_span_visuals(
 ) {
     let shade = crate::ui::appearance::Shade::current(ui);
     let (bg, fg) = line_colors(span.kind, shade);
-    if env.chrome == super::CenterChrome::ReviewFile && span.kind == Some(LineKind::Added) {
-        let mut bar = ctx.span_rect;
-        bar.set_width(3.);
-        painter.rect_filled(bar, 0., egui::Color32::from_rgb(46, 170, 92));
-    } else if bg != egui::Color32::TRANSPARENT {
+    if bg != egui::Color32::TRANSPARENT {
         painter.rect_filled(ctx.span_rect, 0.0, bg);
     }
     if env.nav_hunk.is_none()

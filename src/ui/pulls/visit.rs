@@ -32,6 +32,13 @@ impl State {
         if let Some(dest) = &self.visit.pending {
             return Some(dest.clone());
         }
+        // Search and history can select a diff before the viewer consumes the jump.
+        let viewer = self.viewer.borrow();
+        if let (Some(i), Some(pane), Some((line, span))) =
+            (self.file, viewer.initial_pane, viewer.initial_line)
+        {
+            return self.diff_at(i, pane, line, span);
+        }
         self.snapshot_at(self.file, self.browser.target.clone())
     }
 
@@ -130,15 +137,6 @@ impl State {
     }
 
     pub(in crate::ui) fn take_destination(&mut self) -> Option<ViewSnapshot> {
-        if let Some(line) = self.viewer.get_mut().take_open_diff() {
-            let file = self.browser.target.as_ref()?;
-            return self.diff_at(
-                self.change_index(&file.path)?,
-                ExplainPane::Current,
-                line,
-                None,
-            );
-        }
         let file = self.viewer.get_mut().destination.take()?;
         self.jump_view(ExplainPane::Current, file)
     }
@@ -167,9 +165,7 @@ impl State {
         } else {
             self.change_index(&file.path)
         };
-        if self.browser.target.is_none()
-            && let Some(i) = changed
-        {
+        if let Some(i) = changed {
             return self.diff_at(i, pane, file.line, file.span);
         }
         self.snapshot_at(None, Some(file))
@@ -276,17 +272,26 @@ impl State {
         if self.changes().is_none() || (self.commit.is_some() && self.worker.is_some()) {
             return;
         }
-        let Some(view) = self.visit.pending.take() else {
-            return;
-        };
-        let Some(i) = self
-            .changes()
-            .and_then(|c| c.files.iter().position(|f| f.path == view.path))
-        else {
-            self.file = None;
-            self.hunk = None;
-            self.visit.changed = true;
-            return;
+        let (i, view) = if let Some(view) = self.visit.pending.take() {
+            let Some(i) = self.change_index(&view.path) else {
+                self.file = None;
+                self.hunk = None;
+                self.visit.changed = true;
+                return;
+            };
+            (i, view)
+        } else {
+            // Files, search and restored tree visits may arrive before the comparison.
+            let Some(file) = &self.browser.target else {
+                return;
+            };
+            let Some(i) = self.change_index(&file.path) else {
+                return;
+            };
+            let Some(view) = self.diff_at(i, ExplainPane::Current, file.line, file.span) else {
+                return;
+            };
+            (i, view)
         };
         self.select_file(i);
         if let Some(side) = view.highlight_side
@@ -468,4 +473,63 @@ fn pr_context_cross_file_jump_stays_in_diff() {
     assert_eq!(app.tabs.active().view.hunk_index, Some(1));
     app.apply(Cmd::Back);
     assert_eq!(app.tabs.active().view.path, "src/nav.rs");
+}
+
+#[test]
+fn prefer_diff_after_unchanged_file_and_for_search() {
+    use crate::shell::PullFile;
+    let mut s = State::sample();
+    s.select_file(0);
+    let plain = PullFile {
+        path: "helper.rs".into(),
+        line: 1,
+        span: None,
+    };
+    s.browse(plain.clone());
+    assert_eq!(s.snapshot().unwrap().pull.unwrap().file, Some(plain));
+    let hit = PullFile {
+        path: "src/diff.rs".into(),
+        line: 3,
+        span: Some((0, 4)),
+    };
+    s.viewer.get_mut().destination = Some(hit.clone());
+    let dest = s.take_destination().unwrap();
+    assert!(
+        dest.address.ends_with("/files/src/diff.rs"),
+        "{}",
+        dest.address
+    );
+    s.viewer.get_mut().definition_tab = Some((ExplainPane::Current, hit.clone()));
+    assert_eq!(s.take_definition_tab().unwrap(), dest);
+    s.handle(
+        Event::Browse(hit, true),
+        &egui::Context::default(),
+        std::path::Path::new("."),
+    );
+    assert_eq!(s.file, Some(1));
+    let view = s.snapshot().unwrap();
+    assert_eq!(view.line, 3);
+    assert_eq!(view.pull.unwrap().diff_span, Some((0, 4)));
+    assert_eq!(s.viewer.get_mut().initial_line, Some((3, Some((0, 4)))));
+}
+
+#[test]
+fn prefer_diff_for_files_and_late_comparison() {
+    let mut s = State::sample();
+    let file = crate::shell::PullFile {
+        path: "src/nav.rs".into(),
+        line: 0,
+        span: None,
+    };
+    s.browse(file.clone());
+    assert_eq!(s.file, Some(0));
+    assert!(s.browser.target.is_none());
+    let details = s.details.take();
+    s.browse(file);
+    assert!(s.browser.target.is_some());
+    s.details = details;
+    s.restore_file();
+    assert_eq!(s.file, Some(0));
+    assert!(s.browser.target.is_none());
+    assert!(s.snapshot().unwrap().address.ends_with("/files/src/nav.rs"));
 }

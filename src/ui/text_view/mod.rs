@@ -254,44 +254,11 @@ fn paint_center_header(
     center: &Center,
     mode: &mut DiffMode,
     chrome: CenterChrome,
-    code: &mut CodeState,
 ) {
     ui.horizontal_wrapped(|ui| match center {
-        Center::Diff { path, cache, .. } if chrome == CenterChrome::ReviewFile => {
+        Center::Diff { path, .. } if chrome == CenterChrome::ReviewFile => {
             ui.monospace(path);
             ui.label("Read only");
-            if !cache.hunk_marks.is_empty() {
-                let label = crate::ui::kit::phosphor_icon("git-diff").map_or_else(
-                    || egui::WidgetText::from("Open diff"),
-                    |(glyph, font)| {
-                        crate::ui::kit::icon_label(
-                            ui,
-                            glyph,
-                            font,
-                            egui::Color32::PLACEHOLDER,
-                            "Open diff",
-                        )
-                        .into()
-                    },
-                );
-                if ui
-                    .button(label)
-                    .on_hover_text("Open the comparison at the visible lines")
-                    .clicked()
-                {
-                    let row = code
-                        .visible_rows()
-                        .and_then(|rows| rows.min_by(|a, b| a.0.total_cmp(&b.0)))
-                        .map_or(0, |(_, row)| row);
-                    code.open_review_diff = cache
-                        .unified
-                        .rows
-                        .get(row)
-                        .and_then(|r| r.new_no)
-                        .or(Some(1));
-                    ui.ctx().request_repaint();
-                }
-            }
         }
         Center::Diff { path, fallback, .. } => {
             ui.monospace(path);
@@ -465,15 +432,15 @@ fn paint_document(
     *review.edit_id = None;
     *deletion_popup = None;
     search.find_frame = None;
+    clear_row_geometry(code);
     // The header can switch Unified / Split before this column returns.
     // Keep this frame on the layout already on screen. Later frames open the
     // left pane, or close it, while the scroll lands on the same row.
     let paint_mode = code.begin_layout(ui.ctx(), *view.mode);
     let reveal = code.split_reveal.shown();
     if chrome != CenterChrome::Code {
-        paint_center_header(ui, center, view.mode, chrome, code);
+        paint_center_header(ui, center, view.mode, chrome);
     }
-    clear_row_geometry(code);
     reset_code_for_view(code, document_key(center, paint_mode), open_deletion);
     let (active_hunk_line, hunk_flash) = code.prepare_minimap(ui, center, highlights, paint_mode);
     let zen_line = view.zen_line.filter(|_| {
