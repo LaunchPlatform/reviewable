@@ -57,6 +57,7 @@ pub(in crate::ui) enum ReviewAccess {
 
 #[derive(Default)]
 pub(in crate::ui) struct PatchState {
+    pub(in crate::ui) initial_comment: Option<String>,
     pub(in crate::ui) initial_line: Option<(u32, Option<(usize, usize)>)>,
     pub(in crate::ui) initial_pane: Option<ExplainPane>,
     pub(in crate::ui) definition_tab: Option<(ExplainPane, crate::shell::PullFile)>,
@@ -264,6 +265,7 @@ impl PatchState {
         let key = (self.pull, base.to_owned(), head.to_owned());
         self.active_book = Some(key.clone());
         let book = self.books.entry(key).or_default();
+        book.reveal_comment(path, self.initial_comment.take().as_deref());
         let visual = book.select_navigation(
             &mut self.nav,
             &mut self.compose_selection,

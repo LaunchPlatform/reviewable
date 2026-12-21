@@ -1032,3 +1032,50 @@ fn review_diagnostics_keep_coordinates_and_omit_draft_text() {
         true
     );
 }
+
+#[test]
+fn review_link_keeps_the_one_time_grant_and_summary() {
+    let mut state = State::review_sample();
+    state.list[0].trusted = false;
+    state.approved_once = true;
+    let ctx = egui::Context::default();
+    let root = std::path::Path::new(".");
+    state.handle(Event::Summary("Unsent feedback".into()), &ctx, root);
+    state.handle(Event::File(0), &ctx, root);
+    state.handle(Event::OpenReview(0, false), &ctx, root);
+    assert!(state.pending_review.is_none(), "repeated the author prompt");
+    assert_eq!(state.details.unwrap().review.summary, "Unsent feedback");
+}
+
+#[test]
+fn review_link_includes_file_comments_and_counts_pending_replies_once() {
+    let mut batch = pending();
+    batch["comments"]["nodes"][0] = json!({"id":"reply","path":"src/nav.rs","body":"agree","replyTo":{"id":"root"},"subjectType":"FILE"});
+    let mut data = snapshot(&[batch]);
+    data["data"]["repository"]["pullRequest"]["reviewThreads"] = json!({"nodes":[{
+        "id":"thread","path":"src/nav.rs","subjectType":"FILE","line":null,
+        "comments":{"nodes":[{"id":"root","body":"Whole file","state":"SUBMITTED"},
+            {"id":"reply","body":"agree","state":"PENDING"}]}
+    }]});
+    let (api, _) = fixture(vec![data]);
+    let mut state = State::sample();
+    state.repo = "org/main".into();
+    state.list[0].head = "head".into();
+    state.list[0].base_oid = "base".into();
+    state.repositories = Some(Arc::new(api));
+    let ctx = egui::Context::default();
+    state.handle(Event::Open(0), &ctx, std::path::Path::new("."));
+    for _ in 0..200 {
+        state.poll_review(&ctx, &[]);
+        if state.worker.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let d = state.details.unwrap();
+    assert_eq!(d.review.comments.len(), 1);
+    assert_eq!(d.comment_index.counts.get("src/nav.rs"), Some(&2));
+    assert_eq!(d.comment_index.submitted.len(), 1);
+    assert_eq!(d.comment_index.submitted[0].0.line, 0);
+    assert_eq!(d.comment_index.pending["reply"].file, 0);
+}

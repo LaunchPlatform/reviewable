@@ -1426,10 +1426,18 @@ impl State {
             Event::Refresh => self.refresh_list(ctx, root),
             Event::Expand(n) => self.toggle_commits(n),
             Event::ReviewComment(view, _) => {
+                self.viewer.get_mut().split = view.split;
                 self.visit.pending = Some(*view);
                 self.restore_file();
             }
             Event::Open(i) | Event::OpenTab(i) => self.open_pull(i, Tab::Overview, ctx),
+            Event::OpenReview(i, false)
+                if self.selected == Some(i)
+                    && self.details.is_some()
+                    && self.pending_review.is_none() =>
+            {
+                self.switch_view(Tab::Review, ctx);
+            }
             Event::OpenReview(i, _) => self.open_pull(i, Tab::Review, ctx),
             Event::Commit(index, i, click) => {
                 if let Some(selection) = self.pick(index, i, click) {
@@ -1711,18 +1719,17 @@ impl State {
                     body: body.into(),
                     outdated: false,
                 });
-                let mut draft = crate::shell::ReviewDraft::from_lines(
-                    path,
-                    line,
-                    line,
-                    1,
-                    crate::shell::LineOrigin::Review,
-                );
-                draft.body = body.into();
-                inline.push((path.into(), draft.pending()));
+                inline.push(serde_json::json!({
+                    "id":path,"path":path,"line":line,"diffSide":"RIGHT",
+                    "comments":{"nodes":[{"id":path,"state":"PENDING","body":body}]}
+                }));
             }
-            d.set_inline(inline);
             d.review.sample_permissions();
+            d.load_comments(
+                &serde_json::json!({"reviewThreads":{"nodes":inline}}),
+                "acme/reviewable",
+                &std::sync::atomic::AtomicBool::default(),
+            );
         }
         state.install_threads();
         state
@@ -1802,7 +1809,10 @@ impl State {
                     created: jiff::Timestamp::now() - std::time::Duration::from_secs(7200),
                     url: "https://github.com/acme/reviewable/pull/248".into(),
                 }),
-                comment_index: reviews::CommentIndex { counts: [("src/nav.rs".into(), 2)].into(), ..Default::default() },
+                comment_index: reviews::CommentIndex {
+                    counts: [("src/nav.rs".into(), 2)].into(),
+                    ..Default::default()
+                },
                 labels: vec!["enhancement".into(), "navigation".into()],
                 mergeable: true,
                 merge_state: "CLEAN".into(),

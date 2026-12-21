@@ -1110,9 +1110,12 @@ fn pending_comments(
                     let body = &comment.body;
                     ui.separator();
                     ui.horizontal_wrapped(|ui| {
-                        
-                        if let Some(location) = s.details.as_ref().and_then(|d| d.comment_index.pending.get(&comment.id)) {
-                            comment_link(ui, s, &comment.label, *location, event);
+                        if let Some(location) = s
+                            .details
+                            .as_ref()
+                            .and_then(|d| d.comment_index.pending.get(&comment.id))
+                        {
+                            comment_link(ui, s, &comment.label, location, event);
                         } else {
                             ui.monospace(&comment.label);
                         }
@@ -1163,15 +1166,22 @@ fn comment_link(
     ui: &mut Ui,
     s: &State,
     label: &str,
-    location: super::reviews::Location,
+    location: &super::reviews::Location,
     event: &mut Option<Event>,
 ) {
     let response = ui
-        .link(RichText::new(label).monospace())
+        .link(
+            RichText::new(label)
+                .monospace()
+                .color(ui.visuals().hyperlink_color),
+        )
         .on_hover_text("Show in PR diff");
     if (response.clicked() || response.middle_clicked())
         && let Some(mut view) = s.snapshot_at(Some(location.file), None)
     {
+        if let Some(pull) = &mut view.pull {
+            pull.comment_id = Some(location.id.clone());
+        }
         if location.line > 0 {
             view.line = location.line;
             view.highlight_side = Some(location.side);
@@ -1192,11 +1202,11 @@ fn review_page(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option
     }
     ui.strong("Review comments");
     if d.comment_index.submitted.is_empty() {
-        ui.weak("No submitted inline comments.");
+        ui.weak("No submitted review comments.");
     }
     for (location, label, preview) in &d.comment_index.submitted {
         ui.separator();
-        comment_link(ui, s, label, *location, event);
+        comment_link(ui, s, label, location, event);
         ui.label(preview);
     }
 }
@@ -2923,11 +2933,11 @@ mod tests {
             "comments":{"nodes":[{"id":"a","state":"SUBMITTED","body":"first"},
                                  {"id":"b","state":"PENDING","body":"reply"}]}
         }]}});
-        state
-            .details
-            .as_mut()
-            .unwrap()
-            .set_inline(super::super::github::inline_comments(&pr));
+        state.details.as_mut().unwrap().load_comments(
+            &pr,
+            "acme/reviewable",
+            &std::sync::atomic::AtomicBool::default(),
+        );
         state.install_threads();
         let rows = labels(280., |ui| {
             super::changed(ui, &state);
@@ -2995,6 +3005,7 @@ mod tests {
             "local",
         ));
         app.pulls = State::review_sample();
+        app.pulls.generation = 1;
         app.pulls.tab = Tab::Overview;
         let badge = click_text(|ui| super::list(ui, &app.pulls), "2");
         assert_eq!(badge, Event::OpenReview(0, false));
@@ -3017,6 +3028,34 @@ mod tests {
     }
 
     #[test]
+    fn review_link_expands_the_selected_resolved_thread() {
+        for (subject, label) in [("LINE", "src/nav.rs · L2"), ("FILE", "src/nav.rs · File")] {
+            let mut state = State::sample();
+            state.tab = super::Tab::Review;
+            let pr = serde_json::json!({"reviewThreads":{"nodes":[{
+                "id":"t", "path":"src/nav.rs", "subjectType":subject, "line":2, "diffSide":"RIGHT", "isResolved":true,
+                "comments":{"nodes":[{"id":"a","state":"SUBMITTED","body":"original"},
+                                     {"id":"b","state":"SUBMITTED","body":"expanded reply"}]}
+            }]}});
+            state.details.as_mut().unwrap().load_comments(
+                &pr,
+                "acme/reviewable",
+                &std::sync::atomic::AtomicBool::default(),
+            );
+            state.install_threads();
+            let jump = click_text(|ui| page(ui, &state), label);
+            state.handle(jump, &egui::Context::default(), std::path::Path::new("."));
+            let texts = labels(900., |ui| {
+                page(ui, &state);
+            });
+            assert!(
+                texts.iter().any(|s| s.contains("expanded reply")),
+                "{texts:?}"
+            );
+        }
+    }
+
+    #[test]
     fn submitted_comment_targets_the_original_side() {
         let mut state = State::sample();
         state.tab = super::Tab::Review;
@@ -3024,11 +3063,11 @@ mod tests {
             "id":"t", "path":"src/nav.rs", "line":1, "diffSide":"LEFT",
             "comments":{"nodes":[{"id":"a","state":"SUBMITTED","body":"original"}]}
         }]}});
-        state
-            .details
-            .as_mut()
-            .unwrap()
-            .set_inline(super::super::github::inline_comments(&pr));
+        state.details.as_mut().unwrap().load_comments(
+            &pr,
+            "acme/reviewable",
+            &std::sync::atomic::AtomicBool::default(),
+        );
         state.install_threads();
         let super::Event::ReviewComment(view, false) =
             click_text(|ui| page(ui, &state), "src/nav.rs · Original L1")

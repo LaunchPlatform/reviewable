@@ -76,6 +76,7 @@ pub(crate) struct PullFile {
 pub(crate) struct PullVisit {
     pub title: String,
     pub branch: String,
+    pub comment_id: Option<String>,
     pub diff_span: Option<(usize, usize)>,
     pub file: Option<PullFile>,
     pub repository: String,

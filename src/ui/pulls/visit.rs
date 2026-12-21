@@ -54,6 +54,7 @@ impl State {
             file: browser,
             title: p.title.clone(),
             branch: p.branch.clone(),
+            comment_id: None,
             diff_span: None,
             repository: self.repo.clone(),
             cursor: self.cursor,
@@ -299,9 +300,14 @@ impl State {
             (i, view)
         };
         self.select_file(i);
+        let same = self.same_comparison(&view);
+        if same {
+            self.viewer.get_mut().initial_comment =
+                view.pull.as_ref().and_then(|p| p.comment_id.clone());
+        }
         if let Some(side) = view.highlight_side
             && view.line > 0
-            && self.same_comparison(&view)
+            && same
         {
             let viewer = self.viewer.get_mut();
             viewer.initial_line = Some((view.line, view.pull.as_ref().and_then(|p| p.diff_span)));
@@ -354,12 +360,14 @@ impl State {
                         .borrow()
                         .initial_line
                         .is_some_and(|(line, _)| line == view.line))
-                && view.highlight_side.is_some()
+                && (view.highlight_side.is_some()
+                    || view.pull.as_ref().is_some_and(|p| p.comment_id.is_some()))
                 && next.pull.as_ref().is_some_and(|p| p.file.is_none())
             {
                 next.highlight_side = view.highlight_side;
                 next.line = view.line;
                 if let Some(p) = next.pull.as_mut() {
+                    p.comment_id = view.pull.as_ref().and_then(|v| v.comment_id.clone());
                     p.diff_span = view.pull.as_ref().and_then(|v| v.diff_span);
                 }
             }

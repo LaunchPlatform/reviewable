@@ -102,10 +102,15 @@ pub(super) fn review_layout(
     layout
 }
 
-pub(super) fn draft_target(
+pub(super) fn review_target(
     layout: &crate::ui::viewer::ViewerLayout,
     env: &mut PaintEnv<'_>,
 ) -> Option<(f32, f32)> {
+    if let Some(index) = env.review.threads.reveal.take()
+        && let Some(strip) = layout.strip_for_key(u64::try_from(index).ok()?)
+    {
+        return Some((strip.y, strip.height));
+    }
     if !*env.review.draft_scroll {
         return None;
     }

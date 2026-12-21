@@ -122,13 +122,18 @@ pub(super) struct Details {
 }
 
 impl Details {
-    pub(super) fn set_inline(&mut self, comments: Vec<(String, crate::shell::ReviewComment)>) {
+    pub(super) fn load_comments(&mut self, pr: &Value, repo: &str, cancel: &AtomicBool) {
+        let inline = inline_comments(pr, repo, &self.changes, cancel);
         self.comment_index = super::reviews::CommentIndex::build(
             &self.changes.files,
-            &comments,
+            &inline,
             &self.review.comments,
         );
-        self.inline = Some(comments);
+        for (path, total) in comment_counts(pr, &self.changes) {
+            let count = self.comment_index.counts.entry(path).or_default();
+            *count = (*count).max(total);
+        }
+        self.inline = Some(inline);
     }
 }
 
@@ -1211,11 +1216,7 @@ fn details(
         changes,
         ranges,
     };
-    details.set_inline(inline_comments(v, repo, &details.changes, cancel));
-    for (path, total) in comment_counts(v, &details.changes) {
-        let count = details.comment_index.counts.entry(path).or_default();
-        *count = (*count).max(total);
-    }
+    details.load_comments(v, repo, cancel);
     Ok(Response::Details(Box::new(current), Box::new(details)))
 }
 

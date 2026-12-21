@@ -745,6 +745,7 @@ impl super::ReviewApp {
                 if let Some(visit) = overview.pull.as_mut() {
                     visit.file = None;
                     visit.diff_span = None;
+                    visit.comment_id = None;
                     visit.anchor_oid = None;
                 }
                 if action == TabAction::OpenPullNewTab {

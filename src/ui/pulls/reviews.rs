@@ -58,8 +58,8 @@ pub(super) struct PendingComment {
     pub outdated: bool,
 }
 
-#[derive(Clone, Copy)]
 pub(super) struct Location {
+    pub id: String,
     pub file: usize,
     pub line: u32,
     pub side: u8,
@@ -70,6 +70,17 @@ pub(super) struct CommentIndex {
     pub counts: std::collections::HashMap<String, usize>,
     pub pending: std::collections::HashMap<String, Location>,
     pub submitted: Vec<(Location, String, String)>,
+}
+
+fn preview(author: &str, body: &str) -> String {
+    let line = body
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(160)
+        .collect::<String>();
+    format!("{author}  {line}")
 }
 
 impl CommentIndex {
@@ -89,6 +100,7 @@ impl CommentIndex {
                 continue;
             };
             let location = Location {
+                id: id.clone(),
                 file,
                 line: comment.end_line,
                 side: comment.side,
@@ -100,19 +112,12 @@ impl CommentIndex {
                 } else {
                     ""
                 };
-                let label = format!("{} · {side}L{}", comment.path, comment.end_line);
-                let preview = format!(
-                    "{}  {}",
-                    comment.author,
-                    comment
-                        .body
-                        .lines()
-                        .next()
-                        .unwrap_or_default()
-                        .chars()
-                        .take(160)
-                        .collect::<String>()
-                );
+                let label = if comment.end_line == 0 {
+                    format!("{} · File", comment.path)
+                } else {
+                    format!("{} · {side}L{}", comment.path, comment.end_line)
+                };
+                let preview = preview(&comment.author, &comment.body);
                 index.submitted.push((location, label, preview));
             } else {
                 index.pending.insert(id.clone(), location);
@@ -129,6 +134,7 @@ impl CommentIndex {
                 index.pending.insert(
                     comment.id.clone(),
                     Location {
+                        id: comment.id.clone(),
                         file,
                         line: 0,
                         side: 1,
@@ -216,6 +222,9 @@ fn pending_label(c: &Value, path: &str) -> String {
     if !file && c["outdated"] == true {
         label.push_str(" · Outdated");
     }
+    if c["lastEditedAt"].is_string() {
+        label.push_str(" · edited");
+    }
     label
 }
 
@@ -254,9 +263,6 @@ pub(super) fn load(
             let mut label = pending_label(c, path);
             let body = c["body"].as_str().ok_or_else(invalid)?;
             let id = c["id"].as_str().ok_or_else(invalid)?;
-            if c["lastEditedAt"].is_string() {
-                label.push_str(" · edited");
-            }
             if c["viewerCanUpdate"] == true {
                 review.editable.insert(id.into());
             }
@@ -264,17 +270,14 @@ pub(super) fn load(
                 review.deletable.insert(id.into());
             }
             snapshot.comments.push((id.into(), body.into()));
+            let path = changes.filter(|_| file).map_or(path, |changes| {
+                super::file_comment::current_path(path, changes)
+            });
             let anchor = if file
                 && !c["replyTo"].is_object()
                 && let Some(changes) = changes
             {
-                super::file_comment::anchor(
-                    body,
-                    super::file_comment::current_path(path, changes),
-                    pr,
-                    repo,
-                    changes,
-                )
+                super::file_comment::anchor(body, path, pr, repo, changes)
             } else {
                 None
             };
@@ -298,9 +301,12 @@ pub(super) fn load(
                 }
                 body
             };
-            let path = changes.filter(|_| file).map_or(path, |changes| super::file_comment::current_path(path, changes));
             review.comments.push(PendingComment {
-                id: id.into(), path: path.into(), label, body: text.into(), outdated: !file && c["outdated"] == true,
+                id: id.into(),
+                path: path.into(),
+                label,
+                body: text.into(),
+                outdated: !file && c["outdated"] == true,
             });
         }
         if page["pageInfo"]["hasNextPage"] != true {
