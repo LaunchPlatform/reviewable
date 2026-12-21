@@ -165,8 +165,16 @@ pub(super) fn paint_deletion_marks(
 
 #[derive(Default)]
 pub(in crate::ui) struct DeletionPosition {
-    rows: f32,
+    // Both edges in code rows, relative to the initial top of the popup.
+    rows: Option<egui::Rangef>,
     motion: Motion,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Grip {
+    Move,
+    Top,
+    Bottom,
 }
 
 #[derive(Default)]
@@ -174,73 +182,213 @@ enum Motion {
     #[default]
     Resting,
     Dragging {
+        grip: Grip,
         pointer_y: f32,
-        rows: f32,
+        rows: egui::Rangef,
     },
     Snapping {
+        grip: Grip,
         started: f64,
-        from: f32,
+        from: egui::Rangef,
     },
 }
 
+struct RowBounds {
+    min: f32,
+    max: f32,
+    count: f32,
+}
+
+impl RowBounds {
+    fn nearest(&self, rows: egui::Rangef, grip: Grip) -> egui::Rangef {
+        let whole_rows = Self {
+            min: self.min.ceil(),
+            max: self.max.floor(),
+            count: self.count,
+        };
+        let height = rows.span().round();
+        // A top-edge drag keeps the bottom fixed, even at half-row ties.
+        let top = if grip == Grip::Top {
+            rows.max.round() - height
+        } else {
+            rows.min.round()
+        };
+        whole_rows.fit(egui::Rangef::new(top, top + height))
+    }
+
+    fn fit(&self, rows: egui::Rangef) -> egui::Rangef {
+        let height = rows.span().clamp(1.0, self.count.min(self.max - self.min));
+        let top = rows.min.clamp(self.min, (self.max - height).max(self.min));
+        egui::Rangef::new(top, top + height)
+    }
+
+    fn drag(&self, grip: Grip, rows: egui::Rangef, delta: f32) -> egui::Rangef {
+        let mut next = self.fit(rows);
+        match grip {
+            Grip::Move => {
+                next.min += delta;
+                next.max += delta;
+            }
+            Grip::Top => {
+                next.min = (next.min + delta).clamp(
+                    self.min.max(next.max - self.count),
+                    (next.max - 1.0).max(self.min),
+                );
+            }
+            Grip::Bottom => {
+                next.max = (next.max + delta).clamp(
+                    next.min + 1.0,
+                    self.max.min(next.min + self.count).max(next.min + 1.0),
+                );
+            }
+        }
+        self.fit(next)
+    }
+}
+
 impl DeletionPosition {
+    fn layout(
+        &mut self,
+        ctx: &egui::Context,
+        id: egui::Id,
+        metrics: &crate::ui::appearance::CodeMetrics,
+        anchor: egui::Rect,
+        margin_y: f32,
+        line_count: usize,
+    ) -> (f32, f32) {
+        let screen = ctx.content_rect();
+        let row_h = metrics.row_h;
+        let available = ((screen.height() - margin_y) / row_h).max(1.0);
+        let count = crate::count_f32(line_count).max(1.0);
+        let initial = f32::from(metrics.deletion_lines)
+            .min(count)
+            .min(available.floor());
+        let height = initial * row_h + margin_y;
+        let top = if screen.bottom() - anchor.bottom() > 80.0 {
+            anchor.bottom() + 2.0
+        } else {
+            anchor.top() - 2.0 - height
+        }
+        .clamp(screen.top(), (screen.bottom() - height).max(screen.top()));
+        let min = (screen.top() - top) / row_h;
+        let bounds = RowBounds {
+            min,
+            max: (min + available).max(initial),
+            count,
+        };
+        let rows = self.update(ctx, id, row_h, &bounds, initial);
+        (top + rows.min * row_h, rows.span() * row_h)
+    }
+
+    fn active(&self) -> Option<Grip> {
+        match self.motion {
+            Motion::Dragging { grip, .. } => Some(grip),
+            _ => None,
+        }
+    }
+
     fn update(
         &mut self,
         ctx: &egui::Context,
-        handle: egui::Id,
+        id: egui::Id,
         row_h: f32,
-        frame: egui::Rect,
-    ) -> f32 {
-        // Measure from the opening position after fitting the popup on screen.
-        let screen = ctx.content_rect();
-        let last_top = (screen.bottom() - frame.height()).max(screen.top());
-        let top = frame.top().clamp(screen.top(), last_top);
-        let min = (screen.top() - top) / row_h;
-        let max = (last_top - top) / row_h;
-        let nearest = |rows: f32| rows.round().clamp(min.ceil(), max.floor());
-
-        // A re-grab starts at the last painted position, even mid-snap.
+        bounds: &RowBounds,
+        initial: f32,
+    ) -> egui::Rangef {
+        let mut rows = self.rows.unwrap_or(egui::Rangef::new(0.0, initial));
         let pointer = super::pointer_frame(ctx);
         if pointer.button.pressed
             && let Some(pos) = pointer.press_origin
-            && let Some(response) = ctx.read_response(handle)
-            && response.rect.contains(pos)
-            && ctx.layer_id_at(pos) == Some(response.layer_id)
         {
-            self.motion = Motion::Dragging {
-                pointer_y: pos.y,
-                rows: self.rows,
-            };
+            for grip in [Grip::Move, Grip::Top, Grip::Bottom] {
+                if let Some(response) = ctx.read_response(id.with(grip))
+                    && response.rect.contains(pos)
+                    && ctx.layer_id_at(pos) == Some(response.layer_id)
+                {
+                    self.motion = Motion::Dragging {
+                        grip,
+                        pointer_y: pos.y,
+                        rows,
+                    };
+                    break;
+                }
+            }
         }
         let now = ctx.input(|i| i.time);
         match self.motion {
-            Motion::Resting => self.rows = nearest(self.rows),
-            Motion::Dragging { pointer_y, rows } => {
+            Motion::Resting => rows = bounds.nearest(rows, Grip::Move),
+            Motion::Dragging {
+                grip,
+                pointer_y,
+                rows: start,
+            } => {
                 if let Some(pos) = pointer.pos {
-                    self.rows = (rows + (pos.y - pointer_y) / row_h).clamp(min, max);
+                    rows = bounds.drag(grip, start, (pos.y - pointer_y) / row_h);
                 }
                 if !pointer.button.down {
                     self.motion = Motion::Snapping {
+                        grip,
                         started: now,
-                        from: self.rows,
+                        from: rows,
                     };
                     ctx.request_repaint();
                 }
             }
-            Motion::Snapping { started, from } => {
+            Motion::Snapping {
+                grip,
+                started,
+                from,
+            } => {
                 let t = crate::ui::kit::narrow_f32(((now - started) / 0.14).clamp(0.0, 1.0));
-                let target = nearest(from);
-                if t >= 1.0 || (target - from).abs() < f32::EPSILON {
-                    self.rows = target;
+                let target = bounds.nearest(from, grip);
+                if t >= 1.0 || target == from {
+                    rows = target;
                     self.motion = Motion::Resting;
                 } else {
-                    self.rows = target + (from - target) * (1.0 - t).powi(3);
+                    let remaining = (1.0 - t).powi(3);
+                    rows.min = egui::lerp(target.min..=from.min, remaining);
+                    rows.max = egui::lerp(target.max..=from.max, remaining);
                     ctx.request_repaint();
                 }
             }
         }
-        self.rows = self.rows.clamp(min, max);
-        top + self.rows * row_h - frame.top()
+        rows = bounds.fit(rows);
+        self.rows = Some(rows);
+        rows
+    }
+}
+
+fn paint_resize_grips(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    rect: egui::Rect,
+    paint: &DeletionPaint,
+    active: Option<Grip>,
+) {
+    for (grip, y) in [
+        (Grip::Top, rect.top() + 3.5),
+        (Grip::Bottom, rect.bottom() - 3.5),
+    ] {
+        let region = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + f32::from(HANDLE_WIDTH), y - 3.5),
+            egui::pos2(rect.right(), y + 3.5),
+        );
+        let response = ui
+            .interact(region, id.with(grip), egui::Sense::drag())
+            .on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical)
+            .on_hover_text("Drag to resize deleted lines");
+        let (width, color): (f32, _) = if active == Some(grip) {
+            (64.0, paint.frame_text)
+        } else if response.hovered() {
+            (48.0, paint.frame_text)
+        } else {
+            (36.0, paint.frame_stroke)
+        };
+        let bar = egui::Rect::from_center_size(
+            region.center(),
+            egui::vec2(width.min(region.width()), 3.0),
+        );
+        ui.painter().rect_filled(bar, 1.5, color);
     }
 }
 
@@ -249,14 +397,14 @@ fn paint_handle(
     id: egui::Id,
     mut rect: egui::Rect,
     paint: &DeletionPaint,
-    motion: &Motion,
+    active: Option<Grip>,
 ) {
     rect.set_width(HANDLE_WIDTH.into());
     let response = ui
         .interact(rect, id, egui::Sense::drag())
         .on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical)
         .on_hover_text("Drag to move deleted lines up or down");
-    let color = if matches!(motion, Motion::Dragging { .. }) {
+    let color = if active == Some(Grip::Move) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         ui.painter()
             .rect_filled(rect.shrink(1.0), 4.0, paint.chip_open);
@@ -287,7 +435,6 @@ pub(super) fn show_deletion_frame(
     code: &mut super::CodeState,
 ) -> (egui::Rect, Option<IdentHit>) {
     let ctx = ui.ctx();
-    let screen = ctx.viewport_rect();
     let metrics = active_metrics(ui);
     let paint = deletion_paint(ui);
     let mut frame = egui::Frame::popup(ui.style());
@@ -299,41 +446,33 @@ pub(super) fn show_deletion_frame(
     let left = pane.left();
     let width = (pane.width() - margin.sum().x).max(1.0);
     let inset = anchor.gutter_left - left - margin.left;
-    let room_below = screen.bottom() - anchor.rect.bottom();
-    let (mut pos, pivot) = if room_below > 80.0 {
-        (
-            egui::pos2(left, anchor.rect.bottom() + 2.0),
-            egui::Align2::LEFT_TOP,
-        )
-    } else {
-        (
-            egui::pos2(left, anchor.rect.top() - 2.0),
-            egui::Align2::LEFT_BOTTOM,
-        )
-    };
     let id = ui.make_persistent_id(("unified-deletion-frame", tab_id, anchor.index));
-    let handle = id.with("handle");
-    if let Some(size) = egui::AreaState::load(ctx, id).and_then(|area| area.size) {
-        let bounds = pivot.anchor_size(pos, size);
-        pos.y += code
-            .deletion_position
-            .update(ctx, handle, metrics.row_h, bounds);
-    }
+    let (top, height) = code.deletion_position.layout(
+        ctx,
+        id,
+        &metrics,
+        anchor.rect,
+        margin.sum().y,
+        mark.lines.len(),
+    );
+    let pos = egui::pos2(left, top);
+    let active = code.deletion_position.active();
     let mut picked = None;
     let shown = egui::Area::new(id)
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
-        .pivot(pivot)
         .movable(false)
         .interactable(true)
-        .constrain(true)
+        .constrain(false)
         .show(ctx, |ui| {
             let popup = frame.show(ui, |ui| {
                 ui.set_width(width);
+                // The area's previous size must not cap a growing scroll viewport.
+                ui.set_height(height);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 egui::ScrollArea::both()
                     .min_scrolled_width(1.0)
-                    .max_height(240.0)
+                    .min_scrolled_height(1.0)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
@@ -365,13 +504,8 @@ pub(super) fn show_deletion_frame(
                         rows.paint(ui, mark, code.deletion_selection);
                     });
             });
-            paint_handle(
-                ui,
-                handle,
-                popup.response.rect,
-                &paint,
-                &code.deletion_position.motion,
-            );
+            paint_handle(ui, id.with(Grip::Move), popup.response.rect, &paint, active);
+            paint_resize_grips(ui, id, popup.response.rect, &paint, active);
         });
     if let Some(sel) = &mut code.deletion_selection {
         code.selection = None;

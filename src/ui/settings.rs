@@ -17,6 +17,7 @@ pub(in crate::ui) enum SettingsEvent {
     Theme(ThemeChoice),
     InterfaceSize(f32),
     CodeSize(f32),
+    DeletionLines(u16),
     InterfaceFont(String),
     CodeFont(String),
     ZenHud(ZenHud),
@@ -107,6 +108,7 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
     let mut code_sample = props.code_font.clone();
     code_sample.size = code_size;
     ui.label(egui::RichText::new(CODE_SAMPLE).font(code_sample));
+    deletion_height(ui, props.settings.deletion_lines, events);
     ui.separator();
     section(
         ui,
@@ -287,6 +289,19 @@ fn theme_button(
     if response.clicked() && current != choice {
         events.push(SettingsEvent::Theme(choice));
     }
+}
+
+fn deletion_height(ui: &mut egui::Ui, mut lines: u16, events: &mut Vec<SettingsEvent>) {
+    ui.horizontal_wrapped(|ui| {
+        let label = ui.label("Deleted lines popup height (lines)");
+        let response = ui
+            .add(egui::DragValue::new(&mut lines).range(1..=crate::settings::MAX_DELETION_LINES))
+            .labelled_by(label.id);
+        if response.changed() {
+            events.push(SettingsEvent::DeletionLines(lines));
+        }
+    });
+    ui.weak("Unified diffs show up to this many deleted lines when the popup opens.");
 }
 
 fn size_row(ui: &mut egui::Ui, salt: &str, value: f32, min: f32, max: f32) -> f32 {

@@ -16,6 +16,7 @@ pub(crate) const MONOSPACE_FONT: &str = "monospace";
 
 pub(crate) const DEFAULT_INTERFACE_SIZE: f32 = 13.0;
 pub(crate) const DEFAULT_CODE_SIZE: f32 = 13.0;
+pub(crate) const MAX_DELETION_LINES: u16 = 100;
 pub(crate) const DEFAULT_ROW_HEIGHT: f32 = 18.0;
 pub(crate) const DEFAULT_GUTTER_WIDTH: f32 = 68.0;
 
@@ -106,6 +107,8 @@ pub(crate) struct UserSettings {
     pub(crate) interface_size: f32,
     #[serde(default = "default_code_size")]
     pub(crate) code_size: f32,
+    #[serde(default = "default_deletion_lines")]
+    pub(crate) deletion_lines: u16,
     #[serde(default = "default_interface_font")]
     pub(crate) interface_font: String,
     #[serde(default = "default_code_font")]
@@ -120,6 +123,10 @@ fn default_file_comments() -> bool {
 
 fn default_interface_size() -> f32 {
     DEFAULT_INTERFACE_SIZE
+}
+
+fn default_deletion_lines() -> u16 {
+    13
 }
 
 fn default_code_size() -> f32 {
@@ -144,6 +151,7 @@ impl Default for UserSettings {
             theme: ThemeChoice::Dark,
             interface_size: DEFAULT_INTERFACE_SIZE,
             code_size: DEFAULT_CODE_SIZE,
+            deletion_lines: default_deletion_lines(),
             interface_font: default_interface_font(),
             code_font: default_code_font(),
             zen_hud: ZenHud::Shown,
@@ -155,6 +163,7 @@ impl UserSettings {
     /// Clamps sizes and fills an empty font id. Unknown ids are kept so a
     /// face that is still being read can apply on a later frame.
     pub(crate) fn normalize(&mut self) {
+        self.deletion_lines = self.deletion_lines.clamp(1, MAX_DELETION_LINES);
         self.interface_size = clamp_size(
             self.interface_size,
             MIN_INTERFACE_SIZE,
@@ -603,6 +612,7 @@ const CANDIDATES: &[Candidate] = &[
 mod tests {
     use super::Candidate;
     use super::FaceRole;
+    use super::MAX_DELETION_LINES;
     use super::MONOSPACE_FONT;
     use super::PROPORTIONAL_FONT;
     use super::ThemeChoice;
@@ -642,6 +652,20 @@ mod tests {
             UserSettings::default().interface_size
         );
         assert_eq!(settings.code_font, MONOSPACE_FONT);
+    }
+
+    #[test]
+    fn deletion_height_defaults_and_clamps_in_lines() {
+        for (json, expected) in [
+            ("{}", 13),
+            (r#"{"deletion_lines":0}"#, 1),
+            (r#"{"deletion_lines":500}"#, MAX_DELETION_LINES),
+        ] {
+            assert_eq!(
+                parse_settings(json).expect("settings").deletion_lines,
+                expected
+            );
+        }
     }
 
     #[test]
@@ -693,6 +717,7 @@ mod tests {
         let mut settings = UserSettings {
             theme: ThemeChoice::System,
             code_size: 16.5,
+            deletion_lines: 7,
             code_font: "jetbrains-mono".to_owned(),
             zen_hud: ZenHud::Hidden,
             review_file_comments: false,
