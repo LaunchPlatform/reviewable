@@ -10,6 +10,7 @@ mod markdown;
 mod navigation;
 mod preview;
 mod ranges;
+mod refresh;
 mod reviews;
 mod snapshot;
 mod tree;
@@ -24,6 +25,7 @@ use crate::git::ChangedFile;
 use crate::github::MergeMethod;
 use github::{Details, Failure, Request, Response};
 use markdown::Markdown;
+use refresh::ListRefresh;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -146,6 +148,7 @@ pub(super) enum Tab {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Event {
     Refresh,
+    CancelRefresh,
     Filter(String),
     Connect,
     Settings,
@@ -224,6 +227,7 @@ struct MergeDefaults {
 
 #[derive(Default)]
 pub(super) struct State {
+    refresh: ListRefresh,
     git_root: std::path::PathBuf,
     context: context::Context,
     parked: Option<Box<context::Parked>>,
@@ -659,6 +663,7 @@ impl State {
     pub(super) fn poll(&mut self, ctx: &egui::Context, grants: &[crate::settings::PrAuthor]) {
         self.poll_viewer(ctx);
         self.poll_review(ctx, grants);
+        self.poll_refresh(ctx, grants);
         self.poll_preview();
         self.poll_document(ctx);
         self.poll_ranges();
@@ -756,6 +761,7 @@ impl State {
             }
             Err(error) => self.error = Some(error),
             Ok(Response::List(repo, list)) => {
+                self.prepare_list(&repo, &list, grants);
                 if !self.draft_repo.eq_ignore_ascii_case(&repo) {
                     self.choices.clear();
                     self.drafts.clear();
@@ -770,11 +776,13 @@ impl State {
                 let first = self.list.first().map_or("", |p| p.author.as_str());
                 self.authors.start(ctx, first, &authors);
                 self.sync_trust(grants);
-                self.viewer.get_mut().validate_books(|n, owner| {
-                    self.list
-                        .iter()
-                        .any(|p| p.number == n && p.trusted && p.identity.as_ref() == Some(owner))
-                });
+                if let Some(i) = self.selected
+                    && self.worker.is_none()
+                    && self.pending_review.is_none()
+                    && self.commit.is_none()
+                {
+                    self.start(ctx, self.details_request(i));
+                }
             }
             Ok(Response::Found(pull)) => {
                 self.list.push(*pull);
@@ -1211,38 +1219,9 @@ impl State {
                     | Event::Commit(..)
                     | Event::Close
                     | Event::Refresh
+                    | Event::CancelRefresh
                     | Event::Expand(_)
             )
-    }
-
-    fn refresh_list(&mut self, ctx: &egui::Context, root: &Path) {
-        self.save_draft();
-        *self = Self {
-            viewer: self
-                .viewer
-                .get_mut()
-                .for_refresh(|n| {
-                    self.list
-                        .iter()
-                        .find(|p| p.number == n && p.trusted)?
-                        .identity
-                        .clone()
-                })
-                .into(),
-            filter: std::mem::take(&mut self.filter),
-            authors: std::mem::take(&mut self.authors),
-            pictures: Pictures {
-                textures: std::mem::take(&mut self.pictures.textures),
-                ..Pictures::default()
-            },
-            choices: std::mem::take(&mut self.choices),
-            drafts: std::mem::take(&mut self.drafts),
-            draft_repo: std::mem::take(&mut self.draft_repo),
-            generation: self.generation,
-            repositories: self.repositories.clone(),
-            ..Self::default()
-        };
-        self.start(ctx, Request::List(root.to_owned()));
     }
 
     pub(super) fn sync_pull_settings(&mut self, settings: &crate::settings::UserSettings) {
@@ -1466,6 +1445,7 @@ impl State {
             Event::Browse(file, _) => self.browse(file),
             Event::Filter(query) => self.set_filter(query),
             Event::Refresh => self.refresh_list(ctx, root),
+            Event::CancelRefresh => self.refresh = ListRefresh::default(),
             Event::Expand(n) => self.toggle_commits(n),
             Event::ReviewComment(view, _) => {
                 self.viewer.get_mut().split = view.split;

@@ -502,18 +502,35 @@ fn header(ui: &mut Ui, s: &State, count: usize, hits: usize) -> Option<Event> {
         ui.add_space(9.);
         ui.strong(format!("Open ({count})"));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if kit::icon_button(ui, "arrows-clockwise", "Refresh pull requests").clicked() {
-                event = Some(Event::Refresh);
+            let visible = s.refresh.visible();
+            let (glyph, tip, action) = if visible {
+                ("x", "Cancel refresh", Event::CancelRefresh)
+            } else {
+                ("arrows-clockwise", "Refresh pull requests", Event::Refresh)
+            };
+            if kit::icon_button(ui, glyph, tip).clicked() {
+                event = Some(action);
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add(
+                let (label, color) = if visible {
+                    crate::ui::progress::paint_spinner(ui, 14.);
+                    ("Refreshing…", muted(ui))
+                } else if s.refresh.error.is_some() {
+                    ("Refresh failed", ui.visuals().error_fg_color)
+                } else {
+                    (s.repo.as_str(), muted(ui))
+                };
+                let response = ui.add(
                     egui::Label::new(
-                        egui::RichText::new(&s.repo)
-                            .color(muted(ui))
+                        egui::RichText::new(label)
+                            .color(color)
                             .size(font(ui).size * 0.91),
                     )
                     .truncate(),
                 );
+                if let Some(message) = &s.refresh.error {
+                    response.on_hover_text(format!("{message}\nRefresh to retry."));
+                }
             });
         });
     });

@@ -17,6 +17,11 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: "Pull requests",
+            name: "Refreshing open PRs",
+            make: || Box::new(Fixture(State::refreshing_sample(), Layout::List)),
+        },
+        Story {
+            group: "Pull requests",
             name: "Checking GitHub access",
             make: || Box::new(Fixture(State::default(), Layout::Workspace)),
         },
@@ -68,15 +73,7 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             group: "Pull requests",
             name: "Commit range",
-            make: || {
-                use crate::ui::commits::CommitClick;
-                let mut state = State::sample();
-                let ctx = egui::Context::default();
-                state.preview(Event::Expand(248), &ctx);
-                state.preview(Event::Commit(0, 0, CommitClick::Single), &ctx);
-                state.preview(Event::Commit(0, 2, CommitClick::RangeCompare), &ctx);
-                Box::new(Fixture(state, Layout::Workspace))
-            },
+            make: commit_range_fixture,
         },
         Story {
             group: "Pull requests",
@@ -102,6 +99,16 @@ pub(super) fn stories() -> Vec<Story> {
             make: || Box::new(Fixture(State::sample(), Layout::Page)),
         },
     ]
+}
+
+fn commit_range_fixture() -> Box<dyn StoryState> {
+    use crate::ui::commits::CommitClick;
+    let mut state = State::sample();
+    let ctx = egui::Context::default();
+    state.preview(Event::Expand(248), &ctx);
+    state.preview(Event::Commit(0, 0, CommitClick::Single), &ctx);
+    state.preview(Event::Commit(0, 2, CommitClick::RangeCompare), &ctx);
+    Box::new(Fixture(state, Layout::Workspace))
 }
 
 enum Layout {

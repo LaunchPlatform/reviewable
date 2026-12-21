@@ -90,7 +90,7 @@ Hover over the date or relative time on the PR description, discussion comments 
 
 The list shows up to 100 open PRs and 100 commits per PR. Merging removes the PR from the list and keeps its review page open for branch cleanup. The overview loads up to 100 entries each for comments, latest reviews, labels and check contexts.
 
-Reviewable keeps the active PR and up to six recently viewed PRs in memory. Reopening a PR refreshes its details in the background and reuses the patch when both base and head revisions match. Refreshing the PR list clears the cache.
+Reviewable keeps the active PR and up to six recently viewed PRs in memory. Reopening a PR refreshes its details in the background and reuses the patch when both base and head revisions match. Refreshing the PR list keeps the current rows, search and expanded commits visible while GitHub responds. For a slow refresh, use **×** in the list header to cancel. If the request fails, hover over **Refresh failed** for details and use the refresh button to retry. A successful refresh clears cached reviews and keeps the active comparison open when its author and revisions still match.
 
 ## PR Markdown and images
 
