@@ -3959,3 +3959,55 @@ impl Sources {
         .unwrap();
     assert_eq!(hit.best.address, helper.address);
 }
+
+#[test]
+fn unresolved_qualified_rust_callbacks_do_not_offer_a_local_function() {
+    // A qualified callback can have no call edge and still incorrectly
+    // fall back to the local name on a click or References lookup.
+    let line = "fn run() { let _ = Some(std::time::Instant::now); }";
+    let code = format!("fn now() {{}}\n{line}");
+    let temp = TempDir::with_files("external-callback", &[("src/lib.rs", &code)]);
+    let index = index_repo(&temp);
+    let col = value_col(line, "now");
+    assert!(index.resolve_at_byte("now", "src/lib.rs", 2, col).is_none());
+    assert!(!index.offers_references("now", "src/lib.rs", Some(2), Some(col), NameRole::Value));
+    assert!(index.textual_call_path("now").chains.is_empty());
+}
+
+#[test]
+fn bare_rust_helper_honors_a_block_import() {
+    // The imported function shadows the root helper inside the impl.
+    let code = "fn load() {}
+mod disk { pub fn load() {} }
+struct S;
+impl S {
+    fn load() {
+        use crate::disk::load;
+        load();
+    }
+}";
+    let temp = TempDir::with_files("imported-helper", &[("src/lib.rs", code)]);
+    let index = index_repo(&temp);
+    let imported = function_named(&index, "load", "src/lib.rs", Some("disk"));
+    let method = function_named(&index, "load", "src/lib.rs", Some("S"));
+    let path = index.call_path_for(&method.address);
+    assert_eq!(path.callees.len(), 1);
+    assert_eq!(path.callees[0].address, imported.address);
+    let hit = index.resolve_at_byte("load", "src/lib.rs", 7, 8).unwrap();
+    assert_eq!(hit.best.address, imported.address);
+}
+
+#[test]
+fn rejected_rust_calls_are_eligible_for_semantic_lookup() {
+    // The provisional bare-name edge hides this call from the initial queue.
+    let src = "fn now() {} fn caller() { Instant::now(); }";
+    let temp = TempDir::with_files("rejected-semantic", &[("src/lib.rs", src)]);
+    let index = index_repo(&temp);
+    let byte = u32::try_from(src.rfind("now").unwrap()).unwrap();
+    assert!(
+        index
+            .semantic_queries()
+            .iter()
+            .any(|q| q.file == "src/lib.rs" && q.start == byte && q.name == "now")
+    );
+}
