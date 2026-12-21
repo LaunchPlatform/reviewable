@@ -251,6 +251,38 @@ fn mode_header(ui: &mut Ui, draft: &mut ReviewDraft) -> bool {
     selected
 }
 
+// Consume the chord before TextEdit. egui's consume_key also matches extra
+// Shift or Alt modifiers, which must never turn into a public post.
+fn take_submission(ui: &Ui) -> Option<Action> {
+    let mut action = None;
+    ui.input_mut(|input| {
+        input.events.retain(|event| {
+            let egui::Event::Key {
+                key: Key::Enter,
+                pressed: true,
+                modifiers,
+                repeat,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            let submission = if modifiers.matches_exact(Modifiers::SHIFT) {
+                Action::Pending
+            } else if modifiers.command_only() && !(modifiers.mac_cmd && modifiers.ctrl) {
+                Action::Direct
+            } else {
+                return true;
+            };
+            if !repeat && action.is_none() {
+                action = Some(submission);
+            }
+            false
+        });
+    });
+    action
+}
+
 pub(super) fn composer(
     ui: &mut Ui,
     draft: &mut ReviewDraft,
@@ -264,10 +296,14 @@ pub(super) fn composer(
     if std::mem::take(focus) {
         ui.memory_mut(|m| m.request_focus(id));
     }
-    let focused = ui.memory(|m| m.has_focus(id));
+    let focused = ui.is_enabled() && ui.memory(|m| m.has_focus(id));
     let key = |mods, key| focused && ui.input_mut(|i| i.consume_key(mods, key));
     let escape = key(Modifiers::NONE, Key::Escape);
-    let submit = key(Modifiers::SHIFT, Key::Enter);
+    let submit = if focused && draft.mode == ComposerMode::Review {
+        take_submission(ui)
+    } else {
+        None
+    };
     let tab = key(Modifiers::SHIFT, Key::Tab) || key(Modifiers::NONE, Key::Tab);
     if tab && !reply && !draft.confirming {
         draft.mode = if draft.mode == ComposerMode::Ask {
@@ -341,8 +377,8 @@ pub(super) fn composer(
                 };
                 let action =
                     thread::actions(ui, if reply { "Reply now" } else { "Comment now" }, ready);
-                if submit && matches!(ready, thread::Readiness::Ready) {
-                    Some(Action::Pending)
+                if matches!(ready, thread::Readiness::Ready) {
+                    submit.or(action)
                 } else {
                     action
                 }
@@ -463,7 +499,10 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
         && draft.mode == ComposerMode::Review
         && draft.delivery != Delivery::Unavailable
     {
-        ui.weak("Shift+Enter adds to your pending GitHub review");
+        let command = super::shortcut::CommandKey::current(ui.ctx()).name();
+        ui.weak(format!(
+            "Shift+Enter adds to review · {command}+Enter posts now"
+        ));
     }
     match action {
         Some(Action::Discard) => *state.draft = None,
@@ -511,14 +550,17 @@ mod tests {
     use crate::shell::LineOrigin;
     use egui::{Event, Key, Modifiers, Pos2};
 
-    fn key(key: Key, modifiers: Modifiers) -> Event {
-        Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers,
-        }
+    fn enter(modifiers: Modifiers) -> Vec<Event> {
+        [true, false]
+            .into_iter()
+            .map(|pressed| Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            })
+            .collect()
     }
 
     fn frame(
@@ -920,6 +962,88 @@ mod tests {
     }
 
     #[test]
+    fn command_enter_only_publishes_a_focused_ready_comment() {
+        use super::{Delivery, RangeStatus};
+
+        let ctx = egui::Context::default();
+        let mut draft = ReviewDraft::from_lines("f", 8, 5, 0, LineOrigin::Base);
+        draft.delivery = Delivery::Ready;
+        draft.body = "A question".into();
+        let mut state = ReviewUi {
+            threads: &mut super::Threads::default(),
+            mapped: None,
+            avatar: &|_| None,
+            comments: &[],
+            draft: &mut Some(draft),
+            edit_id: &mut None,
+            draft_scroll: &mut false,
+            draft_focus: &mut false,
+        };
+        let submit = || enter(Modifiers::CTRL | Modifiers::COMMAND);
+        frame(&ctx, &mut state, submit());
+        assert_eq!(state.draft.as_ref().unwrap().delivery, Delivery::Ready);
+        *state.draft_focus = true;
+        state.threads.range_status = RangeStatus::Outside;
+        frame(&ctx, &mut state, submit());
+        assert_eq!(state.draft.as_ref().unwrap().delivery, Delivery::Ready);
+        state.threads.range_status = RangeStatus::Inline;
+        for extra in [Modifiers::SHIFT, Modifiers::ALT] {
+            frame(
+                &ctx,
+                &mut state,
+                enter(Modifiers::COMMAND | Modifiers::CTRL | extra),
+            );
+            assert_eq!(state.draft.as_ref().unwrap().delivery, Delivery::Ready);
+        }
+        frame(&ctx, &mut state, enter(Modifiers::NONE));
+        assert_eq!(state.draft.as_ref().unwrap().body, "A question\n");
+        frame(&ctx, &mut state, submit());
+        let draft = state.draft.as_ref().unwrap();
+        assert_eq!(draft.delivery, Delivery::Publish);
+        assert_eq!(draft.body, "A question\n");
+    }
+
+    #[test]
+    fn direct_button_label_and_icon_have_high_contrast() {
+        fn luminance(color: egui::Color32) -> f32 {
+            let rgb = egui::Rgba::from(color);
+            0.2126 * rgb.r() + 0.7152 * rgb.g() + 0.0722 * rgb.b()
+        }
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let ctx = egui::Context::default();
+            ctx.set_theme(theme);
+            crate::ui::kit::install_fonts(&ctx);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                super::thread::actions(ui, "Comment now", super::thread::Readiness::Ready);
+            });
+            out.textures_delta.clear();
+            let label = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().ends_with("Comment now") => Some(t),
+                    _ => None,
+                })
+                .expect("direct button label");
+            let center = label.pos + label.galley.size() * 0.5;
+            let bg = out
+                .shapes
+                .iter()
+                .rev()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.rect.contains(center) => Some(luminance(r.fill)),
+                    _ => None,
+                })
+                .expect("button background");
+            for section in &label.galley.job.sections {
+                let fg = luminance(section.format.color);
+                let ratio = (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05);
+                assert!(ratio >= 7., "{theme:?} contrast {ratio}");
+            }
+        }
+    }
+
+    #[test]
     fn keyboard_submission_keeps_replies_on_their_root() {
         let ctx = egui::Context::default();
         let mut state = ReviewUi {
@@ -935,7 +1059,7 @@ mod tests {
         state.draft.as_mut().unwrap().delivery = crate::shell::Delivery::Ready;
         frame(&ctx, &mut state, vec![]);
         frame(&ctx, &mut state, vec![Event::Text("A question".into())]);
-        frame(&ctx, &mut state, vec![key(Key::Enter, Modifiers::SHIFT)]);
+        frame(&ctx, &mut state, enter(Modifiers::SHIFT));
         let mut draft = state.draft.take().unwrap();
         assert_eq!(draft.delivery, crate::shell::Delivery::Queue);
         assert_eq!(state.comments.len(), 0);
@@ -950,7 +1074,11 @@ mod tests {
         );
         frame(&ctx, &mut state, vec![Event::Text("An answer".into())]);
         assert_eq!(state.draft.as_ref().unwrap().body, "An answer");
-        click(&ctx, &mut state, "Reply now");
+        frame(
+            &ctx,
+            &mut state,
+            enter(Modifiers::MAC_CMD | Modifiers::COMMAND),
+        );
         let reply = state.draft.as_ref().unwrap();
         assert_eq!(reply.delivery, crate::shell::Delivery::Publish);
         assert_eq!(reply.reply_to, Some(0));

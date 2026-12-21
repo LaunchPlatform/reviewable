@@ -247,16 +247,21 @@ pub(in crate::ui) fn actions(ui: &mut Ui, single: &str, ready: Readiness) -> Opt
             if primary(ui, "plus", "Add to review", ready) {
                 return Some(super::Action::Pending);
             }
+            let fill = if ui.visuals().dark_mode {
+                Color32::from_rgb(36, 62, 91)
+            } else {
+                Color32::from_rgb(221, 237, 255)
+            };
+            let direct = egui::Button::new(icon_label(
+                ui,
+                "paper-plane-tilt",
+                single,
+                ui.visuals().strong_text_color(),
+            ))
+            .min_size(egui::vec2(84., 26.))
+            .fill(fill);
             if ui
-                .add_enabled(
-                    matches!(ready, Readiness::Ready),
-                    egui::Button::new(icon_label(
-                        ui,
-                        "paper-plane-tilt",
-                        single,
-                        ui.visuals().text_color(),
-                    )),
-                )
+                .add_enabled(matches!(ready, Readiness::Ready), direct)
                 .clicked()
             {
                 return Some(super::Action::Direct);

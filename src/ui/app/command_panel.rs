@@ -28,17 +28,16 @@ impl crate::ui::ReviewApp {
         let Some(mode) = ctx.input_mut(consume_palette_shortcut) else {
             return;
         };
-        if self.command_panel.should_close(mode) {
-            self.dismiss_command_panel(ctx);
-        } else {
-            self.open_command_panel(mode);
-        }
+        self.toggle_command_panel(ctx, mode);
     }
 
     pub(super) fn toggle_command_panel(&mut self, ctx: &egui::Context, mode: PanelMode) {
         if self.command_panel.should_close(mode) {
             self.dismiss_command_panel(ctx);
         } else {
+            // The panel paints after the draft. Reserve this frame's keys for
+            // the panel before a focused editor can publish on Ctrl/Cmd+Enter.
+            ctx.memory_mut(egui::Memory::stop_text_input);
             self.open_command_panel(mode);
         }
     }
@@ -528,6 +527,39 @@ mod tests {
         };
         let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn opening_the_panel_keeps_command_enter_out_of_the_review_draft() {
+        use crate::shell::{Delivery, LineOrigin, ReviewDraft};
+        use crate::ui::review::{self, RangeStatus};
+
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let mut draft = ReviewDraft::from_lines("f", 1, 1, 0, LineOrigin::Review);
+        draft.delivery = Delivery::Ready;
+        draft.body = "Unfinished".into();
+        let mut focus = true;
+        let mut submitted = false;
+        let command = egui::Modifiers::COMMAND;
+        for events in [
+            vec![],
+            vec![key(egui::Key::P, command), key(egui::Key::Enter, command)],
+        ] {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                app.take_command_panel_shortcut(ui.ctx());
+                submitted |=
+                    review::composer(ui, &mut draft, &mut focus, &mut None, RangeStatus::Inline)
+                        .is_some();
+            });
+            output.textures_delta.clear();
+        }
+        assert!(app.command_panel.is_open());
+        assert!(!submitted, "the draft took the panel's new-tab shortcut");
     }
 
     #[test]
