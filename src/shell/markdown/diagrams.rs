@@ -68,8 +68,9 @@ impl Budget {
             return None;
         }
         let fonts = fonts::Fonts::default();
-        let mut remaining = available;
-        let mut render = |theme| {
+        // Reserve the same pixel allowance for each theme before choosing
+        // a scale. Otherwise a high-resolution light image can crowd out dark.
+        let render = |theme| {
             let svg = render_svg(source, theme, kind, cancelled)?;
             let svg = labels::normalize(&svg)?;
             let svg = contrast::adjust(&svg, theme);
@@ -77,14 +78,14 @@ impl Budget {
             if !fonts.complete(&tree) || cancelled() {
                 return None;
             }
-            let raster = rasterize(&tree, remaining)?;
-            remaining -= raster.image.pixels.len();
+            let raster = rasterize(&tree, available / 2)?;
             (!cancelled()).then_some(raster)
         };
         let light = render("default")?;
         let dark = render("dark")?;
-        self.pixels += available - remaining;
-        self.group_pixels += available - remaining;
+        let used = light.image.pixels.len() + dark.image.pixels.len();
+        self.pixels += used;
+        self.group_pixels += used;
         Some(Chart { title, light, dark })
     }
 }
@@ -233,6 +234,22 @@ mod tests {
         )
         .unwrap();
         assert!(svg.contains("#3466a0") && svg.contains("rgb(52, 102, 160)"));
+    }
+
+    #[test]
+    fn both_themes_fit_when_only_one_native_resolution_pair_remains() {
+        // A 1.5x light raster alone fits, but would starve the dark theme.
+        let mut budget = Budget {
+            pixels: DOCUMENT_PIXELS - 800_000,
+            ..Budget::default()
+        };
+        let chart = budget
+            .prepare(include_str!("../../../docs/mermaid/xychart.mmd"), &|| false)
+            .expect("room for two 700 by 500 rasters");
+        assert_eq!(chart.light.image.size, [700, 500]);
+        assert_eq!(chart.dark.image.size, chart.light.image.size);
+        assert_eq!(budget.group_pixels, 700_000);
+        assert_eq!(budget.pixels, DOCUMENT_PIXELS - 100_000);
     }
 
     #[test]

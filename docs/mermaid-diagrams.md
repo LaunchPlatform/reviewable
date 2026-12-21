@@ -57,7 +57,7 @@ The existing simple flowchart and sequence renderers run first. For additional f
 
 - The worker tries up to eight diagrams per document. The additional renderer accepts up to 8 KiB of source and sets a 48-edge parser limit. Some layouts have stricter limits on nesting, expansion, custom ticks and date calculations. Cancellation is checked between stages. A single library call can run to completion.
 - Each texture fits within 2048 pixels per side and two million pixels. Both themes count toward cumulative work limits of eight million pixels per document and sixteen million per PR load, including any rendered images later discarded by Markdown fallback. A separately posted reply starts a new load.
-- HTML labels become plain text. Fonts, icon availability, line wrapping and edge routing can differ from the website. Swimlane connectors can overlap. The classic flowchart path declines shapes it would silently replace with rectangles. Configuration is limited to selected settings, including Git graph branch names. A custom date format combined with Gantt exclusions stays as source.
+- HTML labels become plain text. Fonts, icon availability, line wrapping and edge routing can differ from the website. Swimlane connectors can overlap. The classic flowchart path preserves source for unsupported shapes, empty clusters, subgraph self-loops and link styles outside swimlanes. These can otherwise change or hide relationships. Configuration is limited to selected settings, including Git graph branch names. Gantt schedules with exclusions stay as source when they also use a custom date format or an `until` dependency.
 
 ## Reproducing a comparison
 

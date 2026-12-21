@@ -147,6 +147,16 @@ fn safe_schedule(source: &str) -> bool {
     if !source.to_ascii_lowercase().contains("excludes") {
         return true;
     }
+    // An "until" end field resolves to another task's start. With exclusions
+    // the parser walks that entire span, which has no literal duration to cap.
+    if source.split([':', ',']).skip(1).any(|field| {
+        field
+            .trim_start()
+            .strip_prefix("until")
+            .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+    }) {
+        return false;
+    }
     // With exclusions, non-ISO end dates also trigger a day-by-day loop
     // inside the parser, before we have access to the resolved schedule.
     if source.split([';', '\n']).any(|line| {
@@ -185,7 +195,9 @@ pub(super) fn accepts_layout(diagram: &Diagram) -> bool {
                 start + 3 >= branch.name.len() || branch.name.is_char_boundary(start + 3)
             })
         }),
-        Diagram::Flowchart(chart) => safe_graph(chart) && classic_shapes(chart),
+        Diagram::Flowchart(chart) => {
+            safe_graph(chart) && classic_edges(chart) && classic_shapes(chart)
+        }
         Diagram::Agentflow(chart) => safe_graph(&chart.graph),
         Diagram::State(chart) => {
             chart.nodes.len() <= 96 && chart.nodes.iter().all(|n| n.link.is_none())
@@ -245,6 +257,31 @@ fn readable_ticks(chart: &oxmaid::gantt::Gantt) -> bool {
     })
 }
 
+fn classic_edges(chart: &Flowchart) -> bool {
+    use oxmaid::flowchart::EdgeEnd;
+
+    // A layout-only link can become a visible relationship when its style
+    // is ignored. Only swimlanes emit link styles in oxmaid's classic mode.
+    if chart.config.layout.as_deref() != Some("swimlane")
+        && (!chart.default_link_styles.is_empty()
+            || chart.edges.iter().any(|edge| !edge.styles.is_empty()))
+    {
+        return false;
+    }
+    // Empty leaf clusters have no geometry, and cluster-to-self edges are
+    // skipped by the node loop router. Both silently lose connections.
+    chart.subgraphs.iter().enumerate().all(|(index, _)| {
+        chart.nodes.iter().any(|node| node.subgraph == Some(index))
+            || chart
+                .subgraphs
+                .iter()
+                .any(|group| group.parent == Some(index))
+    }) && chart
+        .edges
+        .iter()
+        .all(|edge| edge.from != edge.to || matches!(edge.from, EdgeEnd::Node(_)))
+}
+
 // Other shapes silently become rectangles in oxmaid's classic renderer.
 fn classic_shapes(chart: &Flowchart) -> bool {
     use oxmaid::flowchart::NodeShape as Shape;
@@ -289,6 +326,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn empty_subgraph_endpoints_cannot_lose_their_incoming_edge() {
+        let source = "flowchart LR\nsubgraph Empty\nend\nA -->|urgent| Empty";
+        assert!(!accepts_layout(&oxmaid::parse(source).unwrap()));
+        let nested = source.replace("Empty\nend", "Empty\nsubgraph Child\nB --> C\nend\nend");
+        assert!(accepts_layout(&oxmaid::parse(&nested).unwrap()));
+    }
+
+    #[test]
+    fn omitted_subgraph_self_loops_require_source_fallback() {
+        let source = "flowchart LR\nsubgraph Retry\nA --> B\nend\nRetry -->|failed| Retry";
+        assert!(!accepts_layout(&oxmaid::parse(source).unwrap()));
+        let node_loop = source.replace("Retry -->|failed| Retry", "A -->|failed| A");
+        assert!(accepts_layout(&oxmaid::parse(&node_loop).unwrap()));
+    }
+
+    #[test]
+    fn hidden_layout_links_must_not_become_visible_relationships() {
+        let graph = "flowchart LR\nA --- B\nB --- C";
+        assert!(accepts_layout(&oxmaid::parse(graph).unwrap()));
+        for target in ["1", "default"] {
+            let source = format!("{graph}\nlinkStyle {target} stroke:transparent,stroke-width:0px");
+            assert!(
+                !accepts_layout(&oxmaid::parse(&source).unwrap()),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
     fn classic_flowcharts_preserve_unsupported_shapes_as_source() {
         for shape in [
             "shape: doc",
@@ -301,6 +367,17 @@ mod tests {
                 "{source}"
             );
         }
+    }
+
+    #[test]
+    fn excluded_days_cannot_expand_an_until_dependency_before_layout() {
+        let source = "gantt\nexcludes 2024-01-01\nX :x, 9999-01-01, 1d\nY :2020-01-01, until x";
+        assert!(!accepts(source, DiagramKind::Gantt));
+        assert!(safe_schedule(&source.replace("excludes 2024-01-01", "")));
+        assert!(safe_schedule(&source.replace("until x", "2d")));
+        assert!(safe_schedule(
+            "gantt\nexcludes weekends\nWait until ready :2026-01-01, 2d"
+        ));
     }
 
     #[test]
