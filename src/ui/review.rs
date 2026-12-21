@@ -23,6 +23,8 @@ pub(super) struct Threads {
     pub highlight: Option<usize>,
     pub jump: Option<usize>,
     pub delete: Option<usize>,
+    pub edit: Option<(usize, String)>,
+    editor: CommentEditor,
     pub toggle: Option<usize>,
     pub busy: Option<usize>,
     pub error: Option<(usize, String)>,
@@ -31,6 +33,64 @@ pub(super) struct Threads {
     pub use_suggestion: bool,
     pub range_status: RangeStatus,
     pub retry_ranges: bool,
+}
+
+/// Keep a failed edit available on reopen, scoped to the original GitHub text.
+#[derive(Default)]
+pub(super) struct CommentEditor {
+    id: String,
+    original: String,
+    opened: u64,
+    text: String,
+}
+
+impl CommentEditor {
+    pub(super) fn show(&mut self, ui: &mut Ui, id: &str, body: &str) -> Option<String> {
+        let button = super::kit::icon_button(ui, "pencil-simple", "Edit comment");
+        let mut save = None;
+        egui::Popup::from_toggle_button_response(&button)
+            .id(ui.make_persistent_id(("edit-comment", id)))
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .layout(egui::Layout::top_down(egui::Align::Min))
+            .width(ui.ctx().content_rect().width().min(400.))
+            .show(|ui| {
+                if self.id != id || self.original != body {
+                    self.id = id.into();
+                    self.original = body.into();
+                    self.opened = ui.ctx().cumulative_frame_nr();
+                    self.text = body.into();
+                }
+                ui.strong("Edit comment");
+                egui::ScrollArea::vertical()
+                    .max_height(220.)
+                    .show(ui, |ui| {
+                        let input = ui.add(
+                            egui::TextEdit::multiline(&mut self.text)
+                                .id_salt(self.opened)
+                                .desired_rows(4)
+                                .desired_width(f32::INFINITY),
+                        );
+                        if button.clicked() {
+                            input.request_focus();
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        *self = Self::default();
+                        ui.close();
+                    }
+                    let changed = !self.text.trim().is_empty() && self.text != body;
+                    if ui
+                        .add_enabled(changed, egui::Button::new("Save changes"))
+                        .clicked()
+                    {
+                        save = Some(self.text.clone());
+                        ui.close();
+                    }
+                });
+            });
+        save
+    }
 }
 
 pub(super) fn confirm_delete(ui: &mut Ui, id: &str) -> bool {
@@ -523,6 +583,8 @@ mod tests {
         root.can_toggle = true;
         let mut reply = crate::ui::fixtures::note("f", 120, 129, "follow up");
         reply.reply_to = Some(0);
+        reply.last_edited_at = Some("2026-01-01T00:00:00Z".into());
+        reply.edit_id = Some("pending-reply".into());
         reply.delete_id = Some("pending-reply".into());
         let comments = [root, reply];
         let mut state = ReviewUi {
@@ -544,6 +606,7 @@ mod tests {
             "test",
             "Pending",
             "follow up",
+            "edited",
             "Resolve",
             "Reply to this thread…",
         ] {
@@ -558,6 +621,28 @@ mod tests {
             inline_attachments("f", &comments, None, state.threads).len(),
             1
         );
+        let pencil = crate::ui::kit::phosphor_icon("pencil-simple")
+            .unwrap()
+            .0
+            .to_string();
+        state.threads.read_only = true;
+        let out = frame(&ctx, &mut state, vec![]);
+        assert!(
+            !out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == pencil))
+        );
+        state.threads.read_only = false;
+        click(&ctx, &mut state, &pencil);
+        frame(&ctx, &mut state, vec![Event::Text("discard".into())]);
+        let first = state.threads.editor.opened;
+        click(&ctx, &mut state, "Cancel");
+        assert_eq!(state.threads.edit, None);
+        click(&ctx, &mut state, &pencil);
+        assert_ne!(state.threads.editor.opened, first);
+        frame(&ctx, &mut state, vec![Event::Text("!".into())]);
+        click(&ctx, &mut state, "Save changes");
+        assert_eq!(state.threads.edit.take(), Some((1, "follow up!".into())));
         let trash = crate::ui::kit::phosphor_icon("trash")
             .unwrap()
             .0

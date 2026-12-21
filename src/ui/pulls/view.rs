@@ -1091,6 +1091,47 @@ fn reviewers(ui: &mut Ui, s: &State, d: &Details) {
     }
 }
 
+fn pending_comments(
+    ui: &mut Ui,
+    s: &State,
+    review: &super::reviews::Review,
+    event: &mut Option<Event>,
+) {
+    use super::reviews::Kind;
+    if !review.comments.is_empty() {
+        ScrollArea::vertical()
+            .id_salt(("pending-review", s.number()))
+            .max_height(220.)
+            .show(ui, |ui| {
+                for (index, (location, body)) in review.comments.iter().enumerate() {
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.monospace(location);
+                        if s.review_write == Some(Kind::Pending(index)) {
+                            ui.spinner();
+                            ui.label("Updating…");
+                        } else if !review.stale
+                            && s.review_write.is_none()
+                            && s.current().is_some_and(|p| p.status.is_open())
+                        {
+                            if let Some(id) = review.edit_id(index)
+                                && let Some(text) = review.editor.borrow_mut().show(ui, id, body)
+                            {
+                                *event = Some(Event::EditPending(index, text));
+                            }
+                            if let Some(id) = review.delete_id(index)
+                                && crate::ui::review::confirm_delete(ui, id)
+                            {
+                                *event = Some(Event::DeletePending(index));
+                            }
+                        }
+                    });
+                    ui.label(body);
+                }
+            });
+    }
+}
+
 fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) {
     use super::reviews::{Kind, Verdict};
     let review = &d.review;
@@ -1105,30 +1146,7 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
                 ui.visuals().hyperlink_color,
             );
         });
-        if !review.comments.is_empty() {
-            ScrollArea::vertical()
-                .id_salt(("pending-review", s.number()))
-                .max_height(220.)
-                .show(ui, |ui| {
-                    for (index, (location, body)) in review.comments.iter().enumerate() {
-                        ui.separator();
-                        ui.horizontal_wrapped(|ui| {
-                            ui.monospace(location);
-                            if s.review_write == Some(Kind::DeletePending(index)) {
-                                ui.spinner();
-                                ui.label("Deleting…");
-                            } else if !review.stale
-                                && s.review_write.is_none()
-                                && let Some(id) = review.delete_id(index)
-                                && crate::ui::review::confirm_delete(ui, id)
-                            {
-                                *event = Some(Event::DeletePending(index));
-                            }
-                        });
-                        ui.label(body);
-                    }
-                });
-        }
+        pending_comments(ui, s, review, event);
         let mut summary = review.summary.clone();
         if ui
             .add(
@@ -1525,6 +1543,25 @@ fn reload_review(ui: &mut Ui, event: &mut Option<Event>) {
     });
 }
 
+fn review_event(viewer: &mut crate::ui::text_view::PatchState) -> Option<Event> {
+    if viewer.take_range_retry() {
+        return Some(Event::RetryRanges);
+    }
+    if let Some((index, text)) = viewer.take_edit() {
+        return Some(Event::EditInline(index, text));
+    }
+    if let Some(index) = viewer.take_delete() {
+        return Some(Event::DeleteInline(index));
+    }
+    if let Some(index) = viewer.take_toggle() {
+        return Some(Event::ToggleThread(index));
+    }
+    if viewer.outgoing().is_some() {
+        return Some(Event::SendLine);
+    }
+    None
+}
+
 fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
     let mut event = None;
     let stale = s.details.as_ref().is_some_and(|d| d.review.stale);
@@ -1616,15 +1653,7 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
                 }
             },
         );
-        if viewer.take_range_retry() {
-            event = Some(Event::RetryRanges);
-        } else if let Some(index) = viewer.take_delete() {
-            event = Some(Event::DeleteInline(index));
-        } else if let Some(index) = viewer.take_toggle() {
-            event = Some(Event::ToggleThread(index));
-        } else if viewer.outgoing().is_some() {
-            event = Some(Event::SendLine);
-        }
+        event = review_event(&mut viewer).or(event);
     }
     event
 }
@@ -2750,6 +2779,7 @@ mod tests {
         for label in [
             "src/nav.rs · L42",
             "Should this also handle Shift+Tab?",
+            "Reply · edited",
             "The new test covers this case.",
             "Approve",
             "Request changes",

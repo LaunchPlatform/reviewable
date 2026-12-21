@@ -23,16 +23,26 @@ fn author(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut Review
     if let Some(time) = &comment.time {
         super::timestamp(ui, time);
     }
-    if let Some(id) = &comment.delete_id
-        && !state.threads.read_only
+    if let Some(time) = &comment.last_edited_at {
+        ui.weak("edited").on_hover_text(time);
+    }
+    if !state.threads.read_only
         && state.threads.busy.is_none()
         && state
             .draft
             .as_ref()
             .is_none_or(|d| d.reply_to != Some(index))
-        && super::confirm_delete(ui, id)
     {
-        state.threads.delete = Some(index);
+        if let Some(id) = &comment.edit_id
+            && let Some(text) = state.threads.editor.show(ui, id, &comment.body)
+        {
+            state.threads.edit = Some((index, text));
+        }
+        if let Some(id) = &comment.delete_id
+            && super::confirm_delete(ui, id)
+        {
+            state.threads.delete = Some(index);
+        }
     }
     if !comment.submitted {
         ui.colored_label(thread::accent(ui), "Pending")

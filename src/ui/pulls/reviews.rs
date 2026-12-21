@@ -26,7 +26,7 @@ impl Verdict {
     }
 }
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct Snapshot {
     summary: String,
     comments: Vec<(String, String)>,
@@ -36,6 +36,8 @@ struct Snapshot {
 pub(super) struct Review {
     snapshot: Arc<Snapshot>,
     pub stale: bool,
+    editable: std::collections::HashSet<String>,
+    pub(super) editor: std::cell::RefCell<crate::ui::review::CommentEditor>,
     deletable: std::collections::HashSet<String>,
     pub own_pr: bool,
     pub pull_id: String,
@@ -48,6 +50,22 @@ pub(super) struct Review {
 }
 
 impl Review {
+    #[cfg(any(test, feature = "storybook"))]
+    pub(super) fn sample_permissions(&mut self) {
+        for (index, (_, body)) in self.comments.iter().enumerate() {
+            let id = format!("sample-{index}");
+            self.editable.insert(id.clone());
+            Arc::make_mut(&mut self.snapshot)
+                .comments
+                .push((id, body.clone()));
+        }
+    }
+
+    pub(super) fn edit_id(&self, index: usize) -> Option<&str> {
+        let (id, _) = self.snapshot.comments.get(index)?;
+        self.editable.get(id).map(String::as_str)
+    }
+
     pub(super) fn delete_id(&self, index: usize) -> Option<&str> {
         let (id, _) = self.snapshot.comments.get(index)?;
         self.deletable.get(id).map(String::as_str)
@@ -79,7 +97,7 @@ pub(super) fn pending_count(pr: &Value) -> usize {
 
 const MORE: &str = "query($id:ID!,$after:String!){node(id:$id){... on PullRequestReview{
     comments(first:100,after:$after){pageInfo{hasNextPage endCursor}
-    nodes{id viewerCanDelete path subjectType line startLine originalLine body replyTo{id} outdated}}}}}";
+    nodes{id viewerCanUpdate lastEditedAt viewerCanDelete path subjectType line startLine originalLine body replyTo{id} outdated}}}}}";
 
 fn invalid() -> Failure {
     Failure::Message("Incomplete GitHub response. Refresh the pull request.".into())
@@ -129,6 +147,12 @@ pub(super) fn load(
             }
             let body = c["body"].as_str().ok_or_else(invalid)?;
             let id = c["id"].as_str().ok_or_else(invalid)?;
+            if c["lastEditedAt"].is_string() {
+                label.push_str(" · edited");
+            }
+            if c["viewerCanUpdate"] == true {
+                review.editable.insert(id.into());
+            }
             if c["viewerCanDelete"] == true {
                 review.deletable.insert(id.into());
             }
@@ -177,7 +201,7 @@ pub(super) fn load(
 pub(super) enum Kind {
     Line(u64),
     Thread(usize),
-    DeletePending(usize),
+    Pending(usize),
     Verdict,
 }
 
@@ -205,6 +229,12 @@ enum Action {
     Submit(Verdict, String),
     Resolve(String),
     Reopen(String),
+    Edit {
+        id: String,
+        body: String,
+        state: &'static str,
+        replacement: String,
+    },
     Delete {
         id: String,
         body: String,
@@ -212,15 +242,33 @@ enum Action {
     },
 }
 
+impl Action {
+    fn edit(id: &str, body: &str, state: &'static str, visible: &str, text: &str) -> Option<Self> {
+        if text.trim().is_empty() || text == visible {
+            return None;
+        }
+        // Keep Reviewable's range marker, link and quoted source intact.
+        let suffix = body.strip_prefix(visible)?;
+        Some(Self::Edit {
+            id: id.into(),
+            body: body.into(),
+            state,
+            replacement: format!("{text}{suffix}"),
+        })
+    }
+}
+
 const CHECK_COMMENT: &str = "query($id:ID!){node(id:$id){... on PullRequestReviewComment{
-    pullRequest{id} viewerCanDelete body state}}}";
+    pullRequest{id} viewerCanUpdate viewerCanDelete body state}}}";
+const EDIT: &str = "mutation($input:UpdatePullRequestReviewCommentInput!){
+    result:updatePullRequestReviewComment(input:$input){item:pullRequestReviewComment{id}}}";
 const DELETE: &str = "mutation($input:DeletePullRequestReviewCommentInput!){
     result:deletePullRequestReviewComment(input:$input){clientMutationId}}";
 const VERIFY: &str = "query($owner:String!,$name:String!,$number:Int!){
     repository(owner:$owner,name:$name){pullRequest(number:$number){id state headRefOid baseRefOid
     pending:reviews(first:1,states:[PENDING]){nodes{id viewerDidAuthor body comments(first:100){
         totalCount pageInfo{hasNextPage endCursor}
-        nodes{id viewerCanDelete path subjectType line startLine originalLine body replyTo{id} outdated}}}}}}}";
+        nodes{id viewerCanUpdate lastEditedAt viewerCanDelete path subjectType line startLine originalLine body replyTo{id} outdated}}}}}}}";
 const CHECK: &str = "query($owner:String!,$name:String!,$number:Int!){
     repository(owner:$owner,name:$name){pullRequest(number:$number){id state headRefOid baseRefOid
     pending:reviews(first:1,states:[PENDING]){nodes{id viewerDidAuthor comments(first:1){totalCount}}}}}}";
@@ -233,6 +281,7 @@ const SUBMIT: &str = "mutation($input:SubmitPullRequestReviewInput!){result:subm
 
 fn mutation_name(query: &str) -> &'static str {
     match query {
+        EDIT => "updatePullRequestReviewComment",
         CREATE => "addPullRequestReview",
         THREAD => "addPullRequestReviewThread",
         REPLY => "addPullRequestReviewThreadReply",
@@ -304,13 +353,14 @@ impl Write {
         Diagnostic::with_comment(endpoint, Some(self.number), Some(&self.head), comment)
     }
 
-    fn delete_comment(
+    fn check_comment(
         &self,
         api: &Repositories,
         cancel: &AtomicBool,
         id: &str,
         body: &str,
         state: &str,
+        permission: &str,
     ) -> Result<(), Failure> {
         let page = api.request(
             &self.repo,
@@ -319,18 +369,13 @@ impl Write {
         )?;
         let current = &page.data["data"]["node"];
         if current["pullRequest"]["id"] != self.pull_id
-            || current["viewerCanDelete"] != true
+            || current[permission] != true
             || current["state"] != state
             || current["body"] != body
         {
             return Err(Failure::Message(
-                "Comment changed or cannot be deleted. Reload the PR.".into(),
+                "Comment changed or permission lost. Reload the PR.".into(),
             ));
-        }
-        let input = json!({"input":{"id":id,"clientMutationId":id}});
-        let response = api.request(&self.repo, Operation::GraphInput(DELETE, &input), cancel)?;
-        if response.data["data"]["result"]["clientMutationId"] != id {
-            return Err(invalid());
         }
         Ok(())
     }
@@ -393,6 +438,23 @@ impl Write {
         {
             return self.publish(api, cancel, &direct_input(d, &self.head, reply.as_ref())?);
         }
+        if matches!(self.action, Action::Submit(..))
+            && (self.pending.as_deref() != existing
+                || load(api, &self.repo, &pr, cancel)?.snapshot != self.snapshot)
+        {
+            return Err(Failure::Message(
+                "Pending review changed. Reopen the PR before submitting.".into(),
+            ));
+        }
+        self.send_action(api, cancel, existing)
+    }
+
+    fn send_action(
+        &self,
+        api: &Repositories,
+        cancel: &AtomicBool,
+        existing: Option<&str>,
+    ) -> Result<(), Failure> {
         let mutation = |query, input: Value| -> Result<String, Failure> {
             let page = api.request_with(
                 &self.repo,
@@ -408,7 +470,25 @@ impl Write {
         let mut create = json!({"pullRequestId":self.pull_id,"commitOID":self.head});
         match &self.action {
             Action::Delete { id, body, state } => {
-                return self.delete_comment(api, cancel, id, body, state);
+                self.check_comment(api, cancel, id, body, state, "viewerCanDelete")?;
+                let input = json!({"input":{"id":id,"clientMutationId":id}});
+                let response =
+                    api.request(&self.repo, Operation::GraphInput(DELETE, &input), cancel)?;
+                if response.data["data"]["result"]["clientMutationId"] != *id {
+                    return Err(invalid());
+                }
+            }
+            Action::Edit {
+                id,
+                body,
+                state,
+                replacement,
+            } => {
+                self.check_comment(api, cancel, id, body, state, "viewerCanUpdate")?;
+                let input = json!({"pullRequestReviewCommentId": id, "body": replacement});
+                if mutation(EDIT, input)? != *id {
+                    return Err(invalid());
+                }
             }
             Action::Resolve(thread) => {
                 mutation(RESOLVE, json!({"threadId":thread}))?;
@@ -417,13 +497,6 @@ impl Write {
                 mutation(REOPEN, json!({"threadId":thread}))?;
             }
             Action::Submit(verdict, body) => {
-                if self.pending.as_deref() != existing
-                    || load(api, &self.repo, &pr, cancel)?.snapshot != self.snapshot
-                {
-                    return Err(Failure::Message(
-                        "Pending review changed. Reopen the PR before submitting.".into(),
-                    ));
-                }
                 let mut input = json!({"event":verdict.event()});
                 if !body.trim().is_empty() || !self.snapshot.summary.is_empty() {
                     input["body"] = json!(body);
@@ -506,16 +579,30 @@ impl State {
         Some(action)
     }
 
-    fn delete_action(&self, event: &super::Event) -> Option<(Kind, Action)> {
+    fn comment_action(&self, event: &super::Event) -> Option<(Kind, Action)> {
+        use super::Event;
         let details = self.details.as_ref()?;
-        let (kind, id, body, state) = match event {
-            super::Event::DeletePending(i) => (
-                Kind::DeletePending(*i),
-                details.review.delete_id(*i)?.to_owned(),
-                details.review.snapshot.comments.get(*i)?.1.clone(),
-                "PENDING",
-            ),
-            super::Event::DeleteInline(i)
+        let review = &details.review;
+        match event {
+            Event::DeletePending(i) | Event::EditPending(i, _) => {
+                let body = &review.snapshot.comments.get(*i)?.1;
+                let action = match event {
+                    Event::EditPending(_, text) => Action::edit(
+                        review.edit_id(*i)?,
+                        body,
+                        "PENDING",
+                        &review.comments.get(*i)?.1,
+                        text,
+                    )?,
+                    _ => Action::Delete {
+                        id: review.delete_id(*i)?.into(),
+                        body: body.clone(),
+                        state: "PENDING",
+                    },
+                };
+                Some((Kind::Pending(*i), action))
+            }
+            Event::DeleteInline(i) | Event::EditInline(i, _)
                 if self.commit.is_none() && self.browser.target.is_none() =>
             {
                 let viewer = self.viewer.borrow();
@@ -525,16 +612,22 @@ impl State {
                 {
                     return None;
                 }
-                (
-                    Kind::Thread(c.reply_to.unwrap_or(*i)),
-                    c.delete_id.clone()?,
-                    c.github_body.as_ref().unwrap_or(&c.body).clone(),
-                    if c.submitted { "SUBMITTED" } else { "PENDING" },
-                )
+                let body = c.github_body.as_ref().unwrap_or(&c.body);
+                let state = if c.submitted { "SUBMITTED" } else { "PENDING" };
+                let action = match event {
+                    Event::EditInline(_, text) => {
+                        Action::edit(c.edit_id.as_deref()?, body, state, &c.body, text)?
+                    }
+                    _ => Action::Delete {
+                        id: c.delete_id.clone()?,
+                        body: body.clone(),
+                        state,
+                    },
+                };
+                Some((Kind::Thread(c.reply_to.unwrap_or(*i)), action))
             }
-            _ => return None,
-        };
-        Some((kind, Action::Delete { id, body, state }))
+            _ => None,
+        }
     }
 
     fn line_action(
@@ -591,11 +684,14 @@ impl State {
         }
         let review = &details.review;
         let (kind, action) = match event {
-            super::Event::DeletePending(_) | super::Event::DeleteInline(_) => {
-                let Some(delete) = self.delete_action(event) else {
+            super::Event::DeletePending(_)
+            | super::Event::DeleteInline(_)
+            | super::Event::EditPending(..)
+            | super::Event::EditInline(..) => {
+                let Some(action) = self.comment_action(event) else {
                     return;
                 };
-                delete
+                action
             }
             super::Event::SubmitReview if review.can_submit() => (
                 Kind::Verdict,
@@ -665,7 +761,7 @@ impl State {
                 .viewer
                 .get_mut()
                 .delivery(editor, error.map(Delivery::Failed)),
-            Some(Kind::DeletePending(_)) => {
+            Some(Kind::Pending(_)) => {
                 if let Some(d) = &mut self.details {
                     d.review.error = error;
                 }

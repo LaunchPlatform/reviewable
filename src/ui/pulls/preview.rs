@@ -90,6 +90,8 @@ mod tests {
         assert_eq!(state.changes().unwrap().files[0].path, "src/nav.rs");
         assert!(state.blocked(&Event::Comment));
         assert!(state.blocked(&Event::SubmitReview));
+        assert!(state.blocked(&Event::EditPending(0, "revised".into())));
+        assert!(state.blocked(&Event::EditInline(0, "revised".into())));
         assert!(state.blocked(&Event::Merge));
         let mut fresh = State::sample();
         let mut details = fresh.details.take().unwrap();

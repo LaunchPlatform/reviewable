@@ -860,9 +860,9 @@ const DETAILS: &str = "query($owner:String!,$name:String!,$number:Int!){
         comments(first:100){nodes{author{login avatarUrl} createdAt url body}}
         pending:reviews(first:1,states:[PENDING]){nodes{id viewerDidAuthor body comments(first:100){
             totalCount pageInfo{hasNextPage endCursor}
-            nodes{id viewerCanDelete path subjectType line startLine originalLine body replyTo{id} outdated}}}}
+            nodes{id viewerCanUpdate lastEditedAt viewerCanDelete path subjectType line startLine originalLine body replyTo{id} outdated}}}}
         reviewThreads(first:100){nodes{id path subjectType line startLine diffSide isOutdated isResolved viewerCanResolve viewerCanUnresolve
-            comments(first:100){totalCount nodes{id viewerCanDelete fullDatabaseId state createdAt url author{login avatarUrl} body}}}}
+            comments(first:100){totalCount nodes{id viewerCanUpdate lastEditedAt viewerCanDelete fullDatabaseId state createdAt url author{login avatarUrl} body}}}}
         latestReviews(first:100){nodes{author{login avatarUrl} state}}
         latest:commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount nodes{
           ... on CheckRun{name conclusion status}
@@ -937,6 +937,8 @@ pub(super) fn inline_comments(pr: &Value) -> Vec<(String, crate::shell::ReviewCo
                 continue;
             };
             let mut comment = draft.pending();
+            comment.edit_id = (node["viewerCanUpdate"] == true).then(|| id.to_owned());
+            comment.last_edited_at = node["lastEditedAt"].as_str().map(str::to_owned);
             comment.delete_id = (node["viewerCanDelete"] == true).then(|| id.to_owned());
             comment.time = review_time(&node["createdAt"], &node["url"]);
             comment.author = format!("@{}", node["author"]["login"].as_str().unwrap_or("ghost"));
