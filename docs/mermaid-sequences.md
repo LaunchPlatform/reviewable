@@ -1,6 +1,6 @@
 # Mermaid sequence diagrams in reviews
 
-Reviewable uses the same Mermaid toolbar for sequence diagrams and flowcharts in pull request descriptions, conversation comments and inline review comments. Switch to source to inspect the original text. Copy includes indentation and line breaks. A fence that cannot be prepared safely stays readable as code.
+Reviewable uses the same Mermaid toolbar for sequence diagrams and flowcharts in pull request descriptions, conversation comments and inline review comments. Drag across a message or participant name and press Ctrl+C or Cmd+C to copy the selected text. Switch to source to inspect the original text. **Copy Mermaid source** includes indentation and line breaks. A fence that cannot be prepared safely stays readable as code.
 
 ## How to compare renderings
 

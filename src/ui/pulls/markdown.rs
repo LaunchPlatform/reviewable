@@ -1,5 +1,6 @@
 //! Render worker-parsed Markdown. Only overview images enter the consent flow.
 mod flowchart;
+mod selection;
 mod sequence;
 use super::images::{Images, Source};
 use crate::shell::markdown::{
@@ -66,12 +67,15 @@ fn diagram(ui: &mut Ui, chart: &Diagram) {
         Drawing::Sequence(_) => "Sequence diagram",
     };
     view.show(ui, title, &chart.source, |ui| {
-        let response = match &chart.drawing {
-            Drawing::Chart(chart) => chart.draw(ui),
-            Drawing::Flowchart(flow) => flowchart::draw(ui, flow),
-            Drawing::Sequence(scene) => sequence::draw(ui, scene),
-        };
+        let response = ui
+            .push_id(id, |ui| match &chart.drawing {
+                Drawing::Chart(chart) => chart.draw(ui),
+                Drawing::Flowchart(flow) => flowchart::draw(ui, flow),
+                Drawing::Sequence(scene) => sequence::draw(ui, scene),
+            })
+            .inner;
         response.context_menu(|ui| {
+            selection::copy_item(ui, &response);
             if ui.button("Copy Mermaid source").clicked() {
                 ui.ctx().copy_text(chart.source.clone());
                 ui.close();
@@ -91,7 +95,7 @@ impl crate::shell::markdown::diagrams::Chart {
         egui::ScrollArea::horizontal()
             .id_salt(ui.next_auto_id())
             .show(ui, |ui| {
-                let (rect, response) = ui.allocate_exact_size(frame.size, egui::Sense::click());
+                let (rect, mut response) = ui.allocate_exact_size(frame.size, egui::Sense::click());
                 if ui.is_rect_visible(rect) {
                     // Hand off the worker's Arc only when this theme becomes visible.
                     // The document owns the texture so navigation releases it.
@@ -108,6 +112,33 @@ impl crate::shell::markdown::diagrams::Chart {
                         egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
                         egui::Color32::WHITE,
                     );
+                    // Only the highlight should be visible above the rendered glyphs.
+                    ui.shrink_clip_rect(rect);
+                    let highlight = ui.visuals().hyperlink_color.gamma_multiply(0.35);
+                    ui.visuals_mut().selection.bg_fill = highlight;
+                    ui.visuals_mut().selection.stroke.color = egui::Color32::TRANSPARENT;
+                    for (index, label) in frame.labels.iter().enumerate() {
+                        let bounds = label.bounds.translate(rect.min.to_vec2());
+                        if ui.is_rect_visible(bounds) {
+                            let galley = ui.painter().layout_no_wrap(
+                                label.text.clone(),
+                                egui::FontId::proportional(label.size),
+                                egui::Color32::TRANSPARENT,
+                            );
+                            if let Some(direction) = label.vertical_direction {
+                                selection::vertical(
+                                    ui,
+                                    &mut response,
+                                    index,
+                                    bounds,
+                                    &galley,
+                                    direction,
+                                );
+                            } else {
+                                selection::label(ui, &mut response, index, bounds.center(), galley);
+                            }
+                        }
+                    }
                 }
                 response
             })
@@ -251,6 +282,189 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn check_drag(
+        frame: &impl Fn(Vec<egui::Event>) -> egui::FullOutput,
+        start: egui::Pos2,
+        end: egui::Pos2,
+        expected: &str,
+    ) {
+        use egui::{Event, OutputCommand, PointerButton};
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![Event::PointerMoved(start), button(start, true)]);
+        frame(vec![Event::PointerMoved(end)]);
+        frame(vec![button(end, false)]);
+        let copied = frame(vec![Event::Copy]);
+        let texts: Vec<_> = copied
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|cmd| {
+                if let OutputCommand::CopyText(text) = cmd {
+                    Some(text.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(texts, [expected]);
+    }
+
+    fn check_menu(
+        frame: &impl Fn(Vec<egui::Event>) -> egui::FullOutput,
+        pos: egui::Pos2,
+        expected: &str,
+    ) {
+        use egui::{Event, OutputCommand, PointerButton, Shape};
+        let click = |pos, button| {
+            let event = |pressed| Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![Event::PointerMoved(pos), event(true)]);
+            frame(vec![event(false)])
+        };
+        click(pos, PointerButton::Secondary);
+        let menu = frame(vec![]);
+        let item = |name| {
+            menu.shapes.iter().find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == name => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+        };
+        assert!(
+            item("Copy Mermaid source").is_some(),
+            "missing source action"
+        );
+        let copied = click(
+            item("Copy").expect("missing selection action"),
+            PointerButton::Primary,
+        );
+        assert!(
+            copied
+                .platform_output
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd, OutputCommand::CopyText(text) if text == expected)),
+            "expected {expected}"
+        );
+    }
+
+    #[test]
+    fn mermaid_drag_copies_rendered_text_without_the_fence_or_neighboring_labels() {
+        use egui::Shape;
+        for (source, label) in [
+            ("flowchart LR\nA[Select file] --> B[Read]", "Select file"),
+            ("flowchart LR\nA -->|Cached| B", "Cached"),
+            ("sequenceDiagram\nAlice->>Bob: Read file", "Read file"),
+            ("sequenceDiagram\nAlice->>Bob: Read file", "Alice"),
+            ("classDiagram\nReview *-- Comment : contains", "Review"),
+        ] {
+            let doc = Document::parse(&format!("```mermaid\n{source}\n```"));
+            let ctx = egui::Context::default();
+            crate::ui::kit::install_fonts(&ctx);
+            let frame = |events| {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| doc.show_body(ui),
+                );
+                out.textures_delta.clear();
+                out
+            };
+            let out = frame(vec![]);
+            let text = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == label => Some(t),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label} in {source}"));
+            let bounds = text.galley.rect.translate(text.pos.to_vec2());
+            let start = bounds.shrink(0.5).left_center();
+            let end = bounds.shrink(0.5).right_center();
+            check_drag(&frame, start, end, label);
+            if label == "Select file" {
+                // A reverse drag should also be able to copy a single word.
+                let cursor = text.galley.pos_from_cursor(egui::text::CCursor::new(7));
+                check_drag(&frame, end, text.pos + cursor.center().to_vec2(), "file");
+            }
+
+            let expected = if label == "Select file" {
+                "file"
+            } else {
+                label
+            };
+            check_menu(&frame, bounds.right_center() - egui::vec2(3., 0.), expected);
+        }
+    }
+
+    // Derive the drag from the rendered chart and the SVG axis, independently
+    // of any horizontal egui text laid over the image.
+    #[test]
+    fn vertical_axis_drag_copies_the_rotated_label() {
+        use egui::Shape;
+        let source = include_str!("../../../docs/mermaid/xychart.mmd");
+        let doc = Document::parse(&format!("```mermaid\n{source}\n```"));
+        let [Block::Diagram(diagram)] = &doc.0[..] else {
+            panic!("missing chart")
+        };
+        let Drawing::Chart(chart) = &diagram.drawing else {
+            panic!("expected raster chart")
+        };
+        let ctx = egui::Context::default();
+        ctx.set_theme(egui::Theme::Dark);
+        let frame = |events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| doc.show_body(ui),
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let out = frame(vec![]);
+        let image = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                    Some(m.calc_bounds())
+                }
+                _ => None,
+            })
+            .unwrap();
+        let axis = chart
+            .dark
+            .labels
+            .iter()
+            .find(|l| l.text == "Count")
+            .unwrap();
+        let bounds = axis.bounds.translate(image.min.to_vec2());
+        assert!(bounds.height() > bounds.width(), "{bounds:?}");
+        let start = bounds.shrink(1.).center_bottom();
+        let end = bounds.shrink(1.).center_top();
+        check_drag(&frame, start, end, "Count");
+        // The C is at the bottom. Both drag directions must give reading order.
+        let middle = start.lerp(end, 0.45);
+        check_drag(&frame, start, middle, "Co");
+        check_drag(&frame, end, middle, "unt");
+        check_menu(&frame, end + egui::vec2(0., 3.), "unt");
+    }
 
     #[test]
     fn mermaid_toolbar_toggles_one_chart_and_copies_its_exact_source() {

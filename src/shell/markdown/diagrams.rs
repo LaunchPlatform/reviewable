@@ -20,6 +20,7 @@ pub(crate) struct Chart {
 pub(crate) struct Raster {
     pub(crate) size: Vec2,
     pub(crate) image: Arc<ColorImage>,
+    pub(crate) labels: Vec<labels::Label>,
     pub(crate) texture: OnceLock<TextureHandle>,
 }
 
@@ -216,6 +217,7 @@ fn rasterize(tree: &usvg::Tree, remaining: usize) -> Option<Raster> {
     Some(Raster {
         size: logical,
         image: Arc::new(image),
+        labels: labels::collect(tree),
         texture: OnceLock::new(),
     })
 }

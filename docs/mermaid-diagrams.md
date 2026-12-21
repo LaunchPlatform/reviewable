@@ -2,6 +2,8 @@
 
 These [33 original examples](mermaid/) exercise a second flowchart and one representative of each additional diagram family. [Sequence diagrams](mermaid-sequences.md) have a separate corpus. For simple flowcharts, see [Reviewable #179](https://github.com/LaunchPlatform/reviewable/pull/179). The `info` fence reports the version of the renderer running it.
 
+Drag across a label or double-click a word. Right-click and choose **Copy**, or press Ctrl+C or Cmd+C. On a vertical axis, drag along the text to select part of the title or click once to select it all. Use **Copy Mermaid source** on the toolbar or in the diagram’s context menu to copy the entire block with its original formatting.
+
 ## GitHub and upstream versions
 
 [GitHub's documentation](https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/creating-diagrams) recommends rendering a fenced `mermaid` block containing just `info` on the target site. [One public probe](https://github.com/iamkanguk97/mikro-orm-markdown/pull/211) and a [second report](https://github.com/stefanb/goriva-data/pull/9) identified 12.3.0 on GitHub.com in December 2026. We could not load GitHub's renderer in the verification environment. Its current deployment, options and enabled plugins remain unverified.
