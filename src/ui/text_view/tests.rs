@@ -3812,6 +3812,11 @@ fn deletion_handle_snaps_vertically_and_resets_on_dismissal() {
     let paint = |app: &mut crate::ui::ReviewApp, events| {
         paint_deletion_input(&ctx, app, events).drop_without_applying_deltas();
     };
+    let settle = |app: &mut crate::ui::ReviewApp| {
+        for _ in 0..12 {
+            paint(app, vec![]);
+        }
+    };
     let button = |pos, pressed| Event::PointerButton {
         pos,
         pressed,
@@ -3831,14 +3836,30 @@ fn deletion_handle_snaps_vertically_and_resets_on_dismissal() {
     let row = crate::ui::appearance::code_metrics(&ctx).row_h;
     let start = original.left_center() + egui::vec2(10.0, 0.0);
     paint(&mut app, vec![Event::PointerMoved(start)]);
-    paint(&mut app, vec![button(start, true)]);
+    let pressed = paint_deletion_input(&ctx, &mut app, vec![button(start, true)]);
+    assert_eq!(
+        pressed.platform_output.cursor_icon,
+        egui::CursorIcon::Grabbing
+    );
+    pressed.drop_without_applying_deltas();
     let small = start + egui::vec2(150.0, 0.4 * row);
     paint(&mut app, vec![Event::PointerMoved(small)]);
-    assert_eq!(app.deletion_popup, Some(original));
+    let dragging = app.deletion_popup.expect("follows sub-row movement");
+    assert!((dragging.top() - original.top() - 0.4 * row).abs() < 0.6);
     let end = start + egui::vec2(150.0, 2.7 * row);
     paint(&mut app, vec![Event::PointerMoved(end)]);
+    let held = app.deletion_popup.expect("follows the pointer");
+    assert!((held.top() - original.top() - 2.7 * row).abs() < 0.6);
     paint(&mut app, vec![button(end, false)]);
+    assert_eq!(app.deletion_popup, Some(held));
     paint(&mut app, vec![]);
+    let easing = app.deletion_popup.expect("animating");
+    assert!(held.top() < easing.top() && easing.top() < original.top() + 3.0 * row);
+    let regrab = easing.left_center() + egui::vec2(10.0, 0.0);
+    paint(&mut app, vec![button(regrab, true)]);
+    assert_eq!(app.deletion_popup, Some(easing));
+    paint(&mut app, vec![button(regrab, false)]);
+    settle(&mut app);
     let moved = app.deletion_popup.expect("still open");
     assert!((moved.top() - original.top() - 3.0 * row).abs() < 0.5);
     assert_eq!(moved.x_range(), original.x_range());
@@ -3855,6 +3876,7 @@ fn deletion_handle_snaps_vertically_and_resets_on_dismissal() {
             button(up, false),
         ],
     );
+    settle(&mut app);
     let returned = app.deletion_popup.expect("still open after moving up");
     assert!((returned.top() - original.top() - row).abs() < 0.5);
     assert!(app.code.deletion_selection.is_none());
@@ -3870,6 +3892,7 @@ fn deletion_handle_snaps_vertically_and_resets_on_dismissal() {
     paint(&mut app, vec![button(start, true)]);
     paint(&mut app, vec![Event::PointerMoved(beyond)]);
     paint(&mut app, vec![button(beyond, false)]);
+    settle(&mut app);
     let bounded = app.deletion_popup.expect("still open at screen edge");
     let available = 600.0 - original.bottom();
     assert!((bounded.bottom() - original.bottom() - (available / row).floor() * row).abs() < 0.5);

@@ -166,12 +166,21 @@ pub(super) fn paint_deletion_marks(
 #[derive(Default)]
 pub(in crate::ui) struct DeletionPosition {
     rows: f32,
-    drag: Option<DragStart>,
+    motion: Motion,
 }
 
-struct DragStart {
-    pointer_y: f32,
-    rows: f32,
+#[derive(Default)]
+enum Motion {
+    #[default]
+    Resting,
+    Dragging {
+        pointer_y: f32,
+        rows: f32,
+    },
+    Snapping {
+        started: f64,
+        from: f32,
+    },
 }
 
 impl DeletionPosition {
@@ -182,50 +191,77 @@ impl DeletionPosition {
         row_h: f32,
         frame: egui::Rect,
     ) -> f32 {
-        // Read the previous handle before laying out the area so the frame follows
-        // the pointer on this pass, even when it leaves the handle horizontally.
-        let pointer = super::pointer_frame(ctx);
-        if pointer.button.pressed {
-            self.drag = pointer
-                .press_origin
-                .filter(|&pos| {
-                    ctx.read_response(handle).is_some_and(|r| {
-                        r.rect.contains(pos) && ctx.layer_id_at(pos) == Some(r.layer_id)
-                    })
-                })
-                .map(|pos| DragStart {
-                    pointer_y: pos.y,
-                    rows: self.rows,
-                });
-        }
-        if let Some(start) = &self.drag
-            && let Some(pos) = pointer.pos
-        {
-            self.rows = start.rows + ((pos.y - start.pointer_y) / row_h).round();
-        }
-        if !pointer.button.down {
-            self.drag = None;
-        }
-
-        // Snap relative to the actual opening position, including when egui
-        // would slide a tall popup up to fit on screen.
+        // Measure from the opening position after fitting the popup on screen.
         let screen = ctx.content_rect();
         let last_top = (screen.bottom() - frame.height()).max(screen.top());
         let top = frame.top().clamp(screen.top(), last_top);
-        let min = ((screen.top() - top) / row_h).ceil();
-        let max = ((last_top - top) / row_h).floor();
+        let min = (screen.top() - top) / row_h;
+        let max = (last_top - top) / row_h;
+        let nearest = |rows: f32| rows.round().clamp(min.ceil(), max.floor());
+
+        // A re-grab starts at the last painted position, even mid-snap.
+        let pointer = super::pointer_frame(ctx);
+        if pointer.button.pressed
+            && let Some(pos) = pointer.press_origin
+            && let Some(response) = ctx.read_response(handle)
+            && response.rect.contains(pos)
+            && ctx.layer_id_at(pos) == Some(response.layer_id)
+        {
+            self.motion = Motion::Dragging {
+                pointer_y: pos.y,
+                rows: self.rows,
+            };
+        }
+        let now = ctx.input(|i| i.time);
+        match self.motion {
+            Motion::Resting => self.rows = nearest(self.rows),
+            Motion::Dragging { pointer_y, rows } => {
+                if let Some(pos) = pointer.pos {
+                    self.rows = (rows + (pos.y - pointer_y) / row_h).clamp(min, max);
+                }
+                if !pointer.button.down {
+                    self.motion = Motion::Snapping {
+                        started: now,
+                        from: self.rows,
+                    };
+                    ctx.request_repaint();
+                }
+            }
+            Motion::Snapping { started, from } => {
+                let t = crate::ui::kit::narrow_f32(((now - started) / 0.14).clamp(0.0, 1.0));
+                let target = nearest(from);
+                if t >= 1.0 || (target - from).abs() < f32::EPSILON {
+                    self.rows = target;
+                    self.motion = Motion::Resting;
+                } else {
+                    self.rows = target + (from - target) * (1.0 - t).powi(3);
+                    ctx.request_repaint();
+                }
+            }
+        }
         self.rows = self.rows.clamp(min, max);
         top + self.rows * row_h - frame.top()
     }
 }
 
-fn paint_handle(ui: &mut egui::Ui, id: egui::Id, mut rect: egui::Rect, paint: &DeletionPaint) {
+fn paint_handle(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    mut rect: egui::Rect,
+    paint: &DeletionPaint,
+    motion: &Motion,
+) {
     rect.set_width(HANDLE_WIDTH.into());
     let response = ui
         .interact(rect, id, egui::Sense::drag())
         .on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical)
         .on_hover_text("Drag to move deleted lines up or down");
-    let color = if response.hovered() || response.dragged() {
+    let color = if matches!(motion, Motion::Dragging { .. }) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        ui.painter()
+            .rect_filled(rect.shrink(1.0), 4.0, paint.chip_open);
+        paint.chip_text
+    } else if response.hovered() {
         paint.frame_text
     } else {
         paint.frame_stroke
@@ -329,7 +365,13 @@ pub(super) fn show_deletion_frame(
                         rows.paint(ui, mark, code.deletion_selection);
                     });
             });
-            paint_handle(ui, handle, popup.response.rect, &paint);
+            paint_handle(
+                ui,
+                handle,
+                popup.response.rect,
+                &paint,
+                &code.deletion_position.motion,
+            );
         });
     if let Some(sel) = &mut code.deletion_selection {
         code.selection = None;
