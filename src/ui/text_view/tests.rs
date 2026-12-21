@@ -1031,6 +1031,7 @@ fn open_file_app() -> crate::ui::ReviewApp {
         index: std::sync::Arc::default(),
         syntax_index: None,
         before_index: None,
+        suspended_revision: None,
         index_ready: false,
         trust: crate::analysis::TrustChoice::Syntax,
         swift_package: crate::ui::trust::SwiftPackage::Absent,

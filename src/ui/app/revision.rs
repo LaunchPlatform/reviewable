@@ -14,7 +14,8 @@ impl Session {
     pub(in crate::ui) fn index_oid(&self) -> Option<&str> {
         match self.center {
             Center::Diff { .. } => Some(&self.review_oid),
-            Center::File { .. } | Center::None => None,
+            Center::None => self.suspended_revision.as_deref(),
+            Center::File { .. } => None,
         }
     }
 

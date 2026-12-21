@@ -226,6 +226,7 @@ struct MergeDefaults {
 pub(super) struct State {
     git_root: std::path::PathBuf,
     context: context::Context,
+    parked: Option<Box<context::Parked>>,
     browser: context::Browser,
     predicted: Option<usize>,
     document: document::Load,

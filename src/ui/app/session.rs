@@ -967,6 +967,7 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         index: std::sync::Arc::default(),
         syntax_index: None,
         before_index: None,
+        suspended_revision: None,
         index_ready: false,
         trust,
         swift_package,
@@ -1498,6 +1499,9 @@ impl crate::ui::ReviewApp {
             return;
         }
         let previous = self.session.as_ref().map(Session::sources);
+        if let Some(session) = &mut self.session {
+            session.suspended_revision = None;
+        }
         match prepared {
             crate::ui::PreparedView::Compare(prepared) => {
                 self.pending_tabs_rollback = None;
@@ -2028,6 +2032,41 @@ mod tests {
         assert_eq!(app.tabs.active().view, diff);
         app.apply(Cmd::Forward);
         assert_eq!(app.internal_page(), Some(InternalPage::Cli));
+    }
+
+    #[test]
+    fn local_diff_reuses_analysis_after_opening_a_dependency() {
+        use crate::analysis::hover::{Source, Target, fixture};
+        let dir = repo_with_branches_and_commits();
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::open_sync_for_test(dir.display().to_string());
+        app.cancel_index();
+        let session = app.session.as_mut().unwrap();
+        session.index_ready = true;
+        session.trust = crate::analysis::TrustChoice::Trusted;
+        let (client, _reply) = fixture();
+        Arc::make_mut(&mut session.index).rust_hover = Some(Arc::clone(&client));
+        let generation = app.index_generation;
+        app.apply(Cmd::TypeDefinition(Target {
+            name: "Context".into(),
+            line: 1,
+            external: Some(Arc::new(Source {
+                label: "egui/src/context.rs".into(),
+                lines: vec!["pub struct Context;".into()],
+                syntax: None,
+            })),
+            ..Default::default()
+        }));
+        assert_eq!(app.tabs.active_index(), 1);
+        app.select_tab(0);
+        wait_for_view(&mut app, &ctx);
+        assert_eq!(app.index_generation, generation, "reindexed the same diff");
+        let session = app.session.as_ref().unwrap();
+        assert!(matches!(session.center, crate::ui::Center::Diff { .. }));
+        assert!(Arc::ptr_eq(
+            session.index.rust_hover.as_ref().unwrap(),
+            &client
+        ));
     }
 
     #[test]

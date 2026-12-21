@@ -972,6 +972,8 @@ struct Session {
     syntax_index: Option<std::sync::Arc<SymbolIndex>>,
     before_index: Option<Box<SymbolIndex>>,
     index_ready: bool,
+    // A dependency page hides the diff without switching its index to the worktree.
+    suspended_revision: Option<String>,
     trust: crate::analysis::TrustChoice,
     swift_package: trust::SwiftPackage,
     swift_build_description: trust::SwiftBuildDescription,

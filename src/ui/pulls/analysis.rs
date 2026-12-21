@@ -315,6 +315,97 @@ mod tests {
         );
     }
 
+    fn dependency_tab() -> (
+        crate::ui::ReviewApp,
+        std::sync::Weak<crate::analysis::hover::Client>,
+    ) {
+        use crate::analysis::hover::{Source, Target, fixture};
+        use crate::ui::{ReviewApp, fixtures};
+        let mut app = ReviewApp::new(None);
+        let mut session =
+            fixtures::file_session(".".into(), SymbolIndex::default(), "local.rs", "");
+        session.center = crate::ui::Center::None;
+        session.trust = TrustChoice::Trusted;
+        app.session = Some(session);
+        let mut s = super::super::context::tests::ready();
+        s.generation = 1;
+        s.list[0].identity = Some(s.sample_identity());
+        let (client, _reply) = fixture();
+        let weak = Arc::downgrade(&client);
+        let mut index = SymbolIndex::default();
+        index.rust_hover = Some(client);
+        s.context.analysis.result = Some(Ok(Arc::new(index)));
+        s.context.analysis.eligible = true;
+        s.select_file(0);
+        s.remember(app.tabs.active().id);
+        app.tabs.active_mut().view = s.snapshot().unwrap();
+        app.pulls = s;
+        app.pulls.viewer.get_mut().dependency_tab =
+            crate::shell::ViewSnapshot::dependency(&Target {
+                name: "Context".into(),
+                line: 1,
+                external: Some(Arc::new(Source {
+                    label: "egui/src/context.rs".into(),
+                    lines: vec!["pub struct Context;".into()],
+                    syntax: None,
+                })),
+                ..Default::default()
+            })
+            .map(Box::new);
+        app.poll_background(&egui::Context::default());
+        assert_eq!(app.tabs.active_index(), 1);
+        app.poll_background(&egui::Context::default());
+        assert!(!app.pulls.visible());
+        (app, weak)
+    }
+
+    #[test]
+    fn returning_from_dependency_tab_reuses_the_analyzed_review() {
+        let (mut app, client) = dependency_tab();
+        app.select_tab(0);
+        app.poll_background(&egui::Context::default());
+        let index = app
+            .pulls
+            .project_index()
+            .expect("return should not rebuild the PR index");
+        assert!(Arc::ptr_eq(
+            index.rust_hover.as_ref().unwrap(),
+            &client.upgrade().unwrap()
+        ));
+        assert!(app.pulls.context.analysis.worker.is_none());
+    }
+
+    #[test]
+    fn suspended_review_releases_the_analyzer_on_close_or_revocation() {
+        for action in ["close", "project", "author", "identity"] {
+            let (mut app, client) = dependency_tab();
+            assert!(client.upgrade().is_some());
+            match action {
+                "close" => app.close_tab(0),
+                "project" => app.session.as_mut().unwrap().trust = TrustChoice::Syntax,
+                "author" => app.pulls.sync_trust(&[]),
+                _ => app.pulls.list[0]
+                    .identity
+                    .as_mut()
+                    .unwrap()
+                    .account_id
+                    .push('2'),
+            }
+            app.poll_background(&egui::Context::default());
+            assert!(client.upgrade().is_none(), "{action}");
+        }
+    }
+
+    #[test]
+    fn returning_to_a_changed_revision_discards_the_old_analyzer() {
+        let (mut app, client) = dependency_tab();
+        app.pulls.list[0].head = "b".repeat(40);
+        app.select_tab(0);
+        app.poll_background(&egui::Context::default());
+        assert!(client.upgrade().is_none());
+        assert!(app.pulls.project_index().is_none());
+    }
+
     #[test]
     fn mixed_review_stops_reporting_rust_when_swift_starts() {
         use crate::ui::type_hover::Phase;

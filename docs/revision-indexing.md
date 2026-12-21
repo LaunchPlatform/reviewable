@@ -132,6 +132,14 @@ directory, so the worker cleans up when the server exits. Hovering never
 starts a server or changes trust.
 Only the current pane supports Rust type information.
 
+Opening dependency source keeps the local diff's revision index alive.
+Returning to the same comparison reuses it. Changing the source revisions
+or switching to the worktree still selects a fresh index. For a trusted PR,
+Reviewable retains at most one hidden comparison while its tab remains open.
+Returning checks the PR number, revision, project trust and author identity
+before using the saved analysis. Closing the review tab or revoking trust
+releases it. One-time reviews do not retain analysis.
+
 To add Kotlin, register a grammar and `.kt` and `.kts` detection, implement
 the existing Language hooks for declaration spans, scopes, imports and use
 roles, and supply highlight queries. Test shadowing and qualified references

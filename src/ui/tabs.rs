@@ -596,9 +596,15 @@ impl super::ReviewApp {
         let was_diff = self
             .session
             .as_ref()
-            .is_some_and(|s| matches!(s.center, Center::Diff { .. }));
+            .is_some_and(|s| s.index_oid().is_some());
+        let suspend = was_diff
+            && matches!(
+                self.internal_page(),
+                Some(crate::shell::InternalPage::RustSource(_))
+            );
         self.jump = None;
         if let Some(session) = &mut self.session {
+            session.suspended_revision = suspend.then(|| session.review_oid.clone());
             session.center = Center::None;
             session.highlight_line = None;
             session.highlight_side = None;
@@ -609,7 +615,7 @@ impl super::ReviewApp {
             session.highlights = None;
         }
         self.cancel_document_jobs();
-        if was_diff {
+        if was_diff && !suspend {
             if self.internal_page().is_some() {
                 // The next document restore will index the requested sources.
                 self.cancel_index();

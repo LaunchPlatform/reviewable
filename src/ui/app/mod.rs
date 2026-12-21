@@ -1662,6 +1662,7 @@ impl super::ReviewApp {
                 self.pulls.sync_pull_settings(self.preferences.settings());
                 self.pulls.set_view(self.line_wrap, self.nav_mode);
             }
+            self.pulls.sync_parked(&self.tabs, session.trust);
             if let Some(crate::shell::InternalPage::PullRequest(n)) = page {
                 let tab = self.tabs.active_mut();
                 self.pulls.restore(tab.id, n, &tab.view, ctx, &session.root);
