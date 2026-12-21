@@ -163,6 +163,83 @@ pub(super) fn paint_deletion_marks(
     }
 }
 
+#[derive(Default)]
+pub(in crate::ui) struct DeletionPosition {
+    rows: f32,
+    drag: Option<DragStart>,
+}
+
+struct DragStart {
+    pointer_y: f32,
+    rows: f32,
+}
+
+impl DeletionPosition {
+    fn update(
+        &mut self,
+        ctx: &egui::Context,
+        handle: egui::Id,
+        row_h: f32,
+        frame: egui::Rect,
+    ) -> f32 {
+        // Read the previous handle before laying out the area so the frame follows
+        // the pointer on this pass, even when it leaves the handle horizontally.
+        let pointer = super::pointer_frame(ctx);
+        if pointer.button.pressed {
+            self.drag = pointer
+                .press_origin
+                .filter(|&pos| {
+                    ctx.read_response(handle).is_some_and(|r| {
+                        r.rect.contains(pos) && ctx.layer_id_at(pos) == Some(r.layer_id)
+                    })
+                })
+                .map(|pos| DragStart {
+                    pointer_y: pos.y,
+                    rows: self.rows,
+                });
+        }
+        if let Some(start) = &self.drag
+            && let Some(pos) = pointer.pos
+        {
+            self.rows = start.rows + ((pos.y - start.pointer_y) / row_h).round();
+        }
+        if !pointer.button.down {
+            self.drag = None;
+        }
+
+        // Snap relative to the actual opening position, including when egui
+        // would slide a tall popup up to fit on screen.
+        let screen = ctx.content_rect();
+        let last_top = (screen.bottom() - frame.height()).max(screen.top());
+        let top = frame.top().clamp(screen.top(), last_top);
+        let min = ((screen.top() - top) / row_h).ceil();
+        let max = ((last_top - top) / row_h).floor();
+        self.rows = self.rows.clamp(min, max);
+        top + self.rows * row_h - frame.top()
+    }
+}
+
+fn paint_handle(ui: &mut egui::Ui, id: egui::Id, mut rect: egui::Rect, paint: &DeletionPaint) {
+    rect.set_width(HANDLE_WIDTH.into());
+    let response = ui
+        .interact(rect, id, egui::Sense::drag())
+        .on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical)
+        .on_hover_text("Drag to move deleted lines up or down");
+    let color = if response.hovered() || response.dragged() {
+        paint.frame_text
+    } else {
+        paint.frame_stroke
+    };
+    for x in [-2.0, 2.0] {
+        for y in [-5.0, 0.0, 5.0] {
+            ui.painter()
+                .circle_filled(rect.center() + egui::vec2(x, y), 1.5, color);
+        }
+    }
+}
+
+const HANDLE_WIDTH: i8 = 16;
+
 /// The floating frame of deleted lines. Its id is salted from `ui`, the diff that owns the mark.
 pub(super) fn show_deletion_frame(
     ui: &egui::Ui,
@@ -180,13 +257,14 @@ pub(super) fn show_deletion_frame(
     let mut frame = egui::Frame::popup(ui.style());
     frame.fill = paint.frame_fill;
     frame.stroke = egui::Stroke::new(1.0, paint.frame_stroke);
+    frame.inner_margin.left += HANDLE_WIDTH;
     let margin = frame.total_margin();
     let pane = code.viewport.unwrap_or_else(|| ui.max_rect());
     let left = pane.left();
     let width = (pane.width() - margin.sum().x).max(1.0);
     let inset = anchor.gutter_left - left - margin.left;
     let room_below = screen.bottom() - anchor.rect.bottom();
-    let (pos, pivot) = if room_below > 80.0 {
+    let (mut pos, pivot) = if room_below > 80.0 {
         (
             egui::pos2(left, anchor.rect.bottom() + 2.0),
             egui::Align2::LEFT_TOP,
@@ -197,55 +275,62 @@ pub(super) fn show_deletion_frame(
             egui::Align2::LEFT_BOTTOM,
         )
     };
+    let id = ui.make_persistent_id(("unified-deletion-frame", tab_id, anchor.index));
+    let handle = id.with("handle");
+    if let Some(size) = egui::AreaState::load(ctx, id).and_then(|area| area.size) {
+        let bounds = pivot.anchor_size(pos, size);
+        pos.y += code
+            .deletion_position
+            .update(ctx, handle, metrics.row_h, bounds);
+    }
     let mut picked = None;
-    let shown =
-        egui::Area::new(ui.make_persistent_id(("unified-deletion-frame", tab_id, anchor.index)))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos)
-            .pivot(pivot)
-            .movable(false)
-            .interactable(true)
-            .constrain(true)
-            .show(ctx, |ui| {
-                frame.show(ui, |ui| {
-                    ui.set_width(width);
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    egui::ScrollArea::both()
-                        .min_scrolled_width(1.0)
-                        .max_height(240.0)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            let mut rows = DeletedRows {
-                                metrics: &metrics,
-                                visible: Vec::new(),
-                                old_side,
-                                color: paint.frame_text,
-                                inset,
-                            };
-                            for (row, line) in mark.lines.iter().enumerate() {
-                                let response = rows.layout(ui, row, line);
-                                if response.clicked() {
-                                    picked = deleted_hit(file, line, response.rect);
-                                }
-                                if let Some(sel) = code.deletion_selection
-                                    && sel.anchor != sel.head
-                                    && (response.secondary_clicked()
-                                        || response.context_menu_opened())
-                                {
-                                    response.context_menu(|ui| {
-                                        if ui.button("Copy").clicked() {
-                                            copy_deleted(ui.ctx(), mark, sel);
-                                            ui.close();
-                                        }
-                                    });
-                                }
+    let shown = egui::Area::new(id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .pivot(pivot)
+        .movable(false)
+        .interactable(true)
+        .constrain(true)
+        .show(ctx, |ui| {
+            let popup = frame.show(ui, |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                egui::ScrollArea::both()
+                    .min_scrolled_width(1.0)
+                    .max_height(240.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        let mut rows = DeletedRows {
+                            metrics: &metrics,
+                            visible: Vec::new(),
+                            old_side,
+                            color: paint.frame_text,
+                            inset,
+                        };
+                        for (row, line) in mark.lines.iter().enumerate() {
+                            let response = rows.layout(ui, row, line);
+                            if response.clicked() {
+                                picked = deleted_hit(file, line, response.rect);
                             }
-                            rows.select(ui, &mut code.deletion_selection);
-                            rows.paint(ui, mark, code.deletion_selection);
-                        });
-                });
+                            if let Some(sel) = code.deletion_selection
+                                && sel.anchor != sel.head
+                                && (response.secondary_clicked() || response.context_menu_opened())
+                            {
+                                response.context_menu(|ui| {
+                                    if ui.button("Copy").clicked() {
+                                        copy_deleted(ui.ctx(), mark, sel);
+                                        ui.close();
+                                    }
+                                });
+                            }
+                        }
+                        rows.select(ui, &mut code.deletion_selection);
+                        rows.paint(ui, mark, code.deletion_selection);
+                    });
             });
+            paint_handle(ui, handle, popup.response.rect, &paint);
+        });
     if let Some(sel) = &mut code.deletion_selection {
         code.selection = None;
         if !ctx.input(|i| i.pointer.primary_down()) {
