@@ -2,6 +2,7 @@
 //! these spans when a background job finishes.
 
 mod blob;
+mod revision;
 mod viewport;
 pub(crate) use blob::Blob;
 use std::collections::HashMap;

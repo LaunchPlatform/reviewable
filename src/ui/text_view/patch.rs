@@ -792,40 +792,7 @@ impl PatchState {
                     head: source.head.into(),
                     parsed: Arc::clone(parsed),
                 };
-                let mut colors = FileHighlights {
-                    path: path.into(),
-                    new_side: None,
-                    old_side: None,
-                };
-                for (old, slot) in [
-                    (ExplainPane::Current, &mut colors.new_side),
-                    (ExplainPane::Before, &mut colors.old_side),
-                ] {
-                    if let Some(blob) = input.blob(old) {
-                        *slot = blob.ready();
-                        if slot.is_some() {
-                            if let Some(start) = self.complete {
-                                crate::timing::record("colors-memory-hit", start);
-                            }
-                            continue;
-                        }
-                    } else if parsed.sources.is_some() {
-                        continue;
-                    }
-                    let side = input.clone();
-                    let index = usize::from(old == ExplainPane::Before);
-                    let (view, publisher) = crate::highlight::Viewport::pair(ctx.clone());
-                    self.viewports[index] = Some(view);
-                    self.paint_jobs[index] =
-                        Worker::queued(Priority::Visible, ctx.clone(), move |cancel| {
-                            if let Some(blob) = side.blob(old) {
-                                return blob.paint(side.path(old), cancel, Some(publisher));
-                            }
-                            side.paint(old, cancel)
-                        })
-                        .ok();
-                }
-                self.colors = Some(colors);
+                self.start_colors(ctx, &input);
                 let scopes = input.clone();
                 self.scope_job = Worker::queued(Priority::Inspect, ctx.clone(), move |cancel| {
                     scopes.scopes(cancel)
@@ -838,6 +805,65 @@ impl PatchState {
             }
         }
         self.poll_analysis();
+        if parsed
+            .sources
+            .as_ref()
+            .is_some_and(|s| s.old.is_some() && s.old == s.new)
+            && let Some(colors) = self.colors.as_mut()
+        {
+            colors.old_side = colors.new_side.clone();
+        }
+    }
+
+    fn start_colors(&mut self, ctx: &egui::Context, input: &Input) {
+        let mut colors = FileHighlights {
+            path: input.path.clone(),
+            new_side: None,
+            old_side: None,
+        };
+        for (old, slot) in [
+            (ExplainPane::Current, &mut colors.new_side),
+            (ExplainPane::Before, &mut colors.old_side),
+        ] {
+            if old == ExplainPane::Before
+                && input
+                    .parsed
+                    .sources
+                    .as_ref()
+                    .is_some_and(|s| s.old.is_some() && s.old == s.new)
+            {
+                continue;
+            }
+            if let Some(blob) = input.blob(old) {
+                *slot = blob.ready();
+                if slot.is_some() {
+                    if let Some(start) = self.complete {
+                        crate::timing::record("colors-memory-hit", start);
+                    }
+                    continue;
+                }
+            } else if input.parsed.sources.is_some() {
+                continue;
+            }
+            let side = input.clone();
+            let index = usize::from(old == ExplainPane::Before);
+            let (view, publisher) = crate::highlight::Viewport::pair(ctx.clone());
+            self.viewports[index] = Some(view);
+            self.paint_jobs[index] =
+                Worker::queued(Priority::Visible, ctx.clone(), move |cancel| {
+                    if let Some(blob) = side.blob(old) {
+                        let head = if old == ExplainPane::Before {
+                            side.blob(ExplainPane::Current)
+                        } else {
+                            None
+                        };
+                        return blob.paint(side.path(old), cancel, Some(publisher), head);
+                    }
+                    side.paint(old, cancel)
+                })
+                .ok();
+        }
+        self.colors = Some(colors);
     }
 
     fn poll_analysis(&mut self) {
