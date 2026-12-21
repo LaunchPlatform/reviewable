@@ -27,6 +27,7 @@ use tree_sitter::Parser;
 use crate::analysis::AnalyzerKind;
 
 use super::Symbol;
+use super::packed::SpanIndex;
 use super::packed::byte_on_line;
 use super::packed::line_of_byte;
 
@@ -285,6 +286,9 @@ impl super::SymbolIndex {
             return;
         }
         for link in links {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
             self.modules
                 .semantic_links
                 .insert((provider, link.file.clone(), link.start), link);
@@ -313,6 +317,7 @@ impl super::SymbolIndex {
             .filter(|q| q.macro_call)
             .map(|q| ((q.file.as_str(), q.start), q))
             .collect();
+        let mut calls = None;
         for ((provider, _, _), link) in &self.modules.semantic_links {
             let macro_call = macro_calls
                 .get(&(link.file.as_str(), link.start))
@@ -337,7 +342,7 @@ impl super::SymbolIndex {
                 .is_some_and(|file| file.grammar == "swift");
             if self.symbols[target_index].is_function()
                 && let Some((caller_index, start, end, value)) =
-                    self.call_site_at(&link.file, link.start, macro_call)
+                    self.call_site_at(&link.file, link.start, macro_call, &mut calls)
             {
                 self.modules.semantic_calls.push(ResolvedCall {
                     caller_index,
@@ -432,16 +437,28 @@ impl super::SymbolIndex {
         path: &str,
         byte: u32,
         macro_call: Option<&AnalysisQuery>,
+        calls: &mut Option<(usize, SpanIndex<usize>)>,
     ) -> Option<(usize, u32, u32, bool)> {
         let file_index = *self.file_at.get(path)?;
         let file = self.files.get(file_index)?;
-        let site = file.model.sites.iter().find(|site| {
-            (matches!(site.ref_kind, REF_CALL | REF_VALUE)
-                || (site.ref_kind == REF_READ
-                    && macro_call.is_some_and(|q| q.start == site.start && q.end == site.end)))
-                && site.start <= byte
-                && byte < site.end
-        })?;
+        if calls.as_ref().is_none_or(|(id, _)| *id != file_index) {
+            let sites = file
+                .model
+                .sites
+                .iter()
+                .enumerate()
+                .filter(|(_, site)| matches!(site.ref_kind, REF_CALL | REF_VALUE))
+                .map(|(i, site)| (site.start, site.end, i));
+            *calls = Some((file_index, SpanIndex::new(sites)));
+        }
+        let (_, spans) = calls.as_ref()?;
+        let site = if let Some(query) = macro_call {
+            file.model.sites.iter().find(|site| {
+                site.ref_kind == REF_READ && site.start == query.start && site.end == query.end
+            })?
+        } else {
+            &file.model.sites[spans.first(byte)?]
+        };
         if site.origin == NONE {
             return None;
         }
@@ -769,8 +786,7 @@ fn unresolved_calls(
         let Some(path) = index.tree.paths.get(crate::idx(call.path_index)) else {
             continue;
         };
-        if !rust_files.contains(path) || syntax_resolved.contains(&(path.as_str(), call.start))
-        {
+        if !rust_files.contains(path) || syntax_resolved.contains(&(path.as_str(), call.start)) {
             continue;
         }
         unresolved_calls.push(AnalysisQuery {
@@ -881,6 +897,9 @@ fn build_modules(
     // and stdlib method calls never starve call-graph resolution.
     let total_cap = rust_query_limit();
     for query in unresolved_calls {
+        if cancel.load(Ordering::Relaxed) {
+            return empty_built();
+        }
         if queries.len() >= total_cap {
             break;
         }
@@ -928,6 +947,9 @@ fn build_modules(
     }
     for info in infos.values() {
         for ident in &info.methods {
+            if cancel.load(Ordering::Relaxed) {
+                return empty_built();
+            }
             if !indexed_fn_names.contains(ident.name.as_str()) {
                 continue;
             }

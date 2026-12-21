@@ -92,7 +92,15 @@ fn highlight_queries(lang: &dyn reviewable_model::Language) -> Arc<[Query]> {
 /// `None` means the view should stay plain text: unknown language, a file past
 /// the index size cap, or no highlight query that compiled.
 pub(crate) fn highlight_source(path: &str, source: &str) -> Option<Highlighted> {
-    highlight_indexed(path, source, None)
+    highlight_indexed(path, source, None, &mut || true)
+}
+
+/// Compile once on the index coordinator before workers race for a cold slot.
+/// Foreground requests remain free to compile independently.
+pub(crate) fn prepare_queries(path: &str) {
+    if let Some(lang) = reviewable_model::for_highlight(Path::new(path)) {
+        highlight_queries(lang);
+    }
 }
 
 /// A supplied tree must be parsed from these bytes with the file's grammar.
@@ -100,6 +108,7 @@ pub(crate) fn highlight_indexed(
     path: &str,
     source: &str,
     tree: Option<&tree_sitter::Tree>,
+    progress: &mut dyn FnMut() -> bool,
 ) -> Option<Highlighted> {
     if u64::try_from(source.len()).map_or(true, |len| len > MAX_FILE_BYTES)
         || source.as_bytes().contains(&0)
@@ -108,15 +117,16 @@ pub(crate) fn highlight_indexed(
     }
     let lang = reviewable_model::for_highlight(Path::new(path))?;
     if let Some(tree) = tree {
-        return highlight_tree(lang, source, tree);
+        return highlight_with(lang, source, tree, progress);
     }
 
     let grammar = lang.grammar();
     let mut parser = Parser::new();
     parser.set_language(&grammar).ok()?;
     let tree = parser.parse(source, None)?;
-    highlight_tree(lang, source, &tree)
+    highlight_with(lang, source, &tree, progress)
 }
+#[cfg(test)]
 fn highlight_tree(
     lang: &dyn reviewable_model::Language,
     source: &str,

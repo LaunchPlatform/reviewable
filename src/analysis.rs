@@ -523,35 +523,38 @@ where
     std::thread::spawn(move || collect_stderr(stderr, &log));
     let mut conn = Conn {
         snapshot: None,
-        child: Some(child),
+        server: None,
+        writing: Arc::default(),
         stdin: Box::new(stdin),
         rx,
         next: 1,
         quiescent: false,
         stderr: stderr_log,
     };
-    let result = drive_conn(&mut conn, root, files, queries, cancel, report);
+    let mut server = Server(child);
+    let result = server.during_indexing(cancel, Arc::clone(&conn.writing), || {
+        drive_conn(&mut conn, root, files, queries, cancel, report)
+    });
     if matches!(&result, Err(DriveError::Failed(_))) {
         event(
             Level::Error,
             "rust-analyzer",
-            if conn
-                .child
-                .as_mut()
-                .is_some_and(|child| matches!(child.try_wait(), Ok(Some(_))))
-            {
+            if matches!(server.0.try_wait(), Ok(Some(_))) {
                 "unexpected_exit"
             } else {
                 "failed"
             },
         );
     }
+    conn.server = Some(server);
     result.map(|links| (links, conn))
 }
 
 struct Conn {
+    // Reap the process before removing its working directory on Windows.
+    server: Option<Server>,
     snapshot: Option<providers::PrSnapshot>,
-    child: Option<std::process::Child>,
+    writing: Arc<Mutex<Option<Instant>>>,
     stdin: Box<dyn Write + Send>,
     rx: mpsc::Receiver<Value>,
     next: i64,
@@ -559,12 +562,55 @@ struct Conn {
     stderr: Arc<Mutex<String>>,
 }
 
-impl Drop for Conn {
+struct Server(std::process::Child);
+
+impl Drop for Server {
     fn drop(&mut self) {
-        if let Some(child) = &mut self.child {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Server {
+    // The OS can block a pipe write indefinitely if the server stops reading.
+    // Monitor only the indexing phase. The hover client owns the process later.
+    fn during_indexing<T>(
+        &mut self,
+        cancel: &AtomicBool,
+        writing: Arc<Mutex<Option<Instant>>>,
+        run: impl FnOnce() -> Result<T, DriveError>,
+    ) -> Result<T, DriveError> {
+        let (finished, stop) = mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let monitor = scope.spawn(move || {
+                while matches!(
+                    stop.recv_timeout(Duration::from_millis(50)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    let stalled = writing
+                        .lock()
+                        .expect("write timer poisoned")
+                        .is_some_and(|start| start.elapsed() >= Duration::from_secs(20));
+                    if stalled || cancel.load(Ordering::Relaxed) {
+                        let _ = self.0.kill();
+                        return stalled;
+                    }
+                }
+                false
+            });
+            let result = run();
+            drop(finished);
+            let stalled = monitor.join().expect("analyzer monitor panicked");
+            if cancel.load(Ordering::Relaxed) {
+                Err(DriveError::Cancelled)
+            } else if stalled {
+                Err(DriveError::Failed(
+                    "rust-analyzer stopped reading requests.".into(),
+                ))
+            } else {
+                result
+            }
+        })
     }
 }
 
@@ -859,9 +905,16 @@ impl Conn {
 
     fn send(&mut self, value: &Value) -> Result<(), String> {
         let body = serde_json::to_vec(value).map_err(|err| err.to_string())?;
+        *self.writing.lock().expect("write timer poisoned") = Some(Instant::now());
+        let result = self.write_message(&body);
+        *self.writing.lock().expect("write timer poisoned") = None;
+        result
+    }
+
+    fn write_message(&mut self, body: &[u8]) -> Result<(), String> {
         write!(self.stdin, "Content-Length: {}\r\n\r\n", body.len())
             .map_err(|err| err.to_string())?;
-        self.stdin.write_all(&body).map_err(|err| err.to_string())?;
+        self.stdin.write_all(body).map_err(|err| err.to_string())?;
         self.stdin.flush().map_err(|err| err.to_string())
     }
 
@@ -1206,7 +1259,8 @@ mod tests {
         drop(tx);
         let mut conn = super::Conn {
             snapshot: None,
-            child: None,
+            server: None,
+            writing: Arc::default(),
             stdin: Box::new(std::io::sink()),
             rx,
             next: 1,
@@ -1217,6 +1271,7 @@ mod tests {
         assert_eq!(doc.position(7), (1, 2));
         let docs = std::collections::HashMap::from([("lib.rs", doc)]);
         let queries = [(0, "a"), (7, "b")].map(|(start, name)| super::AnalysisQuery {
+            macro_call: false,
             file: "lib.rs".into(),
             start,
             end: start + 1,
@@ -1523,6 +1578,43 @@ fn quoted() { quote_only!(click()); }
         );
         assert!(matches!(outcome, super::AnalysisOutcome::Cancelled));
         assert_eq!(stages, []);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancellation_interrupts_blocked_analyzer_writes() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        let root = crate::test_support::TempDir::new("blocked-analyzer");
+        let bin = root.join("server");
+        // Accept initialization, then keep the pipe open without reading.
+        let response = r#"{"id":1,"result":{}}"#;
+        root.write(
+            "server",
+            &format!(
+                "#!/bin/sh\nprintf 'Content-Length: {}\\r\\n\\r\\n{}'\nexec sleep 4\n",
+                response.len(),
+                response
+            ),
+        );
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let files = [("src/lib.rs".to_owned(), " ".repeat(2 * 1024 * 1024))];
+        let cancel = AtomicBool::new(false);
+        let start = Instant::now();
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                cancel.store(true, Ordering::Relaxed);
+            });
+            super::drive(&bin, &root, &files, &[], &cancel, &mut |_| {})
+        });
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "write blocked until the server exited"
+        );
+        assert!(matches!(result, Err(super::DriveError::Cancelled)));
     }
 
     #[cfg(unix)]

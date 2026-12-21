@@ -45,13 +45,14 @@ fn measure_open() {
         "syntax_s": syntax.as_secs_f64()
     });
     assert!(index.files_indexed > 0, "no indexable files");
+    let mut hover = None;
     if std::env::var("REVIEWABLE_BENCH_TRUST_RUST").as_deref() == Ok("1") {
         let provider = Provider::available(&index, SwiftBuildDescription::Absent)
             .into_iter()
             .find(|p| p.kind == AnalyzerKind::Rust)
             .expect("no Rust sources");
         let mut querying = None;
-        let (outcome, _hover) = provider.run(Workspace::Checkout(&root, None), &cancel, |p| {
+        let (outcome, client) = provider.run(Workspace::Checkout(&root, None), &cancel, |p| {
             if p.stage == AnalysisStage::Querying && p.completed == 0 {
                 querying = Some(start.elapsed());
             }
@@ -60,6 +61,7 @@ fn measure_open() {
             AnalysisOutcome::Ready(links) => links,
             other => panic!("analysis did not complete: {other:?}"),
         };
+        hover = client;
         let received = start.elapsed();
         data["links"] = json!(links.len());
         data["load_s"] = json!(querying.unwrap().saturating_sub(syntax).as_secs_f64());
@@ -74,5 +76,10 @@ fn measure_open() {
         data["apply_s"] = json!(start.elapsed().saturating_sub(received).as_secs_f64());
     }
     data["elapsed_s"] = json!(opened.elapsed().as_secs_f64());
+    if let Some(client) = hover {
+        std::sync::Arc::try_unwrap(client)
+            .expect("sole benchmark client")
+            .finish_benchmark();
+    }
     writeln!(std::io::stdout().lock(), "BENCH {data}").unwrap();
 }

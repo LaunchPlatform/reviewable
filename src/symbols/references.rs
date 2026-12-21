@@ -37,6 +37,7 @@ use super::modules::SpanHit;
 use super::modules::SpanTarget;
 use super::occurrences::SourceAt;
 use super::occurrences::source_at;
+use super::packed::SpanIndex;
 use super::packed::byte_for;
 use super::packed::line_of_byte;
 use super::packed::line_start;
@@ -150,12 +151,6 @@ enum Pick {
     Missing,
 }
 
-#[derive(Clone, Copy)]
-enum Cover {
-    Symbol(usize),
-    External,
-}
-
 /// Reuse Rust trees before releasing them. Semantic updates keep the same
 /// source colors and only rebuild the reference targets.
 pub(super) fn highlights(
@@ -163,6 +158,15 @@ pub(super) fn highlights(
     trees: Vec<(&str, &str, tree_sitter::Tree)>,
     cancel: &AtomicBool,
 ) -> HashMap<String, Highlighted> {
+    let mut prepared = std::collections::HashSet::new();
+    for file in files {
+        if cancel.load(Ordering::Relaxed) {
+            return HashMap::new();
+        }
+        if prepared.insert(&file.grammar) {
+            crate::highlight::prepare_queries(&file.path);
+        }
+    }
     let mut rust: HashMap<_, _> = trees
         .into_iter()
         .map(|(path, _, tree)| (path, tree))
@@ -174,11 +178,13 @@ pub(super) fn highlights(
         inputs,
         cancel,
         |(): &mut (), (file, tree)| {
-            let painted =
-                highlight_indexed(&file.path, &file.source, tree.as_ref()).unwrap_or(Highlighted {
-                    lines: Vec::new(),
-                    source_lines: None,
-                });
+            let painted = highlight_indexed(&file.path, &file.source, tree.as_ref(), &mut || {
+                !cancel.load(Ordering::Relaxed)
+            })
+            .unwrap_or(Highlighted {
+                lines: Vec::new(),
+                source_lines: None,
+            });
             (file.path.clone(), painted)
         },
         |_| {},
@@ -203,7 +209,7 @@ impl SymbolIndex {
                 symbol.kind != "binding" && symbol.kind != "field"
             });
             let calls = call_targets(self, &locators);
-            let semantic = spans_by_file(self.semantic_spans());
+            let mut semantic = spans_by_file(self.semantic_spans());
             let maps = TargetMaps {
                 fields: &fields,
                 consts: &consts,
@@ -220,10 +226,16 @@ impl SymbolIndex {
                 let Ok(file_id) = u32::try_from(file_index) else {
                     continue;
                 };
-                let spans = semantic.get(file.path.as_str()).map(Vec::as_slice);
+                let spans = semantic.remove(file.path.as_str()).map(|hits| {
+                    SpanIndex::new(hits.into_iter().map(|hit| (hit.start, hit.end, hit.target)))
+                });
                 let painted = self.highlights.get(file.path.as_str());
                 for (site_index, site) in file.model.sites.iter().enumerate() {
-                    let target = site_target(self, file_id, &file.path, site, spans, &maps);
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let target =
+                        site_target(self, file_id, &file.path, site, spans.as_ref(), &maps);
                     if site.ref_kind == REF_TYPE {
                         type_sites[file_index].push(TypeSite {
                             start: site.start,
@@ -512,13 +524,13 @@ fn site_target(
     file_id: u32,
     path: &str,
     site: &PackedSite,
-    spans: Option<&[&SpanHit]>,
+    spans: Option<&SpanIndex<SpanTarget>>,
     maps: &TargetMaps<'_>,
 ) -> Option<usize> {
     if let Some(spans) = spans {
-        match cover(spans, site.start) {
-            Some(Cover::Symbol(target)) => return Some(target),
-            Some(Cover::External) => return None,
+        match spans.tightest(site.start) {
+            Some(SpanTarget::Indexed(target)) => return Some(target),
+            Some(SpanTarget::Module(_)) => return None,
             None => {}
         }
     }
@@ -567,23 +579,6 @@ pub(super) fn is_type_symbol(symbol: &Symbol) -> bool {
         symbol.kind.as_str(),
         "struct" | "enum" | "union" | "trait" | "type" | "class" | "interface" | "iface"
     )
-}
-
-fn cover(spans: &[&SpanHit], byte: u32) -> Option<Cover> {
-    let mut best: Option<(u32, SpanTarget)> = None;
-    for span in spans {
-        if byte < span.start || byte >= span.end {
-            continue;
-        }
-        let width = span.end.saturating_sub(span.start);
-        if best.as_ref().is_none_or(|(seen, _)| width < *seen) {
-            best = Some((width, span.target));
-        }
-    }
-    match best?.1 {
-        SpanTarget::Indexed(index) => Some(Cover::Symbol(index)),
-        SpanTarget::Module(_) => Some(Cover::External),
-    }
 }
 
 fn spans_by_file(spans: &[SpanHit]) -> HashMap<&str, Vec<&SpanHit>> {

@@ -4397,6 +4397,19 @@ fn run() { custom!(check::<Vec<u8>>(), check::<bool>, other::check::<u32>()); }
 
 #[test]
 fn semantic_queries_reach_calls_beyond_the_old_budget() {
+    // Test the default even if the developer has set a local budget.
+    if std::env::var_os("REVIEWABLE_RA_QUERY_LIMIT").is_some() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "symbols::tests::semantic_queries_reach_calls_beyond_the_old_budget",
+            ])
+            .env_remove("REVIEWABLE_RA_QUERY_LIMIT")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
     let dir = temp_dir();
     dir.write(
         "a.rs",

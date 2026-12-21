@@ -28,7 +28,7 @@ Add `--trust-rust` only for a trusted checkout. This permits rust-analyzer and C
 
 - **cold** opens the Git session and builds the worktree index with an empty private Reviewable cache. The operating system page cache and Cargo caches are left alone.
 - **warm** repeats the open with the populated cache. No in-process state carries over.
-- **warm+rust** repeats the warm open, starts a fresh rust-analyzer, queries definitions and applies the links. The JSON separates loading, querying and applying. The query measurement includes provider shutdown and checkout revalidation.
+- **warm+rust** repeats the warm open, starts a fresh rust-analyzer, queries definitions and applies the links. The JSON separates loading, querying and applying. The query measurement includes checkout revalidation. The runner waits for the hover server to shut down after recording elapsed time.
 - Elapsed seconds exclude compilation, test process startup and rendering. The runner samples CPU seconds and resident memory for the test process and descendants every 20 ms. Average cores are sampled CPU seconds divided by process wall time. Peak MiB sums simultaneous resident sets, which may count shared pages twice. Short-lived processes or peaks between samples can be missed.
 - A source archive without a `.git` entry skips the Git session step. The runner reports skipped files and truncation, and fails on inconsistent coverage counts. Compare the same checkout and query budget across builds. Compare medians, including CPU time and memory alongside wall time.
 
@@ -47,7 +47,7 @@ Rust requests are deduplicated by source location. Lifting the old separate budg
 
 ### Full-coverage development sample
 
-One debug-profile sample per phase on Linux with a four-CPU quota and Rust 1.99.1, using a clean Git fixture made from `b021e44`. The original implementation had both Rust query budgets lifted for this comparison. The revised run used four workers and automatic priming. Both indexed 228 files and 45,276 symbols, sent 26,677 definition queries and received 14,907 local links. The revised benchmark also copies the index when applying links to preserve the syntax snapshot as the app does.
+One debug-profile sample per phase before integrating persistent Rust hover, on Linux with a four-CPU quota and Rust 1.99.1, using a clean Git fixture made from `b021e44`. The original implementation had both Rust query budgets lifted for this comparison. The revised run used four workers and automatic priming. Both indexed 228 files and 45,276 symbols, sent 26,677 definition queries and received 14,907 local links. The revised benchmark also copies the index when applying links to preserve the syntax snapshot as the app does.
 
 | Phase | Elapsed before → after | CPU seconds before → after | Peak MiB before → after |
 | --- | ---: | ---: | ---: |

@@ -177,6 +177,7 @@ pub(super) fn single_file(
         source: blob.text.clone(),
     })];
     let tree = load_tree(cache.as_ref(), &files, &mut stats, cancel);
+    stats.report_errors();
     Some(SnapshotIndex {
         files,
         tree,
@@ -316,6 +317,7 @@ fn index_files(
         return None;
     }
     let tree = load_tree(cache, &files, &mut stats, cancel);
+    stats.report_errors();
     if std::env::var("REVIEWABLE_CACHE_DIAGNOSTICS").as_deref() == Ok("1") {
         use std::io::Write as _;
         let _ = writeln!(
@@ -350,6 +352,16 @@ struct CacheStats {
 }
 
 impl CacheStats {
+    fn report_errors(&self) {
+        use crate::diagnostics::{Level, event};
+        if self.read_errors > 0 {
+            event(Level::Warn, "cache", "read_failed");
+        }
+        if self.write_errors > 0 {
+            event(Level::Warn, "cache", "write_failed");
+        }
+    }
+
     fn read<T, E>(&mut self, result: Result<Option<T>, E>) -> Option<T> {
         match result {
             Ok(Some(value)) => {
@@ -361,13 +373,6 @@ impl CacheStats {
                 None
             }
             Err(_) => {
-                if self.read_errors == 0 {
-                    crate::diagnostics::event(
-                        crate::diagnostics::Level::Warn,
-                        "cache",
-                        "read_failed",
-                    );
-                }
                 self.read_errors += 1;
                 None
             }
@@ -377,9 +382,6 @@ impl CacheStats {
         if let Ok(len) = result {
             self.bytes_written += len;
         } else {
-            if self.write_errors == 0 {
-                crate::diagnostics::event(crate::diagnostics::Level::Warn, "cache", "write_failed");
-            }
             self.write_errors += 1;
         }
     }
