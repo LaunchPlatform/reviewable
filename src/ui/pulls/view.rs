@@ -1254,7 +1254,7 @@ fn review_summary(
             let mut include = s.includes_attribution(review);
             if ui
                 .checkbox(&mut include, "Reviewed with")
-                .on_hover_text("Include this footer in this review only")
+                .on_hover_text("Include a link to Reviewable in this review to help more people discover the app! You can change the default in Settings → Pull requests.")
                 .changed()
             {
                 *event = Some(Event::SetAttribution(include));
