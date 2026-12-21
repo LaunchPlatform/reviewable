@@ -5,6 +5,7 @@ mod diff_nav;
 mod document;
 mod file_comment;
 mod github;
+mod images;
 mod markdown;
 mod navigation;
 mod preview;
@@ -143,6 +144,8 @@ pub(super) enum Event {
     Back,
     ReviewOnce,
     TrustAuthor,
+    AllowImages,
+    AllowRepoImages,
     Expand(u64),
     Open(usize),
     OpenTab(usize),
@@ -238,6 +241,7 @@ pub(super) struct State {
     tab: Tab,
     worker: Option<Worker<Result<Response, Failure>>>,
     pictures: Pictures,
+    images: images::Images,
     error: Option<Failure>,
     writing: bool,
     merge_gate: Option<github::MergeGate>,
@@ -499,6 +503,7 @@ impl State {
             if !self.writing {
                 self.worker = None;
             }
+            self.images = images::Images::default();
             self.details = None;
             self.pictures.stop();
             self.reset_page();
@@ -909,6 +914,7 @@ impl State {
     }
 
     fn end_visit(&mut self) {
+        self.images = images::Images::default();
         if self.approved_once {
             self.context = context::Context::default();
             if let Some(n) = self.number() {
@@ -1360,10 +1366,15 @@ impl State {
     }
 
     pub(super) fn handle(&mut self, event: Event, ctx: &egui::Context, root: &Path) {
+        if event == Event::Close {
+            // A write can outlive its tab. Image permission cannot.
+            self.images = images::Images::default();
+        }
         if (self.writing && event != Event::CancelMerge) || self.blocked(&event) {
             return;
         }
         match event {
+            Event::AllowImages => self.images.once = true,
             Event::TrustAuthor | Event::ReviewOnce => {
                 if let Some(request) = self.pending_review.take() {
                     self.approved_once = !self.current().is_some_and(|p| p.trusted);
@@ -1379,17 +1390,7 @@ impl State {
             Event::Filter(query) => self.set_filter(query),
             Event::Refresh => self.refresh_list(ctx, root),
             Event::Expand(n) => self.toggle_commits(n),
-            Event::Open(i) | Event::OpenTab(i) => {
-                if i >= self.list.len() {
-                    return;
-                }
-                self.end_visit();
-                self.reset_page();
-                self.select_pull(i);
-                self.anchor = None;
-                self.tab = Tab::Overview;
-                self.start(ctx, self.details_request(i));
-            }
+            Event::Open(i) | Event::OpenTab(i) => self.open_review(i, ctx),
             Event::Commit(index, i, click) => {
                 if let Some(selection) = self.pick(index, i, click) {
                     self.load_commit(index, selection.clone(), ctx);
@@ -1431,7 +1432,6 @@ impl State {
                 }
             }
             Event::Merge => self.merge(ctx, root),
-            Event::LeaveReview | Event::Connect | Event::Back | Event::Settings => {}
             Event::SendLine
             | Event::SubmitReview
             | Event::DeletePending(_)
@@ -1440,6 +1440,11 @@ impl State {
                 self.send_review(ctx, &event);
             }
             Event::Summary(_) | Event::SetVerdict(_) => self.edit_review(event),
+            Event::AllowRepoImages
+            | Event::LeaveReview
+            | Event::Connect
+            | Event::Back
+            | Event::Settings => {}
             Event::Edit(body) => self.draft = body,
             Event::Comment => {
                 if let Some(p) = self.current()
@@ -1458,6 +1463,18 @@ impl State {
             }
             Event::Close => self.close_review(),
         }
+    }
+
+    fn open_review(&mut self, i: usize, ctx: &egui::Context) {
+        if i >= self.list.len() {
+            return;
+        }
+        self.end_visit();
+        self.reset_page();
+        self.select_pull(i);
+        self.anchor = None;
+        self.tab = Tab::Overview;
+        self.start(ctx, self.details_request(i));
     }
 
     fn close_review(&mut self) {
@@ -1493,6 +1510,7 @@ impl State {
     #[cfg(feature = "storybook")]
     pub(super) fn preview(&mut self, event: Event, ctx: &egui::Context) {
         match event {
+            Event::AllowImages | Event::AllowRepoImages => self.images.preview_allowed(),
             Event::RetryReview | Event::Refresh | Event::TrustAuthor | Event::ReviewOnce => {
                 *self = Self::sample();
             }
@@ -1740,15 +1758,31 @@ impl State {
             ..Self::default()
         }
     }
-    pub(super) fn pending_sample() -> Self {
-        let mut s = Self::sample();
-        s.list[0].identity = Some(crate::settings::PrAuthor {
+
+    fn sample_identity(&self) -> crate::settings::PrAuthor {
+        crate::settings::PrAuthor {
             platform: "github.com".into(),
-            repository: s.repo.clone(),
+            repository: self.repo.clone(),
             repository_id: "R_1".into(),
             handle: "maya".into(),
             account_id: "U_1".into(),
-        });
+        }
+    }
+
+    pub(super) fn markdown_sample() -> Self {
+        let mut s = Self::sample();
+        s.list[0].identity = Some(s.sample_identity());
+        if let Some(details) = &mut s.details {
+            details.body = Markdown::parse(
+                "| Keys | Action |\n| --- | --- |\n| J / K | Next or previous change |\n\n![Screenshot](https://example.org/demo.png)\n\n",
+            );
+        }
+        s
+    }
+
+    pub(super) fn pending_sample() -> Self {
+        let mut s = Self::sample();
+        s.list[0].identity = Some(s.sample_identity());
         s.list[0].author = "maya".into();
         s.list[0].trusted = false;
         s.details = None;

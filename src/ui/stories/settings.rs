@@ -105,6 +105,9 @@ fn apply(settings: &mut UserSettings, event: &SettingsEvent) {
         SettingsEvent::ZenHud(hud) => settings.zen_hud = *hud,
         SettingsEvent::DeleteLocalBranch(value) => settings.delete_local_branch = *value,
         SettingsEvent::DeleteBranchAfterMerge(value) => settings.delete_branch_after_merge = *value,
+        SettingsEvent::RevokeImages(i) => {
+            settings.image_repos.remove(*i);
+        }
         SettingsEvent::RevokeAuthor(i) => {
             settings.trusted_pr_authors.remove(*i);
         }

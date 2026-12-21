@@ -86,6 +86,14 @@ The list shows up to 100 open PRs and 100 commits per PR. Merging removes the PR
 
 Reviewable keeps the active PR and up to six recently viewed PRs in memory. Reopening a PR refreshes its details in the background and reuses the patch when both base and head revisions match. Refreshing the PR list clears the cache.
 
+## PR Markdown and images
+
+Descriptions and discussion comments support tables, task lists and strikethrough. Large tables fall back to plain text. Raw HTML stays inactive.
+
+Reviewable can fetch PNG and JPEG images over HTTPS from recognized GitHub media hosts. Other image hosts can see your IP address and when you read the PR. Reviewable lists them before connecting. **Allow for this PR** lasts until you leave the review. **Always allow** covers all PRs and commenters in that repository. Revoke it in **Settings → External PR images**. Author trust is separate.
+
+The viewer considers the first 12 supported image URLs across the description and comments. Downloads use a separate client without GitHub credentials. External redirects, nonstandard ports, private addresses and IPv6 are unsupported. Each download is limited to 5 MiB and 4096 pixels per side.
+
 ## PR author trust
 
 The sidebar loads titles, authors and commit summaries before approval. Opening a PR, a commit or a range asks for approval before fetching the review content. **Review once** applies while that PR remains active. Remembering an author stores the platform, repository name and ID, and account handle and ID in your local settings. Accounts without a verified GitHub user ID can only be reviewed once. Revoke individual approvals in **Settings → Trusted PR authors**.

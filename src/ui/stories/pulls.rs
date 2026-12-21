@@ -37,6 +37,11 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: "Pull requests",
+            name: "Markdown and external images",
+            make: || Box::new(Fixture(State::markdown_sample(), Layout::Page)),
+        },
+        Story {
+            group: "Pull requests",
             name: "Checking before merge",
             make: || Box::new(Fixture(State::merging_sample(), Layout::Page)),
         },

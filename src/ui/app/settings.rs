@@ -71,6 +71,13 @@ impl Preferences {
         }
     }
 
+    pub(super) fn allow_images(&mut self, repo: crate::settings::ImageRepo) {
+        if !self.settings.image_repos.contains(&repo) {
+            self.settings.image_repos.push(repo);
+            self.commit();
+        }
+    }
+
     pub(super) fn trust_author(&mut self, author: crate::settings::PrAuthor) {
         if !self.settings.trusted_pr_authors.contains(&author) {
             self.settings.trusted_pr_authors.push(author);
@@ -107,6 +114,9 @@ impl Preferences {
             SettingsEvent::DeleteLocalBranch(value) => self.settings.delete_local_branch = value,
             SettingsEvent::DeleteBranchAfterMerge(value) => {
                 self.settings.delete_branch_after_merge = value;
+            }
+            SettingsEvent::RevokeImages(index) => {
+                self.settings.image_repos.remove(index);
             }
             SettingsEvent::RevokeAuthor(index) => {
                 self.settings.trusted_pr_authors.remove(index);
@@ -497,6 +507,25 @@ mod tests {
         paint(&ctx, &mut app);
         assert!((app.preferences.settings().code_size - 16.2).abs() < 0.01);
         assert!((app.preferences.settings().interface_size - 14.2).abs() < 0.01);
+    }
+
+    #[test]
+    fn remembered_image_repos_persist_until_revoked() {
+        let mut app = ReviewApp::new(None);
+        app.pulls = crate::ui::pulls::State::markdown_sample();
+        let repo = app.pulls.image_repo().unwrap();
+        for _ in 0..2 {
+            app.apply(crate::ui::Cmd::PullRequest(
+                crate::ui::pulls::Event::AllowRepoImages,
+            ));
+        }
+        let reload = |app: &ReviewApp| {
+            let json = serde_json::to_string(app.preferences.settings()).unwrap();
+            crate::settings::parse_settings(&json).unwrap().image_repos
+        };
+        assert_eq!(reload(&app), [repo]);
+        app.apply_settings_event(crate::ui::settings::SettingsEvent::RevokeImages(0));
+        assert_eq!(reload(&app), []);
     }
 
     #[test]

@@ -643,7 +643,7 @@ fn message_card(
             });
         Frame::NONE.inner_margin(16).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            body.show(ui);
+            body.show(ui, &s.images);
         });
     });
 }
@@ -1182,6 +1182,28 @@ fn overview(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Ev
         reload_review(ui, event);
     } else if p.status.is_open() && (d.review.id.is_some() || review_expanded(ui, s)) {
         review_panel(ui, s, d, event);
+    }
+    if d.images_truncated() {
+        ui.weak("Only the first 12 HTTPS images are eligible to load.");
+    }
+    if s.images.blocked(d) {
+        card(ui).inner_margin(12).show(ui, |ui| {
+            ui.strong("External images blocked");
+            ui.weak(d.external_hosts());
+            ui.label("Image hosts can see your IP address and when you view this PR. This includes images in comments.");
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Allow for this PR").on_hover_text("Until you leave this PR").clicked() {
+                    *event = Some(Event::AllowImages);
+                }
+                if let Some(repo) = s.image_repo() {
+                    let button = egui::Button::new(format!("Always allow for {}", repo.name)).wrap();
+                    let hint = "Applies to all PRs in this repository. Revoke in Settings.";
+                    if ui.add(button).on_hover_text(hint).clicked() {
+                        *event = Some(Event::AllowRepoImages);
+                    }
+                }
+            });
+        });
     }
     let description =
         |ui: &mut Ui| message_card(ui, s, &p.author, &d.created, Some("Author"), &d.body);
@@ -2717,6 +2739,49 @@ mod tests {
             "Submit review",
         ] {
             assert!(texts.iter().any(|s| s.contains(label)), "{label}");
+        }
+    }
+
+    #[test]
+    fn external_image_warning_names_the_host_and_consent_scopes() {
+        let state = State::markdown_sample();
+        let texts = labels(360., |ui| {
+            page(ui, &state);
+        });
+        for label in [
+            "External images blocked",
+            "example.org",
+            "Allow for this PR",
+            "Always allow for acme/reviewable",
+        ] {
+            assert!(texts.iter().any(|s| s == label), "{texts:?}");
+        }
+    }
+
+    #[test]
+    fn zen_shortcuts_render_as_separate_table_cells() {
+        let mut state = State::sample();
+        state.details.as_mut().unwrap().body = crate::ui::pulls::Markdown::parse(
+            "| Keys | At a hunk |\n| --- | --- |\n| J / K | Move through changes across files |\n| Ctrl+F / Ctrl+B | Jump to the first change of the next or previous file |\n| PageDown / PageUp | Page through hunks in the current file |\n| L / H | Enter line navigation or return to the PR, branch or commit list |\n| / | Open Find |\n",
+        );
+        for width in [360., 700., 960.] {
+            let texts = labels(width, |ui| {
+                page(ui, &state);
+            });
+            for cell in [
+                "Keys",
+                "At a hunk",
+                "J / K",
+                "Move through changes across files",
+                "Ctrl+F / Ctrl+B",
+                "Open Find",
+            ] {
+                assert!(
+                    texts.iter().any(|s| s == cell),
+                    "missing {cell} at {width}: {texts:?}"
+                );
+            }
+            assert!(!texts.iter().any(|s| s.contains("| ---")));
         }
     }
 

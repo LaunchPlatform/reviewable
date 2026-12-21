@@ -1600,6 +1600,8 @@ impl super::ReviewApp {
                 let tab = self.tabs.active_mut();
                 self.pulls.restore(tab.id, n, &tab.view, ctx, &session.root);
                 self.pulls.update_visit(tab.id, &mut tab.view);
+                self.pulls
+                    .poll_images(ctx, n, &self.preferences.settings().image_repos);
                 self.pulls.poll_context(ctx, &session.root, session.trust);
             } else if self.pulls.visible() {
                 // Preserve tab positions, but never route Zen keys to a hidden patch.

@@ -90,6 +90,12 @@ pub(crate) struct PrAuthor {
     pub account_id: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ImageRepo {
+    pub name: String,
+    pub id: String,
+}
+
 /// Preferences written to `settings.json`.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct UserSettings {
@@ -99,6 +105,8 @@ pub(crate) struct UserSettings {
     pub(crate) review_file_comments: bool,
     #[serde(default)]
     pub(crate) delete_local_branch: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) image_repos: Vec<ImageRepo>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) trusted_pr_authors: Vec<PrAuthor>,
     #[serde(default)]
@@ -144,6 +152,7 @@ fn default_code_font() -> String {
 impl Default for UserSettings {
     fn default() -> Self {
         Self {
+            image_repos: Vec::new(),
             trusted_pr_authors: Vec::new(),
             review_file_comments: default_file_comments(),
             delete_branch_after_merge: false,
