@@ -54,6 +54,8 @@ Use **Call paths** and **References** to revisit inspections. The blue underline
 
 Use **Ask AI** in the toolbar for a whole file. For a line or range, click or drag the line numbers and choose **Ask AI**. In Unified, open a deletion marker and right-click the deleted text to ask about the original lines. Select a model and press **Submit** or Ctrl/Cmd+Enter. The responses are simulated. Try asking for a diagram or a code example. Send `/fail` to exercise the failure state.
 
+Submitting replaces the editor with the pending answer. If you also typed a review comment, reselect the same range on the same side to resume it. The minimap shows AI annotations in violet and review comments in amber.
+
 Click an underlined model to return to its message. Click a source location in chat to find the code. Dismissing an annotation leaves the message in history. **Restore in code** becomes available when the matching source is open.
 
 Reviewable stores chat text, source locations and inline answers in `context-v1.json` in its local application data directory. This file is plain text. Avoid entering secrets. Only one running instance can save chat history at a time. A second instance keeps chats in memory until it exits.

@@ -354,3 +354,76 @@ fn permanent_tab_icons_remain_visible_in_a_narrow_context_panel() {
         }
     }
 }
+
+#[test]
+fn asking_on_original_lines_replaces_the_editor_without_losing_review_text() {
+    use crate::shell::{ComposerMode, Delivery, LineOrigin, ReviewDraft};
+    use crate::ui::{review, viewer::DRAFT_KEY};
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    super::with(&ctx, |s| s.document = Some(document()));
+    let selection = || {
+        let mut draft = ReviewDraft::from_lines("cache.rs", 164, 175, 0, LineOrigin::Base);
+        draft.delivery = Delivery::Ready;
+        draft
+    };
+    let mut draft = selection();
+    draft.mode = ComposerMode::Ask;
+    draft.question = "why?".into();
+    draft.body = "separate review".into();
+    let mut state = review::ReviewUi {
+        threads: &mut review::Threads::default(),
+        mapped: None,
+        avatar: &|_| None,
+        comments: &[],
+        draft: &mut Some(draft),
+        edit_id: &mut None,
+        draft_scroll: &mut false,
+        draft_focus: &mut true,
+    };
+    let paint = |state: &mut review::ReviewUi<'_>, events| {
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                review::paint_inline_block(
+                    ui,
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 180.)),
+                    DRAFT_KEY,
+                    state,
+                );
+            },
+        )
+        .drop_without_applying_deltas();
+    };
+    paint(&mut state, vec![]);
+    paint(
+        &mut state,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }],
+    );
+    super::with(&ctx, |s| {
+        let cards = s.attachments("cache.rs");
+        assert_eq!(cards.len(), 1);
+        assert_eq!((cards[0].side, cards[0].end_line), (0, 175));
+        let message = &s.book.sessions.chats[0].messages[0];
+        assert_eq!(message.status, Status::Pending);
+        assert_eq!(message.question, "why?");
+    });
+    assert!(
+        state.draft.is_none(),
+        "review editor remained under the pending answer"
+    );
+    *state.draft = Some(selection());
+    paint(&mut state, vec![]);
+    let resumed = state.draft.as_ref().unwrap();
+    assert_eq!(resumed.body, "separate review");
+    assert_eq!(resumed.question, "");
+}

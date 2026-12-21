@@ -35,12 +35,29 @@ pub(in crate::ui) const MIN_CODE_WIDTH: f32 = 160.0;
 
 /// Colors for comment markers, hunk stripes and hover/active overlays.
 const COLOR_COMMENT: egui::Color32 = egui::Color32::from_rgb(255, 193, 66);
+const COLOR_COMMENT_HOVER: egui::Color32 = egui::Color32::from_rgb(255, 222, 143);
+const COLOR_AGENT: egui::Color32 = egui::Color32::from_rgb(174, 137, 255);
+const COLOR_AGENT_HOVER: egui::Color32 = egui::Color32::from_rgb(212, 191, 255);
 const COLOR_ADD: egui::Color32 = egui::Color32::from_rgb(56, 186, 98);
 const COLOR_ADD_HOVER: egui::Color32 = egui::Color32::from_rgb(92, 226, 134);
 const COLOR_DELETE: egui::Color32 = egui::Color32::from_rgb(224, 78, 86);
 const COLOR_DELETE_HOVER: egui::Color32 = egui::Color32::from_rgb(252, 118, 124);
 const COLOR_CONTEXT_HUNK: egui::Color32 = egui::Color32::from_rgb(104, 134, 186);
 const COLOR_CONTEXT_HUNK_HOVER: egui::Color32 = egui::Color32::from_rgb(144, 178, 232);
+#[cfg(feature = "storybook")]
+pub(in crate::ui) const SWATCHES: [(&str, egui::Color32); 10] = [
+    ("Review comment", COLOR_COMMENT),
+    ("Review hover", COLOR_COMMENT_HOVER),
+    ("AI annotation", COLOR_AGENT),
+    ("AI hover", COLOR_AGENT_HOVER),
+    ("Addition", COLOR_ADD),
+    ("Addition hover", COLOR_ADD_HOVER),
+    ("Deletion", COLOR_DELETE),
+    ("Deletion hover", COLOR_DELETE_HOVER),
+    ("Context hunk", COLOR_CONTEXT_HUNK),
+    ("Hunk hover", COLOR_CONTEXT_HUNK_HOVER),
+];
+
 /// Corner radius of a hunk band. The deletion mark uses the same radius.
 const HUNK_CORNER_RADIUS: f32 = 1.5;
 /// Glanceable unified deletion mark, drawn beside the green bar rather than on it.
@@ -351,7 +368,11 @@ fn paint_minimap_content(
         data.bars.len(),
         hits.click.or(hits.hover),
     ) {
-        response.on_hover_text("Jump to review comment");
+        response.on_hover_text(if crate::ui::context::is_note(anchor.key) {
+            "Jump to AI annotation"
+        } else {
+            "Jump to review comment"
+        });
         if clicked && !decidedly_dragging {
             return Some(MinimapEvent::JumpToComment {
                 row: u32::try_from(anchor.rows_before.max(1)).ok()?,
@@ -411,14 +432,23 @@ fn paint_comments<'a>(
         }
         let inset = (rect.height() * 0.15).min(1.);
         let card = rect.shrink(inset.min(rect.width() * 0.2));
-        let color = if hovered {
-            egui::Color32::from_rgb(255, 222, 143)
-        } else {
-            COLOR_COMMENT
+        let agent = crate::ui::context::is_note(anchor.key);
+        let color = match (agent, hovered) {
+            (true, false) => COLOR_AGENT,
+            (true, true) => COLOR_AGENT_HOVER,
+            (false, false) => COLOR_COMMENT,
+            (false, true) => COLOR_COMMENT_HOVER,
         };
         painter.rect_filled(card, 2., color);
         if card.height() >= 5. && card.width() >= 14. {
-            let ink = egui::Stroke::new(1., egui::Color32::from_rgb(99, 59, 10));
+            let ink = egui::Stroke::new(
+                1.,
+                if agent {
+                    egui::Color32::from_rgb(49, 22, 99)
+                } else {
+                    egui::Color32::from_rgb(99, 59, 10)
+                },
+            );
             for (dy, width) in [(-1.5, 0.8), (1.5, 0.55)] {
                 painter.hline(
                     card.left() + 3. ..=card.left() + card.width() * width,
@@ -1422,7 +1452,8 @@ mod tests {
             &AtomicBool::new(false),
         )
         .unwrap();
-        let comments = [0, 1].map(|key| ReviewAnchor {
+        let keys = [0, crate::ui::context::FIRST];
+        let comments = keys.map(|key| ReviewAnchor {
             strip_index: 0,
             key,
             rows_before,
@@ -1457,18 +1488,25 @@ mod tests {
                 let _ = show(ui, &props, &mut MinimapTextureCache::default());
             },
         );
-        let centers: Vec<_> = output
+        let markers: Vec<_> = output
             .shapes
             .iter()
             .filter_map(|shape| match &shape.shape {
-                egui::Shape::Rect(rect) if rect.fill == super::COLOR_COMMENT => {
-                    Some(rect.rect.center())
+                egui::Shape::Rect(rect)
+                    if rect.fill == super::COLOR_COMMENT || rect.fill == super::COLOR_AGENT =>
+                {
+                    Some((rect.fill, rect.rect.center()))
                 }
                 _ => None,
             })
             .collect();
         output.drop_without_applying_deltas();
-        assert_eq!(centers.len(), 2);
+        assert_eq!(markers.len(), 2);
+        assert_ne!(
+            markers[0].0, markers[1].0,
+            "AI marker must be distinct from the review comment"
+        );
+        let centers = [markers[0].1, markers[1].1];
         if rows_before == 0 {
             assert!(
                 (centers[0].y - 7.).abs() < 0.01,
@@ -1485,7 +1523,7 @@ mod tests {
             "same-row threads must not overlap"
         );
         assert!((centers[0].x - screen.center().x).abs() < 0.01);
-        for (key, center) in [0, 1].into_iter().zip(centers) {
+        for (key, center) in keys.into_iter().zip(centers) {
             assert_eq!(
                 run_click(&props, screen, center),
                 Some(MinimapEvent::JumpToComment {

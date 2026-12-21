@@ -5,6 +5,7 @@ use super::wheel::CodeWheel;
 use super::wheel::toolbar_scroll_offset;
 use crate::ui::IdentHit;
 use crate::ui::JUMP_SECS;
+use crate::ui::context::motion;
 
 pub(super) fn review_layout(
     center_id: u64,
@@ -41,7 +42,9 @@ pub(super) fn review_layout(
     );
     attachments.extend_from_slice(&env.code.agent_blocks);
     for block in &mut attachments {
-        block.measured_height_bits = env.code.review_heights.get(&block.key).map(|h| h.to_bits());
+        block.measured_height_bits = block
+            .measured_height_bits
+            .or_else(|| env.code.review_heights.get(&block.key).map(|h| h.to_bits()));
     }
     let wrap_key = env.wrap.key();
     let key = crate::ui::ViewerLayoutKey {
@@ -159,10 +162,20 @@ pub(super) fn paint_block_strip(
     let width = ui.available_width().max(1.0);
     let (_, rect) = ui.allocate_space(egui::vec2(width, placed.height));
     let visual = block_rect(rect, ui.clip_rect());
+    let opacity = ui.opacity();
+    ui.multiply_opacity(motion::opacity(ui.ctx(), env.code, key));
     let focusing_reply = key != crate::ui::viewer::DRAFT_KEY && *env.review.draft_focus;
     let crate::ui::review::InlineMeasurement { height, animating } =
         crate::ui::review::paint_inline_block(ui, visual, key, &mut env.review);
-    let resized = (height - visual.height()).abs() >= 1.;
+    ui.set_opacity(opacity);
+    let natural = height + rect.height() - visual.height();
+    let measured = env
+        .code
+        .review_heights
+        .get(&key)
+        .copied()
+        .unwrap_or(placed.height);
+    let resized = (natural - measured).abs() >= 1.;
     if env.code.measuring_jump == Some(key) {
         env.code.measuring_jump = None;
         if resized {
@@ -175,8 +188,10 @@ pub(super) fn paint_block_strip(
         if focusing_reply && !*env.review.draft_focus {
             *env.review.draft_scroll = true;
         }
-        let inset = rect.height() - visual.height();
-        env.code.review_heights.insert(key, height + inset);
+        if crate::ui::context::is_note(key) {
+            motion::resize(ui.ctx(), env.code, key, placed.height);
+        }
+        env.code.review_heights.insert(key, natural);
         if animating {
             // Intermediate heights change every frame. Reuse the measurement
             // on the next tick instead of laying out the whole diff twice.

@@ -1,5 +1,6 @@
 //! Local conversations shared by the Context panel and document hosts.
 mod history;
+pub(super) mod motion;
 mod surface;
 pub(super) mod widgets;
 use super::worker::Worker;
@@ -17,7 +18,7 @@ use std::sync::{
 use widgets::{Sessions, Tab};
 
 pub(super) const MODELS: [&str; 3] = ["Claude Sonnet 4", "GPT-5", "Gemini 2.5 Pro"];
-const FIRST: u64 = 1 << 62;
+pub(super) const FIRST: u64 = 1 << 62;
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct Input {
     draft: String,
@@ -260,6 +261,7 @@ struct State {
     jobs: Vec<(u64, Option<Worker<Reply>>)>,
     reveal_chat: Option<u64>,
     reveal_code: Option<u64>,
+    entry: Option<(u64, motion::Entry)>,
     highlight: Option<(u64, f64)>,
     focus: Option<u64>,
     open: bool,

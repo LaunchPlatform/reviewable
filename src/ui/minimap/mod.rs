@@ -25,3 +25,6 @@ pub(in crate::ui) use widget::MinimapViewport;
 pub(in crate::ui) use widget::rail_width;
 pub(in crate::ui) use widget::show;
 pub(in crate::ui) use widget::widget_width;
+
+#[cfg(feature = "storybook")]
+pub(in crate::ui) use widget::SWATCHES;

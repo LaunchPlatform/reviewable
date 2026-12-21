@@ -7,6 +7,7 @@ use crate::ui::{call_path::CallPathView, fixtures};
 use egui::{Align, Color32, Frame, Layout, RichText, ScrollArea, Ui, vec2};
 
 mod inspection;
+use crate::ui::context::motion::Motion;
 use crate::ui::context::widgets::{Chat, Sessions, Tab, bubble};
 
 pub(in crate::ui::stories) fn stories() -> Vec<Story> {
@@ -58,6 +59,7 @@ struct Preview {
     inspection: inspection::Inspection,
     reveal_chat: bool,
     reveal_code: bool,
+    restore: Option<(Motion, f32)>,
 }
 impl Preview {
     fn new(selected: Tab) -> Self {
@@ -77,6 +79,7 @@ impl Preview {
             inspection: inspection::Inspection::new(),
             reveal_chat: false,
             reveal_code: false,
+            restore: None,
         }
     }
 
@@ -201,6 +204,7 @@ impl Preview {
                 ui.label(EXPLANATION);
                 if self.inline.dismissed && ui.link("Restore in code").clicked() {
                     self.inline.dismissed = false;
+                    self.restore = Some((Motion::restore(), 0.));
                     self.reveal_code = true;
                 }
             })
@@ -327,12 +331,34 @@ impl Preview {
                         }
                         if !self.inline.dismissed {
                             ui.add_space(4.);
-                            self.annotation(ui);
+                            self.animated_annotation(ui);
                             ui.add_space(8.);
                         }
                     }
                 }
             });
+    }
+
+    fn animated_annotation(&mut self, ui: &mut Ui) {
+        let Some((mut motion, target)) = self.restore.take() else {
+            self.annotation(ui);
+            return;
+        };
+        let now = ui.input(|i| i.time);
+        motion.begin(now);
+        let (height, alpha) = motion.frame(now, target);
+        let mut child = ui.new_child(egui::UiBuilder::new());
+        let mut clip = child.clip_rect();
+        clip.max.y = clip.bottom().min(child.cursor().top() + height);
+        child.set_clip_rect(clip);
+        child.multiply_opacity(alpha);
+        self.annotation(&mut child);
+        let measured = child.min_rect().height();
+        ui.allocate_space(vec2(ui.available_width(), height));
+        if (height - measured).abs() >= 0.25 {
+            self.restore = Some((motion, measured));
+            ui.ctx().request_repaint();
+        }
     }
 
     fn annotation(&mut self, ui: &mut Ui) {

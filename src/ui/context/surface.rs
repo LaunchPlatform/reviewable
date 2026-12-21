@@ -192,6 +192,8 @@ impl State {
                                         ui.weak(model(m.model));
                                         response(ui, m, &mut cancel);
                                         if restore(ui, note, self.document.as_ref()) {
+                                            self.entry =
+                                                Some((key, super::motion::Entry::Restored));
                                             note.dismissed = false;
                                             note.collapsed = false;
                                             self.reveal_code = Some(key);
@@ -287,6 +289,7 @@ impl State {
 pub(in crate::ui) fn blocks(ctx: &Context, path: &str, code: &mut crate::ui::CodeState) {
     with(ctx, |s| {
         code.agent_blocks = s.attachments(path);
+        super::motion::prepare(ctx, code, &mut s.entry);
         if let Some(key) = s.reveal_code
             && code.agent_blocks.iter().any(|b| b.key == key)
         {
@@ -327,6 +330,7 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
                 end: draft.end_line,
             });
             let key = s.book.note(Location { document, lines });
+            s.entry = Some((key, super::motion::Entry::Submitted));
             if let Some(n) = s.book.notes.last_mut() {
                 n.editing = false;
                 n.input.model = selected;
@@ -389,7 +393,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
             }
             for (idx, (i, m)) in turns.iter().enumerate() {
                 ui.separator();
-                if idx > 0 {
+                if idx > 0 || m.status == Status::Pending {
                     ui.colored_label(thread::accent(ui), format!("You   {}", m.question));
                 }
                 if idx > 0 && ui.link(RichText::new(model(m.model)).underline()).clicked() {
