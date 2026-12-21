@@ -258,7 +258,19 @@ impl DiffMode {
         if let Some((glyph, font)) = super::kit::phosphor_icon(icon)
             && ui.fonts(|fonts| fonts.definitions().families.contains_key(&font.family))
         {
-            atoms.push_left(egui::RichText::new(glyph.to_string()).font(font));
+            // Text atoms would include the private-use glyph in the accessible name.
+            atoms.push_left(egui::Atom::paint(
+                egui::Vec2::splat(font.size),
+                move |ui, args| {
+                    ui.painter().text(
+                        args.rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        glyph,
+                        font.clone(),
+                        args.fallback_text_color,
+                    );
+                },
+            ));
         }
         atoms
     }
