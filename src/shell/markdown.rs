@@ -1,7 +1,9 @@
 //! Parsed GitHub text shared by pull requests and review comments.
+pub(crate) mod diagrams;
 mod flowchart;
 mod mermaid;
 pub(crate) mod sequence;
+pub(crate) use diagrams::Budget as DiagramBudget;
 pub(crate) use mermaid::{Diagram, Drawing, LABEL_SIZE};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::sync::Arc;
@@ -48,7 +50,7 @@ impl Cell {
     fn finish(
         &mut self,
         blocks: &mut Vec<Block>,
-        charts: Option<&mut mermaid::Charts>,
+        charts: Option<&mut mermaid::Charts<'_>>,
         cancel: &AtomicBool,
     ) {
         if let Some(charts) = charts {
@@ -94,18 +96,27 @@ fn is_mermaid(kind: &CodeBlockKind<'_>) -> bool {
 impl Markdown {
     #[cfg(test)]
     pub(crate) fn parse(source: &str) -> Self {
-        Self::parse_cancelable(source, &AtomicBool::new(false))
+        Self::parse_cancelable(
+            source,
+            &AtomicBool::new(false),
+            &mut DiagramBudget::default(),
+        )
     }
 
     /// Run on the GitHub request worker, after extracting any file anchor.
-    pub(crate) fn parse_cancelable(source: &str, cancel: &AtomicBool) -> Self {
-        Self::with_images(source, |_| None, cancel)
+    pub(crate) fn parse_cancelable(
+        source: &str,
+        cancel: &AtomicBool,
+        budget: &mut DiagramBudget,
+    ) -> Self {
+        Self::with_images(source, |_| None, cancel, budget)
     }
 
     pub(crate) fn with_images(
         source: &str,
         mut image: impl FnMut(&str) -> Option<usize>,
         cancel: &AtomicBool,
+        budget: &mut DiagramBudget,
     ) -> Self {
         let mut blocks = Vec::new();
         let mut cells = 0;
@@ -113,7 +124,7 @@ impl Markdown {
         let mut header = false;
         let mut cell = Cell::default();
         let mut mermaid = false;
-        let mut charts = mermaid::Charts::default();
+        let mut charts = mermaid::Charts::new(budget);
         let mut strike = false;
         let (mut strong, mut emphasis, mut heading, mut code) = (false, false, false, false);
         let mut destination: Option<Arc<str>> = None;

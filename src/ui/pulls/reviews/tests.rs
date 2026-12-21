@@ -836,6 +836,7 @@ fn off_patch_direct_quotes_the_selected_revision_and_reloads_as_a_thread() {
                 "org/main",
                 state.changes().unwrap(),
                 &AtomicBool::default(),
+                &mut crate::shell::markdown::DiagramBudget::default(),
             )
         };
         let threads = read(&pr);

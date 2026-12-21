@@ -2953,6 +2953,7 @@ mod tests {
             &pr,
             "acme/reviewable",
             &std::sync::atomic::AtomicBool::default(),
+            &mut crate::shell::markdown::DiagramBudget::default(),
         );
         state.install_threads();
         let rows = labels(280., |ui| {
@@ -3057,6 +3058,7 @@ mod tests {
                 &pr,
                 "acme/reviewable",
                 &std::sync::atomic::AtomicBool::default(),
+                &mut crate::shell::markdown::DiagramBudget::default(),
             );
             state.install_threads();
             let jump = click_text(|ui| page(ui, &state), label);
@@ -3083,6 +3085,7 @@ mod tests {
             &pr,
             "acme/reviewable",
             &std::sync::atomic::AtomicBool::default(),
+            &mut crate::shell::markdown::DiagramBudget::default(),
         );
         state.install_threads();
         let super::Event::ReviewComment(view, false) =

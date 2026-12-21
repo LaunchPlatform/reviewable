@@ -1,0 +1,10 @@
+classDiagram
+    class Review {
+        +String title
+        +submit()
+    }
+    class Comment {
+        +String body
+        +resolve()
+    }
+    Review "1" *-- "0..*" Comment : contains

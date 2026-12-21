@@ -1,0 +1,10 @@
+flowchart LR
+    subgraph Local
+        A[Open diff] --> B{Cached?}
+        B -->|Yes| C[Show file]
+    end
+    subgraph Remote
+        D[Fetch blob] --> E[Decode text]
+    end
+    B -->|No| D
+    E --> C

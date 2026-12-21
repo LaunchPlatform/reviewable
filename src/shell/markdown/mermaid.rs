@@ -1,5 +1,5 @@
-//! One diagram budget and one lazy font cache per Markdown document.
-use super::{flowchart, sequence};
+//! Per-document attempts and font cache, with a raster budget shared by one PR load.
+use super::{diagrams, flowchart, sequence};
 use egui::epaint::text::Fonts;
 use std::cell::RefCell;
 use std::sync::{Arc, LazyLock};
@@ -16,6 +16,7 @@ pub(crate) struct Diagram {
 pub(crate) enum Drawing {
     Flowchart(egui_mermaid::layout::Flow),
     Sequence(sequence::layout::Scene),
+    Chart(diagrams::Chart),
 }
 
 impl PartialEq for Diagram {
@@ -24,13 +25,22 @@ impl PartialEq for Diagram {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Charts {
+pub(super) struct Charts<'a> {
     attempts: usize,
+    budget: &'a mut diagrams::Budget,
     fonts: RefCell<Option<Fonts>>,
 }
 
-impl Charts {
+impl<'a> Charts<'a> {
+    pub(super) fn new(budget: &'a mut diagrams::Budget) -> Self {
+        budget.begin_document();
+        Self {
+            attempts: 0,
+            budget,
+            fonts: RefCell::default(),
+        }
+    }
+
     pub(super) fn has_capacity(&self) -> bool {
         self.attempts < 8
     }
@@ -62,18 +72,21 @@ impl Charts {
         };
         let drawing = if let Some(flow) = flowchart::parse(&source, &measure) {
             Drawing::Flowchart(flow)
+        } else if let Some(scene) = sequence::prepare(&source, &shape, cancelled) {
+            Drawing::Sequence(scene)
         } else {
-            Drawing::Sequence(sequence::prepare(&source, &shape, cancelled)?)
+            Drawing::Chart(self.budget.prepare(&source, cancelled)?)
         };
         Some(Diagram { source, drawing })
     }
 }
 
+// Match eframe's native fallback for scripts absent from the bundled
+// faces. SystemFontProvider enumerates fonts once on a dedicated thread.
+pub(super) static SYSTEM: LazyLock<Arc<egui_system_font_provider::SystemFontProvider>> =
+    LazyLock::new(|| Arc::new(egui_system_font_provider::SystemFontProvider::new()));
+
 fn worker_fonts() -> Fonts {
-    // Match eframe's native fallback for scripts absent from the bundled
-    // faces. SystemFontProvider enumerates fonts once on a dedicated thread.
-    static SYSTEM: LazyLock<Arc<egui_system_font_provider::SystemFontProvider>> =
-        LazyLock::new(|| Arc::new(egui_system_font_provider::SystemFontProvider::new()));
     Fonts::new(
         egui::epaint::text::TextOptions::default(),
         egui::FontDefinitions::default(),
@@ -151,6 +164,7 @@ mod tests {
             "![img](https://example.org)\n\n```mermaid\nsequenceDiagram\nA->>B: query\n```",
             |_| panic!("queued cancelled image"),
             &AtomicBool::new(true),
+            &mut diagrams::Budget::default(),
         );
         assert_eq!(doc, Markdown::default());
     }

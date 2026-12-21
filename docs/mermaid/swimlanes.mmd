@@ -1,0 +1,10 @@
+swimlane-beta LR
+    subgraph Author
+        draft[Write patch]
+        publish[Submit]
+    end
+    subgraph Reviewer
+        read[Read changes]
+        reply[Comment]
+    end
+    draft --> publish --> read --> reply

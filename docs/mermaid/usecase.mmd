@@ -1,0 +1,9 @@
+usecase-beta
+direction TB
+actor Reviewer("Reviewer")
+systemBoundary "Desktop app"
+    Read("Inspect patch")
+    Reply("Leave comment")
+end
+Reviewer --> Read
+Reviewer --> Reply

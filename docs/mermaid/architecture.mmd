@@ -1,0 +1,7 @@
+architecture-beta
+    group remote(cloud)[Remote]
+    service repo(database)[Repository] in remote
+    service api(server)[Gateway] in remote
+    service cache(disk)[Cache]
+    repo:R -- L:api
+    api:R -- L:cache

@@ -1,0 +1,6 @@
+stateDiagram-v2
+    [*] --> Draft
+    Draft --> Open : publish
+    Open --> Draft : revise
+    Open --> Merged : approve
+    Merged --> [*]

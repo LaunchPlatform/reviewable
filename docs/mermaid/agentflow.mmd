@@ -1,0 +1,7 @@
+agentflow-beta TB
+    flow triage["Issue triage"]
+        issue["Read report"]@{ shape: input }
+        search["Search duplicates"]@{ shape: tool }
+        label["Select label"]@{ shape: task }
+        issue --> search --> label
+    end
