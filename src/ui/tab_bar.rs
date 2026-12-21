@@ -347,7 +347,9 @@ fn collect_tab_hits(
             },
             close: ButtonHit {
                 hovered: close.as_ref().is_some_and(egui::Response::hovered),
-                clicked: close.as_ref().is_some_and(egui::Response::clicked),
+                clicked: close.as_ref().is_some_and(|button| {
+                    button.clicked() || button.middle_clicked() || tab.middle_clicked()
+                }),
             },
         });
     }
@@ -1060,24 +1062,23 @@ mod tests {
     }
 
     #[test]
-    fn tab_menu_targets_the_clicked_review_without_selecting_on_right_click() {
+    fn tab_clicks_respect_the_target_and_keep_the_last_tab_open() {
         use super::{TabAction, TabBarEvent, TabBarLabels};
         use crate::shell::{TabStrip, ViewKind};
         use crate::ui::fixtures::view;
         let mut strip = TabStrip::new(view("src/view.rs", ViewKind::PullDiff(152), 0, ""));
         let id = strip.active().id;
-        strip.open_new(view("src/view.rs", ViewKind::PullDiff(159), 0, ""));
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
-        let labels = TabBarLabels::of(&strip);
-        let frame = |events| {
+        let frame = |strip: &TabStrip, events| {
+            let labels = TabBarLabels::of(strip);
             let mut event = None;
             let out = ctx.run_ui(
                 egui::RawInput {
                     events,
                     ..Default::default()
                 },
-                |ui| event = super::show(ui, &labels.props(&strip)),
+                |ui| event = super::show(ui, &labels.props(strip)),
             );
             let mut text = Vec::new();
             for shape in &out.shapes {
@@ -1090,34 +1091,48 @@ mod tests {
             out.drop_without_applying_deltas();
             (event, text)
         };
-        let click = |pos, button| {
+        let click = |strip: &TabStrip, pos, button| {
             let press = |pressed| egui::Event::PointerButton {
                 pos,
                 button,
                 pressed,
                 modifiers: egui::Modifiers::NONE,
             };
-            frame(vec![
-                egui::Event::PointerMoved(pos),
-                press(true),
-                press(false),
-            ])
+            frame(
+                strip,
+                vec![egui::Event::PointerMoved(pos), press(true), press(false)],
+            )
             .0
         };
-        let find = |label: &str| {
-            frame(vec![])
+        let find = |strip: &TabStrip, label: &str| {
+            frame(strip, vec![])
                 .1
                 .into_iter()
                 .find(|(t, _)| t.contains(label))
                 .unwrap_or_else(|| panic!("missing {label}"))
                 .1
         };
-        let pos = find("#152");
-        assert_eq!(click(pos, egui::PointerButton::Secondary), None);
-        frame(vec![]);
-        let open = find("Open PR #152");
+        let middle = egui::PointerButton::Middle;
+        assert_eq!(click(&strip, find(&strip, "#152"), middle), None);
+
+        strip.open_new(view("src/view.rs", ViewKind::PullDiff(159), 0, ""));
         assert_eq!(
-            click(open, egui::PointerButton::Primary),
+            click(&strip, find(&strip, "#159"), middle),
+            Some(TabBarEvent::Close(1))
+        );
+
+        let pos = find(&strip, "#152");
+        assert_eq!(click(&strip, pos, middle), Some(TabBarEvent::Close(0)));
+        let close = crate::ui::kit::phosphor_icon("x").unwrap().0.to_string();
+        assert_eq!(
+            click(&strip, find(&strip, &close), middle),
+            Some(TabBarEvent::Close(0))
+        );
+        assert_eq!(click(&strip, pos, egui::PointerButton::Secondary), None);
+        frame(&strip, vec![]);
+        let open = find(&strip, "Open PR #152");
+        assert_eq!(
+            click(&strip, open, egui::PointerButton::Primary),
             Some(TabBarEvent::Menu(id, TabAction::OpenPull))
         );
     }
