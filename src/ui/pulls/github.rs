@@ -217,8 +217,8 @@ fn count(connection: &Value) -> usize {
         .unwrap_or_default()
 }
 
-fn list(v: &Value) -> Vec<Pull> {
-    items(v).filter_map(pull).collect()
+fn list(v: &Value) -> Option<Vec<Pull>> {
+    v.as_array()?.iter().map(pull).collect()
 }
 
 fn author_identity(p: &Value) -> Option<crate::settings::PrAuthor> {
@@ -346,12 +346,13 @@ fn execute_request(
             if !api.allows(&repo) {
                 return Err(Failure::Access(repo));
             }
-            let page = api.request(&repo, Operation::Graph(LIST, None), cancel)?;
+            let page = match api.request(&repo, Operation::Graph(LIST, None), cancel) {
+                Err(Error::Restricted) => return Err(Failure::Access(repo)),
+                result => result?,
+            };
             let nodes = &page.data["data"]["repository"]["pullRequests"]["nodes"];
-            if !nodes.is_array() {
-                return Err(Failure::Access(repo));
-            }
-            Ok(Response::List(repo, list(nodes)))
+            let pulls = list(nodes).ok_or(Error::Invalid)?;
+            Ok(Response::List(repo, pulls))
         }
         Request::Lookup(repo, n) => {
             let query = "query($owner:String!,$name:String!,$number:Int!){
@@ -2541,7 +2542,7 @@ mod tests {
                 first,
                 {"number":113,"headRefOid":"ee8a461","author":{"login":"fangpenlin","avatarUrl":"https://avatars.githubusercontent.com/u/42?s=96"}},
                 {"number":114,"headRefOid":"def","author":{"login":"another"}}
-            ])),
+            ])).unwrap(),
             ..State::default()
         };
         state.select_pull(0);
@@ -2570,7 +2571,7 @@ mod tests {
     #[test]
     fn maps_graphql_commit_and_draft_fields() {
         let input = serde_json::json!([{"number":14,"isDraft":true,"repository":{"id":"R1","nameWithOwner":"acme/main"},"author":{"id":"U1","login":"maya"},"headRefOid":"eafc412","commits":{"nodes":[{"commit":{"oid":"eafc412","messageHeadline":"Fix"}}]}}]);
-        let rows = list(&input);
+        let rows = list(&input).unwrap();
         assert!(rows[0].status == super::PullStatus::Draft);
         assert_eq!(rows[0].author, "maya");
         let key = rows[0].identity.as_ref().unwrap();

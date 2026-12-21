@@ -8,7 +8,6 @@ pub(super) struct Book {
     pub(super) threads: crate::ui::review::Threads,
     pub(super) comments: Vec<ReviewComment>,
     upstream: std::collections::HashMap<String, usize>,
-    owner: Option<crate::settings::PrAuthor>,
     parked: std::collections::HashMap<String, ReviewDraft>,
     pub(super) draft: Option<ReviewDraft>,
     edit_id: Option<egui::Id>,
@@ -565,29 +564,16 @@ impl PatchState {
         if open { self.gutter.take() } else { None }
     }
 
-    pub(in crate::ui) fn for_refresh(
-        &mut self,
-        owner: impl Fn(u64) -> Option<crate::settings::PrAuthor>,
-    ) -> Self {
-        let mut books = std::mem::take(&mut self.books);
-        books.retain(|(n, _, _), book| {
-            if book.owner.is_none() {
-                book.owner = owner(*n);
-            }
-            book.owner.is_some()
-        });
-        Self {
-            books,
-            ..Self::default()
-        }
+    pub(in crate::ui) fn retain_reviews(&mut self, allowed: impl Fn(u64) -> bool) {
+        self.recent.clear();
+        self.books.retain(|(n, _, _), _| allowed(*n));
     }
 
-    pub(in crate::ui) fn validate_books(
-        &mut self,
-        allowed: impl Fn(u64, &crate::settings::PrAuthor) -> bool,
-    ) {
-        self.books
-            .retain(|(n, _, _), book| book.owner.take().is_some_and(|owner| allowed(*n, &owner)));
+    pub(in crate::ui) fn for_refresh(&mut self) -> Self {
+        Self {
+            books: std::mem::take(&mut self.books),
+            ..Self::default()
+        }
     }
 
     pub(in crate::ui) fn forget_reviews(&mut self, pull: u64) {
