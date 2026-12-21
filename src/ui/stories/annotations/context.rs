@@ -432,6 +432,24 @@ mod tests {
         assert!(preview.inline.dismissed);
         click(&mut preview, "Restore in code");
         assert!(!preview.inline.dismissed);
+        // Each click creates a new egui clock. Advance through the reveal
+        // before looking for a link inside the initially clipped card.
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        assert!(preview.restore.is_some());
+        for time in [0.1, 0.5, 0.6] {
+            let input = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(680., 740.),
+                )),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| super::StoryState::ui(&mut preview, ui))
+                .drop_without_applying_deltas();
+        }
+        assert!(preview.restore.is_none(), "card failed to finish expanding");
         preview.sessions.select(Tab::References);
         click(&mut preview, "Claude Sonnet 4");
         assert_eq!(preview.sessions.selected, Tab::Chat(0));
