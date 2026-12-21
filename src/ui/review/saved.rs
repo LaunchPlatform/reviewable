@@ -1,5 +1,6 @@
 //! A GitHub thread occupies one inline block, including its reply editor.
 use super::{CommentEditor, EditAction, ReviewComment, ReviewDraft, ReviewUi, thread};
+use crate::shell::ReviewSubject;
 use egui::Ui;
 use thread::Anchor;
 
@@ -95,9 +96,19 @@ pub(super) fn sending(ui: &mut Ui, draft: &ReviewDraft, state: &ReviewUi<'_>) {
 
 fn header(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>) {
     thread::provider(ui, "github-logo", "GitHub", "Review");
-    if anchor(state, c.lines, c.end_line).link(ui, c.start_line, c.end_line) {
-        state.threads.highlight = Some(index);
-        state.threads.jump = Some(index);
+    match c.subject {
+        ReviewSubject::File => {
+            ui.weak("File");
+        }
+        ReviewSubject::OutdatedFile => {
+            ui.weak("File · Outdated");
+        }
+        ReviewSubject::Lines => {
+            if anchor(state, c.lines, c.end_line).link(ui, c.start_line, c.end_line) {
+                state.threads.highlight = Some(index);
+                state.threads.jump = Some(index);
+            }
+        }
     }
     author(ui, index, c, state);
 }

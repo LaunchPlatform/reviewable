@@ -106,11 +106,33 @@ fn invalid() -> Failure {
     Failure::Message("Incomplete GitHub response. Refresh the pull request.".into())
 }
 
+fn pending_label(c: &Value, path: &str) -> String {
+    let mut label = path.to_owned();
+    let file = c["subjectType"] == "FILE";
+    if !file && let Some(line) = c["line"].as_u64().or_else(|| c["originalLine"].as_u64()) {
+        let start = c["startLine"].as_u64().unwrap_or(line);
+
+        if start == line {
+            let _ = write!(label, " · L{line}");
+        } else {
+            let _ = write!(label, " · L{start}–{line}");
+        }
+    }
+    if c["replyTo"].is_object() {
+        label.push_str(" · Reply");
+    }
+    if !file && c["outdated"] == true {
+        label.push_str(" · Outdated");
+    }
+    label
+}
+
 pub(super) fn load(
     api: &Repositories,
     repo: &str,
     pr: &Value,
     cancel: &AtomicBool,
+    changes: Option<&super::Changes>,
 ) -> Result<Review, Failure> {
     let mut review = Review {
         own_pr: pr["viewerDidAuthor"] == true,
@@ -132,22 +154,12 @@ pub(super) fn load(
     let mut cursor = String::new();
     loop {
         for c in page["nodes"].as_array().ok_or_else(invalid)? {
-            let mut label = c["path"].as_str().ok_or_else(invalid)?.to_owned();
-            if let Some(line) = c["line"].as_u64().or_else(|| c["originalLine"].as_u64()) {
-                let start = c["startLine"].as_u64().unwrap_or(line);
-
-                if start == line {
-                    let _ = write!(label, " · L{line}");
-                } else {
-                    let _ = write!(label, " · L{start}–{line}");
-                }
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(invalid());
             }
-            if c["replyTo"].is_object() {
-                label.push_str(" · Reply");
-            }
-            if c["outdated"] == true {
-                label.push_str(" · Outdated");
-            }
+            let path = c["path"].as_str().ok_or_else(invalid)?;
+            let file = c["subjectType"] == "FILE";
+            let mut label = pending_label(c, path);
             let body = c["body"].as_str().ok_or_else(invalid)?;
             let id = c["id"].as_str().ok_or_else(invalid)?;
             if c["lastEditedAt"].is_string() {
@@ -160,10 +172,21 @@ pub(super) fn load(
                 review.deletable.insert(id.into());
             }
             snapshot.comments.push((id.into(), body.into()));
-            if c["subjectType"] == "FILE"
-                && let Some(anchor) =
-                    super::file_comment::anchor(body, c["path"].as_str().ok_or_else(invalid)?, pr)
+            let anchor = if file
+                && !c["replyTo"].is_object()
+                && let Some(changes) = changes
             {
+                super::file_comment::anchor(
+                    body,
+                    super::file_comment::current_path(path, changes),
+                    pr,
+                    repo,
+                    changes,
+                )
+            } else {
+                None
+            };
+            if let Some(anchor) = anchor.as_ref().filter(|a| a.end != 0) {
                 let side = if anchor.origin.is_base() {
                     "Original"
                 } else {
@@ -175,6 +198,12 @@ pub(super) fn load(
                 }
                 review.comments.push((label, anchor.text.into()));
             } else {
+                if file {
+                    label.push_str(" · File");
+                    if anchor.is_some() || c["outdated"] == true {
+                        label.push_str(" · Outdated");
+                    }
+                }
                 review.comments.push((label, body.into()));
             }
         }
@@ -443,7 +472,7 @@ impl Write {
         }
         if matches!(self.action, Action::Submit(..))
             && (self.pending.as_deref() != existing
-                || load(api, &self.repo, &pr, cancel)?.snapshot != self.snapshot)
+                || load(api, &self.repo, &pr, cancel, None)?.snapshot != self.snapshot)
         {
             return Err(Failure::Message(
                 "Pending review changed. Reopen the PR before submitting.".into(),

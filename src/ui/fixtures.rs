@@ -408,6 +408,11 @@ pub(in crate::ui) fn note(
         end_line: end,
         body: body.to_owned(),
         markdown: None,
+        subject: if end == 0 {
+            crate::shell::ReviewSubject::File
+        } else {
+            crate::shell::ReviewSubject::Lines
+        },
         github_body: None,
         author: "You".into(),
         time: None,

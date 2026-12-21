@@ -167,7 +167,7 @@ fn pending_pages_include_replies_and_outdated_comments() {
         json!({"data":{"node":{"comments":{"nodes":[{"id":"c2","path":"a","originalLine":9,"body":"second","replyTo":{"id":"root"},"outdated":true,"viewerCanUpdate":true,"lastEditedAt":"2026-01-01T00:00:00Z"}]}}}}),
     ]);
     assert_eq!(pending_count(pr), 2);
-    let review = load(&api, "org/main", pr, &AtomicBool::default()).unwrap();
+    let review = load(&api, "org/main", pr, &AtomicBool::default(), None).unwrap();
     assert_eq!(
         review.comments[1],
         ("a · L9 · Reply · Outdated · edited".into(), "second".into())
@@ -350,7 +350,7 @@ fn own_pull_request_accepts_a_comment_without_a_summary() {
     pr["viewerDidAuthor"] = json!(true);
     let (api, calls) = fixture(vec![snapshot(&[pending()]), ok()]);
     let cancel = AtomicBool::default();
-    let mut review = load(&api, "org/main", &pr, &cancel).unwrap();
+    let mut review = load(&api, "org/main", &pr, &cancel, None).unwrap();
     assert!(review.can_submit());
     for verdict in [Verdict::Approve, Verdict::RequestChanges] {
         review.verdict = verdict;
@@ -495,6 +495,7 @@ fn deleting_then_editing_a_pending_comment_preserves_the_review() {
         &state.repo,
         &before["data"]["repository"]["pullRequest"],
         &AtomicBool::default(),
+        None,
     )
     .unwrap();
     state.repositories = Some(Arc::new(api));
@@ -771,11 +772,21 @@ fn expanded() -> State {
     changes.revisions.head = "head".into();
     changes.revisions.base = "merge".into();
     changes.index_file(Some("@@ -2,2 +2,2 @@\n-before\n+after\n same"));
-    changes.patches[0] = crate::ui::Center::diff(
-        "src/a #.rs".into(),
-        crate::diff::parse_unified("@@ -1,4 +1,4 @@\n first\n-before\n+after\n same\n last"),
-        crate::ui::DiffOrigin::GitHub,
-    );
+    let mut parsed =
+        crate::diff::parse_unified("@@ -1,4 +1,4 @@\n first\n-before\n+after\n same\n last");
+    let blob = |path, text: &str| {
+        Some(crate::highlight::Blob::new(
+            path,
+            text.into(),
+            crate::git::review::Retention::Session,
+        ))
+    };
+    parsed.sources = Some(crate::diff::RevisionText {
+        old: blob("old a.rs", "first\nbefore\nsame\nlast\n"),
+        new: blob("src/a #.rs", "first\nafter\nsame\nlast\n"),
+    });
+    changes.patches[0] =
+        crate::ui::Center::diff("src/a #.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
     state
 }
 
@@ -823,7 +834,15 @@ fn off_patch_direct_quotes_the_selected_revision_and_reloads_as_a_thread() {
               {"id":"root","body":body,"fullDatabaseId":99,"state":"SUBMITTED"},
               {"id":"reply","body":"answer","state":"PENDING","viewerCanUpdate":true,"lastEditedAt":"2026-01-01T00:00:00Z"}]}}
         ]}});
-        let threads = super::super::github::inline_comments(&pr);
+        let read = |pr: &Value| {
+            super::super::github::inline_comments(
+                pr,
+                "org/main",
+                state.changes().unwrap(),
+                &AtomicBool::default(),
+            )
+        };
+        let threads = read(&pr);
         let root = &threads[0].1;
         assert_eq!((root.start_line, root.end_line, root.lines), (2, 4, origin));
         assert_eq!(root.body, "Why?");
@@ -839,11 +858,11 @@ fn off_patch_direct_quotes_the_selected_revision_and_reloads_as_a_thread() {
         );
         assert_eq!(threads[1].1.edit_id.as_deref(), Some("reply"));
         pr["headRefOid"] = json!("new");
-        assert_eq!(super::super::github::inline_comments(&pr), vec![]);
+        assert_eq!(read(&pr)[0].1.end_line, 0);
         pr["headRefOid"] = json!("head");
         pr["reviewThreads"]["nodes"][0]["comments"]["nodes"][0]["body"] =
             json!("Plain file comment");
-        assert_eq!(super::super::github::inline_comments(&pr), vec![]);
+        assert_eq!(read(&pr)[0].1.end_line, 0);
     }
 }
 
@@ -882,6 +901,7 @@ fn off_patch_pending_creates_or_extends_a_file_thread_without_publishing() {
             "org/main",
             &data["data"]["repository"]["pullRequest"],
             &AtomicBool::default(),
+            state.changes(),
         )
         .unwrap();
         assert_eq!(

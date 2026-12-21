@@ -167,7 +167,7 @@ impl StoryState for Fixture {
             let anchor = |key, row, side| ReviewAnchor {
                 strip_index: 0,
                 key,
-                row,
+                rows_before: row + 1,
                 span: match self.mode {
                     MinimapMode::Single => BlockSpan::Full,
                     MinimapMode::Split => BlockSpan::Pane(side),

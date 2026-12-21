@@ -360,7 +360,7 @@ fn paint_minimap_content(
         response.on_hover_text("Jump to review comment");
         if clicked && !decidedly_dragging {
             return Some(MinimapEvent::JumpToComment {
-                row: u32::try_from(anchor.row + 1).ok()?,
+                row: u32::try_from(anchor.rows_before.max(1)).ok()?,
                 key: anchor.key,
             });
         }
@@ -399,12 +399,15 @@ fn paint_comments<'a>(
     let bars = bar_rects(track.full, reveal, bar_count);
     let mut hit = None;
     for (anchor, slot) in slots {
-        let index = match anchor.span {
-            BlockSpan::Full => 0,
-            BlockSpan::Pane(side) => usize::from(side),
+        let rect = match anchor.span {
+            BlockSpan::Full => slot,
+            BlockSpan::Pane(side) => {
+                let Some(bar) = bars.get(usize::from(side)) else {
+                    continue;
+                };
+                slot.intersect(*bar)
+            }
         };
-        let Some(bar) = bars.get(index) else { continue };
-        let rect = slot.intersect(*bar);
         if rect.width() < 1. {
             continue;
         }
@@ -1362,7 +1365,7 @@ mod tests {
         let comments = [0, 1].map(|key| ReviewAnchor {
             strip_index: 0,
             key,
-            row: 10,
+            rows_before: 11,
             span: BlockSpan::Full,
         });
         let props = MinimapProps {
