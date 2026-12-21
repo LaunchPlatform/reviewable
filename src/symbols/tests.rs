@@ -3919,3 +3919,357 @@ fn run() {
         [5]
     );
 }
+
+#[test]
+fn external_rust_calls_do_not_target_unrelated_free_functions() {
+    // A repository's only "now" is unrelated to Instant::now. An unresolved
+    // module must not pick a free function in the same file, either.
+    let code = "use std::time::Instant;
+fn read() {}
+fn caller() {
+    Instant::now();
+    std::fs::read(\"input\");
+}";
+    let temp = TempDir::with_files(
+        "foreign-qualifier",
+        &[("src/lib.rs", code), ("src/auth.rs", "pub fn now() {}")],
+    );
+    let index = index_repo(&temp);
+    let path = index.textual_call_path("caller");
+    assert!(path.callees.is_empty(), "{:?}", path.callees);
+    for (name, line, file) in [("now", 4, "src/auth.rs"), ("read", 5, "src/lib.rs")] {
+        let target = symbol(&index, name, file);
+        let refs = index.references_for_address(&target.address).unwrap();
+        assert!(refs.sites.is_empty(), "{name}: {:?}", refs.sites);
+        let text = index.line_text("src/lib.rs", line).unwrap();
+        let col = value_col(text, name);
+        assert!(
+            index
+                .resolve_at_byte(name, "src/lib.rs", line, col)
+                .is_none(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn qualified_rust_calls_keep_their_owner_despite_a_free_function_collision() {
+    // A same-named function in the calling file must not override an
+    // associated function defined elsewhere.
+    let code = "mod view;
+use crate::view::Request;
+fn row() {}
+fn caller() {
+    Request::row();
+    crate::view::Request::row();
+    let _ = Some(Request::row);
+}";
+    let temp = TempDir::with_files(
+        "qualified-type",
+        &[
+            ("src/lib.rs", code),
+            (
+                "src/view.rs",
+                "pub struct Request; impl Request { pub fn row() {} }",
+            ),
+        ],
+    );
+    let index = index_repo(&temp);
+    let caller = symbol(&index, "caller", "src/lib.rs");
+    let row = symbol(&index, "row", "src/view.rs");
+    let sites = super::sites_for_edge(&index, &caller.address, &row.address);
+    assert_eq!(sites.iter().map(|s| s.line).collect::<Vec<_>>(), [5, 6, 7]);
+    let unrelated = symbol(&index, "row", "src/lib.rs");
+    assert!(index.call_path_for(&unrelated.address).chains.is_empty());
+    for line in [5, 6, 7] {
+        let text = index.line_text("src/lib.rs", line).unwrap();
+        let hit = index
+            .resolve_at_byte("row", "src/lib.rs", line, value_col(text, "row"))
+            .unwrap();
+        assert!(hit.unique);
+        assert_eq!(hit.best.address, row.address);
+    }
+}
+
+#[test]
+fn bare_rust_calls_inside_an_impl_do_not_recurse_into_the_method() {
+    // The method and the helper have the same name. Only a qualified call
+    // can refer back to the method.
+    let code = "fn dependency() {}
+struct Sources;
+impl Sources {
+    fn dependency(&self) {
+        dependency();
+    }
+    fn run(&self) { self.dependency(); }
+}";
+    let temp = TempDir::with_files("method-helper", &[("src/lib.rs", code)]);
+    let index = index_repo(&temp);
+    let helper = function_named(&index, "dependency", "src/lib.rs", None);
+    let method = function_named(&index, "dependency", "src/lib.rs", Some("Sources"));
+    let refs = index.references_for_address(&helper.address).unwrap();
+    assert_eq!(
+        refs.sites.iter().map(|site| site.line).collect::<Vec<_>>(),
+        [5]
+    );
+    let refs = index.references_for_address(&method.address).unwrap();
+    assert_eq!(
+        refs.sites.iter().map(|site| site.line).collect::<Vec<_>>(),
+        [7]
+    );
+    let path = index.call_path_for(&method.address);
+    assert_eq!(path.callees.len(), 1);
+    assert_eq!(path.callees[0].address, helper.address);
+    let hit = index
+        .resolve_at_byte("dependency", "src/lib.rs", 5, 8)
+        .unwrap();
+    assert_eq!(hit.best.address, helper.address);
+}
+
+#[test]
+fn unresolved_qualified_rust_callbacks_do_not_offer_a_local_function() {
+    // A qualified callback can have no call edge and still incorrectly
+    // fall back to the local name on a click or References lookup.
+    let line = "fn run() { let _ = Some(std::time::Instant::now); }";
+    let code = format!("fn now() {{}}\n{line}");
+    let temp = TempDir::with_files("external-callback", &[("src/lib.rs", &code)]);
+    let index = index_repo(&temp);
+    let col = value_col(line, "now");
+    assert!(index.resolve_at_byte("now", "src/lib.rs", 2, col).is_none());
+    assert!(!index.offers_references("now", "src/lib.rs", Some(2), Some(col), NameRole::Value));
+    assert!(index.textual_call_path("now").chains.is_empty());
+}
+
+#[test]
+fn bare_rust_helper_honors_a_block_import() {
+    // The imported function shadows the root helper inside the impl.
+    let code = "fn load() {}
+mod disk { pub fn load() {} }
+struct S;
+impl S {
+    fn load() {
+        use crate::disk::load;
+        load();
+    }
+}";
+    let temp = TempDir::with_files("imported-helper", &[("src/lib.rs", code)]);
+    let index = index_repo(&temp);
+    let imported = function_named(&index, "load", "src/lib.rs", Some("disk"));
+    let method = function_named(&index, "load", "src/lib.rs", Some("S"));
+    let path = index.call_path_for(&method.address);
+    assert_eq!(path.callees.len(), 1);
+    assert_eq!(path.callees[0].address, imported.address);
+    let hit = index.resolve_at_byte("load", "src/lib.rs", 7, 8).unwrap();
+    assert_eq!(hit.best.address, imported.address);
+}
+
+#[test]
+fn rejected_rust_calls_are_eligible_for_semantic_lookup() {
+    // The provisional bare-name edge hides this call from the initial queue.
+    let src = "fn now() {} fn caller() { Instant::now(); }";
+    let temp = TempDir::with_files("rejected-semantic", &[("src/lib.rs", src)]);
+    let index = index_repo(&temp);
+    let byte = u32::try_from(src.rfind("now").unwrap()).unwrap();
+    assert!(
+        index
+            .semantic_queries()
+            .iter()
+            .any(|q| q.file == "src/lib.rs" && q.start == byte && q.name == "now")
+    );
+}
+
+#[test]
+fn rust_method_parameters_do_not_become_the_receiver() {
+    // A first explicit parameter can share a method name with its enclosing
+    // impl. Neither a turbofish nor a regular call should imply recursion.
+    let src = "struct Source;
+impl Source {
+    fn parse(url: &str) {
+        let _ = url.parse::<u32>();
+    }
+    fn len(&self, text: &str) -> usize {
+        text.len()
+    }
+    fn size(&self) -> usize { self.len(\"\") }
+}";
+    let temp = TempDir::with_files("rust-first-parameter", &[("src/lib.rs", src)]);
+    let index = index_repo(&temp);
+    for (line, name, expected) in [(4, "parse", vec![]), (7, "len", vec![9])] {
+        let target = symbol(&index, name, "src/lib.rs");
+        let path = index.call_path_for(&target.address);
+        assert!(path.callees.is_empty(), "{name}: {:?}", path.callees);
+        let refs = index.references_for_address(&target.address).unwrap();
+        assert_eq!(
+            refs.sites.iter().map(|r| r.line).collect::<Vec<_>>(),
+            expected
+        );
+        let text = index.line_text("src/lib.rs", line).unwrap();
+        let col = u32::try_from(text.find(name).unwrap()).unwrap();
+        assert!(
+            index
+                .resolve_at_byte(name, "src/lib.rs", line, col)
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn rust_first_parameter_does_not_call_another_files_impl() {
+    // Matching impl names in different files must not turn str::get into
+    // a call to a separate cache's get method.
+    let temp = TempDir::with_files(
+        "rust-cross-impl-parameter",
+        &[
+            (
+                "src/lib.rs",
+                "mod avatar; struct Cache; impl Cache { fn prefix(&self, id: &str) { id.get(..2); } }",
+            ),
+            (
+                "src/avatar.rs",
+                "struct Cache; impl Cache { fn get(&self) {} }",
+            ),
+        ],
+    );
+    let index = index_repo(&temp);
+    let get = symbol(&index, "get", "src/avatar.rs");
+    let callers = index.call_path_for(&get.address);
+    assert!(callers.chains.is_empty(), "{:?}", callers.chains);
+}
+
+#[test]
+fn rust_shadowed_owner_generic() {
+    assert_no_owner_edge(
+        "mod T { pub fn run() {} }
+trait Job { fn run(); }
+fn caller<T: Job>() { T::run(); }",
+        "run",
+    );
+}
+
+#[test]
+fn rust_shadowed_owner_absolute_use() {
+    assert_no_owner_edge(
+        "mod mem { pub fn drop(_: u8) {} }
+fn caller() { use ::std::mem; mem::drop(1u8); }",
+        "drop",
+    );
+}
+
+#[test]
+fn rust_shadowed_owner_alias() {
+    assert_no_owner_edge(
+        "mod unrelated { pub struct Sources; impl Sources { pub fn new() -> Self { Self } } }
+type Sources = std::collections::BTreeMap<String, String>;
+fn caller() { let _ = Sources::new(); }",
+        "new",
+    );
+}
+
+fn assert_no_owner_edge(code: &str, name: &str) {
+    let temp = TempDir::with_files("shadowed-owner", &[("src/lib.rs", code)]);
+    let index = index_repo(&temp);
+    let path = index.textual_call_path("caller");
+    assert!(path.callees.is_empty(), "{:?}", path.callees);
+    let line = u32::try_from(code.lines().count()).unwrap();
+    let col = value_col(code.lines().last().unwrap(), name);
+    assert!(
+        index
+            .resolve_at_byte(name, "src/lib.rs", line, col)
+            .is_none()
+    );
+}
+
+#[test]
+fn rust_shadowed_owner_imported_type() {
+    let code = "mod Request { pub fn row() {} }
+mod view;
+fn caller() { use crate::view::Request; Request::row(); }";
+    let temp = TempDir::with_files(
+        "shadowed-type",
+        &[
+            ("src/lib.rs", code),
+            (
+                "src/view.rs",
+                "pub struct Request; impl Request { pub fn row() {} }",
+            ),
+        ],
+    );
+    let index = index_repo(&temp);
+    let hit = index
+        .resolve_at_byte(
+            "row",
+            "src/lib.rs",
+            3,
+            value_col(code.lines().last().unwrap(), "row"),
+        )
+        .unwrap();
+    assert_eq!(
+        hit.best.address,
+        symbol(&index, "row", "src/view.rs").address
+    );
+}
+
+#[test]
+fn rust_shadowed_owner_absolute_variant() {
+    let code = "mod fake { pub mod option { pub enum Option { Some(u8) } } }
+fn caller() { use crate::fake as std; let _ = ::std::option::Option::Some(1); }";
+    let temp = TempDir::with_files("absolute-variant", &[("src/lib.rs", code)]);
+    let index = index_repo(&temp);
+    let target = index
+        .symbols
+        .iter()
+        .find(|symbol| symbol.name == "Some")
+        .unwrap();
+    let refs = index.references_for_address(&target.address).unwrap();
+    assert!(refs.sites.is_empty(), "{:?}", refs.sites);
+}
+
+#[test]
+fn rust_shadowed_owner_private_parent_import() {
+    let code = "mod a { pub fn work() {} }
+use crate::a::work as task;
+mod b { fn caller() { super::task(); let _ = Some(super::task); } }";
+    let temp = TempDir::with_files("private-parent-import", &[("src/lib.rs", code)]);
+    let index = index_repo(&temp);
+    let work = symbol(&index, "work", "src/lib.rs");
+    let refs = index.references_for_address(&work.address).unwrap();
+    assert_eq!(refs.sites.iter().filter(|site| site.line == 3).count(), 2);
+}
+
+#[test]
+fn rust_shadowed_owner_keeps_generic_impl() {
+    let code = "struct Wrap<T>(T);
+impl<T> Wrap<T> { fn new(v:T)->Self { Self(v) } }
+fn caller(){ let _=Wrap::new(1); }";
+    let temp = TempDir::with_files("generic-owner", &[("src/lib.rs", code)]);
+    let index = index_repo(&temp);
+    assert_eq!(index.textual_call_path("caller").callees.len(), 1);
+}
+
+#[test]
+fn rust_shadowed_owner_keeps_split_impl() {
+    let code = "mod methods;
+struct Wrap;
+fn caller(){ let _=Wrap::new(); }";
+    let temp = TempDir::with_files(
+        "split-owner",
+        &[
+            ("src/lib.rs", code),
+            (
+                "src/methods.rs",
+                "use crate::Wrap; impl Wrap { pub fn new() -> Self { Self } }",
+            ),
+        ],
+    );
+    let index = index_repo(&temp);
+    assert_eq!(index.textual_call_path("caller").callees.len(), 1);
+}
+
+#[test]
+fn rust_shadowed_owner_grouped_absolute_use() {
+    assert_no_owner_edge(
+        "mod std { pub mod mem { pub fn drop(_: u8) {} } }
+fn caller() { use {::std::mem}; mem::drop(1u8); }",
+        "drop",
+    );
+}
