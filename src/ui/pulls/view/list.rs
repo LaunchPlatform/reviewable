@@ -311,7 +311,29 @@ fn controls(ui: &mut Ui, p: &Pull, face: &FontId, s: &State) -> Response {
         })
 }
 
-fn metadata(ui: &mut Ui, s: &State, p: &Pull, rect: Rect) -> Response {
+// Measure before filtering so typing never shifts the avatar column.
+fn number_width(ui: &Ui, s: &State) -> f32 {
+    let mut face = font(ui);
+    face.size *= 12. / 13.;
+    let digits = s
+        .open_pulls()
+        .map(|(_, p)| p.number)
+        .max()
+        .unwrap_or_default()
+        .to_string()
+        .len()
+        .max(3);
+    ui.ctx().fonts_mut(|fonts| {
+        let digit = ('0'..='9')
+            .map(|c| fonts.glyph_width(&face, c))
+            .fold(0., f32::max);
+        (0..digits)
+            .fold(fonts.glyph_width(&face, '#'), |width, _| width + digit)
+            .ceil()
+    })
+}
+
+fn metadata(ui: &mut Ui, s: &State, p: &Pull, rect: Rect, number_width: f32) -> Response {
     let mut face = font(ui);
     let unit = face.size / 13.;
     face.size = 12. * unit;
@@ -334,6 +356,13 @@ fn metadata(ui: &mut Ui, s: &State, p: &Pull, rect: Rect) -> Response {
     );
     line.set_clip_rect(left.intersect(ui.clip_rect()));
     line.spacing_mut().item_spacing.x = 4. * unit;
+    let draft = (p.status == PullStatus::Draft).then(|| {
+        ui.painter()
+            .layout_no_wrap("Draft".into(), face.clone(), muted(ui))
+    });
+    if let Some(label) = &draft {
+        line.set_max_width((left.width() - label.size().x - 14. * unit).max(0.));
+    }
     let (glyph, status, mut color) = pull_badge(ui, p.status);
     if p.status == PullStatus::Draft {
         color = muted(ui);
@@ -343,10 +372,9 @@ fn metadata(ui: &mut Ui, s: &State, p: &Pull, rect: Rect) -> Response {
     resp.on_hover_text(status);
     let number = format!("#{}", p.number);
     let target = format!("https://github.com/{}/pull/{}", s.repo, p.number);
+    let avatar_x = line.cursor().left() + number_width + line.spacing().item_spacing.x;
     link(&mut line, &number, Some(target), &face, color);
-    if p.status == PullStatus::Draft {
-        line.label(egui::RichText::new("Draft").font(face.clone()));
-    }
+    line.add_space((avatar_x - line.cursor().left()).max(0.));
     if line.available_width() > 23. * unit {
         let (avatar, _) = line.allocate_exact_size(vec2(17., 17.) * unit, Sense::hover());
         if let Some(tex) = p.avatar_url.as_ref().and_then(|url| {
@@ -380,17 +408,28 @@ fn metadata(ui: &mut Ui, s: &State, p: &Pull, rect: Rect) -> Response {
         .then(|| format!("https://github.com/{login}"));
         link(&mut line, login, target, &face, muted(ui));
     }
+    if let Some(label) = draft {
+        let size = label.size() + vec2(10., 4.) * unit;
+        let badge = Rect::from_min_size(
+            egui::pos2(line.cursor().left(), left.center().y - size.y / 2.),
+            size,
+        );
+        line.painter()
+            .rect_filled(badge, 4., muted(ui).gamma_multiply(0.13));
+        line.painter()
+            .galley(badge.min + vec2(5., 2.) * unit, label, muted(ui));
+    }
     toggle
 }
 
-fn row(ui: &mut Ui, s: &State, i: usize, p: &Pull) -> Option<Event> {
+fn row(ui: &mut Ui, s: &State, i: usize, p: &Pull, number_width: f32) -> Option<Event> {
     let unit = font(ui).size / 13.;
     let selected = s.selected == Some(i);
     // Move counts below the author when the handle would be reduced to an ellipsis.
     let minimum = 192.
         + if p.pending_count > 0 { 40. } else { 0. }
         + if p.status == PullStatus::Draft {
-            34.
+            44.
         } else {
             0.
         };
@@ -447,7 +486,13 @@ fn row(ui: &mut Ui, s: &State, i: usize, p: &Pull) -> Option<Event> {
     }
     let inner = rect.shrink2(vec2(12., 6. * unit));
     title(ui, p, &s.filter, inner.with_max_y(inner.top() + 22. * unit));
-    let toggle = metadata(ui, s, p, inner.with_min_y(inner.top() + 27. * unit));
+    let toggle = metadata(
+        ui,
+        s,
+        p,
+        inner.with_min_y(inner.top() + 27. * unit),
+        number_width,
+    );
     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
     if toggle.clicked() {
         Some(Event::Expand(p.number))
@@ -488,6 +533,7 @@ fn header(ui: &mut Ui, s: &State, count: usize, hits: usize) -> Option<Event> {
 pub(super) fn list(ui: &mut Ui, s: &State) -> Option<Event> {
     let count = s.open_pulls().count();
     let rows: Vec<_> = s.filtered_pulls().collect();
+    let width = number_width(ui, s);
     let mut event = None;
     // In a short split pane the header must scroll too, or it can cover
     // the entire viewport at large interface font sizes.
@@ -515,7 +561,7 @@ pub(super) fn list(ui: &mut Ui, s: &State) -> Option<Event> {
             ui.spacing_mut().item_spacing.y = 0.;
             for (i, p) in rows {
                 ui.push_id(p.number, |ui| {
-                    event = row(ui, s, i, p).or(event.take());
+                    event = row(ui, s, i, p, width).or(event.take());
                     if s.expanded.contains(&p.number) {
                         ui.indent(p.number, |ui| {
                             event = commit_rows(ui, s, p, i).or(event.take());

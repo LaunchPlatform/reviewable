@@ -2040,6 +2040,45 @@ mod tests {
     }
 
     #[test]
+    fn pr_authors_align_across_drafts_numbers_and_filters() {
+        let mut s = State::list_sample();
+        s.list[0].number = 12345;
+        s.list[7].number = 7;
+        let positions = |state: &State| {
+            shapes(|ui| {
+                super::list(ui, state);
+            })
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                egui::Shape::Text(t) if matches!(t.galley.text(), "fangpenlin" | "Draft") => {
+                    Some((
+                        t.galley.text().to_owned(),
+                        t.pos.x,
+                        t.pos.x + t.galley.rect.width(),
+                    ))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+        };
+        let rows = positions(&s);
+        assert_eq!(rows.len(), 9);
+        let x = rows[0].1;
+        assert!(
+            rows[..8]
+                .iter()
+                .all(|(name, left, _)| name == "fangpenlin" && (left - x).abs() < 1.),
+            "{rows:?}"
+        );
+        assert_eq!(rows[8].0, "Draft");
+        assert!(rows[8].1 > rows[7].2);
+        s.set_filter("warm".into());
+        let filtered = positions(&s);
+        assert_eq!(filtered.len(), 2);
+        assert!((filtered[0].1 - x).abs() < 1.);
+    }
+
+    #[test]
     fn pr_list_aligns_short_and_truncated_titles() {
         let mut s = State::sample();
         s.list[0].title = "Restore #110 — View-only review and isolated Rust analysis".into();
