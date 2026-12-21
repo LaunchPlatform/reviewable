@@ -2,6 +2,7 @@
 //! these spans when a background job finishes.
 
 mod blob;
+mod viewport;
 pub(crate) use blob::Blob;
 use std::collections::HashMap;
 use std::path::Path;
@@ -9,6 +10,7 @@ use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::OnceLock;
+pub(crate) use viewport::{Publisher, Viewport};
 
 use tree_sitter::Node;
 use tree_sitter::Parser;
@@ -103,16 +105,33 @@ fn highlight_tree(
     source: &str,
     tree: &tree_sitter::Tree,
 ) -> Option<Highlighted> {
+    highlight_with(lang, source, tree, &mut || true)
+}
+
+fn highlight_with(
+    lang: &dyn reviewable_model::Language,
+    source: &str,
+    tree: &tree_sitter::Tree,
+    progress: &mut dyn FnMut() -> bool,
+) -> Option<Highlighted> {
     let queries = highlight_queries(lang);
     let mut raw = Vec::new();
     let mut order = 0u32;
     for query in queries.iter() {
-        collect_captures(query, tree.root_node(), source, None, &mut raw, &mut order);
+        collect_captures(
+            query,
+            tree.root_node(),
+            source,
+            &Region::All,
+            &mut raw,
+            &mut order,
+            progress,
+        )?;
     }
     if !apply_inline(lang, tree.root_node(), source, &mut raw, &mut order) && queries.is_empty() {
         return None;
     }
-    Some(paint_lines(source, &mut raw))
+    Some(paint_lines(source, &mut raw, 0))
 }
 
 /// Reparse named ranges with a second grammar and merge its captures.
@@ -151,7 +170,15 @@ fn apply_inline(
             continue;
         };
         parsed = true;
-        collect_captures(&query, tree.root_node(), source, Some(ranges), raw, order);
+        let _ = collect_captures(
+            &query,
+            tree.root_node(),
+            source,
+            &Region::Inline(ranges),
+            raw,
+            order,
+            &mut || true,
+        );
     }
     parsed
 }
@@ -228,17 +255,32 @@ fn push_range(range: Range, out: &mut Vec<Range>) {
     out.push(range);
 }
 
+enum Region<'a> {
+    All,
+    Inline(&'a [Range]),
+    Visible(std::ops::Range<usize>),
+}
+
 fn collect_captures(
     query: &Query,
     root: tree_sitter::Node<'_>,
     source: &str,
-    clip: Option<&[Range]>,
+    clip: &Region<'_>,
     raw: &mut Vec<RawSpan>,
     order: &mut u32,
-) {
+    progress: &mut dyn FnMut() -> bool,
+) -> Option<()> {
     let mut cursor = QueryCursor::new();
+    if let Region::Visible(range) = clip {
+        cursor.set_byte_range(range.clone());
+    }
+    let mut count = 0usize;
     let mut captures = cursor.captures(query, root, source.as_bytes());
     while let Some((query_match, capture_index)) = captures.next() {
+        if count.is_multiple_of(1024) && !progress() {
+            return None;
+        }
+        count += 1;
         let Some(capture) = query_match.captures().get(*capture_index) else {
             continue;
         };
@@ -255,8 +297,8 @@ fn collect_captures(
         }
         // An inline node can exclude a block-quote marker that still sits
         // inside the capture's byte span. Keep only the bytes that were parsed.
-        if let Some(ranges) = clip {
-            for range in ranges {
+        if let Region::Inline(ranges) = clip {
+            for range in *ranges {
                 let lo = start.max(range.start_byte);
                 let hi = end.min(range.end_byte);
                 if lo < hi {
@@ -267,6 +309,7 @@ fn collect_captures(
             push_raw(raw, order, start, end, kind);
         }
     }
+    Some(())
 }
 
 fn push_raw(raw: &mut Vec<RawSpan>, order: &mut u32, start: usize, end: usize, kind: TokenKind) {
@@ -279,7 +322,7 @@ fn push_raw(raw: &mut Vec<RawSpan>, order: &mut u32, start: usize, end: usize, k
     *order = order.saturating_add(1);
 }
 
-fn paint_lines(source: &str, raw: &mut [RawSpan]) -> Highlighted {
+fn paint_lines(source: &str, raw: &mut [RawSpan], offset: usize) -> Highlighted {
     raw.sort_by(|left, right| {
         left.start
             .cmp(&right.start)
@@ -290,7 +333,10 @@ fn paint_lines(source: &str, raw: &mut [RawSpan]) -> Highlighted {
     let mut rank_at = vec![0u8; source.len()];
     for span in raw.iter() {
         let rank = kind_rank(span.kind);
-        for index in span.start..span.end {
+        // Clip after sorting so nested captures keep full-file precedence.
+        for index in
+            span.start.saturating_sub(offset)..span.end.saturating_sub(offset).min(source.len())
+        {
             if rank >= rank_at[index] {
                 paint[index] = Some(span.kind);
                 rank_at[index] = rank;

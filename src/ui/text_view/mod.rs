@@ -334,10 +334,7 @@ fn paint_center_body(
                 parsed,
                 cache,
                 diff_layout,
-                DiffHighlights {
-                    new_side: side(highlights, path, HighlightSide::New),
-                    old_side: side(highlights, path, HighlightSide::Old),
-                },
+                diff_highlights(highlights, path, parsed),
                 scopes,
                 cmds,
                 env,
@@ -1765,5 +1762,23 @@ fn split_columns(full: f32, ratio: f32, reveal: f32) -> SplitColumns {
         left: resting_left + grow,
         gap: SPLIT_GAP,
         right: resting_right - grow,
+    }
+}
+
+fn diff_highlights<'a>(
+    highlights: Option<&'a FileHighlights>,
+    path: &str,
+    parsed: &crate::diff::ParsedDiff,
+) -> DiffHighlights<'a> {
+    // Shared text can have different lexical context on each side. Suppress
+    // the single-source fallback while the base's own syntax is pending.
+    static PLAIN: Highlighted = Highlighted {
+        source_lines: None,
+        lines: Vec::new(),
+    };
+    let base = parsed.sources.as_ref().is_some_and(|s| s.old.is_some());
+    DiffHighlights {
+        new_side: side(highlights, path, HighlightSide::New),
+        old_side: side(highlights, path, HighlightSide::Old).or(base.then_some(&PLAIN)),
     }
 }

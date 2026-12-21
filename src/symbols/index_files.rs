@@ -167,7 +167,7 @@ pub(super) fn single_file(
         &blob.id,
         &blob.text,
         &mut stats,
-        Some(blob),
+        Some((blob, cancel)),
     )?;
     let files = vec![Arc::new(IndexedSource {
         path: path.into(),
@@ -349,7 +349,7 @@ fn load_model(
     blob_id: &str,
     source: &str,
     stats: &mut CacheStats,
-    blob: Option<&crate::highlight::Blob>,
+    blob: Option<(&crate::highlight::Blob, &AtomicBool)>,
 ) -> Option<PackedFile> {
     let grammar = lang.id();
     if let Some(cache) = cache
@@ -361,7 +361,14 @@ fn load_model(
         return Some(model);
     }
     let shared = cache.and_then(|_| crate::highlight::Blob::existing(blob_id, grammar));
-    let model = if let Some(tree) = blob.or(shared.as_deref()).and_then(|b| b.tree(lang)) {
+    let tree = match blob {
+        Some((source, cancel)) => source.parse_tree(lang, cancel),
+        None => shared.as_deref().and_then(|b| b.tree(lang)),
+    };
+    if blob.is_some_and(|(_, cancel)| cancel.load(Ordering::Relaxed)) {
+        return None;
+    }
+    let model = if let Some(tree) = tree {
         publish(reviewable_model::extract::extract_tree(tree, lang, source).file)
     } else {
         process(parser, lang, source)?

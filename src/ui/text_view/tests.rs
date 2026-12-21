@@ -4274,3 +4274,35 @@ fn check_long_thread(line: u32) {
         "wheel was trapped inside the thread"
     );
 }
+
+#[test]
+fn pending_base_does_not_borrow_a_head_block_comment() {
+    use crate::git::review::Retention::Session;
+    use crate::highlight::Blob;
+    let mut parsed = crate::diff::parse_unified("@@ -1 +1,3 @@\n+/*\n fn f() {}\n+*/\n");
+    let path = "f.rs";
+    let head = "/*\nfn f() {}\n*/\n";
+    parsed.sources = Some(crate::diff::RevisionText {
+        old: Some(Blob::new(path, "fn f() {}\n".into(), Session)),
+        new: Some(Blob::new(path, head.into(), Session)),
+    });
+    let colors = crate::ui::FileHighlights {
+        path: path.into(),
+        old_side: None,
+        new_side: Some(std::sync::Arc::new(
+            crate::highlight::highlight_source(path, head).unwrap(),
+        )),
+    };
+    let hl = super::diff_highlights(Some(&colors), path, &parsed);
+    let context = parsed
+        .rows
+        .iter()
+        .find(|row| row.left_no == Some(1))
+        .unwrap();
+    let [left, right] = super::split_spans(context, hl.new_side, hl.old_side);
+    assert_ne!(right.tokens, []);
+    assert!(
+        left.tokens.is_empty(),
+        "base context inherited a head comment"
+    );
+}

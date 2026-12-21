@@ -84,6 +84,7 @@ pub(in crate::ui) struct PatchState {
     complete: Option<std::time::Instant>,
     recent: std::collections::VecDeque<CachedReview>,
     job: Option<Worker<Reviewed>>,
+    viewports: [Option<crate::highlight::Viewport>; 2],
     paint_jobs: [Option<Worker<Option<Arc<crate::highlight::Highlighted>>>>; 2],
     scope_job: Option<Worker<crate::scope_headers::SideScopes>>,
     reviewed: Reviewed,
@@ -189,6 +190,7 @@ impl PatchState {
             self.colors = None;
             self.job = None;
             self.scope_job = None;
+            self.viewports = Default::default();
             self.paint_jobs = Default::default();
             return;
         }
@@ -321,6 +323,7 @@ impl PatchState {
         if let Some(start) = layout {
             crate::timing::record("layout-paint", start);
         }
+        self.request_visible(mode);
         self.record_frames();
         self.interact(ui, center, path, hit, &mut cmds);
         self.finish(ui, center, mode);
@@ -328,6 +331,27 @@ impl PatchState {
             self.switch_header(ui.ctx(), parsed, next_mode);
         }
         self.hunk_after_paint(ui, cache, index, input, cmds)
+    }
+
+    fn request_visible(&self, mode: DiffMode) {
+        for (i, slot) in self.viewports.iter().enumerate() {
+            let Some(view) = slot else {
+                continue;
+            };
+            let mut first = u32::MAX;
+            let mut last = 0;
+            for row in &self.code.geoms {
+                let old = mode == DiffMode::Split && row.side == 0;
+                if usize::from(old) == i
+                    && row.rect.is_positive()
+                    && let Some(n) = row.line_no
+                {
+                    first = first.min(n);
+                    last = last.max(n);
+                }
+            }
+            view.request(first, last);
+        }
     }
 
     fn record_frames(&mut self) {
@@ -789,8 +813,14 @@ impl PatchState {
                         continue;
                     }
                     let side = input.clone();
-                    self.paint_jobs[usize::from(old == ExplainPane::Before)] =
+                    let index = usize::from(old == ExplainPane::Before);
+                    let (view, publisher) = crate::highlight::Viewport::pair(ctx.clone());
+                    self.viewports[index] = Some(view);
+                    self.paint_jobs[index] =
                         Worker::queued(Priority::Visible, ctx.clone(), move |cancel| {
+                            if let Some(blob) = side.blob(old) {
+                                return blob.paint(side.path(old), cancel, Some(publisher));
+                            }
                             side.paint(old, cancel)
                         })
                         .ok();
@@ -807,14 +837,26 @@ impl PatchState {
                 .ok();
             }
         }
+        self.poll_analysis();
+    }
+
+    fn poll_analysis(&mut self) {
         if let Some(colors) = self.colors.as_mut() {
-            for (job, side) in self
+            for ((job, view), side) in self
                 .paint_jobs
                 .iter_mut()
+                .zip(&mut self.viewports)
                 .zip([&mut colors.new_side, &mut colors.old_side])
             {
-                if let Some(Ok(value)) = Worker::poll(job) {
-                    *side = value;
+                if let Some(result) = Worker::poll(job) {
+                    *side = result.ok().flatten();
+                }
+                if job.is_none() {
+                    *view = None;
+                } else if let Some(partial) =
+                    view.as_ref().and_then(crate::highlight::Viewport::poll)
+                {
+                    *side = Some(partial);
                 }
             }
         }
@@ -1960,4 +2002,41 @@ fn empty_document_finishes_without_cancellation() {
     });
     output.textures_delta.clear();
     assert!(viewer.complete.is_none());
+}
+
+#[test]
+fn rust_viewports_route_unified_and_split_source_lines() {
+    use crate::highlight::Viewport;
+    let mut viewer = PatchState::default();
+    let ctx = egui::Context::default();
+    let parsed =
+        crate::diff::parse_unified("@@ -1,2 +1,2 @@\n-fn old() {}\n+fn new() {}\n fn next() {}\n");
+    let center = Center::diff("a.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
+    hover_frame(&ctx, &center, &mut viewer, vec![]);
+    let mut left = viewer.code.geoms.pop().unwrap();
+    left.side = 0;
+    left.line_no = Some(120);
+    let mut right = viewer.code.geoms.pop().unwrap();
+    right.side = 1;
+    right.line_no = Some(260);
+    viewer.code.geoms = vec![left, right];
+    let (new, _new_publisher) = Viewport::pair(ctx.clone());
+    let (old, _old_publisher) = Viewport::pair(ctx);
+    viewer.viewports = [Some(new), Some(old)];
+    viewer.request_visible(DiffMode::Split);
+    assert_eq!(
+        viewer.viewports[0].as_ref().unwrap().requested(),
+        (260, 260)
+    );
+    assert_eq!(
+        viewer.viewports[1].as_ref().unwrap().requested(),
+        (120, 120)
+    );
+    viewer.code.geoms.truncate(1);
+    viewer.request_visible(DiffMode::Unified);
+    assert_eq!(
+        viewer.viewports[0].as_ref().unwrap().requested(),
+        (120, 120)
+    );
+    assert_eq!(viewer.viewports[1].as_ref().unwrap().requested().1, 0);
 }

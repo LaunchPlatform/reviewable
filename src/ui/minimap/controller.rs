@@ -29,8 +29,18 @@ impl crate::ui::MinimapSourceKey {
                         .filter(|hl| hl.path == *path)
                         .map_or((None, None), |hl| {
                             (
-                                hl.new_side.as_ref().map(Arc::clone),
-                                hl.old_side.as_ref().map(Arc::clone),
+                                hl.new_side
+                                    .as_ref()
+                                    .filter(|v| {
+                                        parsed.sources.is_none() || v.source_lines.is_none()
+                                    })
+                                    .map(Arc::clone),
+                                hl.old_side
+                                    .as_ref()
+                                    .filter(|v| {
+                                        parsed.sources.is_none() || v.source_lines.is_none()
+                                    })
+                                    .map(Arc::clone),
                             )
                         });
                 Some(Self::Diff {
