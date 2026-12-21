@@ -50,6 +50,11 @@ fn valid_snapshot(files: &[(String, String)]) -> bool {
 }
 
 #[cfg(any(test, feature = "analysis-worker"))]
+fn swap_disabled(value: Option<&str>) -> bool {
+    value.is_some_and(|s| s.trim() == "0")
+}
+
+#[cfg(any(test, feature = "analysis-worker"))]
 fn limits_enforced(memory: &str, pids: &str, cpu: &str) -> bool {
     let Some((quota, period)) = cpu.trim().split_once(' ') else {
         return false;
@@ -131,13 +136,26 @@ pub fn worker_main() -> std::io::Result<()> {
     use std::fs;
     use std::io;
     use std::path::Path;
-    let status = fs::read_to_string("/proc/self/status")?;
+    // cgroup v2 accounts swap separately. An absent controller cannot
+    // establish the requested no-swap policy, even on a swapless host.
+    if !swap_disabled(
+        fs::read_to_string("/sys/fs/cgroup/memory.swap.max")
+            .ok()
+            .as_deref(),
+    ) {
+        return Err(io::Error::other("missing or ineffective memory.swap.max"));
+    }
+    let read = |path| {
+        fs::read_to_string(path)
+            .map_err(|_| io::Error::other("missing process isolation or resource limits"))
+    };
+    let status = read("/proc/self/status")?;
     if !status.lines().any(|line| line == "NoNewPrivs:\t1")
         || !status.lines().any(|line| line == "Seccomp:\t2")
         || !limits_enforced(
-            &fs::read_to_string("/sys/fs/cgroup/memory.max")?,
-            &fs::read_to_string("/sys/fs/cgroup/pids.max")?,
-            &fs::read_to_string("/sys/fs/cgroup/cpu.max")?,
+            &read("/sys/fs/cgroup/memory.max")?,
+            &read("/sys/fs/cgroup/pids.max")?,
+            &read("/sys/fs/cgroup/cpu.max")?,
         )
     {
         return Err(io::Error::other(

@@ -18,6 +18,7 @@ use super::AnalysisQuery;
 use super::SemanticLink;
 
 mod image;
+mod machine;
 mod profile;
 mod runtime;
 pub(crate) use image::edit;
@@ -81,7 +82,9 @@ struct Runtime {
     binary: PathBuf,
     endpoint: String,
     // Machine SSH can default to root even when the selected socket is rootless.
-    machine_user: Option<String>,
+    machine: Option<machine::Machine>,
+    #[cfg(windows)]
+    _executable: Option<std::sync::Arc<std::fs::File>>,
 }
 
 impl Runtime {
@@ -122,8 +125,9 @@ impl Runtime {
     fn command(&self) -> Command {
         let mut cmd = self.base_command();
         if self.engine == Engine::Podman {
-            if self.endpoint == runtime::MACHINE {
-                cmd.args(["--connection", runtime::MACHINE]);
+            if let Some(machine) = &self.machine {
+                // Never resolve a mutable connection name again after validation.
+                cmd.args(["--url", &machine.uri, "--identity", &machine.identity]);
             } else if self.endpoint.is_empty() {
                 cmd.arg("--remote=false");
             } else {
@@ -204,11 +208,12 @@ fn diagnostic(bytes: &[u8]) -> Option<&'static str> {
             "missing process isolation",
             "Worker refused to read sources. Verify cgroup v2 CPU, memory and PID limits, seccomp and no-new-privileges.",
         ),
+        ("analysis failed", "The worker started but language-server analysis failed."),
         ("swift compilation database too large", "Swift snapshot exceeds the compilation database limit. Try a smaller project."),
-        ("memory.swap.max", "The Linux runtime cannot apply the required memory and swap limit."),
+        ("memory.swap.max", "Worker requires an effective zero swap limit. Check cgroup v2 memory.swap.max and swap accounting."),
         ("cpu.max", "The Linux runtime cannot apply the CPU quota. Check cgroup v2 delegation."),
         ("pids.max", "The Linux runtime cannot apply the process limit. Check cgroup v2 delegation."),
-        ("memory.max", "The Linux runtime cannot apply the memory limit. Check cgroup v2 delegation."),
+        ("memory.max", "The runtime cannot apply memory.max. On Windows try a fresh rootless WSL machine with Podman 6.2.0 or newer."),
         ("setrlimit", "The runtime could not set the worker's file or core limits."),
         ("failed to mount", "The runtime could not mount the required worker filesystems."),
         ("executable file not found", "Worker executable missing. Check your custom Containerfile and image entrypoint."),
@@ -217,6 +222,7 @@ fn diagnostic(bytes: &[u8]) -> Option<&'static str> {
         ("seccomp is not supported", "The selected engine lacks seccomp support."),
         ("file name too long", "The engine rejected an overlong filename. Check the selected container endpoint."),
         ("unsupported scheme", "The CLI does not support this connection type."),
+        ("failed to fetch anonymous token", "The build could not reach the registry token service. Check engine DNS and registry access."),
         ("connection refused", "Start the local container engine or Podman machine."),
         ("no space left","Free disk space in the container engine's storage."),
         ("certificate","Check the build environment's TLS certificate authorities."),
@@ -542,6 +548,18 @@ mod tests {
             }
         }
         assert_eq!(diagnostic(b"secret contents"), None);
+        let hint=diagnostic(b"failed to fetch anonymous token: dial tcp: lookup auth.docker.io on private-address:53: connection refused").unwrap();
+        assert!(hint.contains("registry") && !hint.contains("private-address"));
+        assert!(
+            diagnostic(b"missing or ineffective memory.swap.max")
+                .unwrap()
+                .contains("zero swap")
+        );
+        assert!(
+            diagnostic(b"analysis failed")
+                .unwrap()
+                .contains("language-server")
+        );
         assert!(
             diagnostic(b"secret contents missing process isolation")
                 .unwrap()
@@ -641,6 +659,29 @@ mod tests {
 
     #[test]
     fn rejects_ignored_docker_limits() {
+        for swap in [
+            None,
+            Some(""),
+            Some("max"),
+            Some("1"),
+            Some("-1"),
+            Some("+0"),
+            Some("0 1"),
+        ] {
+            assert!(!swap_disabled(swap));
+        }
+        assert!(swap_disabled(Some("0\n")));
+        for (memory, pids, cpu) in [
+            ("0", "128", "1 1"),
+            ("2147483649", "128", "1 1"),
+            ("1024", "129", "1 1"),
+            ("1024", "0", "1 1"),
+            ("1024", "128", "1 0"),
+            ("1024", "128", "200001 100000"),
+            ("1024", "128", "0 1"),
+        ] {
+            assert!(!limits_enforced(memory, pids, cpu));
+        }
         assert!(limits_enforced("2147483648\n", "128\n", "200000 100000\n"));
         assert!(!limits_enforced("17179869184", "max", "400000 100000"));
         assert!(!limits_enforced("max", "128", "200000 100000"));
@@ -652,7 +693,9 @@ mod tests {
         let runtime = Runtime {
             engine: Engine::Docker,
             binary: std::env::current_exe().unwrap(),
-            machine_user: None,
+            machine: None,
+            #[cfg(windows)]
+            _executable: None,
             endpoint: "npipe:////./pipe/dockerDesktopLinuxEngine".into(),
         };
         let dir = tempfile::Builder::new()
@@ -680,8 +723,9 @@ mod tests {
         let runtime = Runtime {
             engine: Engine::Podman,
             binary: std::env::current_exe().unwrap(),
-            machine_user: Some("user".into()),
-            endpoint: runtime::MACHINE.into(),
+            machine: Some(machine::fixture()),
+            _executable: None,
+            endpoint: String::new(),
         };
         let expected = std::env::var_os("ProgramData").expect("Windows ProgramData");
         let cmd = profile::ssh_command(&runtime, "id -u").unwrap();
@@ -701,13 +745,20 @@ mod tests {
         let runtime = Runtime {
             engine: Engine::Podman,
             binary: std::env::current_exe().unwrap(),
-            machine_user: None,
-            endpoint: "podman-machine-default".into(),
+            machine: Some(machine::fixture()),
+            #[cfg(windows)]
+            _executable: None,
+            endpoint: String::new(),
         };
         let cmd = runtime.command();
         assert_eq!(
             cmd.get_args().collect::<Vec<_>>(),
-            ["--connection", "podman-machine-default"]
+            [
+                "--url",
+                "ssh://user@127.0.0.1:53298/run/user/1000/podman/podman.sock",
+                "--identity",
+                r"C:\Users\dev\machine"
+            ]
         );
     }
 
@@ -786,7 +837,9 @@ mod tests {
         let docker = Runtime {
             engine: Engine::Docker,
             binary: std::env::current_exe().unwrap(),
-            machine_user: None,
+            machine: None,
+            #[cfg(windows)]
+            _executable: None,
             endpoint: "unix:///var/run/docker.sock".into(),
         };
         let id = "a".repeat(64);
@@ -808,6 +861,7 @@ mod tests {
             "--user=65534:65534",
             "--pids-limit=128",
             "--memory=2g",
+            "--memory-swap=2g",
             "--cpus=2",
         ] {
             assert!(args.contains(&arg), "{arg}");
@@ -853,5 +907,31 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].target_file, "src/item.rs");
         assert_eq!(result[0].target_line, 1);
+    }
+
+    #[test]
+    #[ignore = "requires a capable local Linux engine and Swift worker build"]
+    fn resolves_swift_reference_in_container() {
+        let files = vec![
+            ("Sources/Helper.swift".into(), "func hello() {}\n".into()),
+            (
+                "Sources/App.swift".into(),
+                "func main() { hello() }\n".into(),
+            ),
+        ];
+        let queries = [AnalysisQuery {
+            macro_call: false,
+            file: "Sources/App.swift".into(),
+            start: 14,
+            end: 19,
+            name: "hello".into(),
+        }];
+        let links = analyze(&files, &queries, &AtomicBool::new(false), &|msg| {
+            eprintln!("{msg}");
+        })
+        .unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].target_file, "Sources/Helper.swift");
+        assert_eq!(links[0].target_line, 1);
     }
 }

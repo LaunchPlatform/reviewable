@@ -105,8 +105,19 @@ pub(crate) fn edit(kind: AnalyzerKind) -> io::Result<String> {
     ))
 }
 
-fn stage(dir: &Path, recipe: &[u8]) -> io::Result<String> {
+fn stage(dir: &Path, recipe: &[u8], runtime: &Runtime) -> io::Result<String> {
     let mut hash = Sha256::new();
+    hash.update(match runtime.engine {
+        super::Engine::Podman => b"podman",
+        super::Engine::Docker => b"docker",
+    });
+    hash.update(runtime.endpoint.as_bytes());
+    if let Some(m) = &runtime.machine {
+        for field in [&m.name, &m.uri, &m.identity] {
+            hash.update([0]);
+            hash.update(field.as_bytes());
+        }
+    }
     fs::create_dir_all(dir.join("src"))?;
     for (name, bytes) in SOURCES.iter().copied().chain([("Containerfile", recipe)]) {
         hash.update(name);
@@ -135,8 +146,18 @@ pub(super) fn ensure(
     log: &dyn Fn(&str),
 ) -> Result<String, &'static str> {
     let dir = config().map_err(|_| "Cannot open user config directory.")?;
+    ensure_in(engine, kind, cancel, log, &dir)
+}
+
+pub(super) fn ensure_in(
+    engine: &Runtime,
+    kind: AnalyzerKind,
+    cancel: &AtomicBool,
+    log: &dyn Fn(&str),
+    dir: &Path,
+) -> Result<String, &'static str> {
     let (name, default) = recipe(kind);
-    let recipe = match read(&dir, name) {
+    let recipe = match read(dir, name) {
         Ok(custom) => {
             log(&format!("Using your custom {name}."));
             custom
@@ -146,8 +167,8 @@ pub(super) fn ensure(
     };
     let temp = tempfile::tempdir().map_err(|_| "Cannot create private build directory.")?;
     let context = temp.path().join("context");
-    let key = stage(&context, &recipe).map_err(|_| "Cannot stage worker build files.")?;
-    if let Some(id) = read(&dir, &key).ok().and_then(|b| image_id(&b))
+    let key = stage(&context, &recipe, engine).map_err(|_| "Cannot stage worker build files.")?;
+    if let Some(id) = read(dir, &key).ok().and_then(|b| image_id(&b))
         && exchange(
             engine
                 .command()
@@ -190,7 +211,7 @@ pub(super) fn ensure(
         .ok()
         .and_then(|b| image_id(&b))
         .ok_or("Invalid worker image ID.")?;
-    if tempfile::NamedTempFile::new_in(&dir)
+    if tempfile::NamedTempFile::new_in(dir)
         .and_then(|mut f| {
             f.write_all(id.as_bytes())?;
             f.persist(dir.join(key))?;
@@ -216,7 +237,23 @@ mod tests {
         export(temp.path(), AnalyzerKind::Rust).unwrap();
         let custom = read(temp.path(), "Containerfile").unwrap();
         let dir = temp.path().join("context");
-        assert_ne!(stage(&dir, RECIPE).unwrap(), stage(&dir, &custom).unwrap());
+        let mut runtime = Runtime {
+            engine: super::super::Engine::Podman,
+            binary: std::env::current_exe().unwrap(),
+            endpoint: String::new(),
+            machine: Some(super::super::machine::fixture()),
+            #[cfg(windows)]
+            _executable: None,
+        };
+        let first = stage(&dir, RECIPE, &runtime).unwrap();
+        runtime.machine.as_mut().unwrap().name = "another".into();
+        assert_ne!(first, stage(&dir, RECIPE, &runtime).unwrap());
+        runtime.machine = None;
+        let local = stage(&dir, RECIPE, &runtime).unwrap();
+        runtime.engine = super::super::Engine::Docker;
+        let docker = stage(&dir, RECIPE, &runtime).unwrap();
+        assert_ne!(local, docker);
+        assert_ne!(docker, stage(&dir, &custom, &runtime).unwrap());
         assert_eq!(
             fs::read(dir.join("Containerfile")).unwrap(),
             b"FROM scratch"

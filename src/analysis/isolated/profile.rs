@@ -1,6 +1,6 @@
 //! Docker reads the profile locally. The Windows Podman client passes a
 //! filename to its Linux machine, which need not share the user's TEMP.
-use super::{Runtime, exchange, runtime::MACHINE};
+use super::{Runtime, exchange, machine};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -33,9 +33,16 @@ fn machine_path(reply: &[u8]) -> Option<&str> {
 }
 
 pub(super) fn ssh_command(runtime: &Runtime, command: &str) -> Option<std::process::Command> {
-    let user = runtime.machine_user.as_deref()?;
+    let selected = runtime.machine.as_ref()?;
     let mut cmd = runtime.base_command();
-    cmd.args(["machine", "ssh", "--username", user, MACHINE, command]);
+    cmd.args([
+        "machine",
+        "ssh",
+        "--username",
+        &selected.user,
+        &selected.name,
+        command,
+    ]);
     Some(cmd)
 }
 
@@ -45,8 +52,19 @@ fn machine(
     input: Vec<u8>,
     log: &dyn Fn(&str),
 ) -> Option<Vec<u8>> {
+    // Machine SSH resolves names internally. Recheck immediately before
+    // staging and removal, including port, identity, user and socket.
+    let selected = runtime.machine.as_ref()?;
+    if !machine::list(runtime, &AtomicBool::new(false), log)
+        .ok()?
+        .contains(selected)
+    {
+        log("Podman machine changed since discovery. Refusing SSH.");
+        return None;
+    }
+    let checked = format!(r#"test "$(id -u)" = {} || exit 1; {command}"#, selected.uid);
     exchange(
-        &mut ssh_command(runtime, command)?,
+        &mut ssh_command(runtime, &checked)?,
         input,
         256,
         15,
@@ -60,7 +78,7 @@ pub(super) fn with_profile<T>(
     log: &dyn Fn(&str),
     run: impl FnOnce(&Path) -> Result<Option<T>, &'static str>,
 ) -> Result<Option<T>, &'static str> {
-    if runtime.engine == super::Engine::Podman && runtime.endpoint == MACHINE {
+    if runtime.machine.is_some() {
         log("Installing the seccomp profile in the local Podman machine.");
         let Some(reply) = machine(runtime, INSTALL, POLICY.to_vec(), log) else {
             log(
@@ -94,15 +112,24 @@ mod tests {
         let mut runtime = Runtime {
             engine: super::super::Engine::Podman,
             binary: std::env::current_exe().unwrap(),
-            endpoint: MACHINE.into(),
-            machine_user: None,
+            endpoint: String::new(),
+            #[cfg(windows)]
+            _executable: None,
+            machine: None,
         };
         assert!(ssh_command(&runtime, INSTALL).is_none());
-        runtime.machine_user = Some("dev-user".into());
+        runtime.machine = Some(machine::fixture());
         let cmd = ssh_command(&runtime, INSTALL).unwrap();
         assert_eq!(
             cmd.get_args().collect::<Vec<_>>(),
-            ["machine", "ssh", "--username", "dev-user", MACHINE, INSTALL]
+            [
+                "machine",
+                "ssh",
+                "--username",
+                "user",
+                "reviewable-test",
+                INSTALL
+            ]
         );
     }
 
@@ -126,12 +153,16 @@ mod tests {
         std::fs::write(
             &binary,
             r#"#!/bin/sh
+if test "$1 $2" = 'machine list'; then
+    printf '%s\n' '[{"Name":"reviewable-test","Running":true,"RemoteUsername":"user","Port":53298,"IdentityPath":"C:\\Users\\dev\\machine"}]'
+    exit 0
+fi
 if test "$1 $2 $3" = 'system connection list'; then
-    echo '[{"Name":"podman-machine-default","IsMachine":true,"URI":"ssh://review_user@127.0.0.1:53298/run/user/1000/podman/podman.sock"}]'
+    printf '%s\n' '[{"Name":"reviewable-test","Identity":"C:\\Users\\dev\\machine","IsMachine":true,"URI":"ssh://user@127.0.0.1:53298/run/user/1000/podman/podman.sock"}]'
     exit 0
 fi
 # The machine defaults to root even though the named connection is rootless.
-test "$1 $2 $3 $4 $5" = 'machine ssh --username review_user podman-machine-default' || exit 255
+test "$1 $2 $3 $4 $5" = 'machine ssh --username user reviewable-test' || exit 255
 # Simulate the non-root VM user on CI runners that run tests as root.
 exec /bin/sh -c 'id() { echo 1000; }
 '"$6"
@@ -142,12 +173,9 @@ exec /bin/sh -c 'id() { echo 1000; }
         let mut runtime = Runtime {
             engine: super::super::Engine::Podman,
             binary,
-            endpoint: MACHINE.into(),
-            machine_user: None,
+            endpoint: String::new(),
+            machine: Some(machine::fixture()),
         };
-        runtime.machine_user =
-            super::super::runtime::machine_user(&runtime, &AtomicBool::new(false), &|_| {});
-        assert_eq!(runtime.machine_user.as_deref(), Some("review_user"));
         let mut staged = None;
         let result = with_profile(&runtime, &|_| {}, |path| {
             assert_eq!(std::fs::read(path).unwrap(), POLICY);
@@ -160,6 +188,13 @@ exec /bin/sh -c 'id() { echo 1000; }
         });
         assert_eq!(result, Err("worker error"));
         assert!(!staged.unwrap().exists());
+        // A reused machine name with different SSH metadata must never
+        // receive the policy or run a worker.
+        runtime.machine.as_mut().unwrap().identity = r"C:\other\machine".into();
+        assert_eq!(
+            with_profile::<()>(&runtime, &|_| {}, |_| panic!("machine changed")),
+            Ok(None)
+        );
     }
 
     #[test]
@@ -168,8 +203,10 @@ exec /bin/sh -c 'id() { echo 1000; }
         let runtime = Runtime {
             engine: super::super::Engine::Podman,
             binary: dir.path().join("missing"),
-            endpoint: MACHINE.into(),
-            machine_user: Some("review_user".into()),
+            endpoint: String::new(),
+            #[cfg(windows)]
+            _executable: None,
+            machine: Some(machine::fixture()),
         };
         let result = with_profile::<()>(&runtime, &|_| {}, |_| panic!("must not launch"));
         assert_eq!(result, Ok(None));

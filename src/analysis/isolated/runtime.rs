@@ -1,10 +1,8 @@
 //! Probe local engines without project data or an inherited remote context.
-use super::{Engine, Runtime, exchange};
+use super::{Engine, Runtime, exchange, machine};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
-#[cfg(windows)]
-const PODMAN: &[&str] = &[r"C:\Program Files\RedHat\Podman\podman.exe"];
 #[cfg(windows)]
 const DOCKER: &[&str] = &[r"C:\Program Files\Docker\Docker\resources\bin\docker.exe"];
 #[cfg(target_os = "macos")]
@@ -23,68 +21,94 @@ const PODMAN: &[&str] = &["/usr/bin/podman", "/usr/local/bin/podman"];
 #[cfg(not(any(windows, target_os = "macos")))]
 const DOCKER: &[&str] = &["/usr/bin/docker", "/usr/local/bin/docker"];
 
-pub(super) const MACHINE: &str = "podman-machine-default";
+#[cfg(any(windows, test))]
+fn windows_podman(local: Option<&std::path::Path>) -> Vec<PathBuf> {
+    let mut paths = vec![PathBuf::from(r"C:\Program Files\RedHat\Podman\podman.exe")];
+    if let Some(base) = local.filter(|p| p.is_absolute()) {
+        paths.push(base.join("Programs").join("Podman").join("podman.exe"));
+    }
+    paths
+}
+
+// The per-user MSI location is writable. Verify the executable itself with
+// Windows trust policy, not just its directory or the original installer.
+// Deny writes and replacement while the runtime is in use.
+#[cfg(windows)]
+fn signed_podman(
+    path: &std::path::Path,
+    cancel: &AtomicBool,
+    log: &dyn Fn(&str),
+) -> Option<std::fs::File> {
+    use std::fs::{self, File};
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::process::Command;
+    if !matches!(path.components().next()?,std::path::Component::Prefix(p) if matches!(p.kind(),std::path::Prefix::Disk(_)))
+    {
+        return None;
+    }
+    for part in path.ancestors() {
+        if fs::symlink_metadata(part).ok()?.file_attributes() & 0x400 != 0 {
+            return None;
+        }
+    }
+    let file = File::options().read(true).share_mode(1).open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    // Fixed script, no interpolation, profiles or user module search paths.
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$s = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $env:REVIEWABLE_CANDIDATE
+if ($s.Status -ne 'Valid') { exit 1 }
+$c = $s.SignerCertificate
+if ($c.GetNameInfo('SimpleName', $false) -notin @('Red Hat, LLC', 'Red Hat, Inc.')) { exit 1 }
+if ($c.Subject -notmatch '(^|,\s*)OU=Podman(,|$)') { exit 1 }
+[Console]::Write('verified')
+"#;
+    let mut verify = Command::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+    verify
+        .env_clear()
+        .current_dir(r"C:\Windows\System32")
+        .env("SystemRoot", r"C:\Windows")
+        .env("windir", r"C:\Windows")
+        .env(
+            "PSModulePath",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\Modules",
+        )
+        .env("REVIEWABLE_CANDIDATE", path)
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            script,
+        ]);
+    (exchange(&mut verify, vec![], 32, 20, cancel, log)? == b"verified").then_some(file)
+}
+
+fn podman_paths() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    return windows_podman(
+        directories::BaseDirs::new()
+            .as_ref()
+            .map(directories::BaseDirs::data_local_dir),
+    );
+    #[cfg(not(windows))]
+    PODMAN.iter().map(PathBuf::from).collect()
+}
 
 #[cfg(any(windows, test))]
 fn windows_endpoints(engine: Engine) -> Vec<String> {
     match engine {
-        Engine::Podman => vec![MACHINE.into()],
-        // The generic pipe can belong to another Docker-compatible engine.
+        Engine::Podman => vec![],
         Engine::Docker => vec![
             "npipe:////./pipe/dockerDesktopLinuxEngine".into(),
             "npipe:////./pipe/docker_engine".into(),
         ],
     }
 }
-
 #[cfg(windows)]
 use windows_endpoints as endpoints;
-
-// Only use a Podman-managed loopback connection to a non-root user socket.
-// Never accept the CLI's arbitrary default connection or a remote SSH host.
-fn local_machine_user(bytes: &[u8]) -> Option<String> {
-    let entries = serde_json::from_slice::<Vec<serde_json::Value>>(bytes).ok()?;
-    let mut named = entries.iter().filter(|entry| entry["Name"] == MACHINE);
-    let entry = named.next()?;
-    if named.next().is_some() || entry["IsMachine"] != true {
-        return None;
-    }
-    let (user, rest) = entry["URI"]
-        .as_str()?
-        .strip_prefix("ssh://")?
-        .split_once("@127.0.0.1:")?;
-    let (port, uid) = rest
-        .strip_suffix("/podman/podman.sock")?
-        .split_once("/run/user/")?;
-    (!user.is_empty()
-        && !user.starts_with('-')
-        && !user.eq_ignore_ascii_case("root")
-        && user != "0"
-        && user
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        && matches!(port.parse::<u16>(), Ok(1..))
-        && matches!(uid.parse::<u32>(), Ok(1..)))
-    .then(|| user.to_owned())
-}
-
-pub(super) fn machine_user(
-    runtime: &Runtime,
-    cancel: &AtomicBool,
-    log: &dyn Fn(&str),
-) -> Option<String> {
-    exchange(
-        runtime
-            .base_command()
-            .args(["system", "connection", "list", "--format", "json"]),
-        Vec::new(),
-        65536,
-        8,
-        cancel,
-        log,
-    )
-    .and_then(|data| local_machine_user(&data))
-}
 
 #[cfg(not(windows))]
 fn endpoints(engine: Engine) -> Vec<String> {
@@ -119,10 +143,10 @@ const INSTALL: &str = "Install Podman or Docker Desktop to enable container anal
 
 // Only check for installed files until the user authorizes analysis.
 pub(crate) fn installation_hint() -> Option<&'static str> {
-    (!PODMAN
-        .iter()
-        .chain(DOCKER)
-        .any(|p| std::path::Path::new(p).is_file()))
+    (!podman_paths()
+        .into_iter()
+        .chain(DOCKER.iter().map(PathBuf::from))
+        .any(|p| p.is_file()))
     .then_some(INSTALL)
 }
 
@@ -156,6 +180,7 @@ fn podman_ready(data: &[u8], log: &dyn Fn(&str)) -> Result<bool, &'static str> {
     let reply = String::from_utf8_lossy(data);
     let mut fields = reply.trim().split('|');
     if fields.next() != Some("true") {
+        log("Podman did not confirm a rootless engine.");
         return Ok(false);
     }
     if fields.next() != Some("v2") {
@@ -200,58 +225,112 @@ pub(super) fn discover(
     cancel: &AtomicBool,
     log: &dyn Fn(&str),
 ) -> Result<Runtime, &'static str> {
-    discover_with(first, cancel, log, PODMAN, DOCKER)
+    discover_with(
+        first,
+        cancel,
+        log,
+        &podman_paths(),
+        &DOCKER.iter().map(PathBuf::from).collect::<Vec<_>>(),
+        if cfg!(windows) {
+            Platform::Windows
+        } else {
+            Platform::Unix
+        },
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Platform {
+    Windows,
+    Unix,
 }
 
 fn discover_with(
     first: Engine,
     cancel: &AtomicBool,
     log: &dyn Fn(&str),
-    podman: &[&str],
-    docker: &[&str],
+    podman: &[PathBuf],
+    docker: &[PathBuf],
+    platform: Platform,
 ) -> Result<Runtime, &'static str> {
     let mut failure = None;
+    if first == Engine::Podman && !podman.iter().any(|p| p.is_file()) {
+        log("Podman executable missing from supported installation locations.");
+    }
     for (engine, paths) in [(Engine::Podman, podman), (Engine::Docker, docker)] {
         if first == Engine::Docker && engine == Engine::Podman {
             continue;
         }
-        for binary in paths.iter().map(PathBuf::from).filter(|p| p.is_file()) {
+        for binary in paths.iter().filter(|p| p.is_file()) {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("Analysis cancelled.");
+            }
+            #[cfg(windows)]
+            let guard = if engine == Engine::Podman {
+                let Some(file) = signed_podman(binary, cancel, log) else {
+                    let reason = "Cannot verify Windows Podman. Install the official signed CLI (recommend 6.2.0 or newer).";
+                    log(reason);
+                    failure = Some(reason);
+                    continue;
+                };
+                Some(std::sync::Arc::new(file))
+            } else {
+                None
+            };
+            let make = |endpoint, machine| Runtime {
+                engine,
+                binary: binary.clone(),
+                endpoint,
+                machine,
+                #[cfg(windows)]
+                _executable: guard.clone(),
+            };
             failure.get_or_insert("Start rootless Podman or Docker with Linux containers.");
-            for endpoint in endpoints(engine) {
-                let mut runtime = Runtime {
-                    machine_user: None,
-                    binary: binary.clone(),
-                    endpoint,
-                    engine,
-                };
-                if runtime.endpoint == MACHINE {
-                    let Some(user) = machine_user(&runtime, cancel, log) else {
-                        log(
-                            "No verified local rootless Podman machine connection. Check podman machine list.",
-                        );
-                        continue;
-                    };
-                    runtime.machine_user = Some(user);
-                }
-                if runtime.endpoint.starts_with("npipe:") {
-                    log(&format!("Checking Docker endpoint {}", runtime.endpoint));
-                }
-                let name = match engine {
-                    Engine::Podman => "rootless Podman",
-                    Engine::Docker => "Docker (Linux containers)",
-                };
-                match ready(&runtime, cancel, log) {
-                    Ok(true) => {
-                        log(&format!("Selected {name} at {}", binary.display()));
-                        return Ok(runtime);
-                    }
-                    Ok(false) => log(&format!(
-                        "{} did not report a ready {name} runtime.",
-                        binary.display()
-                    )),
+            let candidates: Vec<_> = if platform == Platform::Windows && engine == Engine::Podman {
+                match machine::list(&make(String::new(), None), cancel, log) {
+                    Ok(list) => list
+                        .into_iter()
+                        .map(|m| make(String::new(), Some(m)))
+                        .collect(),
                     Err(reason) => {
                         failure = Some(reason);
                         log(reason);
+                        continue;
+                    }
+                }
+            } else {
+                endpoints(engine)
+                    .into_iter()
+                    .map(|e| make(e, None))
+                    .collect()
+            };
+            for runtime in candidates {
+                if let Some(m) = &runtime.machine {
+                    log(&format!("Checking local Podman machine {}.", m.name));
+                } else if runtime.endpoint.starts_with("npipe:") {
+                    log(&format!("Checking Docker endpoint {}", runtime.endpoint));
+                }
+                match ready(&runtime, cancel, log) {
+                    Ok(true) => {
+                        if let Some(m) = &runtime.machine {
+                            log(&format!(
+                                "Selected compatible rootless Podman machine {}.",
+                                m.name
+                            ));
+                        } else {
+                            log(&format!("Selected Linux engine at {}", binary.display()));
+                        }
+                        return Ok(runtime);
+                    }
+                    Ok(false) => log("The local engine did not report a ready runtime."),
+                    Err(reason) => {
+                        failure = Some(reason);
+                        log(reason);
+                        if platform == Platform::Windows {
+                            log(
+                                "Legacy WSL machines may lack delegation after a CLI upgrade. Start a separate rootless machine created with Podman 6.2.0 or newer.",
+                            );
+                        }
                     }
                 }
             }
@@ -304,8 +383,9 @@ esac
             Engine::Podman,
             &AtomicBool::new(false),
             &|_| {},
-            &[binary.to_str().unwrap()],
+            &[binary],
             &[],
+            Platform::Unix,
         );
         assert_eq!(
             result.err(),
@@ -330,44 +410,130 @@ esac
 
     #[test]
     fn windows_prefers_dedicated_linux_engine_and_local_podman_machine() {
-        assert_eq!(windows_endpoints(Engine::Podman), [MACHINE]);
+        assert_eq!(windows_endpoints(Engine::Podman), Vec::<String>::new());
         assert_eq!(
             windows_endpoints(Engine::Docker)[0],
             "npipe:////./pipe/dockerDesktopLinuxEngine"
         );
-        let entries = r#"[{"Name":"podman-machine-default","IsMachine":true,"URI":"ssh://user@127.0.0.1:53298/run/user/1000/podman/podman.sock"}]"#;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = windows_podman(Some(dir.path()));
         assert_eq!(
-            local_machine_user(entries.as_bytes()).as_deref(),
-            Some("user")
+            paths[0],
+            std::path::Path::new(r"C:\Program Files\RedHat\Podman\podman.exe")
         );
-        let duplicate = format!("[{0},{0}]", &entries[1..entries.len() - 1]);
-        assert!(local_machine_user(duplicate.as_bytes()).is_none());
-        for (from, to) in [
-            ("127.0.0.1", "example.com"),
-            ("user@", "root@"),
-            ("user@", "0@"),
-            ("user@", "--help@"),
-            ("user@", "user name@"),
-            ("user@", "@"),
-            ("/1000/", "/0/"),
-            ("true", "false"),
-            ("53298", "53298@other:22"),
-        ] {
-            assert!(local_machine_user(entries.replace(from, to).as_bytes()).is_none());
-        }
+        assert_eq!(paths[1], dir.path().join("Programs/Podman/podman.exe"));
+        assert_eq!(windows_podman(Some(std::path::Path::new("repo"))).len(), 1);
+    }
+    #[test]
+    fn absent_or_invalid_installation_cannot_start_analysis() {
+        let dir = tempfile::tempdir().unwrap();
+        let invalid = dir.path().join("podman.exe");
+        let probe = || {
+            discover_with(
+                Engine::Podman,
+                &AtomicBool::new(false),
+                &|_| {},
+                std::slice::from_ref(&invalid),
+                &[],
+                Platform::Windows,
+            )
+        };
+        assert_eq!(probe().err(), Some(INSTALL));
+        std::fs::write(&invalid, b"not an executable").unwrap();
+        assert!(probe().is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn legacy_machine_is_skipped_and_every_operation_uses_the_verified_alternative() {
+        use super::super::{image, profile, run_worker};
+        use crate::analysis::AnalyzerKind;
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("podman");
+        fs::write(&binary,r#"#!/bin/sh
+set -eu
+case "$*" in
+'machine list --format json')
+ printf '%s\n' '[{"Name":"reviewable-test","Running":true,"RemoteUsername":"user","Port":53298,"IdentityPath":"C:\\Users\\dev\\machine"},{"Name":"podman-machine-default","Running":true,"RemoteUsername":"user","Port":50001,"IdentityPath":"C:\\Users\\dev\\machine"}]'; exit ;;
+'system connection list --format json')
+ printf '%s\n' '[{"Name":"podman-machine-default-root","Default":true,"URI":"ssh://root@127.0.0.1:50001/run/podman/podman.sock"},{"Name":"podman-machine-default","IsMachine":true,"Identity":"C:\\Users\\dev\\machine","URI":"ssh://user@127.0.0.1:50001/run/user/1000/podman/podman.sock"},{"Name":"reviewable-test","IsMachine":true,"Identity":"C:\\Users\\dev\\machine","URI":"ssh://user@127.0.0.1:53298/run/user/1000/podman/podman.sock"}]'; exit ;;
+'machine ssh --username user reviewable-test '*)
+ echo ssh >>trace
+ exec /bin/sh -c 'id() { echo 1000; }
+'"$6" ;;
+'--url ssh://user@127.0.0.1:50001/run/user/1000/podman/podman.sock --identity C:\Users\dev\machine info '*)
+ echo legacy >>trace; echo 'true|v2|'; exit ;;
+'--url ssh://user@127.0.0.1:53298/run/user/1000/podman/podman.sock --identity C:\Users\dev\machine '*)
+ shift 4 ;;
+*) echo unexpected >>trace; exit 1 ;;
+esac
+echo "$1" >>trace
+case "$1" in
+info) echo 'true|v2|cpu io pids memory' ;;
+build) test "$2" = --iidfile; printf '%064d\n' 1 >"$3" ;;
+image) test "$2" = inspect; printf '%064d\n' 1 ;;
+create) test -f "${3#--security-opt=seccomp=}"; printf '%064d\n' 2 ;;
+start) cat >/dev/null; exit 125 ;;
+container) test "$2" = inspect; echo '{"Status":"configured","Running":false,"StartedAt":"0001-01-01T00:00:00Z"}' ;;
+rm) exit 0 ;;
+*) exit 1 ;;
+esac
+"#).unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        let cancel = AtomicBool::new(false);
+        let log = |_: &str| {};
+        let runtime = discover_with(
+            Engine::Podman,
+            &cancel,
+            &log,
+            &[binary],
+            &[],
+            Platform::Windows,
+        )
+        .unwrap();
+        let kind = AnalyzerKind::Rust;
+        let ensure = || image::ensure_in(&runtime, kind, &cancel, &log, dir.path()).unwrap();
+        let id = ensure();
+        assert_eq!(ensure(), id);
+        let result = profile::with_profile(&runtime, &log, |path| {
+            run_worker(&runtime, &id, path, kind, vec![], &cancel, &log)
+        });
+        assert_eq!(result, Ok(None));
+        assert_eq!(
+            fs::read_to_string(dir.path().join("trace"))
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            [
+                "legacy",
+                "info",
+                "build",
+                "image",
+                "ssh",
+                "create",
+                "start",
+                "container",
+                "rm",
+                "ssh"
+            ]
+        );
     }
 
     #[test]
     fn only_fixed_install_locations() {
         assert!(
-            PODMAN
-                .iter()
-                .chain(DOCKER)
-                .all(|p| std::path::Path::new(p).is_absolute())
+            podman_paths()
+                .into_iter()
+                .chain(DOCKER.iter().map(PathBuf::from))
+                .all(|p| p.is_absolute())
         );
         let cmd = Runtime {
-            binary: PODMAN[0].into(),
-            machine_user: None,
+            binary: podman_paths()[0].clone(),
+            machine: None,
+            #[cfg(windows)]
+            _executable: None,
             endpoint: String::new(),
             engine: Engine::Podman,
         }
