@@ -194,6 +194,10 @@ dependency methods fail, check the Cargo cache. Reopen the review after changing
 the setup so a fresh server loads it. **Retry** repeats a query on the existing
 server. On the original side of a diff, navigation uses syntax only.
 
+## Indexing performance
+
+Reviewable sizes indexing and rust-analyzer workers from available CPUs. See [worker settings and checkout benchmarks](docs/performance.md#opening-a-checkout-and-indexing-symbols) to tune concurrency, limit Rust queries or measure opening time, CPU use and peak memory.
+
 ## Checks
 
 ```bash

@@ -22,6 +22,8 @@ use layout::column_widths;
 use layout::handle_rect;
 use layout::jump_pulse;
 
+#[cfg(test)]
+mod benchmark;
 pub(super) mod command_panel;
 mod commands;
 mod document;

@@ -6,9 +6,8 @@
 //! re-exports. Macros, conditional compilation and glob imports stay with
 //! rust-analyzer, and only after the project is trusted.
 //!
-//! Each file is parsed once. Tree-sitter drops the previous tree when the same
-//! parser runs again, so declarations are copied out before any other file is
-//! read.
+//! The module walk, receiver analysis and reference highlighting share one
+//! temporary Rust tree per file. Only the derived data survives indexing.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -31,8 +30,8 @@ use super::Symbol;
 use super::packed::byte_on_line;
 use super::packed::line_of_byte;
 
-const QUERY_CAP: usize = 2_000;
-const CALL_QUERY_CAP: usize = 2_000;
+const SWIFT_QUERY_CAP: usize = 2_000;
+const SWIFT_CALL_QUERY_CAP: usize = 2_000;
 
 #[derive(Clone, Debug)]
 pub(crate) struct AnalysisQuery {
@@ -112,14 +111,22 @@ impl super::SymbolIndex {
         oid: Option<&str>,
         cancel: &AtomicBool,
     ) {
-        let rust_files: BTreeMap<String, String> = self
+        let mut rust_files: Vec<_> = self
             .files
             .iter()
             .filter(|file| file.grammar == "rust")
-            .map(|file| (file.path.clone(), file.source.clone()))
             .collect();
+        rust_files.sort_by_key(|file| &file.path);
+        let Some(parsed) = parse_rust_files(&rust_files, cancel) else {
+            return;
+        };
         let (syntax_calls, mut syntax_spans) =
-            super::rust_types::resolve_rust_method_calls(self, &rust_files, cancel);
+            super::rust_types::resolve_rust_method_calls(self, &parsed.trees, cancel);
+        self.highlights = std::sync::Arc::new(super::references::highlights(
+            &self.files,
+            parsed.trees,
+            cancel,
+        ));
         if cancel.load(Ordering::Relaxed) {
             return;
         }
@@ -135,7 +142,7 @@ impl super::SymbolIndex {
             .collect();
         let built = build_modules(
             manifests,
-            &rust_files,
+            (&parsed.present, parsed.infos),
             &indexed_fn_names,
             &syntax_resolved,
             self,
@@ -361,6 +368,11 @@ impl super::SymbolIndex {
                 SpanTarget::Module(_) => None,
             })
             .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn semantic_target_count(&self) -> usize {
+        self.modules.semantic_spans.len()
     }
 
     pub(super) fn semantic_spans(&self) -> &[SpanHit] {
@@ -642,36 +654,54 @@ impl FileInfo {
     }
 }
 
-fn parse_rust_files(
-    files: &BTreeMap<String, String>,
+struct ParsedRust<'a> {
+    present: BTreeSet<String>,
+    infos: BTreeMap<String, FileInfo>,
+    trees: Vec<(&'a str, &'a str, tree_sitter::Tree)>,
+}
+
+fn parse_rust_files<'a>(
+    files: &[&'a std::sync::Arc<super::IndexedSource>],
     cancel: &AtomicBool,
-) -> Option<(BTreeSet<String>, BTreeMap<String, FileInfo>)> {
-    let mut present = BTreeSet::new();
-    let mut infos = BTreeMap::new();
-    let mut parser = Parser::new();
-    if parser
-        .set_language(&tree_sitter_rust::LANGUAGE.into())
-        .is_err()
-    {
-        return None;
-    }
-    for (path, source) in files {
-        if cancel.load(Ordering::Relaxed) {
-            return None;
-        }
-        present.insert(path.clone());
-        let Some(tree) = parser.parse(source, None) else {
-            continue;
-        };
-        let mut info = FileInfo {
-            source_len: u32::try_from(source.len()).unwrap_or(u32::MAX),
-            mods: extract_mods(tree.root_node(), source),
-            ..FileInfo::default()
-        };
-        harvest(tree.root_node(), source, path, &mut info);
-        infos.insert(path.clone(), info);
-    }
-    Some((present, infos))
+) -> Option<ParsedRust<'a>> {
+    let parsed = crate::parallel::map(
+        files.iter().copied(),
+        cancel,
+        |parser: &mut Option<Parser>, file| {
+            if parser.is_none() {
+                let mut rust = Parser::new();
+                rust.set_language(&tree_sitter_rust::LANGUAGE.into()).ok()?;
+                *parser = Some(rust);
+            }
+            let source = file.source.as_str();
+            let tree = parser.as_mut()?.parse(source, None)?;
+            let mut info = FileInfo {
+                source_len: u32::try_from(source.len()).unwrap_or(u32::MAX),
+                mods: extract_mods(tree.root_node(), source),
+                ..FileInfo::default()
+            };
+            harvest(tree.root_node(), source, &file.path, &mut info);
+            Some((
+                (file.path.clone(), info),
+                (file.path.as_str(), source, tree),
+            ))
+        },
+        |_| {},
+    )?;
+    let (infos, trees) = parsed.into_iter().flatten().unzip();
+    Some(ParsedRust {
+        present: files.iter().map(|file| file.path.clone()).collect(),
+        infos,
+        trees,
+    })
+}
+
+fn rust_query_limit() -> usize {
+    std::env::var("REVIEWABLE_RA_QUERY_LIMIT")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(usize::MAX)
 }
 
 type LibraryRoots = HashMap<usize, (String, usize)>;
@@ -721,7 +751,7 @@ fn module_tree(
 // ambiguous call or reject a previously unique display-name match.
 fn unresolved_calls(
     index: &super::SymbolIndex,
-    rust_files: &BTreeMap<String, String>,
+    rust_files: &BTreeSet<String>,
     syntax_resolved: &HashSet<(&str, u32)>,
     indexed_fn_names: &HashSet<&str>,
     module_calls: &[(usize, Option<usize>)],
@@ -739,7 +769,7 @@ fn unresolved_calls(
         let Some(path) = index.tree.paths.get(crate::idx(call.path_index)) else {
             continue;
         };
-        if !rust_files.contains_key(path) || syntax_resolved.contains(&(path.as_str(), call.start))
+        if !rust_files.contains(path) || syntax_resolved.contains(&(path.as_str(), call.start))
         {
             continue;
         }
@@ -767,11 +797,12 @@ fn queue_macro_calls(
     queries: &mut Vec<AnalysisQuery>,
     seen: &mut HashSet<(String, u32)>,
     cancel: &AtomicBool,
+    total_cap: usize,
 ) {
     // Use the remaining call budget only for opaque tokens. Calls already
     // extracted from known expression macros follow the normal path above.
     for (file, info) in infos {
-        if cancel.load(Ordering::Relaxed) || queries.len() >= CALL_QUERY_CAP {
+        if cancel.load(Ordering::Relaxed) || queries.len() >= total_cap {
             break;
         }
         if info.macro_calls.is_empty() {
@@ -783,7 +814,7 @@ fn queue_macro_calls(
         // The harvest visits identifiers in source order. Store just byte
         // offsets until a candidate survives syntax resolution and the cap.
         for site in &model.sites {
-            if queries.len() >= CALL_QUERY_CAP {
+            if queries.len() >= total_cap {
                 return;
             }
             if site.ref_kind != REF_READ
@@ -806,7 +837,7 @@ fn queue_macro_calls(
                         end: site.end,
                         name: name.clone(),
                     },
-                    CALL_QUERY_CAP,
+                    total_cap,
                 );
             }
         }
@@ -815,16 +846,13 @@ fn queue_macro_calls(
 
 fn build_modules(
     manifests: &BTreeMap<String, String>,
-    files: &BTreeMap<String, String>,
+    (present, mut infos): (&BTreeSet<String>, BTreeMap<String, FileInfo>),
     indexed_fn_names: &HashSet<&str>,
     syntax_resolved: &HashSet<(&str, u32)>,
     index: &super::SymbolIndex,
     cancel: &AtomicBool,
 ) -> Built {
-    let Some((present, mut infos)) = parse_rust_files(files, cancel) else {
-        return empty_built();
-    };
-    let (mods, libraries) = module_tree(manifests, &present, &infos);
+    let (mods, libraries) = module_tree(manifests, present, &infos);
     let mut symbols = Vec::new();
     let mut spans = Vec::new();
     let mut queries = Vec::new();
@@ -844,18 +872,19 @@ fn build_modules(
     let module_calls = module_calls(index, &mods, &infos, &libraries, &types, &mut spans, cancel);
     let unresolved_calls = unresolved_calls(
         index,
-        files,
+        present,
         syntax_resolved,
         indexed_fn_names,
         &module_calls,
     );
     // Queue unresolved calls to repo-defined functions first so `use` imports
     // and stdlib method calls never starve call-graph resolution.
+    let total_cap = rust_query_limit();
     for query in unresolved_calls {
-        if queries.len() >= CALL_QUERY_CAP {
+        if queries.len() >= total_cap {
             break;
         }
-        push_query_capped(&mut queries, &mut seen, query, CALL_QUERY_CAP);
+        push_query_capped(&mut queries, &mut seen, query, total_cap);
     }
     queue_macro_calls(
         &infos,
@@ -864,8 +893,8 @@ fn build_modules(
         &mut queries,
         &mut seen,
         cancel,
+        total_cap,
     );
-    let total_cap = queries.len().saturating_add(QUERY_CAP);
     for (file, info) in &infos {
         if cancel.load(Ordering::Relaxed) {
             return empty_built();
@@ -1372,13 +1401,13 @@ fn harvest_swift_queries(index: &super::SymbolIndex) -> Vec<AnalysisQuery> {
             .cmp(&right.file)
             .then_with(|| left.start.cmp(&right.start))
     });
-    let mut queries = take_queries_round_robin(calls, CALL_QUERY_CAP);
+    let mut queries = take_queries_round_robin(calls, SWIFT_CALL_QUERY_CAP);
     let mut seen: HashSet<(String, u32)> = queries
         .iter()
         .map(|query| (query.file.clone(), query.start))
         .collect();
-    let total_cap = queries.len().saturating_add(QUERY_CAP);
-    for query in take_queries_round_robin(names, QUERY_CAP) {
+    let total_cap = queries.len().saturating_add(SWIFT_QUERY_CAP);
+    for query in take_queries_round_robin(names, SWIFT_QUERY_CAP) {
         push_query_capped(&mut queries, &mut seen, query, total_cap);
     }
     queries

@@ -15,6 +15,48 @@ Each workload reports the minimum, median and maximum of seven samples in micros
 
 These timings exclude UI rendering, debounce delays and compilation. Measure frame latency separately with a profiler while navigating the app.
 
+## Opening a checkout and indexing symbols
+
+Use a fixed checkout as input. The runner builds Reviewable once and launches a fresh test process per sample. Install Python 3.10 or newer and `psutil` in your Python environment.
+
+```sh
+python -m pip install psutil
+python scripts/benchmark-index.py /path/to/checkout --threads 1 4 0 --runs 3 --output results.json
+```
+
+Add `--trust-rust` only for a trusted checkout. This permits rust-analyzer and Cargo to run in that checkout and requires rust-analyzer on the host. It does not change the saved project trust setting. Use `--debug` for a faster build when checking the benchmark itself.
+
+- **cold** opens the Git session and builds the worktree index with an empty private Reviewable cache. The operating system page cache and Cargo caches are left alone.
+- **warm** repeats the open with the populated cache. No in-process state carries over.
+- **warm+rust** repeats the warm open, starts a fresh rust-analyzer, queries definitions and applies the links. The JSON separates loading, querying and applying. The query measurement includes provider shutdown and checkout revalidation.
+- Elapsed seconds exclude compilation, test process startup and rendering. The runner samples CPU seconds and resident memory for the test process and descendants every 20 ms. Average cores are sampled CPU seconds divided by process wall time. Peak MiB sums simultaneous resident sets, which may count shared pages twice. Short-lived processes or peaks between samples can be missed.
+- A source archive without a `.git` entry skips the Git session step. The runner reports skipped files and truncation, and fails on inconsistent coverage counts. Compare the same checkout and query budget across builds. Compare medians, including CPU time and memory alongside wall time.
+
+### Worker settings
+
+Set these environment variables before launching Reviewable. Both thread settings default to the available logical CPU count minus one, with a minimum of one and maximum of 16. Positive overrides are capped at 64. Zero or an invalid value selects automatic sizing. For 32 logical CPUs the default is 16 workers per stage. The benchmark's `--threads` overrides both settings for each trial, with 0 selecting automatic sizing.
+
+| Variable | Effect |
+| --- | --- |
+| `REVIEWABLE_INDEX_THREADS` | Maximum workers for file models, Rust parsing, method resolution and reference highlighting per indexing job. Git reads stay on the coordinator. |
+| `REVIEWABLE_RA_THREADS` | rust-analyzer worker setting. The client keeps up to twice this many definition requests in flight. The server and Cargo can also use auxiliary threads. |
+| `REVIEWABLE_RA_PRIME` | Set to 1 to warm rust-analyzer caches in parallel or 0 to skip warm-up. Automatic warm-up uses the analyzer thread setting when it is at least 3 and there are at least 1,000 queries. This can use more memory and delay the first query while speeding up the complete run. |
+| `REVIEWABLE_RA_QUERY_LIMIT` | Optional total number of Rust definition requests per snapshot. Unset, invalid or zero allows all eligible requests. A positive limit prioritizes unresolved calls and may omit later files. |
+
+Rust requests are deduplicated by source location. Lifting the old separate budgets for calls and other names does not expand the file size or snapshot limits, enable build scripts or procedural macros, or change SourceKit-LSP. Use `REVIEWABLE_CACHE_DIAGNOSTICS=1` to see stage timings on stderr in the app.
+
+### Full-coverage development sample
+
+One debug-profile sample per phase on Linux with a four-CPU quota and Rust 1.99.1, using a clean Git fixture made from `b021e44`. The original implementation had both Rust query budgets lifted for this comparison. The revised run used four workers and automatic priming. Both indexed 228 files and 45,276 symbols, sent 26,677 definition queries and received 14,907 local links. The revised benchmark also copies the index when applying links to preserve the syntax snapshot as the app does.
+
+| Phase | Elapsed before → after | CPU seconds before → after | Peak MiB before → after |
+| --- | ---: | ---: | ---: |
+| Cold open | 32.97 → 9.50 s | 32.86 → 27.88 | 306 → 359 |
+| Warm open | 10.61 → 3.71 s | 10.61 → 8.69 | 298 → 348 |
+| Warm open including Rust | 52.03 → 33.94 s | 52.60 → 68.34 | 3,760 → 4,199 |
+
+The Rust run traded additional CPU time and memory for shorter elapsed time. The original capped version would query fewer locations. Measure release medians on the target machine before choosing overrides.
+
 ## Comparing revisions
 
 `perf_comparison_index` builds two 50-file Git indexes in display order.

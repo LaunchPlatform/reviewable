@@ -282,16 +282,15 @@ pub fn from_archived_bytes(bytes: &[u8]) -> Option<TreeModel> {
 
 /// Looks up all definitions matching `name` and `kind` in `model`.
 pub fn lookup<'a>(model: &'a TreeModel, name: &str, kind: u8) -> Vec<&'a TreeDef> {
-    let Some(index) = model.names.iter().position(|item| item == name) else {
-        return Vec::new();
-    };
-    let start = idx(model.name_range[index * 2]);
-    let end = idx(model.name_range[index * 2 + 1]);
-    model.name_defs[start..end]
-        .iter()
-        .filter_map(|&id| model.defs.get(idx(id)))
-        .filter(|def| def.kind == kind)
-        .collect()
+    definitions(
+        &model.names,
+        &model.name_range,
+        &model.name_defs,
+        &model.defs,
+        name,
+    )
+    .filter(|def| def.kind == kind)
+    .collect()
 }
 
 struct CallShape<'a> {
@@ -312,7 +311,9 @@ fn cross_file(
     if call.form == crate::model::CALL_DYNAMIC {
         return (String::new(), Vec::new());
     }
-    let hits = name_defs_of(names, name_range, name_defs, defs, call.name);
+    let hits = definitions(names, name_range, name_defs, defs, call.name)
+        .filter(|def| def.kind == KIND_FN)
+        .collect::<Vec<_>>();
     if call.form == CALL_METHOD {
         if call.owner.is_empty() {
             return (String::new(), Vec::new());
@@ -326,7 +327,7 @@ fn cross_file(
             }
             return unique_locators(paths, &methods_on(hits, call.owner));
         }
-        if type_exists_anywhere(defs, call.qualifier) {
+        if type_exists_anywhere(names, name_range, name_defs, defs, call.qualifier) {
             return unique_locators(paths, &methods_on(hits, call.qualifier));
         }
     }
@@ -334,23 +335,18 @@ fn cross_file(
     unique_locators(paths, &bare)
 }
 
-fn name_defs_of<'a>(
+fn definitions<'a>(
     names: &[String],
     name_range: &[u32],
-    name_defs: &[u32],
+    name_defs: &'a [u32],
     defs: &'a [TreeDef],
     name: &str,
-) -> Vec<&'a TreeDef> {
-    let Some(index) = names.iter().position(|item| item == name) else {
-        return Vec::new();
-    };
-    let start = idx(name_range[index * 2]);
-    let end = idx(name_range[index * 2 + 1]);
-    name_defs[start..end]
-        .iter()
-        .filter_map(|&id| defs.get(idx(id)))
-        .filter(|def| def.kind == KIND_FN)
-        .collect()
+) -> impl Iterator<Item = &'a TreeDef> {
+    // merge_name_index emits names in BTreeMap order.
+    let range = names
+        .binary_search_by(|item| item.as_str().cmp(name))
+        .map_or(0..0, |i| idx(name_range[2 * i])..idx(name_range[2 * i + 1]));
+    name_defs[range].iter().filter_map(|&id| defs.get(idx(id)))
 }
 
 fn methods_on<'a>(hits: Vec<&'a TreeDef>, owner: &str) -> Vec<&'a TreeDef> {
@@ -363,23 +359,28 @@ fn methods_on<'a>(hits: Vec<&'a TreeDef>, owner: &str) -> Vec<&'a TreeDef> {
         .collect()
 }
 
-fn type_exists_anywhere(defs: &[TreeDef], name: &str) -> bool {
+fn type_exists_anywhere(
+    names: &[String],
+    name_range: &[u32],
+    name_defs: &[u32],
+    defs: &[TreeDef],
+    name: &str,
+) -> bool {
     if name.is_empty() {
         return false;
     }
-    defs.iter().any(|def| {
-        def.name == name
-            && matches!(
-                def.kind,
-                crate::model::KIND_CLASS
-                    | crate::model::KIND_STRUCT
-                    | crate::model::KIND_ENUM
-                    | crate::model::KIND_UNION
-                    | crate::model::KIND_TRAIT
-                    | crate::model::KIND_IMPL
-                    | crate::model::KIND_TYPE
-                    | crate::model::KIND_IFACE
-            )
+    definitions(names, name_range, name_defs, defs, name).any(|def| {
+        matches!(
+            def.kind,
+            crate::model::KIND_CLASS
+                | crate::model::KIND_STRUCT
+                | crate::model::KIND_ENUM
+                | crate::model::KIND_UNION
+                | crate::model::KIND_TRAIT
+                | crate::model::KIND_IMPL
+                | crate::model::KIND_TYPE
+                | crate::model::KIND_IFACE
+        )
     })
 }
 
