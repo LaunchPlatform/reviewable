@@ -248,6 +248,34 @@ pub(super) enum HighlightSide {
     New,
 }
 
+impl DiffMode {
+    pub(super) fn button_label(self, ui: &egui::Ui) -> egui::Atoms<'static> {
+        let (icon, label) = match self {
+            Self::Unified => ("rectangle", "Unified"),
+            Self::Split => ("columns", "Split"),
+        };
+        let mut atoms = egui::Atoms::new(label);
+        if let Some((glyph, font)) = super::kit::phosphor_icon(icon)
+            && ui.fonts(|fonts| fonts.definitions().families.contains_key(&font.family))
+        {
+            // Text atoms would include the private-use glyph in the accessible name.
+            atoms.push_left(egui::Atom::paint(
+                egui::Vec2::splat(font.size),
+                move |ui, args| {
+                    ui.painter().text(
+                        args.rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        glyph,
+                        font.clone(),
+                        args.fallback_text_color,
+                    );
+                },
+            ));
+        }
+        atoms
+    }
+}
+
 fn paint_center_header(
     ui: &mut egui::Ui,
     center: &Center,
@@ -265,8 +293,10 @@ fn paint_center_header(
             if *fallback {
                 ui.label("Loaded with git.");
             }
-            ui.selectable_value(mode, DiffMode::Unified, "Unified");
-            ui.selectable_value(mode, DiffMode::Split, "Split");
+            for layout in [DiffMode::Unified, DiffMode::Split] {
+                ui.selectable_value(mode, layout, layout.button_label(ui))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+            }
         }
         Center::File {
             path, truncated, ..
