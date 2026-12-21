@@ -1757,6 +1757,12 @@ fn review_event(viewer: &mut crate::ui::text_view::PatchState) -> Option<Event> 
 fn project_viewer(s: &State) -> std::cell::RefMut<'_, crate::ui::text_view::PatchState> {
     let mut viewer = s.viewer.borrow_mut();
     viewer.project = s.project_index();
+    viewer.interactive = viewer
+        .project
+        .as_ref()
+        .and(s.context.analysis.interactive.as_ref())
+        .map(std::sync::Arc::downgrade)
+        .unwrap_or_default();
     viewer
 }
 

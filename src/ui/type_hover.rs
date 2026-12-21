@@ -52,6 +52,7 @@ impl Phase {
 #[derive(Clone, Copy)]
 pub(super) struct Source<'a> {
     pub index: Option<&'a SymbolIndex>,
+    pub interactive: Option<&'a Arc<Client>>,
     pub phase: Option<Phase>,
 }
 
@@ -65,6 +66,7 @@ fn rust_name(hover: &Hover) -> bool {
 impl Source<'_> {
     pub(super) fn header(self, hover: Option<&Hover>) -> Option<Header<'static>> {
         if !hover.is_some_and(rust_name)
+            || self.interactive.is_some()
             || self.index.is_some_and(|index| index.rust_hover.is_some())
         {
             return None;
@@ -77,6 +79,7 @@ pub(super) fn update<'a>(
     pending: &'a mut Option<Pending>,
     ctx: &egui::Context,
     index: Option<&SymbolIndex>,
+    interactive: Option<&Arc<Client>>,
     hover: Option<&Hover>,
 ) -> Option<(Header<'a>, bool)> {
     // An explicit click survives pointer motion. A new click, a changed
@@ -84,6 +87,7 @@ pub(super) fn update<'a>(
     if let Some(p) = pending.as_ref().filter(|p| p.jump && p.ticket.is_some()) {
         let same = index
             .and_then(|idx| idx.rust_hover.as_ref())
+            .or(interactive)
             .is_some_and(|client| Weak::ptr_eq(&p.client, &Arc::downgrade(client)));
         if same && !ctx.input(|i| i.pointer.any_pressed() || i.key_pressed(egui::Key::Escape)) {
             return pending.as_mut()?.reply(ctx, hover);
@@ -93,7 +97,7 @@ pub(super) fn update<'a>(
     let target = (|| {
         let hover = hover?;
         let index = index?;
-        let client = index.rust_hover.as_ref()?;
+        let client = index.rust_hover.as_ref().or(interactive)?;
         if !rust_name(hover) {
             return None;
         }
@@ -206,12 +210,12 @@ impl Pending {
         Some((Header::Ready(info), false))
     }
 }
-pub(super) fn shortcut(ui: &egui::Ui, hit: &super::IdentHit, index: Option<&SymbolIndex>) -> bool {
+pub(super) fn shortcut(ui: &egui::Ui, hit: &super::IdentHit, client: Option<&Arc<Client>>) -> bool {
     hit.context_pane != Some(ContextPane::Before)
         && std::path::Path::new(&hit.file)
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
-        && index.is_some_and(|i| i.rust_hover.is_some())
+        && client.is_some()
         && ui.input(|i| {
             super::text_view::jump_modifiers(i.modifiers)
                 && i.modifiers.shift
@@ -310,7 +314,7 @@ mod tests {
             context_pane: None,
         };
         let read = |pending: &mut Option<Pending>, index: &SymbolIndex, hover: &Hover| {
-            update(pending, &ctx, Some(index), Some(hover))
+            update(pending, &ctx, Some(index), None, Some(hover))
                 .and_then(|(s, _)| Some(s.info()?.text.clone()))
         };
         assert_eq!(read(&mut pending, &index, &hover), None);
@@ -318,7 +322,7 @@ mod tests {
         pending.as_mut().unwrap().since -= DELAY;
         assert_eq!(read(&mut pending, &index, &hover), None);
         assert!(matches!(
-            update(&mut pending, &ctx, Some(&index), Some(&hover)),
+            update(&mut pending, &ctx, Some(&index), None, Some(&hover)),
             Some((Header::Loading, false))
         ));
         assert_eq!(
@@ -344,6 +348,7 @@ mod tests {
         assert_eq!(read(&mut pending, &index, &hover), None);
         assert!(pending.is_none());
         let mut source = Source {
+            interactive: None,
             index: Some(&index),
             phase: Some(Phase::Indexing),
         };
@@ -399,7 +404,9 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    assert!(update(&mut pending, ui.ctx(), Some(&index), Some(&hover)).is_none());
+                    assert!(
+                        update(&mut pending, ui.ctx(), Some(&index), None, Some(&hover)).is_none()
+                    );
                 },
             )
             .drop_without_applying_deltas();
@@ -412,6 +419,7 @@ mod tests {
                         &mut pending,
                         ui.ctx(),
                         Some(&index),
+                        None,
                         (!jump).then_some(&hover)
                     )
                     .map(|(_, jump)| jump),
@@ -488,7 +496,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    let signature = update(pending, ui.ctx(), Some(&index), Some(hover));
+                    let signature = update(pending, ui.ctx(), Some(&index), None, Some(hover));
                     hover.bar = events::hover_toolbar(
                         ui,
                         Some(hover),

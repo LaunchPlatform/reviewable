@@ -882,6 +882,15 @@ fn queue_macro_calls(
     }
 }
 
+fn bind_import_types(mods: &ModuleTree, file: &str, info: &mut FileInfo) {
+    for import in &info.imports {
+        let owner = mods.at(file, import.at);
+        import
+            .tree
+            .bind_types(mods, owner, None, import, &mut info.bindings);
+    }
+}
+
 fn build_modules(
     manifests: &BTreeMap<String, String>,
     (present, mut infos): (&BTreeSet<String>, BTreeMap<String, FileInfo>),
@@ -900,12 +909,7 @@ fn build_modules(
         if cancel.load(Ordering::Relaxed) {
             return empty_built();
         }
-        for import in &info.imports {
-            let owner = mods.at(file, import.at);
-            import
-                .tree
-                .bind_types(&mods, owner, None, import, &mut info.bindings);
-        }
+        bind_import_types(&mods, file, info);
     }
     let module_calls = module_calls(index, &mods, &infos, &libraries, &types, &mut spans, cancel);
     let Some(unresolved_calls) = unresolved_calls(

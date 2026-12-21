@@ -9,6 +9,8 @@
 //! SourceKit-LSP on the same choice; that server is looked up on the host.
 
 pub(crate) mod hover;
+mod metrics;
+use crate::timing::detail;
 pub(crate) mod providers;
 
 use crate::diagnostics::{Level, event, scope};
@@ -161,6 +163,7 @@ fn index_with_rust_analyzer_with_progress<F>(
     files: &[(String, String)],
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
+    inbox: Option<hover::Inbox>,
     mut report: F,
     connected: impl FnOnce(Conn),
 ) -> AnalysisOutcome
@@ -176,7 +179,14 @@ where
         total: None,
         analyzer: AnalyzerKind::Rust,
     });
-    let bin = match resolve_rust_analyzer_cancellable(root, cancel) {
+    let preferred = inbox
+        .as_ref()
+        .and_then(|_| installed_pr_analyzer(root, cancel));
+    let toolchain = preferred.as_ref().map(|(_, channel)| *channel);
+    let bin = match preferred.map_or_else(
+        || resolve_rust_analyzer_cancellable(root, cancel),
+        |(path, _)| Ok(path),
+    ) {
         Ok(bin) => bin,
         Err(ResolveError::Cancelled) => return AnalysisOutcome::Cancelled,
         Err(ResolveError::Failed(message)) => return AnalysisOutcome::Failed(message),
@@ -191,7 +201,15 @@ where
         analyzer: AnalyzerKind::Rust,
     });
     let root = analyzer_root(root);
-    match drive(&bin, &root, files, queries, cancel, &mut report) {
+    match drive(
+        &bin,
+        &root,
+        files,
+        queries,
+        cancel,
+        &mut report,
+        Launch { inbox, toolchain },
+    ) {
         Ok((links, conn)) => {
             connected(conn);
             AnalysisOutcome::Ready(links)
@@ -479,6 +497,42 @@ pub(crate) fn analyzer_root(path: &Path) -> PathBuf {
     crate::paths::strip_verbatim_prefix_always(&absolute.canonicalize().unwrap_or(absolute))
 }
 
+// The pin comes from Reviewable itself. Never read a toolchain override
+// from the reviewed revision, install components or change rustup defaults.
+fn installed_pr_analyzer(root: &Path, cancel: &AtomicBool) -> Option<(PathBuf, &'static str)> {
+    if std::env::var("REVIEWABLE_PR_TOOLCHAIN").as_deref() == Ok("default") {
+        return None;
+    }
+    let channel = include_str!("../rust-toolchain.toml")
+        .lines()
+        .find_map(|line| line.strip_prefix("channel = "))?
+        .trim_matches('"');
+    let mut cmd = Command::new("rustup");
+    cmd.current_dir(root)
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .args(["which", "--toolchain", channel, "rust-analyzer"]);
+    let CommandRun::Completed(out) = run_command_cancellable(&mut cmd, cancel).ok()? else {
+        return None;
+    };
+    if !out.status.success() {
+        return None;
+    }
+    let path = PathBuf::from(std::str::from_utf8(&out.stdout).ok()?.trim());
+    let sysroot = path.parent()?.parent()?;
+    (path.is_file()
+        && sysroot
+            .join("lib/rustlib/src/rust/library/core/src/lib.rs")
+            .is_file())
+    .then_some((path, channel))
+}
+
+#[derive(Default)]
+struct Launch {
+    inbox: Option<hover::Inbox>,
+    toolchain: Option<&'static str>,
+}
+
 fn drive<F>(
     bin: &Path,
     root: &Path,
@@ -486,6 +540,7 @@ fn drive<F>(
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
     report: &mut F,
+    launch: Launch,
 ) -> Result<(Vec<SemanticLink>, Conn), DriveError>
 where
     F: FnMut(AnalysisProgress),
@@ -495,16 +550,27 @@ where
     }
     let _scope = scope("rust-analyzer", "start");
     let stderr_log = Arc::new(Mutex::new(String::new()));
-    let mut child = Command::new(bin)
+    let mut command = Command::new(bin);
+    command.env_remove("RUSTUP_TOOLCHAIN");
+    if let Some(channel) = launch.toolchain {
+        command
+            .env("RUSTUP_TOOLCHAIN", channel)
+            .env("RUSTUP_AUTO_INSTALL", "0");
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env("CARGO_NET_OFFLINE", "true")
-        .env_remove("RUSTUP_TOOLCHAIN")
         .current_dir(root)
         .spawn()
         .inspect_err(|_| event(Level::Error, "rust-analyzer", "spawn_failed"))
         .map_err(|err| DriveError::Failed(format!("Could not start rust-analyzer: {err}")))?;
+    detail(format_args!(
+        "server={} app_toolchain={}",
+        child.id(),
+        launch.toolchain.unwrap_or("default")
+    ));
     let stdin = child
         .stdin
         .take()
@@ -522,6 +588,7 @@ where
     let log = Arc::clone(&stderr_log);
     std::thread::spawn(move || collect_stderr(stderr, &log));
     let mut conn = Conn {
+        inbox: launch.inbox,
         snapshot: None,
         server: None,
         writing: Arc::default(),
@@ -551,6 +618,7 @@ where
 }
 
 struct Conn {
+    inbox: Option<hover::Inbox>,
     // Reap the process before removing its working directory on Windows.
     server: Option<Server>,
     snapshot: Option<providers::PrSnapshot>,
@@ -627,7 +695,13 @@ where
 {
     let threads = crate::parallel::workers("REVIEWABLE_RA_THREADS");
     let loading = crate::timing::Stage::worker("rust-load");
+    let started = Instant::now();
     initialize_server(conn, root, cancel, threads, queries.len())?;
+    detail(format_args!(
+        "initialized_ms={} documents={}",
+        started.elapsed().as_millis(),
+        files.len()
+    ));
     let documents = open_documents(conn, root, files, cancel)?;
     report(AnalysisProgress {
         stage: AnalysisStage::LoadingWorkspace,
@@ -636,8 +710,19 @@ where
         analyzer: AnalyzerKind::Rust,
     });
     wait_quiescent(conn, cancel)?;
+    detail(format_args!(
+        "quiescent={} loaded_ms={}",
+        conn.quiescent,
+        started.elapsed().as_millis()
+    ));
     drop(loading);
-    query_definitions(conn, root, &documents, queries, cancel, report, threads * 2)
+    let window = std::env::var("REVIEWABLE_RA_WINDOW")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&v| v > 0)
+        .map_or(threads * 2, |v| v.min(128));
+    detail(format_args!("window={window}"));
+    query_definitions(conn, root, &documents, queries, cancel, report, window)
 }
 
 fn initialize_server(
@@ -657,6 +742,9 @@ fn initialize_server(
         Ok("0") => false,
         _ => threads >= 3 && query_count >= 1_000,
     };
+    detail(format_args!(
+        "initialize threads={threads} prime={prime} queries={query_count}"
+    ));
     let root_uri = file_uri(root).map_err(DriveError::Failed)?;
     let folder_name = root
         .file_name()
@@ -785,6 +873,14 @@ impl<'a> Document<'a> {
     }
 }
 
+fn query_method(query: &AnalysisQuery) -> &'static str {
+    if query.macro_call {
+        "textDocument/prepareCallHierarchy"
+    } else {
+        "textDocument/definition"
+    }
+}
+
 fn query_definitions(
     conn: &mut Conn,
     root: &Path,
@@ -814,14 +910,25 @@ fn query_definitions(
     report_progress(0);
     // IDs increase in send order. Bound the window and the time spent waiting
     // for its oldest request even when newer replies keep arriving.
+    let mut stats = crate::timing::enabled().then(|| metrics::Stats::new(cancel));
     let mut pending = std::collections::BTreeMap::new();
     let mut links = Vec::new();
+    // Stop refilling on interactive demand. Drain outstanding replies before
+    // handing over the stream so wait_id cannot consume a definition reply.
+    let mut inbox = conn.inbox.take();
     let mut next = 0;
     while next < total || !pending.is_empty() {
         if cancel.load(Ordering::Relaxed) {
             return Err(DriveError::Cancelled);
         }
-        if next < total && pending.len() < window {
+        let interactive = inbox.as_mut().is_some_and(hover::Inbox::requested);
+        if interactive
+            && pending.is_empty()
+            && let Some(active) = &mut inbox
+        {
+            active.serve(conn, root);
+        }
+        if (!interactive || pending.is_empty()) && next < total && pending.len() < window {
             let slot = next;
             next += 1;
             let query = &queries[slot];
@@ -832,35 +939,41 @@ fn query_definitions(
             let (line, character) = doc.position(query.start);
             let id = conn
                 .request(
-                    if query.macro_call {
-                        "textDocument/prepareCallHierarchy"
-                    } else {
-                        "textDocument/definition"
-                    },
+                    query_method(query),
                     &json!({
                         "textDocument": { "uri": doc.uri },
                         "position": { "line": line, "character": character }
                     }),
                 )
                 .map_err(DriveError::Failed)?;
-            pending.insert(id, (slot, Instant::now() + Duration::from_secs(20)));
+            pending.insert(id, (slot, Instant::now()));
+            if let Some(stats) = &mut stats {
+                stats.sent(pending.len());
+            }
             continue;
         }
-        let Some((&oldest, &(_, deadline))) = pending.first_key_value() else {
+        let Some((&oldest, &(_, sent))) = pending.first_key_value() else {
             break;
         };
-        let Some((id, message)) = conn.response(cancel, deadline)? else {
+        let Some((id, message)) = conn.response(cancel, sent + Duration::from_secs(20))? else {
+            if let Some(stats) = &mut stats {
+                stats.timeout();
+            }
             pending.remove(&oldest);
             conn.notify("$/cancelRequest", &json!({"id":oldest}))
                 .map_err(DriveError::Failed)?;
             report_progress(next - pending.len());
             continue;
         };
-        let Some((slot, _)) = pending.remove(&id) else {
+        let Some((slot, sent)) = pending.remove(&id) else {
             continue;
         };
+        if let Some(stats) = &mut stats {
+            stats.reply(sent, &message);
+        }
         let query = &queries[slot];
-        if let Some((target_file, target_line)) = query_location(query, message.get("result"), root) {
+        if let Some((target_file, target_line)) = query_location(query, message.get("result"), root)
+        {
             links.push((
                 slot,
                 SemanticLink {
@@ -878,6 +991,7 @@ fn query_definitions(
     if cancel.load(Ordering::Relaxed) {
         return Err(DriveError::Cancelled);
     }
+    conn.inbox = inbox;
     links.sort_unstable_by_key(|(slot, _)| *slot);
     Ok(links.into_iter().map(|(_, link)| link).collect())
 }
@@ -938,7 +1052,12 @@ impl Conn {
         cancel: &AtomicBool,
         deadline: Instant,
     ) -> Result<Option<(i64, Value)>, DriveError> {
+        let mut last = Instant::now();
         while Instant::now() < deadline {
+            if last.elapsed().as_secs() >= 5 {
+                detail(format_args!("no LSP reply in 5s"));
+                last = Instant::now();
+            }
             if cancel.load(Ordering::Relaxed) {
                 return Err(DriveError::Cancelled);
             }
@@ -1244,6 +1363,58 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn interactive_hover_is_answered_before_the_bulk_queue_finishes() {
+        use std::sync::{Arc, Mutex, atomic::AtomicBool, mpsc};
+        let root = crate::test_support::TempDir::new("interactive");
+        let uri = super::file_uri(&root.join("lib.rs")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let inbox = super::hover::Inbox::new(vec![("lib.rs".into(), "foo".into())]);
+        let ticket = inbox.client.request("lib.rs", 0, 0, || {}).unwrap();
+        tx.send(json!({"id":1,"result":{"contents":"fn foo()"}}))
+            .unwrap();
+        tx.send(json!({"id":2,"result":null})).unwrap();
+        tx.send(json!({"id":3,"result":{"uri":uri,"range":{"start":{"line":6}}}}))
+            .unwrap();
+        drop(tx);
+        let mut conn = super::Conn {
+            inbox: Some(inbox),
+            snapshot: None,
+            server: None,
+            writing: Arc::default(),
+            stdin: Box::new(std::io::sink()),
+            rx,
+            next: 1,
+            quiescent: false,
+            stderr: Arc::new(Mutex::new(String::new())),
+        };
+        let docs = std::collections::HashMap::from([("lib.rs", super::Document::new("foo", uri))]);
+        let queries = [super::AnalysisQuery {
+            macro_call: false,
+            file: "lib.rs".into(),
+            name: "foo".into(),
+            start: 0,
+            end: 3,
+        }];
+        let Ok(links) = super::query_definitions(
+            &mut conn,
+            &root,
+            &docs,
+            &queries,
+            &AtomicBool::default(),
+            &mut |p| {
+                if p.completed == 1 {
+                    assert_eq!(ticket.text(), Some("fn foo()"));
+                }
+            },
+            2,
+        ) else {
+            panic!("lost definition reply")
+        };
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].target_line, 7);
+    }
+
+    #[test]
     fn pipeline_matches_reordered_replies_and_ignores_duplicates() {
         use std::sync::{Arc, Mutex, atomic::AtomicBool, mpsc};
         let root = crate::test_support::TempDir::new("replies");
@@ -1258,6 +1429,7 @@ mod tests {
         }
         drop(tx);
         let mut conn = super::Conn {
+            inbox: None,
             snapshot: None,
             server: None,
             writing: Arc::default(),
@@ -1547,6 +1719,7 @@ fn quoted() { quote_only!(click()); }
             &index.rust_sources(),
             index.semantic_queries(),
             &std::sync::atomic::AtomicBool::new(false),
+            None,
             |_| {},
             drop,
         );
@@ -1571,6 +1744,7 @@ fn quoted() { quote_only!(click()); }
             &[],
             &[],
             &cancel,
+            None,
             |progress| {
                 stages.push(progress.stage);
             },
@@ -1608,7 +1782,15 @@ fn quoted() { quote_only!(click()); }
                 std::thread::sleep(Duration::from_millis(300));
                 cancel.store(true, Ordering::Relaxed);
             });
-            super::drive(&bin, &root, &files, &[], &cancel, &mut |_| {})
+            super::drive(
+                &bin,
+                &root,
+                &files,
+                &[],
+                &cancel,
+                &mut |_| {},
+                super::Launch::default(),
+            )
         });
         assert!(
             start.elapsed() < Duration::from_secs(3),

@@ -138,7 +138,13 @@ pub(super) fn review_tree(
         |p| sources.get(p).cloned(),
         ObjectHash::Sha1,
         (retention == crate::git::review::Retention::Persistent)
-            .then(Cache::project)
+            .then(|| {
+                #[cfg(test)]
+                if let Some(path) = std::env::var_os("REVIEWABLE_BENCH_CACHE") {
+                    return Some(Cache::open(path));
+                }
+                Cache::project()
+            })
             .flatten()
             .as_ref(),
         &mut SharedFiles::new(),

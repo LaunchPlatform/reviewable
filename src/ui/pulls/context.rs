@@ -402,6 +402,62 @@ pub(super) mod tests {
         );
     }
 
+    #[test]
+    #[ignore = "requires rust-analyzer"]
+    fn pr_hover_precedes_bulk_completion() {
+        use std::time::{Duration, Instant};
+        let mut state = ready();
+        state.list[0].identity = Some(state.sample_identity());
+        let oid = state.reviewed_oid().unwrap().to_owned();
+        let tree = Arc::get_mut(state.context.tree.as_mut().unwrap()).unwrap();
+        tree.sources.insert(
+            "Cargo.toml".into(),
+            "[package]\nname='sample'\nversion='0.1.0'\nedition='2024'".into(),
+        );
+        let mut source = "fn main() { let number = 42u32; }\n".to_owned();
+        for n in 0..2000 {
+            use std::fmt::Write as _;
+            writeln!(source, "fn f{n}() {{ main(); }}").unwrap();
+        }
+        tree.sources.insert("src/main.rs".into(), source);
+        state.context.index = Some(Arc::new(SymbolIndex::reviewed_tree(
+            &tree.sources,
+            &oid,
+            crate::git::review::Retention::Session,
+            &std::sync::atomic::AtomicBool::default(),
+        )));
+        let start = Instant::now();
+        let ctx = egui::Context::default();
+        loop {
+            state.poll_review_analysis(
+                &ctx,
+                std::path::Path::new("."),
+                crate::analysis::TrustChoice::Trusted,
+            );
+            assert!(
+                state.active_analyzer().is_some(),
+                "finished without interactive hover"
+            );
+            if let Some(client) = state.context.analysis.interactive.as_ref() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let ticket = client
+                    .request("src/main.rs", 0, 16, move || {
+                        let _ = tx.send(());
+                    })
+                    .unwrap();
+                rx.recv_timeout(Duration::from_secs(30)).unwrap();
+                assert_eq!(ticket.text(), Some("let number: u32"));
+                state.cancel_review_analysis();
+                assert!(state.context.analysis.interactive.is_none());
+                // The test process may exit immediately after this test.
+                crate::wait_for_pr_cleanup();
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     pub(in crate::ui::pulls) fn ready() -> State {
         use crate::test_support::{TempDir, git};
         let root = TempDir::with_files(

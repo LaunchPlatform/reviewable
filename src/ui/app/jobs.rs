@@ -320,7 +320,9 @@ fn format_index_progress(progress: crate::symbols::IndexProgress) -> (String, Op
     }
 }
 
-fn format_analysis_progress(progress: crate::analysis::AnalysisProgress) -> (String, Option<f32>) {
+pub(in crate::ui) fn format_analysis_progress(
+    progress: crate::analysis::AnalysisProgress,
+) -> (String, Option<f32>) {
     let swift = progress.analyzer == crate::analysis::AnalyzerKind::Swift;
     match progress.stage {
         crate::analysis::AnalysisStage::Locating => {

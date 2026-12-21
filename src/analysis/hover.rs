@@ -114,16 +114,74 @@ impl Client {
     }
 }
 
+// The definition pump and the persistent worker own this inbox in turn.
+// No second server, stdin writer or reader competes for the snapshot.
+pub(super) struct Inbox {
+    pub(super) client: Arc<Client>,
+    rx: mpsc::Receiver<Request>,
+    sources: targets::Sources,
+    waiting: Option<Request>,
+}
+
+impl Inbox {
+    pub(super) fn new(files: Vec<(String, String)>) -> Self {
+        let (tx, rx) = mpsc::sync_channel(2);
+        Self {
+            client: Arc::new(Client {
+                tx,
+                #[cfg(test)]
+                worker: None,
+            }),
+            rx,
+            sources: targets::Sources::new(files),
+            waiting: None,
+        }
+    }
+
+    pub(super) fn requested(&mut self) -> bool {
+        if self.waiting.is_none() {
+            self.waiting = self.rx.try_recv().ok();
+        }
+        self.waiting.is_some()
+    }
+
+    pub(super) fn serve(&mut self, conn: &mut Conn, root: &std::path::Path) {
+        if let Some(req) = self.waiting.take() {
+            answer(conn, root, &mut self.sources, req);
+        }
+    }
+}
+
+fn answer(conn: &mut Conn, root: &std::path::Path, sources: &mut targets::Sources, req: Request) {
+    if !req.cancel.load(Ordering::Relaxed) {
+        let text = query(conn, root, sources, &req);
+        if !req.cancel.load(Ordering::Relaxed) {
+            let _ = req.result.set(text);
+            (req.wake)();
+        }
+    }
+}
+
 pub(super) fn start(
     mut conn: Conn,
     root: PathBuf,
-    files: Vec<(String, String)>,
+    files: &[(String, String)],
 ) -> Option<Arc<Client>> {
-    let (tx, rx) = mpsc::sync_channel::<Request>(2);
+    let Inbox {
+        client,
+        rx,
+        mut sources,
+        waiting,
+    } = conn
+        .inbox
+        .take()
+        .unwrap_or_else(|| Inbox::new(files.to_vec()));
     let worker = std::thread::Builder::new()
         .name("rust-hover".into())
         .spawn(move || {
-            let mut sources = targets::Sources::new(files);
+            if let Some(req) = waiting {
+                answer(&mut conn, &root, &mut sources, req);
+            }
             loop {
                 let req = match rx.recv_timeout(Duration::from_millis(200)) {
                     Ok(req) => req,
@@ -135,14 +193,7 @@ pub(super) fn start(
                         continue;
                     }
                 };
-                if req.cancel.load(Ordering::Relaxed) {
-                    continue;
-                }
-                let text = query(&mut conn, &root, &mut sources, &req);
-                if !req.cancel.load(Ordering::Relaxed) {
-                    let _ = req.result.set(text);
-                    (req.wake)();
-                }
+                answer(&mut conn, &root, &mut sources, req);
             }
             let _ = conn.request("shutdown", &Value::Null);
             let _ = conn.notify("exit", &Value::Null);
@@ -151,11 +202,15 @@ pub(super) fn start(
         .ok()?;
     #[cfg(not(test))]
     drop(worker);
-    Some(Arc::new(Client {
-        tx,
-        #[cfg(test)]
-        worker: Some(worker),
-    }))
+    #[cfg(test)]
+    let client = {
+        let mut client = client;
+        if let Some(owned) = Arc::get_mut(&mut client) {
+            owned.worker = Some(worker);
+        }
+        client
+    };
+    Some(client)
 }
 
 mod targets;
@@ -244,6 +299,10 @@ fn query(
         tokens: tokens.clone(),
         targets: Vec::new(),
     });
+    crate::timing::detail(format_args!(
+        "hover_preview_ms={}",
+        started.elapsed().as_millis()
+    ));
     (req.wake_preview)();
     let mut targets = Vec::new();
     if let Some(reply) = ask(conn, req, "textDocument/typeDefinition", &params) {
