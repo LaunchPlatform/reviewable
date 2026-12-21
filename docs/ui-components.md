@@ -76,6 +76,15 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 
 The storybook lists the groups in that order, top to bottom of the review window.
 
+## Context preview
+
+Run `cargo run --features storybook --bin storybook -- --component Context`. These stories use local examples and scripted replies. They do not change the review shell or contact a model.
+
+- **Reference filters** and **Caller navigation** use the existing widgets. Toggle Reads or Writes, or click the arrow from helper to target twice to visit both calls.
+- In **Linked chat**, select Parser and then References. The dot stays on Parser. Submitting the inline reply sends it to Parser. The underlined model name returns to the original Cache lookup conversation. Close a chat and reopen it from History to resume its draft.
+- In **Dismissed annotation**, the file link visits the source line. Restore in code brings the annotation back.
+- **Expanded chat** fills the story area. Restore the split view with the corners button and drag the divider to change the panel width.
+
 ## Diff viewport
 
 Git and pull requests both draw through `text_view::paint_document`. Put new viewport behavior there or on its `CodeState`. The Git host supplies checkout navigation, history and session state. The PR host supplies reviewed revisions, sparse source, comparison-specific notes and the mapping between file hunks and review-wide navigation.

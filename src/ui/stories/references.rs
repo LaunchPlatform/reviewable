@@ -46,7 +46,7 @@ fn site(
     }
 }
 
-fn field_list() -> ReferenceList {
+pub(super) fn field_list() -> ReferenceList {
     ReferenceList {
         name: "deferred_nav".to_owned(),
         kind: "field".to_owned(),
@@ -80,7 +80,7 @@ fn field_list() -> ReferenceList {
     }
 }
 
-fn function_list() -> ReferenceList {
+pub(super) fn function_list() -> ReferenceList {
     ReferenceList {
         name: "render".to_owned(),
         kind: "function".to_owned(),

@@ -79,6 +79,7 @@ pub fn all() -> Vec<Story> {
         call_path::stories(),
         references::stories(),
         annotations::stories(),
+        annotations::context::stories(),
         folder_picker::stories(),
         drop_overlay::stories(),
         progress::stories(),
