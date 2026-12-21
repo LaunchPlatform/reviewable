@@ -134,7 +134,7 @@ mod tests {
     }
 }
 
-/// Run once per process with and without REVIEWABLE_BENCH_REUSE. Retain both
+/// Run once per process with and without `REVIEWABLE_BENCH_REUSE`. Retain both
 /// trees and compare process peak RSS, including the temporary edited tree.
 #[test]
 #[ignore = "release revision peak memory benchmark"]
