@@ -1890,6 +1890,32 @@ impl crate::ui::ReviewApp {
         if self.nav_mode != NavMode::Zen {
             return;
         }
+        // The editor consumes Tab during paint. The raw event still carries its direction.
+        let tab = self.repaint_ctx.get().and_then(|ctx| {
+            ctx.input(|input| {
+                input.raw.events.iter().rev().find_map(|event| match event {
+                    egui::Event::Key {
+                        key: egui::Key::Tab,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => Some(if modifiers.shift {
+                        NavKey::ShiftTab
+                    } else {
+                        NavKey::Tab
+                    }),
+                    _ => None,
+                })
+            })
+        });
+        if self.pull_navigation() {
+            if let Some(key) = tab
+                && self.pulls.composer_tab(key, self.frame_time)
+            {
+                self.nav.reveal_at(self.frame_time);
+            }
+            return;
+        }
         let Some(mode) = self
             .draft
             .as_ref()
@@ -1898,7 +1924,7 @@ impl crate::ui::ReviewApp {
         else {
             return;
         };
-        self.nav.set_composer_mode(mode, self.frame_time);
+        self.nav.set_composer_mode(mode, tab, self.frame_time);
     }
 
     fn focus_nav_composer(&mut self) {
@@ -2243,6 +2269,16 @@ mod tests {
         }
         app.sync_zen_composer();
         app.frame_time = 5.;
+        let keys = egui::Context::default();
+        keys.run_ui(
+            egui::RawInput {
+                events: vec![key_event(egui::Key::Tab, egui::Modifiers::SHIFT)],
+                ..Default::default()
+            },
+            |_| {},
+        )
+        .drop_without_applying_deltas();
+        let _ = app.repaint_ctx.set(keys);
         app.draft.as_mut().unwrap().mode = crate::shell::ComposerMode::Review;
         app.mirror_composer_mode_to_nav();
         app.frame_time = 5.1;
@@ -2253,7 +2289,7 @@ mod tests {
                 let model = app.nav.model(ctx, 5.1, egui::Rect::ZERO, None).unwrap();
                 assert_eq!(model.view_stack.unwrap().current, "Review comment");
                 let tr = model.transition.unwrap();
-                assert_eq!(tr.kind, TransitionKind::ViewSwitch(ViewStep::Next));
+                assert_eq!(tr.kind, TransitionKind::ViewSwitch(ViewStep::Prev));
                 assert!(
                     tr.progress > 0.2,
                     "painting again must not restart the switch"

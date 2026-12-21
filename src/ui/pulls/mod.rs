@@ -784,6 +784,7 @@ impl State {
                         self.select_file(0);
                     }
                     self.restore_file();
+                    self.enter_loaded_commit(ctx.input(|input| input.time));
                     self.visit.changed = true;
                 }
             }
@@ -1917,6 +1918,67 @@ mod tests {
         ));
         app.nav_mode = crate::ui::NavMode::Zen;
         app
+    }
+
+    #[test]
+    fn zen_pull_draft_tab_animates_the_composer_instead_of_the_diff_layout() {
+        use crate::ui::{
+            Cmd,
+            nav::{TransitionKind, ViewStep},
+        };
+        let mut app = wheel_app();
+        app.pulls.select_file(0);
+        app.pulls.viewer.get_mut().open_zen_draft_for_test();
+        app.frame_time = 1.;
+        app.apply(Cmd::NavKey(NavKey::Tab));
+        let map = app.pulls.map(egui::Rect::ZERO, 1., 1.05).unwrap();
+        assert_eq!(map.view_stack.unwrap().current, "Ask AI");
+        assert_eq!(
+            map.transition.unwrap().kind,
+            TransitionKind::ViewSwitch(ViewStep::Next)
+        );
+    }
+
+    #[test]
+    fn zen_pull_back_switches_lists_at_the_same_level() {
+        use crate::ui::{
+            Cmd,
+            nav::{TransitionKind, ViewStep},
+        };
+        let mut app = wheel_app();
+        app.pulls.tab = Tab::Commits;
+        app.frame_time = 1.;
+        app.apply(Cmd::NavKey(NavKey::H));
+        let map = app.pulls.map(egui::Rect::ZERO, 1., 1.05).unwrap();
+        assert_eq!(
+            map.transition.unwrap().kind,
+            TransitionKind::ViewSwitch(ViewStep::Prev)
+        );
+    }
+
+    #[test]
+    fn zen_pull_commit_animation_waits_for_the_first_hunk() {
+        use crate::ui::{Cmd, nav::TransitionKind};
+        let mut app = wheel_app();
+        app.pulls.tab = Tab::Commits;
+        app.frame_time = 1.;
+        app.apply(Cmd::NavKey(NavKey::L));
+        assert!(app.pulls.file.is_none());
+        let ctx = app.repaint_ctx.get().unwrap();
+        ctx.run_ui(
+            egui::RawInput {
+                time: Some(2.),
+                ..Default::default()
+            },
+            |_| {},
+        )
+        .drop_without_applying_deltas();
+        let changes = std::sync::Arc::into_inner(State::sample().details.unwrap().changes).unwrap();
+        app.pulls
+            .apply_response(ctx, &[], Ok(super::Response::Commit(changes)));
+        let map = app.pulls.map(egui::Rect::ZERO, 1., 2.05).unwrap();
+        assert_eq!(map.view_stack.unwrap().behind.len(), 2);
+        assert_eq!(map.transition.unwrap().kind, TransitionKind::LevelIn);
     }
 
     #[test]
