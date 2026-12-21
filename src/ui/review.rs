@@ -27,8 +27,8 @@ pub(super) struct Threads {
     pub edit: Option<(usize, String)>,
     pub(super) editors: std::collections::HashMap<usize, CommentEditor>,
     pub toggle: Option<usize>,
-    pub busy: Option<usize>,
-    pub error: Option<(usize, String)>,
+    pub busy: std::collections::HashSet<usize>,
+    pub errors: std::collections::HashMap<usize, String>,
     pub read_only: bool,
     pub suggestion: Option<(u64, u32, u32)>,
     pub use_suggestion: bool,
@@ -64,7 +64,11 @@ impl CommentEditor {
     }
 
     pub(super) fn matches(&self, comment: &ReviewComment) -> bool {
-        comment.edit_id.as_ref() == Some(&self.id) && comment.body == self.original
+        comment.edit_id.as_ref() == Some(&self.id) && self.unchanged(&comment.body)
+    }
+
+    pub(super) fn unchanged(&self, body: &str) -> bool {
+        body == self.original
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui) -> Option<EditAction> {

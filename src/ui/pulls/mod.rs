@@ -259,8 +259,8 @@ pub(super) struct State {
     error: Option<Failure>,
     writing: bool,
     merge_gate: Option<github::MergeGate>,
-    review_write: Option<reviews::Kind>,
-    review_stage: reviews::Stage,
+    writes: Vec<reviews::Job>,
+    refreshing_review: bool,
     confirm: bool,
     file_comments: file_comment::Policy,
     defaults: MergeDefaults,
@@ -699,6 +699,7 @@ impl State {
     }
 
     fn poll_review(&mut self, ctx: &egui::Context, grants: &[crate::settings::PrAuthor]) {
+        self.poll_writes(ctx, grants);
         self.pictures.poll(ctx);
         self.authors.poll(ctx);
         // The animated bar already schedules repaints. Drain only the active
@@ -716,21 +717,12 @@ impl State {
         self.writing = false;
         let result =
             reply.unwrap_or_else(|_| Err(Failure::Message("GitHub worker stopped.".into())));
-        if std::mem::take(&mut self.review_stage) == reviews::Stage::Refreshing {
-            self.finish_write(None);
+        if std::mem::take(&mut self.refreshing_review) {
+            self.finish_writes();
             if result.is_err() {
                 self.mark_review_stale();
                 return;
             }
-        } else if self.review_write.is_some()
-            && let Err(failure) = &result
-        {
-            let message = match failure {
-                Failure::Message(text) => text.clone(),
-                _ => "GitHub access expired. Sign in and retry.".into(),
-            };
-            self.finish_write(Some(message));
-            return;
         }
         if result.is_err() && self.preview.changes.is_some() {
             let pending = self.file.and_then(|_| self.snapshot());
@@ -852,10 +844,10 @@ impl State {
             self.start(ctx, self.details_request(i));
         }
         if self.worker.is_some() {
-            self.review_stage = reviews::Stage::Refreshing;
+            self.refreshing_review = true;
             self.writing = true;
         } else {
-            self.finish_write(None);
+            self.finish_writes();
             self.mark_review_stale();
         }
     }
@@ -901,6 +893,7 @@ impl State {
             if pull.status.is_open() && previous.ranges.worker.is_some() {
                 details.ranges = std::mem::take(&mut previous.ranges);
             }
+            details.review.restore_edits(&mut previous.review);
             if previous.review.edited {
                 details.review.summary.clone_from(&previous.review.summary);
                 details.review.verdict = previous.review.verdict;
@@ -1133,6 +1126,44 @@ impl State {
             if from_commit && let Some(i) = self.selected {
                 self.start(ctx, self.details_request(i));
             }
+        }
+    }
+
+    pub(super) fn write_blocks(&self, event: &Event) -> bool {
+        use reviews::Kind;
+        if !self.writing || *event == Event::CancelMerge {
+            return false;
+        }
+        if self.writes.is_empty() {
+            return true;
+        }
+        match event {
+            Event::Summary(_) | Event::SetVerdict(_) => self.sending(Kind::Verdict),
+            Event::Comment | Event::Edit(_) => self.sending(Kind::Discussion),
+            Event::SubmitReview => self.batch_busy(),
+            Event::SendLine
+            | Event::EditPending(..)
+            | Event::EditInline(..)
+            | Event::DeletePending(_)
+            | Event::DeleteInline(_)
+            | Event::ToggleThread(_)
+            | Event::File(_)
+            | Event::Step(_)
+            | Event::Predict(_)
+            | Event::Hunk { .. }
+            | Event::Cursor(_)
+            | Event::Anchor
+            | Event::Expand(_)
+            | Event::RetryRanges
+            | Event::AllowImages
+            | Event::AllowRepoImages
+            | Event::Filter(_)
+            | Event::Tab(_)
+            | Event::Cancel
+            | Event::ChooseMethod(_)
+            | Event::AutoDelete(_) => false,
+            Event::OpenReview(i, false) => self.selected != Some(*i),
+            _ => true,
         }
     }
 
@@ -1405,7 +1436,7 @@ impl State {
             // A write can outlive its tab. Image permission cannot.
             self.images = images::Images::default();
         }
-        if (self.writing && event != Event::CancelMerge) || self.blocked(&event) {
+        if self.write_blocks(&event) || self.blocked(&event) {
             return;
         }
         match event {
@@ -1503,8 +1534,9 @@ impl State {
         if let Some(p) = self.current()
             && !self.draft.trim().is_empty()
         {
-            self.start(
+            self.start_write(
                 ctx,
+                reviews::Kind::Discussion,
                 Request::Comment(
                     self.repo.clone(),
                     p.number,

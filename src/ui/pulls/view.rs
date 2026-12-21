@@ -668,30 +668,32 @@ fn discussion(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) {
         message_card(ui, s, user, when.as_ref(), None, text);
     }
     ui.add_space(6.);
-    let mut draft = s.draft.clone();
-    if ui
-        .add(
-            egui::TextEdit::multiline(&mut draft)
-                .desired_rows(3)
-                .margin(10)
-                .desired_width(f32::INFINITY)
-                .hint_text("Write a comment…"),
-        )
-        .changed()
-    {
-        *event = Some(Event::Edit(draft));
-    }
-    ui.horizontal(|ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add_enabled(
-                    !s.draft.trim().is_empty(),
-                    egui::Button::new("Comment on GitHub"),
-                )
-                .clicked()
-            {
-                *event = Some(Event::Comment);
-            }
+    ui.add_enabled_ui(!s.sending(super::reviews::Kind::Discussion), |ui| {
+        let mut draft = s.draft.clone();
+        if ui
+            .add(
+                egui::TextEdit::multiline(&mut draft)
+                    .desired_rows(3)
+                    .margin(10)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Write a comment…"),
+            )
+            .changed()
+        {
+            *event = Some(Event::Edit(draft));
+        }
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        !s.draft.trim().is_empty(),
+                        egui::Button::new("Comment on GitHub"),
+                    )
+                    .clicked()
+                {
+                    *event = Some(Event::Comment);
+                }
+            });
         });
     });
 }
@@ -924,7 +926,7 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
         if p.status == PullStatus::Draft || d.conflict {
             return;
         }
-        merge_controls(ui, s, p, d, event);
+        ui.add_enabled_ui(!s.writing, |ui| merge_controls(ui, s, p, d, event));
     });
     reviewers(ui, s, d);
 }
@@ -1098,9 +1100,8 @@ fn pending_comments(
     review: &super::reviews::Review,
     event: &mut Option<Event>,
 ) {
-    use super::reviews::Kind;
     use crate::ui::review::{CommentEditor, EditAction};
-    let mut editing = review.editor.borrow_mut();
+    let mut editing = review.editors.borrow_mut();
     if !review.comments.is_empty() {
         ScrollArea::vertical()
             .id_salt(("pending-review", s.number()))
@@ -1119,18 +1120,17 @@ fn pending_comments(
                         } else {
                             ui.monospace(&comment.label);
                         }
-                        if s.review_write == Some(Kind::Pending(index)) {
+                        if s.pending_busy(&comment.id) {
                             ui.spinner();
                             ui.label("Updating…");
-                        } else if editing.is_none()
+                        } else if !editing.contains_key(&comment.id)
                             && !review.stale
-                            && s.review_write.is_none()
                             && s.current().is_some_and(|p| p.status.is_open())
                         {
                             if let Some(id) = review.edit_id(index)
                                 && let Some(editor) = CommentEditor::start(ui, id, body)
                             {
-                                *editing = Some((index, editor));
+                                editing.insert(comment.id.clone(), editor);
                             }
                             if let Some(id) = review.delete_id(index)
                                 && crate::ui::review::confirm_delete(ui, id)
@@ -1139,11 +1139,12 @@ fn pending_comments(
                             }
                         }
                     });
-                    if let Some((i, editor)) = editing.as_mut()
-                        && *i == index
-                    {
+                    if let Some(message) = review.errors.get(&comment.id) {
+                        ui.colored_label(ui.visuals().error_fg_color, message);
+                    }
+                    if let Some(editor) = editing.get_mut(&comment.id) {
                         let action = ui
-                            .add_enabled_ui(s.review_write.is_none() && !review.stale, |ui| {
+                            .add_enabled_ui(!s.pending_busy(&comment.id) && !review.stale, |ui| {
                                 editor.show(ui)
                             })
                             .inner;
@@ -1151,7 +1152,9 @@ fn pending_comments(
                             Some(EditAction::Save) => {
                                 *event = Some(Event::EditPending(index, editor.text.clone()));
                             }
-                            Some(EditAction::Cancel) => *editing = None,
+                            Some(EditAction::Cancel) => {
+                                editing.remove(&comment.id);
+                            }
                             None => {}
                         }
                     } else {
@@ -1214,7 +1217,7 @@ fn review_page(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option
 fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) {
     use super::reviews::{Kind, Verdict};
     let review = &d.review;
-    let sending = s.review_write == Some(Kind::Verdict);
+    let sending = s.sending(Kind::Verdict);
     card(ui).inner_margin(12).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
@@ -1226,35 +1229,37 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
             );
         });
         pending_comments(ui, s, review, event);
-        let mut summary = review.summary.clone();
-        if ui
-            .add(
-                egui::TextEdit::multiline(&mut summary)
-                    .id_salt(("verdict-body", s.number()))
-                    .desired_rows(2)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Leave a review summary…"),
-            )
-            .changed()
-        {
-            *event = Some(Event::Summary(summary));
-        }
-        ui.horizontal_wrapped(|ui| {
-            for (choice, label) in [
-                (Verdict::Comment, "Comment"),
-                (Verdict::Approve, "Approve"),
-                (Verdict::RequestChanges, "Request changes"),
-            ] {
-                if review.own_pr && choice != Verdict::Comment {
-                    continue;
-                }
-                if ui
-                    .selectable_label(review.verdict == choice, label)
-                    .clicked()
-                {
-                    *event = Some(Event::SetVerdict(choice));
-                }
+        ui.add_enabled_ui(!sending, |ui| {
+            let mut summary = review.summary.clone();
+            if ui
+                .add(
+                    egui::TextEdit::multiline(&mut summary)
+                        .id_salt(("verdict-body", s.number()))
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Leave a review summary…"),
+                )
+                .changed()
+            {
+                *event = Some(Event::Summary(summary));
             }
+            ui.horizontal_wrapped(|ui| {
+                for (choice, label) in [
+                    (Verdict::Comment, "Comment"),
+                    (Verdict::Approve, "Approve"),
+                    (Verdict::RequestChanges, "Request changes"),
+                ] {
+                    if review.own_pr && choice != Verdict::Comment {
+                        continue;
+                    }
+                    if ui
+                        .selectable_label(review.verdict == choice, label)
+                        .clicked()
+                    {
+                        *event = Some(Event::SetVerdict(choice));
+                    }
+                }
+            });
         });
         if review.own_pr {
             ui.weak("You can only leave a comment on your own pull request.");
@@ -1268,7 +1273,7 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
                 ui.label("Submitting review to GitHub…");
             } else if ui
                 .add_enabled(
-                    review.can_submit(),
+                    review.can_submit() && !s.batch_busy(),
                     egui::Button::new(icon_label(ui, "paper-plane-tilt", "Submit review"))
                         .selected(true),
                 )
@@ -1833,7 +1838,7 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
     }
     let mut event = None;
     let page = ui.available_rect_before_wrap().intersect(ui.clip_rect());
-    ui.add_enabled_ui(!s.writing, |ui| {
+    ui.add_enabled_ui(!s.writing || !s.writes.is_empty(), |ui| {
         if let Some(Failure::Message(message)) = &s.error {
             ui.colored_label(ui.visuals().error_fg_color, message);
             if s.details.is_none() && ui.button("Retry").clicked() {

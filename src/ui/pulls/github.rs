@@ -285,8 +285,7 @@ const LIST: &str = "query($owner:String!,$name:String!){
   }
 }";
 
-#[cfg(test)]
-fn execute(
+pub(super) fn execute(
     api: Option<&Arc<Repositories>>,
     req: Request,
     cancel: &AtomicBool,

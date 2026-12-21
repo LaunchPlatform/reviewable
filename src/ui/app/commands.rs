@@ -221,7 +221,7 @@ impl crate::ui::ReviewApp {
             self.pulls.cancel_merge();
             return;
         }
-        if self.pulls.writing() {
+        if self.pulls.write_blocks(&event) {
             return;
         }
         if matches!(event, Event::LeaveReview) {

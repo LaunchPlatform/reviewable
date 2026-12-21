@@ -285,16 +285,7 @@ fn saved_verdict_with_failed_refresh_disables_resubmission() {
     state.details.as_mut().unwrap().review.pull_id = "pr".into();
     let ctx = egui::Context::default();
     let root = std::path::Path::new(".");
-    let wait = |state: &mut State| {
-        for _ in 0..200 {
-            state.poll_review(&ctx, &[]);
-            if state.worker.is_none() {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        panic!("review worker timed out");
-    };
+    let wait = |state: &mut State| wait_for_review(state, &ctx);
     state.handle(Event::SetVerdict(Verdict::Approve), &ctx, root);
     state.handle(Event::SubmitReview, &ctx, root);
     wait(&mut state);
@@ -1078,4 +1069,39 @@ fn review_link_includes_file_comments_and_counts_pending_replies_once() {
     assert_eq!(d.comment_index.submitted.len(), 1);
     assert_eq!(d.comment_index.submitted[0].0.line, 0);
     assert_eq!(d.comment_index.pending["reply"].file, 0);
+}
+
+#[test]
+fn independent_pending_edits_start_before_polling_and_duplicates_are_ignored() {
+    let mut batch = pending();
+    batch["comments"]["nodes"][0]["viewerCanUpdate"] = json!(true);
+    batch["comments"]["totalCount"] = json!(2);
+    batch["comments"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"c2","viewerCanUpdate":true,"path":"lib.rs","line":4,"body":"second"}));
+    let before = snapshot(&[batch]);
+    // Both writes fail preflight independently. No refresh can start a third request.
+    let (api, calls) = fixture(vec![snapshot(&[]), snapshot(&[]), snapshot(&[])]);
+    let mut state = State::sample();
+    state.repo = "org/main".into();
+    state.list[0].head = "old".into();
+    state.details.as_mut().unwrap().review = load(
+        &api,
+        &state.repo,
+        &before["data"]["repository"]["pullRequest"],
+        &AtomicBool::default(),
+        None,
+    )
+    .unwrap();
+    state.repositories = Some(Arc::new(api));
+    let ctx = egui::Context::default();
+    let root = std::path::Path::new(".");
+    for i in [0, 0, 1] {
+        state.handle(Event::EditPending(i, "revision".into()), &ctx, root);
+    }
+    state.handle(Event::Summary("keep typing".into()), &ctx, root);
+    wait_for_review(&mut state, &ctx);
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    assert_eq!(state.details.unwrap().review.summary, "keep typing");
 }

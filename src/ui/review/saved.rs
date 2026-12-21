@@ -30,7 +30,7 @@ fn author(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut Review
     let root = comment.reply_to.unwrap_or(index);
     if !state.threads.read_only
         && !state.threads.editors.contains_key(&root)
-        && state.threads.busy.is_none()
+        && !state.threads.busy.contains(&root)
         && state
             .draft
             .as_ref()
@@ -120,7 +120,7 @@ fn body(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut ReviewUi
         && editor.matches(comment)
     {
         let action = ui
-            .add_enabled_ui(state.threads.busy.is_none(), |ui| editor.show(ui))
+            .add_enabled_ui(!state.threads.busy.contains(&root), |ui| editor.show(ui))
             .inner;
         match action {
             Some(EditAction::Save) => state.threads.edit = Some((index, editor.text.clone())),
@@ -158,9 +158,7 @@ fn replies(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_
         ui.horizontal_wrapped(|ui| author(ui, i, reply, state));
         body(ui, i, reply, state);
     }
-    if let Some((i, error)) = &state.threads.error
-        && *i == index
-    {
+    if let Some(error) = state.threads.errors.get(&index) {
         ui.colored_label(ui.visuals().error_fg_color, error);
     }
     if !show_reply_input(index, c, state) {
@@ -185,7 +183,7 @@ fn replies(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_
                 super::edit(ui, state);
             } else {
                 let busy = state.draft.as_ref().is_some_and(ReviewDraft::has_text)
-                    || state.threads.busy.is_some();
+                    || state.threads.busy.contains(&index);
                 ui.add_enabled_ui(!busy, |ui| {
                     let mut body = String::new();
                     let (input, _) = thread::composer(
@@ -218,13 +216,12 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
     let Some(c) = state.comments.get(index) else {
         return;
     };
-    let action = if state.threads.busy == Some(index) {
+    let action = if state.threads.busy.contains(&index) {
         thread::Action::Busy
     } else if c.can_toggle
         && c.submitted
         && !state.threads.editors.contains_key(&index)
         && !state.threads.read_only
-        && state.threads.busy.is_none()
         && state
             .draft
             .as_ref()
@@ -239,11 +236,7 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
         resolved: c.resolved,
         action,
         show_replies: show_reply_input(index, c, state)
-            || state
-                .threads
-                .error
-                .as_ref()
-                .is_some_and(|(i, _)| *i == index)
+            || state.threads.errors.contains_key(&index)
             || state
                 .comments
                 .iter()

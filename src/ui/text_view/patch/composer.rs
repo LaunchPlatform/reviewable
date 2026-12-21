@@ -404,21 +404,34 @@ impl PatchState {
             .get(index)
     }
 
+    pub(in crate::ui) fn comment_root(
+        &self,
+        key: &(u64, String, String),
+        id: &str,
+    ) -> Option<usize> {
+        let book = self.books.get(key)?;
+        let &i = book.upstream.get(id)?;
+        Some(book.comments.get(i)?.reply_to.unwrap_or(i))
+    }
+
     pub(in crate::ui) fn thread_delivery(
         &mut self,
-        busy: Option<usize>,
-        error: Option<(usize, String)>,
+        key: &(u64, String, String),
+        index: usize,
+        busy: bool,
+        error: Option<String>,
     ) {
-        if let Some(book) = self
-            .active_book
-            .as_ref()
-            .and_then(|k| self.books.get_mut(k))
-        {
-            book.threads.busy = busy;
-            if let Some((index, _)) = error.as_ref() {
-                book.threads.collapsed.remove(index);
+        if let Some(book) = self.books.get_mut(key) {
+            if busy {
+                book.threads.busy.insert(index);
+            } else {
+                book.threads.busy.remove(&index);
             }
-            book.threads.error = error;
+            book.threads.errors.remove(&index);
+            if let Some(message) = error {
+                book.threads.collapsed.remove(&index);
+                book.threads.errors.insert(index, message);
+            }
         }
     }
 
@@ -438,20 +451,35 @@ impl PatchState {
     }
 
     pub(in crate::ui) fn delivery(&mut self, editor: u64, status: Option<crate::shell::Delivery>) {
-        let Some(book) = self
-            .active_book
-            .as_ref()
-            .and_then(|key| self.books.get_mut(key))
-        else {
-            return;
-        };
-        let Some(draft) = book.draft.as_mut().filter(|d| d.editor == editor) else {
-            return;
-        };
+        // A file switch can park the draft or clear the active document before
+        // GitHub replies. Editor IDs are unique across all comparisons.
+        for book in self.books.values_mut() {
+            if book.draft.as_ref().is_some_and(|d| d.editor == editor) {
+                Self::set_delivery_result(&mut book.draft, status);
+                return;
+            }
+            if let Some(path) = book
+                .parked
+                .values()
+                .find(|d| d.editor == editor)
+                .map(|d| d.path.clone())
+            {
+                let mut draft = book.parked.remove(&path);
+                Self::set_delivery_result(&mut draft, status);
+                if let Some(draft) = draft {
+                    book.parked.insert(path, draft);
+                }
+                return;
+            }
+        }
+    }
+
+    fn set_delivery_result(slot: &mut Option<ReviewDraft>, status: Option<crate::shell::Delivery>) {
+        let Some(draft) = slot.as_mut() else { return };
         if let Some(status) = status {
             draft.delivery = status;
         } else if draft.question.is_empty() {
-            book.draft = None;
+            *slot = None;
         } else {
             draft.body.clear();
             draft.mode = crate::shell::ComposerMode::Ask;
