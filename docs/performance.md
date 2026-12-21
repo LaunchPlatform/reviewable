@@ -47,15 +47,15 @@ Rust requests are deduplicated by source location. Lifting the old separate budg
 
 ### Full-coverage development sample
 
-One debug-profile sample per phase before integrating persistent Rust hover, on Linux with a four-CPU quota and Rust 1.99.1, using a clean Git fixture made from `b021e44`. The original implementation had both Rust query budgets lifted for this comparison. The revised run used four workers and automatic priming. Both indexed 228 files and 45,276 symbols, sent 26,677 definition queries and received 14,907 local links. The revised benchmark also copies the index when applying links to preserve the syntax snapshot as the app does.
+One debug-profile sample per phase on Linux with a four-CPU quota and Rust 1.99.1, using a clean Git fixture made from `b021e44`. The baseline was audited master `914facf` with the same benchmark harness and both Rust query budgets lifted. The revised run used four workers and automatic priming. Both indexed 228 files and 44,514 symbols, sent 26,808 definition queries, received 14,675 local links and applied 12,187 targets. The benchmark copies the index when applying links to preserve the syntax snapshot as the app does.
 
 | Phase | Elapsed before → after | CPU seconds before → after | Peak MiB before → after |
 | --- | ---: | ---: | ---: |
-| Cold open | 32.97 → 9.50 s | 32.86 → 27.88 | 306 → 359 |
-| Warm open | 10.61 → 3.71 s | 10.61 → 8.69 | 298 → 348 |
-| Warm open including Rust | 52.03 → 33.94 s | 52.60 → 68.34 | 3,760 → 4,199 |
+| Cold open | 32.17 → 12.81 s | 32.14 → 35.42 | 317 → 377 |
+| Warm open | 11.28 → 4.77 s | 11.29 → 10.26 | 309 → 369 |
+| Warm open including Rust | 54.55 → 35.45 s | 54.83 → 67.68 | 3,728 → 4,223 |
 
-The Rust run traded additional CPU time and memory for shorter elapsed time. The original capped version would query fewer locations. Measure release medians on the target machine before choosing overrides.
+The Rust run traded additional CPU time and memory for shorter elapsed time. Workspace loading rose from 3.01 to 11.97 seconds while querying fell from 39.05 to 17.42 seconds. Stock master queries fewer locations. Measure release medians on the target machine before choosing overrides.
 
 ## Comparing revisions
 
