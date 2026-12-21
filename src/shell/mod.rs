@@ -4,6 +4,7 @@
 //! Nothing here talks to a language model, a review host, or a browser.
 
 mod history;
+pub(crate) mod markdown;
 mod review;
 
 pub(crate) use history::DiffEndpoints;

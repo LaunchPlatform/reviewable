@@ -46,6 +46,8 @@ Repeat on Windows, macOS, and Linux with a test account. Start signed out, cance
 
 Existing installations must approve increased permissions. Reading PRs and individual commits requires **Pull requests** and **Contents** read access. The overview uses **Checks** and **Commit statuses** to display results. Posting comments, replies and reviews requires **Pull requests** write access. Confirmed merges and branch deletions require **Contents** write access and remain subject to the user's permissions and repository rules. Reviewable rechecks the target branch, draft status and head SHA before requesting a merge. It submits the reviewed head SHA so GitHub can reject a merge if the branch has advanced. See [GitHub App permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps).
 
+Inline comments and replies expand to fit their contents and scroll with the diff. Collapse a thread to hide the conversation. Saved comments render Markdown, including links, code blocks, task lists and tables. Inline reviews show image descriptions without downloading images. The editor shows Markdown source and scrolls independently while you type.
+
 ### Submitting a review
 
 In split view, **Original** uses the left file’s line numbers and **Current** uses the right file’s. Unified view uses the current file. A selection covering both deleted and unchanged lines stays on the original side. Reviewable translates a selection entirely within one unchanged patch segment to its corresponding current lines. After a failed line comment, you can select a new range in the same file without losing your text. Replies use the existing thread.

@@ -946,6 +946,9 @@ pub(super) fn inline_comments(pr: &Value) -> Vec<(String, crate::shell::ReviewCo
             {
                 comment.github_body = Some(std::mem::replace(&mut comment.body, a.text.to_owned()));
             }
+            comment.markdown = Some(Arc::new(crate::shell::markdown::Markdown::parse(
+                &comment.body,
+            )));
             comment.thread_id = string(&thread["id"]);
             comment.resolved = thread["isResolved"] == true;
             comment.can_toggle = thread[if comment.resolved {
@@ -2487,4 +2490,88 @@ fn file_counts_include_native_file_threads_and_all_replies() {
         comment_counts(&pr),
         std::collections::HashMap::from([("a".into(), 105), ("b".into(), 1)])
     );
+}
+
+#[test]
+fn inline_thread_renders_markdown_and_preserves_github_source() {
+    let source = "**Read** [the docs](https://example.org/guide)";
+    let reply = "Try this:\n\n```rust\nlet n = 1;\n```";
+    let pr = serde_json::json!({"reviewThreads":{"nodes":[
+        {"path":"lib.rs","line":1,"diffSide":"RIGHT","comments":{"nodes":[
+            {"id":"root","body":source},{"id":"reply","body":reply}
+        ]}}
+    ]}});
+    let comments = inline_comments(&pr)
+        .into_iter()
+        .map(|(_, c)| c)
+        .collect::<Vec<_>>();
+    assert_eq!(comments[0].body, source);
+    assert_eq!(comments[1].body, reply);
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let paint = |events| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let mut state = crate::ui::review::ReviewUi {
+                    threads: &mut crate::ui::review::Threads::default(),
+                    mapped: None,
+                    avatar: &|_| None,
+                    comments: &comments,
+                    draft: &mut None,
+                    edit_id: &mut None,
+                    draft_scroll: &mut false,
+                    draft_focus: &mut false,
+                };
+                crate::ui::review::paint_inline_block(
+                    ui,
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600., 450.)),
+                    0,
+                    &mut state,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        out
+    };
+    let out = paint(vec![]);
+    let texts = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        texts.iter().any(|t| t.galley.text().trim() == "Read"),
+        "raw Markdown in root"
+    );
+    assert!(
+        texts.iter().any(|t| t.galley.text().trim() == "let n = 1;"
+            && t.galley.job.sections[0].format.font_id.family == egui::FontFamily::Monospace),
+        "reply code must be monospaced"
+    );
+    let link = texts
+        .iter()
+        .find(|t| t.galley.text() == "the docs")
+        .expect("link label");
+    let pos = link.pos
+        + link.galley.rows[0]
+            .rect_without_leading_space()
+            .center()
+            .to_vec2();
+    paint(vec![egui::Event::PointerMoved(pos)]);
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: egui::Modifiers::NONE,
+    };
+    paint(vec![button(true)]);
+    let click = paint(vec![button(false)]);
+    assert!(click.platform_output.commands.iter().any(|cmd| matches!(cmd, egui::OutputCommand::OpenUrl(link) if link.url == "https://example.org/guide")));
 }

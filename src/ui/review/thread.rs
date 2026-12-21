@@ -48,6 +48,7 @@ pub(in crate::ui) fn collapse_button(ui: &mut Ui, collapsed: &mut bool) {
 
 pub(in crate::ui) enum Part {
     Header,
+    Body,
     Replies,
 }
 
@@ -78,7 +79,6 @@ pub(super) fn annotation(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
 pub(in crate::ui) fn show(
     ui: &mut Ui,
     controls: &mut Controls,
-    body: &str,
     mut content: impl FnMut(&mut Ui, Part),
 ) -> bool {
     let mut toggle = false;
@@ -124,7 +124,7 @@ pub(in crate::ui) fn show(
             ui.with_layout(Layout::right_to_left(Align::Center), actions);
         });
         if !controls.collapsed {
-            ui.label(body);
+            content(ui, Part::Body);
             ui.indent("thread", |ui| content(ui, Part::Replies));
         }
     });

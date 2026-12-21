@@ -97,10 +97,13 @@ impl Thread {
             resolved: self.resolved,
             action: thread::Action::Available,
         };
-        let toggle = thread::show(ui, &mut controls, self.body, |ui, part| match part {
+        let toggle = thread::show(ui, &mut controls, |ui, part| match part {
             Part::Header => {
                 view.header(ui, self.provider, self.target, self.target.line);
                 self.author.show(ui);
+            }
+            Part::Body => {
+                ui.label(self.body);
             }
             Part::Replies => {
                 for (author, body) in self.replies {

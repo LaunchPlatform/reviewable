@@ -89,6 +89,14 @@ fn header(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>
     author(ui, index, c, state);
 }
 
+fn body(ui: &mut Ui, comment: &ReviewComment) {
+    if let Some(markdown) = &comment.markdown {
+        markdown.show_body(ui);
+    } else {
+        ui.label(&comment.body);
+    }
+}
+
 fn replies(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>) {
     for (i, reply) in state
         .comments
@@ -97,7 +105,7 @@ fn replies(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_
         .filter(|(_, r)| r.reply_to == Some(index) && r.path == c.path)
     {
         ui.horizontal_wrapped(|ui| author(ui, i, reply, state));
-        ui.label(&reply.body);
+        body(ui, reply);
     }
     if let Some((i, error)) = &state.threads.error
         && *i == index
@@ -177,8 +185,9 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
         resolved: c.resolved,
         action,
     };
-    let toggle = thread::show(ui, &mut controls, &c.body, |ui, part| match part {
+    let toggle = thread::show(ui, &mut controls, |ui, part| match part {
         thread::Part::Header => header(ui, index, c, state),
+        thread::Part::Body => body(ui, c),
         thread::Part::Replies => replies(ui, index, c, state),
     });
     if controls.collapsed {

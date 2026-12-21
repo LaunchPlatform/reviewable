@@ -1473,6 +1473,9 @@ struct CodeState {
     copy_menu: bool,
     menu_ident: Option<MenuIdent>,
     menu_pick: Option<MenuPick>,
+    review_heights: std::collections::HashMap<u64, f32>,
+    /// A minimap jump can start before the destination has been measured.
+    measuring_jump: Option<u64>,
     viewer_layout: Option<CachedViewerLayout>,
     alternate_layout: Option<CachedViewerLayout>,
     minimap: DocumentMinimap,

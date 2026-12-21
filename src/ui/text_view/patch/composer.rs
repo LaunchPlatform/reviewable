@@ -266,6 +266,7 @@ impl PatchState {
         for &index in book.upstream.values() {
             book.comments[index].path.clear();
             book.comments[index].body.clear();
+            book.comments[index].markdown = None;
         }
         for (id, mut comment) in incoming {
             comment.reply_to = comment.reply_to.and_then(|i| positions.get(i).copied());

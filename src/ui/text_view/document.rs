@@ -15,12 +15,34 @@ pub(super) fn review_layout(
     lines: super::wrap::WrapLines<'_>,
     env: &mut PaintEnv<'_>,
 ) -> std::sync::Arc<crate::ui::viewer::ViewerLayout> {
-    let attachments = crate::ui::review::inline_attachments(
+    if env
+        .code
+        .viewer_layout
+        .as_ref()
+        .is_none_or(|cached| cached.key.center_id != center_id)
+    {
+        env.code.review_heights.clear();
+        env.code.measuring_jump = None;
+    }
+    if let Some(target) = env.code.pending_minimap_scroll {
+        env.code.measuring_jump = match target {
+            crate::ui::PendingMinimapScroll::Comment(key)
+                if !env.code.review_heights.contains_key(&key) =>
+            {
+                Some(key)
+            }
+            _ => None,
+        };
+    }
+    let mut attachments = crate::ui::review::inline_attachments(
         path,
         env.review.comments,
         env.review.draft.as_ref(),
         env.review.threads,
     );
+    for block in &mut attachments {
+        block.measured_height_bits = env.code.review_heights.get(&block.key).map(|h| h.to_bits());
+    }
     let wrap_key = env.wrap.key();
     let key = crate::ui::ViewerLayoutKey {
         center_id,
@@ -94,7 +116,11 @@ pub(super) fn draft_target(
         .and_then(|d| d.reply_to)
         .and_then(|i| layout.strip_for_key(u64::try_from(i).ok()?))
         .or_else(|| layout.strip_for_key(crate::ui::viewer::DRAFT_KEY))
-        .map(|strip| (strip.y, strip.height));
+        .map(|strip| {
+            // The active reply editor sits at the bottom of a long thread.
+            let height = strip.height.min(180.);
+            (strip.y + strip.height - height, height)
+        });
     if found.is_some() {
         *env.review.draft_scroll = false;
     }
@@ -137,7 +163,19 @@ pub(super) fn paint_block_strip(
         env.split_ratio,
         env.split_reveal,
     );
-    crate::ui::review::paint_inline_block(ui, visual, key, &mut env.review);
+    let height = crate::ui::review::paint_inline_block(ui, visual, key, &mut env.review);
+    let resized = (height - visual.height()).abs() >= 1.;
+    if env.code.measuring_jump == Some(key) {
+        env.code.measuring_jump = None;
+        if resized {
+            env.code.pending_minimap_scroll = Some(crate::ui::PendingMinimapScroll::Comment(key));
+        }
+    }
+    if resized {
+        let inset = rect.height() - visual.height();
+        env.code.review_heights.insert(key, height + inset);
+        ui.ctx().request_discard("inline review changed height");
+    }
 }
 
 fn block_rect(

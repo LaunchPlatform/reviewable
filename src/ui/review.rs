@@ -96,6 +96,7 @@ pub(super) fn inline_attachments(
             collapsed: threads.collapsed.contains(&index),
             reply_box: !comment.resolved && !threads.read_only,
             editing: draft.is_some_and(|d| d.path == path && d.reply_to == Some(index)),
+            measured_height_bits: None,
             body_lines: comment_text_rows(&comment.body)
                 + replies.get(&index).copied().unwrap_or_default(),
         });
@@ -119,6 +120,7 @@ pub(super) fn inline_attachments(
             collapsed: false,
             reply_box: false,
             editing: true,
+            measured_height_bits: None,
             body_lines: 0,
         });
     }
@@ -284,38 +286,35 @@ pub(super) fn paint_inline_block(
     rect: egui::Rect,
     key: u64,
     state: &mut ReviewUi<'_>,
-) {
+) -> f32 {
     if rect.width() < 10. || rect.height() < 10. {
-        return;
+        return rect.height();
     }
-    ui.scope_builder(
+    // The document already reserved this strip. A separate child lets the
+    // thread report its natural height without advancing the code cursor.
+    let mut child = ui.new_child(
         egui::UiBuilder::new()
             .id_salt(("review", key))
             .max_rect(rect),
-        |ui| {
-            ui.set_clip_rect(rect.intersect(ui.clip_rect()));
-            egui::ScrollArea::vertical()
-                .max_height(rect.height())
-                .show(ui, |ui| {
-                    if key == DRAFT_KEY {
-                        if let Some(draft) = state
-                            .draft
-                            .as_ref()
-                            .filter(|d| d.delivery == Delivery::Sending)
-                        {
-                            thread::annotation(ui, |ui| saved::sending(ui, draft, state));
-                        } else {
-                            thread::card(ui).show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                edit(ui, state);
-                            });
-                        }
-                    } else if let Ok(index) = usize::try_from(key) {
-                        saved::show(ui, index, state);
-                    }
-                });
-        },
     );
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    if key == DRAFT_KEY {
+        if let Some(draft) = state
+            .draft
+            .as_ref()
+            .filter(|d| d.delivery == Delivery::Sending)
+        {
+            thread::annotation(&mut child, |ui| saved::sending(ui, draft, state));
+        } else {
+            thread::card(&child).show(&mut child, |ui| {
+                ui.set_width(ui.available_width());
+                edit(ui, state);
+            });
+        }
+    } else if let Ok(index) = usize::try_from(key) {
+        saved::show(&mut child, index, state);
+    }
+    child.min_rect().height().ceil()
 }
 
 fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
