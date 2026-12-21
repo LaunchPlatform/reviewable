@@ -3924,3 +3924,38 @@ fn caller() {
         assert_eq!(hit.best.address, row.address);
     }
 }
+
+#[test]
+fn bare_rust_calls_inside_an_impl_do_not_recurse_into_the_method() {
+    // The method and the helper have the same name. Only a qualified call
+    // can refer back to the method.
+    let code = "fn dependency() {}
+struct Sources;
+impl Sources {
+    fn dependency(&self) {
+        dependency();
+    }
+    fn run(&self) { self.dependency(); }
+}";
+    let temp = TempDir::with_files("method-helper", &[("src/lib.rs", code)]);
+    let index = index_repo(&temp);
+    let helper = function_named(&index, "dependency", "src/lib.rs", None);
+    let method = function_named(&index, "dependency", "src/lib.rs", Some("Sources"));
+    let refs = index.references_for_address(&helper.address).unwrap();
+    assert_eq!(
+        refs.sites.iter().map(|site| site.line).collect::<Vec<_>>(),
+        [5]
+    );
+    let refs = index.references_for_address(&method.address).unwrap();
+    assert_eq!(
+        refs.sites.iter().map(|site| site.line).collect::<Vec<_>>(),
+        [7]
+    );
+    let path = index.call_path_for(&method.address);
+    assert_eq!(path.callees.len(), 1);
+    assert_eq!(path.callees[0].address, helper.address);
+    let hit = index
+        .resolve_at_byte("dependency", "src/lib.rs", 5, 8)
+        .unwrap();
+    assert_eq!(hit.best.address, helper.address);
+}
