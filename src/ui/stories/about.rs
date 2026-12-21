@@ -25,7 +25,16 @@ pub(super) fn stories() -> Vec<Story> {
             })
         }),
         story("Status bar version", || {
-            Box::new(StatusBarFixture { open: false })
+            Box::new(StatusBarFixture {
+                open: false,
+                preview: None,
+            })
+        }),
+        story("Preview build", || {
+            Box::new(StatusBarFixture {
+                open: false,
+                preview: Some("PR #123 · feature · abc1234"),
+            })
         }),
     ]
 }
@@ -58,6 +67,7 @@ impl StoryState for DialogFixture {
 
 struct StatusBarFixture {
     open: bool,
+    preview: Option<&'static str>,
 }
 
 impl StoryState for StatusBarFixture {
@@ -73,7 +83,7 @@ impl StoryState for StatusBarFixture {
                 },
                 |ui| {
                     if let Some(VersionBadgeEvent::Clicked) =
-                        crate::ui::about::show_version_button(ui, props.version)
+                        crate::ui::about::show_version_button(ui, props.version, self.preview)
                     {
                         self.open = !self.open;
                     }

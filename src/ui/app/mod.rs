@@ -105,6 +105,9 @@ impl super::ReviewApp {
             let _ = repaint_lock.set(ctx);
         }
         let mut app = Self {
+            preview: std::env::var("REVIEWABLE_PREVIEW")
+                .ok()
+                .filter(|label| !label.trim().is_empty() && !label.contains(char::is_control)),
             path_input,
             session: None,
             error: None,
@@ -488,7 +491,7 @@ impl super::ReviewApp {
                 cmd
             },
             |ui| {
-                if let Some(cmd) = events::version_badge(ui) {
+                if let Some(cmd) = events::version_badge(ui, self.preview.as_deref()) {
                     right_cmds.push(cmd);
                 }
                 if let Some(cmd) = events::github_badge(ui, &self.github.view) {
@@ -1816,7 +1819,7 @@ impl super::ReviewApp {
         self.finish_frame_interactions(ui, hit.as_ref(), open_path.as_deref(), &mut cmds);
         if zen_fullscreen {
             let anchor = self.zen_fullscreen_anchor(area);
-            let chip = Self::paint_zen_fullscreen_chip(ui, anchor, &mut cmds);
+            let chip = self.paint_zen_fullscreen_chip(ui, anchor, &mut cmds);
             if let Some(progress) = self.active_background_progress() {
                 let above = Self::anchor_above_chip(anchor, chip);
                 events::overlay_progress(ui, above, &progress, &mut cmds);
@@ -2491,6 +2494,20 @@ mod status_bar_about_tests {
         assert!(texts.iter().any(|(t, r)| t == &logo
             && r.right() <= handle.left()
             && (r.center().y - handle.center().y).abs() < 5.));
+    }
+
+    #[test]
+    fn preview_identity_stays_visible_when_the_status_message_is_long() {
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        app.preview = Some("PR #123 · feature · abc1234".to_owned());
+        app.error = Some("Repository error: ".repeat(12));
+        let texts = run_frame(&ctx, &mut app, 0.0, Vec::new());
+        let (_, rect) = texts
+            .iter()
+            .find(|(text, _)| text == "PREVIEW  PR #123 · feature · abc1234")
+            .expect("the preview replaces the ordinary version badge");
+        assert!(rect.left() >= 0.0 && rect.right() <= WIDTH);
     }
 
     #[test]
@@ -5026,6 +5043,7 @@ mod worker_progress_and_repaint_tests {
     #[test]
     fn zen_fullscreen_shows_floating_progress_overlay_without_shifting_viewport() {
         let (_dir, mut app) = app_with_file_session("ui-zen-fs-overlay");
+        app.preview = Some("PR #123 · abc12345".to_owned());
         app.progress_show_delay = Duration::ZERO;
         app.nav_mode = NavMode::Zen;
         app.zen_fullscreen = ZenFullscreen::Active;
@@ -5075,6 +5093,11 @@ mod worker_progress_and_repaint_tests {
             .find(|(text, _)| text == "Cancel")
             .map(|(_, rect)| *rect)
             .expect("Zen Fullscreen analysis overlay must expose Cancel");
+        let (_, badge) = overlay_items
+            .iter()
+            .find(|(text, _)| text == "PREVIEW  PR #123 · abc12345")
+            .expect("Zen Fullscreen keeps the preview visible");
+        assert!(badge.top() > cancel_rect.bottom());
 
         // Clicking Cancel in the floating overlay aborts analysis and keeps viewport steady.
         let click_events = vec![

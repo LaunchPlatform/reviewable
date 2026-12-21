@@ -103,9 +103,46 @@ incremental compilation and debug assertions, but skips debug symbols to reduce
 compile and link time on Windows. Use `cargo run --bin reviewable -- .` when you need
 debugger support or detailed backtraces.
 
-The app embeds the Git revision for diagnostics, so even a docs-only pull can
-trigger a rebuild. Cargo's `Finished` line shows how long the build took.
+On x64 Windows MSVC, the alias uses Rust's bundled LLD linker. Switching
+linkers can rebuild dependencies once. Close the previous fast build before
+rebuilding on Windows so Cargo can replace the executable.
+
+The alias reports `local` in diagnostics so a Git revision change alone
+doesn't rebuild the app. For a revision-stamped build with the default
+linker, use `cargo run --profile fast --bin reviewable -- .` instead.
+Cargo's `Finished` line shows how long the build took.
 The time from `Running` until the window appears is launch time.
+
+### Preview a trusted GitHub branch or pull request on Windows
+
+From the root of a Reviewable checkout, use 64-bit Python 3.11+ with Tk
+and `psutil` available in isolated mode. Install once per checkout and
+repeat the install after updating the launcher.
+
+```powershell
+python -I scripts/preview.py --install
+.\preview 123
+.\preview new-awesome-feature
+.\preview
+```
+
+Only preview code you trust. Cargo can execute code from the target during
+the build. Close the previous preview first. The command fetches the PR head
+or remote branch from `github.com` (or `origin` if absent), stashes staged,
+unstaged and untracked changes, then checks out the commit detached and
+runs the fast build. Ignored caches and local branch tips stay in place.
+Without arguments it follows the current branch's configured upstream,
+falls back to the same branch name, or refreshes the last detached preview.
+To recover edits, switch back to the original branch and use
+the printed `git stash apply --index` command.
+
+An amber PREVIEW badge at the bottom right identifies the target and short
+commit ID. PRs include a branch name when an authenticated GitHub CLI
+confirms it for the fetched commit. Older builds get a click-through
+Windows overlay. The installer
+keeps `preview.cmd` and `.reviewable-preview.py` local via Git's info/exclude
+so they survive switching branches. Run `python -I scripts/test_preview.py`
+to test switching against a disposable local remote.
 
 ## Linux, macOS, or WSL with devenv
 
