@@ -40,6 +40,7 @@ mod tab_bar;
 mod tabs;
 mod text_view;
 mod trust;
+mod type_hover;
 mod viewer;
 mod worker;
 
@@ -1452,6 +1453,7 @@ enum PendingMinimapScroll {
 
 #[derive(Default)]
 struct CodeState {
+    type_hover: Option<type_hover::Pending>,
     split_divider: Option<egui::Rect>,
     split_track: Option<egui::Rect>,
     divider_drag: bool,

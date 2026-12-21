@@ -89,6 +89,7 @@ pub(in crate::ui) fn minimap(
 pub(in crate::ui) fn hover_toolbar(
     ui: &egui::Ui,
     hover: Option<&Hover>,
+    signature: Option<&str>,
     cmds: &mut Vec<Cmd>,
 ) -> Option<egui::Rect> {
     let hover = hover?;
@@ -97,7 +98,7 @@ pub(in crate::ui) fn hover_toolbar(
         previous: hover.bar,
         offer: hover.offer,
     };
-    let report = crate::ui::hover_toolbar::show(ui, &props);
+    let report = crate::ui::hover_toolbar::show(ui, &props, signature);
     match report.event {
         Some(HoverToolbarEvent::CallPath) => cmds.push(Cmd::CallPath {
             name: hover.name.clone(),

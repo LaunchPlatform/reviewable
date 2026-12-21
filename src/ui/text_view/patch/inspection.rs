@@ -98,7 +98,6 @@ impl PatchState {
     ) {
         let actions = &mut self.interactions;
         app::place_hover(&self.code, &mut actions.hover, Some(path));
-        let pointer = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
         let drag = if self.code.selection.as_ref().is_some_and(|s| s.dragging) {
             DragState::Dragging
         } else {
@@ -118,9 +117,9 @@ impl PatchState {
         });
         app::update_hover_toolbar(
             ui,
-            &self.code,
+            &mut self.code,
             &mut actions.hover,
-            pointer,
+            Some(&self.reviewed.current),
             hover_hit,
             drag,
             cmds,

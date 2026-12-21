@@ -645,9 +645,9 @@ pub(super) fn toolbar_offers(
 
 pub(super) fn update_hover_toolbar(
     ui: &egui::Ui,
-    code: &CodeState,
+    code: &mut CodeState,
     current: &mut Option<super::Hover>,
-    pointer: Option<egui::Pos2>,
+    index: Option<&crate::symbols::SymbolIndex>,
     hover_hit: Option<super::text_view::HoverHit>,
     drag: super::text_view::DragState,
     cmds: &mut Vec<Cmd>,
@@ -657,18 +657,21 @@ pub(super) fn update_hover_toolbar(
     // the toolbar only once the pane has settled. A binding offers References.
     // The hover still stays while the pointer is on that name, so its other
     // occurrences stay marked.
+    let pointer = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
     let scroll = if code.frame.scrolled {
         super::text_view::ScrollActivity::Scrolled
     } else {
         super::text_view::ScrollActivity::Steady
     };
     *current = super::text_view::settle_hover(current.take(), pointer, hover_hit, drag, scroll);
+    let signature =
+        super::type_hover::update(&mut code.type_hover, ui.ctx(), index, current.as_ref());
     let toolbar = if matches!(drag, super::text_view::DragState::Dragging)
-        || current.as_ref().is_some_and(|hover| hover.offer.is_empty())
+        || (signature.is_none() && current.as_ref().is_some_and(|hover| hover.offer.is_empty()))
     {
         None
     } else {
-        events::hover_toolbar(ui, current.as_ref(), cmds)
+        events::hover_toolbar(ui, current.as_ref(), signature, cmds)
     };
     *current = super::text_view::finish_hover(current.take(), pointer, toolbar, scroll);
     if let Some(hover) = current.as_ref() {
@@ -1443,9 +1446,6 @@ impl super::ReviewApp {
             .selection
             .as_ref()
             .is_some_and(|selection| selection.dragging);
-        let pointer = ui
-            .ctx()
-            .input(|input| input.pointer.interact_pos().or(input.pointer.hover_pos()));
         if let Some(hit) = hit {
             if hit.jump || hit.new_tab {
                 let from_diff = self
@@ -1481,9 +1481,11 @@ impl super::ReviewApp {
         let hover_hit = hit.map(|hit| self.hover_hit_for(hit));
         update_hover_toolbar(
             ui,
-            &self.code,
+            &mut self.code,
             &mut self.hover,
-            pointer,
+            self.session
+                .as_ref()
+                .and_then(|s| s.index_for(super::explain::ExplainPane::Current)),
             hover_hit,
             drag,
             cmds,

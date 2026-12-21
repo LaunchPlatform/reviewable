@@ -139,12 +139,13 @@ fn analyze(
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let outcome = match provider.kind {
+        let (outcome, hover) = match provider.kind {
             AnalyzerKind::Rust => match rust_snapshot(sources, cancel) {
                 Ok(dir) => provider.run(dir.path(), None, cancel, |_| {}),
-                Err(err) => {
-                    AnalysisOutcome::Failed(format!("Could not prepare the PR sources. {err}"))
-                }
+                Err(err) => (
+                    AnalysisOutcome::Failed(format!("Could not prepare the PR sources. {err}")),
+                    None,
+                ),
             },
             // Swift package evaluation can run plugins. Use only the trusted local
             // project and retain the provider's revision and checkout checks.
@@ -153,7 +154,10 @@ fn analyze(
         match outcome {
             AnalysisOutcome::Cancelled => break,
             AnalysisOutcome::Failed(message) => failure = Some(message),
-            AnalysisOutcome::Ready(links) if !links.is_empty() => {
+            AnalysisOutcome::Ready(links) if !links.is_empty() || hover.is_some() => {
+                if provider.kind == AnalyzerKind::Rust {
+                    Arc::make_mut(&mut index).rust_hover = hover;
+                }
                 Arc::make_mut(&mut index).replace_semantic_cancellable(
                     provider.kind,
                     links,
@@ -325,7 +329,8 @@ mod tests {
     #[test]
     #[ignore = "requires a local rust-analyzer component"]
     fn rust_analyzer_resolves_the_pr_without_a_matching_checkout() {
-        let files = sources();
+        let mut files = sources();
+        files.insert("src/lib.rs".into(), "mod other;\npub fn caller() { other::make().helper(); }\nfn local() { let number = 42u32; }\n".into());
         let cancel = AtomicBool::default();
         let oid = "a".repeat(40);
         let index = Arc::new(SymbolIndex::reviewed_tree(
@@ -338,6 +343,17 @@ mod tests {
         let local = tempfile::tempdir().unwrap();
         let resolved = analyze(Arc::clone(&index), &files, local.path(), &oid, &cancel).unwrap();
         assert!(resolved.has_semantic(AnalyzerKind::Rust));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ticket = resolved
+            .rust_hover
+            .as_ref()
+            .unwrap()
+            .request("src/lib.rs", 2, 17, move || {
+                let _ = tx.send(());
+            })
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(ticket.text(), Some("let number: u32"));
         let helper = resolved.symbol_at("src/other.rs", 2, "helper").unwrap();
         assert!(helper.address.contains(&oid));
         let path = resolved.call_path_for(&helper.address);

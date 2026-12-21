@@ -38,7 +38,11 @@ pub(in crate::ui) struct HoverToolbarReport {
     pub event: Option<HoverToolbarEvent>,
 }
 
-pub(in crate::ui) fn show(ui: &egui::Ui, props: &HoverToolbarProps) -> HoverToolbarReport {
+pub(in crate::ui) fn show(
+    ui: &egui::Ui,
+    props: &HoverToolbarProps,
+    signature: Option<&str>,
+) -> HoverToolbarReport {
     let ctx = ui.ctx();
     let pointer = ctx.input(|input| input.pointer.hover_pos());
     let (pos, pivot) = toolbar_pose(props.token, ctx.viewport_rect(), props.previous, pointer);
@@ -51,17 +55,43 @@ pub(in crate::ui) fn show(ui: &egui::Ui, props: &HoverToolbarProps) -> HoverTool
         .interactable(true)
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if props.offer.calls && ui.button("Call path to here").clicked() {
-                        event = Some(HoverToolbarEvent::CallPath);
+                // Grow away from the token so a late result cannot displace a button.
+                let above = props
+                    .previous
+                    .map_or(pivot == egui::Align2::LEFT_BOTTOM, |bar| {
+                        bar.bottom() <= props.token.top()
+                    });
+                let type_row = |ui: &mut egui::Ui| {
+                    if let Some(text) = signature {
+                        let width = (ctx.viewport_rect().width() - 32.0).clamp(80.0, 480.0);
+                        ui.scope(|ui| {
+                            ui.set_max_width(width);
+                            let code = egui::RichText::new(text)
+                                .monospace()
+                                .color(ui.visuals().strong_text_color());
+                            ui.add(egui::Label::new(code).truncate());
+                        });
                     }
-                    if props.offer.references && ui.button("References").clicked() {
-                        event = Some(HoverToolbarEvent::References);
-                    }
-                    if props.offer.definition && ui.button("Definition").clicked() {
-                        event = Some(HoverToolbarEvent::Definition);
-                    }
-                });
+                };
+                if above {
+                    type_row(ui);
+                }
+                if !props.offer.is_empty() {
+                    ui.horizontal(|ui| {
+                        if props.offer.calls && ui.button("Call path to here").clicked() {
+                            event = Some(HoverToolbarEvent::CallPath);
+                        }
+                        if props.offer.references && ui.button("References").clicked() {
+                            event = Some(HoverToolbarEvent::References);
+                        }
+                        if props.offer.definition && ui.button("Definition").clicked() {
+                            event = Some(HoverToolbarEvent::Definition);
+                        }
+                    });
+                }
+                if !above {
+                    type_row(ui);
+                }
             });
         });
     HoverToolbarReport {
@@ -130,10 +160,28 @@ mod tests {
         };
         let mut report = None;
         let output = ctx.run_ui(input, |ui| {
-            report = Some(super::show(ui, props));
+            report = Some(super::show(ui, props, None));
         });
         output.drop_without_applying_deltas();
         report.expect("painted")
+    }
+
+    #[test]
+    fn type_is_visible_without_navigation_actions() {
+        let ctx = egui::Context::default();
+        let props = HoverToolbarProps {
+            token: egui::Rect::from_min_size(egui::pos2(110.0, 150.0), egui::vec2(40.0, 16.0)),
+            previous: None,
+            offer: super::ToolbarOffer::default(),
+        };
+        for _ in 0..3 {
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let report = super::show(ui, &props, Some("let item: i32"));
+                assert!(report.rect.width() > 60.0);
+                assert!(report.event.is_none());
+            });
+            out.drop_without_applying_deltas();
+        }
     }
 
     #[test]

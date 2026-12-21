@@ -1517,7 +1517,7 @@ fn run_wheel_frame(
         app.begin_frame_selection(ui.ctx());
         paint_open_file(app, ui);
         if let Some(props) = toolbar {
-            painted = Some(crate::ui::hover_toolbar::show(ui, &props).rect);
+            painted = Some(crate::ui::hover_toolbar::show(ui, &props, None).rect);
         }
         app.finish_frame_selection(ui.ctx());
     });

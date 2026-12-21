@@ -12,6 +12,11 @@ pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
             group: GROUP,
+            name: "Rust type on hover",
+            make: || Box::new(Fixture::new(Placement::Typed)),
+        },
+        Story {
+            group: GROUP,
             name: "Above the name",
             make: || Box::new(Fixture::new(Placement::Inline)),
         },
@@ -31,6 +36,7 @@ pub(super) fn stories() -> Vec<Story> {
 #[derive(Clone, Copy)]
 enum Placement {
     Inline,
+    Typed,
     /// Paint the name at the very top of the window, so the bar flips below it.
     TopEdge,
 }
@@ -112,7 +118,12 @@ impl StoryState for Fixture {
             previous: self.previous,
             offer: self.offer,
         };
-        let report = crate::ui::hover_toolbar::show(ui, &props);
+        let report = crate::ui::hover_toolbar::show(
+            ui,
+            &props,
+            matches!(self.placement, Placement::Typed)
+                .then_some("fn render(frame: &Frame) -> usize"),
+        );
         if report.event == Some(HoverToolbarEvent::CallPath) {
             self.clicks += 1;
         }

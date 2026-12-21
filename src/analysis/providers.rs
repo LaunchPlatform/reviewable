@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
@@ -117,14 +118,16 @@ impl Provider {
         oid: Option<&str>,
         cancel: &AtomicBool,
         report: impl FnMut(AnalysisProgress),
-    ) -> AnalysisOutcome {
-        self.checked(root, oid, cancel, || match self.kind {
+    ) -> (AnalysisOutcome, Option<Arc<super::hover::Client>>) {
+        let mut connection = None;
+        let outcome = self.checked(root, oid, cancel, || match self.kind {
             AnalyzerKind::Rust => super::index_with_rust_analyzer_with_progress(
                 root,
                 &self.files,
                 &self.queries,
                 cancel,
                 report,
+                |conn| connection = Some(conn),
             ),
             AnalyzerKind::Swift => crate::sourcekit::index_with_sourcekit_with_progress(
                 root,
@@ -133,7 +136,13 @@ impl Provider {
                 cancel,
                 report,
             ),
-        })
+        });
+        let hover = connection
+            .filter(|_| matches!(outcome, AnalysisOutcome::Ready(_)))
+            .and_then(|conn| {
+                super::hover::start(conn, super::analyzer_root(root), &self.files, &self.queries)
+            });
+        (outcome, hover)
     }
 
     fn checked(

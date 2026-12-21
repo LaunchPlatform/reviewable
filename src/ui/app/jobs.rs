@@ -415,7 +415,7 @@ fn run_trusted_analysis(
     let providers = crate::analysis::providers::Provider::available(&index, swift_build);
     let cumulative = std::sync::Mutex::new(index);
     let run = |provider: &crate::analysis::providers::Provider| {
-        let outcome = provider.run(root, oid, cancel, |progress| {
+        let (outcome, hover) = provider.run(root, oid, cancel, |progress| {
             let _ = tx.send(AnalysisUpdate::Progress(progress));
             wake_ui(notify);
         });
@@ -435,9 +435,12 @@ fn run_trusted_analysis(
         };
         let index: &mut Arc<crate::symbols::SymbolIndex> = &mut guard;
         if cancel.load(Ordering::Relaxed)
-            || (links.is_empty() && !index.has_semantic(provider.kind))
+            || (links.is_empty() && hover.is_none() && !index.has_semantic(provider.kind))
         {
             return note;
+        }
+        if provider.kind == crate::analysis::AnalyzerKind::Rust {
+            Arc::make_mut(index).rust_hover = hover;
         }
         Arc::make_mut(index).replace_semantic_cancellable(provider.kind, links, cancel);
         if cancel.load(Ordering::Relaxed) {
