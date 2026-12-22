@@ -473,6 +473,9 @@ fn parse_hunk_start(value: &str) -> Option<u32> {
 pub(crate) struct HunkMark {
     pub(crate) label: String,
     pub(crate) line: u32,
+    /// Inclusive source lines, excluding context and empty-side display anchors.
+    pub(crate) removed: Option<(u32, u32)>,
+    pub(crate) added: Option<(u32, u32)>,
     /// Address of this hunk in the view that owns the diff. Empty until the
     /// window knows the commit. The form is `reviewable://…#L<line>`.
     /// Scrolling uses [`HunkMark::unified_row`] or [`HunkMark::split_row`].
@@ -676,6 +679,8 @@ impl HunkBuild {
                 label: self.pending_label.take().unwrap_or_default(),
                 line,
                 address: String::new(),
+                removed: None,
+                added: None,
                 unified_row,
                 unified_end_row: unified_row,
                 split_row,
@@ -717,6 +722,7 @@ impl HunkBuild {
                     region.unified_start = start;
                     region.unified_len = end - start;
                 }
+                region.mark.added = region.split_right_line.zip(line.new_no);
                 region.added_lines += 1;
                 extend_span(
                     &mut region.split_right_start,
@@ -728,6 +734,7 @@ impl HunkBuild {
                 if region.removed_lines == 0 {
                     region.split_left_line = line.old_no;
                 }
+                region.mark.removed = region.split_left_line.zip(line.old_no);
                 region.removed_lines += 1;
                 extend_span(
                     &mut region.split_left_start,

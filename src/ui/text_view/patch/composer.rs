@@ -186,7 +186,14 @@ impl Book {
         if let Some(action) = compose.take()
             && let Some((side, anchor, head)) = visual
         {
-            self.select(Some(GutterDrag { anchor, head, side }), source, mode, zen);
+            // A split pane may still be painted while closing. Use the
+            // keyboard's target layout for source coordinates.
+            let target = if nav.file_view().is_split() {
+                DiffMode::Split
+            } else {
+                DiffMode::Unified
+            };
+            self.select(Some(GutterDrag { anchor, head, side }), source, target, zen);
             if let Some(draft) = &mut self.draft {
                 draft.mode = action;
                 self.flags.draft_focus = action != crate::shell::ComposerMode::Idle;
@@ -546,16 +553,33 @@ impl PatchState {
         book.start_visual();
     }
 
+    pub(in crate::ui) fn draft_for_path(&self, path: &str) -> Option<&ReviewDraft> {
+        let book = self.books.get(self.active_book.as_ref()?)?;
+        book.draft
+            .as_ref()
+            .filter(|d| d.path == path)
+            .or_else(|| book.parked.get(path))
+    }
+
     pub(in crate::ui) fn zen_composer_mode(&self) -> Option<crate::shell::ComposerMode> {
         let draft = self.books.get(self.active_book.as_ref()?)?.draft.as_ref()?;
         (draft.source == crate::shell::DraftSource::Zen).then_some(draft.mode)
     }
 
     pub(in crate::ui) fn annotation_key(&mut self, key: crate::ui::nav::NavKey) -> bool {
-        self.active_book
+        use crate::ui::nav::{NavKey, NavLevel};
+        let Some(book) = self
+            .active_book
             .as_ref()
             .and_then(|id| self.books.get_mut(id))
-            .is_some_and(|book| book.shortcut(key))
+        else {
+            return false;
+        };
+        if self.nav.level() == NavLevel::Hunk && matches!(key, NavKey::J | NavKey::K) {
+            // Keep the pending result tied to its editor while freeing the next hunk.
+            book.threads.writes.park_sending(&mut book.draft);
+        }
+        book.shortcut(key)
     }
 
     pub(super) fn pointer(&mut self, ui: &egui::Ui) -> Option<GutterDrag> {
@@ -650,6 +674,35 @@ impl PatchState {
             .comments
             .first()
     }
+}
+
+#[test]
+fn zen_hunk_actions_target_review_while_split_is_closing() {
+    use crate::ui::{NavMode, nav::NavState};
+    let mut book = Book::default();
+    let source = Source {
+        path: "a.rs",
+        before: "old.rs",
+        base: "base",
+        head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    };
+    let mut nav = NavState::default();
+    nav.adopt_line_selection(5, 7);
+    book.select_navigation(
+        &mut nav,
+        &mut Some(crate::shell::ComposerMode::Review),
+        None,
+        &source,
+        DiffMode::Split,
+        NavMode::Zen,
+    );
+    let draft = book.draft.unwrap();
+    assert_eq!(draft.lines, LineOrigin::Review);
+    assert!(
+        draft
+            .address
+            .contains("/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/a.rs#")
+    );
 }
 
 #[test]

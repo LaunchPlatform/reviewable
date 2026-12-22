@@ -187,6 +187,8 @@ pub(in crate::ui) enum NavKey {
     Tab,
     ShiftTab,
     V,
+    CommentHunk,
+    AskHunk,
     Enter,
     Escape,
     NextFile,
@@ -210,6 +212,8 @@ impl NavKey {
             Self::Tab => "TAB",
             Self::ShiftTab => "S-TAB",
             Self::V => "V",
+            Self::CommentHunk => "C",
+            Self::AskHunk => "A",
             Self::Enter => "ENTER",
             Self::Escape => "ESC",
             Self::NextFile => "C-F",
@@ -310,6 +314,7 @@ pub(in crate::ui) struct NavContext<'a> {
     pub(in crate::ui) active_file: Option<&'a str>,
     pub(in crate::ui) hunks: &'a [HunkItem<'a>],
     pub(in crate::ui) active_hunk: Option<usize>,
+    pub(in crate::ui) hunk_selection: Option<(FileView, u32, u32)>,
     pub(in crate::ui) line_count: u32,
     pub(in crate::ui) active_line: u32,
     /// Visible line count of the active code viewport (used to size page and half-page jumps).
@@ -587,6 +592,9 @@ impl NavState {
 
     /// Drops a visual line range. A Selection node steps back to Line.
     pub(in crate::ui) fn clear_visual_lines(&mut self) {
+        if self.level == NavLevel::Hunk {
+            self.line_cursor = 0;
+        }
         self.visual_anchor = None;
         if self.level == NavLevel::Selection {
             self.level = NavLevel::Line;
@@ -840,6 +848,10 @@ impl NavState {
         self.pending_g_at = None;
         self.touch_hud(now);
         self.motion.flash(key, now);
+        // A whole-hunk range belongs to the editor, never to the next motion.
+        if self.level == NavLevel::Hunk && self.visual_anchor.is_some() {
+            self.clear_visual_lines();
+        }
         match key {
             NavKey::H => self.step_left(ctx, now),
             NavKey::L => self.step_right(ctx, now),
@@ -848,6 +860,22 @@ impl NavState {
             NavKey::Tab => self.cycle_view(ViewStep::Next, ctx, now),
             NavKey::ShiftTab => self.cycle_view(ViewStep::Prev, ctx, now),
             NavKey::V => self.toggle_visual(ctx),
+            NavKey::CommentHunk | NavKey::AskHunk => {
+                if self.level != NavLevel::Hunk || self.crossed_to_pending_file(ctx) {
+                    return None;
+                }
+                let (view, start, end) = ctx.hunk_selection?;
+                self.file_view = view;
+                // Share the composer's range without drilling into Lines.
+                self.visual_anchor = Some(start);
+                self.line_cursor = end;
+                self.selection_action = if key == NavKey::CommentHunk {
+                    SelectionAction::Review
+                } else {
+                    SelectionAction::Ask
+                };
+                Some(NavEffect::FocusComposer)
+            }
             NavKey::Enter => self.confirm(ctx, now),
             NavKey::Escape => self.cancel(ctx, now),
             NavKey::NextFile => {
@@ -1947,7 +1975,7 @@ impl NavState {
                     key: NavKey::Tab,
                 }],
             }),
-            NavLevel::Line if self.visual_anchor.is_some() => {
+            NavLevel::Hunk | NavLevel::Line if self.visual_anchor.is_some() => {
                 Some(Self::mode_stack(self.selection_action, context))
             }
             NavLevel::File | NavLevel::Hunk | NavLevel::Line => {
@@ -2530,6 +2558,7 @@ mod tests {
             active_file: Some("src/main.rs"),
             hunks: &SAMPLE_HUNKS,
             active_hunk: Some(0),
+            hunk_selection: None,
             line_count: 120,
             active_line: 10,
             page_lines: DEFAULT_PAGE_LINES,
@@ -2973,6 +3002,7 @@ mod tests {
             active_file: Some("src/ui/nav/main.rs"),
             hunks: &hunks,
             active_hunk: Some(0),
+            hunk_selection: None,
             line_count: 100,
             active_line: 12,
             page_lines: DEFAULT_PAGE_LINES,
@@ -3301,6 +3331,7 @@ mod tests {
             active_file: Some("src/2.rs"),
             hunks: &SAMPLE_HUNKS,
             active_hunk: Some(0),
+            hunk_selection: None,
             line_count: 100,
             active_line: 20,
             page_lines: DEFAULT_PAGE_LINES,
@@ -3426,6 +3457,7 @@ mod tests {
             active_file: Some("src/main.rs"),
             hunks: &hunks,
             active_hunk: Some(1),
+            hunk_selection: None,
             line_count: 100,
             active_line: 20,
             page_lines: DEFAULT_PAGE_LINES,
@@ -3604,6 +3636,7 @@ mod tests {
             active_file: Some("src/main.rs"),
             hunks: &[],
             active_hunk: None,
+            hunk_selection: None,
             line_count: 200,
             active_line: 1,
             page_lines: 30,
@@ -3714,6 +3747,7 @@ mod tests {
             active_file: Some("src/f2.rs"),
             hunks: &SAMPLE_HUNKS,
             active_hunk: Some(0),
+            hunk_selection: None,
             line_count: 100,
             active_line: 1,
             page_lines: DEFAULT_PAGE_LINES,
