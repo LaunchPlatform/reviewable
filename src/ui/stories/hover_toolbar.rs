@@ -68,6 +68,11 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: GROUP,
+            name: "Zen keyboard navigation",
+            make: || Box::new(Fixture::new(Placement::Zen)),
+        },
+        Story {
+            group: GROUP,
             name: "References only",
             make: || Box::new(Fixture::references()),
         },
@@ -80,6 +85,7 @@ enum Placement {
     Project(Phase),
     Loading,
     Inline,
+    Zen,
     Typed,
     Updates(u8),
     /// Paint the name at the very top of the window, so the bar flips below it.
@@ -168,6 +174,12 @@ impl StoryState for Fixture {
             "Call path clicks: {}. Reference clicks: {}. Definition clicks: {}.",
             self.clicks, self.reference_clicks, self.definition_clicks
         ));
+        if matches!(self.placement, Placement::Zen) {
+            ui.label("Press J or K to hide the toolbar. Move the pointer to bring it back.");
+            if ui.input(|i| i.key_pressed(egui::Key::J) || i.key_pressed(egui::Key::K)) {
+                crate::ui::app::nav::pause_symbol_hover(ui.ctx());
+            }
+        }
         self.update_controls(ui);
         let font = egui::TextStyle::Monospace.resolve(ui.style());
         let color = ui.visuals().text_color();
@@ -194,6 +206,12 @@ impl StoryState for Fixture {
                 .size();
             egui::Rect::from_min_size(response.rect.left_top() + egui::vec2(prefix, 0.0), name)
         };
+        if matches!(self.placement, Placement::Zen)
+            && crate::ui::app::nav::symbol_hover_paused(ui.ctx())
+        {
+            self.previous = None;
+            return;
+        }
         ui.painter().line_segment(
             crate::ui::text_view::anchored_underline(token),
             egui::Stroke::new(1.0, ui.visuals().hyperlink_color),

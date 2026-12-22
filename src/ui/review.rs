@@ -192,6 +192,22 @@ pub(super) struct ReviewUi<'a> {
     pub(super) draft_focus: &'a mut bool,
 }
 
+// Saved comments use their index. Give in-flight comments a stable slot
+// below the context note range even after navigation frees the editor.
+const FIRST_SEND: u64 = super::context::FIRST / 2;
+
+fn visible_drafts<'a>(
+    draft: Option<&'a ReviewDraft>,
+    threads: &'a Threads,
+) -> impl Iterator<Item = &'a ReviewDraft> {
+    threads
+        .writes
+        .displaced
+        .iter()
+        .filter(|d| d.delivery == Delivery::Sending)
+        .chain(draft)
+}
+
 pub(super) fn inline_attachments(
     path: &str,
     comments: &[ReviewComment],
@@ -223,7 +239,7 @@ pub(super) fn inline_attachments(
                 + replies.get(&index).copied().unwrap_or_default(),
         });
     }
-    if let Some(d) = draft.filter(|d| {
+    for d in visible_drafts(draft, threads).filter(|d| {
         d.path == path
             && d.mode != ComposerMode::Idle
             && d.reply_to
@@ -238,11 +254,15 @@ pub(super) fn inline_attachments(
                 .reply_to
                 .and_then(|i| u32::try_from(i).ok())
                 .unwrap_or(u32::MAX),
-            key: DRAFT_KEY,
+            key: if d.delivery == Delivery::Sending {
+                FIRST_SEND + d.editor
+            } else {
+                DRAFT_KEY
+            },
             collapsed: false,
-            editing: true,
+            editing: d.delivery != Delivery::Sending,
             measured_height_bits: None,
-            body_lines: 0,
+            body_lines: comment_text_rows(&d.body),
         });
     }
     blocks
@@ -476,17 +496,13 @@ pub(super) fn paint_inline_block(
     if super::context::is_note(key) {
         animating = super::context::inline(&mut child, key, state);
     } else if key == DRAFT_KEY {
-        thread::annotation(&mut child, |ui| {
-            if let Some(draft) = state
-                .draft
-                .as_ref()
-                .filter(|d| d.delivery == Delivery::Sending)
-            {
-                saved::sending(ui, draft, state);
-            } else {
-                edit(ui, state);
-            }
-        });
+        thread::annotation(&mut child, |ui| edit(ui, state));
+    } else if let Some(editor) = key.checked_sub(FIRST_SEND) {
+        if let Some(draft) = visible_drafts(state.draft.as_ref(), state.threads)
+            .find(|d| d.editor == editor && d.delivery == Delivery::Sending)
+        {
+            thread::annotation(&mut child, |ui| saved::sending(ui, draft, state));
+        }
     } else if let Ok(index) = usize::try_from(key) {
         match saved::show(&mut child, index, state) {
             thread::ReplyTransition::Animating => animating = true,

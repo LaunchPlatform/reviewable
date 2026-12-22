@@ -40,7 +40,9 @@ The PR list shows your pending comment count. Select it to open **Review**. Choo
 
 In Zen, press **C** on a hunk for **Review comment** or **A** for **Ask AI**. Both select all changed lines on the active side and focus the editor when available. After submitting or dismissing the editor, press **J** or **K** to move directly to the next or previous hunk. Review comments still require a writable PR diff. For an addition or deletion, Zen switches to the side with the change if needed.
 
-To select a smaller range, press **L** to enter lines, then **V** and move with **J/K**. Selecting lines leaves the code in focus. Press Tab for **Ask AI**, then Tab for **Review comment**. Press Enter to focus the editor if needed.
+Press **L** to enter lines. Use **C** to comment or **A** to ask AI about the current line. For a range, press **V**, extend it with **J/K**, then press **C** or **A**. These shortcuts also work after **L** opens the selection. After you submit, Zen clears the selection and leaves the cursor on the last line you moved to. You can keep navigating while the comment sends. **Tab** still cycles through the actions and **Enter** focuses the editor.
+
+Zen navigation keys hide the symbol toolbar while the mouse stays still. Move the pointer or click to use it again.
 
 The diff loads up to 100 threads with up to 100 comments each and displays current line threads. Reviewable fetches every page of pending comments, including outdated ones. Unsent text stays in memory. After a PR merges or closes, you can still comment, reply, edit, delete, and resolve or reopen threads in the full diff when GitHub permits it. Individual commit comparisons and local files remain read-only for line reviews.
 

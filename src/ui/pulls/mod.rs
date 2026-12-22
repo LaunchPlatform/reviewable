@@ -1679,6 +1679,14 @@ impl State {
         }
     }
 
+    #[cfg(feature = "storybook")]
+    pub(super) fn sending_sample() -> Self {
+        let mut state = Self::sample();
+        state.select_file(0);
+        state.viewer.get_mut().preview_send();
+        state
+    }
+
     pub(super) fn merging_sample() -> Self {
         let mut state = Self::sample();
         state.mock_merge(248);
@@ -2842,7 +2850,7 @@ mod tests {
                 .drop_without_applying_deltas();
         };
         frame(&mut app);
-        app.apply(Cmd::NavKey(NavKey::CommentHunk));
+        app.apply(Cmd::NavKey(NavKey::Comment));
         frame(&mut app);
         let viewer = app.pulls.viewer.get_mut();
         let first = viewer.draft_for_path("src/nav.rs").unwrap();
@@ -2852,7 +2860,7 @@ mod tests {
         viewer.delivery(editor, Some(Delivery::Sending));
         app.apply(Cmd::NavKey(NavKey::J));
         assert_eq!(app.pulls.hunk, Some(1));
-        app.apply(Cmd::NavKey(NavKey::CommentHunk));
+        app.apply(Cmd::NavKey(NavKey::Comment));
         frame(&mut app);
         let viewer = app.pulls.viewer.get_mut();
         viewer.delivery(editor, None);
@@ -2862,11 +2870,96 @@ mod tests {
     }
 
     #[test]
+    fn zen_after_comment_navigates_from_the_selection_head_while_sending() {
+        use crate::ui::{Cmd, NavMode, tabs::TabTarget};
+        let mut app = wheel_app();
+        let ctx = app.repaint_ctx.get().unwrap().clone();
+        crate::ui::kit::install_fonts(&ctx);
+        app.apply(Cmd::OpenPage(
+            crate::shell::InternalPage::PullRequest(248),
+            TabTarget::Current,
+        ));
+        app.pulls.set_zen(NavMode::Zen);
+        let frame = |app: &mut crate::ui::ReviewApp, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.paint_ui(ui),
+            );
+            out.textures_delta.clear();
+            out.shapes.iter().filter(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == "Pending feedback")
+            }).count()
+        };
+        app.apply(Cmd::NavKey(NavKey::L));
+        frame(&mut app, vec![]);
+        for key in [
+            NavKey::L,
+            NavKey::J,
+            NavKey::V,
+            NavKey::K,
+            NavKey::L,
+            NavKey::Comment,
+        ] {
+            app.apply(Cmd::NavKey(key));
+        }
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![egui::Event::Text("Pending feedback".into())]);
+        let viewer = app.pulls.viewer.get_mut();
+        let draft = viewer.draft_for_path("src/nav.rs").unwrap();
+        assert_eq!((draft.start_line, draft.end_line), (1, 2));
+        let editor = draft.editor;
+        viewer.delivery(editor, Some(crate::shell::Delivery::Sending));
+        assert_eq!(viewer.nav.line_cursor(), 1);
+        assert_eq!(frame(&mut app, vec![]), 1, "sending");
+        app.apply(Cmd::NavKey(NavKey::J));
+        let viewer = app.pulls.viewer.get_mut();
+        assert_eq!(viewer.nav.line_cursor(), 2);
+        assert_eq!(viewer.nav.level(), crate::ui::nav::NavLevel::Line);
+        assert_eq!(viewer.nav.visual_line_range(), None);
+        assert_eq!(frame(&mut app, vec![]), 1, "after moving");
+        app.apply(Cmd::NavKey(NavKey::Comment));
+        assert_eq!(frame(&mut app, vec![]), 1, "while composing again");
+        let viewer = app.pulls.viewer.get_mut();
+        viewer.delivery(editor, None);
+        let next = viewer.draft_for_path("src/nav.rs").unwrap();
+        assert_ne!(next.editor, editor);
+        assert_eq!((next.start_line, next.end_line), (2, 2));
+        assert_eq!(frame(&mut app, vec![]), 0, "after confirmation");
+    }
+
+    #[test]
+    fn zen_after_idle_does_not_show_hunks_at_line_level() {
+        let mut state = State::sample();
+        state.select_file(0);
+        state.zen_at(Some(NavKey::L), 1.);
+        let map = state.map(egui::Rect::ZERO, 1., 30.).unwrap();
+        assert!(map.current.title.ends_with(":1"), "{}", map.current.title);
+    }
+
+    #[test]
+    fn zen_line_actions_keep_the_selected_pull_range() {
+        let mut state = State::sample();
+        state.select_file(0);
+        for key in [NavKey::L, NavKey::V, NavKey::J, NavKey::L, NavKey::Ask] {
+            state.zen(key);
+        }
+        let viewer = state.viewer.borrow();
+        assert_eq!(viewer.nav.visual_line_range(), Some((1, 2)));
+        assert_eq!(
+            viewer.compose_selection,
+            Some(crate::shell::ComposerMode::Ask)
+        );
+    }
+
+    #[test]
     fn zen_hunk_actions_compose_on_the_selected_pull_hunk() {
         let mut state = State::sample();
         state.select_file(0);
         state.hunk = Some(1);
-        state.zen(NavKey::AskHunk);
+        state.zen(NavKey::Ask);
         let viewer = state.viewer.borrow();
         assert_eq!(viewer.nav.visual_line_range(), Some((3, 3)));
         assert_eq!(

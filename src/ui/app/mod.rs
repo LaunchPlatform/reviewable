@@ -658,7 +658,11 @@ pub(super) fn update_hover_toolbar(
     } else {
         super::text_view::ScrollActivity::Steady
     };
-    *current = super::text_view::settle_hover(current.take(), pointer, hover_hit, drag, scroll);
+    *current = if nav::symbol_hover_paused(ui.ctx()) {
+        None
+    } else {
+        super::text_view::settle_hover(current.take(), pointer, hover_hit, drag, scroll)
+    };
     let ready = current
         .as_mut()
         .is_some_and(|hover| toolbar_ready(ui, hover));
@@ -1745,11 +1749,11 @@ impl super::ReviewApp {
         self.take_nav_shortcuts(ctx, &mut cmds);
         if self.internal_page().is_some() {
             // Open the PR editor before paint so it receives the first typed
-            // character. Apply any preceding hunk motions in order.
+            // character. Apply any preceding motions in order.
             if matches!(
                 cmds.last(),
                 Some(Cmd::NavKey(
-                    crate::ui::nav::NavKey::CommentHunk | crate::ui::nav::NavKey::AskHunk
+                    crate::ui::nav::NavKey::Comment | crate::ui::nav::NavKey::Ask
                 ))
             ) {
                 for cmd in cmds {
@@ -1866,7 +1870,7 @@ impl super::ReviewApp {
                 .as_ref()
                 .is_none_or(|draft| draft.source != crate::shell::DraftSource::Zen)
         {
-            self.nav.clear_visual_lines();
+            self.nav.finish_composing();
         }
         self.paint_nav_map(ui, area, &mut cmds);
         self.paint_command_panel(ui, &mut cmds);

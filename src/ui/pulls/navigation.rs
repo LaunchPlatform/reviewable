@@ -376,6 +376,7 @@ impl State {
                     }],
                 })
             },
+            show_composer_hints: in_diff && self.hunk_can_compose(),
             extra_hint: if in_diff {
                 Some((NavKey::NextFile, "next file · C-B previous".into()))
             } else {
@@ -430,6 +431,7 @@ fn browser_map(
         siblings_below: vec![],
         child: None,
         view_stack: None,
+        show_composer_hints: false,
         extra_hint: None,
         visual_banner: None,
         wheel_boundaries: vec![],

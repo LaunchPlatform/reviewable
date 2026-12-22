@@ -156,8 +156,8 @@ impl SelectionAction {
     pub(in crate::ui) const fn subtitle(self) -> &'static str {
         match self {
             Self::Idle => "Tab to annotate",
-            Self::Ask => "coming soon",
-            Self::Review => "Enter to write",
+            Self::Ask => "A to ask",
+            Self::Review => "C to comment",
         }
     }
 
@@ -187,8 +187,8 @@ pub(in crate::ui) enum NavKey {
     Tab,
     ShiftTab,
     V,
-    CommentHunk,
-    AskHunk,
+    Comment,
+    Ask,
     Enter,
     Escape,
     NextFile,
@@ -212,8 +212,8 @@ impl NavKey {
             Self::Tab => "TAB",
             Self::ShiftTab => "S-TAB",
             Self::V => "V",
-            Self::CommentHunk => "C",
-            Self::AskHunk => "A",
+            Self::Comment => "C",
+            Self::Ask => "A",
             Self::Enter => "ENTER",
             Self::Escape => "ESC",
             Self::NextFile => "C-F",
@@ -314,7 +314,7 @@ pub(in crate::ui) struct NavContext<'a> {
     pub(in crate::ui) active_file: Option<&'a str>,
     pub(in crate::ui) hunks: &'a [HunkItem<'a>],
     pub(in crate::ui) active_hunk: Option<usize>,
-    pub(in crate::ui) hunk_selection: Option<(FileView, u32, u32)>,
+    pub(in crate::ui) composer_target: Option<(FileView, u32, u32)>,
     pub(in crate::ui) line_count: u32,
     pub(in crate::ui) active_line: u32,
     /// Visible line count of the active code viewport (used to size page and half-page jumps).
@@ -468,6 +468,7 @@ pub(in crate::ui) struct NavMapModel<'a> {
     pub(in crate::ui) view_stack: Option<ViewStack>,
     pub(in crate::ui) child: Option<NavNodeLabel>,
     pub(in crate::ui) overflow: MapOverflow,
+    pub(in crate::ui) show_composer_hints: bool,
     pub(in crate::ui) extra_hint: Option<(NavKey, String)>,
     pub(in crate::ui) visual_banner: Option<String>,
     pub(in crate::ui) notice: Option<&'a str>,
@@ -590,8 +591,9 @@ impl NavState {
         }
     }
 
-    /// Drops a visual line range. A Selection node steps back to Line.
-    pub(in crate::ui) fn clear_visual_lines(&mut self) {
+    /// Leave visual mode at the moving end of the range, even for backwards selections.
+    pub(in crate::ui) fn finish_composing(&mut self) {
+        self.selection_action = SelectionAction::Idle;
         if self.level == NavLevel::Hunk {
             self.line_cursor = 0;
         }
@@ -615,6 +617,17 @@ impl NavState {
         let anchor = self.visual_anchor?;
         let head = self.line_cursor.max(1);
         Some((anchor.min(head), anchor.max(head)))
+    }
+
+    /// A line shortcut uses the visual range or just the current cursor.
+    pub(in crate::ui) fn line_target(&self) -> Option<(FileView, u32, u32)> {
+        if !matches!(self.level, NavLevel::Line | NavLevel::Selection) || self.line_cursor == 0 {
+            return None;
+        }
+        let (start, end) = self
+            .visual_line_range()
+            .unwrap_or((self.line_cursor, self.line_cursor));
+        Some((self.file_view, start, end))
     }
 
     /// Resets transient selection and chord state when switching repositories or files.
@@ -850,7 +863,7 @@ impl NavState {
         self.motion.flash(key, now);
         // A whole-hunk range belongs to the editor, never to the next motion.
         if self.level == NavLevel::Hunk && self.visual_anchor.is_some() {
-            self.clear_visual_lines();
+            self.finish_composing();
         }
         match key {
             NavKey::H => self.step_left(ctx, now),
@@ -860,16 +873,15 @@ impl NavState {
             NavKey::Tab => self.cycle_view(ViewStep::Next, ctx, now),
             NavKey::ShiftTab => self.cycle_view(ViewStep::Prev, ctx, now),
             NavKey::V => self.toggle_visual(ctx),
-            NavKey::CommentHunk | NavKey::AskHunk => {
-                if self.level != NavLevel::Hunk || self.crossed_to_pending_file(ctx) {
-                    return None;
+            NavKey::Comment | NavKey::Ask => {
+                let (view, start, end) = self.composer_target(ctx)?;
+                // Keep the anchor and head of a backwards selection intact.
+                if self.visual_anchor.is_none() {
+                    self.file_view = view;
+                    self.visual_anchor = Some(start);
+                    self.line_cursor = end;
                 }
-                let (view, start, end) = ctx.hunk_selection?;
-                self.file_view = view;
-                // Share the composer's range without drilling into Lines.
-                self.visual_anchor = Some(start);
-                self.line_cursor = end;
-                self.selection_action = if key == NavKey::CommentHunk {
+                self.selection_action = if key == NavKey::Comment {
                     SelectionAction::Review
                 } else {
                     SelectionAction::Ask
@@ -941,7 +953,18 @@ impl NavState {
         anchor: egui::Rect,
         notice: Option<&'a str>,
     ) -> Option<NavMapModel<'a>> {
-        let opacity = self.opacity(now);
+        self.model_with_opacity(ctx, now, anchor, notice, self.opacity(now))
+    }
+
+    /// PR lines share the outer navigation map's visibility, including while typing.
+    pub(in crate::ui) fn model_with_opacity<'a>(
+        &self,
+        ctx: &NavContext<'_>,
+        now: f64,
+        anchor: egui::Rect,
+        notice: Option<&'a str>,
+        opacity: f32,
+    ) -> Option<NavMapModel<'a>> {
         if opacity <= 0.001 {
             return None;
         }
@@ -990,6 +1013,7 @@ impl NavState {
                     EdgeOverflow::Exact
                 },
             },
+            show_composer_hints: self.composer_target(ctx).is_some(),
             extra_hint,
             visual_banner,
             notice,
@@ -2202,6 +2226,15 @@ impl NavState {
         }
     }
 
+    fn composer_target(&self, ctx: &NavContext<'_>) -> Option<(FileView, u32, u32)> {
+        if self.crossed_to_pending_file(ctx) {
+            return None;
+        }
+        // Switching to an empty split pane can leave the previous cursor unmapped.
+        ctx.composer_target
+            .filter(|&(_, _, end)| self.level == NavLevel::Hunk || end <= ctx.line_count)
+    }
+
     fn extra_hint(&self, ctx: &NavContext<'_>) -> Option<(NavKey, String)> {
         match self.level {
             NavLevel::Target if self.target_view == TargetView::Commits => {
@@ -2558,7 +2591,7 @@ mod tests {
             active_file: Some("src/main.rs"),
             hunks: &SAMPLE_HUNKS,
             active_hunk: Some(0),
-            hunk_selection: None,
+            composer_target: None,
             line_count: 120,
             active_line: 10,
             page_lines: DEFAULT_PAGE_LINES,
@@ -2852,6 +2885,20 @@ mod tests {
     }
 
     #[test]
+    fn zen_line_actions_ignore_a_cursor_left_on_an_empty_split_side() {
+        let mut ctx = sample_ctx(&[], &[], &[]);
+        let mut nav = NavState::new();
+        nav.adopt_line_selection(3, 3);
+        nav.finish_composing();
+        nav.on_key(NavKey::ShiftTab, &ctx, 1.);
+        assert_eq!(nav.file_view(), FileView::SplitLeft);
+        ctx.line_count = 0;
+        ctx.composer_target = nav.line_target();
+        assert_eq!(nav.on_key(NavKey::Ask, &ctx, 1.1), None);
+        assert_eq!(nav.visual_line_range(), None);
+    }
+
+    #[test]
     fn visual_line_selection_enters_selection_node_and_cycles_actions() {
         let branches = plain_branches(&["add-vim-like-nav"]);
         let files = plain_files(&["src/main.rs"]);
@@ -3002,7 +3049,7 @@ mod tests {
             active_file: Some("src/ui/nav/main.rs"),
             hunks: &hunks,
             active_hunk: Some(0),
-            hunk_selection: None,
+            composer_target: None,
             line_count: 100,
             active_line: 12,
             page_lines: DEFAULT_PAGE_LINES,
@@ -3331,7 +3378,7 @@ mod tests {
             active_file: Some("src/2.rs"),
             hunks: &SAMPLE_HUNKS,
             active_hunk: Some(0),
-            hunk_selection: None,
+            composer_target: None,
             line_count: 100,
             active_line: 20,
             page_lines: DEFAULT_PAGE_LINES,
@@ -3457,7 +3504,7 @@ mod tests {
             active_file: Some("src/main.rs"),
             hunks: &hunks,
             active_hunk: Some(1),
-            hunk_selection: None,
+            composer_target: None,
             line_count: 100,
             active_line: 20,
             page_lines: DEFAULT_PAGE_LINES,
@@ -3636,7 +3683,7 @@ mod tests {
             active_file: Some("src/main.rs"),
             hunks: &[],
             active_hunk: None,
-            hunk_selection: None,
+            composer_target: None,
             line_count: 200,
             active_line: 1,
             page_lines: 30,
@@ -3747,7 +3794,7 @@ mod tests {
             active_file: Some("src/f2.rs"),
             hunks: &SAMPLE_HUNKS,
             active_hunk: Some(0),
-            hunk_selection: None,
+            composer_target: None,
             line_count: 100,
             active_line: 1,
             page_lines: DEFAULT_PAGE_LINES,

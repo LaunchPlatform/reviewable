@@ -137,6 +137,26 @@ impl Palette {
     }
 }
 
+// A new appearance starts after a frame away. Changing the line or range
+// while the same hint is visible must not restart its animation.
+fn entrance(ui: &egui::Ui, id: egui::Id) -> f32 {
+    let frame = ui.ctx().cumulative_frame_nr();
+    let now = ui.input(|input| input.time);
+    let start = ui.data_mut(|data| {
+        let state = data.get_temp_mut_or_insert_with(id, || (frame, now));
+        if frame.saturating_sub(state.0) > 1 {
+            state.1 = now;
+        }
+        state.0 = frame;
+        state.1
+    });
+    let progress = crate::ui::kit::narrow_f32((now - start) / 0.18).clamp(0.0, 1.0);
+    if progress < 1.0 {
+        ui.ctx().request_repaint();
+    }
+    ease_out_quart(progress)
+}
+
 /// Paints only the visible floating HUD components near the bottom center of `model.anchor`,
 /// with no outer background fill or bounding box around them.
 pub(in crate::ui) fn show(ui: &mut egui::Ui, model: &NavMapModel<'_>) -> NavMapReport {
@@ -144,12 +164,13 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, model: &NavMapModel<'_>) -> NavMapR
     if model.opacity <= 0.001 {
         return report;
     }
-    let palette = Palette::new(ui, model.opacity);
     let area_id = ui.make_persistent_id("floating-nav-map");
+    let reveal = entrance(ui, area_id.with("entrance"));
+    let palette = Palette::new(ui, model.opacity.min(reveal));
     let hud_width = (model.anchor.width() - 24.0).clamp(MIN_HUD_WIDTH, MAX_HUD_WIDTH);
     let origin = egui::pos2(
         model.anchor.center().x,
-        model.anchor.bottom() - BOTTOM_MARGIN,
+        model.anchor.bottom() - BOTTOM_MARGIN + 12.0 * (1.0 - reveal),
     );
     let shown = egui::Area::new(area_id)
         .order(egui::Order::Foreground)
@@ -187,7 +208,12 @@ fn paint_hud(
     let has_banner = model.visual_banner.is_some() || model.notice.is_some();
     let k_clearance = 34.0;
     let j_clearance = 34.0;
-    let banner_h = if has_banner { 30.0 } else { 0.0 };
+    let banner_h = 30.0
+        * ease_out_quart(ui.ctx().animate_bool_with_time(
+            ui.make_persistent_id("nav-banner-space"),
+            has_banner,
+            0.18,
+        ));
     let total_height = k_clearance + stack_extra + CENTER_CARD_HEIGHT + j_clearance + banner_h;
 
     let (hud_rect, _) = ui.allocate_exact_size(
@@ -217,7 +243,15 @@ fn paint_hud(
     paint_outside_k_j_keys(ui, model, palette, &layout, events);
 
     if has_banner {
-        paint_bottom_banner(ui.painter(), hud_rect, model, palette);
+        let id = ui.make_persistent_id(("nav-banner", model.notice.is_some()));
+        let reveal = entrance(ui, id);
+        let banner = hud_rect.translate(egui::vec2(0.0, 30.0 - banner_h + 4.0 * (1.0 - reveal)));
+        paint_bottom_banner(
+            ui.painter(),
+            banner,
+            model,
+            &Palette::new(ui, palette.opacity * reveal),
+        );
     }
 }
 
@@ -358,6 +392,19 @@ fn paint_outside_k_j_keys(
         AxisAvailability::Available
     };
     let j_center = egui::pos2(cx, layout.animated_center.bottom() + 18.0);
+    if model.show_composer_hints && !ui.ctx().egui_wants_keyboard_input() {
+        // Share the existing J row so selection banners never move the wheel.
+        for (offset, key, label) in [
+            (-88., NavKey::Comment, "Comment"),
+            (88., NavKey::Ask, "Ask AI"),
+        ] {
+            let rect = egui::Rect::from_center_size(
+                j_center + egui::vec2(offset, 0.),
+                egui::vec2(102., 24.),
+            );
+            paint_extra_hint_chip(ui, rect, key, label, model.key_flash, &key_palette, events);
+        }
+    }
     if paint_floating_axis_key(
         ui,
         j_center,
@@ -1434,6 +1481,10 @@ fn paint_extra_hint_chip(
     palette: &Palette,
     events: &mut Vec<NavMapEvent>,
 ) {
+    let id = ui.make_persistent_id(("nav-extra-hint", label));
+    let reveal = entrance(ui, id.with("entrance"));
+    let rect = rect.translate(egui::vec2(0.0, 5.0 * (1.0 - reveal)));
+    let palette = &Palette::new(ui, palette.opacity * reveal);
     let flash = flash_strength(key_flash, key);
     let fill = lerp_color(palette.node_bg, palette.visual_bg, flash * 0.7);
     let border = lerp_color(palette.node_border, palette.visual_border, flash * 0.85);
@@ -1464,11 +1515,7 @@ fn paint_extra_hint_chip(
         egui::FontId::proportional(11.5),
         palette.text_strong,
     );
-    let response = ui.interact(
-        rect,
-        ui.make_persistent_id(("nav-extra-hint", label)),
-        egui::Sense::click(),
-    );
+    let response = ui.interact(rect, id, egui::Sense::click());
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -1919,6 +1966,106 @@ mod tests {
     use crate::ui::nav::NavState;
 
     #[test]
+    fn entrance_replays_only_after_the_hint_disappears() {
+        let ctx = egui::Context::default();
+        let frame = |time, visible| {
+            let mut progress = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    if visible {
+                        progress = Some(super::entrance(ui, ui.scope_id()));
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            progress
+        };
+        assert_eq!(frame(0., true), Some(0.));
+        let moving = frame(0.06, true).unwrap();
+        assert!(moving > 0. && moving < 1.);
+        assert_eq!(frame(0.3, true), Some(1.));
+        assert_eq!(frame(2., true), Some(1.));
+        frame(2.1, false);
+        assert_eq!(frame(2.2, true), Some(0.));
+    }
+
+    #[test]
+    fn composer_hints_follow_the_diff_and_dispatch_their_shortcuts() {
+        use crate::ui::pulls::{Event, State};
+        let ctx = egui::Context::default();
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600., 600.));
+        let frame = |state: &State, events| {
+            let model = state.map(anchor, 1., 1.5).unwrap();
+            let mut report = super::NavMapReport::default();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(anchor),
+                    events,
+                    ..Default::default()
+                },
+                |ui| report = show(ui, &model),
+            );
+            output.textures_delta.clear();
+            let labels = output
+                .shapes
+                .into_iter()
+                .filter_map(|s| {
+                    if let egui::Shape::Text(t) = s.shape {
+                        Some((
+                            t.galley.text().to_owned(),
+                            t.visual_bounding_rect().center(),
+                        ))
+                    } else {
+                        None
+                    }
+                })
+                .collect::<std::collections::HashMap<_, _>>();
+            (labels, report.events)
+        };
+        let mut state = State::sample();
+        frame(&state, vec![]);
+        let (list, _) = frame(&state, vec![]);
+        assert!(!list.contains_key("Comment") && !list.contains_key("Ask AI"));
+        state.handle(Event::File(0), &ctx, std::path::Path::new("."));
+        for step in [None, Some(NavKey::L), Some(NavKey::V), Some(NavKey::L)] {
+            if let Some(key) = step {
+                state.zen(key);
+            }
+            frame(&state, vec![]);
+            let (labels, _) = frame(&state, vec![]);
+            for (badge, label, key) in [
+                ("C", "Comment", NavKey::Comment),
+                ("A", "Ask AI", NavKey::Ask),
+            ] {
+                assert!(labels.contains_key(badge), "missing {badge} after {step:?}");
+                assert!(labels.contains_key(label));
+                let pos = labels[badge];
+                assert!(anchor.contains(pos));
+                let click = |pressed| {
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]
+                };
+                frame(&state, click(true));
+                assert_eq!(
+                    frame(&state, click(false)).1,
+                    [super::NavMapEvent::Key(key)]
+                );
+            }
+        }
+    }
+
+    #[test]
     fn floating_map_paints_near_bottom_center_of_anchor() {
         let branches = [
             BranchItem {
@@ -1983,7 +2130,7 @@ mod tests {
             active_file: Some("src/main.rs"),
             hunks: &hunks,
             active_hunk: Some(1),
-            hunk_selection: None,
+            composer_target: None,
             line_count: 180,
             active_line: 74,
             page_lines: super::super::DEFAULT_PAGE_LINES,

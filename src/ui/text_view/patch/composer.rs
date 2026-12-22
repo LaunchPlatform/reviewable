@@ -76,12 +76,11 @@ impl Book {
     fn shortcut(&mut self, key: crate::ui::nav::NavKey) -> bool {
         use crate::shell::{ComposerMode, DraftSource};
         use crate::ui::nav::{NavKey, ViewStep};
+        // Keep the pending result tied to its editor while freeing navigation.
+        self.threads.writes.park_sending(&mut self.draft);
         let Some(d) = self.draft.as_mut().filter(|d| d.source == DraftSource::Zen) else {
             return false;
         };
-        if d.delivery == crate::shell::Delivery::Sending {
-            return true;
-        }
         match key {
             NavKey::Tab | NavKey::ShiftTab => {
                 d.mode = d.mode.step(if key == NavKey::Tab {
@@ -144,6 +143,11 @@ impl Book {
                 c.end_line,
             ));
         };
+        if draft.delivery == crate::shell::Delivery::Sending
+            && draft.source == crate::shell::DraftSource::Zen
+        {
+            return None;
+        }
         if mode == DiffMode::Unified && draft.lines.is_base() {
             return None;
         }
@@ -165,20 +169,24 @@ impl Book {
     ) -> Option<(u8, u32, u32)> {
         // Only a newly accepted pointer range skips Select lines. A second
         // drag must leave navigation with the draft that still owns the editor.
-        let range = drag
+        let pointer = drag
             .as_ref()
-            .filter(|d| zen == crate::ui::NavMode::Zen && d.anchor != d.head)
-            .map(|d| (d.side, d.head));
+            .filter(|_| zen == crate::ui::NavMode::Zen)
+            .map(|d| (d.side, d.anchor, d.head));
         self.select(drag, source, mode, zen);
-        if let Some((side, head)) = range
+        if let Some((side, anchor, head)) = pointer
             && let Some(draft) = &mut self.draft
             && draft.mode == crate::shell::ComposerMode::Idle
         {
-            nav.reset_file_cursor(head);
             nav.sync_diff_layout_for_side(mode, Some(side));
             *compose = None;
-            draft.mode = crate::shell::ComposerMode::Review;
-            self.flags.draft_focus = true;
+            if anchor == head {
+                nav.adopt_line_selection(head, head);
+            } else {
+                nav.reset_file_cursor(head);
+                draft.mode = crate::shell::ComposerMode::Review;
+                self.flags.draft_focus = true;
+            }
         }
         let visual = nav
             .visual_line_range()
@@ -198,7 +206,7 @@ impl Book {
                 draft.mode = action;
                 self.flags.draft_focus = action != crate::shell::ComposerMode::Idle;
             }
-            nav.clear_visual_lines();
+            nav.finish_composing();
         }
         visual
     }
@@ -538,6 +546,19 @@ impl PatchState {
         }
     }
 
+    #[cfg(feature = "storybook")]
+    pub(in crate::ui) fn preview_send(&mut self) {
+        let book = self
+            .books
+            .entry((248, String::new(), String::new()))
+            .or_default();
+        let mut draft = ReviewDraft::from_lines("src/nav.rs", 1, 1, 1, LineOrigin::Review);
+        draft.body = "Can we keep the previous shortcut as an alias?".into();
+        draft.delivery = crate::shell::Delivery::Sending;
+        book.draft = Some(draft);
+        book.shortcut(crate::ui::nav::NavKey::J);
+    }
+
     #[cfg(test)]
     pub(in crate::ui) fn open_zen_draft_for_test(&mut self) {
         let key = (248, "base".to_string(), "head".to_string());
@@ -563,23 +584,16 @@ impl PatchState {
 
     pub(in crate::ui) fn zen_composer_mode(&self) -> Option<crate::shell::ComposerMode> {
         let draft = self.books.get(self.active_book.as_ref()?)?.draft.as_ref()?;
-        (draft.source == crate::shell::DraftSource::Zen).then_some(draft.mode)
+        (draft.source == crate::shell::DraftSource::Zen
+            && draft.delivery != crate::shell::Delivery::Sending)
+            .then_some(draft.mode)
     }
 
     pub(in crate::ui) fn annotation_key(&mut self, key: crate::ui::nav::NavKey) -> bool {
-        use crate::ui::nav::{NavKey, NavLevel};
-        let Some(book) = self
-            .active_book
+        self.active_book
             .as_ref()
             .and_then(|id| self.books.get_mut(id))
-        else {
-            return false;
-        };
-        if self.nav.level() == NavLevel::Hunk && matches!(key, NavKey::J | NavKey::K) {
-            // Keep the pending result tied to its editor while freeing the next hunk.
-            book.threads.writes.park_sending(&mut book.draft);
-        }
-        book.shortcut(key)
+            .is_some_and(|book| book.shortcut(key))
     }
 
     pub(super) fn pointer(&mut self, ui: &egui::Ui) -> Option<GutterDrag> {
@@ -726,7 +740,12 @@ fn zen_gutter_keeps_navigation_on_a_typed_draft() {
             NavMode::Zen,
         );
     };
+    nav.adopt_line_selection(10, 12);
     select(&mut book, &mut nav, 0, 2, 2);
+    assert_eq!(
+        nav.line_target(),
+        Some((crate::ui::nav::FileView::SplitLeft, 2, 2))
+    );
     assert_eq!(
         book.draft.as_ref().unwrap().mode,
         crate::shell::ComposerMode::Idle

@@ -210,7 +210,9 @@ fn replies(
         return ReplyTransition::Stable;
     }
     let reply = state.draft.as_ref().filter(|d| d.reply_to == Some(index));
-    if let Some(draft) = reply.filter(|d| d.delivery == super::Delivery::Sending) {
+    if let Some(draft) = super::visible_drafts(state.draft.as_ref(), state.threads)
+        .find(|d| d.reply_to == Some(index) && d.delivery == super::Delivery::Sending)
+    {
         sending(ui, draft, state);
         return ReplyTransition::Stable;
     }

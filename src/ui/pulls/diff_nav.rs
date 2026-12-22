@@ -1,7 +1,7 @@
 //! Adapt a reviewed comparison to the same keyboard state machine used by local diffs.
 use super::{Center, Event, NavKey, State};
 use crate::ui::{
-    app::nav::{center_metrics, diff_side_for_view, hunk_selection, map_line_between_views},
+    app::nav::{center_metrics, composer_target, diff_side_for_view, map_line_between_views},
     nav::{FileItem, HunkItem, NavContext, NavEffect, NavLevel, NavMapModel, NavState},
     text_view::PatchState,
 };
@@ -44,6 +44,30 @@ impl State {
 
     pub(in crate::ui) fn resize_split(&mut self, ratio: f32) {
         self.viewer.get_mut().ratio = Some(ratio);
+    }
+
+    // The PR hunk wheel uses global indices. Check the active file without
+    // building a second wheel of local hunks just to decide which hints to show.
+    pub(super) fn hunk_can_compose(&self) -> bool {
+        let (Some(changes), Some(file)) = (self.changes(), self.file) else {
+            return false;
+        };
+        let Some(center @ Center::Diff { path, cache, .. }) = changes.patches.get(file) else {
+            return false;
+        };
+        let local = self
+            .hunk
+            .and_then(|h| changes.hunks.get(h))
+            .map(|&(_, n)| n);
+        let viewer = self.viewer.borrow();
+        !viewer.search.find.is_open()
+            && composer_target(
+                center,
+                cache.active_hunk_index(local, 0),
+                &viewer.nav,
+                viewer.draft_for_path(path),
+            )
+            .is_some()
     }
 
     fn with_diff<R>(
@@ -97,7 +121,13 @@ impl State {
             active_file: Some(path),
             hunks: &hunks,
             active_hunk,
-            hunk_selection: hunk_selection(center, active_hunk, view, viewer.draft_for_path(path)),
+            composer_target: composer_target(
+                center,
+                active_hunk,
+                &viewer.nav,
+                viewer.draft_for_path(path),
+            )
+            .filter(|_| !viewer.search.find.is_open()),
             line_count,
             active_line,
             line_window,
@@ -190,9 +220,7 @@ impl State {
             return None;
         }
         self.with_diff(&mut viewer, |nav, ctx| {
-            let mut model = nav.model(ctx, now, anchor, None)?;
-            model.opacity = opacity;
-            Some(model)
+            nav.model_with_opacity(ctx, now, anchor, None, opacity)
         })?
     }
 }

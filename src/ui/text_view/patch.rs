@@ -1459,6 +1459,51 @@ fn pr_file_binding_keeps_the_type_row_after_a_reply() {
     }
 }
 
+#[cfg(test)]
+fn check_zen_symbol_hover(
+    ctx: &egui::Context,
+    center: &Center,
+    viewer: &mut PatchState,
+    pos: egui::Pos2,
+) {
+    let frame = |viewer: &mut PatchState, events| hover_frame(ctx, center, viewer, events);
+    // A Zen motion dismisses the toolbar even when a symbol stays under the mouse.
+    let mut app = crate::ui::ReviewApp::new(None);
+    app.session = Some(crate::ui::fixtures::file_session(
+        ".".into(),
+        crate::symbols::SymbolIndex::default(),
+        "lib.rs",
+        "fn helper() {}",
+    ));
+    app.nav_mode = crate::ui::NavMode::Zen;
+    // Painting the app installs its own hover delay. Restore the fixture's immediate hover.
+    let metrics = crate::ui::appearance::code_metrics(ctx);
+    ctx.run_ui(
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::J,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+        |ui| app.paint_ui(ui),
+    )
+    .drop_without_applying_deltas();
+    crate::ui::appearance::install_code_metrics(ctx, metrics);
+    for _ in 0..2 {
+        assert!(!frame(viewer, vec![]).contains_key("References"));
+    }
+    frame(
+        viewer,
+        vec![egui::Event::PointerMoved(pos + egui::vec2(1., 0.))],
+    );
+    let labels = frame(viewer, vec![]);
+    assert!(labels.contains_key("References"));
+}
+
 #[test]
 fn pr_hover_offers_call_paths_references_and_definition() {
     let ctx = immediate_hover_context();
@@ -1512,6 +1557,7 @@ fn pr_hover_offers_call_paths_references_and_definition() {
     let labels = frame(&mut viewer, vec![]);
     assert!(labels.contains_key("Call path to here"), "{labels:?}");
     assert!(labels.contains_key("References"));
+    check_zen_symbol_hover(&ctx, &center, &mut viewer, pos);
     let click = |viewer: &mut PatchState, pos, button| {
         for pressed in [true, false] {
             frame(
