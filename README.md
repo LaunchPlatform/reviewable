@@ -8,7 +8,7 @@ Makes code review so enjoyable, you'll beg for more.
 
 ## Features
 
-- **Secure by default.** You shouldn’t have to trust a project to review it. Opening a fresh clone in Reviewable won’t run its code on your machine.
+- **View only by default.** Browse files and diffs without starting language servers or system Git. [Choose optional Rust or Swift analysis in rootless Podman or Docker, or explicitly run a host provider](docs/isolated-analysis.md).
 - **Call path to here.** A diagram of how the code reached this function, from the names in the tree.
 - **Jump to the call.** Click a path and land on the line that called it.
 - **Zen mode.** Vim-like keys and a nav map. H, J, K, and L move through the changes.
@@ -82,7 +82,7 @@ The code still has to be read. Reviewable is the desktop app for that reading, a
 
 Install these three tools, then open a new terminal so `git` and `cargo` are on `PATH`.
 
-1. [Git for Windows](https://git-scm.com/download/win). In the installer, choose "Git from the command line and also from 3rd-party software". Git for Windows is only the fallback. The app reads the repository with [gitoxide](https://github.com/GitoxideLabs/gitoxide) first. If one call cannot be finished that way, that call uses the `git` binary.
+1. [Git for Windows](https://git-scm.com/download/win). In the installer, choose "Git from the command line and also from 3rd-party software". Local viewing uses [gitoxide](https://github.com/GitoxideLabs/gitoxide). Explicit fetch and pull actions may use the `git` binary.
 2. [rustup](https://rustup.rs/). The Visual Studio toolchain is the one you want on Windows. This repo pins Rust 1.99.1 in `rust-toolchain.toml`. The first `cargo` command in the repo asks rustup to install that toolchain (stable is fine as the default; the pin overrides it here).
 3. [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the **Desktop development with C++** workload. Tree-sitter compiles its grammars as C, and that workload provides the compiler. You do not need GTK, OpenSSL, pkg-config, or libgit2.
 
@@ -174,7 +174,14 @@ cargo run -- /path/to/repo
 ## Rust type hover
 
 Trust a project only if you are comfortable running its language server. Reviewable
-uses rust-analyzer offline with build scripts and procedural macros disabled. In a
+uses rust-analyzer offline with build scripts and procedural macros disabled.
+
+**Podman / Docker** uses the reviewed Cargo workspace. A separate build stage
+downloads locked crates.io packages and caches them in the local image. The
+offline server stays available for type hovers and dependency source navigation.
+See [container setup and limits](docs/isolated-analysis.md) for supported inputs.
+
+**Host** requires the reviewed PR revision to be checked out. In a
 trusted checkout that uses rustup and has a lockfile, prepare the toolchain and
 Cargo cache before opening the review.
 
@@ -183,10 +190,9 @@ rustup component add rust-analyzer rust-src
 cargo fetch --locked
 ```
 
-For local reviews run those commands in the project. PR snapshots omit repository
-toolchain overrides. Check `rustup show active-toolchain` outside the checkout and
-install the components for that toolchain too if it differs. Fetch dependencies
-from a trusted checkout matching the reviewed revision.
+Run these commands in the trusted checkout matching the reviewed revision.
+For PRs, Reviewable prefers its pinned rustup toolchain when both components
+are already installed.
 
 If `let mut event = None` shows **Type unavailable** while other variables work,
 check that the analyzer can see the standard library sources for `Option`. If only

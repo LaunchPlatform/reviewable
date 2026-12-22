@@ -24,6 +24,7 @@ mod github;
 mod global_search;
 mod hover_toolbar;
 pub mod kit;
+mod logs;
 mod mermaid;
 mod minimap;
 mod nav;
@@ -144,6 +145,8 @@ pub struct ReviewApp {
     global_search: GlobalSearchState,
     analysis_wait: Option<AnalysisWait>,
     analysis_note: String,
+    analysis_logs: logs::Logs,
+    installation_probe: Option<worker::Worker<Option<&'static str>>>,
     /// Symbols kept marked after the pointer leaves. Cleared when another repository opens.
     pins: Vec<SymbolPin>,
     /// Cached classification for OS-dragged items currently hovering over the window.
@@ -663,6 +666,8 @@ impl IndexWait {
 }
 
 enum AnalysisUpdate {
+    Interactive(std::sync::Arc<crate::analysis::hover::Client>),
+    Log(String),
     Progress(crate::analysis::AnalysisProgress),
     Provider {
         root: std::path::PathBuf,
@@ -673,6 +678,7 @@ enum AnalysisUpdate {
 }
 
 struct AnalysisWait {
+    interactive: Option<std::sync::Arc<crate::analysis::hover::Client>>,
     analyzer: crate::analysis::AnalyzerKind,
     generation: u64,
     started_at: std::time::Instant,
@@ -1767,8 +1773,8 @@ enum Cmd {
     ScrubMinimap(f32),
     /// Cancel in-flight asynchronous mini-map generation.
     CancelMinimap,
-
-    TrustProject,
+    ChooseAnalysis(crate::analysis::TrustChoice),
+    PullAnalysis(u64, String, crate::analysis::TrustChoice),
     SyntaxOnly,
     GlobalSearch(GlobalSearchCmd),
     ToggleZen,

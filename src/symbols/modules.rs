@@ -34,24 +34,7 @@ use super::packed::line_of_byte;
 const SWIFT_QUERY_CAP: usize = 2_000;
 const SWIFT_CALL_QUERY_CAP: usize = 2_000;
 
-#[derive(Clone, Debug)]
-pub(crate) struct AnalysisQuery {
-    pub(crate) macro_call: bool,
-    pub(crate) file: String,
-    pub(crate) start: u32,
-    pub(crate) end: u32,
-    pub(crate) name: String,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct SemanticLink {
-    pub(crate) file: String,
-    pub(crate) start: u32,
-    pub(crate) end: u32,
-    pub(crate) target_file: String,
-    pub(crate) target_line: u32,
-    pub(crate) target_name: String,
-}
+include!("../../packaging/analysis/src/wire.rs");
 
 #[derive(Clone, Debug)]
 pub(super) struct ResolvedCall {
@@ -249,6 +232,12 @@ impl super::SymbolIndex {
             .filter(|file| file.grammar == "rust")
             .map(|file| (file.path.clone(), file.source.clone()))
             .collect()
+    }
+
+    pub(crate) fn swift_sources_available(&self) -> bool {
+        self.files.iter().any(|file| {
+            file.grammar == "swift" && crate::analysis::isolated::swift_source(&file.path)
+        })
     }
 
     pub(crate) fn swift_sources(&self) -> Vec<(String, String)> {

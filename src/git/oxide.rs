@@ -39,9 +39,13 @@ fn bstr(text: &str) -> &gix::bstr::BStr {
 }
 
 fn open(start: &Path) -> Result<gix::Repository, GitError> {
-    // discover opens the work tree. It does not honor GIT_DIR, matching the
-    // binary path which strips that variable.
-    gix::discover(start).map_err(gix_err)
+    // Keep both ownership levels independent of user and system config.
+    gix::discover_opts(
+        start,
+        gix::discover::upwards::Options::default(),
+        gix::open::Options::isolated(),
+    )
+    .map_err(gix_err)
 }
 
 pub(super) fn toplevel(start: &Path) -> Result<PathBuf, GitError> {
@@ -211,7 +215,16 @@ pub(super) fn name_status_with(
     range: DiffRange,
     cancel: Option<&AtomicBool>,
 ) -> Result<(bool, Vec<ChangedFile>), GitError> {
-    let repo = open(root)?;
+    // Tree comparisons can consult diff drivers for rename detection.
+    // Deny trusted configuration here while keeping remote metadata
+    // available for catalog and explicit synchronization operations.
+    let repo = gix::discover_opts(
+        root,
+        gix::discover::upwards::Options::default(),
+        gix::open::Options::isolated().filter_config_section(|_| false),
+    )
+    .map_err(gix_err)?;
+
     let review_id = repo
         .rev_parse_single(bstr(review))
         .map_err(gix_err)?

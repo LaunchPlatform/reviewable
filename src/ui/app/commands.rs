@@ -90,7 +90,8 @@ impl crate::ui::ReviewApp {
             Cmd::RevealScope { row, line, side } => self.apply_reveal_scope(row, line, side),
             Cmd::ScrubMinimap(fraction) => self.apply_scrub_minimap(fraction),
             Cmd::CancelMinimap => self.cancel_minimap_by_user(),
-            Cmd::TrustProject => self.choose_trust(crate::analysis::TrustChoice::Trusted),
+            Cmd::ChooseAnalysis(choice) => self.choose_trust(choice),
+            Cmd::PullAnalysis(n, oid, choice) => self.pulls.choose_analysis(n, &oid, choice),
             Cmd::SyntaxOnly => self.choose_trust(crate::analysis::TrustChoice::Syntax),
             Cmd::GlobalSearch(action) => self.apply_global_search(action),
             Cmd::ToggleZen => self.toggle_zen_without_ctx(),
@@ -127,6 +128,7 @@ impl crate::ui::ReviewApp {
             CommandId::CloseTab => self.close_tab(self.tabs.active_index()),
             CommandId::CloseOtherTabs => self.close_other_tabs(),
             CommandId::CloseTabsToTheRight => self.close_tabs_to_the_right(),
+            CommandId::Logs => self.analysis_logs.visible = true,
             CommandId::About => self.toggle_about(),
             CommandId::Page(page) => self.navigate(&page.snapshot(), TabTarget::Current),
             // The frame loop closes the window. This arm has no egui context.

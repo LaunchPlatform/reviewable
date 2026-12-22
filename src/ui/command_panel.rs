@@ -56,6 +56,7 @@ pub(in crate::ui) enum CommandId {
     CloseOtherTabs,
     CloseTabsToTheRight,
     About,
+    Logs,
     Page(crate::shell::InternalPage),
     Exit,
 }
@@ -361,6 +362,12 @@ pub(in crate::ui) fn commands_for(gates: CommandGates, key: CommandKey) -> Vec<C
         push_repository_commands(&mut commands, gates, key);
     }
     push_close_commands(&mut commands, gates.tabs);
+    commands.push(spec(
+        CommandId::Logs,
+        "Show logs",
+        "Language server and container diagnostics",
+        "",
+    ));
     commands.push(spec(
         CommandId::About,
         "About Reviewable",
@@ -1432,6 +1439,10 @@ fn command_label(ui: &egui::Ui, command: &CommandSpec) -> egui::text::LayoutJob 
         && let Some(icon) = super::page_icon::PageIcon::internal(page)
     {
         icon.label(ui, command.title)
+    } else if command.id == CommandId::Logs
+        && let Some((glyph, font)) = super::kit::phosphor_icon(super::logs::ICON)
+    {
+        super::kit::icon_label(ui, glyph, font, ui.visuals().text_color(), command.title)
     } else {
         let mut label = egui::text::LayoutJob::default();
         append_text(&mut label, command.title, &font, ui.visuals().text_color());

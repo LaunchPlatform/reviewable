@@ -1,5 +1,11 @@
-use super::*;
+use super::super::tree;
+use crate::analysis::{
+    AnalysisOutcome, AnalyzerKind,
+    providers::{Provider, SwiftBuildDescription, Workspace},
+};
+use crate::symbols::SymbolIndex;
 use serde_json::json;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 #[test]
@@ -30,12 +36,15 @@ fn measure_pr() {
             .into_iter()
             .next()
             .unwrap();
-        let dir = rust_snapshot(&tree.sources, &cancel).unwrap();
+        assert_eq!(
+            crate::git::commit_id(&root, "HEAD").as_deref(),
+            Some(oid.as_str())
+        );
         let mut query = None;
         let mut ticket = None;
         let (tx, rx) = std::sync::mpsc::channel();
         let (outcome, client) = provider.run_interactive(
-            Workspace::PullRequest(dir),
+            Workspace::PullRequest(&root, &oid),
             &cancel,
             |p| {
                 if p.stage == crate::analysis::AnalysisStage::Querying && p.completed == 0 {
@@ -86,8 +95,11 @@ fn measure_pr() {
             data["hover_s"] = json!(rx.try_recv().unwrap().as_secs_f64());
         }
         std::hint::black_box(&index);
-        drop(client);
-        crate::wait_for_pr_cleanup();
+        if let Some(client) = client {
+            std::sync::Arc::try_unwrap(client)
+                .expect("sole benchmark client")
+                .finish_benchmark();
+        }
     }
     println!("BENCH {data}");
 }

@@ -105,6 +105,20 @@ pub(crate) enum ReviewAttribution {
     Omit,
 }
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum LspMode {
+    #[default]
+    Container,
+    Host,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum TrustPolicy {
+    #[default]
+    Ask,
+    Always,
+}
+
 /// Preferences written to `settings.json`.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct UserSettings {
@@ -116,6 +130,10 @@ pub(crate) struct UserSettings {
     pub(crate) review_attribution: ReviewAttribution,
     #[serde(default)]
     pub(crate) delete_local_branch: bool,
+    #[serde(default)]
+    pub(crate) lsp_mode: LspMode,
+    #[serde(default)]
+    pub(crate) lsp_trust: TrustPolicy,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) image_repos: Vec<ImageRepo>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -164,6 +182,8 @@ impl Default for UserSettings {
     fn default() -> Self {
         Self {
             image_repos: Vec::new(),
+            lsp_mode: LspMode::Container,
+            lsp_trust: TrustPolicy::Ask,
             trusted_pr_authors: Vec::new(),
             review_file_comments: default_file_comments(),
             review_attribution: ReviewAttribution::default(),

@@ -95,7 +95,6 @@ fn run_gui(path: Option<String>) -> ExitCode {
     if let (Some(store), Some(ctx)) = (history, context) {
         store.finish(&ctx);
     }
-    reviewable::wait_for_pr_cleanup();
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {

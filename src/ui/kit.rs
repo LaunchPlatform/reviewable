@@ -64,6 +64,15 @@ pub(super) fn menu_item(ui: &mut egui::Ui, icon: &str, title: &str) -> bool {
     false
 }
 
+/// Pair a Phosphor icon with a control's text, retaining the label when unavailable.
+pub(super) fn labeled_icon(name: &str, label: &'static str) -> egui::Atoms<'static> {
+    let mut atoms = egui::Atoms::new(label);
+    if let Some((glyph, font)) = phosphor_icon(name) {
+        atoms.push_left(egui::RichText::new(glyph.to_string()).font(font));
+    }
+    atoms
+}
+
 /// Keep an icon and its label on the same button-height line.
 pub(super) fn icon_label(
     ui: &egui::Ui,

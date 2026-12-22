@@ -10,10 +10,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::LazyLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
 
 use super::AnalysisOutcome;
 use super::AnalysisProgress;
@@ -30,40 +28,19 @@ pub(crate) enum SwiftBuildDescription {
     Present,
 }
 
-static PR_SNAPSHOTS: LazyLock<Arc<()>> = LazyLock::new(|| Arc::new(()));
-
-#[derive(Debug)]
-pub(crate) struct PrSnapshot {
-    dir: tempfile::TempDir,
-    // Fields drop in order. Publish completion only after directory cleanup.
-    _pending: Arc<()>,
-}
-
-impl PrSnapshot {
-    pub(crate) fn new(dir: tempfile::TempDir) -> Self {
-        Self {
-            dir,
-            _pending: Arc::clone(&PR_SNAPSHOTS),
-        }
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        self.dir.path()
-    }
-}
-
-/// Give PR workers time to remove private sources after the native event loop exits.
-/// Never call this from a frame or wait indefinitely on a busy analyzer.
-pub fn wait_for_pr_cleanup() {
-    let deadline = Instant::now() + Duration::from_millis(500);
-    while Arc::strong_count(&PR_SNAPSHOTS) > 1 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
+#[derive(Clone, Copy)]
 pub(crate) enum Workspace<'a> {
     Checkout(&'a Path, Option<&'a str>),
-    PullRequest(PrSnapshot),
+    PullRequest(&'a Path, &'a str),
+}
+
+impl<'a> Workspace<'a> {
+    pub(crate) fn checkout(self) -> (&'a Path, Option<&'a str>) {
+        match self {
+            Self::Checkout(root, oid) => (root, oid),
+            Self::PullRequest(root, oid) => (root, Some(oid)),
+        }
+    }
 }
 
 pub(crate) struct Provider {
@@ -115,41 +92,70 @@ impl AnalyzerKind {
 }
 
 impl Provider {
-    /// Cheap eligibility check for the status bar. Materialize the provider
-    /// inputs only on the worker, after a successful trust check.
-    pub(crate) fn first(
+    pub(crate) fn eligible(
+        kind: AnalyzerKind,
         index: &SymbolIndex,
-        swift_build: SwiftBuildDescription,
-    ) -> Option<AnalyzerKind> {
-        if index.has_rust_sources() {
-            Some(AnalyzerKind::Rust)
-        } else if swift_build == SwiftBuildDescription::Present && index.has_swift_sources() {
-            Some(AnalyzerKind::Swift)
-        } else {
-            None
+        swift: SwiftBuildDescription,
+    ) -> bool {
+        match kind {
+            AnalyzerKind::Rust => index.has_rust_sources(),
+            AnalyzerKind::Swift => {
+                swift == SwiftBuildDescription::Present && index.has_swift_sources()
+            }
         }
     }
 
-    pub(crate) fn available(index: &SymbolIndex, swift_build: SwiftBuildDescription) -> Vec<Self> {
-        let mut jobs = Vec::new();
-        let files = index.rust_sources();
-        if !files.is_empty() {
-            jobs.push(Self {
-                kind: AnalyzerKind::Rust,
-                files,
-                queries: index.semantic_queries().to_vec(),
-            });
+    pub(crate) fn new(kind: AnalyzerKind, index: &SymbolIndex) -> Self {
+        let (files, queries) = match kind {
+            AnalyzerKind::Rust => (index.rust_sources(), index.semantic_queries()),
+            AnalyzerKind::Swift => (index.swift_sources(), index.swift_queries()),
+        };
+        Self {
+            kind,
+            files,
+            queries: queries.to_vec(),
         }
-        if swift_build == SwiftBuildDescription::Present && index.has_swift_sources() {
-            jobs.push(Self {
-                kind: AnalyzerKind::Swift,
-                files: index.swift_sources(),
-                queries: index.swift_queries().to_vec(),
-            });
-        }
-        jobs
     }
 
+    #[cfg(test)]
+    pub(crate) fn available(index: &SymbolIndex, swift: SwiftBuildDescription) -> Vec<Self> {
+        [AnalyzerKind::Rust, AnalyzerKind::Swift]
+            .into_iter()
+            .filter(|&kind| Self::eligible(kind, index, swift))
+            .map(|kind| Self::new(kind, index))
+            .collect()
+    }
+
+    pub(crate) fn run_isolated(
+        mut self,
+        cargo: &[(String, String)],
+        cancel: &AtomicBool,
+        log: &dyn Fn(&str),
+        report: impl FnMut(AnalysisProgress),
+        ready: impl FnOnce(Arc<super::hover::Client>),
+    ) -> (AnalysisOutcome, Option<Arc<super::hover::Client>>) {
+        if self.kind == AnalyzerKind::Rust {
+            return super::isolated::rust_session(
+                &self.files,
+                cargo,
+                &self.queries,
+                cancel,
+                log,
+                report,
+                ready,
+            );
+        }
+        self.files
+            .retain(|(path, _)| super::isolated::swift_source(path));
+        self.queries
+            .retain(|q| super::isolated::swift_source(&q.file));
+        (
+            super::isolated::run(&self.files, &self.queries, cancel, log),
+            None,
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn run(
         &self,
         workspace: Workspace<'_>,
@@ -166,11 +172,8 @@ impl Provider {
         mut report: impl FnMut(AnalysisProgress),
         ready: impl FnOnce(Arc<super::hover::Client>),
     ) -> (AnalysisOutcome, Option<Arc<super::hover::Client>>) {
-        let (root, oid) = match &workspace {
-            Workspace::Checkout(root, oid) => (*root, *oid),
-            Workspace::PullRequest(dir) => (dir.path(), None),
-        };
-        let inbox = matches!(workspace, Workspace::PullRequest(_))
+        let (root, oid) = workspace.checkout();
+        let inbox = matches!(workspace, Workspace::PullRequest(..))
             .then(|| super::hover::Inbox::new(self.files.clone()));
         let mut publish = inbox.as_ref().map(|i| (ready, Arc::clone(&i.client)));
         let mut connection = None;
@@ -200,13 +203,6 @@ impl Provider {
             ),
         });
         let root = super::analyzer_root(root);
-        // rust-analyzer may reload Cargo metadata after reporting quiescence.
-        // didOpen preserves editor text but cannot replace the manifest on disk.
-        if let Workspace::PullRequest(dir) = workspace
-            && let Some(conn) = &mut connection
-        {
-            conn.snapshot = Some(dir);
-        }
         let hover = connection
             .filter(|_| matches!(outcome, AnalysisOutcome::Ready(_)))
             .and_then(|conn| super::hover::start(conn, root, &self.files));

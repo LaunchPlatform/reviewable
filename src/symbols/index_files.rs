@@ -50,6 +50,7 @@ pub(super) type SharedFiles = BTreeMap<String, Arc<IndexedSource>>;
 
 pub(super) struct SnapshotIndex {
     pub(super) files: Vec<Arc<IndexedSource>>,
+    pub(super) lockfile: Option<String>,
     pub(super) manifests: BTreeMap<String, String>,
     pub(super) tree: TreeModel,
     pub(super) files_skipped: usize,
@@ -109,7 +110,7 @@ where
             text.match_indices('\r')
                 .all(|(at, _)| text.as_bytes().get(at + 1) == Some(&b'\n'))
         }),
-        None => read_source(&root.join(path)),
+        None => read_source(root, path),
     };
     Ok(
         index_files(paths, read, hash, cache, shared, cancel, report).map(|mut index| {
@@ -187,6 +188,7 @@ pub(super) fn single_file(
     Some(SnapshotIndex {
         files,
         tree,
+        lockfile: None,
         manifests: BTreeMap::new(),
         files_skipped: 0,
         truncated: false,
@@ -257,6 +259,13 @@ fn index_files(
 ) -> Option<SnapshotIndex> {
     let mut manifests = BTreeMap::new();
     let mut files_skipped = 0;
+    let mut paths = paths;
+    let lockfile = paths
+        .iter()
+        .any(|p| p == "Cargo.lock")
+        .then(|| read("Cargo.lock"))
+        .flatten();
+    paths.retain(|p| !p.ends_with("/Cargo.lock") && p != "Cargo.lock");
     let total = paths.len();
     report(super::IndexProgress {
         stage: super::IndexStage::Indexing,
@@ -340,6 +349,7 @@ fn index_files(
         return None;
     }
     Some(SnapshotIndex {
+        lockfile,
         manifests,
         files,
         tree,
@@ -503,7 +513,9 @@ fn repo_hash(root: &Path) -> ObjectHash {
 }
 
 fn indexable(path: &Path) -> bool {
-    path.file_name().is_some_and(|name| name == "Cargo.toml") || for_path(path).is_some()
+    path.file_name()
+        .is_some_and(|name| name == "Cargo.toml" || name == "Cargo.lock")
+        || for_path(path).is_some()
 }
 
 fn collect(
@@ -556,12 +568,15 @@ fn collect(
 
 /// Text of an indexable source file. `None` when it is unreadable, binary,
 /// or over [`MAX_FILE_BYTES`]. Invalid UTF-8 is replaced, not skipped.
-fn read_source(path: &Path) -> Option<String> {
-    let meta = fs::symlink_metadata(path).ok()?;
+fn read_source(root: &Path, path: &str) -> Option<String> {
+    use std::io::Read;
+    let file = crate::worktree::open_regular(root, path).ok()?;
+    let meta = file.metadata().ok()?;
     if meta.len() > MAX_FILE_BYTES {
         return None;
     }
-    let bytes = fs::read(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).ok()?;
     if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_FILE_BYTES) || bytes.contains(&0) {
         return None;
     }

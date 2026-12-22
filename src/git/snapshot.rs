@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
 use super::GitError;
+#[cfg(test)]
 use super::cli;
 use super::oxide;
 use crate::worktree::safe_rel;
@@ -14,11 +15,14 @@ use crate::worktree::skip_dir;
 
 enum Blob {
     Native(gix::ObjectId),
+    #[cfg(test)]
     Listed(u64),
 }
 
 pub(crate) struct RevisionSources<'a> {
+    #[cfg(test)]
     root: &'a Path,
+    #[cfg(test)]
     oid: &'a str,
     cancel: &'a AtomicBool,
     repo: Option<gix::Repository>,
@@ -40,37 +44,27 @@ impl RevisionSources<'_> {
         if self.cancel.load(Ordering::Relaxed) {
             return None;
         }
-        let spec = format!("{}:{path}", self.oid);
-        let size = match entry {
-            Blob::Listed(size) => *size,
+        match entry {
             Blob::Native(id) => {
                 let repo = self.repo.as_ref()?;
-                if let Ok(header) = repo.find_header(*id) {
-                    if header.size() > limit {
-                        return None;
-                    }
-                    if let Ok(mut blob) = repo.find_blob(*id) {
-                        return super::raw_indexable_text(std::mem::take(&mut blob.data));
-                    }
-                    header.size()
-                } else {
-                    let bytes =
-                        cli::run_cancellable(self.root, &["cat-file", "-s", &spec], self.cancel)
-                            .ok()?;
-                    std::str::from_utf8(&bytes)
-                        .ok()?
-                        .trim()
-                        .parse::<u64>()
-                        .ok()?
+                if repo.find_header(*id).ok()?.size() > limit {
+                    return None;
                 }
+                let mut blob = repo.find_blob(*id).ok()?;
+                super::raw_indexable_text(std::mem::take(&mut blob.data))
             }
-        };
-        if size > limit {
-            return None;
+            #[cfg(test)]
+            Blob::Listed(size) => {
+                if *size > limit {
+                    return None;
+                }
+                let spec = format!("{}:{path}", self.oid);
+                let bytes =
+                    cli::run_cancellable(self.root, &["cat-file", "blob", &spec], self.cancel)
+                        .ok()?;
+                super::raw_indexable_text(bytes)
+            }
         }
-        let bytes =
-            cli::run_cancellable(self.root, &["cat-file", "blob", &spec], self.cancel).ok()?;
-        super::raw_indexable_text(bytes)
     }
 
     // Gitoxide visits subtrees with a stack. Git CLI emits sorted paths.
@@ -90,6 +84,7 @@ impl RevisionSources<'_> {
         self.entries.insert(path.to_owned(), entry);
     }
 
+    #[cfg(test)]
     fn list_cli(
         &mut self,
         skip_dir: fn(&str) -> bool,
@@ -147,7 +142,9 @@ fn list_sources<'a>(
         return Err(GitError::Message("Expected a full commit ID".to_owned()));
     }
     let mut files = RevisionSources {
+        #[cfg(test)]
         root,
+        #[cfg(test)]
         oid,
         cancel,
         repo: None,
@@ -158,16 +155,18 @@ fn list_sources<'a>(
         return Ok(files);
     }
     let eligible = |path: &str| safe_rel(path) && include(path);
-    match oxide::visit_revision_files(root, oid, skip_dir, cancel, |path, id| {
-        if eligible(path) {
-            files.add(path, Blob::Native(id), limit);
-        }
-        true
-    }) {
-        Ok(repo) => files.repo = Some(repo),
-        Err(GitError::Cancelled) => return Err(GitError::Cancelled),
-        Err(_) => files.list_cli(skip_dir, eligible, limit)?,
-    }
+    files.repo = Some(oxide::visit_revision_files(
+        root,
+        oid,
+        skip_dir,
+        cancel,
+        |path, id| {
+            if eligible(path) {
+                files.add(path, Blob::Native(id), limit);
+            }
+            true
+        },
+    )?);
     Ok(files)
 }
 

@@ -49,7 +49,7 @@ protocol and stub servers.
 
 Workers resolve branch labels before loading a comparison. The original path
 of a rename is used on the left. Gitoxide reads regular files from the pinned
-tree with Git as fallback. A missing blob never authorizes a checkout read.
+tree without a system Git fallback. A missing blob never authorizes a checkout read.
 The indexer collects Cargo manifests alongside source files. Raw UTF-8 byte
 offsets identify names in Git objects. Display selections use character
 columns. LSP requests use UTF-16 positions. The CR in CRLF belongs to the raw
@@ -103,8 +103,8 @@ resolution and the UI consume those facts for any snapshot without starting
 a server. Rust adds a module walk, receiver types and enum qualification.
 Swift and Rust can request semantic enrichment of the current index.
 
-Trust permits execution. It does not establish compatibility or readiness.
-The provider worker checks indexed sources for its language and known build
+A host grant permits one provider to run on this index. The optional [container worker](isolated-analysis.md) uses the indexed Rust or Swift snapshot.
+The host provider worker checks indexed sources for its language and known build
 inputs such as Cargo.lock and Package.resolved against the checkout before
 and after a successful run. Tracked language inputs under skipped directories
 in the review or checkout commit disable the affected provider. Untracked
@@ -112,10 +112,10 @@ files in skipped directories, external dependencies and transitive build
 state remain outside this check. Only a unique indexed declaration matching the
 target path, name and line can receive a link. Same-line overloads may
 remain unresolved. A missing, incompatible, cancelled or untrusted
-provider leaves syntax available. Rust and Swift can finish independently.
+provider leaves syntax available. One trust choice authorizes the selected provider for this snapshot.
 Each publication replaces the provider's own links, including empty results.
 The session generation, root, active revision and trust guard installation.
-Switching to syntax only cancels analysis and clears semantic links, the
+Switching to Syntax parse only cancels analysis and clears semantic links, the
 current cursor target and transient hover actions. A pending refresh cannot
 restore a trust grant revoked while the repository was opening.
 The original pane uses syntax. Reviewable does not prepare or execute a
@@ -126,12 +126,10 @@ requests its type or signature from the same rust-analyzer process.
 The toolbar displays a compact line of plain text, even for a local with
 no navigation actions. A missing response leaves the regular actions intact.
 The worker uses indexed source text and keeps the connection until the
-last copy of that analyzed index is dropped. A PR server can reload Cargo metadata
-even after indexing. Its temporary Rust sources and Cargo manifests stay on
-disk until the worker stops the server and removes that snapshot. After closing
-the window, Reviewable allows up to half a second for pending PR cleanup.
-A crash, slow cleanup or a busy analyzer can leave a `reviewable-pr-*` directory
-in the system temporary folder. Hovering never starts a server or changes trust.
+last client is dropped or the server stops. Host PR analysis requires a checkout
+of the reviewed commit. Container analysis keeps its copy in the offline
+worker's temporary filesystem and removes the container on shutdown.
+Hovering never starts a server or changes trust.
 Only the current pane supports Rust type information.
 
 Opening dependency source keeps the local diff's revision index alive.

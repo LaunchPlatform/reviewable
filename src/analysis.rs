@@ -1,16 +1,10 @@
-//! Project trust and the rust-analyzer index.
-//!
-//! Syntax navigation always runs. rust-analyzer runs only after the project is
-//! trusted, as its own process, with build scripts and procedural macros off.
-//! The manual says rust-analyzer assumes the code is trusted: a
-//! `.cargo/config.toml` can still replace `rustc`, which is why this stays
-//! behind the banner. Proc-macro libraries load into the analyzer process, so
-//! that process is never the review window. A trusted Swift package starts
-//! SourceKit-LSP on the same choice; that server is looked up on the host.
+//! Analysis permissions and the rust-analyzer client. Only syntax preferences
+//! persist. Host tools have the user's privileges, even with macros disabled.
 
 pub(crate) mod hover;
 mod metrics;
 use crate::timing::detail;
+pub(crate) mod isolated;
 pub(crate) mod providers;
 
 use crate::diagnostics::{Level, event, scope};
@@ -38,19 +32,6 @@ use serde_json::json;
 use crate::symbols::AnalysisQuery;
 use crate::symbols::SemanticLink;
 
-/// How far a project is allowed to go past the parser.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TrustChoice {
-    /// First open. The banner is up and the index stays on syntax.
-    Ask,
-    /// The parser, including Rust module paths. Neither language server runs.
-    Syntax,
-    /// Language servers may index this project. rust-analyzer keeps build
-    /// scripts and proc macros off. SourceKit-LSP starts only for a Swift
-    /// package or a build description.
-    Trusted,
-}
-
 /// Phase of `rust-analyzer` semantic indexing reported to the progress UI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AnalysisStage {
@@ -74,6 +55,42 @@ pub(crate) struct AnalysisProgress {
     pub(crate) completed: usize,
     pub(crate) total: Option<usize>,
     pub(crate) analyzer: AnalyzerKind,
+}
+
+enum DriveError {
+    Cancelled,
+    Failed(String),
+}
+
+/// How far a project is allowed to go past the parser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrustChoice {
+    /// First open. The banner is up and the index stays on syntax.
+    Ask,
+    /// Permission for this snapshot, waiting for its index to select a provider.
+    Pending,
+    /// The parser, including Rust module paths. Neither language server runs.
+    Syntax,
+    /// Run one provider on the host for this session only.
+    HostRust,
+    HostSwift,
+    /// Analyze a copy of indexed source text inside a local Linux container.
+    IsolatedRust,
+    IsolatedSwift,
+}
+
+impl TrustChoice {
+    pub(crate) fn isolated(self) -> bool {
+        matches!(self, Self::IsolatedRust | Self::IsolatedSwift)
+    }
+
+    pub(crate) fn provider(self) -> Option<AnalyzerKind> {
+        match self {
+            Self::Ask | Self::Syntax | Self::Pending => None,
+            Self::HostRust | Self::IsolatedRust => Some(AnalyzerKind::Rust),
+            Self::HostSwift | Self::IsolatedSwift => Some(AnalyzerKind::Swift),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -115,22 +132,20 @@ pub(crate) fn load_trust_from(dir: &Path, root: &Path) -> TrustChoice {
         return TrustChoice::Ask;
     }
     match mode {
-        "trusted" => TrustChoice::Trusted,
+        // Legacy directory grants must never authorize tool execution.
         "syntax" => TrustChoice::Syntax,
         _ => TrustChoice::Ask,
     }
 }
 
 pub(crate) fn store_trust_at(dir: &Path, root: &Path, choice: TrustChoice) -> Result<(), String> {
-    let mode = match choice {
-        TrustChoice::Trusted => "trusted",
-        TrustChoice::Syntax => "syntax",
-        TrustChoice::Ask => return Ok(()),
-    };
+    if choice != TrustChoice::Syntax {
+        return Ok(());
+    }
     fs::create_dir_all(dir).map_err(|err| format!("Could not save project trust choice: {err}"))?;
     let key = root_key(root);
     let path = dir.join(trust_name_for_key(&key));
-    let body = format!("{mode}\n{key}\n");
+    let body = format!("syntax\n{key}\n");
     fs::write(path, body).map_err(|err| format!("Could not save project trust choice: {err}"))
 }
 
@@ -201,7 +216,7 @@ where
         analyzer: AnalyzerKind::Rust,
     });
     let root = analyzer_root(root);
-    match drive(
+    match drive_with_hover(
         &bin,
         &root,
         files,
@@ -220,11 +235,6 @@ where
 }
 
 enum ResolveError {
-    Cancelled,
-    Failed(String),
-}
-
-enum DriveError {
     Cancelled,
     Failed(String),
 }
@@ -396,7 +406,7 @@ fn explain_analyzer_failure(text: &str) -> String {
     }
     match first_line(text) {
         Some(line) => format!("Could not resolve names. {line}"),
-        None => "rust-analyzer is not installed. Run rustup component add rust-analyzer, then choose Trust project again.".to_owned(),
+        None => "rust-analyzer is not installed. Run rustup component add rust-analyzer, then retry Rust analysis.".to_owned(),
     }
 }
 
@@ -497,6 +507,19 @@ pub(crate) fn analyzer_root(path: &Path) -> PathBuf {
     crate::paths::strip_verbatim_prefix_always(&absolute.canonicalize().unwrap_or(absolute))
 }
 
+#[cfg(feature = "analysis-worker")]
+fn drive<F: FnMut(AnalysisProgress)>(
+    bin: &Path,
+    root: &Path,
+    files: &[(String, String)],
+    queries: &[AnalysisQuery],
+    cancel: &AtomicBool,
+    report: &mut F,
+) -> Result<Vec<SemanticLink>, DriveError> {
+    drive_with_hover(bin, root, files, queries, cancel, report, Launch::default())
+        .map(|(links, _)| links)
+}
+
 // The pin comes from Reviewable itself. Never read a toolchain override
 // from the reviewed revision, install components or change rustup defaults.
 fn installed_pr_analyzer(root: &Path, cancel: &AtomicBool) -> Option<(PathBuf, &'static str)> {
@@ -533,7 +556,7 @@ struct Launch {
     toolchain: Option<&'static str>,
 }
 
-fn drive<F>(
+fn drive_with_hover<F>(
     bin: &Path,
     root: &Path,
     files: &[(String, String)],
@@ -589,7 +612,6 @@ where
     std::thread::spawn(move || collect_stderr(stderr, &log));
     let mut conn = Conn {
         inbox: launch.inbox,
-        snapshot: None,
         server: None,
         writing: Arc::default(),
         stdin: Box::new(stdin),
@@ -598,7 +620,7 @@ where
         quiescent: false,
         stderr: stderr_log,
     };
-    let mut server = Server(child);
+    let mut server = Server(child, None);
     let result = server.during_indexing(cancel, Arc::clone(&conn.writing), || {
         drive_conn(&mut conn, root, files, queries, cancel, report)
     });
@@ -619,9 +641,7 @@ where
 
 struct Conn {
     inbox: Option<hover::Inbox>,
-    // Reap the process before removing its working directory on Windows.
     server: Option<Server>,
-    snapshot: Option<providers::PrSnapshot>,
     writing: Arc<Mutex<Option<Instant>>>,
     stdin: Box<dyn Write + Send>,
     rx: mpsc::Receiver<Value>,
@@ -630,12 +650,13 @@ struct Conn {
     stderr: Arc<Mutex<String>>,
 }
 
-struct Server(std::process::Child);
+struct Server(std::process::Child, Option<isolated::Container>);
 
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+        drop(self.1.take());
     }
 }
 
@@ -693,7 +714,11 @@ fn drive_conn<F>(
 where
     F: FnMut(AnalysisProgress),
 {
-    let threads = crate::parallel::workers("REVIEWABLE_RA_THREADS");
+    let threads = if root == Path::new(isolated::ROOT) {
+        2
+    } else {
+        crate::parallel::workers("REVIEWABLE_RA_THREADS")
+    };
     let loading = crate::timing::Stage::worker("rust-load");
     let started = Instant::now();
     initialize_server(conn, root, cancel, threads, queries.len())?;
@@ -753,7 +778,7 @@ fn initialize_server(
     conn.request(
         "initialize",
         &json!({
-            "processId": std::process::id(),
+            "processId": (root != Path::new(isolated::ROOT)).then(std::process::id),
             "rootUri": root_uri,
             "workspaceFolders": [{ "uri": root_uri, "name": folder_name }],
             "capabilities": {
@@ -1149,9 +1174,13 @@ fn stderr_text(log: &Mutex<String>) -> String {
 }
 
 fn read_messages(stdout: std::process::ChildStdout, tx: &mpsc::Sender<Value>) {
+    read_frames(stdout, |value| tx.send(value).is_ok(), 64 * 1024 * 1024);
+}
+
+fn read_frames(stdout: impl std::io::Read, send: impl Fn(Value) -> bool, limit: usize) {
     let mut reader = BufReader::new(stdout);
     loop {
-        let Some(len) = read_length(&mut reader) else {
+        let Some(len) = read_length(&mut reader).filter(|n| *n <= limit) else {
             return;
         };
         let mut buf = vec![0u8; len];
@@ -1161,13 +1190,15 @@ fn read_messages(stdout: std::process::ChildStdout, tx: &mpsc::Sender<Value>) {
         let Ok(value) = serde_json::from_slice(&buf) else {
             continue;
         };
-        if tx.send(value).is_err() {
+        if !send(value) {
             return;
         }
     }
 }
 
-fn read_length(reader: &mut BufReader<std::process::ChildStdout>) -> Option<usize> {
+fn read_length(reader: &mut impl BufRead) -> Option<usize> {
+    use std::io::Read;
+    let mut reader = reader.take(8192);
     let mut len = None;
     loop {
         let mut line = String::new();
@@ -1258,6 +1289,10 @@ pub(crate) fn first_location(result: Option<&Value>, root: &Path) -> Option<(Str
 
 fn rel_under(root: &Path, uri: &str) -> Option<String> {
     let path = uri_path(uri)?;
+    if root == Path::new(isolated::ROOT) {
+        // Worker URIs are virtual. Never resolve them on the host.
+        return relative_to(root, &path);
+    }
     relative_to(root, &path).or_else(|| {
         let canon = root.canonicalize().ok()?;
         relative_to(&canon, &path).or_else(|| {
@@ -1378,7 +1413,6 @@ mod tests {
         drop(tx);
         let mut conn = super::Conn {
             inbox: Some(inbox),
-            snapshot: None,
             server: None,
             writing: Arc::default(),
             stdin: Box::new(std::io::sink()),
@@ -1430,7 +1464,6 @@ mod tests {
         drop(tx);
         let mut conn = super::Conn {
             inbox: None,
-            snapshot: None,
             server: None,
             writing: Arc::default(),
             stdin: Box::new(std::io::sink()),
@@ -1472,6 +1505,19 @@ mod tests {
     }
 
     #[test]
+    fn legacy_trust_cannot_authorize_a_new_session() {
+        let dir = crate::test_support::TempDir::new("legacy");
+        let root = crate::test_support::TempDir::new("legacy-root");
+        let key = super::root_key(&root);
+        std::fs::write(
+            dir.join(super::trust_name_for_key(&key)),
+            format!("trusted\n{key}\n"),
+        )
+        .unwrap();
+        assert_eq!(load_trust_from(&dir, &root), TrustChoice::Ask);
+    }
+
+    #[test]
     fn trust_choice_round_trips_and_ignores_a_different_root() {
         let dir = crate::test_support::TempDir::new("trust");
         let root = crate::test_support::TempDir::new("trust-root");
@@ -1480,8 +1526,15 @@ mod tests {
         store_trust_at(&dir, &root, TrustChoice::Syntax).unwrap();
         assert_eq!(load_trust_from(&dir, &root), TrustChoice::Syntax);
         assert_eq!(load_trust_from(&dir, &other), TrustChoice::Ask);
-        store_trust_at(&dir, &root, TrustChoice::Trusted).unwrap();
-        assert_eq!(load_trust_from(&dir, &root), TrustChoice::Trusted);
+        for mode in [
+            TrustChoice::HostRust,
+            TrustChoice::HostSwift,
+            TrustChoice::IsolatedRust,
+            TrustChoice::IsolatedSwift,
+        ] {
+            store_trust_at(&dir, &root, mode).unwrap();
+            assert_eq!(load_trust_from(&dir, &root), TrustChoice::Syntax);
+        }
     }
 
     #[test]
@@ -1489,7 +1542,7 @@ mod tests {
         let dir =
             crate::test_support::TempDir::with_files("trust-err", &[("blocked", "not a dir")]);
         let root = crate::test_support::TempDir::new("trust-err-root");
-        let err = store_trust_at(&dir.join("blocked"), &root, TrustChoice::Trusted)
+        let err = store_trust_at(&dir.join("blocked"), &root, TrustChoice::Syntax)
             .expect_err("writing trust into a regular file path must fail");
         assert!(err.contains("Could not save project trust choice"), "{err}");
     }
@@ -1782,7 +1835,7 @@ fn quoted() { quote_only!(click()); }
                 std::thread::sleep(Duration::from_millis(300));
                 cancel.store(true, Ordering::Relaxed);
             });
-            super::drive(
+            super::drive_with_hover(
                 &bin,
                 &root,
                 &files,

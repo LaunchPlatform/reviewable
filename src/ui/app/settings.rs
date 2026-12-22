@@ -103,6 +103,11 @@ impl Preferences {
             SettingsEvent::ToggleDiagnostics => return crate::diagnostics::toggle(),
             SettingsEvent::OpenLogs => return self.manage(Action::Open),
             SettingsEvent::ClearLogs => return self.manage(Action::Clear),
+            SettingsEvent::Analysis(mode, trust) => {
+                self.settings.lsp_mode = mode;
+                self.settings.lsp_trust = trust;
+            }
+            SettingsEvent::EditContainerfile(_) => return,
             SettingsEvent::Theme(theme) => self.settings.theme = theme,
             SettingsEvent::InterfaceSize(size) => self.settings.interface_size = size,
             SettingsEvent::DeletionLines(lines) => self.settings.deletion_lines = lines,
@@ -398,11 +403,35 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn apply_settings_event(&mut self, event: SettingsEvent) {
+        if let SettingsEvent::EditContainerfile(kind) = event {
+            if let Some(ctx) = self.repaint_ctx.get() {
+                self.analysis_logs.edit(ctx.clone(), kind);
+            }
+            return;
+        }
+        let old = (
+            self.preferences.settings.lsp_mode,
+            self.preferences.settings.lsp_trust,
+        );
         let revoked = matches!(
             event,
             SettingsEvent::RevokeAuthor(_) | SettingsEvent::RestoreDefaults
         );
         self.preferences.apply_event(event);
+        let current = (
+            self.preferences.settings.lsp_mode,
+            self.preferences.settings.lsp_trust,
+        );
+        // A global policy change must preserve a repository's explicit veto.
+        if old != current
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.trust != crate::analysis::TrustChoice::Syntax)
+        {
+            self.choose_trust(crate::analysis::TrustChoice::Ask);
+            self.apply_analysis_policy();
+        }
         if revoked {
             self.pulls
                 .sync_trust(&self.preferences.settings.trusted_pr_authors);
@@ -496,6 +525,28 @@ mod tests {
             metrics.row_h > metrics.size,
             "rows need room for the code font"
         );
+    }
+
+    #[test]
+    fn container_controls_are_visible_without_scrolling() {
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        app.apply(crate::ui::Cmd::OpenSettings);
+        paint(&ctx, &mut app);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.paint_ui(ui));
+        output.textures_delta.clear();
+        for label in [
+            "Podman / Docker",
+            "Edit Containerfile…",
+            "Ask every time",
+            "Always trust",
+        ] {
+            assert!(output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text)
+                    if text.galley.text() == label && text.pos.y < 540.0 && shape.clip_rect.contains(text.pos))
+            }), "missing visible control {label}");
+        }
+        output.drop_without_applying_deltas();
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! One rust-analyzer connection per analyzed index. Only the worker owns the
-//! subprocess. The connection owns any PR checkout. Dropping the last
+//! subprocess. Dropping the last
 //! client disconnects the queue without waiting on the UI thread.
 use super::{Conn, file_uri};
 use serde_json::{Value, json};
@@ -306,6 +306,13 @@ fn query(
     (req.wake_preview)();
     let mut targets = Vec::new();
     if let Some(reply) = ask(conn, req, "textDocument/typeDefinition", &params) {
+        if root == std::path::Path::new(super::isolated::ROOT) {
+            sources.load_isolated(&reply["result"], |uri| {
+                let params = json!({"uri":uri});
+                let response = ask(conn, req, "rust-analyzer/viewFileText", &params)?;
+                Some(response["result"].as_str()?.to_owned())
+            });
+        }
         targets = targets::resolve(root, sources, &reply["result"], &text, &req.cancel);
     }
     let module = module.or_else(|| {

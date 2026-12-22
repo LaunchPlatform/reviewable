@@ -1065,7 +1065,9 @@ impl crate::ui::ReviewApp {
             }
             Err(err) => {
                 self.index_wait = None;
-                Some(format!("Could not start the indexer: {err}"))
+                let message = format!("Could not start the indexer: {err}");
+                self.index_unavailable(&message);
+                Some(message)
             }
         }
     }
@@ -1605,6 +1607,11 @@ impl crate::ui::ReviewApp {
 
     pub(in crate::ui) fn clear_revision_index(&mut self) {
         if let Some(session) = &mut self.session {
+            if session.trust.provider().is_some()
+                || session.trust == crate::analysis::TrustChoice::Pending
+            {
+                session.trust = crate::analysis::TrustChoice::Ask;
+            }
             session.index = std::sync::Arc::default();
             session.syntax_index = None;
             session.index_ready = false;
@@ -1951,12 +1958,36 @@ mod tests {
     }
 
     #[test]
+    fn changing_revision_drops_analysis_permissions() {
+        use crate::analysis::TrustChoice;
+        let dir = TempDir::new("revision-grants");
+        let mut app = ReviewApp::new(None);
+        for choice in [
+            TrustChoice::HostRust,
+            TrustChoice::HostSwift,
+            TrustChoice::IsolatedRust,
+            TrustChoice::IsolatedSwift,
+        ] {
+            let mut session = crate::ui::fixtures::file_session(
+                dir.to_path_buf(),
+                crate::symbols::SymbolIndex::default(),
+                "lib.rs",
+                "fn f() {}",
+            );
+            session.trust = choice;
+            app.session = Some(session);
+            app.clear_revision_index();
+            assert_eq!(app.session.as_ref().unwrap().trust, TrustChoice::Ask);
+        }
+    }
+
+    #[test]
     fn refresh_cannot_restore_a_revoked_trust_grant() {
         use crate::analysis::TrustChoice;
 
         let dir = repo_with_branches_and_commits();
         let mut prepared = super::load_repo_bundle(&dir, crate::ui::OpenKind::AnyPath).unwrap();
-        prepared.trust = TrustChoice::Trusted;
+        prepared.trust = TrustChoice::HostRust;
         let mut app = ReviewApp::new(None);
         let mut session = crate::ui::fixtures::file_session(
             prepared.repo.root.clone(),
@@ -1964,7 +1995,7 @@ mod tests {
             "app.rs",
             "fn v1() {}\n",
         );
-        session.trust = TrustChoice::Trusted;
+        session.trust = TrustChoice::HostRust;
         app.session = Some(session);
         app.choose_trust_in(TrustChoice::Syntax, Some(dir.join("trust")));
         // Simulate completion of an open that read trust before the change.
@@ -2043,7 +2074,7 @@ mod tests {
         app.cancel_index();
         let session = app.session.as_mut().unwrap();
         session.index_ready = true;
-        session.trust = crate::analysis::TrustChoice::Trusted;
+        session.trust = crate::analysis::TrustChoice::HostRust;
         let (client, _reply) = fixture();
         Arc::make_mut(&mut session.index).rust_hover = Some(Arc::clone(&client));
         let generation = app.index_generation;

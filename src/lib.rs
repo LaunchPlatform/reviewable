@@ -22,8 +22,6 @@ mod timing;
 pub mod ui;
 mod worktree;
 
-pub use analysis::providers::wait_for_pr_cleanup;
-
 /// Converts a packed `u32` index into a `usize`.
 pub(crate) fn idx(id: u32) -> usize {
     usize::try_from(id).expect("reviewable requires at least 32-bit pointer width")
@@ -33,3 +31,6 @@ pub(crate) fn idx(id: u32) -> usize {
 pub(crate) fn count_f32(count: usize) -> f32 {
     f32::from(u16::try_from(count).unwrap_or(u16::MAX))
 }
+
+#[cfg(feature = "analysis-worker")]
+pub use analysis::isolated::worker_main;
