@@ -525,16 +525,21 @@ fn profile(ui: &mut Ui, s: &State, login: &str) {
     profile_link(ui, login);
 }
 
-fn profile_link(ui: &mut Ui, login: &str) {
+fn profile_url(login: &str) -> Option<String> {
     // Live data uses GitHub logins. Offline stories may only have a display name.
+    (!login.is_empty()
+        && login
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+    .then(|| format!("https://github.com/{login}"))
+}
+
+fn profile_link(ui: &mut Ui, login: &str) {
     if login.is_empty() {
         ui.weak("Unknown user");
-    } else if login
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    {
+    } else if let Some(url) = profile_url(login) {
         let label = RichText::new(format!("@{login}"));
-        ui.hyperlink_to(label.strong(), format!("https://github.com/{login}"));
+        ui.hyperlink_to(label.strong(), url);
     } else {
         ui.strong(login);
     }
@@ -1442,6 +1447,10 @@ fn page_frame(ui: &mut Ui) -> Frame {
     }
 }
 
+fn pull_url(s: &State, p: &Pull) -> String {
+    format!("https://github.com/{}/pull/{}", s.repo, p.number)
+}
+
 fn title_row(ui: &mut Ui, s: &State, p: &Pull) {
     let mut title = egui::text::LayoutJob::default();
     let font = egui::FontId::proportional(if ui.available_width() > 500. {
@@ -1462,7 +1471,7 @@ fn title_row(ui: &mut Ui, s: &State, p: &Pull) {
     let link = |ui: &mut Ui| {
         ui.hyperlink_to(
             icon_label(ui, "arrow-square-out", "View on GitHub"),
-            format!("https://github.com/{}/pull/{}", s.repo, p.number),
+            pull_url(s, p),
         );
         if s.merge_gate.is_none() && s.progress_visible() {
             crate::ui::progress::paint_spinner(ui, 14.);

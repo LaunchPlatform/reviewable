@@ -24,6 +24,8 @@ fn icon(ui: &Ui, name: &str, rect: Rect, color: Color32) {
 
 fn focus_on_slash(ui: &Ui, id: egui::Id) {
     if ui.is_enabled()
+        // The row menu paints after the filter, so check popup memory too.
+        && !egui::Popup::is_any_open(ui.ctx())
         && !ui.ctx().any_popup_open()
         && !ui.ctx().egui_wants_keyboard_input()
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Slash))
@@ -407,6 +409,32 @@ fn metadata(
     toggle
 }
 
+fn row_menu(ui: &mut Ui, s: &State, i: usize, p: &Pull) -> Option<Event> {
+    if kit::menu_item(ui, "tabs", "Open in new tab") {
+        return Some(Event::OpenTab(i));
+    }
+    let url = super::pull_url(s, p);
+    if kit::menu_item(ui, "arrow-square-out", "Open PR on GitHub") {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
+    }
+    if let Some(profile) = super::profile_url(&p.author)
+        && kit::menu_item(ui, "arrow-square-out", "Open author on GitHub")
+    {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(profile));
+    }
+    ui.separator();
+    if !p.branch.is_empty() && kit::menu_item(ui, "git-branch", "Copy branch name") {
+        ui.ctx().copy_text(p.branch.clone());
+    }
+    if kit::menu_item(ui, "copy", "Copy PR link") {
+        ui.ctx().copy_text(url);
+    }
+    if kit::menu_item(ui, "copy", "Copy PR title") {
+        ui.ctx().copy_text(p.title.clone());
+    }
+    None
+}
+
 fn row(ui: &mut Ui, s: &State, i: usize, p: &Pull, number_width: f32) -> Option<Event> {
     let unit = font(ui).size / 13.;
     let selected = s.selected == Some(i);
@@ -480,6 +508,19 @@ fn row(ui: &mut Ui, s: &State, i: usize, p: &Pull, number_width: f32) -> Option<
         number_width,
     );
     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+    // Include both child buttons for right-clicks only. Keep the popup tied
+    // to this PR even if a refresh changes its position in the list.
+    let mut target = r.union(toggle.clone());
+    if let Some(button) = &pending {
+        target |= button.clone();
+    }
+    if let Some(action) = egui::Popup::context_menu(&target)
+        .id(ui.make_persistent_id(("pull-menu", &s.repo, p.number)))
+        .show(|ui| row_menu(ui, s, i, p))
+        .and_then(|menu| menu.inner)
+    {
+        return Some(action);
+    }
     if let Some(button) = pending
         && (button.clicked() || button.middle_clicked())
     {
@@ -695,7 +736,11 @@ mod tests {
         assert_eq!(s.filtered_pulls().count(), 7);
     }
 
-    fn frame(ctx: &Context, s: &State, events: Vec<egui::Event>) -> (Option<Event>, Vec<String>) {
+    fn paint(
+        ctx: &Context,
+        s: &State,
+        events: Vec<egui::Event>,
+    ) -> (Option<Event>, egui::FullOutput) {
         let mut event = None;
         let out = ctx.run_ui(
             egui::RawInput {
@@ -707,17 +752,153 @@ mod tests {
                 event = list(ui, s);
             },
         );
-        let urls = out
-            .platform_output
-            .commands
-            .iter()
-            .filter_map(|cmd| match cmd {
-                OutputCommand::OpenUrl(url) => Some(url.url.clone()),
-                _ => None,
-            })
-            .collect();
+        (event, out)
+    }
+
+    fn frame(
+        ctx: &Context,
+        s: &State,
+        events: Vec<egui::Event>,
+    ) -> (Option<Event>, Vec<OutputCommand>) {
+        let (event, mut out) = paint(ctx, s, events);
+        let commands = std::mem::take(&mut out.platform_output.commands);
         out.drop_without_applying_deltas();
-        (event, urls)
+        (event, commands)
+    }
+
+    fn click(
+        ctx: &Context,
+        s: &State,
+        pos: Pos2,
+        button: egui::PointerButton,
+    ) -> (Option<Event>, Vec<OutputCommand>) {
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        assert_eq!(
+            frame(ctx, s, vec![egui::Event::PointerMoved(pos), pointer(true)]),
+            (None, vec![])
+        );
+        frame(ctx, s, vec![pointer(false)])
+    }
+
+    #[test]
+    fn menu_targets_the_filtered_pull_without_selecting_it() {
+        use egui::PointerButton::{Primary, Secondary};
+        let mut s = State::list_sample();
+        s.set_filter("#158".into());
+        s.list[2].pending_count = 3;
+        s.list[2].author = "octo-cat".into();
+        s.list[2].branch = "fix/shortcuts".into();
+        for (pos, label, event, commands) in [
+            (
+                pos2(120., 86.),
+                "Copy branch name",
+                None,
+                vec![OutputCommand::CopyText("fix/shortcuts".into())],
+            ),
+            (
+                pos2(300., 110.),
+                "Open PR on GitHub",
+                None,
+                vec![OutputCommand::OpenUrl(egui::OpenUrl::new_tab(
+                    "https://github.com/LaunchPlatform/reviewable/pull/158",
+                ))],
+            ),
+            (
+                pos2(97., 110.),
+                "Open author on GitHub",
+                None,
+                vec![OutputCommand::OpenUrl(egui::OpenUrl::new_tab(
+                    "https://github.com/octo-cat",
+                ))],
+            ),
+            (
+                pos2(247., 110.),
+                "Copy PR link",
+                None,
+                vec![OutputCommand::CopyText(
+                    "https://github.com/LaunchPlatform/reviewable/pull/158".into(),
+                )],
+            ),
+            (
+                pos2(120., 86.),
+                "Copy PR title",
+                None,
+                vec![OutputCommand::CopyText(
+                    "Show clickable review comments on the minimap".into(),
+                )],
+            ),
+            (
+                pos2(36., 110.),
+                "Open in new tab",
+                Some(Event::OpenTab(2)),
+                vec![],
+            ),
+        ] {
+            let ctx = Context::default();
+            super::kit::install_fonts(&ctx);
+            frame(&ctx, &s, vec![]);
+            assert_eq!(click(&ctx, &s, pos, Secondary), (None, vec![]));
+            assert!(egui::Popup::is_any_open(&ctx));
+            let (_, out) = paint(&ctx, &s, vec![]);
+            let item = out
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text().ends_with(label) => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .expect(label);
+            out.drop_without_applying_deltas();
+            assert_eq!(click(&ctx, &s, item, Primary), (event, commands), "{label}");
+            assert!(!egui::Popup::is_any_open(&ctx));
+        }
+    }
+
+    fn key(key: Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn middle_click_still_opens_the_row_with_its_menu_visible() {
+        let ctx = Context::default();
+        super::kit::install_fonts(&ctx);
+        let s = State::list_sample();
+        frame(&ctx, &s, vec![]);
+        click(&ctx, &s, pos2(120., 86.), egui::PointerButton::Secondary);
+        assert!(egui::Popup::is_any_open(&ctx));
+        assert_eq!(
+            click(&ctx, &s, pos2(36., 110.), egui::PointerButton::Middle).0,
+            Some(Event::OpenTab(0))
+        );
+    }
+
+    #[test]
+    fn slash_does_not_focus_filter_behind_row_menu() {
+        let ctx = Context::default();
+        super::kit::install_fonts(&ctx);
+        let s = State::list_sample();
+        frame(&ctx, &s, vec![]);
+        click(&ctx, &s, pos2(120., 86.), egui::PointerButton::Secondary);
+        assert!(egui::Popup::is_any_open(&ctx));
+        frame(
+            &ctx,
+            &s,
+            vec![key(Key::Slash), egui::Event::Text("/".into())],
+        );
+        assert_eq!(frame(&ctx, &s, vec![egui::Event::Text("x".into())]).0, None);
     }
 
     #[test]
@@ -725,13 +906,6 @@ mod tests {
         let ctx = Context::default();
         super::kit::install_fonts(&ctx);
         let mut s = State::list_sample();
-        let key = |key| egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        };
         frame(&ctx, &s, vec![]);
         assert_eq!(
             frame(
@@ -759,39 +933,22 @@ mod tests {
         super::kit::install_fonts(&ctx);
         let s = State::list_sample();
         frame(&ctx, &s, vec![]);
-        let click = |pos, button| {
-            let pointer = |pressed| egui::Event::PointerButton {
-                pos,
-                button,
-                pressed,
-                modifiers: Modifiers::NONE,
-            };
-            assert_eq!(
-                frame(
-                    &ctx,
-                    &s,
-                    vec![egui::Event::PointerMoved(pos), pointer(true)]
-                ),
-                (None, vec![])
-            );
-            frame(&ctx, &s, vec![pointer(false)])
-        };
         for pos in [pos2(36., 110.), pos2(97., 110.)] {
             assert_eq!(
-                click(pos, egui::PointerButton::Primary),
+                click(&ctx, &s, pos, egui::PointerButton::Primary),
                 (Some(Event::Open(0)), vec![])
             );
             assert_eq!(
-                click(pos, egui::PointerButton::Middle),
+                click(&ctx, &s, pos, egui::PointerButton::Middle),
                 (Some(Event::OpenTab(0)), vec![])
             );
         }
         assert_eq!(
-            click(pos2(300., 110.), egui::PointerButton::Primary),
+            click(&ctx, &s, pos2(300., 110.), egui::PointerButton::Primary),
             (Some(Event::Expand(160)), vec![])
         );
         assert_eq!(
-            click(pos2(120., 86.), egui::PointerButton::Primary),
+            click(&ctx, &s, pos2(120., 86.), egui::PointerButton::Primary),
             (Some(Event::Open(0)), vec![])
         );
     }

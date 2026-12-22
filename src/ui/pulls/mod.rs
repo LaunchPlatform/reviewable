@@ -1705,6 +1705,7 @@ impl State {
             number,
             title: title.into(),
             author: "fangpenlin".into(),
+            branch: format!("feature/pr-{number}"),
             commit_total,
             pending_count,
             status: if number == 152 {

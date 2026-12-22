@@ -3,6 +3,7 @@
 //! The active tab uses the page color and has no bottom edge, so it reads as
 //! the page itself. Inactive tabs stay in the strip above that edge.
 
+use super::kit::{menu_button, menu_item};
 use super::page_icon::PageIcon;
 use crate::shell::ViewSnapshot;
 
@@ -79,24 +80,6 @@ pub(in crate::ui) enum TabAction {
     Close,
     CloseOthers,
     CloseRight,
-}
-
-fn menu_button(ui: &mut egui::Ui, icon: &str, title: &str) -> egui::Response {
-    let label = super::kit::phosphor_icon(icon).map_or_else(
-        || egui::WidgetText::from(title),
-        |(glyph, font)| {
-            super::kit::icon_label(ui, glyph, font, egui::Color32::PLACEHOLDER, title).into()
-        },
-    );
-    ui.button(label)
-}
-
-fn menu_item(ui: &mut egui::Ui, icon: &str, title: &str) -> bool {
-    if menu_button(ui, icon, title).clicked() {
-        ui.close();
-        return true;
-    }
-    false
 }
 
 fn tab_menu(
