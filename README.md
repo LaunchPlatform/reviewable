@@ -12,7 +12,7 @@ Makes code review so enjoyable, you'll beg for more.
 - **Call path to here.** A diagram of how the code reached this function, from the names in the tree.
 - **Jump to the call.** Click a path and land on the line that called it.
 - **Zen mode.** Vim-like keys and a nav map. H, J, K, and L move through the changes.
-- **Zen fullscreen.** F fills the screen and keeps the Context column. At file or hunk level, Tab opens the two panes, and they stay until you switch back.
+- **Zen fullscreen.** F fills the screen and keeps the Context column. At hunk level, Tab and Shift+Tab cycle through Unified, Split right and Split left.
 - **Back and forward.** Each tab keeps its own history.
 - **Highlight a name.** Hover lights one binding. Pin a color and it stays on that symbol while you scroll.
 - **Minimap.** On a long file the change is a small mark. Click it to jump there.
@@ -42,7 +42,7 @@ In Zen, press **C** on a hunk for **Review comment** or **A** for **Ask AI**. Bo
 
 Press **L** on a hunk to enter lines. The rounded hunk outline becomes a horizontal band with a solid leading edge. Press **V** and extend a line selection with **J/K**. **L** on a visual line selection opens its actions.
 
-Press **Tab** to switch between lines and free-form navigation. **Shift+Tab** cycles layouts when there is no selection. In free-form mode the block marks one character. **H/L** move left and right, **J/K** move between source lines and remember the column, **W/B** move by word, and **0/$** jump to the first or last character. **V** toggles a selection that includes both endpoints. **Esc** clears it, then returns to lines. Switching to lines with **Tab** expands a partial selection to whole lines.
+Press **Tab** or **Shift+Tab** to switch between lines and free-form navigation. In free-form mode the block marks one character. **H/L** move left and right, **J/K** move between source lines and remember the column, **W/B** move by word, and **0/$** jump to the first or last character. **V** toggles a selection that includes both endpoints. **Esc** clears it, then returns to lines. Switching to lines with **Tab** expands a partial selection to whole lines.
 
 Press **C** to comment or **A** to ask AI at the cursor or on a selection. Ask AI includes the selected text and surrounding lines. GitHub attaches comments to the enclosing lines. After submission the cursor stays at the moving end in the same mode. You can keep navigating and composing while a comment sends.
 
