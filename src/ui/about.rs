@@ -89,14 +89,17 @@ pub(in crate::ui) fn show_version_button(
     version: &str,
     preview: Option<&str>,
 ) -> Option<VersionBadgeEvent> {
-    let version = version_label(version);
-    let label = if preview.is_some() {
-        egui::RichText::new(format!("{version} · Preview")).color(ui.visuals().hyperlink_color)
+    let button = if preview.is_some() {
+        let label = egui::RichText::new(format!("{} · Preview", version_label(version)))
+            .color(egui::Color32::BLACK);
+        egui::Button::new(label)
+            .fill(egui::Color32::from_rgb(255, 191, 47))
+            .stroke(egui::Stroke::NONE)
     } else {
-        egui::RichText::new(version)
+        egui::Button::new(version_label(version)).frame_when_inactive(false)
     };
     let response = ui
-        .add(egui::Button::new(label).frame_when_inactive(false))
+        .add(button)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_ui(|ui| {
             if let Some(identity) = preview {
