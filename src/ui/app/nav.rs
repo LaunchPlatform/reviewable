@@ -1860,7 +1860,7 @@ impl crate::ui::ReviewApp {
     ///
     /// The field stays unfocused until Enter, so J and K still extend the range.
     /// A focused field still follows the card, and the text already typed stays.
-    pub(super) fn sync_zen_composer(&mut self) {
+    pub(in crate::ui) fn sync_zen_composer(&mut self) {
         if self.nav_mode != NavMode::Zen {
             return;
         }

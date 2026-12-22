@@ -120,12 +120,22 @@ impl crate::ui::ReviewApp {
             crate::shell::ReviewDraft::from_lines(&path, drag.anchor, drag.head, drag.side, origin);
         self.pin_review_address(&mut draft);
         if self.nav_mode == crate::ui::NavMode::Zen {
-            self.nav
-                .sync_diff_layout_for_side(self.diff_mode, Some(drag.side));
+            // A plain file stays unified even when Split is the saved diff preference.
+            let layout = if split {
+                crate::ui::DiffMode::Split
+            } else {
+                crate::ui::DiffMode::Unified
+            };
+            self.nav.sync_diff_layout_for_side(layout, Some(drag.side));
             self.nav
                 .adopt_line_selection(draft.start_line, draft.end_line);
-            self.draft = None;
-            return;
+            if drag.anchor == drag.head {
+                self.draft = None;
+                return;
+            }
+            draft.source = crate::shell::DraftSource::Zen;
+            self.nav
+                .set_composer_mode(draft.mode, None, self.frame_time);
         }
         self.draft = Some(draft);
         self.review_flags.draft_scroll = true;

@@ -158,7 +158,23 @@ impl Book {
         mode: DiffMode,
         zen: crate::ui::NavMode,
     ) -> Option<(u8, u32, u32)> {
+        // Only a newly accepted pointer range skips Select lines. A second
+        // drag must leave navigation with the draft that still owns the editor.
+        let range = drag
+            .as_ref()
+            .filter(|d| zen == crate::ui::NavMode::Zen && d.anchor != d.head)
+            .map(|d| (d.side, d.head));
         self.select(drag, source, mode, zen);
+        if let Some((side, head)) = range
+            && let Some(draft) = &mut self.draft
+            && draft.mode == crate::shell::ComposerMode::Idle
+        {
+            nav.reset_file_cursor(head);
+            nav.sync_diff_layout_for_side(mode, Some(side));
+            *compose = None;
+            draft.mode = crate::shell::ComposerMode::Review;
+            self.flags.draft_focus = true;
+        }
         let visual = nav
             .visual_line_range()
             .map(|(a, b)| (nav.file_view().active_side(), a, b));
@@ -629,6 +645,45 @@ impl PatchState {
             .comments
             .first()
     }
+}
+
+#[test]
+fn zen_gutter_keeps_navigation_on_a_typed_draft() {
+    use crate::ui::{NavMode, nav::NavState};
+    let mut book = Book::default();
+    let mut nav = NavState::default();
+    let source = Source {
+        path: "a.rs",
+        before: "old.rs",
+        base: "base",
+        head: "head",
+    };
+    let select = |book: &mut Book, nav: &mut NavState, side, anchor, head| {
+        book.select_navigation(
+            nav,
+            &mut None,
+            Some(GutterDrag { anchor, head, side }),
+            &source,
+            DiffMode::Split,
+            NavMode::Zen,
+        );
+    };
+    select(&mut book, &mut nav, 0, 2, 2);
+    assert_eq!(
+        book.draft.as_ref().unwrap().mode,
+        crate::shell::ComposerMode::Idle
+    );
+    select(&mut book, &mut nav, 0, 2, 5);
+    let draft = book.draft.as_mut().unwrap();
+    draft.body = "keep".into();
+    let editor = draft.editor;
+    select(&mut book, &mut nav, 1, 10, 13);
+    let draft = book.draft.unwrap();
+    assert_eq!(draft.editor, editor);
+    assert_eq!(draft.body, "keep");
+    assert_eq!((draft.start_line, draft.end_line), (2, 5));
+    assert_eq!(nav.file_view().active_side(), 0);
+    assert_eq!(nav.line_cursor(), 5);
 }
 
 #[test]

@@ -1178,7 +1178,15 @@ fn dragging_a_code_row_selects_text() {
 
 #[test]
 fn dragging_the_gutter_opens_a_note_draft() {
+    for mode in [crate::ui::NavMode::Off, crate::ui::NavMode::Zen] {
+        check_gutter_draft(mode);
+    }
+}
+
+fn check_gutter_draft(mode: crate::ui::NavMode) {
     let mut app = open_file_app();
+    app.nav_mode = mode;
+    app.diff_mode = crate::ui::DiffMode::Split;
     let ctx = egui::Context::default();
     run_code_frame(&mut app, &ctx, 0.1, None, None);
     let geom = app.code.geoms.first().expect("a code row is on screen");
@@ -1192,15 +1200,28 @@ fn dragging_the_gutter_opens_a_note_draft() {
     run_code_frame(&mut app, &ctx, 0.3, Some(start), Some(true));
     run_code_frame(&mut app, &ctx, 0.4, Some(end), None);
     run_code_frame(&mut app, &ctx, 0.5, Some(end), Some(false));
+    let editor = app.draft.as_ref().unwrap().editor;
+    app.sync_zen_composer();
+    run_code_frame(&mut app, &ctx, 0.6, None, None);
     let draft = app
         .draft
         .as_ref()
         .expect("a gutter drag opens a note draft");
+    assert_eq!(draft.lines, crate::shell::LineOrigin::Review);
+    assert_eq!(draft.editor, editor);
     assert_eq!(draft.path, "src/demo.rs");
-    assert!(
-        draft.end_line > draft.start_line,
-        "the drag should cover more than one line, got {draft:?}"
-    );
+    assert_eq!((draft.start_line, draft.end_line), (1, 3));
+    assert_eq!(draft.mode, crate::shell::ComposerMode::Review);
+    assert!(app.review_edit_id.is_some(), "the review card was painted");
+    assert_eq!(draft.delivery, crate::shell::Delivery::Unavailable);
+    if mode == crate::ui::NavMode::Zen {
+        assert_eq!(app.nav.visual_line_range(), Some((1, 3)));
+        assert_eq!(
+            app.nav.selection_action(),
+            crate::shell::ComposerMode::Review
+        );
+        assert_eq!(draft.source, crate::shell::DraftSource::Zen);
+    }
     assert!(
         app.code.selection.is_none(),
         "a gutter drag does not select text"
