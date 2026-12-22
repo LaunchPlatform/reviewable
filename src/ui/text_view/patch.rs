@@ -1476,6 +1476,8 @@ fn check_zen_symbol_hover(
         "fn helper() {}",
     ));
     app.nav_mode = crate::ui::NavMode::Zen;
+    // Painting the app installs its own hover delay. Restore the fixture's immediate hover.
+    let metrics = crate::ui::appearance::code_metrics(ctx);
     ctx.run_ui(
         egui::RawInput {
             events: vec![egui::Event::Key {
@@ -1490,6 +1492,7 @@ fn check_zen_symbol_hover(
         |ui| app.paint_ui(ui),
     )
     .drop_without_applying_deltas();
+    crate::ui::appearance::install_code_metrics(ctx, metrics);
     for _ in 0..2 {
         assert!(!frame(viewer, vec![]).contains_key("References"));
     }
