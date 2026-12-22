@@ -4016,7 +4016,7 @@ mod tests {
             .unwrap()
             .view_stack
             .unwrap();
-        assert!(file_stack.behind.is_empty());
+        assert_eq!(file_stack.behind, Vec::new());
         assert_eq!(
             file_stack.context.as_deref(),
             Some("nav/state.rs · feature/hunk-center")
