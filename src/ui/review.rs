@@ -647,6 +647,13 @@ mod tests {
         frame(ctx, state, vec![Event::PointerMoved(Pos2::ZERO)]);
     }
 
+    fn settle_reply(ctx: &egui::Context, state: &mut ReviewUi<'_>) {
+        let end = ctx.input(|i| i.time) + f64::from(ctx.global_style().animation_time);
+        while ctx.input(|i| i.time) < end {
+            frame(ctx, state, vec![]);
+        }
+    }
+
     fn painted_rect(out: &egui::FullOutput, fill: egui::Color32) -> egui::Rect {
         out.shapes
             .iter()
@@ -774,8 +781,14 @@ mod tests {
                 "visible before clicking Reply: {label}"
             );
         }
+        let height = |out: &egui::FullOutput| {
+            painted_rect(out, ctx.global_style().visuals.window_fill()).height()
+        };
         click(&ctx, &mut state, "Reply");
+        let opening = height(&frame(&ctx, &mut state, vec![]));
+        settle_reply(&ctx, &mut state);
         let out = frame(&ctx, &mut state, vec![]);
+        assert!(height(&initial) < opening && opening < height(&out));
         let labels: Vec<_> = out
             .shapes
             .iter()
@@ -794,6 +807,15 @@ mod tests {
             "{labels:?}"
         );
         assert_eq!(labels.iter().filter(|&&s| s == "File").count(), 2);
+        let trash = crate::ui::kit::phosphor_icon("trash")
+            .unwrap()
+            .0
+            .to_string();
+        click(&ctx, &mut state, &trash);
+        let closing = height(&frame(&ctx, &mut state, vec![]));
+        assert!(height(&initial) < closing && closing < height(&out));
+        settle_reply(&ctx, &mut state);
+        assert_eq!(height(&frame(&ctx, &mut state, vec![])), height(&initial));
     }
 
     #[test]
@@ -1127,6 +1149,7 @@ mod tests {
             );
         }
         state.draft.as_mut().unwrap().delivery = crate::shell::Delivery::Failed("Try again".into());
+        settle_reply(&ctx, &mut state);
         click(&ctx, &mut state, "Reply now");
         let retry = state.draft.as_ref().unwrap();
         assert_eq!(retry.delivery, crate::shell::Delivery::Publish);

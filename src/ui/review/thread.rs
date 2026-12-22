@@ -35,6 +35,48 @@ pub(in crate::ui) fn card(ui: &Ui) -> Frame {
         .inner_margin(10)
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::ui) enum ReplyRow {
+    Button,
+    Editor,
+}
+
+/// Reveal the live editor so it can accept keystrokes from the first frame.
+/// Return whether the opening transition just reached its full height.
+pub(in crate::ui) fn reply_row(
+    ui: &mut Ui,
+    mode: ReplyRow,
+    contents: impl FnOnce(&mut Ui),
+) -> bool {
+    let open = matches!(mode, ReplyRow::Editor);
+    let id = ui.scope_id().with("reply-row");
+    let progress =
+        ui.ctx()
+            .animate_bool_with_easing(id, open, egui::emath::easing::quadratic_in_out);
+    let compact = ui.spacing().interact_size.y;
+    let (expanded, previous) = ui
+        .data(|data| data.get_temp::<(f32, f32)>(id))
+        .unwrap_or((compact, progress));
+    let mut row = ui.new_child(egui::UiBuilder::new().id_salt("reply-row"));
+    if progress < 1. && open {
+        let mut clip = row.max_rect();
+        clip.set_height(egui::lerp(compact..=expanded, progress));
+        row.shrink_clip_rect(clip);
+        row.multiply_opacity(progress);
+    } else if !open && progress > 0. {
+        row.multiply_opacity(1. - progress);
+    }
+    contents(&mut row);
+    let mut rect = row.min_rect();
+    let expanded = if open { rect.height() } else { expanded };
+    if (open && progress < 1.) || (!open && progress > 0.) {
+        rect.set_height(egui::lerp(compact..=expanded, progress));
+    }
+    ui.advance_cursor_after_rect(rect);
+    ui.data_mut(|data| data.insert_temp(id, (expanded, progress)));
+    open && previous < 1. && progress >= 1.
+}
+
 pub(in crate::ui) fn reply_button(ui: &mut Ui, label: &str) -> egui::Response {
     if ui.available_width() > 195. {
         ui.button(icon_label(ui, "chat-circle", label, accent(ui)))

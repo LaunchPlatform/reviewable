@@ -169,18 +169,30 @@ fn replies(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_
     if !show_reply_controls(index, c, state) {
         return;
     }
-    if let Some(draft) = state.draft.as_ref().filter(|d| d.reply_to == Some(index)) {
-        if draft.delivery == super::Delivery::Sending {
-            sending(ui, draft, state);
-        } else {
-            ui.horizontal_top(|ui| {
-                thread::avatar(ui, "You", (state.avatar)(""));
-                ui.vertical(|ui| super::edit(ui, state));
-            });
-        }
+    let reply = state.draft.as_ref().filter(|d| d.reply_to == Some(index));
+    if let Some(draft) = reply.filter(|d| d.delivery == super::Delivery::Sending) {
+        sending(ui, draft, state);
         return;
     }
+    if reply.is_none() {
+        thread::reply_row(ui, thread::ReplyRow::Button, |ui| {
+            reply_button(ui, index, c, state);
+        });
+        return;
+    }
+    let opened = thread::reply_row(ui, thread::ReplyRow::Editor, |ui| {
+        ui.horizontal_top(|ui| {
+            thread::avatar(ui, "You", (state.avatar)(""));
+            ui.vertical(|ui| super::edit(ui, state));
+        });
+    });
+    if opened {
+        *state.draft_scroll = true;
+        ui.ctx().request_repaint();
+    }
+}
 
+fn reply_button(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>) {
     let busy = state
         .draft
         .as_ref()

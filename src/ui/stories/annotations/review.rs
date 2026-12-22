@@ -124,19 +124,26 @@ impl Thread {
                 if self.resolved {
                     return;
                 }
-                if let Some(draft) = &mut self.draft {
-                    if let Some(status) = editor(ui, draft, self.provider, Kind::Reply) {
-                        posts.push(Post {
-                            target: self.target,
-                            kind: Kind::Reply,
-                            body: std::mem::take(draft),
-                            status,
-                        });
-                        self.draft = None;
+                let mode = if self.draft.is_some() {
+                    thread::ReplyRow::Editor
+                } else {
+                    thread::ReplyRow::Button
+                };
+                thread::reply_row(ui, mode, |ui| {
+                    if let Some(draft) = &mut self.draft {
+                        if let Some(status) = editor(ui, draft, self.provider, Kind::Reply) {
+                            posts.push(Post {
+                                target: self.target,
+                                kind: Kind::Reply,
+                                body: std::mem::take(draft),
+                                status,
+                            });
+                            self.draft = None;
+                        }
+                    } else if thread::reply_button(ui, "Reply").clicked() {
+                        self.draft = Some(String::new());
                     }
-                } else if thread::reply_button(ui, "Reply").clicked() {
-                    self.draft = Some(String::new());
-                }
+                });
             }
         });
         self.collapsed = controls.collapsed;
