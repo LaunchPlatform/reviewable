@@ -405,11 +405,13 @@ mod tests {
             egui::Shape::Text(t) if t.galley.text() == "First paragraph")));
         // egui evicts unused text layouts between frames. Both paragraphs
         // and table cells have unique text so repeated layout stays observable.
-        let layouts = ctx.fonts(egui::epaint::FontsView::num_galleys_in_cache);
-        assert!(
-            layouts < 50,
-            "retained {layouts} layouts for a small viewport"
-        );
+        ctx.fonts(|fonts| {
+            let layouts = fonts.num_galleys_in_cache();
+            assert!(
+                layouts < 50,
+                "retained {layouts} layouts for a small viewport"
+            );
+        });
     }
 
     #[test]
