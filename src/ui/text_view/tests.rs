@@ -2710,6 +2710,15 @@ fn paint_with_pulse(
     line: Option<u32>,
     line_side: Option<u8>,
 ) {
+    with_paint_env(ui, |ui, env| {
+        env.line = line;
+        env.line_side = line_side;
+        env.nav_line_pulse = nav_line_pulse;
+        super::row::paint_row(ui, "src/lib.rs", 0, spans, super::ROW_H, env);
+    });
+}
+
+fn with_paint_env(ui: &mut egui::Ui, paint: impl FnOnce(&mut egui::Ui, &mut super::PaintEnv<'_>)) {
     let mut code = crate::ui::CodeState::default();
     let mut draft = None;
     let mut edit_id = None;
@@ -2721,8 +2730,8 @@ fn paint_with_pulse(
     let mut env = super::PaintEnv {
         code: &mut code,
         pointer: super::pointer::pointer_frame(ui.ctx()),
-        line,
-        line_side,
+        line: None,
+        line_side: None,
         index: None,
         before_index: None,
         before_path: None,
@@ -2734,7 +2743,7 @@ fn paint_with_pulse(
         pins: &[],
         gutter_span: None,
         pulse: 0.0,
-        nav_line_pulse,
+        nav_line_pulse: None,
         nav_split_focus: None,
         nav_hunk: None,
         scroll: None,
@@ -2766,7 +2775,7 @@ fn paint_with_pulse(
         wrap: super::wrap::WrapPlan::scroll(),
         metrics: crate::ui::appearance::CodeMetrics::default(),
     };
-    super::row::paint_row(ui, "src/lib.rs", 0, spans, super::ROW_H, &mut env);
+    paint(ui, &mut env);
 }
 
 #[test]
@@ -3472,6 +3481,77 @@ fn wrap_mode_folds_a_line_wider_than_the_pane() {
         short.rect.height() < geom.rect.height(),
         "the long line must be taller than the short one"
     );
+}
+
+#[test]
+fn split_focus_skips_pinned_code_and_review_blocks() {
+    use crate::ui::viewer::{PlacedStrip, Strip, ViewerLayout};
+
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 300.));
+    let layout = ViewerLayout {
+        strips: vec![PlacedStrip {
+            strip: Strip::Block {
+                rows_before: 5,
+                key: 1,
+            },
+            y: 140.,
+            height: 60.,
+        }],
+        height: 400.,
+        review_anchors: vec![],
+        slots: vec![],
+    };
+    for (side, reveal) in [(0, 1.), (1, 1.), (1, 0.04)] {
+        let output = egui::Context::default().run_ui(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            },
+            |ui| {
+                with_paint_env(ui, |ui, env| {
+                    env.nav_split_focus = Some(side);
+                    env.split_reveal = reveal;
+                    let mut pin = super::split_pane_rect(viewport, 0.5, side);
+                    pin.max.y = 18.;
+                    env.code.sticky_rects[usize::from(side)] = Some(pin);
+                    super::update_diff_viewport(
+                        ui,
+                        &layout,
+                        Some(-40.),
+                        Some(viewport),
+                        crate::diff::DiffLayout::Split,
+                        env,
+                    );
+                    if reveal < 1. {
+                        assert!(
+                            env.code.split_dividers.is_empty(),
+                            "hidden divider cannot drag"
+                        );
+                    }
+                });
+            },
+        );
+        let mut bands = Vec::new();
+        for clipped in &output.shapes {
+            let mut strokes = Vec::new();
+            collect_focus_strokes(&clipped.shape, &mut strokes);
+            for (rect, _, kind) in strokes {
+                if kind == egui::StrokeKind::Outside {
+                    assert!(
+                        rect.top() < 18. && rect.bottom() > 160.,
+                        "one continuous frame"
+                    );
+                    bands.push((clipped.clip_rect.top(), clipped.clip_rect.bottom()));
+                }
+            }
+        }
+        output.drop_without_applying_deltas();
+        // Both strokes should resume below the pin and again below the scrolled comment.
+        assert_eq!(
+            bands,
+            [(18., 100.), (18., 100.), (160., 300.), (160., 300.)]
+        );
+    }
 }
 
 #[test]
