@@ -106,11 +106,9 @@ impl OwnedNavSnapshot {
         let file_view = app.nav.file_view();
         let (hunks, active_hunk, line_count) =
             center_metrics(&session.center, app.hunk_at, app.hunk_index, file_view);
-        let composer_target = if app.search.find.is_open() {
-            None
-        } else {
+        let composer_target =
             composer_target(&session.center, active_hunk, &app.nav, app.draft.as_ref())
-        };
+                .filter(|_| !app.search.find.is_open());
         let active_line = active_line_for_view(session, file_view, line_count, &hunks, active_hunk);
         let line_window = match &session.center {
             Center::Diff { parsed, .. } if line_count > 0 => {

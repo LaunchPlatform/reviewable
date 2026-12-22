@@ -121,16 +121,13 @@ impl State {
             active_file: Some(path),
             hunks: &hunks,
             active_hunk,
-            composer_target: if viewer.search.find.is_open() {
-                None
-            } else {
-                composer_target(
-                    center,
-                    active_hunk,
-                    &viewer.nav,
-                    viewer.draft_for_path(path),
-                )
-            },
+            composer_target: composer_target(
+                center,
+                active_hunk,
+                &viewer.nav,
+                viewer.draft_for_path(path),
+            )
+            .filter(|_| !viewer.search.find.is_open()),
             line_count,
             active_line,
             line_window,
