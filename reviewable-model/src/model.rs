@@ -390,23 +390,25 @@ fn span_order_of(symbols: &[PackedSym]) -> Vec<u32> {
 /// name, so a later line in the block lands on the enclosing function or type.
 pub fn line_index(symbols: &[PackedSym], newlines: &[u32], src_len: u32) -> Vec<u32> {
     let mut index = vec![NONE; newlines.len()];
-    for (line, &start) in newlines.iter().enumerate() {
-        let end = newlines.get(line + 1).copied().unwrap_or(src_len);
-        if end <= start {
-            continue;
-        }
-        let mut best: Option<(u32, u32)> = None;
-        for (id, symbol) in symbols.iter().enumerate() {
-            if symbol.span_start <= start && end <= symbol.span_end {
-                let len = symbol.span_end - symbol.span_start;
-                let id = u32::try_from(id).unwrap_or(NONE);
-                if best.is_none_or(|(prev, _)| len < prev) {
-                    best = Some((len, id));
-                }
+    // Visit only whole lines inside each span. Iterating symbols in
+    // declaration order preserves the first match on equal-length ties.
+    for (id, symbol) in symbols.iter().enumerate() {
+        let first = newlines.partition_point(|&start| start < symbol.span_start);
+        for line in first..newlines.len() {
+            let end = newlines.get(line + 1).copied().unwrap_or(src_len);
+            if end > symbol.span_end {
+                break;
             }
-        }
-        if let Some((_, id)) = best {
-            index[line] = id;
+            if end <= newlines[line] {
+                continue;
+            }
+            let prev = index[line];
+            if prev == NONE || {
+                let other = &symbols[idx(prev)];
+                symbol.span_end - symbol.span_start < other.span_end - other.span_start
+            } {
+                index[line] = u32::try_from(id).unwrap_or(NONE);
+            }
         }
     }
     index
@@ -613,6 +615,14 @@ pub fn publish(file: PackedFile) -> PackedFile {
             dropped[index] = true;
         }
     }
+    if !dropped.contains(&true) {
+        // Symbol IDs and all derived tables are already valid.
+        let mut packed = file;
+        packed.sites.retain(kept_call_like);
+        link_targets(&mut packed);
+        fill_calls(&mut packed);
+        return packed;
+    }
     let mut new_id = vec![NONE; file.symbols.len()];
     let mut symbols = Vec::new();
     for (index, symbol) in file.symbols.iter().enumerate() {
@@ -729,17 +739,11 @@ fn span_covers(spans: &[(u32, u32)], byte: u32) -> bool {
 }
 
 fn sole_kind(file: &PackedFile, name: u32, kind: u8) -> Option<u32> {
-    let mut found = None;
-    for (index, symbol) in file.symbols.iter().enumerate() {
-        if symbol.name != name || symbol.kind != kind {
-            continue;
-        }
-        if found.is_some() {
-            return None;
-        }
-        found = u32::try_from(index).ok();
-    }
-    found
+    let mut hits = name_hits(file, name)
+        .iter()
+        .filter(|&&(_, id)| file.symbols[idx(id)].kind == kind);
+    let &(_, first) = hits.next()?;
+    hits.next().is_none().then_some(first)
 }
 
 fn link_function_value(file: &mut PackedFile, index: usize) -> bool {
@@ -1119,12 +1123,10 @@ fn type_scope(file: &PackedFile, type_id: u32) -> Vec<u32> {
 
 fn methods_of(file: &PackedFile, types: &[u32], name: u32) -> ResolvedId {
     let mut hits = Vec::new();
-    for (index, symbol) in file.symbols.iter().enumerate() {
-        if symbol.kind != KIND_FN || symbol.name != name {
-            continue;
-        }
-        if types.contains(&symbol.parent) {
-            hits.push(u32::try_from(index).unwrap_or(NONE));
+    for &(_, id) in name_hits(file, name) {
+        let symbol = &file.symbols[idx(id)];
+        if symbol.kind == KIND_FN && types.contains(&symbol.parent) {
+            hits.push(id);
         }
     }
     if hits.len() == 1 {

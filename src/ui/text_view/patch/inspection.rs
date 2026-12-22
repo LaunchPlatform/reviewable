@@ -116,6 +116,13 @@ impl PatchState {
                 .source(h.context_pane.unwrap_or(ContextPane::Current), path);
             index.symbol_address(file, h.line?, h.column?, &h.name)
         });
+        let interactive = self.interactive.upgrade();
+        let client = self
+            .reviewed
+            .current
+            .rust_hover
+            .as_ref()
+            .or(interactive.as_ref());
         app::update_hover_toolbar(
             ui,
             &mut self.code,
@@ -123,6 +130,7 @@ impl PatchState {
             crate::ui::type_hover::Source {
                 index: Some(&self.reviewed.current),
                 phase: self.phase,
+                interactive: interactive.as_ref(),
             },
             hover_hit,
             drag,
@@ -132,7 +140,7 @@ impl PatchState {
         self.inspect(
             ui,
             path,
-            hit.filter(|h| !crate::ui::type_hover::shortcut(ui, h, Some(&self.reviewed.current))),
+            hit.filter(|h| !crate::ui::type_hover::shortcut(ui, h, client)),
         );
         for cmd in cmds.iter() {
             if self.symbol_action(cmd, path) {

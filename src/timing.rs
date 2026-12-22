@@ -75,3 +75,24 @@ impl Progress {
         })
     }
 }
+
+pub(crate) fn enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("REVIEWABLE_CACHE_DIAGNOSTICS").as_deref() == Ok("1"))
+}
+
+/// Worker-only. Pass counters and static labels, never paths or server output.
+pub(crate) fn detail(args: std::fmt::Arguments<'_>) {
+    if enabled() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "review unix_ms={} pid={} job={:?} {args}",
+            now.as_millis(),
+            std::process::id(),
+            std::thread::current().id()
+        );
+    }
+}

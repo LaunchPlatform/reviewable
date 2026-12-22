@@ -4394,3 +4394,36 @@ fn run() { custom!(check::<Vec<u8>>(), check::<bool>, other::check::<u32>()); }
     let at = |needle| u32::try_from(src.find(needle).unwrap()).unwrap();
     assert_eq!(offsets, [at("check::<Vec"), at("check::<u32")]);
 }
+
+#[test]
+fn semantic_queries_reach_calls_beyond_the_old_budget() {
+    // Test the default even if the developer has set a local budget.
+    if std::env::var_os("REVIEWABLE_RA_QUERY_LIMIT").is_some() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "symbols::tests::semantic_queries_reach_calls_beyond_the_old_budget",
+            ])
+            .env_remove("REVIEWABLE_RA_QUERY_LIMIT")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = temp_dir();
+    dir.write(
+        "a.rs",
+        &format!(
+            "struct A; impl A {{ fn update(&self) {{}} }}\nfn calls() {{ {} }}",
+            "unknown().update();\n".repeat(4_001)
+        ),
+    );
+    dir.write("z.rs", "fn last() { unknown().update(); }");
+    let index = index_repo_cached(&dir, None);
+    let calls = index.semantic_queries();
+    assert!(
+        calls.iter().any(|q| q.file == "z.rs" && q.name == "update"),
+        "an early file starved a later unresolved method"
+    );
+    assert_eq!(calls.iter().filter(|q| q.name == "update").count(), 4_002);
+}

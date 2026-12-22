@@ -1925,6 +1925,16 @@ def create(items):
     }
 
     #[test]
+    fn whole_line_index_respects_indentation_and_trailing_newline() {
+        let file = parse("rust", "fn outer() {\n  fn inner() {\n    run();\n  }\n}\n");
+        let outer = symbol_id(&file, named(&file, "outer")[0]);
+        let inner = symbol_id(&file, named(&file, "inner")[0]);
+        // Both closing braces end before the newline. The outer span
+        // covers the indentation and newline around the inner declaration.
+        assert_eq!(file.line_index, [outer, outer, inner, outer, NONE, NONE]);
+    }
+
+    #[test]
     fn syntax_spans_nest_and_scopes_overlap() {
         let src = "fn outer() {\n    let name = 1;\n    fn inner() {}\n    let later = name;\n}\n";
         let file = parse("rust", src);

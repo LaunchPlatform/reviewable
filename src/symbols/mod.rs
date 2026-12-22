@@ -374,8 +374,24 @@ impl SymbolIndex {
         cancel: &AtomicBool,
     ) -> Self {
         let mut index = Self::default();
-        if let Some(snapshot) = index_files::review_tree(sources, retention, cancel) {
-            index.project_cancellable(Some(oid), snapshot, cancel, &mut |_| {});
+        let start = std::time::Instant::now();
+        if crate::timing::enabled() {
+            crate::timing::detail(format_args!(
+                "pr-index workers={} sources={}",
+                crate::parallel::workers("REVIEWABLE_INDEX_THREADS"),
+                sources.len()
+            ));
+        }
+        if let Some(snapshot) = index_files::review_tree(sources, retention, cancel)
+            && index.project_cancellable(Some(oid), snapshot, cancel, &mut |_| {})
+        {
+            crate::timing::detail(format_args!(
+                "navigation_ms={} files={} symbols={} queries={}",
+                start.elapsed().as_millis(),
+                index.files_indexed,
+                index.symbols.len(),
+                index.semantic_queries().len()
+            ));
         }
         index
     }

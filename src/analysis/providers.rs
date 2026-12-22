@@ -156,10 +156,23 @@ impl Provider {
         cancel: &AtomicBool,
         report: impl FnMut(AnalysisProgress),
     ) -> (AnalysisOutcome, Option<Arc<super::hover::Client>>) {
+        self.run_interactive(workspace, cancel, report, |_| {})
+    }
+
+    pub(crate) fn run_interactive(
+        &self,
+        workspace: Workspace<'_>,
+        cancel: &AtomicBool,
+        mut report: impl FnMut(AnalysisProgress),
+        ready: impl FnOnce(Arc<super::hover::Client>),
+    ) -> (AnalysisOutcome, Option<Arc<super::hover::Client>>) {
         let (root, oid) = match &workspace {
             Workspace::Checkout(root, oid) => (*root, *oid),
             Workspace::PullRequest(dir) => (dir.path(), None),
         };
+        let inbox = matches!(workspace, Workspace::PullRequest(_))
+            .then(|| super::hover::Inbox::new(self.files.clone()));
+        let mut publish = inbox.as_ref().map(|i| (ready, Arc::clone(&i.client)));
         let mut connection = None;
         let outcome = self.checked(root, oid, cancel, || match self.kind {
             AnalyzerKind::Rust => super::index_with_rust_analyzer_with_progress(
@@ -167,7 +180,15 @@ impl Provider {
                 &self.files,
                 &self.queries,
                 cancel,
-                report,
+                inbox,
+                |progress| {
+                    if progress.stage == super::AnalysisStage::Querying
+                        && let Some((ready, client)) = publish.take()
+                    {
+                        ready(client);
+                    }
+                    report(progress);
+                },
                 |conn| connection = Some(conn),
             ),
             AnalyzerKind::Swift => crate::sourcekit::index_with_sourcekit_with_progress(
@@ -188,7 +209,7 @@ impl Provider {
         }
         let hover = connection
             .filter(|_| matches!(outcome, AnalysisOutcome::Ready(_)))
-            .and_then(|conn| super::hover::start(conn, root, self.files.clone()));
+            .and_then(|conn| super::hover::start(conn, root, &self.files));
         (outcome, hover)
     }
 

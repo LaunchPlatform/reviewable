@@ -6,9 +6,8 @@
 //! re-exports. Macros, conditional compilation and glob imports stay with
 //! rust-analyzer, and only after the project is trusted.
 //!
-//! Each file is parsed once. Tree-sitter drops the previous tree when the same
-//! parser runs again, so declarations are copied out before any other file is
-//! read.
+//! The module walk, receiver analysis and reference highlighting share one
+//! temporary Rust tree per file. Only the derived data survives indexing.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -28,11 +27,12 @@ use tree_sitter::Parser;
 use crate::analysis::AnalyzerKind;
 
 use super::Symbol;
+use super::packed::SpanIndex;
 use super::packed::byte_on_line;
 use super::packed::line_of_byte;
 
-const QUERY_CAP: usize = 2_000;
-const CALL_QUERY_CAP: usize = 2_000;
+const SWIFT_QUERY_CAP: usize = 2_000;
+const SWIFT_CALL_QUERY_CAP: usize = 2_000;
 
 #[derive(Clone, Debug)]
 pub(crate) struct AnalysisQuery {
@@ -112,14 +112,22 @@ impl super::SymbolIndex {
         oid: Option<&str>,
         cancel: &AtomicBool,
     ) {
-        let rust_files: BTreeMap<String, String> = self
+        let mut rust_files: Vec<_> = self
             .files
             .iter()
             .filter(|file| file.grammar == "rust")
-            .map(|file| (file.path.clone(), file.source.clone()))
             .collect();
+        rust_files.sort_by_key(|file| &file.path);
+        let Some(parsed) = parse_rust_files(&rust_files, cancel) else {
+            return;
+        };
         let (syntax_calls, mut syntax_spans) =
-            super::rust_types::resolve_rust_method_calls(self, &rust_files, cancel);
+            super::rust_types::resolve_rust_method_calls(self, &parsed.trees, cancel);
+        self.highlights = std::sync::Arc::new(super::references::highlights(
+            &self.files,
+            parsed.trees,
+            cancel,
+        ));
         if cancel.load(Ordering::Relaxed) {
             return;
         }
@@ -135,7 +143,7 @@ impl super::SymbolIndex {
             .collect();
         let built = build_modules(
             manifests,
-            &rust_files,
+            (&parsed.present, parsed.infos),
             &indexed_fn_names,
             &syntax_resolved,
             self,
@@ -178,6 +186,8 @@ impl super::SymbolIndex {
         }
         self.modules.module_spans = built.spans;
         self.modules.syntax_spans = syntax_spans;
+        group_by_file(&mut self.modules.module_spans);
+        group_by_file(&mut self.modules.syntax_spans);
         self.modules.syntax_calls = syntax_calls;
         self.modules.queries = built.queries;
         self.modules.has_swift_sources = self.files.iter().any(|file| file.grammar == "swift");
@@ -278,6 +288,9 @@ impl super::SymbolIndex {
             return;
         }
         for link in links {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
             self.modules
                 .semantic_links
                 .insert((provider, link.file.clone(), link.start), link);
@@ -306,6 +319,7 @@ impl super::SymbolIndex {
             .filter(|q| q.macro_call)
             .map(|q| ((q.file.as_str(), q.start), q))
             .collect();
+        let mut calls = None;
         for ((provider, _, _), link) in &self.modules.semantic_links {
             let macro_call = macro_calls
                 .get(&(link.file.as_str(), link.start))
@@ -330,7 +344,7 @@ impl super::SymbolIndex {
                 .is_some_and(|file| file.grammar == "swift");
             if self.symbols[target_index].is_function()
                 && let Some((caller_index, start, end, value)) =
-                    self.call_site_at(&link.file, link.start, macro_call)
+                    self.call_site_at(&link.file, link.start, macro_call, &mut calls)
             {
                 self.modules.semantic_calls.push(ResolvedCall {
                     caller_index,
@@ -348,6 +362,7 @@ impl super::SymbolIndex {
                 target: SpanTarget::Indexed(target_index),
             });
         }
+        group_by_file(&mut self.modules.semantic_spans);
         self.rebuild_call_graph_cancellable(cancel);
         self.revision = self.revision.saturating_add(1);
     }
@@ -361,6 +376,11 @@ impl super::SymbolIndex {
                 SpanTarget::Module(_) => None,
             })
             .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn semantic_target_count(&self) -> usize {
+        self.modules.semantic_spans.len()
     }
 
     pub(super) fn semantic_spans(&self) -> &[SpanHit] {
@@ -420,16 +440,28 @@ impl super::SymbolIndex {
         path: &str,
         byte: u32,
         macro_call: Option<&AnalysisQuery>,
+        calls: &mut Option<(usize, SpanIndex<usize>)>,
     ) -> Option<(usize, u32, u32, bool)> {
         let file_index = *self.file_at.get(path)?;
         let file = self.files.get(file_index)?;
-        let site = file.model.sites.iter().find(|site| {
-            (matches!(site.ref_kind, REF_CALL | REF_VALUE)
-                || (site.ref_kind == REF_READ
-                    && macro_call.is_some_and(|q| q.start == site.start && q.end == site.end)))
-                && site.start <= byte
-                && byte < site.end
-        })?;
+        if calls.as_ref().is_none_or(|(id, _)| *id != file_index) {
+            let sites = file
+                .model
+                .sites
+                .iter()
+                .enumerate()
+                .filter(|(_, site)| matches!(site.ref_kind, REF_CALL | REF_VALUE))
+                .map(|(i, site)| (site.start, site.end, i));
+            *calls = Some((file_index, SpanIndex::new(sites)));
+        }
+        let (_, spans) = calls.as_ref()?;
+        let site = if let Some(query) = macro_call {
+            file.model.sites.iter().find(|site| {
+                site.ref_kind == REF_READ && site.start == query.start && site.end == query.end
+            })?
+        } else {
+            &file.model.sites[spans.first(byte)?]
+        };
         if site.origin == NONE {
             return None;
         }
@@ -493,6 +525,11 @@ impl super::SymbolIndex {
     }
 }
 
+// Keep equal-width ties in their original order within each file.
+fn group_by_file(spans: &mut [SpanHit]) {
+    spans.sort_by(|a, b| a.file.cmp(&b.file));
+}
+
 fn symbol_covering<'a>(
     spans: &[SpanHit],
     indexed: &'a [Symbol],
@@ -501,8 +538,12 @@ fn symbol_covering<'a>(
     byte: u32,
 ) -> Option<&'a Symbol> {
     let mut best: Option<(u32, SpanTarget)> = None;
-    for span in spans {
-        if span.file != file || byte < span.start || byte >= span.end {
+    let first = spans.partition_point(|span| span.file.as_str() < file);
+    for span in &spans[first..] {
+        if span.file != file {
+            break;
+        }
+        if byte < span.start || byte >= span.end {
             continue;
         }
         let width = span.end.saturating_sub(span.start);
@@ -608,7 +649,7 @@ struct FileInfo {
 }
 
 impl FileInfo {
-    fn visible_type(&self, name: &str, raw: &RawPath, mods: &[Mod]) -> Option<&TypeTarget> {
+    fn visible_type(&self, name: &str, raw: &RawPath, mods: &ModuleTree) -> Option<&TypeTarget> {
         self.visible_binding(name, &raw.file, raw.at, mods)
     }
 
@@ -617,7 +658,7 @@ impl FileInfo {
         name: &str,
         file: &str,
         at: u32,
-        mods: &[Mod],
+        mods: &ModuleTree,
     ) -> Option<&TypeTarget> {
         let visible = self
             .bindings
@@ -635,43 +676,61 @@ impl FileInfo {
             return None;
         }
         // A child module does not inherit its parent's unqualified names.
-        if module_at(mods, file, nearest.at) != module_at(mods, file, at) {
+        if mods.at(file, nearest.at) != mods.at(file, at) {
             return None;
         }
         Some(&nearest.target)
     }
 }
 
-fn parse_rust_files(
-    files: &BTreeMap<String, String>,
+struct ParsedRust<'a> {
+    present: BTreeSet<String>,
+    infos: BTreeMap<String, FileInfo>,
+    trees: Vec<(&'a str, &'a str, tree_sitter::Tree)>,
+}
+
+fn parse_rust_files<'a>(
+    files: &[&'a std::sync::Arc<super::IndexedSource>],
     cancel: &AtomicBool,
-) -> Option<(BTreeSet<String>, BTreeMap<String, FileInfo>)> {
-    let mut present = BTreeSet::new();
-    let mut infos = BTreeMap::new();
-    let mut parser = Parser::new();
-    if parser
-        .set_language(&tree_sitter_rust::LANGUAGE.into())
-        .is_err()
-    {
-        return None;
-    }
-    for (path, source) in files {
-        if cancel.load(Ordering::Relaxed) {
-            return None;
-        }
-        present.insert(path.clone());
-        let Some(tree) = parser.parse(source, None) else {
-            continue;
-        };
-        let mut info = FileInfo {
-            source_len: u32::try_from(source.len()).unwrap_or(u32::MAX),
-            mods: extract_mods(tree.root_node(), source),
-            ..FileInfo::default()
-        };
-        harvest(tree.root_node(), source, path, &mut info);
-        infos.insert(path.clone(), info);
-    }
-    Some((present, infos))
+) -> Option<ParsedRust<'a>> {
+    let parsed = crate::parallel::map(
+        files.iter().copied(),
+        cancel,
+        |parser: &mut Option<Parser>, file| {
+            if parser.is_none() {
+                let mut rust = Parser::new();
+                rust.set_language(&tree_sitter_rust::LANGUAGE.into()).ok()?;
+                *parser = Some(rust);
+            }
+            let source = file.source.as_str();
+            let tree = parser.as_mut()?.parse(source, None)?;
+            let mut info = FileInfo {
+                source_len: u32::try_from(source.len()).unwrap_or(u32::MAX),
+                mods: extract_mods(tree.root_node(), source),
+                ..FileInfo::default()
+            };
+            harvest(tree.root_node(), source, &file.path, &mut info);
+            Some((
+                (file.path.clone(), info),
+                (file.path.as_str(), source, tree),
+            ))
+        },
+        |_| {},
+    )?;
+    let (infos, trees) = parsed.into_iter().flatten().unzip();
+    Some(ParsedRust {
+        present: files.iter().map(|file| file.path.clone()).collect(),
+        infos,
+        trees,
+    })
+}
+
+fn rust_query_limit() -> usize {
+    std::env::var("REVIEWABLE_RA_QUERY_LIMIT")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(usize::MAX)
 }
 
 type LibraryRoots = HashMap<usize, (String, usize)>;
@@ -680,7 +739,7 @@ fn module_tree(
     manifests: &BTreeMap<String, String>,
     present: &BTreeSet<String>,
     infos: &BTreeMap<String, FileInfo>,
-) -> (Vec<Mod>, LibraryRoots) {
+) -> (ModuleTree, LibraryRoots) {
     let mut mods = Vec::new();
     let mut claimed = HashSet::new();
     let roots = crate_roots(manifests, present);
@@ -714,21 +773,28 @@ fn module_tree(
         .into_iter()
         .filter_map(|(bin, (name, lib))| Some((*root_ids.get(&bin)?, (name, *root_ids.get(&lib)?))))
         .collect();
-    (mods, libraries)
+    (ModuleTree::new(mods), libraries)
 }
 
 // Queue after the module walk. That walk can validate a previously
 // ambiguous call or reject a previously unique display-name match.
 fn unresolved_calls(
     index: &super::SymbolIndex,
-    rust_files: &BTreeMap<String, String>,
+    rust_files: &BTreeSet<String>,
     syntax_resolved: &HashSet<(&str, u32)>,
     indexed_fn_names: &HashSet<&str>,
     module_calls: &[(usize, Option<usize>)],
-) -> Vec<AnalysisQuery> {
+    cancel: &AtomicBool,
+) -> Option<Vec<AnalysisQuery>> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     let targets: HashMap<_, _> = module_calls.iter().copied().collect();
     let mut unresolved_calls = Vec::new();
     for (slot, call) in index.tree.calls.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         if targets
             .get(&slot)
             .map_or(!call.target.is_empty(), Option::is_some)
@@ -739,8 +805,7 @@ fn unresolved_calls(
         let Some(path) = index.tree.paths.get(crate::idx(call.path_index)) else {
             continue;
         };
-        if !rust_files.contains_key(path) || syntax_resolved.contains(&(path.as_str(), call.start))
-        {
+        if !rust_files.contains(path) || syntax_resolved.contains(&(path.as_str(), call.start)) {
             continue;
         }
         unresolved_calls.push(AnalysisQuery {
@@ -751,13 +816,16 @@ fn unresolved_calls(
             name: call.name.clone(),
         });
     }
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     unresolved_calls.sort_by(|left, right| {
         left.file
             .cmp(&right.file)
             .then_with(|| left.start.cmp(&right.start))
     });
 
-    unresolved_calls
+    Some(unresolved_calls)
 }
 
 fn queue_macro_calls(
@@ -767,11 +835,12 @@ fn queue_macro_calls(
     queries: &mut Vec<AnalysisQuery>,
     seen: &mut HashSet<(String, u32)>,
     cancel: &AtomicBool,
+    total_cap: usize,
 ) {
     // Use the remaining call budget only for opaque tokens. Calls already
     // extracted from known expression macros follow the normal path above.
     for (file, info) in infos {
-        if cancel.load(Ordering::Relaxed) || queries.len() >= CALL_QUERY_CAP {
+        if cancel.load(Ordering::Relaxed) || queries.len() >= total_cap {
             break;
         }
         if info.macro_calls.is_empty() {
@@ -783,7 +852,7 @@ fn queue_macro_calls(
         // The harvest visits identifiers in source order. Store just byte
         // offsets until a candidate survives syntax resolution and the cap.
         for site in &model.sites {
-            if queries.len() >= CALL_QUERY_CAP {
+            if queries.len() >= total_cap {
                 return;
             }
             if site.ref_kind != REF_READ
@@ -806,25 +875,31 @@ fn queue_macro_calls(
                         end: site.end,
                         name: name.clone(),
                     },
-                    CALL_QUERY_CAP,
+                    total_cap,
                 );
             }
         }
     }
 }
 
+fn bind_import_types(mods: &ModuleTree, file: &str, info: &mut FileInfo) {
+    for import in &info.imports {
+        let owner = mods.at(file, import.at);
+        import
+            .tree
+            .bind_types(mods, owner, None, import, &mut info.bindings);
+    }
+}
+
 fn build_modules(
     manifests: &BTreeMap<String, String>,
-    files: &BTreeMap<String, String>,
+    (present, mut infos): (&BTreeSet<String>, BTreeMap<String, FileInfo>),
     indexed_fn_names: &HashSet<&str>,
     syntax_resolved: &HashSet<(&str, u32)>,
     index: &super::SymbolIndex,
     cancel: &AtomicBool,
 ) -> Built {
-    let Some((present, mut infos)) = parse_rust_files(files, cancel) else {
-        return empty_built();
-    };
-    let (mods, libraries) = module_tree(manifests, &present, &infos);
+    let (mods, libraries) = module_tree(manifests, present, &infos);
     let mut symbols = Vec::new();
     let mut spans = Vec::new();
     let mut queries = Vec::new();
@@ -834,28 +909,30 @@ fn build_modules(
         if cancel.load(Ordering::Relaxed) {
             return empty_built();
         }
-        for import in &info.imports {
-            let owner = module_at(&mods, file, import.at);
-            import
-                .tree
-                .bind_types(&mods, owner, None, import, &mut info.bindings);
-        }
+        bind_import_types(&mods, file, info);
     }
     let module_calls = module_calls(index, &mods, &infos, &libraries, &types, &mut spans, cancel);
-    let unresolved_calls = unresolved_calls(
+    let Some(unresolved_calls) = unresolved_calls(
         index,
-        files,
+        present,
         syntax_resolved,
         indexed_fn_names,
         &module_calls,
-    );
+        cancel,
+    ) else {
+        return empty_built();
+    };
     // Queue unresolved calls to repo-defined functions first so `use` imports
     // and stdlib method calls never starve call-graph resolution.
+    let total_cap = rust_query_limit();
     for query in unresolved_calls {
-        if queries.len() >= CALL_QUERY_CAP {
+        if cancel.load(Ordering::Relaxed) {
+            return empty_built();
+        }
+        if queries.len() >= total_cap {
             break;
         }
-        push_query_capped(&mut queries, &mut seen, query, CALL_QUERY_CAP);
+        push_query_capped(&mut queries, &mut seen, query, total_cap);
     }
     queue_macro_calls(
         &infos,
@@ -864,8 +941,8 @@ fn build_modules(
         &mut queries,
         &mut seen,
         cancel,
+        total_cap,
     );
-    let total_cap = queries.len().saturating_add(QUERY_CAP);
     for (file, info) in &infos {
         if cancel.load(Ordering::Relaxed) {
             return empty_built();
@@ -899,6 +976,9 @@ fn build_modules(
     }
     for info in infos.values() {
         for ident in &info.methods {
+            if cancel.load(Ordering::Relaxed) {
+                return empty_built();
+            }
             if !indexed_fn_names.contains(ident.name.as_str()) {
                 continue;
             }
@@ -956,7 +1036,7 @@ impl Export {
     // Walk shared prefixes once. An unresolved import still shadows outer names.
     fn bind_types(
         &self,
-        mods: &[Mod],
+        mods: &ModuleTree,
         start: Option<usize>,
         parent: Option<(Option<usize>, &str)>,
         import: &Import,
@@ -1001,7 +1081,13 @@ impl Export {
             });
     }
 
-    fn register<'a>(&'a self, mods: &[Mod], owner: usize, start: usize, exports: &mut Exports<'a>) {
+    fn register<'a>(
+        &'a self,
+        mods: &ModuleTree,
+        owner: usize,
+        start: usize,
+        exports: &mut Exports<'a>,
+    ) {
         if matches!(self.root, ImportRoot::Absolute) {
             return;
         }
@@ -1031,7 +1117,7 @@ impl Export {
 
 fn add_exports<'a>(
     values: &mut HashMap<ValueKey<'a>, Option<usize>>,
-    mods: &[Mod],
+    mods: &ModuleTree,
     infos: &'a BTreeMap<String, FileInfo>,
     cancel: &AtomicBool,
 ) {
@@ -1043,7 +1129,7 @@ fn add_exports<'a>(
         for import in &info.imports {
             // Private names are also reachable through super from descendants.
             if import.module_level
-                && let Some(owner) = module_at(mods, file, import.at)
+                && let Some(owner) = mods.at(file, import.at)
             {
                 import.tree.register(mods, owner, owner, &mut exports);
             }
@@ -1079,7 +1165,7 @@ fn add_exports<'a>(
 
 fn module_values<'a>(
     index: &'a super::SymbolIndex,
-    mods: &[Mod],
+    mods: &ModuleTree,
 ) -> HashMap<ValueKey<'a>, Option<usize>> {
     use reviewable_model::model::{KIND_CONST, KIND_FN, KIND_MOD};
 
@@ -1094,7 +1180,7 @@ fn module_values<'a>(
         {
             continue;
         }
-        if let Some(module) = module_at(mods, &file.path, symbol.name_byte) {
+        if let Some(module) = mods.at(&file.path, symbol.name_byte) {
             values
                 .entry((module, index.symbols[slot].name.as_str()))
                 .and_modify(|target| *target = None)
@@ -1137,7 +1223,7 @@ fn provisional_target(
 // Rebind bare Rust calls to free functions and collect paths for the module walk.
 fn call_sites<'a>(
     index: &'a super::SymbolIndex,
-    mods: &[Mod],
+    mods: &ModuleTree,
     infos: &BTreeMap<String, FileInfo>,
     values: &HashMap<ValueKey<'_>, Option<usize>>,
     bindings: &mut Vec<(usize, Option<usize>)>,
@@ -1161,7 +1247,7 @@ fn call_sites<'a>(
         } else if call.form == CALL_BARE
             && let Some(id) = provisional_target(index, call)
             && method_owner(index, id).is_some()
-            && let Some(module) = module_at(mods, path, call.start)
+            && let Some(module) = mods.at(path, call.start)
         {
             // Rust requires an explicit receiver or path to call an associated
             // function. A bare helper cannot recurse into an enclosing method.
@@ -1187,7 +1273,7 @@ fn call_sites<'a>(
 /// the qualifier names a module, only a unique free function there can win.
 fn module_calls(
     index: &super::SymbolIndex,
-    mods: &[Mod],
+    mods: &ModuleTree,
     infos: &BTreeMap<String, FileInfo>,
     libraries: &LibraryRoots,
     types: &TypePaths<'_>,
@@ -1212,7 +1298,7 @@ fn module_calls(
             let Some(&slot) = sites.get(&(raw.file.as_str(), name.start)) else {
                 continue;
             };
-            let Some(start) = module_at(mods, &raw.file, raw.at) else {
+            let Some(start) = mods.at(&raw.file, raw.at) else {
                 continue;
             };
             let local = step_module(mods, start, first);
@@ -1254,7 +1340,7 @@ fn module_calls(
                     bindings.iter().any(|binding| {
                         (local.is_none() || binding.shadows_module)
                             && binding.scope.contains(&raw.at)
-                            && module_at(mods, &raw.file, binding.at) == Some(start)
+                            && mods.at(&raw.file, binding.at) == Some(start)
                     })
                 });
             let first_module = if shadowed {
@@ -1304,7 +1390,12 @@ fn module_calls(
 // A Rust path that did not walk to a module can still name an associated
 // function or a module brought into scope by a glob. A file-level guess
 // like Instant::now -> auth::now has neither owner and must be discarded.
-fn compatible_owner(index: &super::SymbolIndex, slot: usize, prefix: &[Seg], mods: &[Mod]) -> bool {
+fn compatible_owner(
+    index: &super::SymbolIndex,
+    slot: usize,
+    prefix: &[Seg],
+    mods: &ModuleTree,
+) -> bool {
     let call = &index.tree.calls[slot];
     let Some(owner) = prefix.last() else {
         return false;
@@ -1324,7 +1415,7 @@ fn compatible_owner(index: &super::SymbolIndex, slot: usize, prefix: &[Seg], mod
     if let Some(ty) = method_owner(index, target) {
         return super::rust_types::type_key(ty) == owner.name;
     }
-    module_at(mods, &symbol.path, index.name_byte(target))
+    mods.at(&symbol.path, index.name_byte(target))
         .is_some_and(|module| mods[module].target_name == owner.name)
 }
 
@@ -1372,13 +1463,13 @@ fn harvest_swift_queries(index: &super::SymbolIndex) -> Vec<AnalysisQuery> {
             .cmp(&right.file)
             .then_with(|| left.start.cmp(&right.start))
     });
-    let mut queries = take_queries_round_robin(calls, CALL_QUERY_CAP);
+    let mut queries = take_queries_round_robin(calls, SWIFT_CALL_QUERY_CAP);
     let mut seen: HashSet<(String, u32)> = queries
         .iter()
         .map(|query| (query.file.clone(), query.start))
         .collect();
-    let total_cap = queries.len().saturating_add(QUERY_CAP);
-    for query in take_queries_round_robin(names, QUERY_CAP) {
+    let total_cap = queries.len().saturating_add(SWIFT_QUERY_CAP);
+    for query in take_queries_round_robin(names, SWIFT_QUERY_CAP) {
         push_query_capped(&mut queries, &mut seen, query, total_cap);
     }
     queries
@@ -1946,7 +2037,7 @@ struct TypePaths<'a> {
 }
 
 impl<'a> TypePaths<'a> {
-    fn new(index: &'a super::SymbolIndex, mods: &[Mod]) -> Self {
+    fn new(index: &'a super::SymbolIndex, mods: &ModuleTree) -> Self {
         use reviewable_model::model::KIND_ENUM;
         use reviewable_model::model::KIND_FIELD;
         use reviewable_model::model::KIND_MOD;
@@ -1970,7 +2061,7 @@ impl<'a> TypePaths<'a> {
                 {
                     continue;
                 }
-                let module = module_at(mods, &file.path, symbol.name_byte);
+                let module = mods.at(&file.path, symbol.name_byte);
                 paths.names.insert(name);
                 paths
                     .definitions
@@ -2000,7 +2091,7 @@ impl<'a> TypePaths<'a> {
             let Some(owner) = method_owner(index, slot) else {
                 continue;
             };
-            let module = module_at(mods, &symbol.path, index.name_byte(slot));
+            let module = mods.at(&symbol.path, index.name_byte(slot));
             if let Some(&Some(ty)) = paths
                 .definitions
                 .get(&(symbol.path.as_str(), module, owner))
@@ -2021,7 +2112,7 @@ impl<'a> TypePaths<'a> {
         &self,
         model: &reviewable_model::PackedFile,
         info: &FileInfo,
-        mods: &[Mod],
+        mods: &ModuleTree,
         spans: &mut Vec<SpanHit>,
     ) {
         if info.fields.is_empty() || info.parameters.is_empty() {
@@ -2051,7 +2142,7 @@ impl<'a> TypePaths<'a> {
         &self,
         raw: &RawPath,
         segments: &[Seg],
-        mods: &[Mod],
+        mods: &ModuleTree,
         info: &FileInfo,
     ) -> Option<usize> {
         // Absolute paths bypass local aliases, including in variant and field lookups.
@@ -2073,7 +2164,7 @@ impl<'a> TypePaths<'a> {
             if !self.names.contains(qualifier.name.as_str()) {
                 return None;
             }
-            let module = module_at(mods, &raw.file, raw.at)?;
+            let module = mods.at(&raw.file, raw.at)?;
             // A block-local alias may hide a child module with the same name.
             let first = &prefix[0];
             if matches!(first.kind, SegKind::Name)
@@ -2094,7 +2185,7 @@ impl<'a> TypePaths<'a> {
     fn resolve_variant(
         &self,
         raw: &RawPath,
-        mods: &[Mod],
+        mods: &ModuleTree,
         info: &FileInfo,
     ) -> Option<[SpanHit; 2]> {
         let (variant, ty) = raw.segments.split_last()?;
@@ -2117,7 +2208,7 @@ impl<'a> TypePaths<'a> {
         mut module: usize,
         prefix: &[Seg],
         name: &str,
-        mods: &[Mod],
+        mods: &ModuleTree,
     ) -> Option<usize> {
         for seg in prefix {
             module = step_module(mods, module, seg)?;
@@ -2129,7 +2220,7 @@ impl<'a> TypePaths<'a> {
     }
 }
 
-fn step_module(mods: &[Mod], cursor: usize, seg: &Seg) -> Option<usize> {
+fn step_module(mods: &ModuleTree, cursor: usize, seg: &Seg) -> Option<usize> {
     match seg.kind {
         SegKind::Crate => Some(crate_of(mods, cursor)),
         SegKind::SelfKw => Some(cursor),
@@ -2140,14 +2231,14 @@ fn step_module(mods: &[Mod], cursor: usize, seg: &Seg) -> Option<usize> {
 
 fn resolve_path(
     raw: &RawPath,
-    mods: &[Mod],
+    mods: &ModuleTree,
     symbols: &mut Vec<Symbol>,
     spans: &mut Vec<SpanHit>,
     queries: &mut Vec<AnalysisQuery>,
     seen: &mut HashSet<(String, u32)>,
     cap: usize,
 ) {
-    let Some(mut cursor) = module_at(mods, &raw.file, raw.at) else {
+    let Some(mut cursor) = mods.at(&raw.file, raw.at) else {
         queue_unresolved(raw, 0, queries, seen, cap);
         return;
     };
@@ -2194,21 +2285,42 @@ fn queue_unresolved(
     }
 }
 
-fn module_at(mods: &[Mod], file: &str, byte: u32) -> Option<usize> {
-    let mut best: Option<(u32, usize)> = None;
-    for (index, module) in mods.iter().enumerate() {
-        if module.body_file != file || byte < module.body_start || byte >= module.body_end {
-            continue;
-        }
-        let width = module.body_end.saturating_sub(module.body_start);
-        if best.is_none_or(|(seen, _)| width < seen) {
-            best = Some((width, index));
-        }
-    }
-    best.map(|(_, index)| index)
+// The module walk repeatedly asks which inline module encloses a name.
+// Search only spans in that file, keeping declaration order on equal widths.
+struct ModuleTree {
+    entries: Vec<Mod>,
+    by_file: HashMap<String, SpanIndex<usize>>,
 }
 
-fn crate_of(mods: &[Mod], mut index: usize) -> usize {
+impl ModuleTree {
+    fn new(entries: Vec<Mod>) -> Self {
+        let mut files = HashMap::new();
+        for (id, module) in entries.iter().enumerate() {
+            files
+                .entry(module.body_file.as_str())
+                .or_insert_with(Vec::new)
+                .push((module.body_start, module.body_end, id));
+        }
+        let by_file = files
+            .into_iter()
+            .map(|(path, spans)| (path.to_owned(), SpanIndex::new(spans.into_iter())))
+            .collect();
+        Self { entries, by_file }
+    }
+
+    fn at(&self, file: &str, byte: u32) -> Option<usize> {
+        self.by_file.get(file)?.tightest(byte)
+    }
+}
+
+impl std::ops::Index<usize> for ModuleTree {
+    type Output = Mod;
+    fn index(&self, id: usize) -> &Mod {
+        &self.entries[id]
+    }
+}
+
+fn crate_of(mods: &ModuleTree, mut index: usize) -> usize {
     while let Some(parent) = mods[index].parent {
         index = parent;
     }

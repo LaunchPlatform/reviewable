@@ -8,7 +8,6 @@
 //!
 //! Unknown receivers stay unresolved: this never guesses by display name alone.
 
-use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
@@ -19,7 +18,6 @@ use reviewable_model::NONE;
 use reviewable_model::address::parse as parse_address;
 use reviewable_model::model::REF_CALL;
 use tree_sitter::Node;
-use tree_sitter::Parser;
 
 use super::Symbol;
 use super::SymbolIndex;
@@ -162,49 +160,48 @@ impl MethodLookup {
 /// Resolves Rust method calls with explicitly declared receiver types across `files`.
 pub(super) fn resolve_rust_method_calls(
     index: &SymbolIndex,
-    files: &BTreeMap<String, String>,
+    files: &[(&str, &str, tree_sitter::Tree)],
     cancel: &AtomicBool,
 ) -> (Vec<ResolvedCall>, Vec<SpanHit>) {
-    let mut parser = Parser::new();
-    if parser
-        .set_language(&tree_sitter_rust::LANGUAGE.into())
-        .is_err()
-    {
-        return (Vec::new(), Vec::new());
-    }
-    let mut parsed = Vec::with_capacity(files.len());
     let mut catalog = TypeCatalog::default();
-    for (path, source) in files {
+    for (_, source, tree) in files {
         if cancel.load(Ordering::Relaxed) {
             return (Vec::new(), Vec::new());
         }
-        let Some(tree) = parser.parse(source, None) else {
-            continue;
-        };
         collect_catalog(tree.root_node(), source, None, &mut catalog);
-        parsed.push((path.as_str(), source.as_str(), tree));
     }
     let lookup = MethodLookup::build(&index.symbols);
+    let Some(results) = crate::parallel::map(
+        files.iter(),
+        cancel,
+        |(): &mut (), (path, source, tree)| {
+            let mut calls = Vec::new();
+            let mut spans = Vec::new();
+            let mut seen = HashSet::new();
+            let mut walker = FileWalker {
+                index,
+                catalog: &catalog,
+                lookup: &lookup,
+                path,
+                src: source,
+                impl_owner: None,
+                scopes: vec![HashMap::new()],
+                calls: &mut calls,
+                spans: &mut spans,
+                seen: &mut seen,
+            };
+            walker.walk(tree.root_node());
+            (calls, spans)
+        },
+        |_| {},
+    ) else {
+        return (Vec::new(), Vec::new());
+    };
     let mut calls = Vec::new();
     let mut spans = Vec::new();
-    let mut seen: HashSet<(String, u32)> = HashSet::new();
-    for (path, source, tree) in &parsed {
-        if cancel.load(Ordering::Relaxed) {
-            return (Vec::new(), Vec::new());
-        }
-        let mut walker = FileWalker {
-            index,
-            catalog: &catalog,
-            lookup: &lookup,
-            path,
-            src: source,
-            impl_owner: None,
-            scopes: vec![HashMap::new()],
-            calls: &mut calls,
-            spans: &mut spans,
-            seen: &mut seen,
-        };
-        walker.walk(tree.root_node());
+    for (file_calls, file_spans) in results {
+        calls.extend(file_calls);
+        spans.extend(file_spans);
     }
     (calls, spans)
 }

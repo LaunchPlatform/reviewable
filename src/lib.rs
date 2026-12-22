@@ -8,6 +8,7 @@ mod git;
 mod github;
 mod graph;
 mod highlight;
+mod parallel;
 mod paths;
 mod scope_headers;
 mod search;

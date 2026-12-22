@@ -57,3 +57,70 @@ pub(super) fn line_of_byte(file: &PackedFile, byte: u32) -> u32 {
         .saturating_sub(1);
     u32::try_from(index).unwrap_or(0).saturating_add(1)
 }
+
+/// Temporary lookup for many byte positions in one file. A prefix maximum
+/// keeps long overlapping spans visible even after a shorter one ends.
+pub(super) struct SpanIndex<T>(Vec<SpanEntry<T>>);
+
+struct SpanEntry<T> {
+    start: u32,
+    end: u32,
+    max_end: u32,
+    order: usize,
+    value: T,
+}
+
+impl<T: Copy> SpanIndex<T> {
+    pub(super) fn new(spans: impl Iterator<Item = (u32, u32, T)>) -> Self {
+        let mut entries: Vec<_> = spans
+            .enumerate()
+            .map(|(order, (start, end, value))| SpanEntry {
+                start,
+                end,
+                max_end: end,
+                order,
+                value,
+            })
+            .collect();
+        entries.sort_unstable_by_key(|entry| entry.start);
+        let mut max_end = 0;
+        for entry in &mut entries {
+            max_end = max_end.max(entry.end);
+            entry.max_end = max_end;
+        }
+        Self(entries)
+    }
+
+    fn covering(&self, byte: u32) -> impl Iterator<Item = &SpanEntry<T>> {
+        let first = self.0.partition_point(|entry| entry.max_end <= byte);
+        self.0[first..]
+            .iter()
+            .take_while(move |entry| entry.start <= byte)
+            .filter(move |entry| byte < entry.end)
+    }
+
+    pub(super) fn first(&self, byte: u32) -> Option<T> {
+        Some(self.covering(byte).min_by_key(|entry| entry.order)?.value)
+    }
+
+    pub(super) fn tightest(&self, byte: u32) -> Option<T> {
+        Some(
+            self.covering(byte)
+                .min_by_key(|entry| (entry.end - entry.start, entry.order))?
+                .value,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn overlapping_spans_retain_source_order_and_exclusive_ends() {
+        let spans =
+            super::SpanIndex::new([(4, 20, "outer"), (5, 8, "inner"), (3, 6, "tie")].into_iter());
+        assert_eq!(spans.first(5), Some("outer"));
+        assert_eq!(spans.tightest(5), Some("inner"));
+        assert_eq!(spans.tightest(8), Some("outer"));
+        assert_eq!(spans.first(20), None);
+    }
+}

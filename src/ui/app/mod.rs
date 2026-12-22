@@ -22,6 +22,8 @@ use layout::column_widths;
 use layout::handle_rect;
 use layout::jump_pulse;
 
+#[cfg(test)]
+mod benchmark;
 pub(super) mod command_panel;
 mod commands;
 mod document;
@@ -29,6 +31,7 @@ pub(super) mod events;
 pub(super) mod find_bar;
 pub(super) mod github;
 mod jobs;
+pub(in crate::ui) use jobs::format_analysis_progress;
 mod layout;
 mod local_reviews;
 pub(super) mod nav;
@@ -339,10 +342,11 @@ impl super::ReviewApp {
                 Phase::Analyzing(_) => events::ProgressCancel::ReviewAnalysis,
                 Phase::SyntaxOnly => return None,
             };
+            let (detail, fraction) = self.pulls.analysis_progress(phase);
             return Some(events::BackgroundProgress {
                 title: phase.title(),
-                detail: "",
-                fraction: None,
+                detail,
+                fraction,
                 cancel,
             });
         }
@@ -683,6 +687,7 @@ pub(super) fn update_hover_toolbar(
         &mut code.type_hover,
         ui.ctx(),
         source.index,
+        source.interactive,
         current.as_ref(),
     );
     if let Some((super::hover_toolbar::Header::Ready(info), true)) = signature {
@@ -1521,7 +1526,8 @@ impl super::ReviewApp {
                 hit,
                 self.session
                     .as_ref()
-                    .and_then(|s| s.index_for(super::context::panel::ContextPane::Current)),
+                    .and_then(|s| s.index_for(super::context::panel::ContextPane::Current))
+                    .and_then(|idx| idx.rust_hover.as_ref()),
             )
         {
             if hit.jump || hit.new_tab {
@@ -1562,6 +1568,7 @@ impl super::ReviewApp {
             &mut self.code,
             &mut self.hover,
             super::type_hover::Source {
+                interactive: None,
                 index: self
                     .session
                     .as_ref()

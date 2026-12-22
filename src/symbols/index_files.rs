@@ -138,7 +138,13 @@ pub(super) fn review_tree(
         |p| sources.get(p).cloned(),
         ObjectHash::Sha1,
         (retention == crate::git::review::Retention::Persistent)
-            .then(Cache::project)
+            .then(|| {
+                #[cfg(test)]
+                if let Some(path) = std::env::var_os("REVIEWABLE_BENCH_CACHE") {
+                    return Some(Cache::open(path));
+                }
+                Cache::project()
+            })
             .flatten()
             .as_ref(),
         &mut SharedFiles::new(),
@@ -177,6 +183,7 @@ pub(super) fn single_file(
         source: blob.text.clone(),
     })];
     let tree = load_tree(cache.as_ref(), &files, &mut stats, cancel);
+    stats.report_errors();
     Some(SnapshotIndex {
         files,
         tree,
@@ -184,6 +191,59 @@ pub(super) fn single_file(
         files_skipped: 0,
         truncated: false,
     })
+}
+
+#[derive(Default)]
+struct FileResult {
+    file: Option<Arc<IndexedSource>>,
+    manifest: Option<(String, String)>,
+    stats: CacheStats,
+}
+
+fn index_one(
+    path: String,
+    source: Option<String>,
+    hash: ObjectHash,
+    cache: Option<&Cache>,
+    shared: &SharedFiles,
+    parser: &mut Option<(String, Parser)>,
+) -> FileResult {
+    let mut stats = CacheStats::default();
+    let Some(source) = source else {
+        return FileResult::default();
+    };
+    let local = Path::new(&path);
+    let manifest = local
+        .file_name()
+        .filter(|name| *name == "Cargo.toml")
+        .map(|_| {
+            let package = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+            (package.to_owned(), source.clone())
+        });
+    let file = for_path(local).and_then(|lang| {
+        // Hash the original bytes, including CRLF, just like Git.
+        let id = blob_id(source.as_bytes(), hash);
+        if let Some(file) = shared.get(&path)
+            && file.blob_id == id
+            && file.grammar == lang.id()
+        {
+            stats.hits += 1;
+            return Some(Arc::clone(file));
+        }
+        let model = load_model(cache, parser, lang, &id, &source, &mut stats, None)?;
+        Some(Arc::new(IndexedSource {
+            path,
+            blob_id: id,
+            grammar: lang.id().to_owned(),
+            model,
+            source,
+        }))
+    });
+    FileResult {
+        file,
+        manifest,
+        stats,
+    }
 }
 
 fn index_files(
@@ -205,62 +265,52 @@ fn index_files(
     });
     let mut files = Vec::new();
     let mut stats = CacheStats::default();
-    let mut parser: Option<(String, Parser)> = None;
     let mut last_report = Instant::now();
-    for (offset, path) in paths.into_iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
-            return None;
-        }
-        let processed = offset + 1;
-        if let Some(source) = read(&path) {
-            let local_path = Path::new(&path);
-            if local_path
-                .file_name()
-                .is_some_and(|name| name == "Cargo.toml")
+    let inputs = paths.into_iter().map(|path| {
+        let source = read(&path);
+        (path, source)
+    });
+    let timing = crate::timing::Stage::worker("index-files");
+    let results = crate::parallel::map(
+        inputs,
+        cancel,
+        |parser, (path, source)| index_one(path, source, hash, cache, shared, parser),
+        |processed| {
+            if processed.is_multiple_of(PROGRESS_FILE_STRIDE)
+                || processed == total
+                || last_report.elapsed().as_millis() >= 50
             {
-                let package = path.rsplit_once('/').map_or("", |(dir, _)| dir);
-                manifests.insert(package.to_owned(), source.clone());
+                last_report = Instant::now();
+                report(super::IndexProgress {
+                    stage: super::IndexStage::Indexing,
+                    indexed: processed,
+                    total: Some(total),
+                });
             }
-            if let Some(lang) = for_path(local_path) {
-                // Hash the original bytes, including CRLF, just like Git.
-                let id = blob_id(source.as_bytes(), hash);
-                if let Some(file) = shared.get(&path)
-                    && file.blob_id == id
-                    && file.grammar == lang.id()
-                {
-                    files.push(Arc::clone(file));
-                    stats.hits += 1;
-                } else if let Some(model) =
-                    load_model(cache, &mut parser, lang, &id, &source, &mut stats, None)
-                {
-                    let file = Arc::new(IndexedSource {
-                        path,
-                        blob_id: id,
-                        grammar: lang.id().to_owned(),
-                        model,
-                        source,
-                    });
-                    shared.insert(file.path.clone(), Arc::clone(&file));
-                    files.push(file);
-                } else {
-                    files_skipped += 1;
-                }
-            }
-        } else {
+        },
+    )?;
+    for FileResult {
+        file,
+        manifest,
+        stats: delta,
+    } in results
+    {
+        stats.hits += delta.hits;
+        stats.misses += delta.misses;
+        stats.read_errors += delta.read_errors;
+        stats.write_errors += delta.write_errors;
+        stats.bytes_written += delta.bytes_written;
+        if let Some((package, source)) = manifest {
+            manifests.insert(package, source);
+        } else if file.is_none() {
             files_skipped += 1;
         }
-        if processed.is_multiple_of(PROGRESS_FILE_STRIDE)
-            || processed == total
-            || last_report.elapsed().as_millis() >= 50
-        {
-            last_report = Instant::now();
-            report(super::IndexProgress {
-                stage: super::IndexStage::Indexing,
-                indexed: processed,
-                total: Some(total),
-            });
+        if let Some(file) = file {
+            shared.insert(file.path.clone(), Arc::clone(&file));
+            files.push(file);
         }
     }
+    drop(timing);
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
@@ -273,6 +323,7 @@ fn index_files(
         return None;
     }
     let tree = load_tree(cache, &files, &mut stats, cancel);
+    stats.report_errors();
     if std::env::var("REVIEWABLE_CACHE_DIAGNOSTICS").as_deref() == Ok("1") {
         use std::io::Write as _;
         let _ = writeln!(
@@ -307,6 +358,16 @@ struct CacheStats {
 }
 
 impl CacheStats {
+    fn report_errors(&self) {
+        use crate::diagnostics::{Level, event};
+        if self.read_errors > 0 {
+            event(Level::Warn, "cache", "read_failed");
+        }
+        if self.write_errors > 0 {
+            event(Level::Warn, "cache", "write_failed");
+        }
+    }
+
     fn read<T, E>(&mut self, result: Result<Option<T>, E>) -> Option<T> {
         match result {
             Ok(Some(value)) => {
@@ -318,13 +379,6 @@ impl CacheStats {
                 None
             }
             Err(_) => {
-                if self.read_errors == 0 {
-                    crate::diagnostics::event(
-                        crate::diagnostics::Level::Warn,
-                        "cache",
-                        "read_failed",
-                    );
-                }
                 self.read_errors += 1;
                 None
             }
@@ -334,9 +388,6 @@ impl CacheStats {
         if let Ok(len) = result {
             self.bytes_written += len;
         } else {
-            if self.write_errors == 0 {
-                crate::diagnostics::event(crate::diagnostics::Level::Warn, "cache", "write_failed");
-            }
             self.write_errors += 1;
         }
     }

@@ -17,12 +17,20 @@ use std::{
 
 type ResultIndex = Result<Arc<SymbolIndex>, String>;
 
+enum Update {
+    Stage(AnalyzerKind),
+    Progress(crate::analysis::AnalysisProgress),
+    Interactive(Arc<crate::analysis::hover::Client>),
+}
+
 #[derive(Default)]
 pub(super) struct Analysis {
     pub(super) eligible: bool,
     worker: Option<Worker<ResultIndex>>,
     analyzer: Option<AnalyzerKind>,
-    stages: Option<std::sync::mpsc::Receiver<AnalyzerKind>>,
+    progress: (String, Option<f32>),
+    stages: Option<std::sync::mpsc::Receiver<Update>>,
+    pub(super) interactive: Option<Arc<crate::analysis::hover::Client>>,
     result: Option<ResultIndex>,
 }
 
@@ -60,11 +68,21 @@ impl State {
         analysis.eligible = true;
         if let Some(stages) = &analysis.stages {
             for stage in stages.try_iter() {
-                analysis.analyzer = Some(stage);
+                match stage {
+                    Update::Stage(kind) => {
+                        analysis.analyzer = Some(kind);
+                        analysis.progress = (String::new(), None);
+                    }
+                    Update::Progress(value) => {
+                        analysis.progress = crate::ui::app::format_analysis_progress(value);
+                    }
+                    Update::Interactive(client) => analysis.interactive = Some(client),
+                }
             }
         }
         if let Some(done) = Worker::poll(&mut analysis.worker) {
             analysis.stages = None;
+            analysis.interactive = None;
             analysis.result = Some(done.unwrap_or_else(|_| Err("PR analysis stopped.".into())));
         }
         if analysis.worker.is_some() || analysis.result.is_some() {
@@ -128,6 +146,18 @@ impl State {
         }
     }
 
+    pub(in crate::ui) fn analysis_progress(
+        &self,
+        phase: crate::ui::type_hover::Phase,
+    ) -> (&str, Option<f32>) {
+        if matches!(phase, crate::ui::type_hover::Phase::Analyzing(_)) {
+            let (detail, fraction) = &self.context.analysis.progress;
+            (detail, *fraction)
+        } else {
+            ("", None)
+        }
+    }
+
     pub(super) fn active_analyzer(&self) -> Option<AnalyzerKind> {
         let analysis = &self.context.analysis;
         analysis.worker.as_ref()?;
@@ -138,6 +168,7 @@ impl State {
         let analysis = &mut self.context.analysis;
         if analysis.worker.take().is_some() {
             analysis.stages = None;
+            analysis.interactive = None;
             analysis.result = Some(Err("PR analysis cancelled.".into()));
         }
     }
@@ -149,7 +180,7 @@ fn analyze(
     root: &Path,
     oid: &str,
     cancel: &AtomicBool,
-    stage: impl Fn(AnalyzerKind),
+    stage: impl Fn(Update),
 ) -> ResultIndex {
     let mut failure = None;
     let mut resolved = false;
@@ -164,10 +195,24 @@ fn analyze(
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        stage(provider.kind);
+        stage(Update::Stage(provider.kind));
+        let mut last_update = std::time::Instant::now();
         let (outcome, hover) = match provider.kind {
             AnalyzerKind::Rust => match rust_snapshot(sources, cancel) {
-                Ok(dir) => provider.run(Workspace::PullRequest(dir), cancel, |_| {}),
+                Ok(dir) => provider.run_interactive(
+                    Workspace::PullRequest(dir),
+                    cancel,
+                    |progress| {
+                        if progress.completed == 0
+                            || Some(progress.completed) == progress.total
+                            || last_update.elapsed().as_millis() >= 100
+                        {
+                            stage(Update::Progress(progress));
+                            last_update = std::time::Instant::now();
+                        }
+                    },
+                    |client| stage(Update::Interactive(client)),
+                ),
                 Err(err) => (
                     AnalysisOutcome::Failed(format!("Could not prepare the PR sources. {err}")),
                     None,
@@ -183,6 +228,7 @@ fn analyze(
             AnalysisOutcome::Cancelled => break,
             AnalysisOutcome::Failed(message) => failure = Some(message),
             AnalysisOutcome::Ready(links) if !links.is_empty() || hover.is_some() => {
+                let _apply = crate::timing::Stage::worker("pr-apply");
                 if provider.kind == AnalyzerKind::Rust {
                     Arc::make_mut(&mut index).rust_hover = hover;
                 }
@@ -206,6 +252,7 @@ fn analyze(
 // Only materialize regular Rust sources and Cargo manifests. Do not inherit
 // PR toolchain overrides, Cargo configuration, symlinks or build products.
 fn rust_snapshot(sources: &tree::Sources, cancel: &AtomicBool) -> io::Result<PrSnapshot> {
+    let _snapshot = crate::timing::Stage::worker("pr-snapshot");
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
     {
@@ -416,7 +463,7 @@ mod tests {
         s.context.analysis.worker = Some(Worker::fixture(Arc::default(), rx));
         s.context.analysis.stages = Some(stages);
         s.context.analysis.analyzer = Some(AnalyzerKind::Rust);
-        tx.send(AnalyzerKind::Swift).unwrap();
+        assert!(tx.send(Update::Stage(AnalyzerKind::Swift)).is_ok());
         s.poll_review_analysis(
             &egui::Context::default(),
             Path::new("."),
@@ -441,6 +488,9 @@ mod tests {
             s.context.started = Some(Instant::now());
             s.context.analysis.analyzer = Some(AnalyzerKind::Rust);
             s.context.analysis.eligible = true;
+            let (client, _reply) = crate::analysis::hover::fixture();
+            let early = Arc::downgrade(&client);
+            s.context.analysis.interactive = Some(client);
             assert_eq!(
                 s.hover_phase(TrustChoice::Trusted, Duration::ZERO),
                 Some(Phase::Analyzing(AnalyzerKind::Rust))
@@ -456,6 +506,7 @@ mod tests {
                 _ => s.cancel_review_analysis(),
             }
             assert!(flag.load(Ordering::Relaxed));
+            assert!(early.upgrade().is_none());
             assert_eq!(s.analysis_status().0, "Syntax only");
             assert_eq!(
                 s.hover_phase(TrustChoice::Trusted, Duration::ZERO),
@@ -713,3 +764,5 @@ mod tests {
         }
     }
 }
+#[cfg(test)]
+mod benchmark;

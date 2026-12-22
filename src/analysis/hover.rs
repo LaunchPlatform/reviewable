@@ -9,7 +9,11 @@ use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
 
 #[derive(Debug)]
-pub(crate) struct Client(mpsc::SyncSender<Request>);
+pub(crate) struct Client {
+    tx: mpsc::SyncSender<Request>,
+    #[cfg(test)]
+    worker: Option<std::thread::JoinHandle<()>>,
+}
 
 #[derive(Default)]
 pub(crate) struct Ticket {
@@ -53,6 +57,22 @@ struct Request {
 }
 
 impl Client {
+    // Only the standalone benchmark may wait for shutdown. Dropping a
+    // normal client on the UI thread must remain nonblocking.
+    #[cfg(test)]
+    pub(crate) fn finish_benchmark(self) {
+        drop(self.tx);
+        self.worker
+            .expect("real hover worker")
+            .join()
+            .expect("hover shutdown");
+    }
+
+    #[cfg(test)]
+    fn fixture(tx: mpsc::SyncSender<Request>) -> Self {
+        Self { tx, worker: None }
+    }
+
     #[cfg(test)]
     pub(crate) fn request(
         &self,
@@ -73,7 +93,7 @@ impl Client {
         wake: impl FnOnce() + Send + 'static,
     ) -> Option<Ticket> {
         let ticket = Ticket::default();
-        let sent = self.0.try_send(Request {
+        let sent = self.tx.try_send(Request {
             file: file.to_owned(),
             line,
             column,
@@ -94,16 +114,74 @@ impl Client {
     }
 }
 
+// The definition pump and the persistent worker own this inbox in turn.
+// No second server, stdin writer or reader competes for the snapshot.
+pub(super) struct Inbox {
+    pub(super) client: Arc<Client>,
+    rx: mpsc::Receiver<Request>,
+    sources: targets::Sources,
+    waiting: Option<Request>,
+}
+
+impl Inbox {
+    pub(super) fn new(files: Vec<(String, String)>) -> Self {
+        let (tx, rx) = mpsc::sync_channel(2);
+        Self {
+            client: Arc::new(Client {
+                tx,
+                #[cfg(test)]
+                worker: None,
+            }),
+            rx,
+            sources: targets::Sources::new(files),
+            waiting: None,
+        }
+    }
+
+    pub(super) fn requested(&mut self) -> bool {
+        if self.waiting.is_none() {
+            self.waiting = self.rx.try_recv().ok();
+        }
+        self.waiting.is_some()
+    }
+
+    pub(super) fn serve(&mut self, conn: &mut Conn, root: &std::path::Path) {
+        if let Some(req) = self.waiting.take() {
+            answer(conn, root, &mut self.sources, req);
+        }
+    }
+}
+
+fn answer(conn: &mut Conn, root: &std::path::Path, sources: &mut targets::Sources, req: Request) {
+    if !req.cancel.load(Ordering::Relaxed) {
+        let text = query(conn, root, sources, &req);
+        if !req.cancel.load(Ordering::Relaxed) {
+            let _ = req.result.set(text);
+            (req.wake)();
+        }
+    }
+}
+
 pub(super) fn start(
     mut conn: Conn,
     root: PathBuf,
-    files: Vec<(String, String)>,
+    files: &[(String, String)],
 ) -> Option<Arc<Client>> {
-    let (tx, rx) = mpsc::sync_channel::<Request>(2);
-    std::thread::Builder::new()
+    let Inbox {
+        client,
+        rx,
+        mut sources,
+        waiting,
+    } = conn
+        .inbox
+        .take()
+        .unwrap_or_else(|| Inbox::new(files.to_vec()));
+    let worker = std::thread::Builder::new()
         .name("rust-hover".into())
         .spawn(move || {
-            let mut sources = targets::Sources::new(files);
+            if let Some(req) = waiting {
+                answer(&mut conn, &root, &mut sources, req);
+            }
             loop {
                 let req = match rx.recv_timeout(Duration::from_millis(200)) {
                     Ok(req) => req,
@@ -115,21 +193,24 @@ pub(super) fn start(
                         continue;
                     }
                 };
-                if req.cancel.load(Ordering::Relaxed) {
-                    continue;
-                }
-                let text = query(&mut conn, &root, &mut sources, &req);
-                if !req.cancel.load(Ordering::Relaxed) {
-                    let _ = req.result.set(text);
-                    (req.wake)();
-                }
+                answer(&mut conn, &root, &mut sources, req);
             }
             let _ = conn.request("shutdown", &Value::Null);
             let _ = conn.notify("exit", &Value::Null);
             drop(conn);
         })
         .ok()?;
-    Some(Arc::new(Client(tx)))
+    #[cfg(not(test))]
+    drop(worker);
+    #[cfg(test)]
+    let client = {
+        let mut client = client;
+        if let Some(owned) = Arc::get_mut(&mut client) {
+            owned.worker = Some(worker);
+        }
+        client
+    };
+    Some(client)
 }
 
 mod targets;
@@ -218,6 +299,10 @@ fn query(
         tokens: tokens.clone(),
         targets: Vec::new(),
     });
+    crate::timing::detail(format_args!(
+        "hover_preview_ms={}",
+        started.elapsed().as_millis()
+    ));
     (req.wake_preview)();
     let mut targets = Vec::new();
     if let Some(reply) = ask(conn, req, "textDocument/typeDefinition", &params) {
@@ -340,7 +425,7 @@ pub(crate) fn fixture() -> (Arc<Client>, impl Fn(&str) -> (String, u32, u32)) {
         (req.wake)();
         (req.file, req.line, req.column)
     };
-    (Arc::new(Client(tx)), reply)
+    (Arc::new(Client::fixture(tx)), reply)
 }
 
 #[cfg(test)]
@@ -403,7 +488,7 @@ mod tests {
     #[test]
     fn only_a_full_queue_needs_a_retry() {
         let (tx, rx) = mpsc::sync_channel(1);
-        let client = Client(tx);
+        let client = Client::fixture(tx);
         drop(client.request("a.rs", 0, 0, || {}).unwrap());
         assert!(client.request("a.rs", 0, 1, || {}).is_none());
         assert!(rx.try_recv().unwrap().cancel.load(Ordering::Relaxed));
@@ -415,7 +500,7 @@ mod tests {
     #[test]
     fn dropping_ticket_cancels_only_its_request() {
         let (tx, rx) = mpsc::sync_channel(2);
-        let client = Client(tx);
+        let client = Client::fixture(tx);
         let old = client.request("src/main.rs", 0, 2, || {}).unwrap();
         let new = client.request("src/main.rs", 0, 5, || {}).unwrap();
         drop(old);
