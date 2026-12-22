@@ -1,5 +1,6 @@
 //! Local conversations shared by the Context panel and document hosts.
 mod history;
+pub(super) mod models;
 pub(super) mod motion;
 pub(super) mod panel;
 mod surface;
@@ -131,6 +132,8 @@ struct Message {
     id: u64,
     thread: Option<u64>,
     question: String,
+    #[serde(default)]
+    label: String,
     model: usize,
     status: Status,
     answer: String,
@@ -151,6 +154,8 @@ struct Note {
 struct Book {
     sessions: Sessions<Input, Message>,
     notes: Vec<Note>,
+    #[serde(default)]
+    models: models::Registry,
     next: u64,
 }
 impl Default for Book {
@@ -162,6 +167,7 @@ impl Default for Book {
                 chats: vec![],
             },
             notes: vec![],
+            models: models::Registry::default(),
             next: FIRST,
         }
     }
@@ -192,7 +198,7 @@ impl Book {
     fn model(&self) -> usize {
         self.sessions
             .active
-            .map_or(0, |i| self.sessions.chats[i].input.model)
+            .map_or(self.models.default, |i| self.sessions.chats[i].input.model)
     }
     fn message(&mut self, id: u64) -> Option<&mut Message> {
         self.sessions
@@ -209,6 +215,10 @@ impl Book {
             id,
             thread,
             question: input.draft,
+            label: self.models.find(model).map_or_else(
+                || self.models.label(model).to_owned(),
+                |m| format!("{} · {} · {}", m.name, m.model, m.root),
+            ),
             model,
             status: Status::Pending,
             answer: String::new(),
@@ -258,6 +268,7 @@ type Reply = Option<(String, Arc<Markdown>)>;
 #[derive(Default)]
 struct State {
     book: Book,
+    settings: models::Settings,
     document: Option<Document>,
     jobs: Vec<(u64, Option<Worker<Reply>>)>,
     reveal_chat: Option<u64>,
@@ -277,6 +288,14 @@ impl State {
         self.open = true;
         self.dirty = true;
         self.reveal_chat = Some(id);
+        if self
+            .book
+            .message(id)
+            .is_some_and(|m| m.model >= MODELS.len())
+        {
+            self.complete(id, None);
+            return;
+        }
         let job = Worker::start("simulated-answer", ctx.clone(), move |cancel| {
             let text = Simulation::answer(&q, cancel)?;
             let body = render(&text, cancel);
@@ -327,6 +346,13 @@ fn with<R>(ctx: &Context, f: impl FnOnce(&mut State) -> R) -> R {
 }
 pub(super) fn poll(ctx: &Context) {
     with(ctx, |s| {
+        s.dirty |= s.settings.poll(&mut s.book.models);
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                egui::Id::unique("ai-registry"),
+                Arc::new(s.book.models.clone()),
+            )
+        });
         let mut done = vec![];
         s.jobs.retain_mut(|(id, job)| {
             if let Some(reply) = Worker::poll(job) {
@@ -350,6 +376,9 @@ pub(super) fn poll(ctx: &Context) {
 #[cfg(feature = "storybook")]
 pub(super) use surface::actions;
 pub(super) use surface::{ask, blocks, header, inline, whole};
+pub(super) fn take_settings(ctx: &Context) -> Option<super::command_panel::TabPlacement> {
+    ctx.data_mut(|d| d.remove_temp(egui::Id::unique("manage-ai")).flatten())
+}
 pub(super) fn is_note(key: u64) -> bool {
     (FIRST..crate::ui::viewer::DRAFT_KEY).contains(&key)
 }

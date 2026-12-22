@@ -1792,6 +1792,25 @@ impl super::ReviewApp {
         later
     }
 
+    fn handle_panel_and_tab_shortcuts(&mut self, ctx: &egui::Context) {
+        self.take_command_panel_shortcut(ctx);
+        // Before widgets paint. A click in this frame then names a tab in the
+        // strip that remains. egui uses Ctrl+W to delete the previous word.
+        if self.take_close_tab_shortcut(ctx) {
+            self.close_tab(self.tabs.active_index());
+        }
+        if self.command_panel.is_open() {
+            // A PR page handles Find later, when its document paints.
+            find_bar::DocumentFind::consume_shortcut(ctx);
+            // Tab switches lists inside the panel. Do not let it walk toolbar focus.
+            ctx.memory_mut(|mem| {
+                mem.move_focus(egui::FocusDirection::None);
+            });
+        } else {
+            self.take_global_search_shortcut(ctx);
+        }
+    }
+
     pub(super) fn paint_ui(&mut self, ui: &mut egui::Ui) {
         let _ = self.repaint_ctx.set(ui.ctx().clone());
         self.sync_appearance(ui.ctx());
@@ -1804,22 +1823,7 @@ impl super::ReviewApp {
         self.sync_find_view();
         self.sync_minimap();
         self.pulls.set_zen(self.nav_mode);
-        self.take_command_panel_shortcut(ui.ctx());
-        // Before widgets paint. A click in this frame then names a tab in the
-        // strip that remains. egui uses Ctrl+W to delete the previous word.
-        if self.take_close_tab_shortcut(ui.ctx()) {
-            self.close_tab(self.tabs.active_index());
-        }
-        if self.command_panel.is_open() {
-            // A PR page handles Find later, when its document paints.
-            find_bar::DocumentFind::consume_shortcut(ui.ctx());
-            // Tab switches lists inside the panel. Do not let it walk toolbar focus.
-            ui.ctx().memory_mut(|mem| {
-                mem.move_focus(egui::FocusDirection::None);
-            });
-        } else {
-            self.take_global_search_shortcut(ui.ctx());
-        }
+        self.handle_panel_and_tab_shortcuts(ui.ctx());
         self.sync_local_reviews();
         let mut cmds = self.apply_navigation_shortcuts(ui.ctx());
         self.project_shortcuts(ui.ctx(), &mut cmds);
@@ -1866,6 +1870,12 @@ impl super::ReviewApp {
         self.prepare_context(ui.ctx());
         let hit = self.paint_columns(ui, area, scroll, pulse, open_path.as_deref(), &mut cmds);
         self.finish_context(ui.ctx());
+        if let Some(placement) = super::context::take_settings(ui.ctx()) {
+            cmds.push(events::page_command(
+                crate::shell::InternalPage::Ai,
+                placement,
+            ));
+        }
         self.finish_frame_interactions(ui, hit.as_ref(), open_path.as_deref(), &mut cmds);
         if zen_fullscreen {
             let anchor = self.zen_fullscreen_anchor(area);

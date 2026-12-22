@@ -1,5 +1,6 @@
 //! Load before the first frame and drain the writer after the event loop exits.
 use super::{AtomicBool, Book, Context, Status, render, with};
+use std::sync::{Arc, atomic::Ordering};
 use std::{io, path::PathBuf, sync::mpsc, thread};
 /// A local conversation store with a single ordered writer.
 pub struct History {
@@ -7,8 +8,11 @@ pub struct History {
     writer: Option<thread::JoinHandle<()>>,
     store: Option<Store>,
 }
-pub(super) struct Store(mpsc::Sender<Option<Book>>);
+pub(super) struct Store(mpsc::Sender<Option<Book>>, Arc<AtomicBool>);
 impl Store {
+    pub(super) fn failed(&self) -> bool {
+        self.1.load(Ordering::Relaxed)
+    }
     pub(super) fn save(&self, book: &Book) {
         let _ = self.0.send(Some(book.clone()));
     }
@@ -19,6 +23,7 @@ fn load(path: &std::path::Path) -> io::Result<Book> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Book::default(),
         Err(e) => return Err(e),
     };
+    book.models.validate()?;
     let sessions = &book.sessions;
     if sessions
         .active
@@ -73,7 +78,7 @@ impl History {
         let path = directories::ProjectDirs::from("io.amendable", "Amendable", "reviewable")
             .ok_or(io::ErrorKind::NotFound)?
             .data_local_dir()
-            .join("context-v1.json");
+            .join("context-v2.json");
         Self::at(path)
     }
     fn at(path: PathBuf) -> io::Result<Self> {
@@ -86,7 +91,39 @@ impl History {
             .truncate(false)
             .open(path.with_extension("lock"))?;
         lock.try_lock()?;
+        if path.file_name() == Some(std::ffi::OsStr::new("context-v2.json"))
+            && !path.try_exists()?
+        {
+            let previous = path.with_file_name("context-v1.json");
+            let guard = std::fs::File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(previous.with_extension("lock"))?;
+            guard.try_lock()?;
+            let mut legacy = load(&previous)?;
+            legacy.models = super::models::Registry::default();
+            let migrate = |id: &mut usize| {
+                if *id >= super::MODELS.len() {
+                    *id = super::MODELS.len();
+                }
+            };
+            for note in &mut legacy.notes {
+                migrate(&mut note.input.model);
+            }
+            for chat in &mut legacy.sessions.chats {
+                migrate(&mut chat.input.model);
+                for message in &mut chat.messages {
+                    migrate(&mut message.model);
+                }
+            }
+            write(&path, &legacy)?;
+        }
         let book = load(&path)?;
+        let mut committed = book.models.clone();
+        let failed = Arc::new(AtomicBool::new(false));
+        let error = Arc::clone(&failed);
         let (tx, rx) = mpsc::channel();
         let writer = thread::Builder::new()
             .name("chat-history".into())
@@ -102,12 +139,30 @@ impl History {
                             break;
                         }
                     }
-                    if write(&path, &snapshot).is_err() {
+                    let lost = write(&path, &snapshot).is_err();
+                    error.store(lost, Ordering::Relaxed);
+                    if lost {
                         crate::diagnostics::event(
                             crate::diagnostics::Level::Error,
                             "context",
                             "save_failed",
                         );
+                    }
+                    if !lost {
+                        // Never delete the last usable key until the replacement is durable.
+                        for prior in &committed.items {
+                            if let Some(id) = &prior.credential
+                                && !snapshot
+                                    .models
+                                    .items
+                                    .iter()
+                                    .any(|m| m.credential.as_ref() == Some(id))
+                                && let Ok(entry) = prior.entry(id)
+                            {
+                                let _ = entry.delete_credential();
+                            }
+                        }
+                        committed = snapshot.models;
                     }
                     if finish {
                         break;
@@ -117,7 +172,7 @@ impl History {
         Ok(Self {
             book,
             writer: Some(writer),
-            store: Some(Store(tx)),
+            store: Some(Store(tx, failed)),
         })
     }
     /// Attach the loaded state to this window.
@@ -179,5 +234,43 @@ mod tests {
         book.sessions.active = Some(8);
         write(&path, &book).unwrap();
         assert!(load(&path).is_err());
+    }
+}
+
+#[cfg(test)]
+mod migration {
+    use super::{Book, History, load, write};
+    use crate::ui::context::Input;
+    #[test]
+    fn old_picker_indices_never_become_real_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("context-v2.json");
+        let original = dir.path().join("context-v1.json");
+        let mut book = Book::default();
+        book.submit(
+            None,
+            Input {
+                draft: "saved question".into(),
+                model: 4,
+            },
+        );
+        write(&original, &book).unwrap();
+        let mut prior = History::at(original.clone()).unwrap();
+        assert!(
+            History::at(path.clone()).is_err(),
+            "v1 must be locked during import"
+        );
+        let ctx = egui::Context::default();
+        prior.install(&ctx);
+        prior.finish(&ctx);
+        let imported = History::at(path.clone()).unwrap();
+        assert_eq!(imported.book.sessions.chats[0].input.model, 3);
+        assert_eq!(load(&original).unwrap().sessions.chats[0].input.model, 4);
+        drop(imported);
+        std::fs::write(&path, b"broken").unwrap();
+        assert!(
+            History::at(path).is_err(),
+            "corrupt v2 must not reload outdated history"
+        );
     }
 }

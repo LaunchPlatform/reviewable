@@ -401,6 +401,12 @@ pub(in crate::ui) fn commands_for(gates: CommandGates, key: CommandKey) -> Vec<C
         "",
     ));
     commands.push(spec(
+        CommandId::Page(crate::shell::InternalPage::Ai),
+        "AI models",
+        "Configure Ask AI providers and API keys",
+        "",
+    ));
+    commands.push(spec(
         CommandId::Page(crate::shell::InternalPage::Settings),
         "User Settings",
         "Theme, fonts and Zen navigation",

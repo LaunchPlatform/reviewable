@@ -921,7 +921,7 @@ fn page_click(
     Some(page_command(page, placement))
 }
 
-fn page_command(
+pub(super) fn page_command(
     page: crate::shell::InternalPage,
     placement: crate::ui::command_panel::TabPlacement,
 ) -> Cmd {
@@ -947,6 +947,7 @@ pub(super) fn internal_page(
             crate::ui::type_hover::source_page(ui, id, &app.tabs.active().view);
         }
         crate::shell::InternalPage::Cli => cli_install(ui, app, cmds),
+        crate::shell::InternalPage::Ai => crate::ui::context::models::page(ui),
         crate::shell::InternalPage::Settings => settings_page(ui, &app.preferences, cmds),
         crate::shell::InternalPage::PullRequest(n) => {
             if app.pulls.number() == Some(n) {

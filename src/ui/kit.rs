@@ -196,6 +196,7 @@ pub(super) fn page_icon(page: crate::shell::InternalPage) -> &'static str {
     match page {
         InternalPage::RustSource(_) => "code",
         InternalPage::Cli => "terminal",
+        InternalPage::Ai => "sparkle",
         InternalPage::Settings => "gear",
         InternalPage::GitHub => "github-logo",
         InternalPage::PullRequest(_) => "git-pull-request",
@@ -282,6 +283,7 @@ mod tests {
         super::install_fonts(&ctx);
         for page in [
             InternalPage::Cli,
+            InternalPage::Ai,
             InternalPage::Settings,
             InternalPage::GitHub,
         ] {
