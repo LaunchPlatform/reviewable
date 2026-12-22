@@ -1186,6 +1186,7 @@ fn dragging_the_gutter_opens_a_note_draft() {
 fn check_gutter_draft(mode: crate::ui::NavMode) {
     let mut app = open_file_app();
     app.nav_mode = mode;
+    app.diff_mode = crate::ui::DiffMode::Split;
     let ctx = egui::Context::default();
     run_code_frame(&mut app, &ctx, 0.1, None, None);
     let geom = app.code.geoms.first().expect("a code row is on screen");
@@ -1199,11 +1200,15 @@ fn check_gutter_draft(mode: crate::ui::NavMode) {
     run_code_frame(&mut app, &ctx, 0.3, Some(start), Some(true));
     run_code_frame(&mut app, &ctx, 0.4, Some(end), None);
     run_code_frame(&mut app, &ctx, 0.5, Some(end), Some(false));
+    let editor = app.draft.as_ref().unwrap().editor;
+    app.sync_zen_composer();
     run_code_frame(&mut app, &ctx, 0.6, None, None);
     let draft = app
         .draft
         .as_ref()
         .expect("a gutter drag opens a note draft");
+    assert_eq!(draft.lines, crate::shell::LineOrigin::Review);
+    assert_eq!(draft.editor, editor);
     assert_eq!(draft.path, "src/demo.rs");
     assert_eq!((draft.start_line, draft.end_line), (1, 3));
     assert_eq!(draft.mode, crate::shell::ComposerMode::Review);
