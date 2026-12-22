@@ -119,11 +119,15 @@ impl CommentEditor {
     }
 }
 
+fn delete_popup_id(ui: &Ui, id: &str) -> egui::Id {
+    ui.make_persistent_id(("delete-comment", id))
+}
+
 pub(super) fn confirm_delete(ui: &mut Ui, id: &str) -> bool {
     let button = super::kit::icon_button(ui, "trash", "Delete comment");
     let mut confirmed = false;
     egui::Popup::menu(&button)
-        .id(ui.make_persistent_id(("delete-comment", id)))
+        .id(delete_popup_id(ui, id))
         .show(|ui| {
             ui.label("Delete this comment from GitHub? This cannot be undone.");
             ui.horizontal(|ui| {
@@ -634,7 +638,11 @@ mod tests {
         out
     }
 
-    fn click(ctx: &egui::Context, state: &mut ReviewUi<'_>, label: &str) {
+    fn icon(name: &str) -> String {
+        crate::ui::kit::phosphor_icon(name).unwrap().0.to_string()
+    }
+
+    fn hover(ctx: &egui::Context, state: &mut ReviewUi<'_>, label: &str) -> Pos2 {
         let out = frame(ctx, state, vec![]);
         let pos = out
             .shapes
@@ -651,6 +659,11 @@ mod tests {
             })
             .expect("visible button");
         frame(ctx, state, vec![Event::PointerMoved(pos)]);
+        pos
+    }
+
+    fn click(ctx: &egui::Context, state: &mut ReviewUi<'_>, label: &str) {
+        let pos = hover(ctx, state, label);
         for pressed in [true, false] {
             frame(
                 ctx,
@@ -700,10 +713,8 @@ mod tests {
             draft_scroll: &mut false,
             draft_focus: &mut false,
         };
-        let pencil = crate::ui::kit::phosphor_icon("pencil-simple")
-            .unwrap()
-            .0
-            .to_string();
+        let pencil = icon("pencil-simple");
+        hover(&ctx, &mut state, "One comment");
         click(&ctx, &mut state, &pencil);
         assert!(state.threads.editors.contains_key(&0));
         let out = frame(&ctx, &mut state, vec![]);
@@ -826,15 +837,68 @@ mod tests {
             "{labels:?}"
         );
         assert_eq!(labels.iter().filter(|&&s| s == "File").count(), 2);
-        let trash = crate::ui::kit::phosphor_icon("trash")
-            .unwrap()
-            .0
-            .to_string();
+        let trash = icon("trash");
         click(&ctx, &mut state, &trash);
         let closing = height(&frame(&ctx, &mut state, vec![]));
         assert!(height(&initial) < closing && closing < height(&out));
         settle_reply(&ctx, &mut state);
         assert_eq!(height(&frame(&ctx, &mut state, vec![])), height(&initial));
+    }
+
+    #[test]
+    fn hovering_a_comment_while_replying_keeps_its_actions_and_draft() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut root = crate::ui::fixtures::note("f", 633, 637, "Original");
+        root.submitted = true;
+        root.edit_id = Some("root".into());
+        root.delete_id = Some("root".into());
+        let mut reply = crate::ui::fixtures::note("f", 633, 637, "Follow-up");
+        reply.reply_to = Some(0);
+        reply.edit_id = Some("reply".into());
+        let mut state = ReviewUi {
+            threads: &mut super::Threads::default(),
+            mapped: None,
+            avatar: &|_| None,
+            comments: &[root, reply],
+            draft: &mut None,
+            edit_id: &mut None,
+            draft_scroll: &mut false,
+            draft_focus: &mut false,
+        };
+        let pencil = icon("pencil-simple");
+        let trash = icon("trash");
+        let count = |out: &egui::FullOutput, glyph: &str| {
+            out.shapes
+                .iter()
+                .filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == glyph))
+                .count()
+        };
+        let initial = frame(&ctx, &mut state, vec![]);
+        assert_eq!(count(&initial, &pencil), 0);
+        assert_eq!(count(&initial, &trash), 0);
+        click(&ctx, &mut state, "Reply");
+        frame(&ctx, &mut state, vec![Event::Text("Draft".into())]);
+        settle_reply(&ctx, &mut state);
+        hover(&ctx, &mut state, "Draft");
+        let idle = frame(&ctx, &mut state, vec![]);
+        assert_eq!(count(&idle, &pencil), 0);
+        assert_eq!(count(&idle, &trash), 1, "only the draft discard button");
+        hover(&ctx, &mut state, "Original");
+        let hovered = frame(&ctx, &mut state, vec![]);
+        assert_eq!(count(&hovered, &pencil), 1);
+        assert_eq!(count(&hovered, &trash), 2);
+        click(&ctx, &mut state, &trash);
+        click(&ctx, &mut state, "Cancel");
+        assert_eq!(state.threads.delete, None);
+        hover(&ctx, &mut state, "Follow-up");
+        let nested = frame(&ctx, &mut state, vec![]);
+        assert_eq!(count(&nested, &pencil), 1);
+        assert_eq!(count(&nested, &trash), 1);
+        click(&ctx, &mut state, &pencil);
+        assert_eq!(state.threads.editors[&0].text, "Follow-up");
+        click(&ctx, &mut state, "Cancel");
+        assert_eq!(state.draft.as_ref().unwrap().body, "Draft");
     }
 
     #[test]
@@ -885,10 +949,8 @@ mod tests {
             inline_attachments("f", &comments, None, state.threads).len(),
             1
         );
-        let pencil = crate::ui::kit::phosphor_icon("pencil-simple")
-            .unwrap()
-            .0
-            .to_string();
+        let pencil = icon("pencil-simple");
+        hover(&ctx, &mut state, "follow up");
         state.threads.read_only = true;
         let out = frame(&ctx, &mut state, vec![]);
         assert!(
@@ -897,6 +959,7 @@ mod tests {
                 .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == pencil))
         );
         state.threads.read_only = false;
+        hover(&ctx, &mut state, "follow up");
         click(&ctx, &mut state, &pencil);
         let editing = frame(&ctx, &mut state, vec![]);
         assert!(!egui::Popup::is_any_open(&ctx));
@@ -906,6 +969,7 @@ mod tests {
         let first = state.threads.editors[&0].opened;
         click(&ctx, &mut state, "Cancel");
         assert_eq!(state.threads.edit, None);
+        hover(&ctx, &mut state, "follow up");
         click(&ctx, &mut state, &pencil);
         assert_ne!(state.threads.editors[&0].opened, first);
         frame(&ctx, &mut state, vec![Event::Text("!".into())]);
@@ -914,10 +978,8 @@ mod tests {
         assert_eq!(state.threads.edit.take(), Some((1, "follow up!".into())));
         // A successful write refreshes the thread before actions become available.
         state.threads.editors.clear();
-        let trash = crate::ui::kit::phosphor_icon("trash")
-            .unwrap()
-            .0
-            .to_string();
+        let trash = icon("trash");
+        hover(&ctx, &mut state, "follow up");
         click(&ctx, &mut state, &trash);
         assert_eq!(state.threads.delete, None);
         click(&ctx, &mut state, "Delete comment");
@@ -926,10 +988,7 @@ mod tests {
         assert_eq!(state.threads.jump, Some(0));
         click(&ctx, &mut state, "Resolve");
         assert_eq!(state.threads.toggle, Some(0));
-        let collapse = crate::ui::kit::phosphor_icon("caret-down")
-            .unwrap()
-            .0
-            .to_string();
+        let collapse = icon("caret-down");
         click(&ctx, &mut state, &collapse);
         let blocks = inline_attachments("f", &comments, None, state.threads);
         assert!(blocks[0].collapsed);

@@ -109,7 +109,7 @@ pub(in crate::ui) fn collapse_button(ui: &mut Ui, collapsed: &mut bool) {
 }
 
 pub(in crate::ui) enum Part {
-    Header,
+    Header(egui::Rect),
     Body,
     Replies,
 }
@@ -147,52 +147,56 @@ pub(in crate::ui) fn show(
 ) -> bool {
     let mut toggle = false;
     annotation(ui, |ui| {
-        let actions = |ui: &mut Ui| {
-            collapse_button(ui, &mut controls.collapsed);
-            if matches!(controls.action, Action::Busy) {
-                ui.spinner();
-            } else if matches!(controls.action, Action::Available) {
-                let (icon, label) = if controls.resolved {
-                    ("arrow-counter-clockwise", "Reopen")
-                } else {
-                    ("check-circle", "Resolve")
-                };
-                toggle = if ui.available_width() < 92. {
-                    kit::icon_button(ui, icon, label).clicked()
-                } else {
-                    ui.button(icon_label(
-                        ui,
-                        icon,
-                        label,
-                        ui.visuals().strong_text_color(),
-                    ))
-                    .clicked()
-                };
-            } else if controls.resolved {
-                ui.weak("Resolved");
+        ui.scope(|ui| {
+            let actions = |ui: &mut Ui| {
+                collapse_button(ui, &mut controls.collapsed);
+                if matches!(controls.action, Action::Busy) {
+                    ui.spinner();
+                } else if matches!(controls.action, Action::Available) {
+                    let (icon, label) = if controls.resolved {
+                        ("arrow-counter-clockwise", "Reopen")
+                    } else {
+                        ("check-circle", "Resolve")
+                    };
+                    toggle = if ui.available_width() < 92. {
+                        kit::icon_button(ui, icon, label).clicked()
+                    } else {
+                        ui.button(icon_label(
+                            ui,
+                            icon,
+                            label,
+                            ui.visuals().strong_text_color(),
+                        ))
+                        .clicked()
+                    };
+                } else if controls.resolved {
+                    ui.weak("Resolved");
+                }
+            };
+            // Reserve actions first so a long handle or date wraps inside the card.
+            let action_width = if ui.available_width() >= 510. {
+                132.
+            } else {
+                64.
+            };
+            let rect = ui.response().rect;
+            ui.horizontal(|ui| {
+                let width =
+                    (ui.available_width() - action_width - ui.spacing().item_spacing.x).max(0.);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, 24.),
+                    Layout::left_to_right(Align::Center).with_main_wrap(true),
+                    |ui| content(ui, Part::Header(rect)),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), actions);
+            });
+            if !controls.collapsed {
+                content(ui, Part::Body);
             }
-        };
-        // Reserve actions first so a long handle or date wraps inside the card.
-        let action_width = if ui.available_width() >= 510. {
-            132.
-        } else {
-            64.
-        };
-        ui.horizontal(|ui| {
-            let width = (ui.available_width() - action_width - ui.spacing().item_spacing.x).max(0.);
-            ui.allocate_ui_with_layout(
-                egui::vec2(width, 24.),
-                Layout::left_to_right(Align::Center).with_main_wrap(true),
-                |ui| content(ui, Part::Header),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), actions);
         });
-        if !controls.collapsed {
-            content(ui, Part::Body);
-            // Even an empty indent reserves a row gap and paints a short guide.
-            if controls.show_replies {
-                ui.indent("thread", |ui| content(ui, Part::Replies));
-            }
+        // Even an empty indent reserves a row gap and paints a short guide.
+        if !controls.collapsed && controls.show_replies {
+            ui.indent("thread", |ui| content(ui, Part::Replies));
         }
     });
     toggle

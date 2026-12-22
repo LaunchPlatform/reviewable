@@ -103,7 +103,7 @@ impl Thread {
                     .any(|p| p.kind == Kind::Reply && p.target == self.target),
         };
         let toggle = thread::show(ui, &mut controls, |ui, part| match part {
-            Part::Header => {
+            Part::Header(_) => {
                 view.header(ui, self.provider, self.target, self.target.line);
                 self.author.show(ui);
             }

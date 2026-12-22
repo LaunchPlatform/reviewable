@@ -15,7 +15,13 @@ fn identity(ui: &mut Ui, handle: &str, avatar: Option<egui::TextureId>) {
     thread::author(ui, handle, profile.as_deref(), avatar);
 }
 
-fn author(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut ReviewUi<'_>) {
+fn author(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    index: usize,
+    comment: &ReviewComment,
+    state: &mut ReviewUi<'_>,
+) {
     identity(
         ui,
         &comment.author,
@@ -32,22 +38,29 @@ fn author(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut Review
         && (comment.submitted || !state.threads.writes.submitting)
         && !state.threads.editors.contains_key(&root)
         && !state.threads.writes.busy.contains(&root)
-        && state
-            .draft
-            .as_ref()
-            .is_none_or(|d| d.reply_to != Some(root))
+        && (comment.edit_id.is_some() || comment.delete_id.is_some())
     {
-        if let Some(id) = &comment.edit_id
-            && let Some(editor) = CommentEditor::start(ui, id, &comment.body)
-        {
-            state.threads.editors.insert(root, editor);
-            ui.ctx().request_repaint();
-        }
-        if let Some(id) = &comment.delete_id
-            && super::confirm_delete(ui, id)
-        {
-            state.threads.delete = Some(index);
-        }
+        ui.scope(|ui| {
+            // Keep the header layout stable and the confirmation reachable
+            // when the pointer leaves the comment for the popup.
+            let confirming = comment.delete_id.as_deref().is_some_and(|id| {
+                egui::Popup::is_id_open(ui.ctx(), super::delete_popup_id(ui, id))
+            });
+            if !confirming && !ui.rect_contains_pointer(rect) {
+                ui.set_invisible();
+            }
+            if let Some(id) = &comment.edit_id
+                && let Some(editor) = CommentEditor::start(ui, id, &comment.body)
+            {
+                state.threads.editors.insert(root, editor);
+                ui.ctx().request_repaint();
+            }
+            if let Some(id) = &comment.delete_id
+                && super::confirm_delete(ui, id)
+            {
+                state.threads.delete = Some(index);
+            }
+        });
     }
     if !comment.submitted {
         ui.colored_label(thread::accent(ui), "Pending")
@@ -95,7 +108,13 @@ pub(super) fn sending(ui: &mut Ui, draft: &ReviewDraft, state: &ReviewUi<'_>) {
     ui.label(&draft.body);
 }
 
-fn header(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>) {
+fn header(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    index: usize,
+    c: &ReviewComment,
+    state: &mut ReviewUi<'_>,
+) {
     thread::provider(ui, "github-logo", "GitHub", "Review");
     match c.subject {
         ReviewSubject::File => {
@@ -111,7 +130,7 @@ fn header(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>
             }
         }
     }
-    author(ui, index, c, state);
+    author(ui, rect, index, c, state);
 }
 
 fn body(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut ReviewUi<'_>) {
@@ -165,8 +184,12 @@ fn replies(
         .enumerate()
         .filter(|(_, r)| r.reply_to == Some(index) && r.path == c.path)
     {
-        ui.horizontal_wrapped(|ui| author(ui, i, reply, state));
-        body(ui, i, reply, state);
+        ui.push_id(i, |ui| {
+            ui.set_width(ui.available_width());
+            let rect = ui.response().rect;
+            ui.horizontal_wrapped(|ui| author(ui, rect, i, reply, state));
+            body(ui, i, reply, state);
+        });
     }
     if let Some(error) = state.threads.writes.errors.get(&index) {
         ui.colored_label(ui.visuals().error_fg_color, error);
@@ -247,7 +270,7 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) -> Reply
     let was_editing = state.threads.editors.contains_key(&index);
     let mut transition = ReplyTransition::Stable;
     let toggle = thread::show(ui, &mut controls, |ui, part| match part {
-        thread::Part::Header => header(ui, index, c, state),
+        thread::Part::Header(rect) => header(ui, rect, index, c, state),
         thread::Part::Body => body(ui, index, c, state),
         thread::Part::Replies => transition = replies(ui, index, c, state),
     });
