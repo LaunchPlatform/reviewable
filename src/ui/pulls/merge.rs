@@ -131,9 +131,7 @@ impl State {
                         }
                     }
                     if let Some(index) = self.list.iter().position(|p| p.number == n) {
-                        self.list[index].status = PullStatus::Merged;
-                        self.list_revision = self.list_revision.wrapping_add(1);
-                        self.choices.entry(n).or_default().merged_at = Some(ctx.input(|i| i.time));
+                        self.set_status(ctx, index, PullStatus::Merged);
                         if self.selected == Some(index)
                             && self.commit.is_none()
                             && self.pending_review.is_none()

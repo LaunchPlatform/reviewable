@@ -552,7 +552,7 @@ fn row(
         ui.painter().text(
             inner.left_bottom(),
             Align2::LEFT_BOTTOM,
-            format!("#{} Merged", p.number),
+            format!("#{} {}", p.number, super::pull_badge(ui, p.status).1),
             font(ui),
             muted(ui),
         );
@@ -651,7 +651,7 @@ pub(super) fn list(ui: &mut Ui, s: &State) -> Option<Event> {
             let fraction = if p.status.is_open() {
                 1.
             } else {
-                let start = s.choices.get(&p.number)?.merged_at?;
+                let start = s.choices.get(&p.number)?.finished_at?;
                 let remaining = 1. - kit::narrow_f32((now - start).max(0.) / 0.22);
                 if remaining <= 0. {
                     return None;

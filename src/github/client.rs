@@ -334,7 +334,9 @@ impl Operation<'_> {
                 None,
             ),
             Self::GraphInput(query, _) => Request::new(
-                if query.contains("deletePullRequestReviewComment") {
+                if query.starts_with("mutation ChangePullRequest(") {
+                    "changePullRequestStatus"
+                } else if query.contains("deletePullRequestReviewComment") {
                     "deletePullRequestReviewComment"
                 } else if query.contains("viewerCanDelete body state") {
                     "checkReviewComment"

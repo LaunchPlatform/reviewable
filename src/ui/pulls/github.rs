@@ -77,6 +77,7 @@ pub(super) enum Request {
     ),
     Commit(String, String),
     Compare(String, String, String),
+    ChangeStatus(String, super::lifecycle::Change),
     Merge(String, Revision),
     DeleteBranch(String, u64, Cleanup),
     RetryLocal(String, u64, Branch, std::path::PathBuf, Retry),
@@ -89,6 +90,7 @@ pub(super) enum Response {
     Found(Box<Pull>),
     Details(Box<Pull>, Box<Details>),
     Commit(Changes),
+    StatusChanged(u64, PullStatus, Vec<super::lifecycle::Action>),
     Merged(Option<CleanupReport>),
     BranchDeleted(Option<CleanupReport>),
     Switched(super::Checkout, Option<CleanupReport>),
@@ -100,6 +102,7 @@ pub(super) enum Response {
 #[derive(Default)]
 pub(super) struct Details {
     pub ranges: super::ranges::Load,
+    pub actions: Vec<super::lifecycle::Action>,
     pub methods: Vec<MergeMethod>,
     pub source: Option<Branch>,
     pub deletable: Option<Branch>,
@@ -282,6 +285,11 @@ pub(super) fn fetch_url(root: &std::path::Path, expected: &str) -> Option<String
     })
 }
 
+const MERGE_CHECK: &str = "query($owner:String!,$name:String!,$number:Int!){
+                repository(owner:$owner,name:$name){pullRequest(number:$number){
+                    state headRefOid baseRefName isDraft
+                }}}";
+
 const LIST: &str = "query($owner:String!,$name:String!){
   repository(owner:$owner,name:$name){
     pullRequests(first:100,states:[OPEN],orderBy:{field:CREATED_AT,direction:DESC}){
@@ -316,6 +324,7 @@ pub(super) fn execute_with(
         Request::Commit(..) => "commit",
         Request::DeleteBranch(..) => "delete_branch",
         Request::RetryLocal(..) => "retry_local",
+        Request::ChangeStatus(..) => "change_status",
         Request::Merge(..) => "merge",
         Request::Comment(..) => "comment",
         Request::Review(_) => "review",
@@ -395,14 +404,11 @@ fn execute_request(
         Request::RetryLocal(repo, number, branch, root, retry) => {
             retry_local(api, &repo, number, branch, &root, retry, cancel)
         }
+        Request::ChangeStatus(repo, change) => change.send(api, &repo, cancel),
         Request::Merge(repo, revision) => {
             // The merge endpoint checks the head SHA, but cannot pin the target branch.
-            let query = "query($owner:String!,$name:String!,$number:Int!){
-                repository(owner:$owner,name:$name){pullRequest(number:$number){
-                    state headRefOid baseRefName isDraft
-                }}}";
             let n = revision.number;
-            let page = api.request(&repo, Operation::Graph(query, Some(n)), cancel)?;
+            let page = api.request(&repo, Operation::Graph(MERGE_CHECK, Some(n)), cancel)?;
             revision.verify(&page.data["data"]["repository"]["pullRequest"])?;
             if !revision.gate.claim() {
                 return Err(message("Merge cancelled."));
@@ -874,7 +880,7 @@ const BRANCH: &str = "query($owner:String!,$name:String!,$number:Int!,$branch:St
 const DETAILS: &str = "query($owner:String!,$name:String!,$number:Int!){
       viewer{login avatarUrl}
       repository(owner:$owner,name:$name){pullRequest(number:$number){
-        id viewerDidAuthor body createdAt url mergeable mergeStateStatus number title author{login avatarUrl ... on User{id}}
+        id viewerDidAuthor viewerCanClose viewerCanReopen body createdAt url mergeable mergeStateStatus number title author{login avatarUrl ... on User{id}}
         isCrossRepository repository{id nameWithOwner viewerPermission defaultBranchRef{name}
             mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}
         headRefOid headRefName baseRefName baseRefOid isDraft state
@@ -1188,6 +1194,7 @@ fn details(
     let mut budget = DiagramBudget::default();
     let mut details = Details {
         discussion_error: None,
+        actions: super::lifecycle::actions(v),
         methods: merge_methods(&v["repository"]),
         source: source(v),
         deletable: manual_cleanup(api, repo, &current, cancel),

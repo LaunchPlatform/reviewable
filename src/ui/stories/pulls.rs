@@ -97,6 +97,9 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Author approval",
             make: || Box::new(Fixture(State::pending_sample(), Layout::Page)),
         },
+        pull_story("Draft pull request actions", || {
+            Box::new(Fixture(State::draft_sample(), Layout::Page))
+        }),
         pull_story("Changed file diff", changed_file_fixture),
         pull_story("Navigating while sending", || {
             Box::new(Fixture(State::sending_sample(), Layout::Workspace))

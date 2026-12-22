@@ -7,6 +7,7 @@ mod file_comment;
 pub(super) mod file_preview;
 mod github;
 mod images;
+mod lifecycle;
 mod markdown;
 mod merge;
 mod navigation;
@@ -189,6 +190,7 @@ pub(super) enum Event {
     Step(NavKey),
     Hunk { from: Option<usize>, to: usize },
     Tab(Tab),
+    ChangeStatus(lifecycle::Action),
     ChooseMethod(MergeMethod),
     AutoDelete(bool),
     Confirm,
@@ -216,7 +218,7 @@ pub(super) enum Event {
 #[derive(Default)]
 struct MergeChoice {
     merge_error: Option<String>,
-    merged_at: Option<f64>,
+    finished_at: Option<f64>,
     method: Option<MergeMethod>,
     delete: Option<bool>,
     local_retry: Option<github::Branch>,
@@ -286,6 +288,8 @@ pub(super) struct State {
     writes: Vec<reviews::Job>,
     review_stage: reviews::Stage,
     confirm: bool,
+    #[cfg(feature = "storybook")]
+    preview_closed_status: PullStatus,
     file_comments: file_comment::Policy,
     review_attribution: crate::settings::ReviewAttribution,
     defaults: MergeDefaults,
@@ -621,6 +625,7 @@ impl State {
             request,
             Request::DeleteBranch(..)
                 | Request::RetryLocal(..)
+                | Request::ChangeStatus(..)
                 | Request::Comment(..)
                 | Request::Review(..)
         );
@@ -891,6 +896,9 @@ impl State {
                     details.deletable = None;
                 }
             }
+            Ok(Response::StatusChanged(number, status, actions)) => {
+                self.status_changed(ctx, number, status, actions);
+            }
             Ok(Response::Reviewed) => self.refresh_after_review(ctx),
             Ok(Response::Commented(login, time, body)) => {
                 self.draft.clear();
@@ -899,6 +907,14 @@ impl State {
                 }
             }
         }
+    }
+
+    fn set_status(&mut self, ctx: &egui::Context, index: usize, status: PullStatus) {
+        let pull = &mut self.list[index];
+        pull.status = status;
+        self.list_revision = self.list_revision.wrapping_add(1);
+        self.choices.entry(pull.number).or_default().finished_at =
+            (!status.is_open()).then(|| ctx.input(|i| i.time));
     }
 
     fn mark_review_stale(&mut self) {
@@ -1264,6 +1280,7 @@ impl State {
             && matches!(
                 event,
                 Event::Comment
+                    | Event::ChangeStatus(_)
                     | Event::Merge
                     | Event::Confirm
                     | Event::DeleteBranch
@@ -1551,6 +1568,7 @@ impl State {
                     self.choices.entry(n).or_default().delete = Some(delete);
                 }
             }
+            Event::ChangeStatus(action) => self.change_status(ctx, action),
             Event::Merge => self.merge(ctx, root),
             Event::SendLine
             | Event::SubmitReview
@@ -1658,6 +1676,22 @@ impl State {
                     Arc::into_inner(details.changes).unwrap_or_default(),
                 ));
                 self.select_file(0);
+            }
+            Event::ChangeStatus(action) => {
+                use lifecycle::Action;
+                if let Some(i) = self.selected {
+                    let status = match action {
+                        Action::Close => {
+                            self.preview_closed_status = self.list[i].status;
+                            PullStatus::Closed
+                        }
+                        Action::Reopen => self.preview_closed_status,
+                        Action::Ready => PullStatus::Open,
+                        Action::Draft => PullStatus::Draft,
+                    };
+                    self.confirm = false;
+                    self.set_status(ctx, i, status);
+                }
             }
             Event::DeleteBranch
             | Event::SwitchAndRetry(_)
@@ -1867,6 +1901,13 @@ impl State {
         state
     }
 
+    #[cfg(feature = "storybook")]
+    pub(super) fn draft_sample() -> Self {
+        let mut state = Self::sample();
+        state.list[0].status = PullStatus::Draft;
+        state
+    }
+
     pub(super) fn merged_sample() -> Self {
         let mut state = Self::sample();
         let p = &mut state.list[0];
@@ -1913,7 +1954,7 @@ impl State {
             });
             changes.add_patch(patch);
         }
-        Self {
+        let mut state = Self {
             repo: "acme/reviewable".into(),
             list: vec![Pull {
                 number: 248,
@@ -1971,7 +2012,13 @@ impl State {
                 ..Details::default()
             })),
             ..Self::default()
+        };
+        if let Some(d) = &mut state.details {
+            use lifecycle::Action;
+            d.actions = vec![Action::Draft, Action::Ready, Action::Close, Action::Reopen];
+            d.review.pull_id = "PR_248".into();
         }
+        state
     }
 
     fn sample_identity(&self) -> crate::settings::PrAuthor {

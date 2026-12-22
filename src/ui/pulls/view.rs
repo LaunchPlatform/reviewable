@@ -1462,7 +1462,69 @@ fn pull_url(s: &State, p: &Pull) -> String {
     format!("https://github.com/{}/pull/{}", s.repo, p.number)
 }
 
-fn title_row(ui: &mut Ui, s: &State, p: &Pull) {
+fn actions(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
+    use super::lifecycle::Action;
+    let id = ui.make_persistent_id((
+        "pr-actions",
+        &s.repo,
+        p.number,
+        &p.head,
+        &p.base,
+        s.generation,
+    ));
+    let button = ui
+        .button("Actions ▼")
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if button.clicked() {
+        ui.data_mut(|data| data.remove::<bool>(id));
+    }
+    egui::Popup::menu(&button)
+        .id(id)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_min_width(185.);
+            let confirm = ui
+                .data(|data| data.get_temp::<bool>(id))
+                .unwrap_or_default();
+            if !confirm && ui.button("Copy PR link").clicked() {
+                ui.ctx().copy_text(pull_url(s, p));
+                ui.close();
+            }
+            let Some(d) = &s.details else { return };
+            for action in d.actions(p.status) {
+                let enabled = s.worker.is_none() && !s.writing && s.current_merge().is_none();
+                if confirm {
+                    if action == Action::Close {
+                        ui.label(format!("Close #{} without merging?", p.number));
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                ui.close();
+                            }
+                            if ui
+                                .add_enabled(enabled, egui::Button::new("Confirm close"))
+                                .clicked()
+                            {
+                                *event = Some(Event::ChangeStatus(action));
+                                ui.close();
+                            }
+                        });
+                    }
+                } else if ui
+                    .add_enabled(enabled, egui::Button::new(action.label()))
+                    .clicked()
+                {
+                    if action == Action::Close {
+                        ui.data_mut(|data| data.insert_temp(id, true));
+                    } else {
+                        *event = Some(Event::ChangeStatus(action));
+                        ui.close();
+                    }
+                }
+            }
+        });
+}
+
+fn title_row(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
     let mut title = egui::text::LayoutJob::default();
     let font = egui::FontId::proportional(if ui.available_width() > 500. {
         23.
@@ -1479,16 +1541,19 @@ fn title_row(ui: &mut Ui, s: &State, p: &Pull) {
         0.,
         egui::TextFormat::simple(font, ui.visuals().weak_text_color()),
     );
-    let link = |ui: &mut Ui| {
+    let mut link = |ui: &mut Ui| {
+        actions(ui, s, p, event);
         ui.hyperlink_to(
             icon_label(ui, "arrow-square-out", "View on GitHub"),
             pull_url(s, p),
         );
         if s.current_merge().is_none() && s.progress_visible() {
             crate::ui::progress::paint_spinner(ui, 14.);
+        } else {
+            ui.allocate_space(egui::Vec2::splat(14.));
         }
     };
-    if ui.available_width() < 360. {
+    if ui.available_width() < 460. {
         ui.add(egui::Label::new(title).wrap());
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), link);
@@ -1555,7 +1620,7 @@ fn status_badge(ui: &mut Ui, icon: &str, status: &str, color: Color32) {
 }
 
 fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
-    title_row(ui, s, p);
+    title_row(ui, s, p, event);
     ui.horizontal_wrapped(|ui| {
         let (icon, status, color) = pull_badge(ui, p.status);
         status_badge(ui, icon, status, color);
