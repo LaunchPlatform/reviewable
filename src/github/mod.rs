@@ -32,7 +32,7 @@ pub(crate) enum Error {
     #[error("{0}")]
     Api(String),
     #[error(
-        "You have a pending review. Choose Add to review or submit it from Overview before posting directly."
+        "You have a pending review. Choose Add to review or submit it from the Review tab before posting directly."
     )]
     PendingReview,
     #[error("Could not reach GitHub. Check your connection and retry.")]

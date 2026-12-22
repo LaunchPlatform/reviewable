@@ -48,6 +48,12 @@ Existing installations must approve increased permissions. Reading PRs and indiv
 
 Inline comments and replies expand to fit their contents and scroll with the diff. Click **Reply** to open the reply editor. Collapse a thread to hide the conversation. Saved comments render Markdown, including links, code blocks, task lists and tables. Inline reviews show image descriptions without downloading images. The editor shows Markdown source and scrolls independently while you type.
 
+### After a PR merges or closes
+
+The open PR list omits merged and closed PRs. In a tab that still has the full PR diff, you can use **Comment now** and **Reply now**, edit or delete comments, and resolve or reopen threads when GitHub allows it. If the PR changes while you work, reload it before retrying. You can still edit or delete existing pending comments in **Review**.
+
+**Add to review** and **Submit review** require an open PR. Shift+Enter in a new comment or reply never publishes it directly.
+
 ### Submitting a review
 
 In split view, **Original** uses the left file’s line numbers and **Current** uses the right file’s. Unified view uses the current file. A selection covering both deleted and unchanged lines stays on the original side. Reviewable translates a selection entirely within one unchanged patch segment to its corresponding current lines. After a failed line comment, you can select a new range in the same file without losing your text. Replies use the existing thread.
@@ -60,7 +66,7 @@ Hover over an inline comment or reply to reveal its available edit and delete ac
 
 Use the trash icon on an inline comment or reply, or in the pending list, to delete that comment from GitHub. The icon appears when GitHub grants delete permission. Confirming the deletion rechecks the comment text, publication state and permissions before sending the request. Reviewable then reloads the PR and pending count.
 
-**Comment now** and **Reply now** use the [review comments REST API](https://docs.github.com/en/rest/pulls/comments#create-a-review-comment-for-a-pull-request) immediately. Press **Ctrl+Enter** (**Cmd+Enter** on macOS) in a new comment or reply to publish it immediately. Enter alone inserts a new line. If you have a pending review, Reviewable stops both direct actions before posting. Choose **Add to review** to include the draft or submit the pending review in **Overview** first. GitHub’s API can reject lines outside the original patch even when the web interface accepts them. GitHub validates diff locations and permissions. A failed submission keeps your input available for retry. If a write succeeds but refresh fails, choose **Reload PR** to fetch the saved changes without resubmitting.
+**Comment now** and **Reply now** use the [review comments REST API](https://docs.github.com/en/rest/pulls/comments#create-a-review-comment-for-a-pull-request) immediately. Press **Ctrl+Enter** (**Cmd+Enter** on macOS) in a new comment or reply to publish it immediately. Enter alone inserts a new line. If you have a pending review, Reviewable stops both direct actions before posting. On an open PR, choose **Add to review** to include the draft or submit the pending review in **Review** first. On merged or closed PRs, check the pending review on GitHub and reload the PR. GitHub’s API can reject lines outside the original patch even when the web interface accepts them. GitHub validates diff locations and permissions. A failed submission keeps your input available for retry. If a write succeeds but refresh fails, choose **Reload PR** to fetch the saved changes without resubmitting.
 
 ### Comments outside the GitHub diff
 

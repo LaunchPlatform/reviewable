@@ -39,16 +39,26 @@ enum PullStatus {
     Open,
     Draft,
     Merged,
+    Closed,
     Unavailable,
 }
 
 impl PullStatus {
+    fn from_state(state: &str) -> Self {
+        match state {
+            "OPEN" => Self::Open,
+            "MERGED" => Self::Merged,
+            "CLOSED" => Self::Closed,
+            _ => Self::Unavailable,
+        }
+    }
+
     fn is_open(self) -> bool {
         matches!(self, Self::Open | Self::Draft)
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Pull {
     pending_count: usize,
     number: u64,
@@ -773,8 +783,8 @@ impl State {
                 };
             }
             Err(error) => self.error = Some(error),
-            Ok(Response::List(repo, list)) => {
-                self.prepare_list(&repo, &list, grants);
+            Ok(Response::List(repo, mut list)) => {
+                self.prepare_list(&repo, &mut list, grants);
                 if !self.draft_repo.eq_ignore_ascii_case(&repo) {
                     self.choices.clear();
                     self.drafts.clear();
@@ -829,7 +839,7 @@ impl State {
                 self.reset_page();
                 self.details = None;
                 self.error = Some(Failure::Message(
-                    "This pull request closed or its identity changed. Refresh the PRs list."
+                    "This pull request is unavailable or its identity changed. Refresh the PRs list."
                         .into(),
                 ));
             }
@@ -918,7 +928,7 @@ impl State {
         } else if let Some(previous) = &mut self.details {
             // A file may have finished loading while metadata was being refreshed.
             details.changes = Arc::clone(&previous.changes);
-            if pull.status.is_open() && previous.ranges.worker.is_some() {
+            if previous.ranges.worker.is_some() {
                 details.ranges = std::mem::take(&mut previous.ranges);
             }
             details.discussion_error = previous.discussion_error.take();

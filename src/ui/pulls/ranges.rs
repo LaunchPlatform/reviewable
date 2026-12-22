@@ -18,7 +18,7 @@ pub(super) struct Load {
 impl State {
     pub(super) fn start_ranges(&mut self, ctx: &egui::Context) {
         let Some(pull) = self.current() else { return };
-        if !pull.status.is_open()
+        if pull.status == super::PullStatus::Unavailable
             || (!pull.trusted && !self.approved_once)
             || self.pending_review.is_some()
         {

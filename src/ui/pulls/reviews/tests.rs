@@ -798,13 +798,31 @@ fn pending_range_error_uses_the_submitted_line() {
 
 #[test]
 fn pending_review_blocks_direct_replies_too() {
-    let (api, calls) = fixture(vec![snapshot(&[pending()]), json!({"id":1})]);
     let mut request = write(Delivery::Publish);
     if let Action::Line(_, reply) = &mut request.action {
         *reply = Some(("thread".into(), Some(42)));
     }
-    assert!(request.send(&api, &AtomicBool::default()).is_err());
-    assert_eq!(calls.lock().unwrap().len(), 1);
+    for state in ["OPEN", "MERGED", "CLOSED"] {
+        let mut page = snapshot(&[pending()]);
+        page["data"]["repository"]["pullRequest"]["state"] = json!(state);
+        let (api, calls) = fixture(vec![page, json!({"id":1})]);
+        let Err(super::Failure::Message(reason)) = request.send(&api, &AtomicBool::default())
+        else {
+            panic!("expected a pending review conflict");
+        };
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        assert_eq!(
+            reason.contains("Add to review"),
+            state == "OPEN",
+            "{reason}"
+        );
+        if state != "OPEN" {
+            assert!(
+                reason.contains("GitHub") && reason.contains("reload"),
+                "{reason}"
+            );
+        }
+    }
 }
 
 fn expanded() -> State {
@@ -1229,4 +1247,105 @@ fn revoking_author_trust_releases_outstanding_review_actions() {
     assert!(!state.writing());
     assert!(state.number().is_none());
     assert!(!state.write_blocks(&Event::Refresh));
+}
+
+#[test]
+fn discussion_after_closure() {
+    for state in ["MERGED", "CLOSED"] {
+        let mut page = snapshot(&[]);
+        page["data"]["repository"]["pullRequest"]["state"] = json!(state);
+        let cancel = AtomicBool::default();
+        let mut request = write(Delivery::Publish);
+        if let Action::Line(_, reply) = &mut request.action {
+            *reply = Some(("thread".into(), Some(42)));
+        }
+        let (api, calls) = fixture(vec![page.clone(), json!({"id":2})]);
+        request.send(&api, &cancel).unwrap();
+        assert_eq!(
+            calls.lock().unwrap()[1].1,
+            json!({"body":"Why?", "in_reply_to":42})
+        );
+
+        for (action, query) in [
+            (Action::Resolve("thread".into()), super::RESOLVE),
+            (Action::Reopen("thread".into()), super::REOPEN),
+        ] {
+            request.action = action;
+            let (api, calls) = fixture(vec![page.clone(), ok()]);
+            request.send(&api, &cancel).unwrap();
+            assert_eq!(calls.lock().unwrap()[1].1["query"], query);
+        }
+
+        let comment = json!({"data":{"node":{"pullRequest":{"id":"pr"},"viewerCanUpdate":true,
+            "viewerCanDelete":true,"body":"test","state":"SUBMITTED"}}});
+        let (api, calls) = fixture(vec![
+            page.clone(),
+            comment.clone(),
+            json!({"data":{"result":{"item":{"id":"c1"}}}}),
+            page.clone(),
+            comment,
+            json!({"data":{"result":{"clientMutationId":"c1"}}}),
+        ]);
+        request.action = Action::Edit {
+            id: "c1".into(),
+            body: "test".into(),
+            state: "SUBMITTED",
+            replacement: "updated".into(),
+        };
+        request.send(&api, &cancel).unwrap();
+        request.action = Action::Delete {
+            id: "c1".into(),
+            body: "test".into(),
+            state: "SUBMITTED",
+        };
+        request.send(&api, &cancel).unwrap();
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls[2].1["query"], super::EDIT);
+        assert_eq!(calls[5].1["query"], super::DELETE);
+
+        let mut batch = write(Delivery::Queue);
+        let (api, calls) = fixture(vec![page.clone(), page]);
+        assert!(batch.send(&api, &cancel).is_err());
+        batch.action = Action::Submit(Verdict::Approve, String::new());
+        assert!(batch.send(&api, &cancel).is_err());
+        assert_eq!(calls.lock().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn discussion_after_closure_allows_pending_cleanup_but_rechecks_permissions() {
+    let mut batch = pending();
+    batch["comments"]["nodes"][0]["viewerCanUpdate"] = json!(true);
+    batch["comments"]["nodes"][0]["viewerCanDelete"] = json!(true);
+    let mut page = snapshot(&[batch]);
+    page["data"]["repository"]["pullRequest"]["state"] = json!("MERGED");
+    for event in [
+        Event::EditPending(0, "revision".into()),
+        Event::DeletePending(0),
+    ] {
+        let (api, calls) = fixture(vec![
+            page.clone(),
+            json!({"data":{"node":{"pullRequest":{"id":"pr"},"viewerCanUpdate":false,"viewerCanDelete":false,"body":"first","state":"PENDING"}}}),
+        ]);
+        let mut state = State::merged_sample();
+        state.repo = "org/main".into();
+        state.list[0].head = "head".into();
+        state.list[0].base_oid = "base".into();
+        state.details.as_mut().unwrap().review = load(
+            &api,
+            &state.repo,
+            &page["data"]["repository"]["pullRequest"],
+            &AtomicBool::default(),
+            None,
+        )
+        .unwrap();
+        state.repositories = Some(Arc::new(api));
+        let ctx = egui::Context::default();
+        state.handle(event, &ctx, std::path::Path::new("."));
+        wait_for_review(&mut state, &ctx);
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1].1["variables"]["id"], "c1");
+        assert!(state.details.unwrap().review.errors["c1"].contains("permission lost"));
+    }
 }

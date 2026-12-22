@@ -1,6 +1,7 @@
 use super::{CommitSelection, Details, Event, Failure, Pull, PullStatus, State, Tab};
 use crate::github::MergeMethod;
 use crate::ui::sidebar::{self, SideTab, SidebarEvent};
+use crate::ui::text_view::ReviewAccess;
 use crate::ui::{commits, kit};
 use egui::{Color32, Frame, RichText, ScrollArea, Ui};
 
@@ -208,6 +209,7 @@ fn pull_badge(ui: &Ui, status: PullStatus) -> (&'static str, &'static str, Color
     match status {
         PullStatus::Open => ("git-pull-request", "Open", sidebar::added_count_color(ui)),
         PullStatus::Draft => ("git-pull-request", "Draft", muted),
+        PullStatus::Closed => ("git-pull-request", "Closed", muted),
         PullStatus::Unavailable => ("git-pull-request", "Unavailable", muted),
         PullStatus::Merged => {
             let purple = if ui.visuals().dark_mode {
@@ -878,6 +880,8 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
         ui.label(
             RichText::new(if p.status == PullStatus::Merged {
                 "Pull request merged"
+            } else if p.status == PullStatus::Closed {
+                "Pull request closed"
             } else if p.status == PullStatus::Draft {
                 "Draft pull request"
             } else if d.conflict {
@@ -911,8 +915,10 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
                 format!("{approvals} approving reviews")
             });
         });
-        if p.status == PullStatus::Merged {
-            branch_cleanup(ui, s, d, event);
+        if !p.status.is_open() {
+            if p.status == PullStatus::Merged {
+                branch_cleanup(ui, s, d, event);
+            }
             return;
         }
         ui.horizontal_wrapped(|ui| {
@@ -1139,7 +1145,8 @@ fn pending_comments(
                                 ui.label("Updating…");
                             } else if !editing.contains_key(&comment.id)
                                 && !review.stale
-                                && s.current().is_some_and(|p| p.status.is_open())
+                                && s.current()
+                                    .is_some_and(|p| p.status != PullStatus::Unavailable)
                             {
                                 if let Some(id) = review.edit_id(index)
                                     && let Some(editor) =
@@ -1219,6 +1226,8 @@ fn review_page(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option
         reload_review(ui, event);
     } else if p.status.is_open() {
         review_panel(ui, s, d, event);
+    } else if !d.review.comments.is_empty() {
+        pending_comments(ui, s, &d.review, event);
     }
     ui.strong("Review comments");
     if d.comment_index.submitted.is_empty() {
@@ -1559,6 +1568,8 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
         let count = p.commit_total.max(p.commits.len());
         ui.label(if p.status == PullStatus::Merged {
             format!("· {count} {commits} merged into")
+        } else if p.status == PullStatus::Closed {
+            format!("· {count} {commits} proposed for")
         } else {
             format!("wants to merge {count} {commits} into")
         });
@@ -1785,18 +1796,12 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
         let mut viewer = project_viewer(s);
         viewer.pull = s.number().unwrap_or_default();
         viewer.diff_mode();
-        viewer.access = if s.commit.is_none()
-            && !stale
-            && s.details.is_some()
-            && s.current().is_some_and(|p| p.status.is_open())
-        {
-            if s.sending(super::reviews::Kind::Verdict) {
-                crate::ui::text_view::ReviewAccess::Submitting
-            } else {
-                crate::ui::text_view::ReviewAccess::Pull
-            }
-        } else {
-            crate::ui::text_view::ReviewAccess::ReadOnly
+        viewer.access = match s.current().map(|p| p.status) {
+            None | Some(PullStatus::Unavailable) => ReviewAccess::ReadOnly,
+            _ if s.commit.is_some() || stale || s.details.is_none() => ReviewAccess::ReadOnly,
+            Some(PullStatus::Merged | PullStatus::Closed) => ReviewAccess::DirectOnly,
+            _ if s.sending(super::reviews::Kind::Verdict) => ReviewAccess::Submitting,
+            _ => ReviewAccess::Pull,
         };
 
         if let Some(target) = viewer.show(
@@ -3131,6 +3136,34 @@ mod tests {
         app.poll_background(&ctx);
         assert_eq!(app.pulls.file, None);
         assert_eq!(app.pulls.tab, Tab::Review);
+    }
+
+    #[test]
+    fn discussion_after_closure_keeps_reply_on_the_merged_diff() {
+        let mut state = State::merged_sample();
+        state.tab = super::Tab::Review;
+        let pr = serde_json::json!({"reviewThreads":{"nodes":[{
+            "id":"t", "path":"src/nav.rs", "line":2, "diffSide":"RIGHT",
+            "comments":{"nodes":[{"id":"a","fullDatabaseId":42,"viewerCanUpdate":true,"viewerCanDelete":true,"state":"SUBMITTED","body":"test"}]}
+        }]}});
+        state.details.as_mut().unwrap().load_comments(
+            &pr,
+            "acme/reviewable",
+            &std::sync::atomic::AtomicBool::default(),
+            &mut crate::shell::markdown::DiagramBudget::default(),
+        );
+        state.install_threads();
+        let jump = click_text(|ui| page(ui, &state), "src/nav.rs · L2");
+        state.handle(jump, &egui::Context::default(), std::path::Path::new("."));
+        let render = |s: &State| {
+            labels(900., |ui| {
+                page(ui, s);
+            })
+        };
+        let texts = render(&state);
+        assert!(texts.iter().any(|s| s.ends_with("Reply")), "{texts:?}");
+        state.details.as_mut().unwrap().review.stale = true;
+        assert!(!render(&state).iter().any(|s| s.ends_with("Reply")));
     }
 
     #[test]

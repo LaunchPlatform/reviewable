@@ -203,7 +203,7 @@ The diff does not hide unchanged lines. Reviewing code needs the whole file. Thi
 
 The shell from this list is in the prototype. Each tab is a viewing context, closer to a browser tab than to a traditional IDE text tab. Alt-click opens a reference in a new tab. Ctrl-click or Cmd-click on a file opens that file in a new tab. A plain click stays in the current tab. Ctrl+W or Cmd+W closes the current tab. The last tab stays open. Back and forward are per tab, including the mouse back button. Back's attached menu jumps to an earlier view in that tab. Forward's attached menu jumps to a later view. Prev hunk and Next hunk above the changed files move across file boundaries. The line-number comments, the file note, and the local list are in the window. Marking a note submitted keeps it on this machine.
 
-These parts are not in the prototype. The context menu does not ask a language model. Line reviews require an open GitHub PR. Cmd-click or Ctrl-click on a third-party or standard-library symbol does not open a doc page. How a symbol would map to a doc page is still an open question, and the app does not invent that index.
+These parts are not in the prototype. The context menu does not ask a language model. Starting or submitting a pending review requires an open GitHub PR. Direct discussion stays available after merge or closure when GitHub permits it. Cmd-click or Ctrl-click on a third-party or standard-library symbol does not open a doc page. How a symbol would map to a doc page is still an open question, and the app does not invent that index.
 
 ## Selection and comments
 
