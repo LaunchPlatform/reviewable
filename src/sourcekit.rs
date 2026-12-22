@@ -1304,6 +1304,7 @@ mod tests {
         let source = "func ping() {}\nfunc run() { ping() }\n";
         let start = u32::try_from(source.rfind("ping").unwrap()).unwrap();
         let queries = [AnalysisQuery {
+            macro_call: false,
             file: "Sources/Demo/main.swift".to_owned(),
             start,
             end: start + 4,
@@ -1365,6 +1366,7 @@ mod tests {
         let source = "func run() { outside() }\n";
         let start = u32::try_from(source.find("outside").unwrap()).unwrap();
         let queries = [AnalysisQuery {
+            macro_call: false,
             file: "Sources/Demo/main.swift".to_owned(),
             start,
             end: start + 7,
@@ -1416,6 +1418,7 @@ mod tests {
         let source = "func ping() {}\nfunc run() { ping() }\n";
         let start = u32::try_from(source.rfind("ping").unwrap()).unwrap();
         let queries = [AnalysisQuery {
+            macro_call: false,
             file: "Sources/Demo/main.swift".to_owned(),
             start,
             end: start + 4,
@@ -1470,6 +1473,7 @@ mod tests {
                 "func ping() {}\n".to_owned(),
             )],
             &[AnalysisQuery {
+                macro_call: false,
                 file: "Sources/Demo/main.swift".to_owned(),
                 start: 5,
                 end: 9,

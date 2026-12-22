@@ -101,6 +101,7 @@ pub(crate) struct ReferenceSite {
 pub(super) struct StoredRef {
     file_id: u32,
     site_id: u32,
+    macro_call: bool,
     colors: Vec<TokenSpan>,
 }
 
@@ -211,6 +212,8 @@ impl SymbolIndex {
                     bucket.push(StoredRef {
                         file_id,
                         site_id,
+                        macro_call: site.ref_kind == REF_READ
+                            && calls.get(&(file.path.as_str(), site.start)) == Some(&target),
                         colors: site_colors(file, painted, site.start),
                     });
                 }
@@ -355,8 +358,9 @@ impl SymbolIndex {
             line,
             start,
             end,
-            access: if site.ref_kind == REF_READ && target.kind == "enum" && file.grammar == "rust"
-            {
+            access: if record.macro_call {
+                ReferenceAccess::Call
+            } else if site.ref_kind == REF_READ && target.kind == "enum" && file.grammar == "rust" {
                 ReferenceAccess::Type
             } else if site.ref_kind == REF_VALUE && !target.is_function() {
                 // A qualified argument such as Some(Event::Retry) can turn

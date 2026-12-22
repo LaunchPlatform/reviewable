@@ -724,7 +724,11 @@ where
             let uri = file_uri(&root.join(&query.file)).map_err(DriveError::Failed)?;
             let id = conn
                 .request(
-                    "textDocument/definition",
+                    if query.macro_call {
+                        "textDocument/prepareCallHierarchy"
+                    } else {
+                        "textDocument/definition"
+                    },
                     &json!({
                         "textDocument": { "uri": uri },
                         "position": { "line": line, "character": character }
@@ -738,7 +742,7 @@ where
             };
             if let Some(target) = message
                 .as_ref()
-                .and_then(|msg| first_location(msg.get("result"), root))
+                .and_then(|msg| query_location(query, msg.get("result"), root))
             {
                 links.push(SemanticLink {
                     file: query.file.clone(),
@@ -949,6 +953,29 @@ pub(crate) fn lsp_position(source: &str, byte: u32) -> (u32, u32) {
     }
     let col = source[line_start..byte].encode_utf16().count();
     (line, u32::try_from(col).unwrap_or(u32::MAX))
+}
+
+// Ask at the argument itself: rust-analyzer descends through macro expansions
+// here. Its incomingCalls list also contains non-call uses of the function.
+fn query_location(
+    query: &AnalysisQuery,
+    result: Option<&Value>,
+    root: &Path,
+) -> Option<(String, u32)> {
+    if !query.macro_call {
+        return first_location(result, root);
+    }
+    let [item] = result?.as_array()?.as_slice() else {
+        return None;
+    };
+    // LSP Method or Function. The enclosing range can begin on an attribute.
+    if !matches!(item.get("kind")?.as_u64()?, 6 | 12) || item.get("name")?.as_str()? != query.name {
+        return None;
+    }
+    first_location(
+        Some(&json!({"uri":item.get("uri")?, "range":item.get("selectionRange")?})),
+        root,
+    )
 }
 
 /// Both analyzers require one unambiguous definition. Check cardinality
@@ -1280,6 +1307,69 @@ stack backtrace:
             };
             assert!(first_location(Some(&json!([link(&uri), link(&other)])), &root).is_none());
         }
+    }
+
+    #[test]
+    fn macro_hierarchy_requires_one_matching_callable_and_uses_its_name_line() {
+        let root = crate::test_support::TempDir::new("hierarchy");
+        let query = super::AnalysisQuery {
+            file: "src/lib.rs".into(),
+            start: 0,
+            end: 5,
+            name: "click".into(),
+            macro_call: true,
+        };
+        let mut method = json!({
+            "uri": super::file_uri(&root.join("src/ui.rs")).unwrap(),
+            "name": "click", "kind": 6,
+            "range": {"start": {"line": 1}},
+            "selectionRange": {"start": {"line": 3}}
+        });
+        let target = |items| super::query_location(&query, Some(&items), &root);
+        assert_eq!(target(json!([method])), Some(("src/ui.rs".to_owned(), 4)));
+        assert_eq!(target(json!([method, method])), None);
+        method["kind"] = json!(13);
+        assert_eq!(target(json!([method])), None);
+        method["kind"] = json!(12);
+        method["name"] = json!("other");
+        assert_eq!(target(json!([method])), None);
+    }
+
+    #[test]
+    #[ignore = "requires rust-analyzer, Cargo and rust-src"]
+    fn real_analyzer_distinguishes_expanded_and_quoted_calls() {
+        let src = "macro_rules! verify { ($e:expr) => { assert!($e) } }
+macro_rules! quote_only { ($e:expr) => { stringify!($e) } }
+fn click() -> bool { true }
+#[test] fn menu() { verify!(click()); }
+fn quoted() { quote_only!(click()); }
+";
+        let root = crate::test_support::TempDir::with_files(
+            "ra-macros",
+            &[
+                (
+                    "Cargo.toml",
+                    "[package]\nname='demo'\nversion='0.1.0'\nedition='2021'\n",
+                ),
+                ("src/lib.rs", src),
+            ],
+        );
+        let mut index = crate::symbols::index_repo_cached(&root, None);
+        let outcome = super::index_with_rust_analyzer_with_progress(
+            &root,
+            &index.rust_sources(),
+            index.semantic_queries(),
+            &std::sync::atomic::AtomicBool::new(false),
+            |_| {},
+            drop,
+        );
+        let super::AnalysisOutcome::Ready(links) = outcome else {
+            panic!("rust-analyzer failed: {outcome:?}");
+        };
+        index.replace_semantic(super::AnalyzerKind::Rust, links);
+        let path = index.textual_call_path("click");
+        assert_eq!(path.chains.len(), 1, "{path:?}");
+        assert_eq!(path.chains[0][0].name, "menu");
     }
 
     #[test]
