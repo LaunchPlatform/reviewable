@@ -618,6 +618,11 @@ impl Write {
         {
             self.diagnostic("review.preflight", existing)
                 .failed("pending_review_conflict");
+            if pr["state"] != "OPEN" {
+                return Err(Failure::Message(
+                    "A pending review blocks posting directly. Check your pending review on GitHub, then reload the PR.".into(),
+                ));
+            }
             return Err(crate::github::Error::PendingReview.into());
         }
         if let Action::Line(d, reply) = &self.action

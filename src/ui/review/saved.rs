@@ -57,7 +57,7 @@ fn author(
     }
     if !comment.submitted {
         ui.colored_label(thread::accent(ui), "Pending")
-            .on_hover_text("Submit from the PR overview");
+            .on_hover_text("Only you can see this comment until the review is submitted.");
     }
 }
 

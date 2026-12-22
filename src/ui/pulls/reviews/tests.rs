@@ -798,13 +798,31 @@ fn pending_range_error_uses_the_submitted_line() {
 
 #[test]
 fn pending_review_blocks_direct_replies_too() {
-    let (api, calls) = fixture(vec![snapshot(&[pending()]), json!({"id":1})]);
     let mut request = write(Delivery::Publish);
     if let Action::Line(_, reply) = &mut request.action {
         *reply = Some(("thread".into(), Some(42)));
     }
-    assert!(request.send(&api, &AtomicBool::default()).is_err());
-    assert_eq!(calls.lock().unwrap().len(), 1);
+    for state in ["OPEN", "MERGED", "CLOSED"] {
+        let mut page = snapshot(&[pending()]);
+        page["data"]["repository"]["pullRequest"]["state"] = json!(state);
+        let (api, calls) = fixture(vec![page, json!({"id":1})]);
+        let Err(super::Failure::Message(reason)) = request.send(&api, &AtomicBool::default())
+        else {
+            panic!("expected a pending review conflict");
+        };
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        assert_eq!(
+            reason.contains("Add to review"),
+            state == "OPEN",
+            "{reason}"
+        );
+        if state != "OPEN" {
+            assert!(
+                reason.contains("GitHub") && reason.contains("reload"),
+                "{reason}"
+            );
+        }
+    }
 }
 
 fn expanded() -> State {
@@ -1257,6 +1275,33 @@ fn discussion_after_closure() {
             request.send(&api, &cancel).unwrap();
             assert_eq!(calls.lock().unwrap()[1].1["query"], query);
         }
+
+        let comment = json!({"data":{"node":{"pullRequest":{"id":"pr"},"viewerCanUpdate":true,
+            "viewerCanDelete":true,"body":"test","state":"SUBMITTED"}}});
+        let (api, calls) = fixture(vec![
+            page.clone(),
+            comment.clone(),
+            json!({"data":{"result":{"item":{"id":"c1"}}}}),
+            page.clone(),
+            comment,
+            json!({"data":{"result":{"clientMutationId":"c1"}}}),
+        ]);
+        request.action = Action::Edit {
+            id: "c1".into(),
+            body: "test".into(),
+            state: "SUBMITTED",
+            replacement: "updated".into(),
+        };
+        request.send(&api, &cancel).unwrap();
+        request.action = Action::Delete {
+            id: "c1".into(),
+            body: "test".into(),
+            state: "SUBMITTED",
+        };
+        request.send(&api, &cancel).unwrap();
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls[2].1["query"], super::EDIT);
+        assert_eq!(calls[5].1["query"], super::DELETE);
 
         let mut batch = write(Delivery::Queue);
         let (api, calls) = fixture(vec![page.clone(), page]);

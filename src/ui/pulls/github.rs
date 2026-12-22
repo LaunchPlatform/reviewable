@@ -1816,7 +1816,7 @@ mod tests {
                     json!({"data":{"repository":{"pullRequests":{"nodes":[{"number":7,"headRefOid":"abc","baseRefName":"main","isDraft":false}]}}}})
                 } else {
                     let number = &payload["variables"]["number"];
-                    if number == 120 || number == 121 {
+                    if number == 120 || number == 124 {
                         let state = if number == 120 { "MERGED" } else { "CLOSED" };
                         return response.body(ureq::Body::builder().data(json!({"data":{"repository":{"pullRequest":{
                             "number":number,"state":state,"title":"Annotation stories","baseRefOid":"base",
@@ -1831,7 +1831,7 @@ mod tests {
                 "GET",
                 "/repos/org/main/pulls/7/files"
                 | "/repos/org/main/pulls/120/files"
-                | "/repos/org/main/pulls/121/files",
+                | "/repos/org/main/pulls/124/files",
             ) => json!([
                 {"filename":"other.rs","patch":"@@ -10 +10 @@\n-x\n+y"},
                 {"filename":"changed.rs","patch":"@@ -3 +3 @@\n-before\n+after"}
@@ -2404,7 +2404,7 @@ mod tests {
     fn discussion_after_closure_can_restore_a_tab_and_validate_its_ranges() {
         let api = std::sync::Arc::new(super::Repositories::fixture(OfflineGitHub));
         let cancel = super::AtomicBool::default();
-        for number in [120, 121] {
+        for number in [120, 124] {
             let lookup = super::Request::Lookup("org/main".into(), number);
             let Ok(super::Response::Found(pull)) = super::execute(Some(&api), lookup, &cancel)
             else {

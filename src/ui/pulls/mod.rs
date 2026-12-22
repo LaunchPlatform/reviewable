@@ -59,7 +59,7 @@ impl PullStatus {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Pull {
     pending_count: usize,
     number: u64,
@@ -784,8 +784,8 @@ impl State {
                 };
             }
             Err(error) => self.error = Some(error),
-            Ok(Response::List(repo, list)) => {
-                self.prepare_list(&repo, &list, grants);
+            Ok(Response::List(repo, mut list)) => {
+                self.prepare_list(&repo, &mut list, grants);
                 if !self.draft_repo.eq_ignore_ascii_case(&repo) {
                     self.choices.clear();
                     self.drafts.clear();

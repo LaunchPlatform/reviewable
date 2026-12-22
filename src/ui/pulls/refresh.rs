@@ -77,7 +77,7 @@ impl State {
     pub(super) fn prepare_list(
         &mut self,
         repo: &str,
-        list: &[Pull],
+        list: &mut Vec<Pull>,
         grants: &[crate::settings::PrAuthor],
     ) {
         if self.unavailable() {
@@ -86,6 +86,20 @@ impl State {
         let same_repo = self.repo.eq_ignore_ascii_case(repo);
         self.expanded
             .retain(|n| same_repo && list.iter().any(|p| p.number == *n));
+        // The open list cannot refresh a finished PR. Keep its active tab
+        // and drafts while the normal details request rechecks the author and revisions.
+        if same_repo
+            && self.details.is_some()
+            && let Some(old) = self.current()
+            && matches!(
+                old.status,
+                super::PullStatus::Merged | super::PullStatus::Closed
+            )
+            && (self.approved_once || old.identity.as_ref().is_some_and(|id| grants.contains(id)))
+            && !list.iter().any(|p| p.number == old.number)
+        {
+            list.push(old.clone());
+        }
         // Row indices change when PRs open or close. Only reuse a live comparison
         // when both its author and pinned revisions still match.
         let selected = self.current().filter(|_| same_repo).and_then(|old| {
@@ -97,8 +111,7 @@ impl State {
                     && p.base_oid == old.base_oid
                     && p.base == old.base
                     && p.branch == old.branch
-                    && old.status.is_open()
-                    && p.status.is_open()
+                    && (old.status == p.status || (old.status.is_open() && p.status.is_open()))
             })
         });
         let once = selected
@@ -310,6 +323,33 @@ mod tests {
         assert_eq!(state.file, Some(1));
         assert!(state.details.is_some());
         assert!(state.expanded.contains(&248));
+    }
+
+    #[test]
+    fn discussion_after_closure_survives_open_list_refresh_only_while_trusted() {
+        let ctx = egui::Context::default();
+        for status in [
+            super::super::PullStatus::Merged,
+            super::super::PullStatus::Closed,
+        ] {
+            let mut state = State::sample();
+            let author = state.sample_identity();
+            state.list[0].identity = Some(author.clone());
+            state.list[0].status = status;
+            state.select_file(1);
+            state.draft = "still typing".into();
+            state.apply_response(
+                &ctx,
+                &[author],
+                Ok(Response::List(state.repo.clone(), vec![])),
+            );
+            assert_eq!(state.number(), Some(248));
+            assert!(!state.has_pulls());
+            assert_eq!(state.file, Some(1));
+            assert_eq!(state.draft, "still typing");
+            state.apply_response(&ctx, &[], Ok(Response::List(state.repo.clone(), vec![])));
+            assert!(state.details.is_none());
+        }
     }
 
     #[test]
