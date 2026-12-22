@@ -30,15 +30,20 @@ fn site(
     access: ReferenceAccess,
     enclosing: &str,
     preview: &str,
+    name: &str,
 ) -> ReferenceSite {
     let colors = crate::highlight::highlight_source(path, preview)
         .and_then(|painted| painted.lines.into_iter().next())
         .unwrap_or_default();
+    let start = preview[..preview.rfind(name).expect("fixture reference")]
+        .chars()
+        .count();
     ReferenceSite {
         path: path.to_owned(),
         line,
-        start: 4,
-        end: 16,
+        start,
+        preview_start: start,
+        end: start + name.chars().count(),
         access,
         enclosing: enclosing.to_owned(),
         preview: preview.to_owned(),
@@ -60,6 +65,7 @@ pub(super) fn field_list() -> ReferenceList {
                 ReferenceAccess::Read,
                 "read_field",
                 "nav.deferred_nav",
+                "deferred_nav",
             ),
             site(
                 "src/nav.rs",
@@ -67,6 +73,7 @@ pub(super) fn field_list() -> ReferenceList {
                 ReferenceAccess::Write,
                 "write_field",
                 "nav.deferred_nav = 1;",
+                "deferred_nav",
             ),
             site(
                 "src/other.rs",
@@ -74,6 +81,7 @@ pub(super) fn field_list() -> ReferenceList {
                 ReferenceAccess::Read,
                 "peek",
                 "nav.deferred_nav",
+                "deferred_nav",
             ),
         ],
         omitted: 0,
@@ -94,6 +102,7 @@ pub(super) fn function_list() -> ReferenceList {
                 ReferenceAccess::Call,
                 "main",
                 "render();",
+                "render",
             ),
             site(
                 "src/ui.rs",
@@ -101,6 +110,23 @@ pub(super) fn function_list() -> ReferenceList {
                 ReferenceAccess::Value,
                 "draw",
                 "map(render)",
+                "render",
+            ),
+            site(
+                "src/ui.rs",
+                1902,
+                ReferenceAccess::Call,
+                "disconnect_clears_the_review_and_draft_when_the_session_changes",
+                "if let Some(view) = context.current_session().active_tab().selected_view() { render(view); }",
+                "render",
+            ),
+            site(
+                "src/ui.rs",
+                2037,
+                ReferenceAccess::Value,
+                "",
+                "use super::{Center, Changes, Event, File, Navigation, Review, Session, render};",
+                "render",
             ),
         ],
         omitted: 2,

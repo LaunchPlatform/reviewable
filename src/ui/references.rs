@@ -141,14 +141,8 @@ fn show_use(
     index: usize,
     site: &ReferenceSite,
 ) -> egui::Response {
-    let job = use_job(ui, site);
     let available = ui.available_rect_before_wrap();
-    let galley = egui::WidgetText::from(job).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Extend),
-        f32::INFINITY,
-        egui::TextStyle::Body,
-    );
+    let galley = ui.painter().layout_job(location_job(ui, site));
     let pad = ui.spacing().button_padding;
     let height = (galley.size().y + 2.0 * pad.y).max(ui.spacing().interact_size.y);
     let (_, rect) = ui.allocate_space(egui::vec2(available.width().max(1.0), height));
@@ -158,7 +152,13 @@ fn show_use(
             ui.make_persistent_id((list.address.as_str(), index)),
             egui::Sense::click(),
         )
-        .on_hover_text(site.access.label())
+        .on_hover_ui(|ui| {
+            ui.label(site.access.label());
+            if !site.enclosing.is_empty() {
+                ui.label(&site.enclosing);
+            }
+            ui.monospace(&site.preview);
+        })
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact_selectable(&response, false);
@@ -172,12 +172,19 @@ fn show_use(
             );
         }
         let pos = egui::pos2(rect.left() + pad.x, rect.center().y - galley.size().y / 2.0);
-        ui.painter().galley(pos, galley, visuals.text_color());
+        let mut code = rect.shrink2(egui::vec2(pad.x, 0.0));
+        code.max.x = code.right().min(ui.clip_rect().right() - pad.x);
+        let painter = ui.painter().with_clip_rect(code);
+        code.min.x += galley.size().x + ui.spacing().item_spacing.x;
+        painter.galley(pos, galley, visuals.text_color());
+        if code.is_positive() {
+            paint_preview(ui, code, site);
+        }
     }
     response
 }
 
-fn use_job(ui: &egui::Ui, site: &ReferenceSite) -> egui::text::LayoutJob {
+fn location_job(ui: &egui::Ui, site: &ReferenceSite) -> egui::text::LayoutJob {
     let text_size = egui::TextStyle::Body.resolve(ui.style()).size;
     let code_font = egui::FontId::monospace(text_size);
     let weak = ui.visuals().weak_text_color();
@@ -198,24 +205,67 @@ fn use_job(ui: &egui::Ui, site: &ReferenceSite) -> egui::text::LayoutJob {
     job.append(
         &format!("  {}", site.line),
         ui.spacing().icon_spacing,
-        egui::TextFormat::simple(code_font.clone(), weak),
+        egui::TextFormat::simple(code_font, weak),
     );
-    if !site.enclosing.is_empty() {
-        job.append(
-            &format!("  {}", site.enclosing),
-            0.0,
-            egui::TextFormat::simple(egui::FontId::proportional(text_size), weak),
-        );
-    }
-    job.append("  ", 0.0, egui::TextFormat::simple(code_font.clone(), weak));
+    job
+}
+
+fn paint_preview(ui: &egui::Ui, mut rect: egui::Rect, site: &ReferenceSite) {
+    let font_size = egui::TextStyle::Body.resolve(ui.style()).size;
+    let color = ui.visuals().text_color();
+    let mut job = egui::text::LayoutJob::default();
     append_preview(
         &mut job,
         site,
-        &code_font,
-        ui.visuals().text_color(),
+        &egui::FontId::monospace(font_size),
+        color,
         crate::ui::appearance::Shade::current(ui),
     );
-    job
+    let preview = ui.painter().layout_job(job);
+    let x = |column| {
+        preview
+            .pos_from_cursor(egui::text::CCursor::new(column))
+            .left()
+    };
+    let left = x(site.preview_start);
+    let right = x(site.preview_start + site.end.saturating_sub(site.start));
+    let width = right - left;
+
+    // Leave the entire use visible before spending up to a third of the row on scope.
+    let gap = ui.spacing().item_spacing.x;
+    let budget = (rect.width() / 3.0).min(rect.width() - width - gap);
+    if !site.enclosing.is_empty() && budget >= font_size * 3.0 {
+        let scope = egui::WidgetText::from(egui::RichText::new(&site.enclosing).weak())
+            .into_galley(
+                ui,
+                Some(egui::TextWrapMode::Truncate),
+                budget,
+                egui::TextStyle::Body,
+            );
+        let pos = egui::pos2(rect.left(), rect.center().y - scope.size().y / 2.0);
+        rect.min.x += scope.size().x + gap;
+        ui.painter()
+            .with_clip_rect(egui::Rect::from_min_size(pos, scope.size()))
+            .galley(pos, scope, color);
+    }
+
+    // Center this occurrence when possible, keeping the line flush at either end.
+    let offset = (left - (rect.width() - width).max(0.0) / 2.0)
+        .clamp(0.0, (preview.size().x - rect.width()).max(0.0));
+    let pos = egui::pos2(
+        rect.left() - offset,
+        rect.center().y - preview.size().y / 2.0,
+    );
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(
+        egui::Rect::from_min_size(
+            pos + egui::vec2(left, 0.0),
+            egui::vec2(width, preview.size().y),
+        ),
+        2.0,
+        ui.visuals().selection.bg_fill.gamma_multiply(0.55),
+    );
+    painter.galley(pos, preview, color);
 }
 
 fn append_preview(
@@ -529,6 +579,70 @@ mod tests {
     use super::include_site;
     use super::usage_summary;
     use crate::symbols::ReferenceAccess;
+
+    #[test]
+    fn long_reference_rows_keep_the_exact_use_visible() {
+        let temp = crate::test_support::TempDir::new("refs-long");
+        let line = format!("    /* {} */ target(); target();", "é".repeat(140));
+        let source = format!(
+            "fn target() {{}}\nfn a_long_enclosing_function_name_that_would_fill_the_row() {{\n{line}\n}}"
+        );
+        std::fs::write(temp.join("lib.rs"), source).unwrap();
+        let index = crate::symbols::index_repo(&temp);
+        let super::ReferenceLookup::Ready(list) = index.references_at(
+            "target",
+            "lib.rs",
+            Some(1),
+            Some(3),
+            crate::symbols::NameRole::Value,
+        ) else {
+            panic!("missing target");
+        };
+        assert_eq!(list.sites.len(), 2);
+        let site = &list.sites[1];
+        assert_eq!(site.start, line.chars().count() - "target();".len());
+        assert!(
+            site.preview.ends_with("target(); target();"),
+            "{}",
+            site.preview
+        );
+
+        let mut row = egui::Rect::NOTHING;
+        let output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(400.0);
+            let mut clip = ui.clip_rect();
+            clip.max.x = ui.cursor().left() + 240.0;
+            ui.shrink_clip_rect(clip);
+            row = super::show_use(ui, &list, 1, site).rect;
+        });
+        let visible = output.shapes.iter().any(|item| {
+            let egui::Shape::Text(text) = &item.shape else {
+                return false;
+            };
+            let Some((prefix, _)) = text.galley.text().rsplit_once("target();") else {
+                return false;
+            };
+            let x = |column| {
+                text.pos.x
+                    + text
+                        .galley
+                        .pos_from_cursor(egui::text::CCursor::new(column))
+                        .left()
+            };
+            let start = prefix.chars().count();
+            item.clip_rect.left() >= row.left()
+                && item.clip_rect.right() <= row.right()
+                && x(start) >= item.clip_rect.left()
+                && x(start + "target".len()) <= item.clip_rect.right()
+                && output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Rect(mark)
+                        if (mark.rect.left() - x(start)).abs() < 1.0
+                        && (mark.rect.right() - x(start + "target".len())).abs() < 1.0)
+                })
+        });
+        output.drop_without_applying_deltas();
+        assert!(visible, "second call should fit inside the clipped row");
+    }
 
     #[test]
     fn empty_list_still_identifies_the_target() {
