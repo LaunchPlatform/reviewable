@@ -151,6 +151,7 @@ impl State {
         // The active tab restores changed or missing PRs through normal navigation.
         self.save_draft();
         *self = Self {
+            merges: std::mem::take(&mut self.merges),
             git_root: std::mem::take(&mut self.git_root),
             viewer: self.viewer.get_mut().for_refresh().into(),
             expanded: std::mem::take(&mut self.expanded),

@@ -17,6 +17,11 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: "Pull requests",
+            name: "Merging in the background",
+            make: || Box::new(Fixture(State::merge_list_sample(), Layout::List)),
+        },
+        Story {
+            group: "Pull requests",
             name: "Refreshing open PRs",
             make: || Box::new(Fixture(State::refreshing_sample(), Layout::List)),
         },

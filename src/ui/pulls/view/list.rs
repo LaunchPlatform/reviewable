@@ -361,6 +361,28 @@ fn metadata(
     if p.status == PullStatus::Draft {
         color = muted(ui);
     }
+    if s.merging(p.number)
+        .is_some_and(super::super::merge::Job::visible)
+    {
+        crate::ui::progress::paint_spinner(&mut line, 14. * unit);
+        metadata_label(&mut line, &format!("#{} Merging…", p.number), &face, color);
+        return toggle;
+    }
+    if let Some(message) = s
+        .choices
+        .get(&p.number)
+        .and_then(|choice| choice.merge_error.as_ref())
+    {
+        let error = ui.visuals().error_fg_color;
+        metadata_label(
+            &mut line,
+            &format!("#{} Merge failed", p.number),
+            &face,
+            error,
+        );
+        line.response().on_hover_text(message);
+        return toggle;
+    }
     let (r, resp) = line.allocate_exact_size(vec2(14., 14.) * unit, Sense::hover());
     icon(&line, glyph, r, color);
     resp.on_hover_text(status);
@@ -435,9 +457,7 @@ fn row_menu(ui: &mut Ui, s: &State, i: usize, p: &Pull) -> Option<Event> {
     None
 }
 
-fn row(ui: &mut Ui, s: &State, i: usize, p: &Pull, number_width: f32) -> Option<Event> {
-    let unit = font(ui).size / 13.;
-    let selected = s.selected == Some(i);
+fn allocate_row(ui: &mut Ui, p: &Pull, unit: f32, fraction: f32) -> (Rect, Response) {
     // Move counts below the author when the handle would be reduced to an ellipsis.
     let minimum = 192.
         + if p.pending_count > 0 { 40. } else { 0. }
@@ -451,8 +471,34 @@ fn row(ui: &mut Ui, s: &State, i: usize, p: &Pull, number_width: f32) -> Option<
     } else {
         60.
     };
-    let (rect, r) =
-        ui.allocate_exact_size(vec2(ui.available_width(), height * unit), Sense::click());
+    let (slot, r) = ui.allocate_exact_size(
+        vec2(ui.available_width(), height * unit * fraction),
+        if p.status.is_open() {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let rect = slot.with_max_y(slot.top() + height * unit);
+    if !p.status.is_open() {
+        ui.shrink_clip_rect(slot);
+        ui.multiply_opacity(fraction);
+        ui.ctx().request_repaint();
+    }
+    (rect, r)
+}
+
+fn row(
+    ui: &mut Ui,
+    s: &State,
+    i: usize,
+    p: &Pull,
+    number_width: f32,
+    fraction: f32,
+) -> Option<Event> {
+    let unit = font(ui).size / 13.;
+    let selected = s.selected == Some(i);
+    let (rect, r) = allocate_row(ui, p, unit, fraction);
     r.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::Role::Button,
@@ -500,6 +546,16 @@ fn row(ui: &mut Ui, s: &State, i: usize, p: &Pull, number_width: f32) -> Option<
     }
     let inner = rect.shrink2(vec2(12., 6. * unit));
     title(ui, p, &s.filter, inner.with_max_y(inner.top() + 22. * unit));
+    if !p.status.is_open() {
+        ui.painter().text(
+            inner.left_bottom(),
+            Align2::LEFT_BOTTOM,
+            format!("#{} Merged", p.number),
+            font(ui),
+            muted(ui),
+        );
+        return None;
+    }
     let (toggle, pending) = metadata(
         ui,
         s,
@@ -583,23 +639,42 @@ fn header(ui: &mut Ui, s: &State, count: usize, hits: usize) -> Option<Event> {
 
 pub(super) fn list(ui: &mut Ui, s: &State) -> Option<Event> {
     let count = s.open_pulls().count();
-    let rows: Vec<_> = s.filtered_pulls().collect();
+    // Finished rows only participate in layout, never keyboard navigation or hit counts.
+    let rows: Vec<_> = s
+        .list
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let fraction = if p.status.is_open() {
+                1.
+            } else {
+                let start = s.choices.get(&p.number)?.merged_at?;
+                let remaining = 1. - start.elapsed().as_secs_f32() / 0.22;
+                if remaining <= 0. {
+                    return None;
+                }
+                remaining * remaining * (3. - 2. * remaining)
+            };
+            p.matches(&s.filter).then_some((i, p, fraction))
+        })
+        .collect();
+    let hits = rows.iter().filter(|(_, p, _)| p.status.is_open()).count();
     let width = number_width(ui, s);
     let mut event = None;
     // In a short split pane the header must scroll too, or it can cover
     // the entire viewport at large interface font sizes.
     let compact = ui.available_height() < font(ui).size * 11.;
     if !compact {
-        event = header(ui, s, count, rows.len());
+        event = header(ui, s, count, hits);
     }
     egui::ScrollArea::vertical()
         .min_scrolled_height(0.)
         .id_salt("pull-list")
         .show(ui, |ui| {
             if compact {
-                event = header(ui, s, count, rows.len());
+                event = header(ui, s, count, hits);
             }
-            if count == 0 {
+            if count == 0 && rows.is_empty() {
                 ui.weak("No open pull requests.");
             } else if rows.is_empty() {
                 ui.vertical_centered(|ui| {
@@ -610,10 +685,10 @@ pub(super) fn list(ui: &mut Ui, s: &State) -> Option<Event> {
                 });
             }
             ui.spacing_mut().item_spacing.y = 0.;
-            for (i, p) in rows {
+            for (i, p, fraction) in rows {
                 ui.push_id(p.number, |ui| {
-                    event = row(ui, s, i, p, width).or(event.take());
-                    if s.expanded.contains(&p.number) {
+                    event = row(ui, s, i, p, width, fraction).or(event.take());
+                    if p.status.is_open() && s.expanded.contains(&p.number) {
                         ui.indent(p.number, |ui| {
                             event = commit_rows(ui, s, p, i).or(event.take());
                         });

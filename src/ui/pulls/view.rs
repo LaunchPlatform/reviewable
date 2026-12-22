@@ -1484,7 +1484,7 @@ fn title_row(ui: &mut Ui, s: &State, p: &Pull) {
             icon_label(ui, "arrow-square-out", "View on GitHub"),
             pull_url(s, p),
         );
-        if s.merge_gate.is_none() && s.progress_visible() {
+        if s.current_merge().is_none() && s.progress_visible() {
             crate::ui::progress::paint_spinner(ui, 14.);
         }
     };
@@ -1900,6 +1900,25 @@ fn merge_progress(ui: &Ui, page: egui::Rect, gate: &super::github::MergeGate) ->
     event
 }
 
+fn page_errors(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
+    if let Some(message) = s
+        .choices
+        .get(&p.number)
+        .and_then(|choice| choice.merge_error.as_ref())
+    {
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            format!("Merge failed. {message}"),
+        );
+    }
+    if let Some(Failure::Message(message)) = &s.error {
+        ui.colored_label(ui.visuals().error_fg_color, message);
+        if s.details.is_none() && ui.button("Retry").clicked() {
+            *event = Some(Event::RetryReview);
+        }
+    }
+}
+
 pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
     let p = s.current()?;
     if s.pending_review.is_some() {
@@ -1962,43 +1981,41 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
     }
     let mut event = None;
     let page = ui.available_rect_before_wrap().intersect(ui.clip_rect());
-    ui.add_enabled_ui(!s.writing || !s.writes.is_empty(), |ui| {
-        if let Some(Failure::Message(message)) = &s.error {
-            ui.colored_label(ui.visuals().error_fg_color, message);
-            if s.details.is_none() && ui.button("Retry").clicked() {
-                event = Some(Event::RetryReview);
-            }
-        }
-        ScrollArea::vertical()
-            // The tab scopes this ID. Starting a worker must not reset the viewport.
-            .id_salt(("pull-page", &s.repo, p.number, s.tab))
-            .show(ui, |ui| {
-                page_frame(ui).show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    header(ui, s, p, &mut event);
-                    if s.details.as_ref().is_some_and(|d| d.review.stale) {
-                        reload_review(ui, &mut event);
-                    }
-                    if s.tab == Tab::Commits {
-                        event =
-                            commit_rows(ui, s, p, s.selected.unwrap_or_default()).or(event.take());
-                        return;
-                    }
-                    let Some(d) = s.details.as_ref() else {
-                        return;
-                    };
-                    if s.tab == Tab::Review {
-                        review_page(ui, s, p, d, &mut event);
-                    } else {
-                        overview(ui, s, p, d, &mut event);
-                    }
+    ui.add_enabled_ui(
+        s.current_merge().is_none() && (!s.writing || !s.writes.is_empty()),
+        |ui| {
+            page_errors(ui, s, p, &mut event);
+            ScrollArea::vertical()
+                // The tab scopes this ID. Starting a worker must not reset the viewport.
+                .id_salt(("pull-page", &s.repo, p.number, s.tab))
+                .show(ui, |ui| {
+                    page_frame(ui).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        header(ui, s, p, &mut event);
+                        if s.details.as_ref().is_some_and(|d| d.review.stale) {
+                            reload_review(ui, &mut event);
+                        }
+                        if s.tab == Tab::Commits {
+                            event = commit_rows(ui, s, p, s.selected.unwrap_or_default())
+                                .or(event.take());
+                            return;
+                        }
+                        let Some(d) = s.details.as_ref() else {
+                            return;
+                        };
+                        if s.tab == Tab::Review {
+                            review_page(ui, s, p, d, &mut event);
+                        } else {
+                            overview(ui, s, p, d, &mut event);
+                        }
+                    });
                 });
-            });
-    });
-    if let Some(gate) = &s.merge_gate
-        && s.progress_due()
+        },
+    );
+    if let Some(job) = s.current_merge()
+        && job.visible()
     {
-        return merge_progress(ui, page, gate);
+        return merge_progress(ui, page, &job.gate);
     }
     event
 }
@@ -2779,7 +2796,7 @@ mod tests {
             click(false),
         ]);
         assert_eq!(clicked.2, Some(super::Event::CancelMerge));
-        assert!(state.merge_gate.as_ref().unwrap().claim());
+        assert!(state.current_merge().unwrap().gate.claim());
         let submitted = frame(vec![]);
         assert!(submitted.0.is_none() && submitted.1.is_some());
     }
