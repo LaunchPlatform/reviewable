@@ -128,7 +128,7 @@ impl State {
             return (controls.level == NavLevel::Hunk && self.review_document().is_some())
                 .then_some(ZenList::Hunks);
         }
-        (self.commit.is_none() && self.tab == Tab::Overview).then_some(ZenList::Pulls)
+        (self.commit.is_none() && self.tab != Tab::Commits).then_some(ZenList::Pulls)
     }
 
     pub(in crate::ui) fn zen_rows(&self) -> Vec<ZenRow> {

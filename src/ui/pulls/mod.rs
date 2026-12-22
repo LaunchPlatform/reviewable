@@ -253,6 +253,7 @@ pub(super) struct State {
     visit: visit::Visit,
     repo: String,
     list: Vec<Pull>,
+    pub(super) list_revision: u64,
     filter: String,
     authors: Pictures,
     lookup: Option<u64>,
@@ -796,6 +797,7 @@ impl State {
                 }
                 self.repo = repo;
                 self.list = list;
+                self.list_revision = self.list_revision.wrapping_add(1);
                 let authors = self
                     .open_pulls()
                     .filter_map(|(_, p)| Some((p.author.clone(), p.avatar_url.clone()?)))
@@ -813,6 +815,7 @@ impl State {
             }
             Ok(Response::Found(pull)) => {
                 self.list.push(*pull);
+                self.list_revision = self.list_revision.wrapping_add(1);
                 self.sync_trust(grants);
             }
             Ok(Response::Details(pull, details)) => self.install_details(ctx, *pull, details),
@@ -835,6 +838,7 @@ impl State {
                 self.context = context::Context::default();
                 if let Some(i) = self.selected {
                     self.list[i].status = PullStatus::Unavailable;
+                    self.list_revision = self.list_revision.wrapping_add(1);
                     let n = self.list[i].number;
                     self.viewer.get_mut().forget_reviews(n);
                     self.commit_cache.retain(|(num, _, _)| *num != n);
@@ -850,6 +854,7 @@ impl State {
             Ok(Response::Merged(report)) => {
                 if let Some(i) = self.selected {
                     self.list[i].status = PullStatus::Merged;
+                    self.list_revision = self.list_revision.wrapping_add(1);
                     self.start(ctx, self.details_request(i));
                 }
                 self.apply_cleanup(report);
@@ -899,6 +904,14 @@ impl State {
         let prior = &self.list[index];
         if prior.number != pull.number {
             return;
+        }
+        if prior.status != pull.status
+            || prior.title != pull.title
+            || prior.author != pull.author
+            || prior.branch != pull.branch
+            || prior.base != pull.base
+        {
+            self.list_revision = self.list_revision.wrapping_add(1);
         }
         if prior.status != pull.status
             || prior.branch != pull.branch
@@ -1442,6 +1455,7 @@ impl State {
 
     pub(super) fn set_filter(&mut self, query: String) {
         self.filter = query;
+        self.list_revision = self.list_revision.wrapping_add(1);
     }
 
     fn open_pull(&mut self, i: usize, tab: Tab, ctx: &egui::Context) {
@@ -2766,6 +2780,9 @@ mod tests {
         use crate::ui::command_panel::{ZenList, ZenTarget};
         let mut state = State::sample();
         assert_eq!(state.zen_list(), Some(ZenList::Pulls));
+        state.tab = Tab::Review;
+        assert_eq!(state.zen_list(), Some(ZenList::Pulls));
+        state.tab = Tab::Overview;
         let ZenTarget::Pull(number) = state.zen_rows()[0].target else {
             panic!()
         };

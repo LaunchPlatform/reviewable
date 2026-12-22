@@ -11,7 +11,6 @@ use crate::ui::DiffMode;
 use crate::ui::NavMode;
 use crate::ui::OsFullscreenSync;
 use crate::ui::ZenFullscreen;
-use crate::ui::command_panel::ZenList;
 use crate::ui::commits::CommitClick;
 use crate::ui::commits::CommitSelection;
 use crate::ui::nav::BranchItem;
@@ -502,16 +501,12 @@ struct ZenShortcutContext {
 }
 
 // Keep repeats before the slash. Everything after its text event belongs to the field.
-fn capture_zen_keys(
-    input: &mut egui::InputState,
-    ctx: &ZenShortcutContext,
-    list: Option<ZenList>,
-) -> (Vec<Cmd>, Option<ZenList>) {
+fn capture_zen_keys(input: &mut egui::InputState, ctx: &ZenShortcutContext) -> (Vec<Cmd>, bool) {
     let mut found = Vec::new();
-    let mut search = None;
+    let mut search = false;
     let mut slash_text = false;
     input.events.retain(|event| {
-        if search.is_some() {
+        if search {
             return !(std::mem::take(&mut slash_text)
                 && matches!(event,egui::Event::Text(text) if text == "/"));
         }
@@ -524,8 +519,8 @@ fn capture_zen_keys(
         else {
             return true;
         };
-        if *key == egui::Key::Slash && modifiers.is_none() && list.is_some() {
-            search = list;
+        if *key == egui::Key::Slash && modifiers.is_none() {
+            search = true;
             slash_text = true;
             return false;
         }
@@ -549,9 +544,6 @@ fn map_zen_shortcut(
     let ctrl_only = modifiers.ctrl && !modifiers.alt && !modifiers.shift && !modifiers.mac_cmd;
 
     match key {
-        egui::Key::Slash if plain && ctx.in_list => Some(Cmd::Palette(
-            crate::ui::command_panel::CommandId::FindInFile,
-        )),
         egui::Key::H if plain => Some(Cmd::NavKey(NavKey::H)),
         egui::Key::J if plain => Some(Cmd::NavKey(NavKey::J)),
         egui::Key::K if plain => Some(Cmd::NavKey(NavKey::K)),
@@ -1076,7 +1068,6 @@ impl crate::ui::ReviewApp {
         } else {
             self.nav.level()
         };
-        let list = self.zen_list();
         let shortcut_ctx = ZenShortcutContext {
             hud_active: self.pull_navigation() || self.nav.opacity(now) > 0.01,
             in_list: level != NavLevel::Project && (!self.in_review() || patch.is_some()),
@@ -1094,24 +1085,23 @@ impl crate::ui::ReviewApp {
             split_ratio: patch.map_or(self.split_ratio, |p| p.ratio),
         };
 
-        let (captured, search) =
-            ctx.input_mut(|input| capture_zen_keys(input, &shortcut_ctx, list));
-        if let Some(list) = search {
-            self.toggle_command_panel(ctx, crate::ui::command_panel::PanelMode::Zen(list));
+        let (captured, search) = ctx.input_mut(|input| capture_zen_keys(input, &shortcut_ctx));
+        for cmd in captured {
+            // Resolve the search scope after any earlier movement in this frame.
+            if search && matches!(cmd, Cmd::NavKey(_) | Cmd::NavG) {
+                self.apply(cmd);
+            } else {
+                cmds.push(cmd);
+            }
         }
-        if self.pull_navigation() {
-            cmds.extend(captured.into_iter().filter(|cmd| {
-                matches!(
-                    cmd,
-                    Cmd::NavKey(_)
-                        | Cmd::NavG
-                        | Cmd::SetSplitRatio(_)
-                        | Cmd::Palette(_)
-                        | Cmd::ToggleZenFullscreen
-                )
-            }));
-        } else {
-            cmds.extend(captured);
+        if search {
+            if let Some(list) = self.zen_list() {
+                self.toggle_command_panel(ctx, crate::ui::command_panel::PanelMode::Zen(list));
+            } else if shortcut_ctx.in_list {
+                cmds.push(Cmd::Palette(
+                    crate::ui::command_panel::CommandId::FindInFile,
+                ));
+            }
         }
     }
 
@@ -2148,7 +2138,7 @@ mod tests {
     }
 
     #[test]
-    fn zen_hunk_shortcuts_keep_paging_and_open_list_search() {
+    fn zen_hunk_shortcuts_keep_paging_available() {
         let ctx = egui::Context::default();
         let mut app = test_app();
         app.nav_mode = NavMode::Off;
@@ -2160,7 +2150,6 @@ mod tests {
                 key_event(egui::Key::F, egui::Modifiers::CTRL),
                 key_event(egui::Key::B, egui::Modifiers::CTRL),
                 key_event(egui::Key::PageDown, egui::Modifiers::NONE),
-                key_event(egui::Key::Slash, egui::Modifiers::NONE),
             ],
             ..Default::default()
         };
@@ -2174,7 +2163,38 @@ mod tests {
                 Cmd::NavKey(NavKey::PageDown),
             ]
         ));
+    }
+
+    #[test]
+    fn zen_search_uses_the_level_reached_before_slash_and_drops_replaced_diffs() {
+        use crate::ui::command_panel::{PanelMode, ZenList};
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut app = test_app();
+        app.nav.sync_to_hunk(app.diff_mode, None);
+        let frame = |app: &mut ReviewApp, keys: &[egui::Key]| {
+            let input = egui::RawInput {
+                events: keys
+                    .iter()
+                    .map(|&k| key_event(k, egui::Modifiers::NONE))
+                    .collect(),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| app.paint_ui(ui))
+                .drop_without_applying_deltas();
+        };
+        frame(&mut app, &[egui::Key::Slash]);
         assert!(app.command_panel.is_open());
+        app.session.as_mut().unwrap().center = Center::diff(
+            "other.rs".into(),
+            regions_diff(2),
+            crate::ui::DiffOrigin::Gitoxide,
+        );
+        frame(&mut app, &[]);
+        assert!(!app.command_panel.is_open());
+        frame(&mut app, &[egui::Key::H, egui::Key::Slash]);
+        assert!(app.command_panel.is_open());
+        assert_eq!(app.command_panel.mode(), PanelMode::Zen(ZenList::Branches));
     }
 
     #[test]

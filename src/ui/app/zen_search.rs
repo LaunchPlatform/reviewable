@@ -53,7 +53,8 @@ impl Source {
                         .take_while(|_| running())
                     {
                         let title = format!("Hunk {} · L{}", index + 1, mark.line);
-                        let header = matches(&title) || matches(&mark.label);
+                        let header = !query.is_empty() && matches(&mark.label);
+                        let by_position = matches(&title);
                         let snippet = parsed
                             .rows
                             .get(mark.split_row..=mark.split_end_row)
@@ -63,10 +64,16 @@ impl Source {
                             .flat_map(|row| [row.right_text.as_deref(), row.left_text.as_deref()])
                             .flatten()
                             .map(str::trim)
-                            .find(|line| !line.is_empty() && (header || matches(line)));
-                        if header || snippet.is_some() {
-                            let text: String =
-                                snippet.unwrap_or(&mark.label).chars().take(160).collect();
+                            .find(|line| {
+                                !line.is_empty() && (header || by_position || matches(line))
+                            });
+                        if header || by_position || snippet.is_some() {
+                            let preview = if header {
+                                mark.label.as_str()
+                            } else {
+                                snippet.unwrap_or(&mark.label)
+                            };
+                            let text: String = preview.chars().take(160).collect();
                             record(ZenRow {
                                 label: format!("{title}  {text}"),
                                 target: ZenTarget::Hunk { id: *id, index },
@@ -99,6 +106,18 @@ impl ReviewApp {
             NavLevel::Hunk if matches!(session.center, Center::Diff { .. }) => Some(ZenList::Hunks),
             _ => None,
         }
+    }
+
+    // Keep the picker tied to the tab and list used to build its worker snapshot.
+    pub(super) fn zen_key(&self) -> Option<(u64, ZenList, u64)> {
+        let list = self.zen_list()?;
+        let revision = match list {
+            ZenList::Pulls => self.pulls.list_revision,
+            ZenList::Branches => self.branch_stats_generation,
+            ZenList::Hunks if self.pull_navigation() => self.pulls.review_document()?.id(),
+            ZenList::Hunks => self.session.as_ref()?.center.id(),
+        };
+        Some((self.tabs.active().id, list, revision))
     }
 
     pub(super) fn zen_source(&self, list: ZenList) -> Option<Source> {

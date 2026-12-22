@@ -45,8 +45,8 @@ impl crate::ui::ReviewApp {
 
     pub(super) fn paint_command_panel(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
         if self.command_panel.is_open()
-            && let PanelMode::Zen(list) = self.command_panel.mode()
-            && self.zen_list() != Some(list)
+            && matches!(self.command_panel.mode(), PanelMode::Zen(_))
+            && self.zen_key() != self.ranking.zen_key
         {
             self.dismiss_command_panel(ui.ctx());
         }
@@ -194,6 +194,7 @@ impl crate::ui::ReviewApp {
             .on_event(&crate::ui::find::FindEvent::Close, 0);
         self.ranking = Ranking::default();
         if let PanelMode::Zen(list) = mode {
+            self.ranking.zen_key = self.zen_key();
             self.ranking.zen = self.zen_source(list).map(Arc::new);
         }
         self.command_panel.open(mode);
@@ -343,6 +344,7 @@ struct Results {
 #[derive(Default)]
 pub(in crate::ui) struct Ranking {
     zen: Option<Arc<Source>>,
+    zen_key: Option<(u64, crate::ui::command_panel::ZenList, u64)>,
     started: Option<std::time::Instant>,
     generation: u64,
     input: Option<Input>,
@@ -602,6 +604,51 @@ mod tests {
         }
         assert!(app.command_panel.is_open());
         assert!(!submitted, "the draft took the panel's new-tab shortcut");
+    }
+
+    #[test]
+    fn zen_pr_number_stays_in_pull_search_and_a_filter_change_dismisses_results() {
+        use crate::ui::command_panel::{ZenList, ZenTarget};
+        use crate::ui::{Cmd, NavMode, fixtures, pulls};
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut app = ReviewApp::new(None);
+        app.session = Some(fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "local",
+        ));
+        app.apply(Cmd::OpenPage(
+            crate::shell::InternalPage::PullRequest(159),
+            crate::ui::tabs::TabTarget::Current,
+        ));
+        app.pulls = pulls::State::list_sample();
+        app.nav_mode = NavMode::Zen;
+        run_frame(
+            &ctx,
+            &mut app,
+            vec![
+                key(egui::Key::Slash, egui::Modifiers::NONE),
+                egui::Event::Text("/".into()),
+            ],
+            0.1,
+        );
+        run_frame(&ctx, &mut app, vec![egui::Event::Text("#158".into())], 0.2);
+        assert_eq!(
+            app.command_panel.effective_mode(),
+            PanelMode::Zen(ZenList::Pulls)
+        );
+        let source = app.ranking.zen.as_ref().unwrap();
+        let (rows, total) = source.search(
+            app.command_panel.query(),
+            &std::sync::atomic::AtomicBool::new(false),
+        );
+        assert_eq!(total, 1);
+        assert_eq!(rows[0].target, ZenTarget::Pull(158));
+        app.pulls.set_filter("#160".into());
+        run_frame(&ctx, &mut app, vec![], 0.3);
+        assert!(!app.command_panel.is_open());
     }
 
     #[test]
