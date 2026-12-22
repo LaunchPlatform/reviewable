@@ -98,9 +98,19 @@ fn response(ui: &mut Ui, m: &Message, cancel: &mut Option<u64>) {
         Status::Pending => {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.weak("Thinking…");
+                if m.partial.is_empty() {
+                    ui.weak("Thinking…");
+                }
                 if ui.button("Cancel").clicked() {
                     *cancel = Some(m.id);
+                }
+                if !m.partial.is_empty() {
+                    let start = m
+                        .partial
+                        .ceil_char_boundary(m.partial.len().saturating_sub(180));
+                    ui.add(
+                        egui::Label::new(m.partial[start..].replace(['\n', '\r'], " ")).truncate(),
+                    );
                 }
             });
         }
@@ -110,10 +120,10 @@ fn response(ui: &mut Ui, m: &Message, cancel: &mut Option<u64>) {
         Status::Failed => {
             ui.colored_label(
                 ui.visuals().error_fg_color,
-                if m.model >= MODELS.len() {
-                    "Live requests unavailable. Select another model."
-                } else {
+                if m.error.is_empty() {
                     "Simulated request failed. Try another question."
+                } else {
+                    m.error.as_str()
                 },
             );
         }

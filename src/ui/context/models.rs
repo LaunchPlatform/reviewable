@@ -23,11 +23,26 @@ pub(super) struct Target {
     pub(super) protocol: Protocol,
     pub(super) credential: Option<String>,
     pub(super) disabled: bool,
+    #[serde(default)]
+    pub(super) stream: bool,
     pub(super) limit: Option<u32>,
     pub(super) temperature: Option<f32>,
 }
 
 impl Target {
+    pub(super) fn key(&self, session: Option<String>) -> Result<Option<String>> {
+        if session.is_some() {
+            return Ok(session);
+        }
+        self.credential
+            .as_ref()
+            .map(|id| {
+                self.entry(id)?
+                    .get_password()
+                    .map_err(|_| "Unlock your keyring or re-enter the session key.")
+            })
+            .transpose()
+    }
     pub(super) fn validate(&mut self) -> Result<()> {
         self.root = self.root.trim().trim_end_matches('/').to_owned();
         self.name = self.name.trim().to_owned();
@@ -147,6 +162,12 @@ const PRESETS: &[Preset] = &[
         "openai/gpt-4.1-mini",
         Some("https://openrouter.ai/settings/keys"),
     ),
+    Preset(
+        "Anthropic",
+        "https://api.anthropic.com/v1",
+        "claude-sonnet-4-5",
+        Some("https://platform.claude.com/settings/keys"),
+    ),
     Preset("Custom", "", "", None),
 ];
 
@@ -164,11 +185,22 @@ pub(in crate::ui) struct Settings {
     pub(super) secrets: HashMap<String, String>,
     job: Option<Worker<Result<Target>>>,
     durable: bool,
+    discovery: Option<Worker<Result<Vec<String>>>>,
+    choices: Vec<String>,
     notice: String,
 }
 
 impl Settings {
     pub(super) fn poll(&mut self, registry: &mut Registry) -> bool {
+        if let Some(result) = Worker::poll(&mut self.discovery) {
+            match result.unwrap_or(Err("Discovery stopped.")) {
+                Ok(ids) => {
+                    self.choices = ids;
+                    self.notice = "Select a model or enter a custom ID.".into();
+                }
+                Err(reason) => self.notice = reason.into(),
+            }
+        }
         let Some(outcome) = Worker::poll(&mut self.job) else {
             return false;
         };
@@ -192,6 +224,32 @@ impl Settings {
                 false
             }
         }
+    }
+    fn discover(&mut self, ctx: &Context) {
+        let Some(editor) = &self.editor else { return };
+        if self.preview {
+            return;
+        }
+        let mut target = editor.draft.clone();
+        target.name = "Discovery".into();
+        target.model = "Discovery".into();
+        let session = if editor.key.is_empty() {
+            target
+                .credential
+                .as_ref()
+                .and_then(|id| self.secrets.get(id))
+                .cloned()
+        } else {
+            Some(editor.key.clone())
+        };
+        self.notice.clear();
+        self.choices.clear();
+        self.discovery = Worker::start("list-ai-models", ctx.clone(), move |cancel| {
+            target.validate()?;
+            let key = target.key(session)?;
+            super::provider::run(cancel, super::provider::list(&target, key.as_deref()))
+        })
+        .ok();
     }
     fn prune(&mut self, registry: &Registry) {
         self.secrets.retain(|id, _| {
@@ -251,6 +309,11 @@ fn form(ui: &mut Ui, e: &mut Editor) -> bool {
                 e.draft = Target {
                     name: (*name).into(),
                     root: (*root).into(),
+                    protocol: if *name == "Anthropic" {
+                        Protocol::Messages
+                    } else {
+                        Protocol::Compatible
+                    },
                     model: (*model).into(),
                     ..Target::default()
                 };
@@ -265,6 +328,19 @@ fn form(ui: &mut Ui, e: &mut Editor) -> bool {
         e.draft.credential = None;
         e.key.clear();
     }
+    ui.horizontal_wrapped(|ui| {
+        ui.radio_value(
+            &mut e.draft.protocol,
+            Protocol::Compatible,
+            "Chat Completions",
+        );
+        ui.radio_value(
+            &mut e.draft.protocol,
+            Protocol::Messages,
+            "Anthropic Messages",
+        );
+    });
+    ui.checkbox(&mut e.draft.stream, "Stream the answer");
     ui.label("Provider model ID");
     ui.text_edit_singleline(&mut e.draft.model);
     ui.horizontal_wrapped(|ui| {
@@ -325,6 +401,42 @@ impl Settings {
         settings.preview = true;
         settings.show(ui, registry);
     }
+    fn edit(&mut self, ui: &mut Ui) {
+        if let Some(editor) = &mut self.editor {
+            ui.set_max_width(ui.available_width().min(580.));
+            ui.spacing_mut().text_edit_width = ui.available_width().min(480.);
+            let old = editor.draft.root.clone();
+            let save = form(ui, editor);
+            if old != editor.draft.root {
+                self.choices.clear();
+            }
+            if !self.choices.is_empty() {
+                egui::ComboBox::from_id_salt("discovered")
+                    .selected_text("Available models")
+                    .show_ui(ui, |ui| {
+                        for id in &self.choices {
+                            ui.selectable_value(&mut editor.draft.model, id.clone(), id);
+                        }
+                    });
+            }
+            if save {
+                if !self.durable {
+                    editor.temporary = true;
+                }
+                self.save(ui.ctx());
+            } else if ui
+                .button("Test connection and list models")
+                .on_hover_text(
+                    "Send only credentials to GET /models. Inference permissions may differ.",
+                )
+                .clicked()
+            {
+                self.discover(ui.ctx());
+            } else if ui.button("Cancel").clicked() {
+                self.editor = None;
+            }
+        }
+    }
     fn show(&mut self, ui: &mut Ui, r: &mut Registry) -> bool {
         let mut dirty = false;
         crate::ui::kit::internal_page(ui, crate::shell::InternalPage::Ai, |ui| {
@@ -340,19 +452,17 @@ impl Settings {
             if !self.durable && !self.preview {
                 ui.label("History unavailable. Changes and credentials are session only.");
             }
-            if let Some(editor) = &mut self.editor {
-                ui.set_max_width(ui.available_width().min(580.));
-                ui.spacing_mut().text_edit_width = ui.available_width().min(480.);
-                if form(ui, editor) {
-                    if !self.durable {
-                        editor.temporary = true;
-                    }
-                    self.save(ui.ctx());
-                } else if ui.button("Cancel").clicked() {
-                    self.editor = None;
+            if self.discovery.is_some() {
+                if ui.button("Cancel model lookup").clicked() {
+                    self.discovery = None;
                 }
                 return;
             }
+            if self.editor.is_some() {
+                self.edit(ui);
+                return;
+            }
+            self.choices.clear();
             if ui.button("Add model").clicked() {
                 self.editor = Some(Editor::default());
                 self.notice.clear();

@@ -1,0 +1,485 @@
+//! Freeze the displayed source, prepare a reviewable prompt, then dispatch only on confirmation.
+use super::{
+    Context, Location, Range, State, Status, Worker,
+    models::Target,
+    provider::{self, Result},
+};
+use crate::{diff::DiffSide, ui::Center};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+
+const MAX: usize = 64 * 1024;
+const LARGE: &str = "Input exceeds 64 KiB. Select fewer lines or omit history.";
+const STALE: &str = "Source unavailable or changed. Reopen the file and select the lines again.";
+const TARGET: &str = "Model disabled, edited or removed. Select a model again.";
+
+#[derive(Clone)]
+pub(super) enum Source {
+    File(Arc<[String]>),
+    Diff(Arc<crate::diff::ParsedDiff>),
+}
+impl Source {
+    pub(super) fn capture(center: &Center, path: &str) -> Option<Self> {
+        match center {
+            Center::File {
+                lines,
+                path: p,
+                truncated: false,
+                ..
+            } if p == path => Some(Self::File(Arc::clone(lines))),
+            Center::Diff {
+                parsed, path: p, ..
+            } if p == path && !parsed.binary => Some(Self::Diff(Arc::clone(parsed))),
+            _ => None,
+        }
+    }
+    fn extract(
+        &self,
+        range: Option<&Range>,
+        side: DiffSide,
+        cancel: &AtomicBool,
+    ) -> Result<String> {
+        let base = side == DiffSide::Left;
+        match self {
+            Self::File(lines) if !base => select(lines.iter().map(String::as_str), range, cancel),
+            Self::File(_) => Err(STALE),
+            Self::Diff(diff) => {
+                if let Some(sources) = &diff.sources
+                    && let Some(blob) = if base { &sources.old } else { &sources.new }
+                {
+                    return select(blob.text.lines(), range, cancel);
+                }
+                let r = range.ok_or("Complete file unavailable. Select visible lines instead.")?;
+                let mut expected = r.start;
+                let mut out = String::new();
+                for line in &diff.lines {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err("Cancelled");
+                    }
+                    let n = if base { line.old_no } else { line.new_no };
+                    if n == Some(expected) {
+                        append(&mut out, &line.text, usize::from(expected != r.start))?;
+                        if expected == r.end {
+                            return Ok(out);
+                        }
+                        expected += 1;
+                    }
+                }
+                Err(STALE)
+            }
+        }
+    }
+}
+fn append(out: &mut String, line: &str, newline: usize) -> Result<()> {
+    if line.len() + out.len() + newline > MAX {
+        return Err(LARGE);
+    }
+    if line.contains(['\0', '�']) {
+        return Err(STALE);
+    }
+    if newline != 0 {
+        out.push('\n');
+    }
+    out.push_str(line);
+    Ok(())
+}
+fn select<'a>(
+    lines: impl Iterator<Item = &'a str>,
+    range: Option<&Range>,
+    cancel: &AtomicBool,
+) -> Result<String> {
+    let first = range.map_or(1, |r| r.start);
+    let mut out = String::new();
+    for (line, n) in lines.zip(1u32..) {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled");
+        }
+        if n >= first {
+            append(&mut out, line, usize::from(n != first))?;
+        }
+        if range.is_some_and(|r| n == r.end) {
+            return Ok(out);
+        }
+    }
+    if range.is_some() { Err(STALE) } else { Ok(out) }
+}
+
+struct Preview {
+    id: u64,
+    target: Target,
+    scope: String,
+    question: String,
+    history: Option<String>,
+    include: bool,
+    before: Option<Result<String>>,
+    after: Result<String>,
+    side: Option<DiffSide>,
+    old_path: String,
+}
+impl Preview {
+    fn prompt(&self) -> Result<String> {
+        if self.before.is_some() && self.side.is_none() {
+            return Err("Select which file to send.");
+        }
+        let source = if self.side == Some(DiffSide::Left) {
+            self.before.as_ref().ok_or(STALE)?
+        } else {
+            &self.after
+        };
+        let mut prompt = self.question.clone();
+        if self.include
+            && let Some(history) = &self.history
+        {
+            prompt.push_str("\n\nQuoted prior turn:\n");
+            prompt.push_str(history);
+        }
+        if !self.scope.is_empty() {
+            prompt.push_str("\n\nSource excerpt:\n");
+            prompt.push_str(source.as_ref().map_err(|e| *e)?);
+        }
+        if prompt.len() + provider::SYSTEM.len() > MAX {
+            return Err(LARGE);
+        }
+        Ok(prompt)
+    }
+    fn show(&mut self, ctx: &Context) -> Option<Result<String>> {
+        let mut action = None;
+        let modal=egui::Modal::new(egui::Id::unique(("confirm-ai",self.id))).show(ctx,|ui|{
+            ui.set_width(540.0_f32.min(ctx.content_rect().width()*0.85));
+            ui.heading("Send to model?");
+            if self.before.is_some(){
+                ui.horizontal(|ui|{
+                    ui.radio_value(&mut self.side,Some(DiffSide::Left),"Original file");
+                    ui.radio_value(&mut self.side,Some(DiffSide::Right),"Reviewed file");
+                });
+            }
+            if self.history.is_some(){ui.checkbox(&mut self.include,"Include previous completed turn");}
+            let prompt=self.prompt();
+            egui::ScrollArea::vertical().id_salt((self.id,self.side==Some(DiffSide::Left),self.include)).max_height(ctx.content_rect().height()*0.50).show(ui,|ui|{
+                ui.label(&self.target.root);
+                ui.strong(&self.target.model);
+                ui.label("Providers may retain or forward content and charge for usage. Questions and answers stay in local history.");
+                if self.side==Some(DiffSide::Left){ui.label(&self.old_path);}else if !self.scope.is_empty(){ui.label(&self.scope);}
+                match &prompt{
+                    Ok(text)=>{
+                        ui.label(format!("{} bytes of input",text.len()+provider::SYSTEM.len()));
+                        ui.weak(provider::SYSTEM);
+                        ui.separator();
+                        ui.monospace(text);
+                    }
+                    Err(reason)=>{ui.colored_label(ui.visuals().error_fg_color,*reason);}
+                }
+            });
+            ui.horizontal(|ui|{
+                if ui.button("Cancel").clicked(){action=Some(Err("Cancelled"));}
+                if ui.add_enabled(prompt.is_ok(),egui::Button::new("Send request")).clicked(){action=Some(prompt);}
+            });
+        });
+        if modal.should_close() {
+            return Some(Err("Cancelled"));
+        }
+        action
+    }
+}
+
+type Answer = Result<(String, Arc<crate::shell::markdown::Markdown>)>;
+struct Job {
+    id: u64,
+    target: usize,
+    delta: Arc<Mutex<String>>,
+    worker: Option<Worker<Answer>>,
+}
+#[derive(Default)]
+pub(super) struct Live {
+    pub(super) source: Option<Source>,
+    preparing: Option<Worker<Result<Preview>>>,
+    waiting: Option<u64>,
+    preview: Option<Preview>,
+    jobs: Vec<Job>,
+}
+impl Live {
+    pub(super) fn cancel(&mut self, id: u64) {
+        if self.waiting == Some(id) {
+            self.waiting = None;
+            self.preparing = None;
+            self.preview = None;
+        }
+        self.jobs.retain(|job| job.id != id);
+    }
+}
+
+impl State {
+    fn fail_live(&mut self, id: u64, reason: &str) {
+        if let Some(m) = self.book.message(id) {
+            m.error = reason.into();
+            m.partial.clear();
+        }
+        self.complete(id, None);
+    }
+    fn previous_turn(&mut self, model: usize, thread: Option<u64>) -> Option<String> {
+        let repo = self.document.as_ref().map(|d| d.repo.clone());
+        let mut history = None;
+        if let Some(chat) = self
+            .book
+            .sessions
+            .active
+            .map(|i| &mut self.book.sessions.chats[i])
+        {
+            if let Some(previous) = chat.messages.iter().rev().find(|m| {
+                m.status == Status::Complete
+                    && m.model == model
+                    && m.thread == thread
+                    && repo.as_ref().is_some_and(|r| !r.is_empty())
+                    && m.repo == repo
+            }) && previous.answer.len() + previous.question.len() < MAX
+            {
+                history = Some(format!(
+                    "User: {}\nAssistant: {}",
+                    previous.question, previous.answer
+                ));
+            }
+            if let Some(m) = chat.messages.last_mut() {
+                m.repo = repo;
+            }
+        }
+        history
+    }
+    pub(super) fn prepare_live(
+        &mut self,
+        ctx: &Context,
+        id: u64,
+        model: usize,
+        thread: Option<u64>,
+        question: String,
+    ) {
+        let Some(target) = self.book.models.find(model).cloned() else {
+            return self.fail_live(id, TARGET);
+        };
+        if self.live.waiting.is_some() || self.live.jobs.len() >= 2 {
+            return self.fail_live(id, "Finish or cancel another request first.");
+        }
+        let location = thread
+            .and_then(|key| self.book.notes.iter().find(|n| n.key == key))
+            .map(|n| n.location.clone());
+        if thread.is_some()
+            && !location.as_ref().is_some_and(|l| {
+                self.document
+                    .as_ref()
+                    .is_some_and(|d| d.matches(&l.document))
+            })
+        {
+            return self.fail_live(id, STALE);
+        }
+        let history = self.previous_turn(model, thread);
+        let source = self.live.source.clone();
+        match Worker::start("ai-preview", ctx.clone(), move |cancel| {
+            if question.len() > MAX {
+                return Err(LARGE);
+            }
+            let mut preview = Preview {
+                id,
+                target,
+                question,
+                history,
+                include: false,
+                scope: String::new(),
+                side: None,
+                old_path: String::new(),
+                before: None,
+                after: Ok(String::new()),
+            };
+            if let Some(location) = location {
+                let source = source.ok_or(STALE)?;
+                preview.scope = scope(&location);
+                if let Some(r) = &location.lines {
+                    if r.start == 0 || r.end < r.start {
+                        return Err(STALE);
+                    }
+                    preview.after = source.extract(
+                        Some(r),
+                        if r.base {
+                            DiffSide::Left
+                        } else {
+                            DiffSide::Right
+                        },
+                        cancel,
+                    );
+                } else {
+                    if matches!(source, Source::Diff(_))
+                        && location
+                            .document
+                            .view
+                            .pull
+                            .as_ref()
+                            .is_none_or(|p| p.file.is_none())
+                    {
+                        preview.old_path = location
+                            .document
+                            .before_path
+                            .unwrap_or(location.document.view.path);
+                        preview.before = Some(source.extract(None, DiffSide::Left, cancel));
+                    }
+                    preview.after = source.extract(None, DiffSide::Right, cancel);
+                }
+            }
+            Ok(preview)
+        }) {
+            Ok(worker) => {
+                self.live.preparing = Some(worker);
+                self.live.waiting = Some(id);
+            }
+            Err(_) => self.fail_live(id, "Could not prepare question."),
+        }
+    }
+
+    fn dispatch(&mut self, ctx: &Context, preview: Preview, prompt: String) {
+        let Preview {
+            id, target, side, ..
+        } = preview;
+        if let Some(m) = self.book.message(id)
+            && let Some(side) = side
+        {
+            m.label.push_str(if side == DiffSide::Left {
+                " · Original file"
+            } else {
+                " · Reviewed file"
+            });
+        }
+        if self.book.models.find(target.id).is_none() {
+            return self.fail_live(id, TARGET);
+        }
+        let session = target
+            .credential
+            .as_ref()
+            .and_then(|id| self.settings.secrets.get(id))
+            .cloned();
+        let delta = Arc::new(Mutex::new(String::new()));
+        let sink = Arc::clone(&delta);
+        let wake = ctx.clone();
+        let model = target.id;
+        match Worker::start("ask-ai", ctx.clone(), move |cancel| {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled");
+            }
+            let key = target.key(session)?;
+            let text = provider::run(
+                cancel,
+                provider::send(&target, key.as_deref(), &prompt, |chunk| {
+                    if let Ok(mut buffer) = sink.lock() {
+                        buffer.push_str(chunk);
+                    }
+                    wake.request_repaint_after(std::time::Duration::from_millis(40));
+                }),
+            )?;
+            let body = super::render(&text, cancel);
+            Ok((text, body))
+        }) {
+            Ok(worker) => self.live.jobs.push(Job {
+                id,
+                target: model,
+                delta,
+                worker: Some(worker),
+            }),
+            Err(_) => self.fail_live(id, "Could not start request."),
+        }
+    }
+    pub(super) fn poll_live(&mut self) {
+        if let Some(result) = Worker::poll(&mut self.live.preparing) {
+            match result.unwrap_or(Err("Preview stopped.")) {
+                Ok(p) => self.live.preview = Some(p),
+                Err(reason) => {
+                    if let Some(id) = self.live.waiting.take() {
+                        self.fail_live(id, reason);
+                    }
+                }
+            }
+        }
+        for mut job in std::mem::take(&mut self.live.jobs) {
+            if self.book.models.find(job.target).is_none() {
+                self.cancel(job.id);
+                continue;
+            }
+            if let Some(m) = self.book.message(job.id)
+                && let Ok(mut delta) = job.delta.try_lock()
+            {
+                m.partial.push_str(&delta);
+                delta.clear();
+            }
+            if let Some(result) = Worker::poll(&mut job.worker) {
+                match result.unwrap_or(Err("Request stopped.")) {
+                    Ok(reply) => self.complete(job.id, Some(reply)),
+                    Err(reason) => self.fail_live(job.id, reason),
+                }
+            } else {
+                self.live.jobs.push(job);
+            }
+        }
+    }
+}
+fn scope(location: &Location) -> String {
+    if let Some(r) = &location.lines {
+        if r.base {
+            return format!(
+                "Original · {}:{}–{}",
+                location
+                    .document
+                    .before_path
+                    .as_ref()
+                    .unwrap_or(&location.document.view.path),
+                r.start,
+                r.end
+            );
+        }
+        return format!("Reviewed · {}", location.label());
+    }
+    location.label()
+}
+pub(in crate::ui) fn confirm(ctx: &Context) {
+    super::with(ctx, |s| {
+        let Some(preview) = &mut s.live.preview else {
+            return;
+        };
+        let Some(action) = preview.show(ctx) else {
+            return;
+        };
+        let Some(preview) = s.live.preview.take() else {
+            return;
+        };
+        s.live.waiting = None;
+        match action {
+            Ok(prompt) => s.dispatch(ctx, preview, prompt),
+            Err(_) => s.cancel(preview.id),
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, AtomicBool, DiffSide, Range, Source};
+    #[test]
+    fn deletion_request_does_not_read_the_new_side_or_missing_lines() {
+        let diff = Source::Diff(Arc::new(crate::diff::parse_unified(
+            "@@ -5,2 +5,2 @@\n-original\n+replacement\n same\n",
+        )));
+        let cancel = AtomicBool::new(false);
+        let mut range = Range {
+            start: 5,
+            end: 6,
+            base: true,
+        };
+        assert_eq!(
+            diff.extract(Some(&range), DiffSide::Left, &cancel).unwrap(),
+            "original\nsame"
+        );
+        assert_eq!(
+            diff.extract(Some(&range), DiffSide::Right, &cancel)
+                .unwrap(),
+            "replacement\nsame"
+        );
+        range.start = 4;
+        assert!(diff.extract(Some(&range), DiffSide::Left, &cancel).is_err());
+        assert!(diff.extract(None, DiffSide::Left, &cancel).is_err());
+    }
+}

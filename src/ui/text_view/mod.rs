@@ -517,7 +517,7 @@ fn paint_document(
     let original = session
         .and_then(before_path)
         .or_else(|| reviewed.map(|r| r.old_path.as_str()));
-    super::context::source_path(ui.ctx(), original);
+    super::context::source_path(ui.ctx(), original, center);
     if deletion_popup.is_none() || open_deletion.is_none() {
         code.deletion_selection = None;
         code.deletion_position = DeletionPosition::default();
