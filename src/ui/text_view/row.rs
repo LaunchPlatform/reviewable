@@ -1036,10 +1036,8 @@ pub(super) fn line_job(
         if start > cursor {
             job.append(&text[cursor..start], 0.0, format(fallback));
         }
-        let ink = match (kind, token.kind) {
-            (Some(LineKind::Added | LineKind::Removed), TokenKind::Comment) => {
-                diff_comment_color(shade)
-            }
+        let ink = match kind {
+            Some(LineKind::Added | LineKind::Removed) => diff_token_color(token.kind, shade),
             _ => token_color(token.kind, shade),
         };
         job.append(&text[start..end], 0.0, format(ink));
@@ -1507,11 +1505,18 @@ pub(super) fn paint_edits(
     }
 }
 
-// The subdued comment ink for plain code loses contrast on the stronger fills.
-pub(in crate::ui) fn diff_comment_color(shade: crate::ui::appearance::Shade) -> egui::Color32 {
-    match shade {
-        crate::ui::appearance::Shade::Dark => egui::Color32::from_rgb(196, 207, 217),
-        crate::ui::appearance::Shade::Light => egui::Color32::from_rgb(77, 86, 98),
+// Keep each syntax hue legible on both the row and the stronger edit fill.
+pub(in crate::ui) fn diff_token_color(
+    kind: TokenKind,
+    shade: crate::ui::appearance::Shade,
+) -> egui::Color32 {
+    use crate::ui::appearance::Shade;
+    let ink = token_color(kind, shade);
+    match (shade, kind) {
+        (Shade::Dark, TokenKind::Comment) => egui::Color32::from_rgb(196, 207, 217),
+        (Shade::Dark, _) => ink.lerp_to_gamma(egui::Color32::WHITE, 0.25),
+        (Shade::Light, TokenKind::Comment) => egui::Color32::from_rgb(69, 77, 89),
+        (Shade::Light, _) => ink.lerp_to_gamma(egui::Color32::BLACK, 0.28),
     }
 }
 
@@ -1521,10 +1526,10 @@ pub(in crate::ui) fn edit_color(
 ) -> egui::Color32 {
     use crate::ui::appearance::Shade;
     match (kind, shade) {
-        (LineKind::Added, Shade::Light) => egui::Color32::from_rgb(169, 233, 183),
-        (LineKind::Removed, Shade::Light) => egui::Color32::from_rgb(255, 191, 187),
-        (LineKind::Added, Shade::Dark) => egui::Color32::from_rgb(23, 97, 57),
-        (LineKind::Removed, Shade::Dark) => egui::Color32::from_rgb(134, 45, 54),
+        (LineKind::Added, Shade::Light) => egui::Color32::from_rgb(125, 217, 155),
+        (LineKind::Removed, Shade::Light) => egui::Color32::from_rgb(255, 174, 170),
+        (LineKind::Added, Shade::Dark) => egui::Color32::from_rgb(8, 90, 50),
+        (LineKind::Removed, Shade::Dark) => egui::Color32::from_rgb(139, 41, 53),
         _ => egui::Color32::TRANSPARENT,
     }
 }
@@ -1542,11 +1547,11 @@ pub(in crate::ui) fn line_colors(
 fn dark_line_colors(kind: Option<LineKind>) -> (egui::Color32, egui::Color32) {
     match kind {
         Some(LineKind::Added) => (
-            egui::Color32::from_rgb(22, 72, 44),
+            egui::Color32::from_rgb(13, 45, 32),
             egui::Color32::from_rgb(206, 242, 214),
         ),
         Some(LineKind::Removed) => (
-            egui::Color32::from_rgb(92, 34, 40),
+            egui::Color32::from_rgb(59, 23, 31),
             egui::Color32::from_rgb(255, 206, 206),
         ),
         Some(LineKind::Hunk) => (
@@ -1560,11 +1565,11 @@ fn dark_line_colors(kind: Option<LineKind>) -> (egui::Color32, egui::Color32) {
 fn light_line_colors(kind: Option<LineKind>) -> (egui::Color32, egui::Color32) {
     match kind {
         Some(LineKind::Added) => (
-            egui::Color32::from_rgb(220, 248, 228),
+            egui::Color32::from_rgb(234, 251, 239),
             egui::Color32::from_rgb(20, 72, 40),
         ),
         Some(LineKind::Removed) => (
-            egui::Color32::from_rgb(255, 232, 230),
+            egui::Color32::from_rgb(255, 242, 241),
             egui::Color32::from_rgb(122, 32, 40),
         ),
         Some(LineKind::Hunk) => (
