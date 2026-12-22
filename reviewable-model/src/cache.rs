@@ -19,8 +19,8 @@ use crate::tree::TreeModel;
 
 /// On-disk cache format generation embedded in cache paths.
 ///
-/// `v14` excludes ordinary parameters from implicit impl receiver resolution.
-pub const FORMAT_VERSION: &str = "v14";
+/// `v15` recognizes calls inside Rust expression macros.
+pub const FORMAT_VERSION: &str = "v15";
 
 /// Disk-backed cache storing archived [`PackedFile`] and [`TreeModel`] payloads.
 #[derive(Debug)]

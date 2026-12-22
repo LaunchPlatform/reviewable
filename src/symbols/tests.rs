@@ -4294,3 +4294,30 @@ fn caller() { use {::std::mem}; mem::drop(1u8); }",
         "drop",
     );
 }
+
+#[test]
+fn assertion_only_tests_reach_the_same_helper_as_direct_calls() {
+    let temp = temp_dir();
+    fs::write(
+        temp.join("list.rs"),
+        "
+fn click() -> bool { true }
+#[test] fn menu() { assert_eq!(click(), true); }
+#[test] fn direct() { click(); }
+fn quoted() { stringify!(click()); }
+",
+    )
+    .unwrap();
+    let index = index_repo(&temp);
+    let click = symbol(&index, "click", "list.rs");
+    let path = index.call_path_for(&click.address);
+    assert_eq!(path.chains.len(), 2);
+    for name in ["menu", "direct"] {
+        let caller = symbol(&index, name, "list.rs");
+        assert!(
+            path.chains
+                .iter()
+                .any(|chain| chain_has(chain, caller) && chain_ends(chain, click))
+        );
+    }
+}

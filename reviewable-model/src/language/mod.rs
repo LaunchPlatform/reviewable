@@ -318,6 +318,12 @@ pub trait Language: Send + Sync {
     fn function_value<'a>(&self, _node: Node<'a>) -> Option<Vec<Node<'a>>> {
         None
     }
+
+    /// Return a parseable expression list and the first unconsumed child index.
+    /// Argument bytes must retain their offsets relative to the opening delimiter.
+    fn macro_expressions(&self, _node: Node<'_>, _src: &str) -> Option<(String, u32)> {
+        None
+    }
 }
 
 pub(crate) use syntax::collapse;
