@@ -82,6 +82,17 @@ fn cursor_story(keys: &[NavKey]) -> Box<dyn StoryState> {
 
 const GROUP: &str = "Navigation map";
 
+fn visual_text_story() -> Box<dyn StoryState> {
+    cursor_story(&[
+        NavKey::L,
+        NavKey::Tab,
+        NavKey::Word,
+        NavKey::V,
+        NavKey::J,
+        NavKey::Word,
+    ])
+}
+
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
@@ -109,16 +120,7 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             group: GROUP,
             name: "Visual text selection",
-            make: || {
-                cursor_story(&[
-                    NavKey::L,
-                    NavKey::Tab,
-                    NavKey::Word,
-                    NavKey::V,
-                    NavKey::J,
-                    NavKey::Word,
-                ])
-            },
+            make: visual_text_story,
         },
         Story {
             group: GROUP,
@@ -463,14 +465,9 @@ fn paint_sample(ui: &egui::Ui, rect: egui::Rect, nav: &NavState, hunk: usize) {
     }
 }
 
-impl StoryState for Fixture {
-    fn ui(&mut self, ui: &mut egui::Ui) {
-        let now = ui.ctx().input(|input| input.time);
-        if !self.initialized {
-            self.nav.reveal_at(now);
-            self.initialized = true;
-        }
-        ui.label("Press H / J / K / L / gg / G / Ctrl+B / Ctrl+F / Ctrl+U / Ctrl+D / Tab / V / Enter / Esc or click buttons below. On a hunk, line, or selection, click Comment or Ask AI beside J, or press C or A.");
+impl Fixture {
+    fn controls(&mut self, ui: &mut egui::Ui, now: f64) {
+        ui.label("Use the keys below or click a button. On a line, Tab switches to free-form navigation. V selects text, C comments, and A asks AI.");
         ui.horizontal_wrapped(|ui| {
             for key in [
                 NavKey::H,
@@ -505,7 +502,17 @@ impl StoryState for Fixture {
             Some(StoryNavInput::G) => self.apply_g(now),
             None => {}
         }
+    }
+}
 
+impl StoryState for Fixture {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        let now = ui.ctx().input(|input| input.time);
+        if !self.initialized {
+            self.nav.reveal_at(now);
+            self.initialized = true;
+        }
+        self.controls(ui, now);
         let width = ui.available_width().max(320.0);
         let (stage_rect, _) =
             ui.allocate_exact_size(egui::vec2(width, 480.0), egui::Sense::hover());
