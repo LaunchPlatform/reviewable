@@ -568,7 +568,7 @@ fn tab_focuses_reply_before_the_other_annotation_actions() {
 }
 
 #[test]
-fn retry_preserves_the_chat_draft_and_requires_fresh_consent() {
+fn retry_preserves_the_chat_draft_and_original_model() {
     let mut state = State::default();
     state.book.models.insert(
         super::models::Target {
@@ -607,12 +607,112 @@ fn retry_preserves_the_chat_draft_and_requires_fresh_consent() {
     let attempt = chat.messages[1].id;
     state.retry(&ctx, first);
     assert_eq!(state.book.sessions.chats[0].messages.len(), 2);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while !state.live.awaiting_confirmation(attempt) && std::time::Instant::now() < deadline {
-        state.poll_live();
-        std::thread::yield_now();
-    }
-    assert!(state.live.awaiting_confirmation(attempt));
     state.cancel(attempt);
-    assert!(!state.live.awaiting_confirmation(attempt));
+    assert_eq!(
+        state.book.message(attempt).unwrap().status,
+        Status::Cancelled
+    );
+}
+
+#[test]
+fn configured_model_sends_on_first_submit_without_a_second_click() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let root = format!("http://{}/v1", listener.local_addr().unwrap());
+    let ctx = egui::Context::default();
+    super::with(&ctx, |s| {
+        let target = super::models::Target {
+            name: "Local".into(),
+            model: "fixture".into(),
+            root,
+            ..super::models::Target::default()
+        };
+        s.book.models.insert(target, None);
+        let model = s.book.models.items[0].id;
+        s.send(&ctx, None, question(model), super::live::Intent::Submit);
+    });
+    expect_question(&ctx, &listener);
+    super::with(&ctx, |s| {
+        let id = s.book.sessions.chats[0].messages[0].id;
+        s.cancel(id);
+        s.retry(&ctx, id);
+    });
+    expect_question(&ctx, &listener);
+}
+
+fn expect_question(ctx: &egui::Context, listener: &std::net::TcpListener) {
+    use std::io::Read;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let mut socket = loop {
+        super::with(ctx, State::poll_live);
+        ctx.run_ui(egui::RawInput::default(), |_| {
+            super::live::finish_request(ctx);
+        })
+        .textures_delta
+        .clear();
+        if let Ok((socket, _)) = listener.accept() {
+            break socket;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Submit never reached the local model"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    socket
+        .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+        .unwrap();
+    let mut request = Vec::new();
+    let mut bytes = [0; 1024];
+    while !request.windows(4).any(|w| w == b"why?") {
+        let n = socket.read(&mut bytes).unwrap();
+        assert_ne!(n, 0);
+        request.extend_from_slice(&bytes[..n]);
+    }
+    assert!(request.starts_with(b"POST /v1/chat/completions "));
+}
+
+#[test]
+fn explicit_preview_and_whole_diff_wait_for_input() {
+    use super::live::{Intent, Source};
+    for intent in [Intent::Preview, Intent::Submit] {
+        let ctx = egui::Context::default();
+        let id = super::with(&ctx, |s| {
+            s.book.models.insert(
+                super::models::Target {
+                    name: "Local".into(),
+                    model: "fixture".into(),
+                    root: "http://127.0.0.1:1/v1".into(),
+                    ..super::models::Target::default()
+                },
+                None,
+            );
+            let model = s.book.models.items[0].id;
+            if intent == Intent::Submit {
+                s.document = Some(document());
+                s.live.source = Some(Source::Diff(std::sync::Arc::new(
+                    crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new\n"),
+                )));
+                s.whole();
+            }
+            s.send(&ctx, s.focus, question(model), intent);
+            s.book.sessions.chats[0].messages[0].id
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !super::with(&ctx, |s| s.live.has_preview(id)) && std::time::Instant::now() < deadline
+        {
+            super::with(&ctx, State::poll_live);
+            std::thread::yield_now();
+        }
+        ctx.run_ui(egui::RawInput::default(), |_| {
+            super::live::finish_request(&ctx);
+        })
+        .textures_delta
+        .clear();
+        super::with(&ctx, |s| {
+            assert!(s.live.has_preview(id));
+            s.cancel(id);
+            assert!(!s.live.has_preview(id));
+        });
+    }
 }

@@ -637,7 +637,7 @@ impl Conversation {
                 .iter()
                 .position(|name| *name == self.model)
                 .unwrap_or_default();
-            let send = crate::ui::context::actions(ui, &mut selected, ready);
+            let send = crate::ui::context::actions(ui, &mut selected, ready).is_some();
             self.model = MODELS[selected];
             send
         })

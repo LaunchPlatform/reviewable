@@ -300,7 +300,7 @@ impl Settings {
                     registry.insert(model, editor.original);
                     self.prune(registry);
                 }
-                self.notice = "Model added. Select it beside Submit.".into();
+                self.notice = "Model saved. Select it in Ask AI.".into();
                 true
             }
             Err(reason) => {
@@ -504,7 +504,18 @@ fn form(ui: &mut Ui, e: &mut Editor) -> bool {
 impl Settings {
     #[cfg(feature = "storybook")]
     pub(in crate::ui) fn example(ui: &mut Ui, registry: &mut Registry, settings: &mut Self) {
-        settings.preview = true;
+        if !settings.preview {
+            registry.insert(
+                Target {
+                    name: "Local".into(),
+                    model: "example".into(),
+                    root: "http://127.0.0.1:11434/v1".into(),
+                    ..Target::default()
+                },
+                None,
+            );
+            settings.preview = true;
+        }
         settings.show(ui, registry);
     }
     fn edit(&mut self, ui: &mut Ui) {
@@ -571,7 +582,7 @@ impl Settings {
     fn show(&mut self, ui: &mut Ui, r: &mut Registry) -> bool {
         let mut dirty = false;
         crate::ui::kit::internal_page(ui, crate::shell::InternalPage::Ai, |ui| {
-            ui.label("Choose a model beside Submit. A loopback server can forward requests to other providers. Hosted APIs may charge for usage.");
+            ui.label("Send shares your question and attached code with the selected model. Use Preview to inspect a request first. A loopback server can forward requests to other providers. Hosted APIs may charge for usage.");
             ui.add_space(12.);
             if !self.preview
                 && (self.notice.contains("OpenRouter")

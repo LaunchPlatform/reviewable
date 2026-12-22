@@ -300,7 +300,7 @@ struct State {
     store: Option<history::Store>,
 }
 impl State {
-    fn send(&mut self, ctx: &Context, thread: Option<u64>, input: Input) {
+    fn send(&mut self, ctx: &Context, thread: Option<u64>, input: Input, intent: live::Intent) {
         let model = input.model;
         let q = input.draft.clone();
         let id = self.book.submit(thread, input);
@@ -308,7 +308,7 @@ impl State {
         self.dirty = true;
         self.reveal_chat = Some(id);
         if model >= MODELS.len() {
-            self.prepare_live(ctx, id, model, thread, q);
+            self.prepare_live(ctx, id, model, thread, q, intent);
             return;
         }
         let job = Worker::start("simulated-answer", ctx.clone(), move |cancel| {
@@ -462,7 +462,7 @@ impl super::ReviewApp {
         });
     }
     pub(super) fn finish_context(&mut self, ctx: &Context) {
-        live::confirm(ctx);
+        live::finish_request(ctx);
         let (open, jump) = with(ctx, |s| (std::mem::take(&mut s.open), s.jump.take()));
         if open {
             self.context_ui.open = true;

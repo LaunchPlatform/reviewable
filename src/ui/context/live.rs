@@ -1,4 +1,4 @@
-//! Freeze the displayed source, prepare a reviewable prompt, then dispatch only on confirmation.
+//! Freeze the displayed source and send it directly or show an optional preview.
 use super::{
     Context, Location, Range, State, Status, Worker,
     models::Target,
@@ -106,7 +106,14 @@ fn select<'a>(
     if range.is_some() { Err(STALE) } else { Ok(out) }
 }
 
+#[derive(PartialEq, Eq)]
+pub(in crate::ui) enum Intent {
+    Submit,
+    Preview,
+}
+
 struct Preview {
+    intent: Intent,
     id: u64,
     target: Target,
     scope: String,
@@ -144,11 +151,36 @@ impl Preview {
         }
         Ok(prompt)
     }
+    fn choose_side(&mut self, ctx: &Context) -> Option<Result<String>> {
+        let mut choice = None;
+        let modal = egui::Modal::new(egui::Id::unique(("ai-side", self.id))).show(ctx, |ui| {
+            ui.set_max_width(500.0_f32.min(ctx.content_rect().width() * 0.85));
+            ui.heading("Which file should the model see?");
+            ui.label(self.target.description());
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Send original").clicked() {
+                    choice = Some(DiffSide::Left);
+                }
+                if ui.button("Send reviewed").clicked() {
+                    choice = Some(DiffSide::Right);
+                }
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+            });
+        });
+        if modal.should_close() {
+            return Some(Err("Cancelled"));
+        }
+        self.side = Some(choice?);
+        Some(self.prompt())
+    }
+
     fn show(&mut self, ctx: &Context) -> Option<Result<String>> {
         let mut action = None;
-        let modal=egui::Modal::new(egui::Id::unique(("confirm-ai",self.id))).show(ctx,|ui|{
+        let modal=egui::Modal::new(egui::Id::unique(("preview-ai",self.id))).show(ctx,|ui|{
             ui.set_width(540.0_f32.min(ctx.content_rect().width()*0.85));
-            ui.heading("Send to model?");
+            ui.heading("Request preview");
             if self.before.is_some(){
                 ui.horizontal(|ui|{
                     ui.radio_value(&mut self.side,Some(DiffSide::Left),"Original file");
@@ -204,7 +236,7 @@ pub(super) struct Live {
 }
 impl Live {
     #[cfg(test)]
-    pub(super) fn awaiting_confirmation(&self, id: u64) -> bool {
+    pub(super) fn has_preview(&self, id: u64) -> bool {
         self.preview.as_ref().is_some_and(|p| p.id == id) && self.jobs.is_empty()
     }
     pub(super) fn cancel(&mut self, id: u64) {
@@ -278,7 +310,7 @@ impl State {
         // Keep unsent work intact even when retrying from another tab.
         let selected = self.book.sessions.chats[chat].input.model;
         self.book.sessions.select(super::Tab::Chat(chat));
-        self.send(ctx, thread, input);
+        self.send(ctx, thread, input, Intent::Submit);
         self.book.sessions.chats[chat].input.model = selected;
     }
     fn fail_live(&mut self, id: u64, reason: &str) {
@@ -323,6 +355,7 @@ impl State {
         model: usize,
         thread: Option<u64>,
         question: String,
+        intent: Intent,
     ) {
         let Some(target) = self.book.models.find(model).cloned() else {
             return self.fail_live(id, TARGET);
@@ -349,6 +382,7 @@ impl State {
                 return Err(LARGE);
             }
             let mut preview = Preview {
+                intent,
                 id,
                 target,
                 question,
@@ -434,6 +468,9 @@ impl State {
                 return Err("Cancelled");
             }
             let key = target.key(session)?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled");
+            }
             let text = provider::run(
                 cancel,
                 provider::send(&target, key.as_deref(), &prompt, |chunk| {
@@ -506,12 +543,21 @@ fn scope(location: &Location) -> String {
     }
     location.label()
 }
-pub(in crate::ui) fn confirm(ctx: &Context) {
+pub(in crate::ui) fn finish_request(ctx: &Context) {
     super::with(ctx, |s| {
         let Some(preview) = &mut s.live.preview else {
             return;
         };
-        let Some(action) = preview.show(ctx) else {
+        let result = if s.book.models.find(preview.target.id).is_none() {
+            Some(Err(TARGET))
+        } else {
+            match preview.intent {
+                Intent::Preview => preview.show(ctx),
+                Intent::Submit if preview.before.is_some() => preview.choose_side(ctx),
+                Intent::Submit => Some(preview.prompt()),
+            }
+        };
+        let Some(action) = result else {
             return;
         };
         let Some(preview) = s.live.preview.take() else {
@@ -520,7 +566,8 @@ pub(in crate::ui) fn confirm(ctx: &Context) {
         s.live.waiting = None;
         match action {
             Ok(prompt) => s.dispatch(ctx, preview, prompt),
-            Err(_) => s.cancel(preview.id),
+            Err("Cancelled") => s.cancel(preview.id),
+            Err(reason) => s.fail_live(preview.id, reason),
         }
     });
 }
