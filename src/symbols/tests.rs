@@ -4300,12 +4300,12 @@ fn assertion_only_tests_reach_the_same_helper_as_direct_calls() {
     let temp = temp_dir();
     fs::write(
         temp.join("list.rs"),
-        r#"
+        "
 fn click() -> bool { true }
 #[test] fn menu() { assert_eq!(click(), true); }
 #[test] fn direct() { click(); }
 fn quoted() { stringify!(click()); }
-"#,
+",
     )
     .unwrap();
     let index = index_repo(&temp);
