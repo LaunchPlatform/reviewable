@@ -469,7 +469,7 @@ impl State {
     }
 
     pub(super) fn has_review_context(&self) -> bool {
-        self.review_document().is_some() || self.viewer.borrow().has_references()
+        self.review_document().is_some() || self.viewer.borrow().has_project_inspection()
     }
 
     pub(super) fn take_context_request(&self) -> bool {
@@ -481,9 +481,9 @@ impl State {
         ui: &mut egui::Ui,
         state: &mut super::context::panel::ContextUiState,
     ) {
-        self.viewer
-            .borrow_mut()
-            .show_context(ui, self.review_document(), state);
+        let mut viewer = self.viewer.borrow_mut();
+        viewer.project = self.project_index();
+        viewer.show_context(ui, self.review_document(), state);
     }
 
     fn predict_file(&mut self, i: usize, ctx: &egui::Context) {

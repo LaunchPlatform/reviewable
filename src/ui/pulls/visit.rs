@@ -212,9 +212,9 @@ impl State {
         };
         let continuing = (same_review || local) && self.pending_review.is_none();
         // Switching files resets the patch viewer. Only the current side has
-        // project-wide references that can follow a jump into another file.
-        let references = if continuing && same_review && self.same_comparison(view) {
-            self.viewer.get_mut().take_jump_references(view)
+        // project-wide inspections that can follow a jump into another file.
+        let inspection = if continuing && same_review && self.same_comparison(view) {
+            self.viewer.get_mut().take_jump_context(view)
         } else {
             None
         };
@@ -270,8 +270,8 @@ impl State {
             self.visit.pending = Some(view.clone());
             self.restore_file();
         }
-        if let Some(list) = references {
-            self.viewer.get_mut().inspection_mut().current_refs = Some(list);
+        if let Some((panes, edge)) = inspection {
+            self.viewer.get_mut().restore_jump_context(panes, edge);
         }
     }
 

@@ -108,6 +108,7 @@ pub(in crate::ui) struct PatchState {
 }
 
 impl PatchState {
+    #[cfg(test)]
     pub(in crate::ui) fn inspection_mut(&mut self) -> &mut panel::ContextPanes {
         &mut self.panes
     }
@@ -399,7 +400,14 @@ impl PatchState {
         if let Some(start) = self.complete.take() {
             crate::timing::record("no-rows", start);
         }
-        self.clear_document();
+        if self.document.is_none() && self.has_project_inspection() {
+            // The jump already reset the old document. There are no rows to
+            // reveal, but the PR index can still navigate to other files.
+            self.initial_line = None;
+            self.initial_pane = None;
+        } else {
+            self.clear_document();
+        }
         if self.chrome != super::CenterChrome::Code {
             ui.horizontal(|ui| {
                 crate::ui::context::widgets::title(
@@ -724,14 +732,14 @@ impl PatchState {
         state: &mut panel::ContextUiState,
     ) {
         let (path, diff) = match center {
-            Some(Center::Diff { path, parsed, .. }) => (
+            Some(Center::Diff { path, parsed, .. }) if !parsed.lines.is_empty() => (
                 path.as_str(),
                 (self.chrome != CenterChrome::ReviewFile)
                     .then_some((path.as_str(), parsed.lines.as_slice())),
             ),
-            // During loading there is no local scroll target. Route all
+            // Loading and empty diffs have no local scroll target. Route all
             // clicks through the same cross-file navigation as the first.
-            _ if self.has_references() => ("", None),
+            _ if self.has_project_inspection() => ("", None),
             _ => return,
         };
         let props = panel::ContextProps {
@@ -752,7 +760,7 @@ impl PatchState {
             .map(crate::shell::symbol_name_from_node)
             .map(str::to_owned);
         for event in report.events {
-            if self.follow_link(&event, state, path) {
+            if self.follow_link(&event, report.tab, state, path) {
                 ui.ctx().request_repaint();
                 continue;
             }
@@ -798,9 +806,10 @@ impl PatchState {
         parsed: &Arc<crate::diff::ParsedDiff>,
     ) {
         if self.document != Some(id) {
-            // A fresh viewer may already hold the list that led to this document.
+            // A fresh viewer may already hold the inspection that led to this document.
             if self.document.is_some() {
                 self.panes = panel::ContextPanes::default();
+                self.interactions = inspection::Interactions::default();
             }
             self.park_review();
             self.gutter = None;
@@ -810,7 +819,6 @@ impl PatchState {
             self.colors = None;
             self.reviewed = Reviewed::default();
             self.code.type_hover = None;
-            self.interactions = inspection::Interactions::default();
             self.jump = None;
             self.pulse = None;
             self.job = None;
@@ -1552,7 +1560,12 @@ fn pr_reference_selects_the_exact_occurrence_in_the_before_pane() {
         start: 15,
         end: 17,
     };
-    assert!(viewer.follow_link(&event, &mut panel::ContextUiState::default(), "lib.rs"));
+    assert!(viewer.follow_link(
+        &event,
+        crate::ui::context::widgets::Tab::References,
+        &mut panel::ContextUiState::default(),
+        "lib.rs"
+    ));
     egui::Context::default()
         .run_ui(egui::RawInput::default(), |ui| {
             viewer.show(ui, &center, None, None, ("abc", "def"), &|_| None);
@@ -1687,7 +1700,12 @@ fn review_file_preserves_split_preference_and_routes_external_references() {
         start: 3,
         end: 7,
     };
-    assert!(viewer.follow_link(&event, &mut panel::ContextUiState::default(), "main.rs"));
+    assert!(viewer.follow_link(
+        &event,
+        crate::ui::context::widgets::Tab::References,
+        &mut panel::ContextUiState::default(),
+        "main.rs"
+    ));
     assert_eq!(viewer.destination.as_ref().unwrap().path, "other.rs");
     viewer.diff_mode();
     assert_eq!(viewer.mode(), DiffMode::Split);
