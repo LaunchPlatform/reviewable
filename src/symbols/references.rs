@@ -92,6 +92,8 @@ pub(crate) struct ReferenceSite {
     /// Function that contains the use. Empty at file scope.
     pub(crate) enclosing: String,
     pub(crate) preview: String,
+    /// Character column of this use within the trimmed, possibly elided preview.
+    pub(crate) preview_start: usize,
     /// Syntax colors for [`Self::preview`], byte offsets into that string.
     /// Empty when the file has no highlight query.
     pub(crate) colors: Vec<TokenSpan>,
@@ -376,6 +378,7 @@ impl SymbolIndex {
         let rel_start = site.start.saturating_sub(line_at);
         let rel_end = site.end.saturating_sub(line_at);
         let (start, end) = char_columns(source_line, rel_start, rel_end);
+        let body = preview_body(source_line, crate::idx(rel_start));
         Some(ReferenceSite {
             path: file.path.clone(),
             line,
@@ -393,7 +396,8 @@ impl SymbolIndex {
                 ReferenceAccess::from_kind(site.ref_kind)
             },
             enclosing: self.enclosing_name(file_index, site.origin),
-            preview: preview_line(source_line),
+            preview_start: body.start,
+            preview: body.text,
             colors: record.colors.clone(),
         })
     }
@@ -661,33 +665,49 @@ fn floor_boundary(line: &str, byte: u32) -> usize {
     at
 }
 
-fn preview_line(line: &str) -> String {
-    preview_body(line).text
-}
-
 struct PreviewBody {
     text: String,
-    /// Bytes of `text` before a trailing ellipsis.
-    body_len: usize,
-    /// Bytes trimmed from the start of the source line.
-    lead: usize,
+    start: usize,
+    /// Original byte interval represented by the preview, excluding ellipses.
+    range: std::ops::Range<usize>,
+    prefix_bytes: usize,
 }
 
-fn preview_body(line: &str) -> PreviewBody {
+/// Use the same source window for syntax spans at index time and text at display time.
+fn preview_body(line: &str, at: usize) -> PreviewBody {
+    const LIMIT: usize = 120;
     let trimmed = line.trim();
-    let lead = line.find(trimmed).unwrap_or(0);
+    let indent = line.len() - line.trim_start().len();
+    let at = trimmed.floor_char_boundary(at.saturating_sub(indent));
+    let lead = if trimmed.chars().nth(LIMIT).is_some() {
+        trimmed[..at]
+            .char_indices()
+            .rev()
+            .nth(LIMIT / 2 - 1)
+            .map_or(0, |(i, _)| i)
+    } else {
+        0
+    };
+    let tail = &trimmed[lead..];
+    let len = tail
+        .char_indices()
+        .nth(LIMIT)
+        .map_or(tail.len(), |(i, _)| i);
     let mut text = String::new();
-    for ch in trimmed.chars().take(120) {
-        text.push(ch);
+    if lead > 0 {
+        text.push('…');
     }
-    let body_len = text.len();
-    if trimmed.chars().nth(120).is_some() {
+    let prefix_bytes = text.len();
+    let start = usize::from(lead > 0) + trimmed[lead..at].chars().count();
+    text.push_str(&tail[..len]);
+    if len < tail.len() {
         text.push('…');
     }
     PreviewBody {
         text,
-        body_len,
-        lead,
+        start,
+        range: indent + lead..indent + lead + len,
+        prefix_bytes,
     }
 }
 
@@ -712,7 +732,7 @@ fn site_colors(
         line_end -= 1;
     }
     let source_line = file.source[line_at..line_end].trim_end_matches(['\r', '\n']);
-    let body = preview_body(source_line);
+    let body = preview_body(source_line, crate::idx(byte).saturating_sub(line_at));
     let Some(tokens) = usize::try_from(line.saturating_sub(1))
         .ok()
         .and_then(|index| painted.lines.get(index))
@@ -723,14 +743,13 @@ fn site_colors(
     for token in tokens {
         let start = crate::idx(token.start);
         let end = crate::idx(token.end);
-        if end <= body.lead {
-            continue;
-        }
-        let start = start.saturating_sub(body.lead);
-        let end = end.saturating_sub(body.lead).min(body.body_len);
+        let start = start.max(body.range.start);
+        let end = end.min(body.range.end);
         if end <= start {
             continue;
         }
+        let start = start - body.range.start + body.prefix_bytes;
+        let end = end - body.range.start + body.prefix_bytes;
         let Ok(start) = u32::try_from(start) else {
             continue;
         };
