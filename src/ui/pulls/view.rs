@@ -1385,7 +1385,7 @@ fn overview(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Ev
     if s.images.blocked(d) {
         card(ui).inner_margin(12).show(ui, |ui| {
             ui.strong("External images blocked");
-            ui.weak(d.external_hosts());
+            ui.weak(d.external_hosts(&s.images));
             ui.label("Image hosts can see your IP address and when you view this PR. This includes images in comments.");
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Allow for this PR").on_hover_text("Until you leave this PR").clicked() {

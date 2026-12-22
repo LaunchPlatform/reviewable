@@ -256,25 +256,7 @@ impl DiffMode {
             Self::Unified => ("rectangle", "Unified"),
             Self::Split => ("columns", "Split"),
         };
-        let mut atoms = egui::Atoms::new(label);
-        if let Some((glyph, font)) = super::kit::phosphor_icon(icon)
-            && ui.fonts(|fonts| fonts.definitions().families.contains_key(&font.family))
-        {
-            // Text atoms would include the private-use glyph in the accessible name.
-            atoms.push_left(egui::Atom::paint(
-                egui::Vec2::splat(font.size),
-                move |ui, args| {
-                    ui.painter().text(
-                        args.rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        glyph,
-                        font.clone(),
-                        args.fallback_text_color,
-                    );
-                },
-            ));
-        }
-        atoms
+        super::context::widgets::mode_label(ui, icon, label)
     }
 }
 
@@ -283,6 +265,7 @@ fn paint_center_header(
     center: &Center,
     mode: &mut DiffMode,
     chrome: CenterChrome,
+    preview: Option<&mut bool>,
     change: Option<&crate::git::ChangedFile>,
 ) -> Option<super::context::widgets::ToolbarEvent> {
     let (path, diff, notice) = match center {
@@ -322,7 +305,7 @@ fn paint_center_header(
             .inner_margin(egui::Margin::symmetric(8, 4))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                super::context::widgets::toolbar(
+                super::context::widgets::document_toolbar(
                     ui,
                     &super::context::widgets::Title {
                         path,
@@ -330,6 +313,7 @@ fn paint_center_header(
                         change,
                     },
                     diff.then_some(mode),
+                    preview,
                 )
             })
             .inner
@@ -477,6 +461,36 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
     )
 }
 
+fn preview_header(
+    ui: &mut egui::Ui,
+    center: &Center,
+    mode: &mut DiffMode,
+    chrome: CenterChrome,
+    change: Option<&crate::git::ChangedFile>,
+    code: &mut CodeState,
+) -> bool {
+    let mut active = code.preview.active(center);
+    let toggle = super::pulls::file_preview::Preview::supported(center).then_some(&mut active);
+    if chrome != CenterChrome::Code
+        && let Some(super::context::widgets::ToolbarEvent::Ask) =
+            paint_center_header(ui, center, mode, chrome, toggle, change)
+    {
+        super::context::whole(ui.ctx());
+    }
+    if active != code.preview.active(center) {
+        code.preview.toggle(center);
+        ui.ctx().request_repaint();
+    }
+    if active && chrome != CenterChrome::Code {
+        code.viewport = None;
+        code.selection = None;
+        code.focused = false;
+        code.preview.show(ui);
+        return true;
+    }
+    false
+}
+
 // Both local and remote documents use the same editor and review controls.
 fn paint_document(
     ui: &mut egui::Ui,
@@ -517,11 +531,10 @@ fn paint_document(
     // left pane, or close it, while the scroll lands on the same row.
     let paint_mode = code.begin_layout(ui.ctx(), *view.mode);
     let reveal = code.split_reveal.shown();
-    if chrome != CenterChrome::Code
-        && let Some(super::context::widgets::ToolbarEvent::Ask) =
-            paint_center_header(ui, center, view.mode, chrome, change)
-    {
-        super::context::whole(ui.ctx());
+    if preview_header(ui, center, view.mode, chrome, change, code) {
+        *open_deletion = None;
+        *search = super::app::find_bar::DocumentFind::default();
+        return None;
     }
     reset_code_for_view(code, document_key(center, paint_mode), open_deletion);
     if let Center::File { path, .. } | Center::Diff { path, .. } = center {

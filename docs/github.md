@@ -102,13 +102,23 @@ The list shows up to 100 open PRs and 100 commits per PR. Merging removes the PR
 
 Reviewable keeps the active PR and up to six recently viewed PRs in memory. Reopening a PR refreshes its details in the background and reuses the patch when both base and head revisions match. Refreshing the PR list keeps the current rows, search and expanded commits visible while GitHub responds. For a slow refresh, use **×** in the list header to cancel. If the request fails, hover over **Refresh failed** for details and use the refresh button to retry. A successful refresh clears cached reviews and keeps the active comparison open when its author and revisions still match.
 
+## Markdown file previews
+
+Choose **Preview** beside **Unified** and **Split** to read the complete revised document. For a deletion, the preview shows the previous version. Return to a diff mode to review individual lines. In the Files view, choose **Source** to return.
+
+For GitHub projects, relative images resolve from the document directory at the selected commit. A leading slash starts at the repository root. The Files view uses the selected review revision for images. Private and unpushed images may be unavailable because downloads never use GitHub credentials. Raw HTML stays inactive.
+
+**Settings → Markdown resources** lists the HTTPS sites allowed to load images automatically across projects, including PR descriptions and discussions. The defaults cover GitHub media and the GitHub attachment path. Add or remove individual sites here. The `markdown_resources` array in `settings.json` accepts exact HTTPS origins such as `https://images.example.org`. An empty list disables automatic loading except for separately authorized PRs.
+
+A warning lists blocked sites before the preview contacts them. **Allow once** applies to the listed images for this preview. **Add to allowlist** saves the selected site across projects. **Open settings** lets you review or revoke access. Each preview considers the first 12 supported images and uses the same download limits as PRs.
+
 ## PR Markdown and images
 
 Descriptions and discussion comments support tables, task lists and strikethrough. Large tables fall back to plain text. Raw HTML stays inactive.
 
-Reviewable can fetch PNG and JPEG images over HTTPS from recognized GitHub media hosts. Other image hosts can see your IP address and when you read the PR. Reviewable lists them before connecting. **Allow for this PR** lasts until you leave the review. **Always allow** covers all PRs and commenters in that repository. Revoke it in **Settings → External PR images**. Author trust is separate.
+Reviewable can fetch PNG and JPEG images over HTTPS from allowed sites. Other image hosts can see your IP address and when you read the PR. Reviewable lists them before connecting. **Allow for this PR** lasts until you leave the review. **Always allow** covers all PRs and commenters in that repository. Revoke it in **Settings → External PR images**. Author trust is separate.
 
-The viewer considers the first 12 supported image URLs across the description and comments. Downloads use a separate client without GitHub credentials. External redirects, nonstandard ports, private addresses and IPv6 are unsupported. Each download is limited to 5 MiB and 4096 pixels per side.
+The viewer considers the first 12 supported image URLs across the description and comments. Downloads use a separate client without GitHub credentials. Redirects require both sites to be allowlisted. Nonstandard ports, private addresses and IPv6 are unsupported. Each download is limited to 5 MiB and 4096 pixels per side.
 
 ## PR author trust
 

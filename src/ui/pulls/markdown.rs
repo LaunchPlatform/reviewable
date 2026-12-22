@@ -1,4 +1,4 @@
-//! Render worker-parsed Markdown. Only overview images enter the consent flow.
+//! Render worker-parsed Markdown. Overview and file previews share the image pipeline.
 mod flowchart;
 mod selection;
 mod sequence;
@@ -31,11 +31,20 @@ impl Markdown {
         cancel: &AtomicBool,
         budget: &mut DiagramBudget,
     ) -> Self {
+        Self::resolve_images(source, cancel, budget, Source::parse)
+    }
+
+    pub(super) fn resolve_images(
+        source: &str,
+        cancel: &AtomicBool,
+        budget: &mut DiagramBudget,
+        resolve: impl Fn(&str) -> Option<Source>,
+    ) -> Self {
         let mut sources = Vec::new();
         let document = Document::with_images(
             source,
             |url| {
-                sources.push(Source::parse(url)?);
+                sources.push(resolve(url)?);
                 Some(sources.len() - 1)
             },
             cancel,
@@ -47,11 +56,64 @@ impl Markdown {
         Self { document, sources }
     }
 
+    // The immediate-mode viewer lays out even off-screen paragraphs. Keep
+    // pathological files on the virtualized source viewer instead.
+    pub(super) fn fits_preview(&self) -> bool {
+        self.document.0.len() <= 4096
+            && self
+                .document
+                .0
+                .iter()
+                .map(|block| match block {
+                    Block::Line(cell) => cell.spans.len(),
+                    Block::Table(_, rows) => {
+                        rows.iter().flatten().map(|cell| cell.spans.len()).sum()
+                    }
+                    _ => 1,
+                })
+                .sum::<usize>()
+                <= 16384
+    }
+
+    pub(super) fn show_preview(&self, ui: &mut Ui, images: &Images, size: f32) {
+        let style = ui.style_mut();
+        let body = egui::TextStyle::Body;
+        let mono = egui::TextStyle::Monospace;
+        style
+            .text_styles
+            .entry(body)
+            .and_modify(|font| font.size = size);
+        style
+            .text_styles
+            .entry(mono)
+            .and_modify(|font| font.size = font.size.max(size * 0.94));
+        let colors = &mut style.visuals;
+        let (body_color, code, link) = if colors.dark_mode {
+            (
+                egui::Color32::from_gray(215),
+                egui::Color32::from_rgb(35, 40, 47),
+                egui::Color32::from_rgb(112, 187, 255),
+            )
+        } else {
+            (
+                egui::Color32::from_gray(43),
+                egui::Color32::from_rgb(232, 237, 242),
+                egui::Color32::from_rgb(0, 92, 166),
+            )
+        };
+        colors.widgets.noninteractive.fg_stroke.color = body_color;
+        colors.code_bg_color = code;
+        colors.hyperlink_color = link;
+        self.document
+            .render(ui, Some((images, &self.sources)), Surface::Preview);
+    }
+
     pub(super) fn show(&self, ui: &mut Ui, images: &Images) {
         if self.document.0.is_empty() {
             ui.weak("No description provided.");
         }
-        self.document.render(ui, Some((images, &self.sources)));
+        self.document
+            .render(ui, Some((images, &self.sources)), Surface::Discussion);
     }
 }
 
@@ -146,12 +208,18 @@ impl crate::shell::markdown::diagrams::Chart {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Surface {
+    Preview,
+    Discussion,
+}
+
 impl Document {
     pub(in crate::ui) fn show_body(&self, ui: &mut Ui) {
-        self.render(ui, None);
+        self.render(ui, None, Surface::Discussion);
     }
 
-    fn render(&self, ui: &mut Ui, images: Option<(&Images, &[Source])>) {
+    fn render(&self, ui: &mut Ui, images: Option<(&Images, &[Source])>, surface: Surface) {
         for block in &self.0 {
             match block {
                 Block::Plain(source) => {
@@ -159,6 +227,7 @@ impl Document {
                     ui.monospace(source);
                 }
                 Block::Diagram(chart) => diagram(ui, chart),
+                Block::Line(cell) if surface == Surface::Preview => preview_line(ui, cell, images),
                 Block::Line(cell) => show_cell(ui, cell, images, egui::Align::Min),
                 Block::Table(columns, rows) => {
                     let gap = ui.spacing().item_spacing.x;
@@ -204,19 +273,64 @@ impl Document {
     }
 }
 
+fn preview_line(ui: &mut Ui, cell: &Cell, images: Option<(&Images, &[Source])>) {
+    if cell.code_block {
+        egui::Frame::NONE
+            .fill(ui.visuals().code_bg_color)
+            .corner_radius(6)
+            .inner_margin(14)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let code: String = cell.spans.iter().map(|span| span.text.as_str()).collect();
+                let body = code.strip_suffix('\n').unwrap_or(&code);
+                ui.add(egui::Label::new(RichText::new(body).monospace()).wrap());
+            });
+        return;
+    }
+    if let Some((first, rest)) = cell.spans.split_first() {
+        match first.style {
+            Style::Marker | Style::Task(_) => {
+                ui.horizontal_top(|ui| {
+                    ui.add_space(6.);
+                    run(ui, std::slice::from_ref(first), egui::Align::Min);
+                    ui.vertical(|ui| {
+                        show_content(ui, rest, &cell.images, images, egui::Align::Min);
+                    });
+                });
+                return;
+            }
+            Style::Text {
+                heading: Some(_), ..
+            } => ui.add_space(4.),
+            _ => {}
+        }
+    }
+    show_cell(ui, cell, images, egui::Align::Min);
+}
+
 fn show_cell(ui: &mut Ui, cell: &Cell, images: Option<(&Images, &[Source])>, align: egui::Align) {
-    if cell.spans.iter().any(|span| span.link.is_some()) {
+    show_content(ui, &cell.spans, &cell.images, images, align);
+}
+
+fn show_content(
+    ui: &mut Ui,
+    spans: &[Span],
+    indices: &[usize],
+    images: Option<(&Images, &[Source])>,
+    align: egui::Align,
+) {
+    if spans.iter().any(|span| span.link.is_some()) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            for spans in cell.spans.chunk_by(|a, b| a.link == b.link) {
+            for spans in spans.chunk_by(|a, b| a.link == b.link) {
                 run(ui, spans, align);
             }
         });
-    } else if !cell.spans.is_empty() {
-        run(ui, &cell.spans, align);
+    } else if !spans.is_empty() {
+        run(ui, spans, align);
     }
     if let Some((textures, sources)) = images {
-        for &index in &cell.images {
+        for &index in indices {
             if let Some(texture) = textures.texture(&sources[index]) {
                 ui.add(egui::Image::new(texture).max_width(ui.available_width()));
             }
@@ -246,8 +360,15 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align) {
                 if strike {
                     text = text.strikethrough();
                 }
-                if heading {
-                    text = text.strong().size(15.);
+                if let Some(level) = heading {
+                    let scale = match level {
+                        pulldown_cmark::HeadingLevel::H1 => 1.7,
+                        pulldown_cmark::HeadingLevel::H2 => 1.4,
+                        _ => 1.15,
+                    };
+                    text = text
+                        .strong()
+                        .size(ui.text_style_height(&egui::TextStyle::Body) * scale);
                 }
                 if strong {
                     text = text.strong();
@@ -256,6 +377,7 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align) {
                     text = text.italics();
                 }
             }
+            Style::Marker => text = text.strong(),
             Style::Image => text = text.weak(),
             Style::Code => text = text.code(),
             Style::Task(done) => {

@@ -128,6 +128,14 @@ impl Preferences {
             SettingsEvent::DeleteBranchAfterMerge(value) => {
                 self.settings.delete_branch_after_merge = value;
             }
+            SettingsEvent::TrustResource(origin) => {
+                if !self.settings.markdown_resources.contains(&origin) {
+                    self.settings.markdown_resources.push(origin);
+                }
+            }
+            SettingsEvent::RevokeResource(origin) => {
+                self.settings.markdown_resources.retain(|s| s != &origin);
+            }
             SettingsEvent::RevokeImages(index) => {
                 self.settings.image_repos.remove(index);
             }
@@ -520,6 +528,33 @@ mod tests {
         paint(&ctx, &mut app);
         assert!((app.preferences.settings().code_size - 16.2).abs() < 0.01);
         assert!((app.preferences.settings().interface_size - 14.2).abs() < 0.01);
+    }
+
+    #[test]
+    fn preview_site_consent_round_trips_and_can_be_revoked() {
+        use crate::ui::pulls::file_preview::Action;
+        use crate::ui::settings::SettingsEvent;
+        let mut app = ReviewApp::new(None);
+        let ctx = egui::Context::default();
+        let site = "https://assets.example.org";
+        for _ in 0..2 {
+            app.apply(crate::ui::app::events::preview(
+                &ctx,
+                Action::Trust(site.into()),
+            ));
+        }
+        let count = |app: &ReviewApp| {
+            let json = serde_json::to_string(app.preferences.settings()).unwrap();
+            crate::settings::parse_settings(&json)
+                .unwrap()
+                .markdown_resources
+                .iter()
+                .filter(|s| *s == site)
+                .count()
+        };
+        assert_eq!(count(&app), 1);
+        app.apply_settings_event(SettingsEvent::RevokeResource(site.into()));
+        assert_eq!(count(&app), 0);
     }
 
     #[test]

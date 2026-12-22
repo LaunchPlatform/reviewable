@@ -168,7 +168,7 @@ fn coordinates(path: &str) -> Option<String> {
         .then(|| path.to_owned())
 }
 
-fn repository(root: &std::path::Path) -> Option<String> {
+pub(super) fn repository(root: &std::path::Path) -> Option<String> {
     let repo = gix::open(root).ok()?;
     let mut names: Vec<_> = repo
         .remote_names()

@@ -188,6 +188,7 @@ impl DocumentFind {
         } else {
             FindPlace::Single
         };
+        code.preview = crate::ui::pulls::file_preview::Preview::default();
         let selection = selection_query(center, mode, code);
         self.find.on_action(&FindAction::Open { place, selection });
         code.focused = false;
@@ -506,6 +507,20 @@ mod tests {
             .skip(start)
             .take(end.saturating_sub(start))
             .collect()
+    }
+
+    #[test]
+    fn opening_find_restores_the_source_view_for_the_bar() {
+        let center = Center::file(
+            "notes.md".into(),
+            vec!["# Notes".to_owned()],
+            crate::ui::FileExtent::Full,
+        );
+        let mut code = crate::ui::CodeState::default();
+        code.preview.toggle(&center);
+        let mut search = super::DocumentFind::default();
+        search.open(DiffMode::Unified, Some(&center), &mut code);
+        assert!(!code.preview.active(&center));
     }
 
     #[test]

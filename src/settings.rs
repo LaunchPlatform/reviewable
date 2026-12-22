@@ -121,6 +121,8 @@ pub(crate) struct UserSettings {
     pub(crate) delete_local_branch: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) image_repos: Vec<ImageRepo>,
+    #[serde(default = "github_resources")]
+    pub(crate) markdown_resources: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) trusted_pr_authors: Vec<PrAuthor>,
     #[serde(default)]
@@ -139,6 +141,45 @@ pub(crate) struct UserSettings {
     pub(crate) code_font: String,
     #[serde(default)]
     pub(crate) zen_hud: ZenHud,
+}
+
+pub(crate) const ATTACHMENTS: &str = "https://github.com/user-attachments/assets/";
+
+pub(crate) fn github_resources() -> Vec<String> {
+    [
+        "https://raw.githubusercontent.com",
+        "https://user-attachments.githubusercontent.com",
+        "https://user-images.githubusercontent.com",
+        "https://private-user-images.githubusercontent.com",
+        "https://avatars.githubusercontent.com",
+        "https://camo.githubusercontent.com",
+        "https://github-production-user-asset-6210df.s3.amazonaws.com",
+        ATTACHMENTS,
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
+}
+
+// Rules are exact HTTPS origins. Keep GitHub's attachment exception path-scoped.
+pub(crate) fn resource_rule(input: &str) -> Option<String> {
+    let input = input.trim();
+    if input == ATTACHMENTS {
+        return Some(input.into());
+    }
+    let host = input.strip_prefix("https://")?;
+    let host = host.strip_suffix('/').unwrap_or(host);
+    (host.len() <= 253
+        && host.contains('.')
+        && host.split('.').all(|part| {
+            !part.is_empty()
+                && part.len() <= 63
+                && !part.starts_with('-')
+                && !part.ends_with('-')
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        && host.parse::<std::net::IpAddr>().is_err())
+    .then(|| format!("https://{}", host.to_ascii_lowercase()))
 }
 
 fn default_file_comments() -> bool {
@@ -174,6 +215,7 @@ impl Default for UserSettings {
         Self {
             recent_projects: Vec::new(),
             image_repos: Vec::new(),
+            markdown_resources: github_resources(),
             trusted_pr_authors: Vec::new(),
             review_file_comments: default_file_comments(),
             review_attribution: ReviewAttribution::default(),
@@ -238,6 +280,11 @@ fn clamp_size(value: f32, min: f32, max: f32, fallback: f32) -> f32 {
 /// Parsed settings, or why the file was not used.
 pub(crate) fn parse_settings(text: &str) -> Result<UserSettings, String> {
     let mut settings: UserSettings = serde_json::from_str(text).map_err(|err| err.to_string())?;
+    settings.markdown_resources = settings
+        .markdown_resources
+        .iter()
+        .filter_map(|s| resource_rule(s))
+        .collect();
     settings.normalize();
     Ok(settings)
 }

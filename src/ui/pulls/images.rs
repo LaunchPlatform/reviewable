@@ -17,37 +17,25 @@ use ureq::{
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct Source {
     uri: Uri,
-    pub(super) external: bool,
+    origin: String,
 }
 
 impl Source {
     pub(super) fn parse(url: &str) -> Option<Self> {
         let uri = url.parse::<Uri>().ok()?;
         let host = uri.host()?;
-        if uri.scheme_str() != Some("https")
-            || uri.authority()?.as_str() != host
-            || !host.contains('.')
-            || !host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
-        {
+        if uri.scheme_str() != Some("https") || uri.authority()?.as_str() != host {
             return None;
         }
-        let github = matches!(
-            host.to_ascii_lowercase().as_str(),
-            "raw.githubusercontent.com"
-                | "user-attachments.githubusercontent.com"
-                | "user-images.githubusercontent.com"
-                | "private-user-images.githubusercontent.com"
-                | "avatars.githubusercontent.com"
-                | "camo.githubusercontent.com"
-                | "github-production-user-asset-6210df.s3.amazonaws.com"
-        ) || (host.eq_ignore_ascii_case("github.com")
-            && uri.path().starts_with("/user-attachments/assets/"));
-        Some(Self {
-            uri,
-            external: !github,
-        })
+        let origin = crate::settings::resource_rule(&format!("https://{host}"))?;
+        Some(Self { uri, origin })
+    }
+
+    fn trusted(&self, rules: &[String]) -> bool {
+        rules.contains(&self.origin)
+            || (self.origin == "https://github.com"
+                && self.uri.path().starts_with("/user-attachments/assets/")
+                && rules.iter().any(|r| r == crate::settings::ATTACHMENTS))
     }
 }
 
@@ -87,7 +75,7 @@ impl Resolver for PublicResolver {
     }
 }
 
-fn download(source: &Source, cancel: &AtomicBool) -> Option<egui::ColorImage> {
+fn download(source: &Source, rules: &[String], cancel: &AtomicBool) -> Option<egui::ColorImage> {
     let config = ureq::Agent::config_builder()
         .proxy(None)
         .https_only(true)
@@ -102,9 +90,9 @@ fn download(source: &Source, cancel: &AtomicBool) -> Option<egui::ColorImage> {
             return None;
         }
         let mut response = agent.get(current.uri).call().ok()?;
-        if response.status().is_redirection() && !source.external {
+        if response.status().is_redirection() && source.trusted(rules) {
             current = Source::parse(response.headers().get("location")?.to_str().ok()?)
-                .filter(|s| !s.external)?;
+                .filter(|s| s.trusted(rules))?;
             continue;
         }
         if response.status().as_u16() != 200 {
@@ -146,8 +134,17 @@ fn decode(bytes: &[u8]) -> Option<egui::ColorImage> {
     ))
 }
 
+struct Rules(Vec<String>);
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self(crate::settings::github_resources())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Images {
+    rules: Rules,
     pub(super) once: bool,
     allowed: bool,
     loaded: std::collections::HashMap<Source, Option<egui::TextureHandle>>,
@@ -165,16 +162,45 @@ impl Images {
     }
 
     pub(super) fn blocked(&self, details: &Details) -> bool {
-        !self.allowed && details.sources().any(|src| src.external)
+        !self.allowed && details.sources().any(|src| !src.trusted(&self.rules.0))
     }
 
-    fn next<'a>(&self, details: &'a Details) -> Option<&'a Source> {
-        details
-            .sources()
-            .find(|src| (self.allowed || !src.external) && !self.loaded.contains_key(*src))
+    fn next<'a>(&self, sources: impl Iterator<Item = &'a Source>) -> Option<&'a Source> {
+        sources.take(MAX_IMAGES).find(|src| {
+            (self.allowed || self.once || src.trusted(&self.rules.0))
+                && !self.loaded.contains_key(*src)
+        })
     }
 
-    fn poll(&mut self, ctx: &egui::Context, details: &Details) {
+    pub(super) fn end_visit(&mut self) {
+        self.once = false;
+        self.allowed = false;
+        self.pending = None;
+        self.loaded.clear();
+    }
+
+    pub(super) fn set_rules(&mut self, rules: &[String]) {
+        if self.rules.0 != rules {
+            self.pending = None;
+            self.loaded.clear();
+            self.rules.0 = rules.to_vec();
+        }
+    }
+
+    pub(super) fn blocked_origins(&self, sources: &[Source]) -> std::collections::BTreeSet<String> {
+        sources
+            .iter()
+            .take(MAX_IMAGES)
+            .filter(|src| !self.once && !src.trusted(&self.rules.0))
+            .map(|s| s.origin.clone())
+            .collect()
+    }
+
+    pub(super) fn poll<'a>(
+        &mut self,
+        ctx: &egui::Context,
+        sources: impl Iterator<Item = &'a Source>,
+    ) {
         if let Some(Ok((src, image))) = Worker::poll(&mut self.pending) {
             self.loaded.insert(
                 src,
@@ -182,10 +208,11 @@ impl Images {
             );
         }
         if self.pending.is_none()
-            && let Some(src) = self.next(details).cloned()
+            && let Some(src) = self.next(sources).cloned()
         {
+            let rules = self.rules.0.clone();
             self.pending = Worker::start("pull-image", ctx.clone(), move |cancel| {
-                let image = download(&src, cancel);
+                let image = download(&src, &rules, cancel);
                 (src, image)
             })
             .ok();
@@ -193,12 +220,12 @@ impl Images {
     }
 }
 
-const MAX_IMAGES: usize = 12;
+pub(super) const MAX_IMAGES: usize = 12;
 
 impl Details {
-    pub(super) fn external_hosts(&self) -> String {
+    pub(super) fn external_hosts(&self, images: &Images) -> String {
         self.sources()
-            .filter(|src| src.external)
+            .filter(|src| !src.trusted(&images.rules.0))
             .filter_map(|src| src.uri.host())
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
@@ -237,7 +264,7 @@ impl State {
         repos: &[crate::settings::ImageRepo],
     ) {
         if self.number() != Some(number) {
-            self.images = Images::default();
+            self.images.end_visit();
             return;
         }
         if self.pending_review.is_some()
@@ -254,10 +281,12 @@ impl State {
             let allowed = self.images.once || self.image_repo().is_some_and(|r| repos.contains(&r));
             if self.images.allowed && !allowed {
                 self.images.pending = None;
-                self.images.loaded.retain(|src, _| !src.external);
+                self.images
+                    .loaded
+                    .retain(|src, _| src.trusted(&self.images.rules.0));
             }
             self.images.allowed = allowed;
-            self.images.poll(ctx, d);
+            self.images.poll(ctx, d.sources());
         }
     }
 }
@@ -268,13 +297,29 @@ mod tests {
     use crate::ui::pulls::{Event, Markdown};
 
     #[test]
+    fn ending_a_visit_clears_temporary_consent_without_restoring_removed_sites() {
+        let mut state = State::sample();
+        state.sync_pull_settings(&crate::settings::UserSettings {
+            markdown_resources: vec![],
+            ..Default::default()
+        });
+        state.images.once = true;
+        state.end_visit();
+        let doc = Markdown::parse("![image](https://raw.githubusercontent.com/a)");
+        assert!(
+            state.images.next(doc.sources.iter()).is_none(),
+            "removed GitHub site became eligible again"
+        );
+    }
+
+    #[test]
     fn external_comments_require_consent_even_for_trusted_authors() {
         let mut state = State::sample();
         let d = state.details.as_mut().unwrap();
         d.body = Markdown::parse("<img src='https://example.org/html'>");
         d.comments[0].2 = Markdown::parse("![plot](https://example.org/plot)");
         assert!(state.images.blocked(d));
-        assert!(state.images.next(d).is_none());
+        assert!(state.images.next(d.sources()).is_none());
         state.handle(
             Event::AllowImages,
             &egui::Context::default(),
@@ -289,7 +334,12 @@ mod tests {
         );
         assert!(state.writing);
         assert!(!state.images.once);
-        assert!(state.images.next(state.details.as_ref().unwrap()).is_none());
+        assert!(
+            state
+                .images
+                .next(state.details.as_ref().unwrap().sources())
+                .is_none()
+        );
     }
 
     #[test]
@@ -301,10 +351,13 @@ mod tests {
             ..Details::default()
         };
         let mut images = Images::default();
-        assert_eq!(images.next(&d).unwrap().uri.host(), Some("github.com"));
+        assert_eq!(
+            images.next(d.sources()).unwrap().uri.host(),
+            Some("github.com")
+        );
         images.allowed = true;
         assert_eq!(
-            images.next(&d).unwrap().uri.host(),
+            images.next(d.sources()).unwrap().uri.host(),
             Some("raw.githubusercontent.com.example.org")
         );
         for url in [

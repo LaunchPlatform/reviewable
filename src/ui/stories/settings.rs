@@ -25,6 +25,30 @@ fn story(name: &'static str, make: fn() -> Box<dyn StoryState>) -> Story {
 pub(super) fn stories() -> Vec<Story> {
     vec![
         story("Diagnostics", || Box::new(Diagnostics::default())),
+        story("Permission lists", || {
+            let mut settings = UserSettings::default();
+            for (name, handle) in [
+                ("atlas/web", "maya"),
+                ("atlas/desktop-client", "release-bot"),
+            ] {
+                settings.image_repos.push(crate::settings::ImageRepo {
+                    name: name.into(),
+                    id: name.into(),
+                });
+                settings.trusted_pr_authors.push(crate::settings::PrAuthor {
+                    platform: "github.com".into(),
+                    repository: name.into(),
+                    repository_id: name.into(),
+                    handle: handle.into(),
+                    account_id: handle.into(),
+                });
+            }
+            Box::new(SettingsFixture {
+                settings,
+                notice: None,
+                last: "none".to_owned(),
+            })
+        }),
         story("Defaults", || {
             Box::new(SettingsFixture {
                 settings: UserSettings::default(),
@@ -108,6 +132,14 @@ fn apply(settings: &mut UserSettings, event: &SettingsEvent) {
         SettingsEvent::ZenHud(hud) => settings.zen_hud = *hud,
         SettingsEvent::DeleteLocalBranch(value) => settings.delete_local_branch = *value,
         SettingsEvent::DeleteBranchAfterMerge(value) => settings.delete_branch_after_merge = *value,
+        SettingsEvent::TrustResource(origin) => {
+            if !settings.markdown_resources.contains(origin) {
+                settings.markdown_resources.push(origin.clone());
+            }
+        }
+        SettingsEvent::RevokeResource(origin) => {
+            settings.markdown_resources.retain(|s| s != origin);
+        }
         SettingsEvent::RevokeImages(i) => {
             settings.image_repos.remove(*i);
         }
