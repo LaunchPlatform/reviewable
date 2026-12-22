@@ -409,22 +409,23 @@ pub(in crate::ui) fn toolbar(
 }
 
 fn mode_buttons(ui: &mut Ui, current: &mut DiffMode) {
-    let compact = ui.available_width() < 255.;
+    let room = ui.available_width();
     for mode in [DiffMode::Split, DiffMode::Unified] {
         let split = mode == DiffMode::Split;
         let selected = *current == mode;
-        let button = if compact {
+        let label = if split { "Split" } else { "Unified" };
+        let button = if room < 170. {
             let icon = if split { "columns" } else { "rectangle" };
             egui::Button::new(icon_label(ui, icon, "", ui.visuals().strong_text_color()))
                 .min_size(vec2(30., 30.))
+        } else if room < 255. {
+            egui::Button::new(label).min_size(vec2(0., 30.))
         } else {
             egui::Button::new(mode.button_label(ui))
                 .min_size(vec2(if split { 66. } else { 84. }, 30.))
         }
         .frame(selected);
-        let response = ui
-            .add(button)
-            .on_hover_text(if split { "Split" } else { "Unified" });
+        let response = ui.add(button).on_hover_text(label);
         if response.clicked() {
             *current = mode;
         }
