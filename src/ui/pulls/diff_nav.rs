@@ -41,7 +41,15 @@ impl State {
     }
 
     pub(in crate::ui) fn menu_document(&self) -> Option<crate::ui::project_menu::Document> {
-        self.viewer.borrow().menu_document(self.review_document()?)
+        let mut doc = self
+            .viewer
+            .borrow()
+            .menu_document(self.review_document()?)?;
+        doc.compose = self.browser.target.is_none()
+            && self.pending_review.is_none()
+            && !self.unavailable()
+            && self.hunk_can_compose();
+        Some(doc)
     }
     pub(in crate::ui) fn menu_action(
         &self,

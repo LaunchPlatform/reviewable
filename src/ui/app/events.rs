@@ -828,6 +828,8 @@ impl crate::ui::ReviewApp {
             }
             Event::Exit => cmds.push(Cmd::Palette(CommandId::Exit)),
             Event::Search => cmds.push(Cmd::Palette(CommandId::SearchProject)),
+            Event::Comment => cmds.push(Cmd::NavKey(crate::ui::nav::NavKey::Comment)),
+            Event::Ask => cmds.push(Cmd::NavKey(crate::ui::nav::NavKey::Ask)),
             Event::Find => cmds.push(Cmd::Palette(CommandId::FindInFile)),
             Event::Edit(action, Some(editor)) => {
                 self.pending_edit = Some((action, editor));
@@ -840,7 +842,10 @@ impl crate::ui::ReviewApp {
                     self.context_ui.open = !open;
                 }
             }
-            Event::Next | Event::Previous | Event::View(View::Layout(_)) | Event::Edit(_, None)
+            Event::Next
+            | Event::Previous
+            | Event::View(View::Layout(_) | View::Preview)
+            | Event::Edit(_, None)
                 if self.in_review() =>
             {
                 self.pulls.menu_action(ctx, &event);
@@ -850,12 +855,19 @@ impl crate::ui::ReviewApp {
                     backward: matches!(event, Event::Previous),
                 });
             }
-            Event::View(View::Layout(mode)) => {
-                if self
-                    .menu_document()
-                    .is_some_and(|d| d.mode.is_some_and(|old| old != mode))
+            Event::View(View::Preview) => {
+                if self.menu_document().is_some_and(|d| d.preview.is_some())
+                    && let Some(session) = &self.session
                 {
-                    self.preserve_position_after_mode_button(mode);
+                    self.code.preview.toggle(&session.center);
+                }
+            }
+            Event::View(View::Layout(mode)) => {
+                if let Some(old) = self.menu_document().and_then(|d| d.mode) {
+                    self.code.preview = crate::ui::pulls::file_preview::Preview::default();
+                    if old != mode {
+                        self.preserve_position_after_mode_button(mode);
+                    }
                 }
             }
             Event::Edit(Edit::Copy, None) => self.code.copy_menu = true,
@@ -983,12 +995,28 @@ impl crate::ui::ReviewApp {
         if self.internal_page().is_some() {
             return None;
         }
-        crate::ui::project_menu::Document::capture(
-            &self.session.as_ref()?.center,
+        let center = &self.session.as_ref()?.center;
+        let mut doc = crate::ui::project_menu::Document::capture(
+            center,
             self.diff_mode,
             &self.code,
             &self.search,
-        )
+        )?;
+        if self.nav_mode == crate::ui::NavMode::Zen
+            && !self.pull_navigation()
+            && !self.search.find.is_open()
+        {
+            let index = match center {
+                Center::Diff { cache, .. } => {
+                    cache.active_hunk_index(self.hunk_index, self.hunk_at)
+                }
+                _ => None,
+            };
+            doc.compose =
+                super::nav::composer_target(center, index, &self.nav, self.draft.as_ref())
+                    .is_some();
+        }
+        Some(doc)
     }
 
     pub(super) fn menu_shortcuts(&mut self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
@@ -1002,16 +1030,19 @@ impl crate::ui::ReviewApp {
         {
             return;
         }
-        let event = if take_key(ctx, Modifiers::SHIFT, Key::F3) {
+        let document = self.menu_document();
+        let preview = document.is_some_and(|doc| doc.preview == Some(true));
+        let event = if !preview && take_key(ctx, Modifiers::SHIFT, Key::F3) {
             Event::Previous
-        } else if take_key(ctx, Modifiers::NONE, Key::F3) {
+        } else if !preview && take_key(ctx, Modifiers::NONE, Key::F3) {
             Event::Next
         } else if ctx.text_edit_focused() {
             return;
-        } else if self.menu_document().is_some() && take_key(ctx, Modifiers::COMMAND, Key::A) {
+        } else if !preview && document.is_some() && take_key(ctx, Modifiers::COMMAND, Key::A) {
             Event::Edit(Edit::SelectAll, None)
         } else if !self.is_zen_fullscreen()
             && let Some(action) = View::shortcut(ctx)
+            && !(preview && action == View::Wrap)
         {
             Event::View(action)
         } else {

@@ -33,6 +33,15 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: GROUP,
+            name: "Markdown view menu",
+            make: || {
+                let mut fixture = Fixture::new(Surface::View);
+                fixture.markdown = Some(true);
+                Box::new(fixture)
+            },
+        },
+        Story {
+            group: GROUP,
             name: "Zen toolbar",
             make: || {
                 let mut fixture = Fixture::new(Surface::Review);
@@ -62,6 +71,8 @@ struct Fixture {
     surface: Surface,
     project: PathBuf,
     mode: DiffMode,
+    markdown: Option<bool>,
+    preview: crate::ui::pulls::file_preview::Preview,
     wrap: bool,
     sidebar: bool,
     context: bool,
@@ -89,6 +100,8 @@ impl Fixture {
             surface,
             project: CURRENT.into(),
             mode: DiffMode::Unified,
+            markdown: None,
+            preview: crate::ui::pulls::file_preview::Preview::default(),
             wrap: false,
             sidebar: true,
             context: true,
@@ -182,7 +195,13 @@ enum Side {
     New,
 }
 
+const MARKDOWN: &str = "# Review checklist\n\nCheck the **release build** before merging.";
 impl StoryState for Fixture {
+    fn logic(&mut self, ctx: &egui::Context) {
+        if self.markdown == Some(true) {
+            self.preview.sample(ctx, MARKDOWN);
+        }
+    }
     fn ui(&mut self, ui: &mut Ui) {
         use egui::ThemePreference;
         use project_menu::{Menu, View};
@@ -203,7 +222,9 @@ impl StoryState for Fixture {
             theme,
             document: Some(project_menu::Document {
                 mode: Some(self.mode),
-                selection: true,
+                preview: self.markdown,
+                compose: self.nav == NavMode::Zen,
+                selection: self.markdown != Some(true),
                 matches: false,
             }),
             wrap: self.wrap,
@@ -224,7 +245,11 @@ impl StoryState for Fixture {
         }
         match project_menu::show(ui, &props, initial) {
             Some(project_menu::Event::View(view)) => match view {
-                View::Layout(mode) => self.mode = mode,
+                View::Layout(mode) => {
+                    self.mode = mode;
+                    self.markdown = self.markdown.map(|_| false);
+                }
+                View::Preview => self.markdown = self.markdown.map(|active| !active),
                 View::Wrap => self.wrap = !self.wrap,
                 View::Sidebar => self.sidebar = !self.sidebar,
                 View::Context => self.context = !self.context,
@@ -245,11 +270,25 @@ impl StoryState for Fixture {
             }),
             _ => {}
         }
+        self.document(ui);
+        if self.surface == Surface::Picker {
+            self.picker(ui);
+        }
+    }
+}
+
+impl Fixture {
+    fn document(&mut self, ui: &mut Ui) {
         ui.separator();
         ui.scope(|ui| {
             widgets::style(ui);
             let change = ChangedFile {
-                path: "src/cache.rs".into(),
+                path: if self.markdown.is_some() {
+                    "docs/review.md"
+                } else {
+                    "src/cache.rs"
+                }
+                .into(),
                 status: "M".into(),
                 old_path: None,
                 hunk_count: 1,
@@ -263,19 +302,20 @@ impl StoryState for Fixture {
                 notice: "",
                 change: Some(&change),
             };
-            widgets::toolbar(ui, &props, Some(&mut self.mode));
+            widgets::document_toolbar(ui, &props, Some(&mut self.mode), self.markdown.as_mut());
         });
         ui.separator();
-        if self.mode == DiffMode::Split {
+        if self.markdown == Some(true) {
+            self.preview.show(ui);
+        } else if self.markdown.is_some() {
+            ui.monospace(MARKDOWN);
+        } else if self.mode == DiffMode::Split {
             ui.columns(2, |cols| {
                 code(&mut cols[0], Side::Old);
                 code(&mut cols[1], Side::New);
             });
         } else {
             code(ui, Side::Unified);
-        }
-        if self.surface == Surface::Picker {
-            self.picker(ui);
         }
     }
 }

@@ -5091,6 +5091,121 @@ mod worker_progress_and_repaint_tests {
     }
 
     #[test]
+    fn menu_preview_shortcut_and_find_follow_the_current_file() {
+        let (_dir, mut app) = app_with_file_session("preview-shortcut");
+        let ctx = egui::Context::default();
+        let shortcut = |pressed| egui::Event::Key {
+            key: egui::Key::Num3,
+            physical_key: None,
+            modifiers: egui::Modifiers::ALT,
+            pressed,
+            repeat: false,
+        };
+        run_frame_with_events(&mut app, &ctx, 0., vec![shortcut(true), shortcut(false)]);
+        assert!(
+            !app.code
+                .preview
+                .active(&app.session.as_ref().unwrap().center)
+        );
+        app.session.as_mut().unwrap().center = Center::file(
+            "README.md".into(),
+            vec!["# Title".into()],
+            crate::ui::FileExtent::Full,
+        );
+        run_frame_with_events(&mut app, &ctx, 0.1, vec![shortcut(true), shortcut(false)]);
+        assert!(
+            app.code
+                .preview
+                .active(&app.session.as_ref().unwrap().center)
+        );
+        let mut time = 0.2;
+        for title in ["Edit", "Find in file…"] {
+            click_menu(
+                &mut app,
+                &ctx,
+                &mut time,
+                title,
+                egui::PointerButton::Primary,
+            );
+        }
+        assert!(
+            !app.code
+                .preview
+                .active(&app.session.as_ref().unwrap().center)
+        );
+        assert!(app.search.find.is_open());
+    }
+
+    #[test]
+    fn zen_menu_composes_on_the_original_line() {
+        use crate::shell::{ComposerMode, LineOrigin};
+        use crate::ui::nav::NavKey;
+        for (title, mode) in [
+            ("Comment…", ComposerMode::Review),
+            ("Ask AI…", ComposerMode::Ask),
+        ] {
+            let (_dir, mut app) = app_with_file_session("menu-zen");
+            let ctx = egui::Context::default();
+            app.nav_mode = NavMode::Zen;
+            app.session.as_mut().unwrap().center = Center::diff(
+                "src/lib.rs".into(),
+                crate::diff::parse_unified("@@ -10,3 +20,3 @@\n before\n-old\n+new\n after\n"),
+                crate::ui::DiffOrigin::Gitoxide,
+            );
+            for key in [NavKey::ShiftTab, NavKey::L, NavKey::L] {
+                app.apply_nav_key(key, 1.);
+            }
+            let mut time = 1.1;
+            for label in ["Edit", title] {
+                click_menu(
+                    &mut app,
+                    &ctx,
+                    &mut time,
+                    label,
+                    egui::PointerButton::Primary,
+                );
+            }
+            let draft = app.draft.expect("opened a draft");
+            assert_eq!(draft.mode, mode);
+            assert_eq!(draft.lines, LineOrigin::Base);
+            assert_eq!((draft.start_line, draft.end_line), (11, 11));
+        }
+    }
+
+    #[test]
+    fn unified_menu_returns_from_markdown_preview_even_when_layout_is_unchanged() {
+        let (_dir, mut app) = app_with_file_session("menu-markdown");
+        let ctx = egui::Context::default();
+        let session = app.session.as_mut().unwrap();
+        let mut parsed = crate::diff::parse_unified("@@ -1 +0,0 @@\n-# Title\n");
+        parsed.sources = Some(crate::diff::RevisionText {
+            old: Some(crate::highlight::Blob::new(
+                "docs/a.md",
+                "# Title".into(),
+                crate::git::review::Retention::Session,
+            )),
+            new: None,
+        });
+        session.center = Center::diff("docs/a.md".into(), parsed, crate::ui::DiffOrigin::Gitoxide);
+        app.code.preview.toggle(&session.center);
+        let mut time = 0.;
+        for title in ["View", "Unified diff"] {
+            click_menu(
+                &mut app,
+                &ctx,
+                &mut time,
+                title,
+                egui::PointerButton::Primary,
+            );
+        }
+        assert!(
+            !app.code
+                .preview
+                .active(&app.session.as_ref().unwrap().center)
+        );
+    }
+
+    #[test]
     fn edit_select_all_replaces_the_search_query_instead_of_selecting_source() {
         let (_dir, mut app) = app_with_file_session("menu-editor");
         let ctx = egui::Context::default();

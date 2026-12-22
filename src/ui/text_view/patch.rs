@@ -668,11 +668,17 @@ impl PatchState {
                     backward: matches!(event, Event::Previous),
                 });
             }
-            Event::View(View::Layout(mode))
-                if self.chrome != CenterChrome::ReviewFile && *mode != self.mode() =>
+            Event::View(View::Preview)
+                if crate::ui::pulls::file_preview::Preview::supported(center) =>
             {
+                self.code.preview.toggle(center);
+            }
+            Event::View(View::Layout(mode)) if self.chrome != CenterChrome::ReviewFile => {
                 if let Center::Diff { parsed, .. } = center {
-                    self.switch_header(ctx, parsed, *mode);
+                    self.code.preview = crate::ui::pulls::file_preview::Preview::default();
+                    if *mode != self.mode() {
+                        self.switch_header(ctx, parsed, *mode);
+                    }
                 }
             }
             _ => {}

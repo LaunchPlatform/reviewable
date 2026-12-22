@@ -32,6 +32,8 @@ pub(super) enum Event {
     Search,
     Next,
     Previous,
+    Comment,
+    Ask,
     Edit(Edit, Option<Editor>),
     View(View),
     Zen,
@@ -344,6 +346,8 @@ fn recent_menu(ui: &mut Ui, props: &Header<'_>) -> Option<Event> {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Document {
     pub mode: Option<super::DiffMode>,
+    pub preview: Option<bool>,
+    pub compose: bool,
     pub selection: bool,
     pub matches: bool,
 }
@@ -449,6 +453,7 @@ impl Edit {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum View {
     Layout(super::DiffMode),
+    Preview,
     Wrap,
     Sidebar,
     Context,
@@ -461,6 +466,7 @@ impl View {
         match self {
             Self::Layout(DiffMode::Unified) => (Key::Num1, "Alt+1"),
             Self::Layout(DiffMode::Split) => (Key::Num2, "Alt+2"),
+            Self::Preview => (Key::Num3, "Alt+3"),
             Self::Wrap => (Key::W, "Alt+W"),
             Self::Sidebar => (Key::S, "Alt+S"),
             Self::Context => (Key::C, "Alt+C"),
@@ -472,6 +478,7 @@ impl View {
         let options = [
             Self::Layout(DiffMode::Unified),
             Self::Layout(DiffMode::Split),
+            Self::Preview,
             Self::Wrap,
             Self::Sidebar,
             Self::Context,
@@ -529,6 +536,7 @@ fn edit(ui: &mut Ui, props: &Header<'_>, editor: Option<Editor>) -> Option<Event
         .is_some_and(|range| !range.is_empty());
     let editing = editor.is_some();
     let code = props.document;
+    let source = code.is_some_and(|d| d.preview != Some(true));
     for (action, icon, title, hint, enabled) in [
         (Edit::Undo, "arrow-u-up-left", "Undo", "Z", editing),
         (Edit::Redo, "arrow-u-up-right", "Redo", "Y", editing),
@@ -550,7 +558,7 @@ fn edit(ui: &mut Ui, props: &Header<'_>, editor: Option<Editor>) -> Option<Event
             "selection-all",
             "Select all",
             "A",
-            editing || code.is_some(),
+            editing || source,
         ),
     ] {
         if action == Edit::Cut {
@@ -604,6 +612,22 @@ fn edit(ui: &mut Ui, props: &Header<'_>, editor: Option<Editor>) -> Option<Event
             return Some(event);
         }
     }
+    if props.nav == super::NavMode::Zen {
+        ui.separator();
+        let compose = source && code.is_some_and(|d| d.compose);
+        if ui
+            .add_enabled(compose, item(ui, "chat-circle", "Comment…", "C"))
+            .clicked()
+        {
+            return Some(Event::Comment);
+        }
+        if ui
+            .add_enabled(compose, item(ui, "sparkle", "Ask AI…", "A"))
+            .clicked()
+        {
+            return Some(Event::Ask);
+        }
+    }
     None
 }
 
@@ -622,28 +646,37 @@ fn view(ui: &mut Ui, props: &Header<'_>) -> Option<Event> {
         )
     };
     let mode = props.document.and_then(|d| d.mode);
+    let preview = props.document.and_then(|d| d.preview);
+    let source = preview != Some(true);
     let zen = props.nav == super::NavMode::Zen;
     for (action, icon, title, active, enabled) in [
         (
             View::Layout(DiffMode::Unified),
             "rows",
             "Unified diff",
-            mode == Some(DiffMode::Unified),
+            source && mode == Some(DiffMode::Unified),
             mode.is_some(),
         ),
         (
             View::Layout(DiffMode::Split),
             "columns",
             "Split diff",
-            mode == Some(DiffMode::Split),
+            source && mode == Some(DiffMode::Split),
             mode.is_some(),
+        ),
+        (
+            View::Preview,
+            "eye",
+            "Markdown preview",
+            !source,
+            preview.is_some(),
         ),
         (
             View::Wrap,
             "arrow-bend-down-left",
             "Word wrap",
             props.wrap,
-            true,
+            source,
         ),
         (
             View::Sidebar,
@@ -704,10 +737,14 @@ impl Document {
         {
             return None;
         }
+        let active = code.preview.active(center);
         Some(Self {
+            preview: super::pulls::file_preview::Preview::supported(center).then_some(active),
+            compose: false,
             mode: matches!(center, super::Center::Diff { .. }).then_some(mode),
-            selection: code.selection.is_some_and(|s| s.anchor != s.head),
-            matches: search.find.is_open()
+            selection: !active && code.selection.is_some_and(|s| s.anchor != s.head),
+            matches: !active
+                && search.find.is_open()
                 && search
                     .find_cache
                     .as_ref()
