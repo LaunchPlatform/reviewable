@@ -23,6 +23,7 @@ mod minimap;
 mod nav;
 
 mod progress;
+mod project_menu;
 mod pulls;
 mod references;
 mod settings;
@@ -64,6 +65,7 @@ impl std::fmt::Debug for Story {
 pub fn all() -> Vec<Story> {
     [
         sidebar::stories(),
+        project_menu::stories(),
         pulls::stories(),
         mermaid::sequences(),
         mermaid::diagrams(),
