@@ -125,6 +125,7 @@ impl Fixture {
                 if ui.button("Replay").clicked() {
                     self.replay = Some(now);
                 }
+                ui.weak(format!("UI pass {}", ui.ctx().current_pass_index() + 1));
             });
             if let Some(start) = self.replay {
                 *stage = if now - start < 0.2 {

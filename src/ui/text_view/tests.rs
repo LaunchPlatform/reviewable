@@ -453,7 +453,8 @@ fn wheel_over_the_toolbar_keeps_the_bar_under_the_pointer() {
         screen,
         Some(bar),
         Some(bar.center()),
-        egui::AreaState::default(),
+        bar.height(),
+        egui::Align2::LEFT_TOP,
     );
     assert_eq!(pos, bar.left_top());
     assert_eq!(pivot, egui::Align2::LEFT_TOP);
@@ -462,7 +463,8 @@ fn wheel_over_the_toolbar_keeps_the_bar_under_the_pointer() {
         screen,
         Some(bar),
         Some(moved.center()),
-        egui::AreaState::default(),
+        bar.height(),
+        egui::Align2::LEFT_TOP,
     );
     let (anchored, _) = crate::ui::hover_toolbar::toolbar_anchor(moved, screen, 30.);
     assert_eq!(follow, anchored);
