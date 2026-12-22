@@ -704,11 +704,19 @@ impl PatchState {
     pub(in crate::ui) fn show_context(
         &mut self,
         ui: &mut egui::Ui,
-        center: &Center,
+        center: Option<&Center>,
         state: &mut panel::ContextUiState,
     ) {
-        let Center::Diff { path, parsed, .. } = center else {
-            return;
+        let (path, diff) = match center {
+            Some(Center::Diff { path, parsed, .. }) => (
+                path.as_str(),
+                (self.chrome != CenterChrome::ReviewFile)
+                    .then_some((path.as_str(), parsed.lines.as_slice())),
+            ),
+            // During loading there is no local scroll target. Route all
+            // clicks through the same cross-file navigation as the first.
+            _ if self.has_references() => ("", None),
+            _ => return,
         };
         let props = panel::ContextProps {
             repo: Some(panel::ContextRepo {
@@ -717,7 +725,7 @@ impl PatchState {
                 index_ready: self.job.is_none(),
                 before_index: Some(&self.reviewed.before),
                 indexing: self.job.is_some(),
-                diff: (self.chrome != CenterChrome::ReviewFile).then_some((path, &parsed.lines)),
+                diff,
             }),
             editor_symbol: self.interactions.editor_symbol.as_deref(),
         };

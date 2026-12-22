@@ -63,6 +63,19 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: GROUP,
+            name: "Cross-file references",
+            make: || {
+                let mut panes = ContextPanes::default();
+                crate::ui::context::panel::place_references(
+                    &mut panes,
+                    ContextPane::Current,
+                    super::references::function_list(),
+                );
+                Box::new(Fixture::new(panes, None))
+            },
+        },
+        Story {
+            group: GROUP,
             name: "With graph",
             make: || {
                 let mut panes = both_sides();

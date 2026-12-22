@@ -468,6 +468,10 @@ impl State {
             .filter(|c| matches!(c, Center::Diff { .. }))
     }
 
+    pub(super) fn has_review_context(&self) -> bool {
+        self.review_document().is_some() || self.viewer.borrow().has_references()
+    }
+
     pub(super) fn take_context_request(&self) -> bool {
         self.viewer.borrow_mut().take_context_request()
     }
@@ -477,9 +481,9 @@ impl State {
         ui: &mut egui::Ui,
         state: &mut super::context::panel::ContextUiState,
     ) {
-        if let Some(center) = self.review_document() {
-            self.viewer.borrow_mut().show_context(ui, center, state);
-        }
+        self.viewer
+            .borrow_mut()
+            .show_context(ui, self.review_document(), state);
     }
 
     fn predict_file(&mut self, i: usize, ctx: &egui::Context) {

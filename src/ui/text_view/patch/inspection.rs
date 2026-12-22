@@ -15,6 +15,7 @@ pub(super) struct Interactions {
     pub(super) editor_symbol: Option<String>,
     edges: [Option<EdgeCursor>; 2],
     reveal_panel: bool,
+    reference_jump: Option<crate::shell::PullFile>,
 }
 
 impl Reviewed {
@@ -223,6 +224,32 @@ impl PatchState {
         true
     }
 
+    pub(in crate::ui) fn has_references(&self) -> bool {
+        self.panes.current_refs.is_some()
+    }
+
+    pub(in crate::ui) fn take_jump_references(
+        &mut self,
+        view: &crate::shell::ViewSnapshot,
+    ) -> Option<crate::symbols::ReferenceList> {
+        let target = self.interactions.reference_jump.take()?;
+        let visit = view.pull.as_ref()?;
+        let matches = match &visit.file {
+            Some(file) => *file == target,
+            None => {
+                view.highlight_side == Some(1)
+                    && view.path == target.path
+                    && view.line == target.line
+                    && visit.diff_span == target.span
+            }
+        };
+        if matches {
+            self.panes.current_refs.take()
+        } else {
+            None
+        }
+    }
+
     pub(super) fn follow_link(
         &mut self,
         event: &ContextEvent,
@@ -237,7 +264,22 @@ impl PatchState {
                 start,
                 end,
                 ..
-            } => (*pane, path.clone(), *line, (*start, *end)),
+            } => (*pane, path.clone(), *line, Some((*start, *end))),
+            ContextEvent::OpenSymbol {
+                pane: ContextPane::Current,
+                path,
+                line,
+                address,
+                ..
+            } if current != path
+                && self
+                    .panes
+                    .current_refs
+                    .as_ref()
+                    .is_some_and(|list| &list.address == address) =>
+            {
+                (ContextPane::Current, path.clone(), *line, None)
+            }
             ContextEvent::CycleEdge { pane, from, to } => {
                 let (index, _) = self.reviewed.source(*pane, "");
                 let sites = crate::symbols::sites_for_edge(index, from, to);
@@ -250,12 +292,22 @@ impl PatchState {
                     *pane,
                     site.path.clone(),
                     site.line,
-                    (site.start_col, site.end_col),
+                    Some((site.start_col, site.end_col)),
                 )
             }
             _ => return false,
         };
-        self.go_to(current, pane, &path, line, Some(span));
+        self.go_to(current, pane, &path, line, span);
+        // Only cross-file reference links should carry their list through
+        // the next tab restore. A call path can point at the same span.
+        if pane == ContextPane::Current
+            && current != path
+            && !matches!(event, ContextEvent::CycleEdge { .. })
+        {
+            self.interactions
+                .reference_jump
+                .clone_from(&self.destination);
+        }
         state.expanded = false;
         true
     }

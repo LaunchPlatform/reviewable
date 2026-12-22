@@ -580,8 +580,22 @@ pub(super) mod tests {
 
     #[test]
     fn references_survive_a_jump_to_another_review_file() {
-        use crate::ui::context::panel::{ContextPane, ContextUiState, place_references};
+        check_reference_jump(ready());
+    }
+
+    #[test]
+    fn references_survive_a_jump_to_a_diff_and_back_to_the_definition() {
         let mut state = ready();
+        let changes = Arc::make_mut(&mut state.details.as_mut().unwrap().changes);
+        let mut file = changes.files[0].clone();
+        file.path = "src/main.rs".into();
+        changes.files.push(file);
+        changes.add_patch("@@ -1 +1,2 @@\n mod helper;\n+fn main(){ helper::remote_only(); }");
+        check_reference_jump(state);
+    }
+
+    fn check_reference_jump(mut state: State) {
+        use crate::ui::context::panel::{ContextPane, ContextUiState, place_references};
         let ctx = egui::Context::default();
         state.remember(3);
         state.select_file(0);
@@ -607,10 +621,10 @@ pub(super) mod tests {
                 |ui| state.show_context(ui, &mut ContextUiState::default()),
             )
         };
-        let row = |state: &State| {
+        let row = |state: &State, label: &str| {
             let output = frame(state, vec![]);
             let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
-                egui::Shape::Text(t) if t.galley.text().contains("helper::remote_only") => {
+                egui::Shape::Text(t) if t.galley.text().contains(label) => {
                     Some(t.visual_bounding_rect().center())
                 }
                 _ => None,
@@ -618,45 +632,63 @@ pub(super) mod tests {
             output.drop_without_applying_deltas();
             pos
         };
-        let pos = row(&state).expect("reference row");
-        for pressed in [true, false] {
-            frame(
-                &state,
-                vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            )
-            .drop_without_applying_deltas();
-        }
-        let dest = state.take_destination().expect("cross-file reference jump");
-        assert_eq!((dest.path.as_str(), dest.line), ("src/main.rs", 2));
-        state.detach();
-        state.restore(3, 248, &dest, &ctx, std::path::Path::new("."));
-        for _ in 0..200 {
-            state.poll_browser(&ctx);
-            if state.review_document().is_some() {
-                break;
+        let usage = "helper::remote_only";
+        for (label, path, line, span) in [
+            (usage, "src/main.rs", 2, Some((19, 30))),
+            ("src/helper.rs:1", "src/helper.rs", 1, None),
+        ] {
+            let pos = row(&state, label).expect("reference link");
+            for pressed in [true, false] {
+                frame(
+                    &state,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                )
+                .drop_without_applying_deltas();
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            let dest = state.take_destination().expect("cross-file reference jump");
+            assert_eq!((dest.path.as_str(), dest.line), (path, line));
+            state.detach();
+            state.restore(3, 248, &dest, &ctx, std::path::Path::new("."));
+            assert!(
+                state.has_review_context(),
+                "Context hidden while opening {path}"
+            );
+            assert!(
+                row(&state, usage).is_some(),
+                "list missing while opening {path}"
+            );
+            for _ in 0..200 {
+                state.poll_browser(&ctx);
+                if state.review_document().is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            state.review_document().expect("destination file");
+            assert_eq!(state.viewer.get_mut().initial_line, Some((line, span)));
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                crate::ui::pulls::page(ui, &state);
+            })
+            .drop_without_applying_deltas();
+            assert!(state.viewer.get_mut().initial_line.is_none());
+            assert!(
+                row(&state, usage).is_some(),
+                "list missing after opening {path}"
+            );
         }
-        state.review_document().expect("destination file");
-        ctx.run_ui(egui::RawInput::default(), |ui| {
-            crate::ui::pulls::page(ui, &state);
-        })
-        .drop_without_applying_deltas();
-        assert!(state.viewer.get_mut().initial_line.is_none());
-        assert!(
-            row(&state).is_some(),
-            "reference list disappeared after the jump"
-        );
         state.select_file(0);
-        assert!(row(&state).is_none(), "unrelated file inherited references");
+        assert!(
+            row(&state, usage).is_none(),
+            "unrelated file inherited references"
+        );
     }
 
     #[test]

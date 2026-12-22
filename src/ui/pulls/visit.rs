@@ -214,7 +214,7 @@ impl State {
         // Switching files resets the patch viewer. Only the current side has
         // project-wide references that can follow a jump into another file.
         let references = if continuing && same_review && self.same_comparison(view) {
-            self.take_jump_references(view)
+            self.viewer.get_mut().take_jump_references(view)
         } else {
             None
         };
@@ -273,29 +273,6 @@ impl State {
         if let Some(list) = references {
             self.viewer.get_mut().inspection_mut().current_refs = Some(list);
         }
-    }
-
-    fn take_jump_references(
-        &mut self,
-        view: &ViewSnapshot,
-    ) -> Option<crate::symbols::ReferenceList> {
-        let visit = view.pull.as_ref()?;
-        let span = match &visit.file {
-            Some(file) => file.span?,
-            None if view.highlight_side == Some(1) => visit.diff_span?,
-            None => return None,
-        };
-        self.viewer
-            .get_mut()
-            .inspection_mut()
-            .current_refs
-            .take_if(|list| {
-                list.sites.iter().any(|site| {
-                    site.path == view.path
-                        && site.line == view.line
-                        && (site.start, site.end) == span
-                })
-            })
     }
 
     fn same_comparison(&self, view: &ViewSnapshot) -> bool {
