@@ -48,14 +48,13 @@ pub(in crate::ui) struct ReferenceReport {
     pub events: Vec<ReferenceEvent>,
 }
 
-/// The symbol, the read and write totals, and one row per use.
+/// The definition link, the read and write totals, and one row per use.
 pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &ReferenceProps<'_>) -> ReferenceReport {
     let list = props.list;
     let mut report = ReferenceReport::default();
-    ui.label(egui::RichText::new(format!("{} {}", list.kind, list.name)).strong());
-    ui.horizontal(|ui| {
-        ui.label(format!("{}:{}", list.path, list.line));
-        if ui.button("Open definition").clicked() {
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Definition:");
+        if ui.link(format!("{}:{}", list.path, list.line)).clicked() {
             report.events.push(ReferenceEvent::OpenDefinition {
                 path: list.path.clone(),
                 line: list.line,
