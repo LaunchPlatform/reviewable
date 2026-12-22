@@ -1,7 +1,7 @@
 //! Adapt a reviewed comparison to the same keyboard state machine used by local diffs.
 use super::{Center, Event, NavKey, State};
 use crate::ui::{
-    app::nav::{center_metrics, composer_target, diff_side_for_view, map_line_between_views},
+    app::nav::{center_metrics, composer_target, diff_side_for_view},
     nav::{FileItem, HunkItem, NavContext, NavEffect, NavLevel, NavMapModel, NavState},
     text_view::PatchState,
 };
@@ -211,24 +211,9 @@ impl State {
                     to: start + local,
                 })
             }
-            NavEffect::SetFileView {
-                view,
-                from_view,
-                anchor_line,
-                ..
-            } => {
+            NavEffect::SetFileView { view, .. } => {
                 viewer.split = view.is_split();
-                viewer.reveal = viewer.nav.level() == NavLevel::Hunk;
-                if !viewer.reveal
-                    && let Center::Diff { parsed, .. } = center
-                {
-                    if let Some(line) = map_line_between_views(parsed, from_view, view, anchor_line)
-                    {
-                        viewer.focus_line(line);
-                    } else {
-                        viewer.nav.clear_file_cursor();
-                    }
-                }
+                viewer.reveal = true;
                 None
             }
             NavEffect::FocusLine(line) => {

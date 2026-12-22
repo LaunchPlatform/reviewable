@@ -1065,6 +1065,11 @@ impl super::ReviewApp {
             let now = ctx.input(|input| input.time);
             let side = taken.as_ref().and_then(|jump| jump.side);
             let name = taken.map_or_else(String::new, |jump| jump.name);
+            // Zen already paints its own cursor. Only explicit text destinations
+            // should place a selection when the scroll finishes.
+            let place_caret = self.nav_mode != super::NavMode::Zen
+                || !name.is_empty()
+                || self.jump_span.is_some();
             self.jump = Some(JumpMotion {
                 side,
                 view_key: jump_key.unwrap_or_default(),
@@ -1072,7 +1077,7 @@ impl super::ReviewApp {
                 name,
                 started: now,
                 duration: JUMP_SECS,
-                place_caret: true,
+                place_caret,
                 span: self.jump_span.take(),
             });
         }
@@ -5162,7 +5167,7 @@ mod worker_progress_and_repaint_tests {
                 crate::diff::parse_unified("@@ -10,3 +20,3 @@\n before\n-old\n+new\n after\n"),
                 crate::ui::DiffOrigin::Gitoxide,
             );
-            for key in [NavKey::ShiftTab, NavKey::L, NavKey::L] {
+            for key in [NavKey::L, NavKey::ShiftTab, NavKey::L] {
                 app.apply_nav_key(key, 1.);
             }
             let mut time = 1.1;

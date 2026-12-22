@@ -392,7 +392,7 @@ fn paint_span_visuals(
             row: ctx.row,
             side: ctx.side,
             selection: env.code.selection,
-            focused: env.code.focused,
+            focused: env.code.focused && env.zen_cursor.is_none(),
         },
         shade,
     );

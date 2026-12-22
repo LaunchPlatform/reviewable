@@ -145,13 +145,8 @@ impl Row<'_> {
         if moved && !ui.clip_rect().contains_rect(target) {
             ui.scroll_to_rect(target.expand(4.), None);
         }
-        let x = ui
-            .ctx()
-            .animate_value_with_time(id.with("x"), target.left() - self.origin.x, 0.08);
-        let y = ui
-            .ctx()
-            .animate_value_with_time(id.with("y"), target.top() - self.origin.y, 0.08);
-        let rect = Rect::from_min_size(self.origin + egui::vec2(x, y), target.size());
+        // Animate the emphasis only. The endpoint must match the selection on every frame.
+        let rect = target;
         painter.rect_filled(
             rect,
             1.,
@@ -172,6 +167,43 @@ mod tests {
         assert!(far.right() - offset <= 200. && far.left() - offset >= 0.);
         assert!((pan(offset, 200., far.translate(egui::vec2(-20., 0.))) - offset).abs() < 0.1);
         assert!(pan(offset, 200., Rect::from_min_size(Pos2::ZERO, far.size())) < 0.1);
+    }
+
+    #[test]
+    fn block_lands_on_the_new_cell_in_the_first_frame() {
+        let ctx = egui::Context::default();
+        for (time, preferred) in [(0., 0), (0.01, 6)] {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut target = Rect::NOTHING;
+            let mut out = ctx.run_ui(input, |ui| {
+                let galley = ui.painter().layout_no_wrap(
+                    "one two".into(),
+                    egui::FontId::monospace(14.),
+                    Color32::WHITE,
+                );
+                let row = Row {
+                    line: 1,
+                    rect: ui.max_rect(),
+                    origin: ui.min_rect().min,
+                    galley: &galley,
+                };
+                target = row.block(preferred..preferred + 1);
+                let cursor = Cursor {
+                    line: 1,
+                    mode: LineMode::Free {
+                        preferred,
+                        anchor: 0,
+                    },
+                    anchor: None,
+                };
+                row.paint(ui, ui.painter(), cursor, ui.scope_id());
+            });
+            out.textures_delta.clear();
+            assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.rect == target && r.stroke.width > 0.)));
+        }
     }
 
     #[test]

@@ -2286,7 +2286,7 @@ mod tests {
             ),
         ] {
             let mut app = diff_test_app(patch);
-            for key in [NavKey::ShiftTab, NavKey::L, NavKey::L, NavKey::J] {
+            for key in [NavKey::L, NavKey::ShiftTab, NavKey::L, NavKey::J] {
                 app.apply_nav_key(key, 1.);
             }
             assert_eq!(app.nav.line_cursor(), 12);
@@ -2866,6 +2866,7 @@ mod tests {
         run_top_bar_frame(&ctx, &mut app, Vec::new(), 1.0);
         assert_eq!(ctx.memory(egui::Memory::focused), None);
 
+        app.apply_nav_key(NavKey::L, 0.9);
         // Tab -> Split right, and NO widget steals keyboard focus.
         run_top_bar_frame(
             &ctx,
@@ -3417,9 +3418,9 @@ mod tests {
         let context = " kept\n".repeat(119);
         let diff = format!("@@ -101,120 +1,120 @@\n-old\n+new\n{context}");
         let mut app = diff_test_app(&diff);
+        app.apply_nav_key(NavKey::L, 0.1);
         app.apply_nav_key(NavKey::ShiftTab, 0.1);
         app.code.split_reveal.advance(0.1, 1.0);
-        app.apply_nav_key(NavKey::L, 1.0);
         app.apply_nav_key(NavKey::L, 1.1);
         wheel_down(&egui::Context::default(), &mut app);
         assert_eq!(app.nav.file_view(), FileView::SplitLeft);
@@ -3472,9 +3473,9 @@ mod tests {
         let mut app = diff_test_app(&format!(
             "@@ -101,3 +1,103 @@\n-old\n+new\n kept\n{additions} tail\n"
         ));
+        app.apply_nav_key(NavKey::L, 0.1);
         app.apply_nav_key(NavKey::ShiftTab, 0.1);
         app.code.split_reveal.advance(0.1, 1.0);
-        app.apply_nav_key(NavKey::L, 1.0);
         app.apply_nav_key(NavKey::L, 1.1);
         wheel_down(&egui::Context::default(), &mut app);
         assert!((101..=102).contains(&app.nav.line_cursor()));
@@ -3655,6 +3656,7 @@ mod tests {
         paint(&mut app, 0.4);
         assert!(paired_pane_widths(&app).is_none(), "unified has one column");
 
+        app.apply_nav_key(NavKey::L, 0.9);
         app.apply_nav_key(NavKey::Tab, 1.0);
         assert_eq!(app.diff_mode, DiffMode::Split);
         paint(&mut app, 1.0);
@@ -3755,9 +3757,8 @@ mod tests {
 
         paint(&mut app, 0.4);
         app.apply_nav_key(NavKey::L, 0.5);
-        app.apply_nav_key(NavKey::L, 0.6);
-        assert_eq!(app.nav.level(), NavLevel::Line);
-        app.apply_nav_key(NavKey::ShiftTab, 0.7);
+        app.apply_nav_key(NavKey::Tab, 0.6);
+        app.apply_nav_key(NavKey::L, 0.7);
         assert_eq!(app.diff_mode, DiffMode::Split);
         paint(&mut app, 0.7);
         paint(&mut app, 0.7 + secs + 0.05);
@@ -3773,8 +3774,9 @@ mod tests {
             dragging: false,
         });
 
-        app.apply_nav_key(NavKey::ShiftTab, 2.0);
+        app.apply_nav_key(NavKey::H, 2.0);
         app.apply_nav_key(NavKey::ShiftTab, 2.1);
+        app.apply_nav_key(NavKey::L, 2.15);
         assert_eq!(app.diff_mode, DiffMode::Unified);
         app.apply_nav_key(NavKey::J, 2.2);
         let stepped = app
@@ -3818,7 +3820,7 @@ mod tests {
         assert!(pending.motion.instant());
     }
 
-    /// Split panes share one scroller. Shift+Tab from an added line to the other
+    /// Split panes share one scroller. Switching from an added line to the other
     /// pane must not slide that scroller onto the neighbor line.
     #[test]
     fn split_pane_switch_stays_on_the_shared_row() {
@@ -3858,9 +3860,9 @@ mod tests {
         };
 
         paint(&mut app, 0.4);
-        app.apply_nav_key(NavKey::Tab, 0.5);
+        app.apply_nav_key(NavKey::L, 0.5);
+        app.apply_nav_key(NavKey::Tab, 0.6);
         assert_eq!(app.nav.file_view(), FileView::SplitRight);
-        app.apply_nav_key(NavKey::L, 0.6);
         app.apply_nav_key(NavKey::L, 0.7);
         assert_eq!(app.nav.level(), NavLevel::Line);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(1));
@@ -3869,7 +3871,14 @@ mod tests {
         }
         let before = app.code.scroll_offset.expect("split scroll").y;
 
-        app.apply_nav_key(NavKey::ShiftTab, 2.0);
+        app.nav.sync_diff_layout_for_side(DiffMode::Split, Some(0));
+        app.preserve_position_after_view_switch(
+            FileView::SplitRight,
+            FileView::SplitLeft,
+            app.nav.line_cursor(),
+            app.hunk_index,
+            2.0,
+        );
         assert_eq!(app.nav.file_view(), FileView::SplitLeft);
         let neighbor = app
             .session
@@ -3934,9 +3943,9 @@ mod tests {
             output.textures_delta.clear();
         };
 
-        app.apply_nav_key(NavKey::Tab, 0.5);
+        app.apply_nav_key(NavKey::L, 0.5);
+        app.apply_nav_key(NavKey::Tab, 0.6);
         assert_eq!(app.nav.file_view(), FileView::SplitRight);
-        app.apply_nav_key(NavKey::L, 0.6);
         app.apply_nav_key(NavKey::L, 0.7);
         assert_eq!(app.nav.level(), NavLevel::Line);
         for step in 0..=8 {
@@ -3946,7 +3955,14 @@ mod tests {
         paint(&mut app, 1.06);
         let mid = app.code.scroll_offset.expect("easing scroll").y;
 
-        app.apply_nav_key(NavKey::ShiftTab, 1.08);
+        app.nav.sync_diff_layout_for_side(DiffMode::Split, Some(0));
+        app.preserve_position_after_view_switch(
+            FileView::SplitRight,
+            FileView::SplitLeft,
+            app.nav.line_cursor(),
+            app.hunk_index,
+            1.08,
+        );
         assert_eq!(app.nav.file_view(), FileView::SplitLeft);
         assert!(
             app.session
@@ -3978,10 +3994,9 @@ mod tests {
     fn visual_line_selection_opens_comment_draft_for_active_side() {
         let mut app = test_app();
 
-        // Shift+Tab from Unified -> Split left, L into Hunk, L into Line, V + J + L + Enter.
-        app.apply_nav_key(NavKey::ShiftTab, 1.0);
+        app.apply_nav_key(NavKey::L, 1.0);
+        app.apply_nav_key(NavKey::ShiftTab, 1.1);
         assert_eq!(app.nav.file_view(), FileView::SplitLeft);
-        app.apply_nav_key(NavKey::L, 1.1);
         assert_eq!(app.nav.level(), NavLevel::Hunk);
         app.apply_nav_key(NavKey::L, 1.2);
         assert_eq!(app.nav.level(), NavLevel::Line);
@@ -4003,6 +4018,7 @@ mod tests {
         let mut app = test_app();
         assert_eq!(app.nav_split_focus(), None, "Unified has no split focus");
 
+        app.apply_nav_key(NavKey::L, 0.9);
         app.apply_nav_key(NavKey::Tab, 1.0);
         assert_eq!(app.nav.file_view(), FileView::SplitRight);
         assert_eq!(app.nav_split_focus(), Some(1), "Split right focuses right");
@@ -5205,8 +5221,8 @@ mod tests {
         );
 
         let mut zen = test_app();
-        zen.apply_nav_key(NavKey::Tab, 8.0);
-        zen.apply_nav_key(NavKey::L, 8.1);
+        zen.apply_nav_key(NavKey::L, 8.0);
+        zen.apply_nav_key(NavKey::Tab, 8.1);
         zen.apply_nav_key(NavKey::J, 8.2);
         let flash = zen
             .code
@@ -5250,11 +5266,10 @@ mod tests {
             crate::ui::DiffOrigin::Gitoxide,
         );
 
-        // Tab -> Split right, L -> Hunk, J -> second hunk (old_modified / new_modified).
-        app.apply_nav_key(NavKey::Tab, 1.0);
+        app.apply_nav_key(NavKey::L, 1.0);
+        app.apply_nav_key(NavKey::Tab, 1.1);
         assert_eq!(app.nav.file_view(), FileView::SplitRight);
         assert_eq!(app.nav_split_focus(), Some(1));
-        app.apply_nav_key(NavKey::L, 1.1);
         app.apply_nav_key(NavKey::J, 1.2);
         assert_eq!(
             app.session.as_ref().and_then(|s| s.highlight_line),
@@ -5315,8 +5330,10 @@ mod tests {
             "Split right line J/K must highlight only the right pane, got {right_line_rects:?}"
         );
 
-        // Switch to Split left (Shift+Tab) and step with J/K: highlights only the left pane.
-        app.apply_nav_key(NavKey::ShiftTab, 5.0);
+        // Switch to Split left (H then Tab) and step with J/K: highlights only the left pane.
+        app.apply_nav_key(NavKey::H, 4.95);
+        app.apply_nav_key(NavKey::Tab, 5.0);
+        app.apply_nav_key(NavKey::L, 5.01);
         assert_eq!(app.nav.file_view(), FileView::SplitLeft);
         assert_eq!(app.nav_split_focus(), Some(0));
         app.apply_nav_key(NavKey::K, 5.1);
@@ -5546,7 +5563,8 @@ mod tests {
             crate::diff::parse_unified(diff),
             crate::ui::DiffOrigin::Gitoxide,
         );
-        app.apply_nav_key(NavKey::Tab, 0.5);
+        app.diff_mode = DiffMode::Split;
+        app.nav.sync_diff_layout(app.diff_mode);
         assert_eq!(app.diff_mode, DiffMode::Split);
         app
     }
@@ -5953,17 +5971,45 @@ mod tests {
     }
 
     #[test]
+    fn zen_line_motion_does_not_add_a_caret_after_scrolling() {
+        let ctx = egui::Context::default();
+        let mut app = diff_test_app("@@ -1,2 +1,3 @@\n same\n+\n tail\n");
+        for key in [NavKey::L, NavKey::L, NavKey::J, NavKey::K] {
+            app.apply_nav_key(key, 1.);
+        }
+        assert_eq!(app.nav.line_cursor(), 2);
+        for time in [1., 1.5] {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                app.prepare_frame_jump(ui.ctx());
+            })
+            .drop_without_applying_deltas();
+        }
+        assert!(app.jump.is_none());
+        assert!(
+            app.code.selection.is_none(),
+            "a second caret appeared after the jump"
+        );
+    }
+
+    #[test]
     fn zen_frame_tracks_the_navigation_unit() {
         let diff = "@@ -1,6 +1,5 @@\n same\n-old\n-older\n-oldest\n+new\n+newer\n tail\n end\n";
         for (mode, rows) in [(DiffMode::Unified, 2.0), (DiffMode::Split, 3.0)] {
             let mut app = diff_test_app(diff);
+            app.apply_nav_key(NavKey::L, 0.05);
             if mode == DiffMode::Split {
                 app.apply_nav_key(NavKey::Tab, 0.1);
                 app.code.split_reveal.advance(0.1, 1.0);
             }
             let ctx = egui::Context::default();
             for (level, height) in [(NavLevel::Hunk, rows), (NavLevel::Line, 1.0)] {
-                app.apply_nav_key(NavKey::L, 1.0);
+                if level == NavLevel::Line {
+                    app.apply_nav_key(NavKey::L, 1.0);
+                }
                 assert_eq!(app.nav.level(), level);
                 let out = ctx.run_ui(egui::RawInput::default(), |ui| {
                     app.paint_center_column(ui, ui.max_rect(), None, 1.0, None, &mut Vec::new());
@@ -6047,10 +6093,9 @@ mod tests {
 ";
         let mut app = diff_test_app(diff);
 
-        // Switch to SplitRight, enter Hunk level (hunk 0).
-        app.apply_nav_key(NavKey::Tab, 1.0);
+        app.apply_nav_key(NavKey::L, 1.0);
+        app.apply_nav_key(NavKey::Tab, 1.1);
         assert_eq!(app.nav.file_view(), FileView::SplitRight);
-        app.apply_nav_key(NavKey::L, 1.1);
         assert_eq!(app.nav.level(), NavLevel::Hunk);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(2));
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_side), Some(1));
@@ -6138,8 +6183,8 @@ mod tests {
         let mut app = diff_test_app(diff);
 
         // SplitRight -> Hunk 1 (old 3 / new 6) -> L into Lines mode.
-        app.apply_nav_key(NavKey::Tab, 1.0);
-        app.apply_nav_key(NavKey::L, 1.1);
+        app.apply_nav_key(NavKey::L, 1.0);
+        app.apply_nav_key(NavKey::Tab, 1.1);
         app.apply_nav_key(NavKey::J, 1.2);
         app.apply_nav_key(NavKey::L, 1.3);
         assert_eq!(app.nav.level(), NavLevel::Line);
@@ -6154,8 +6199,11 @@ mod tests {
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(9));
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_side), Some(1));
 
-        // Shift+Tab -> SplitLeft: maps right line 9 to left line 6 and updates HUD total to 6 lines.
-        app.apply_nav_key(NavKey::ShiftTab, 1.5);
+        // Re-enter lines on the left and jump to its own bottom.
+        app.apply_nav_key(NavKey::H, 1.45);
+        app.apply_nav_key(NavKey::Tab, 1.5);
+        app.apply_nav_key(NavKey::L, 1.51);
+        app.apply_nav_key(NavKey::Bottom, 1.52);
         assert_eq!(app.nav.file_view(), FileView::SplitLeft);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(6));
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_side), Some(0));
@@ -6200,14 +6248,15 @@ mod tests {
         let mut app = diff_test_app(diff);
 
         // SplitRight -> Hunk 0 -> L into Lines mode at line 1.
-        app.apply_nav_key(NavKey::Tab, 1.0);
-        app.apply_nav_key(NavKey::L, 1.1);
+        app.apply_nav_key(NavKey::L, 1.0);
+        app.apply_nav_key(NavKey::Tab, 1.1);
         app.apply_nav_key(NavKey::L, 1.2);
         assert_eq!(app.nav.level(), NavLevel::Line);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(1));
 
-        // Shift+Tab -> SplitLeft (empty side): clears highlight_line and shows "No lines".
-        app.apply_nav_key(NavKey::ShiftTab, 1.3);
+        // H then Tab -> SplitLeft (empty side): clears the highlight and blocks entry into lines.
+        app.apply_nav_key(NavKey::H, 1.25);
+        app.apply_nav_key(NavKey::Tab, 1.3);
         assert_eq!(app.nav.file_view(), FileView::SplitLeft);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), None);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_side), Some(0));
@@ -6215,11 +6264,7 @@ mod tests {
             app.nav_line_pulse.is_none(),
             "empty target side must not start a line pulse"
         );
-        let hud = hud_snapshot(&app, 1.35);
-        assert_eq!(hud.current.title, "No lines");
 
-        // Stepping back to Hunk on the empty left side blocks L from entering Lines mode.
-        app.apply_nav_key(NavKey::H, 1.4);
         assert_eq!(app.nav.level(), NavLevel::Hunk);
         assert_eq!(hud_snapshot(&app, 1.45).current.title, "hunk 1");
         app.apply_nav_key(NavKey::L, 1.5);
@@ -6244,8 +6289,8 @@ mod tests {
         let mut app = diff_test_app(diff);
 
         // SplitRight -> Hunk 0 (line 2) -> L into Lines mode -> J to 3 -> J snaps over gap to 35.
-        app.apply_nav_key(NavKey::Tab, 1.0);
-        app.apply_nav_key(NavKey::L, 1.1);
+        app.apply_nav_key(NavKey::L, 1.0);
+        app.apply_nav_key(NavKey::Tab, 1.1);
         app.apply_nav_key(NavKey::L, 1.2);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(2));
         app.apply_nav_key(NavKey::J, 1.3);
@@ -6263,8 +6308,11 @@ mod tests {
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(3));
         assert_eq!(app.nav.line_cursor(), 3);
 
-        // Shift+Tab -> SplitLeft: J from left line 3 snaps across gap to left line 30.
-        app.apply_nav_key(NavKey::ShiftTab, 1.6);
+        // On the left, step to line 3 before crossing the gap.
+        app.apply_nav_key(NavKey::H, 1.55);
+        app.apply_nav_key(NavKey::Tab, 1.6);
+        app.apply_nav_key(NavKey::L, 1.61);
+        app.apply_nav_key(NavKey::J, 1.62);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(3));
         app.apply_nav_key(NavKey::J, 1.7);
         assert_eq!(
@@ -6312,6 +6360,7 @@ mod tests {
 ";
         let mut app = diff_test_app(diff);
         // Enter SplitLeft, then exit Zen mode.
+        app.apply_nav_key(NavKey::L, 0.9);
         app.apply_nav_key(NavKey::Tab, 1.0);
         app.apply_nav_key(NavKey::Tab, 1.1);
         assert_eq!(app.nav.file_view(), FileView::SplitLeft);
@@ -6350,10 +6399,11 @@ mod tests {
 +three
 ";
         let mut app = diff_test_app(added);
-        app.apply_nav_key(NavKey::Tab, 1.0);
-        app.apply_nav_key(NavKey::L, 1.1);
+        app.apply_nav_key(NavKey::L, 1.0);
+        app.apply_nav_key(NavKey::Tab, 1.1);
         app.apply_nav_key(NavKey::L, 1.2);
-        app.apply_nav_key(NavKey::ShiftTab, 1.3);
+        // A restored side can leave a stale line cursor on an empty pane.
+        app.nav.sync_diff_layout_for_side(DiffMode::Split, Some(0));
         let snap = super::OwnedNavSnapshot::from_app(&app).expect("snapshot");
         let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
         snap.with_ctx(|ctx| {
@@ -6372,8 +6422,8 @@ mod tests {
  ctx 6
 ";
         let mut app2 = diff_test_app(shared);
-        app2.apply_nav_key(NavKey::Tab, 2.0);
-        app2.apply_nav_key(NavKey::L, 2.1);
+        app2.apply_nav_key(NavKey::L, 2.0);
+        app2.apply_nav_key(NavKey::Tab, 2.1);
         app2.apply_nav_key(NavKey::J, 2.2);
         app2.apply_nav_key(NavKey::L, 2.3);
         app2.apply_nav_key(NavKey::J, 2.4);
@@ -6421,10 +6471,10 @@ mod tests {
                 },
             ]);
         }
+        app.apply_nav_key(NavKey::L, 0.9);
         app.apply_nav_key(NavKey::Tab, 1.0);
         app.apply_nav_key(NavKey::Tab, 1.1);
         assert_eq!(app.nav.file_view(), FileView::SplitLeft);
-        app.apply_nav_key(NavKey::L, 1.2);
         assert_eq!(app.nav.level(), NavLevel::Hunk);
         app.apply_nav_key(NavKey::J, 1.3);
         assert_eq!(app.nav.file_view(), FileView::SplitLeft);

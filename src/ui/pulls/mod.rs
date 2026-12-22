@@ -2263,7 +2263,8 @@ mod tests {
         press(NavKey::J, TransitionKind::SiblingNext);
         press(NavKey::K, TransitionKind::SiblingPrev);
         let lines = press(NavKey::L, TransitionKind::LevelIn);
-        assert_ne!(press(NavKey::Tab, next), lines);
+        assert_eq!(lines, "Lines");
+        assert_eq!(press(NavKey::Tab, next), "Free-form");
         assert_eq!(press(NavKey::Tab, next), lines);
         press(NavKey::H, TransitionKind::LevelOut);
         assert_eq!(press(NavKey::H, TransitionKind::LevelOut), "PRs");

@@ -467,7 +467,7 @@ fn paint_sample(ui: &egui::Ui, rect: egui::Rect, nav: &NavState, hunk: usize) {
 
 impl Fixture {
     fn controls(&mut self, ui: &mut egui::Ui, now: f64) {
-        ui.label("Use the keys below or click a button. On a line, Tab switches to free-form navigation. V selects text, C comments, and A asks AI.");
+        ui.label("Use the keys below or click a button. Tab changes the layout at a hunk and switches between Lines and Free-form on a line. V selects text, C comments, and A asks AI.");
         ui.horizontal_wrapped(|ui| {
             for key in [
                 NavKey::H,
