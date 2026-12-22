@@ -218,7 +218,7 @@ const MARKDOWN: &str = "# Review checklist\n\nCheck the **release build** before
 impl StoryState for Fixture {
     fn logic(&mut self, ctx: &egui::Context) {
         if self.markdown == Some(true) {
-            self.preview.sample(ctx, "docs/review.md", MARKDOWN);
+            self.preview.sample_diff(ctx);
         }
     }
     fn ui(&mut self, ui: &mut Ui) {
@@ -256,7 +256,15 @@ impl StoryState for Fixture {
             theme,
             document: self.ai.is_none().then_some(project_menu::Document {
                 mode: Some(self.mode),
-                preview: self.markdown,
+                preview: self.markdown.map(|active| {
+                    if !active {
+                        project_menu::MarkdownView::Source
+                    } else if self.preview.linked {
+                        project_menu::MarkdownView::Linked
+                    } else {
+                        project_menu::MarkdownView::Rendered
+                    }
+                }),
                 compose: self.nav == NavMode::Zen,
                 selection: self.markdown != Some(true),
                 matches: false,
@@ -281,9 +289,17 @@ impl StoryState for Fixture {
             Some(project_menu::Event::View(view)) => match view {
                 View::Layout(mode) => {
                     self.mode = mode;
-                    self.markdown = self.markdown.map(|_| false);
+                    self.preview.linked = false;
                 }
-                View::Preview => self.markdown = self.markdown.map(|active| !active),
+                View::Linked => {
+                    self.mode = DiffMode::Unified;
+                    self.markdown = Some(true);
+                    self.preview.linked = true;
+                }
+                View::Preview => {
+                    self.preview.linked = false;
+                    self.markdown = self.markdown.map(|active| !active);
+                }
                 View::Wrap => self.wrap = !self.wrap,
                 View::Sidebar => self.sidebar = !self.sidebar,
                 View::Context => self.context = !self.context,
@@ -356,7 +372,9 @@ impl Fixture {
                 &props,
                 &mut crate::ui::tab_bar::HistoryControls::default(),
                 Some(&mut self.mode),
-                self.markdown.as_mut(),
+                self.markdown
+                    .as_mut()
+                    .map(|v| (v, &mut self.preview.linked)),
             );
         });
         ui.separator();
@@ -365,7 +383,7 @@ impl Fixture {
 
     fn content(&mut self, ui: &mut Ui) {
         if self.markdown == Some(true) {
-            self.preview.show(ui);
+            self.preview.show(ui, self.preview.layout(self.mode), None);
         } else if self.markdown.is_some() {
             ui.monospace(MARKDOWN);
         } else if self.mode == DiffMode::Split {

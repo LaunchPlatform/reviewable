@@ -80,7 +80,13 @@ impl Selection {
         }
     }
 
-    pub(in crate::ui::pulls) fn menu(&mut self, ui: &mut Ui, rect: egui::Rect, source: &str) {
+    pub(in crate::ui::pulls) fn menu(
+        &mut self,
+        ui: &mut Ui,
+        rect: egui::Rect,
+        source: &str,
+        before: Option<&str>,
+    ) {
         let area = ui.interact(rect, ui.auto_id_with("document-menu"), egui::Sense::hover());
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             *self = Self::default();
@@ -97,7 +103,19 @@ impl Selection {
         }
         area.container_context_menu(|ui| {
             self.copy_item(ui);
-            if crate::ui::kit::menu_button(ui, "file-code", "Copy Markdown source").clicked() {
+            if let Some(old) = before
+                && crate::ui::kit::menu_button(ui,"file-code","Copy Markdown before").clicked()
+            {
+                ui.ctx().copy_text(old.to_owned());
+                ui.close();
+            }
+            if crate::ui::kit::menu_button(ui,"file-code",if before.is_some() {
+                    "Copy Markdown after"
+                } else {
+                    "Copy Markdown source"
+                })
+                .clicked()
+            {
                 ui.ctx().copy_text(source.to_owned());
                 ui.close();
             }
@@ -126,7 +144,7 @@ mod tests {
                 |ui| {
                     let rect = ui.max_rect();
                     label(ui, egui::Label::new("Selected words").selectable(true));
-                    selection.menu(ui, rect, "**Selected words**");
+                    selection.menu(ui, rect, "**Selected words**", None);
                 },
             );
             out.textures_delta.clear();
