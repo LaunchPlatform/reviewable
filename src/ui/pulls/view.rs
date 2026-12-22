@@ -1788,7 +1788,9 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
             .show(ui.ctx(), |ui| {
                 Frame::popup(ui.style()).show(ui, |ui| {
                     if stale {
-                        ui.add_enabled_ui(!s.writing, |ui| reload_review(ui, &mut event));
+                        ui.add_enabled_ui(!s.writing && s.current_merge().is_none(), |ui| {
+                            reload_review(ui, &mut event);
+                        });
                     } else if let Some(Failure::Message(message)) = &s.error {
                         ui.colored_label(ui.visuals().error_fg_color, message);
                     }
@@ -1817,6 +1819,7 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
         viewer.diff_mode();
         viewer.access = match s.current().map(|p| p.status) {
             None | Some(PullStatus::Unavailable) => ReviewAccess::ReadOnly,
+            _ if s.current_merge().is_some() => ReviewAccess::ReadOnly,
             _ if s.commit.is_some() || stale || s.details.is_none() => ReviewAccess::ReadOnly,
             Some(PullStatus::Merged | PullStatus::Closed) => ReviewAccess::DirectOnly,
             _ if s.sending(super::reviews::Kind::Verdict) => ReviewAccess::Submitting,

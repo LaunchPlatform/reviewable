@@ -3,6 +3,14 @@ use super::{Story, StoryState};
 use crate::ui::pulls::{self, Event, State, Tab};
 use crate::ui::sidebar::SidebarEvent;
 
+fn list_story(name: &'static str, make: fn() -> Box<dyn StoryState>) -> Story {
+    Story {
+        group: "Pull requests",
+        name,
+        make,
+    }
+}
+
 pub(super) fn stories() -> Vec<Story> {
     let mut stories = vec![
         Story {
@@ -10,21 +18,15 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Connect GitHub",
             make: || Box::new(Fixture(State::signed_out(), Layout::Workspace)),
         },
-        Story {
-            group: "Pull requests",
-            name: "Search open PRs",
-            make: || Box::new(Fixture(State::list_sample(), Layout::List)),
-        },
-        Story {
-            group: "Pull requests",
-            name: "Merging in the background",
-            make: || Box::new(Fixture(State::merge_list_sample(), Layout::List)),
-        },
-        Story {
-            group: "Pull requests",
-            name: "Refreshing open PRs",
-            make: || Box::new(Fixture(State::refreshing_sample(), Layout::List)),
-        },
+        list_story("Search open PRs", || {
+            Box::new(Fixture(State::list_sample(), Layout::List))
+        }),
+        list_story("Merging in the background", || {
+            Box::new(Fixture(State::merge_list_sample(), Layout::List))
+        }),
+        list_story("Refreshing open PRs", || {
+            Box::new(Fixture(State::refreshing_sample(), Layout::List))
+        }),
         Story {
             group: "Pull requests",
             name: "Checking GitHub access",

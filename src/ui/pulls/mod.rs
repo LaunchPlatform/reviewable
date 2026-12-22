@@ -215,7 +215,7 @@ pub(super) enum Event {
 #[derive(Default)]
 struct MergeChoice {
     merge_error: Option<String>,
-    merged_at: Option<std::time::Instant>,
+    merged_at: Option<f64>,
     method: Option<MergeMethod>,
     delete: Option<bool>,
     local_retry: Option<github::Branch>,
@@ -281,6 +281,7 @@ pub(super) struct State {
     error: Option<Failure>,
     writing: bool,
     merges: Vec<merge::Job>,
+    catalog_reload: Option<Worker<Option<crate::git::BranchCatalog>>>,
     writes: Vec<reviews::Job>,
     review_stage: reviews::Stage,
     confirm: bool,
@@ -666,15 +667,20 @@ impl State {
         // Token rotation for an unchanged installation should preserve the review.
         if let (Some(old), Some(new)) = (&self.repositories, api)
             && old.account_id == new.account_id
-            && new.allows(&self.repo)
         {
-            self.repositories = api.cloned();
-            // A late 401 from the previous token cannot revoke the new session.
-            self.refresh = ListRefresh::default();
-            return;
+            self.merges.retain(|job| new.allows(&job.repo));
+            if new.allows(&self.repo) {
+                self.repositories = api.cloned();
+                // A late 401 from the previous token cannot revoke the new session.
+                self.refresh = ListRefresh::default();
+                return;
+            }
+        } else {
+            self.merges.clear();
         }
-        // Dropping both workers prevents an old account's replies reaching this view.
+        // Drop the foreground workers when their account or access changes.
         *self = Self {
+            merges: std::mem::take(&mut self.merges),
             repositories: api.cloned(),
             ..Self::default()
         };
@@ -709,8 +715,18 @@ impl State {
         n: u64,
         source: Option<github::Branch>,
         report: Option<github::CleanupReport>,
-    ) {
+    ) -> bool {
         use github::CleanupReport;
+        let updated = matches!(
+            report,
+            Some(CleanupReport::Refreshed(_) | CleanupReport::RemovedWithWarning(..))
+        );
+        if updated {
+            self.catalog_reload = None;
+            for job in &mut self.merges {
+                job.catalog_stale = true;
+            }
+        }
         let choice = self.choices.entry(n).or_default();
         choice.local_retry = None;
         let switch = matches!(report, Some(CleanupReport::CheckedOut(_)));
@@ -731,6 +747,7 @@ impl State {
             None => None,
         };
         choice.notice = message.map(|message| CleanupNotice { message, switch });
+        updated
     }
 
     fn cleanup_notice(&self, n: u64) -> Option<&CleanupNotice> {
@@ -791,6 +808,7 @@ impl State {
         match result {
             Err(Failure::SignIn) => {
                 *self = Self {
+                    merges: std::mem::take(&mut self.merges),
                     error: Some(Failure::SignIn),
                     generation: self.generation,
                     repositories: self.repositories.clone(),
@@ -1191,26 +1209,6 @@ impl State {
 
     pub(super) fn write_blocks(&self, event: &Event) -> bool {
         use reviews::Kind;
-        if self.current_merge().is_some()
-            && matches!(
-                event,
-                Event::Merge
-                    | Event::Confirm
-                    | Event::DeleteBranch
-                    | Event::SwitchAndRetry(_)
-                    | Event::Comment
-                    | Event::SendLine
-                    | Event::SubmitReview
-                    | Event::EditPending(..)
-                    | Event::EditInline(..)
-                    | Event::DeletePending(_)
-                    | Event::DeleteInline(_)
-                    | Event::ToggleThread(_)
-                    | Event::ReloadReview
-            )
-        {
-            return true;
-        }
         if !self.writing || *event == Event::CancelMerge {
             return false;
         }
@@ -1253,7 +1251,10 @@ impl State {
     }
 
     fn blocked(&self, event: &Event) -> bool {
-        if self.preview.changes.is_some()
+        if self.preview.changes.is_some() && *event == Event::RetryReview {
+            return true;
+        }
+        if (self.preview.changes.is_some() || self.current_merge().is_some())
             && matches!(
                 event,
                 Event::Comment
@@ -1269,7 +1270,6 @@ impl State {
                     | Event::DeleteInline(_)
                     | Event::ToggleThread(_)
                     | Event::ReloadReview
-                    | Event::RetryReview
             )
         {
             return true;
@@ -2682,7 +2682,7 @@ mod tests {
         let mut file = State::sample();
         file.select_file(1);
         app.tabs.active_mut().view = file.snapshot().unwrap();
-        // Restoring this tab is deferred while the overview is merging the same PR.
+        // Cancellation must leave the active tab’s file destination intact.
         app.pulls = State::merging_sample();
         app.apply(Cmd::PullRequest(Event::CancelMerge));
         assert!(app.pulls.current_merge().is_none());

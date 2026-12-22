@@ -321,6 +321,27 @@ fn number_width(ui: &Ui, s: &State) -> f32 {
     })
 }
 
+fn merge_status(line: &mut Ui, s: &State, p: &Pull, face: &FontId, color: Color32) -> bool {
+    if s.merging(p.number)
+        .is_some_and(super::super::merge::Job::visible)
+    {
+        crate::ui::progress::paint_spinner(line, 14. * face.size / 12.);
+        metadata_label(line, &format!("#{} Merging…", p.number), face, color);
+        return true;
+    }
+    if let Some(message) = s
+        .choices
+        .get(&p.number)
+        .and_then(|choice| choice.merge_error.as_ref())
+    {
+        let error = line.visuals().error_fg_color;
+        metadata_label(line, &format!("#{} Merge failed", p.number), face, error);
+        line.response().on_hover_text(message);
+        return true;
+    }
+    false
+}
+
 fn metadata(
     ui: &mut Ui,
     s: &State,
@@ -361,26 +382,7 @@ fn metadata(
     if p.status == PullStatus::Draft {
         color = muted(ui);
     }
-    if s.merging(p.number)
-        .is_some_and(super::super::merge::Job::visible)
-    {
-        crate::ui::progress::paint_spinner(&mut line, 14. * unit);
-        metadata_label(&mut line, &format!("#{} Merging…", p.number), &face, color);
-        return toggle;
-    }
-    if let Some(message) = s
-        .choices
-        .get(&p.number)
-        .and_then(|choice| choice.merge_error.as_ref())
-    {
-        let error = ui.visuals().error_fg_color;
-        metadata_label(
-            &mut line,
-            &format!("#{} Merge failed", p.number),
-            &face,
-            error,
-        );
-        line.response().on_hover_text(message);
+    if merge_status(&mut line, s, p, &face, color) {
         return toggle;
     }
     let (r, resp) = line.allocate_exact_size(vec2(14., 14.) * unit, Sense::hover());
@@ -639,6 +641,7 @@ fn header(ui: &mut Ui, s: &State, count: usize, hits: usize) -> Option<Event> {
 
 pub(super) fn list(ui: &mut Ui, s: &State) -> Option<Event> {
     let count = s.open_pulls().count();
+    let now = ui.input(|i| i.time);
     // Finished rows only participate in layout, never keyboard navigation or hit counts.
     let rows: Vec<_> = s
         .list
@@ -649,7 +652,7 @@ pub(super) fn list(ui: &mut Ui, s: &State) -> Option<Event> {
                 1.
             } else {
                 let start = s.choices.get(&p.number)?.merged_at?;
-                let remaining = 1. - start.elapsed().as_secs_f32() / 0.22;
+                let remaining = 1. - kit::narrow_f32((now - start).max(0.) / 0.22);
                 if remaining <= 0. {
                     return None;
                 }
@@ -999,6 +1002,56 @@ mod tests {
         assert_eq!(
             frame(&ctx, &s, vec![key(Key::Escape)]).0,
             Some(Event::Filter(String::new()))
+        );
+    }
+
+    #[test]
+    fn merged_row_collapses_without_changing_the_next_click_target() {
+        let ctx = Context::default();
+        super::kit::install_fonts(&ctx);
+        let mut state = State::list_sample();
+        state.mock_merge(160);
+        let (tx, rx) = std::sync::mpsc::channel();
+        state.merges[0].worker = Some(crate::ui::worker::Worker::fixture(
+            std::sync::Arc::default(),
+            rx,
+        ));
+        let next_row = |s: &State, time| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(328., 600.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    list(ui, s);
+                },
+            );
+            let y = out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == "#159" => Some(t.pos.y),
+                _ => None,
+            });
+            out.drop_without_applying_deltas();
+            y.unwrap()
+        };
+        let before = next_row(&state, 1.);
+        assert!(
+            tx.send(Ok(crate::ui::pulls::Response::Merged(None)))
+                .is_ok()
+        );
+        state.poll(&ctx, &[]);
+        let midway = next_row(&state, 1.1);
+        let after = next_row(&state, 1.4);
+        assert!(before > midway && midway > after);
+        assert_eq!(
+            click(
+                &ctx,
+                &state,
+                pos2(36., after + 3.),
+                egui::PointerButton::Primary
+            )
+            .0,
+            Some(Event::Open(1))
         );
     }
 

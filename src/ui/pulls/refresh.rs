@@ -64,6 +64,7 @@ impl State {
             Ok(Err(error)) => {
                 // Access or repository changes invalidate the entire snapshot.
                 *self = Self {
+                    merges: std::mem::take(&mut self.merges),
                     error: Some(error),
                     generation: self.generation,
                     repositories: self.repositories.clone(),
