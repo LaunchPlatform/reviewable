@@ -4321,3 +4321,59 @@ fn quoted() { stringify!(click()); }
         );
     }
 }
+
+#[test]
+fn custom_macro_call_needs_semantic_confirmation() {
+    let src = "macro_rules! verify { ($e:expr) => { assert!($e) } }
+macro_rules! quote_only { ($e:expr) => { stringify!($e) } }
+fn click() -> bool { true }
+#[test] fn menu() { verify!(click /* comment */ ()); }
+fn quoted() { quote_only!(click()); }
+fn value() { let _ = click; }
+";
+    let temp = TempDir::with_files("custom-macro", &[("src/lib.rs", src)]);
+    let mut index = index_repo_cached(&temp, None);
+    let click = symbol(&index, "click", "src/lib.rs").clone();
+    let menu = symbol(&index, "menu", "src/lib.rs").clone();
+    assert!(index.call_path_for(&click.address).chains.is_empty());
+    let candidates: Vec<_> = index
+        .semantic_queries()
+        .iter()
+        .filter(|q| q.name == "click")
+        .map(|q| q.start)
+        .collect();
+    let at = |needle| u32::try_from(src.find(needle).unwrap()).unwrap();
+    let start = at("click /*");
+    assert_eq!(candidates, [start, at("click());")]);
+    let link = |byte| super::SemanticLink {
+        file: "src/lib.rs".into(),
+        start: byte,
+        end: byte + 5,
+        target_file: click.path.clone(),
+        target_line: click.start_line,
+        target_name: click.name.clone(),
+    };
+    index.replace_semantic(
+        crate::analysis::AnalyzerKind::Rust,
+        vec![link(start), link(at("click;"))],
+    );
+    let path = index.call_path_for(&click.address);
+    assert_eq!(path.chains.len(), 1);
+    assert!(chain_has(&path.chains[0], &menu));
+    assert!(index.production_call_path(&path).chains.is_empty());
+    assert_eq!(
+        super::sites_for_edge(&index, &menu.address, &click.address).len(),
+        1
+    );
+    let refs = index.references_for_address(&click.address).unwrap();
+    assert_eq!(
+        refs.sites
+            .iter()
+            .filter(|s| s.access == super::ReferenceAccess::Call)
+            .map(|s| s.line)
+            .collect::<Vec<_>>(),
+        [4]
+    );
+    index.clear_semantic();
+    assert!(index.call_path_for(&click.address).chains.is_empty());
+}

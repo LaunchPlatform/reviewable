@@ -20,6 +20,7 @@ use std::sync::atomic::Ordering;
 
 use reviewable_model::NONE;
 use reviewable_model::model::REF_CALL;
+use reviewable_model::model::REF_READ;
 use reviewable_model::model::REF_VALUE;
 use tree_sitter::Node;
 use tree_sitter::Parser;
@@ -35,6 +36,7 @@ const CALL_QUERY_CAP: usize = 2_000;
 
 #[derive(Clone, Debug)]
 pub(crate) struct AnalysisQuery {
+    pub(crate) macro_call: bool,
     pub(crate) file: String,
     pub(crate) start: u32,
     pub(crate) end: u32,
@@ -297,7 +299,22 @@ impl super::SymbolIndex {
         self.modules.has_swift_links = false;
         self.modules.semantic_spans.clear();
         self.modules.semantic_calls.clear();
-        for link in self.modules.semantic_links.values() {
+        let macro_calls: HashMap<_, _> = self
+            .modules
+            .queries
+            .iter()
+            .filter(|q| q.macro_call)
+            .map(|q| ((q.file.as_str(), q.start), q))
+            .collect();
+        for ((provider, _, _), link) in &self.modules.semantic_links {
+            let macro_call = macro_calls
+                .get(&(link.file.as_str(), link.start))
+                .copied()
+                .filter(|q| {
+                    *provider == AnalyzerKind::Rust
+                        && q.end == link.end
+                        && q.name == link.target_name
+                });
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
@@ -313,7 +330,7 @@ impl super::SymbolIndex {
                 .is_some_and(|file| file.grammar == "swift");
             if self.symbols[target_index].is_function()
                 && let Some((caller_index, start, end, value)) =
-                    self.call_site_at(&link.file, link.start)
+                    self.call_site_at(&link.file, link.start, macro_call)
             {
                 self.modules.semantic_calls.push(ResolvedCall {
                     caller_index,
@@ -398,11 +415,20 @@ impl super::SymbolIndex {
         Some(line_of_byte(&file.model, packed.name_byte))
     }
 
-    fn call_site_at(&self, path: &str, byte: u32) -> Option<(usize, u32, u32, bool)> {
+    fn call_site_at(
+        &self,
+        path: &str,
+        byte: u32,
+        macro_call: Option<&AnalysisQuery>,
+    ) -> Option<(usize, u32, u32, bool)> {
         let file_index = *self.file_at.get(path)?;
         let file = self.files.get(file_index)?;
         let site = file.model.sites.iter().find(|site| {
-            matches!(site.ref_kind, REF_CALL | REF_VALUE) && site.start <= byte && byte < site.end
+            (matches!(site.ref_kind, REF_CALL | REF_VALUE)
+                || (site.ref_kind == REF_READ
+                    && macro_call.is_some_and(|q| q.start == site.start && q.end == site.end)))
+                && site.start <= byte
+                && byte < site.end
         })?;
         if site.origin == NONE {
             return None;
@@ -577,6 +603,7 @@ struct FileInfo {
     paths: Vec<RawPath>,
     uses: Vec<AnalysisQuery>,
     methods: Vec<AnalysisQuery>,
+    macro_calls: Vec<AnalysisQuery>,
     tests: Vec<u32>,
 }
 
@@ -717,6 +744,7 @@ fn unresolved_calls(
             continue;
         }
         unresolved_calls.push(AnalysisQuery {
+            macro_call: false,
             file: path.clone(),
             start: call.start,
             end: call.end,
@@ -730,6 +758,40 @@ fn unresolved_calls(
     });
 
     unresolved_calls
+}
+
+fn queue_macro_calls(
+    infos: &BTreeMap<String, FileInfo>,
+    index: &super::SymbolIndex,
+    indexed_fn_names: &HashSet<&str>,
+    queries: &mut Vec<AnalysisQuery>,
+    seen: &mut HashSet<(String, u32)>,
+    cancel: &AtomicBool,
+) {
+    // Use the remaining call budget only for opaque tokens. Calls already
+    // extracted from known expression macros follow the normal path above.
+    for (file, info) in infos {
+        if cancel.load(Ordering::Relaxed) || queries.len() >= CALL_QUERY_CAP {
+            break;
+        }
+        if info.macro_calls.is_empty() {
+            continue;
+        }
+        let Some(model) = index.packed(file) else {
+            continue;
+        };
+        let reads: HashSet<_> = model
+            .sites
+            .iter()
+            .filter(|s| s.ref_kind == REF_READ && s.origin != NONE)
+            .map(|s| s.start)
+            .collect();
+        for query in &info.macro_calls {
+            if indexed_fn_names.contains(query.name.as_str()) && reads.contains(&query.start) {
+                push_query_capped(queries, seen, query.clone(), CALL_QUERY_CAP);
+            }
+        }
+    }
 }
 
 fn build_modules(
@@ -776,6 +838,14 @@ fn build_modules(
         }
         push_query_capped(&mut queries, &mut seen, query, CALL_QUERY_CAP);
     }
+    queue_macro_calls(
+        &infos,
+        index,
+        indexed_fn_names,
+        &mut queries,
+        &mut seen,
+        cancel,
+    );
     let total_cap = queries.len().saturating_add(QUERY_CAP);
     for (file, info) in &infos {
         if cancel.load(Ordering::Relaxed) {
@@ -1254,6 +1324,7 @@ fn harvest_swift_queries(index: &super::SymbolIndex) -> Vec<AnalysisQuery> {
                 continue;
             }
             let query = AnalysisQuery {
+                macro_call: false,
                 file: file.path.clone(),
                 start: site.start,
                 end: site.end,
@@ -1643,6 +1714,15 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
             });
         }
     }
+    if node.kind() == "identifier" && macro_call_candidate(node) {
+        info.macro_calls.push(AnalysisQuery {
+            macro_call: true,
+            file: file.to_owned(),
+            start: node_start(node),
+            end: node_end(node),
+            name: node_text(src, node).to_owned(),
+        });
+    }
     if node.kind() == "field_identifier"
         && let Some(parent) = node.parent()
         && parent.kind() == "field_expression"
@@ -1654,6 +1734,7 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
         let name = node_text(src, node);
         if !name.is_empty() {
             info.methods.push(AnalysisQuery {
+                macro_call: false,
                 file: file.to_owned(),
                 start: node_start(node),
                 end: node_end(node),
@@ -1665,6 +1746,31 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
     for child in node.named_children(&mut cursor) {
         harvest(child, src, file, info);
     }
+}
+
+// Token trees also occur in attributes and macro definitions. Only consider
+// an identifier followed by a parenthesized group inside an invocation.
+// rust-analyzer includes plain function values among incoming references.
+fn macro_call_candidate(node: Node<'_>) -> bool {
+    let Some(mut parent) = node.parent().filter(|p| p.kind() == "token_tree") else {
+        return false;
+    };
+    let mut next = node.next_sibling();
+    while let Some(extra) = next.filter(Node::is_extra) {
+        next = extra.next_sibling();
+    }
+    if !next
+        .is_some_and(|n| n.kind() == "token_tree" && n.child(0).is_some_and(|c| c.kind() == "("))
+    {
+        return false;
+    }
+    while let Some(outer) = parent.parent() {
+        if outer.kind() != "token_tree" {
+            return outer.kind() == "macro_invocation";
+        }
+        parent = outer;
+    }
+    false
 }
 
 fn has_in_token(node: Node<'_>) -> bool {
@@ -1766,6 +1872,7 @@ fn collect_use_idents(node: Node<'_>, src: &str, file: &str, out: &mut Vec<Analy
         let name = node_text(src, node);
         if !name.is_empty() {
             out.push(AnalysisQuery {
+                macro_call: false,
                 file: file.to_owned(),
                 start: node_start(node),
                 end: node_end(node),
@@ -2031,6 +2138,7 @@ fn queue_unresolved(
             queries,
             seen,
             AnalysisQuery {
+                macro_call: false,
                 file: raw.file.clone(),
                 start: seg.start,
                 end: seg.end,
