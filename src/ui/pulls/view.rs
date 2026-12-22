@@ -2965,6 +2965,29 @@ mod tests {
     }
 
     #[test]
+    fn review_status_only_draws_dots_for_submitted_reviews() {
+        let mut state = State::sample();
+        state.tab = super::Tab::Review;
+        let count_dots = |state: &State| {
+            shapes(|ui| {
+                super::page_tabs(ui, state, &state.list[0], &mut None);
+            })
+            .iter()
+            .filter(|shape| matches!(shape.shape, egui::Shape::Circle(_)))
+            .count()
+        };
+        state.details.as_mut().unwrap().reviews.clear();
+        assert_eq!(count_dots(&state), 0);
+        state
+            .details
+            .as_mut()
+            .unwrap()
+            .reviews
+            .push(("maya".into(), "DISMISSED".into()));
+        assert_eq!(count_dots(&state), 1);
+    }
+
+    #[test]
     fn review_status_caps_dots_without_losing_a_late_change_request() {
         let mut state = State::review_sample();
         let d = state.details.as_mut().unwrap();

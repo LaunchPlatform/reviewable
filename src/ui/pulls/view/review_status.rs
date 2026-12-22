@@ -57,12 +57,6 @@ pub(super) fn badge(ui: &mut Ui, d: &Details) {
 
 pub(super) fn dots<'a>(atoms: &mut egui::Atoms<'a>, d: &'a Details) {
     let total = d.review_total.max(d.reviews.len());
-    if total == 0 {
-        atoms.push_right(egui::Atom::paint(egui::Vec2::splat(8.), |ui, args| {
-            ui.painter()
-                .circle_filled(args.rect.center(), 3.5, ui.visuals().weak_text_color());
-        }));
-    }
     let visible = d.reviews.len().min(MAX_DOTS);
     for (i, (login, state)) in d.reviews.iter().take(visible).enumerate() {
         atoms.push_right(egui::Atom::paint(egui::vec2(8., 16.), move |ui, args| {
