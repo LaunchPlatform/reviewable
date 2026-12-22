@@ -1697,7 +1697,7 @@ impl super::ReviewApp {
         let local = self
             .session
             .as_ref()
-            .filter(|_| self.internal_page().is_none() && !self.is_zen_fullscreen());
+            .filter(|_| self.internal_page().is_none());
         let rules = &self.preferences.settings().markdown_resources;
         let mut action = self.code.preview.local(ctx, local, rules);
         if let Some(session) = &self.session {
@@ -5227,7 +5227,7 @@ mod worker_progress_and_repaint_tests {
     }
 
     #[test]
-    fn unified_menu_returns_from_markdown_preview_even_when_layout_is_unchanged() {
+    fn unified_menu_keeps_markdown_preview_active() {
         let (_dir, mut app) = app_with_file_session("menu-markdown");
         let ctx = egui::Context::default();
         let session = app.session.as_mut().unwrap();
@@ -5253,7 +5253,7 @@ mod worker_progress_and_repaint_tests {
             );
         }
         assert!(
-            !app.code
+            app.code
                 .preview
                 .active(&app.session.as_ref().unwrap().center)
         );

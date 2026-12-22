@@ -135,7 +135,9 @@ Press F10 to open **Project**. **Edit** offers clipboard actions, **Find in file
 
 In **View**, use Alt+1 for unified and Alt+2 for split diffs. Toggle word wrap with Alt+W, the sidebar with Alt+S and Context with Alt+C. These shortcuts leave focused text inputs alone. Opening project search restores the sidebar. Alt+Z toggles Zen mode and F toggles fullscreen within Zen. In Zen, **Edit → Comment** (C) and **Edit → Ask AI** (A) use the current hunk, line or selected range.
 
-Use **View → Preview** (Alt+3) to switch between source and rendered content. Preview currently supports Markdown files and diffs. Choosing either diff layout or opening Find returns to source.
+Use **View → Preview** (Alt+3) to toggle rendered Markdown. In a diff, **Unified** (Alt+1) shows removed and added blocks in place. **Split** (Alt+2) aligns the before and after documents. **Source + Preview** (Alt+4) pairs the unified Markdown source with the rendered changes. Hover a change to outline the matching row across both panes.
+
+At the hunk level in Zen, J and K move the highlight between changes, including in fullscreen. Opening Find, navigating to a source line or starting a comment returns to source.
 
 The viewer title shows the file type and, for files in the current comparison, the change status and available line counts. When space is tight, the title stays on one line. Hover the filename for the full path and change details. Hover the status to see its meaning and the previous path for a rename. Toggle **Zen** in the upper right beside the theme control, then choose **Full screen** or press F.
 

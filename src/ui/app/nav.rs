@@ -1562,6 +1562,7 @@ impl crate::ui::ReviewApp {
                 anchor_line,
                 focus_hunk,
             } => {
+                self.code.preview.linked = false;
                 self.diff_mode = if view.is_split() {
                     DiffMode::Split
                 } else {
@@ -1579,6 +1580,7 @@ impl crate::ui::ReviewApp {
                 self.reveal_hunk_index(index);
             }
             NavEffect::FocusLine(line) => {
+                self.code.preview = crate::ui::pulls::file_preview::Preview::default();
                 if let Some(actual) = self.focus_nav_line(line)
                     && self.nav.level() == NavLevel::Line
                     && self.nav.visual_line_range().is_none()
@@ -1587,6 +1589,7 @@ impl crate::ui::ReviewApp {
                 }
             }
             NavEffect::FocusComposer => {
+                self.code.preview = crate::ui::pulls::file_preview::Preview::default();
                 if self.nav.file_view().is_split() {
                     self.diff_mode = DiffMode::Split;
                 }
@@ -5992,6 +5995,69 @@ mod tests {
         assert!(
             app.code.selection.is_none(),
             "a second caret appeared after the jump"
+        );
+    }
+
+    #[test]
+    fn fullscreen_markdown_keeps_preview_through_hunks_and_reveals_source_for_lines() {
+        let mut app = test_app();
+        let before = "Old\n\nMiddle\n\nRemoved";
+        let after = "New\n\nMiddle";
+        let blob = |text: &str| {
+            Some(crate::highlight::Blob::new(
+                "guide.md",
+                text.into(),
+                crate::git::review::Retention::Session,
+            ))
+        };
+        let mut parsed = crate::diff::parse_unified(
+            &crate::git::full_file_diff(Some(before), Some(after)).unwrap(),
+        );
+        parsed.sources = Some(crate::diff::RevisionText {
+            old: blob(before),
+            new: blob(after),
+        });
+        app.session.as_mut().unwrap().center =
+            Center::diff("guide.md".into(), parsed, crate::ui::DiffOrigin::Gitoxide);
+        app.zen_fullscreen = ZenFullscreen::Active;
+        let ctx = egui::Context::default();
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![key_event(egui::Key::Num4, egui::Modifiers::ALT)],
+                ..Default::default()
+            },
+            |ui| app.menu_shortcuts(ui.ctx(), &mut Vec::new()),
+        )
+        .drop_without_applying_deltas();
+        assert!(app.code.preview.linked);
+        app.poll_background(&ctx);
+        assert!(
+            app.code
+                .preview
+                .active(&app.session.as_ref().unwrap().center)
+        );
+        app.apply_nav_key(NavKey::L, 1.);
+        app.apply_nav_key(NavKey::J, 2.);
+        assert_eq!(app.hunk_index, Some(1));
+        assert!(
+            app.code
+                .preview
+                .active(&app.session.as_ref().unwrap().center)
+        );
+        app.apply_nav_key(NavKey::Tab, 3.);
+        assert!(!app.code.preview.linked);
+        assert!(
+            app.code
+                .preview
+                .active(&app.session.as_ref().unwrap().center)
+        );
+        app.apply_nav_key(NavKey::K, 4.);
+        app.apply_nav_key(NavKey::L, 5.);
+        assert_eq!(app.nav.level(), NavLevel::Line);
+        assert!(
+            !app.code
+                .preview
+                .active(&app.session.as_ref().unwrap().center)
         );
     }
 

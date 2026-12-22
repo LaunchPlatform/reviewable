@@ -19,6 +19,7 @@ type Clicked = Option<Arc<crate::exploration::LineLink>>;
 #[derive(Default)]
 pub(super) struct Markdown {
     document: Document,
+    pub(super) offsets: Vec<std::ops::Range<usize>>,
     pub(super) source: String,
     pub(super) sources: Vec<Source>,
 }
@@ -48,7 +49,8 @@ impl Markdown {
         resolve: impl Fn(&str) -> Option<Source>,
     ) -> Self {
         let mut sources = Vec::new();
-        let document = Document::with_images(
+        let mut offsets = Vec::new();
+        let document = Document::located(
             source,
             |url| {
                 sources.push(resolve(url)?);
@@ -56,12 +58,14 @@ impl Markdown {
             },
             cancel,
             budget,
+            &mut offsets,
         );
         if matches!(document.0.as_slice(), [Block::Plain(_)]) {
             sources.clear();
         }
         Self {
             document,
+            offsets,
             sources,
             source: String::new(),
         }
@@ -97,6 +101,11 @@ impl Markdown {
         selection: &menu::Selection,
         layout: &mut Layout,
     ) {
+        Self::preview_style(ui, size);
+        self.show_blocks(ui, images, selection, layout, 0..self.document.0.len());
+    }
+
+    pub(super) fn preview_style(ui: &mut Ui, size: f32) {
         let style = ui.style_mut();
         let body = egui::TextStyle::Body;
         let mono = egui::TextStyle::Monospace;
@@ -125,11 +134,21 @@ impl Markdown {
         colors.widgets.noninteractive.fg_stroke.color = body_color;
         colors.code_bg_color = code;
         colors.hyperlink_color = link;
+    }
+
+    pub(super) fn show_blocks(
+        &self,
+        ui: &mut Ui,
+        images: &Images,
+        selection: &menu::Selection,
+        layout: &mut Layout,
+        blocks: std::ops::Range<usize>,
+    ) {
         layout.prepare(ui, self.document.0.len());
         self.document.render(
             ui,
             Some((images, &self.sources)),
-            Some((selection, layout)),
+            Some((selection, layout, blocks)),
             None,
             &mut None,
         );
@@ -254,11 +273,12 @@ impl Document {
         &self,
         ui: &mut Ui,
         images: Option<(&Images, &[Source])>,
-        preview: Option<(&menu::Selection, &mut Layout)>,
+        preview: Option<(&menu::Selection, &mut Layout, std::ops::Range<usize>)>,
         answer: Option<(&mut Rows, Reflow)>,
         clicked: &mut Clicked,
     ) {
-        let (selection, mut layout) = preview.unzip();
+        let (preview, blocks) = preview.map(|(s,l,b)| (Some((s,l)),b)).unwrap_or((None,0..self.0.len()));
+let (selection, mut layout) = preview.unzip();
         let mut draw = |ui: &mut Ui, index: usize, block: &Block| match block {
             Block::Plain(source) => {
                 ui.weak("Large table shown as plain text.");
@@ -286,8 +306,8 @@ impl Document {
                 ui.scope(|ui| draw(ui, index, block)).response
             });
         } else {
-            for (index, block) in self.0.iter().enumerate() {
-                draw(ui, index, block);
+            for index in blocks {
+                draw(ui, index, &self.0[index]);
             }
         }
     }
