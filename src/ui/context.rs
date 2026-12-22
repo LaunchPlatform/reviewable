@@ -145,6 +145,8 @@ struct Message {
     error: String,
     #[serde(skip)]
     partial: String,
+    #[serde(skip)]
+    retry_notice: Option<&'static str>,
     model: usize,
     status: Status,
     answer: String,
@@ -229,6 +231,7 @@ impl Book {
             repo: None,
             error: String::new(),
             partial: String::new(),
+            retry_notice: None,
             label: self.models.find(model).map_or_else(
                 || self.models.label(model).to_owned(),
                 models::Target::description,
@@ -446,8 +449,16 @@ impl super::ReviewApp {
             })
         };
         with(ctx, |s| {
+            // Expanded Context can skip painting the editor entirely.
+            s.live.source = document.as_ref().and_then(|doc| {
+                let center = if matches!(doc.view.kind, ViewKind::PullDiff(_)) {
+                    self.pulls.review_document()?
+                } else {
+                    &self.session.as_ref()?.center
+                };
+                live::Source::capture(center, &doc.view.path)
+            });
             s.document = document;
-            s.live.source = None;
         });
     }
     pub(super) fn finish_context(&mut self, ctx: &Context) {

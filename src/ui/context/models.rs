@@ -170,7 +170,7 @@ impl Registry {
                 .map_or("Unavailable · select model", |m| m.name.as_str())
         })
     }
-    fn insert(&mut self, mut model: Target, replace: Option<usize>) {
+    pub(super) fn insert(&mut self, mut model: Target, replace: Option<usize>) {
         self.next = self.next.max(MODELS.len()) + 1;
         model.id = self.next;
         if let Some(previous) = replace
