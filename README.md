@@ -38,7 +38,7 @@ The PR list shows your pending comment count. Open **Overview** to read all pend
 
 In Zen, selecting lines leaves the code in focus. Press Tab for **Ask AI**, then Tab for **Review comment**. Press Enter to focus the editor if needed.
 
-The diff loads up to 100 threads with up to 100 comments each and displays current line threads. The overview fetches every page of pending comments, including outdated ones. Unsent text stays in memory. Individual commit comparisons, merged PRs and local files are read-only for line reviews.
+The diff loads up to 100 threads with up to 100 comments each and displays current line threads. The overview fetches every page of pending comments, including outdated ones. Unsent text stays in memory. After a PR merges or closes, you can still comment, reply, edit, delete, and resolve or reopen threads in the full diff when GitHub permits it. Individual commit comparisons and local files remain read-only for line reviews.
 
 Click a commit and Shift-click another to compare them. Ctrl/Cmd-click toggles a comparison endpoint. Reopening a PR shows its cached content while Reviewable checks GitHub for updates. Reviewable preloads nearby diffs and syntax colors and keeps recent files and commit comparisons in memory.
 

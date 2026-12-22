@@ -249,13 +249,8 @@ fn pull(p: &Value) -> Option<Pull> {
         base_oid: string(&p["baseRefOid"]),
         branch: string(&p["headRefName"]),
         head: p["headRefOid"].as_str()?.to_owned(),
-        status: if p["state"] == "MERGED" {
-            PullStatus::Merged
-        } else if p["isDraft"] == true {
-            PullStatus::Draft
-        } else {
-            PullStatus::Open
-        },
+        // The open-only list omits state. Details and lookup require it.
+        status: PullStatus::from_state(p["state"].as_str().unwrap_or("OPEN"), p["isDraft"] == true),
         commit_total: count(&p["commits"]),
         commits: items(&p["commits"]["nodes"])
             .map(|c| &c["commit"])
@@ -366,7 +361,7 @@ fn execute_request(
             let pr = &page.data["data"]["repository"]["pullRequest"];
             pull(pr)
                 .filter(|p| {
-                    p.number == n && (p.status == PullStatus::Merged || pr["state"] == "OPEN")
+                    p.number == n && pr["state"].is_string() && p.status != PullStatus::Unavailable
                 })
                 .map(|p| Response::Found(Box::new(p)))
                 .ok_or_else(|| message("Pull request unavailable."))
@@ -1127,7 +1122,10 @@ pub(super) fn validate_ranges(
     let current = &check.data["data"]["repository"]["pullRequest"];
     if current["headRefOid"] != target.head
         || current["baseRefOid"] != target.base
-        || current["state"] != "OPEN"
+        || !matches!(
+            current["state"].as_str(),
+            Some("OPEN" | "MERGED" | "CLOSED")
+        )
     {
         return Err(message(
             "The PR changed while loading review ranges. Reopen it to refresh.",
@@ -1155,7 +1153,8 @@ fn details(
         .filter(|p| p.number == n)
         .ok_or_else(|| message("Invalid pull request response."))?;
     if current.identity.as_ref() != author
-        || !matches!(v["state"].as_str(), Some("OPEN" | "MERGED"))
+        || !v["state"].is_string()
+        || current.status == PullStatus::Unavailable
     {
         return Ok(Response::Closed);
     }
@@ -1172,19 +1171,15 @@ fn details(
         _ => {
             drop(metadata);
             let compare = || checkout.changes(repo, &(&current).into(), None, cancel);
-            Arc::new(if current.status.is_open() {
-                let (changes, load) = with_download(
-                    api,
-                    repo,
-                    current.number,
-                    Arc::clone(&checkout.parent),
-                    compare,
-                )?;
-                ranges = load;
-                changes
-            } else {
-                compare()?
-            })
+            let (changes, load) = with_download(
+                api,
+                repo,
+                current.number,
+                Arc::clone(&checkout.parent),
+                compare,
+            )?;
+            ranges = load;
+            Arc::new(changes)
         }
     };
     // Description, conversation and inline replies are retained together.
@@ -1820,9 +1815,11 @@ mod tests {
                     assert!(!query.contains("MERGED"));
                     json!({"data":{"repository":{"pullRequests":{"nodes":[{"number":7,"headRefOid":"abc","baseRefName":"main","isDraft":false}]}}}})
                 } else {
-                    if payload["variables"]["number"] == 120 {
+                    let number = &payload["variables"]["number"];
+                    if number == 120 || number == 121 {
+                        let state = if number == 120 { "MERGED" } else { "CLOSED" };
                         return response.body(ureq::Body::builder().data(json!({"data":{"repository":{"pullRequest":{
-                            "number":120,"state":"MERGED","title":"Annotation stories","baseRefOid":"base",
+                            "number":number,"state":state,"title":"Annotation stories","baseRefOid":"base",
                             "headRefOid":"tip","headRefName":"codex/stories","baseRefName":"master"
                         }}}}).to_string())).unwrap();
                     }
@@ -1830,7 +1827,12 @@ mod tests {
                     json!({"data":{"repository":{"pullRequest":{"number":7,"state":"OPEN","title":"Updated","baseRefOid":"base","headRefOid":"abc","baseRefName":"main","isDraft":false,"mergeable":"MERGEABLE","comments":{"nodes":[{"author":{"login":"maya"},"body":"ok"}]},"latest":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":[{"name":"CI","conclusion":"SUCCESS"}]}}}}]}}}}})
                 }
             }
-            ("GET", "/repos/org/main/pulls/7/files") => json!([
+            (
+                "GET",
+                "/repos/org/main/pulls/7/files"
+                | "/repos/org/main/pulls/120/files"
+                | "/repos/org/main/pulls/121/files",
+            ) => json!([
                 {"filename":"other.rs","patch":"@@ -10 +10 @@\n-x\n+y"},
                 {"filename":"changed.rs","patch":"@@ -3 +3 @@\n-before\n+after"}
             ]),
@@ -2396,6 +2398,23 @@ mod tests {
         );
         pull.head = "different".into();
         assert!(super::validate_ranges(&api, "org/main", &(&pull).into(), None, &cancel).is_err());
+    }
+
+    #[test]
+    fn discussion_after_closure_can_restore_a_tab_and_validate_its_ranges() {
+        let api = std::sync::Arc::new(super::Repositories::fixture(OfflineGitHub));
+        let cancel = super::AtomicBool::default();
+        for number in [120, 121] {
+            let lookup = super::Request::Lookup("org/main".into(), number);
+            let Ok(super::Response::Found(pull)) = super::execute(Some(&api), lookup, &cancel)
+            else {
+                panic!("could not restore PR #{number}");
+            };
+            assert!(!pull.status.is_open());
+            let target = pull.as_ref().into();
+            let ranges = super::validate_ranges(&api, "org/main", &target, None, &cancel).unwrap();
+            assert!(ranges.contains_key("changed.rs"));
+        }
     }
 
     #[test]

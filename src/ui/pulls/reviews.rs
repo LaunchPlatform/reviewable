@@ -1,5 +1,5 @@
 //! GitHub owns pending reviews. Network and JSON work runs on the PR worker.
-use super::{Failure, State};
+use super::{Failure, PullStatus, State};
 use crate::diagnostics::github::{Comment, Request as Diagnostic};
 use crate::github::{Operation, Repositories};
 use crate::shell::{Delivery, ReviewDraft};
@@ -413,6 +413,20 @@ enum Action {
 }
 
 impl Action {
+    fn allowed_on(&self, status: PullStatus) -> bool {
+        match status {
+            PullStatus::Open | PullStatus::Draft => true,
+            PullStatus::Unavailable => false,
+            PullStatus::Merged | PullStatus::Closed => match self {
+                Self::Submit(..) => false,
+                Self::File(d, _) | Self::Line(d, _) => d.delivery == Delivery::Publish,
+                Self::Edit { .. } | Self::Delete { .. } | Self::Resolve(_) | Self::Reopen(_) => {
+                    true
+                }
+            },
+        }
+    }
+
     fn edit(id: &str, body: &str, state: &'static str, visible: &str, text: &str) -> Option<Self> {
         if text.trim().is_empty() || text == visible {
             return None;
@@ -566,7 +580,10 @@ impl Write {
         )?;
         let pr = snapshot.data["data"]["repository"]["pullRequest"].take();
         if pr["id"] != self.pull_id
-            || pr["state"] != "OPEN"
+            || !self.action.allowed_on(PullStatus::from_state(
+                pr["state"].as_str().unwrap_or_default(),
+                pr["isDraft"] == true,
+            ))
             || pr["headRefOid"] != self.head
             || pr["baseRefOid"] != self.base
         {
@@ -869,7 +886,6 @@ impl State {
         if !pull.trusted && !self.approved_once
             || self.pending_review.is_some()
             || details.review.stale
-            || !pull.status.is_open()
         {
             return;
         }
@@ -914,6 +930,9 @@ impl State {
             }
             _ => return,
         };
+        if !action.allowed_on(pull.status) {
+            return;
+        }
         let write = Write {
             repo: self.repo.clone(),
             number: pull.number,

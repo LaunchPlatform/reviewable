@@ -208,7 +208,7 @@ fn editor(ui: &mut Ui, draft: &mut String, provider: Source, kind: Kind) -> Opti
         ui.vertical(|ui| {
             composer(ui, draft, thread::InputMode::New(hint), |ui, ready| {
                 if provider == Source::GitHub {
-                    return match thread::actions(ui, single, ready) {
+                    return match thread::actions(ui, single, ready, false) {
                         Some(crate::ui::review::Action::Pending) => Some(Status::Pending),
                         Some(crate::ui::review::Action::Direct) => Some(Status::Submitted),
                         _ => None,

@@ -552,9 +552,15 @@ mod tests {
             };
             let mut output = ctx.run_ui(input, |ui| {
                 app.take_command_panel_shortcut(ui.ctx());
-                submitted |=
-                    review::composer(ui, &mut draft, &mut focus, &mut None, RangeStatus::Inline)
-                        .is_some();
+                submitted |= review::composer(
+                    ui,
+                    &mut draft,
+                    &mut focus,
+                    &mut None,
+                    RangeStatus::Inline,
+                    false,
+                )
+                .is_some();
             });
             output.textures_delta.clear();
         }

@@ -528,6 +528,7 @@ impl Example {
                     &mut self.focus_input,
                     &mut None,
                     crate::ui::review::RangeStatus::Inline,
+                    false,
                 )
             });
             if action.is_some() {

@@ -53,6 +53,7 @@ pub(in crate::ui) enum ReviewAccess {
     #[default]
     ReadOnly,
     Submitting,
+    DirectOnly,
     Pull,
 }
 
