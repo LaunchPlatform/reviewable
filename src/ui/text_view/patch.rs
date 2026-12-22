@@ -108,6 +108,10 @@ pub(in crate::ui) struct PatchState {
 }
 
 impl PatchState {
+    pub(in crate::ui) fn inspection_mut(&mut self) -> &mut panel::ContextPanes {
+        &mut self.panes
+    }
+
     #[cfg(test)]
     pub(in crate::ui) fn visible_color(&self) -> bool {
         self.code.visible_tokens > 0
@@ -770,6 +774,10 @@ impl PatchState {
         parsed: &Arc<crate::diff::ParsedDiff>,
     ) {
         if self.document != Some(id) {
+            // A fresh viewer may already hold the list that led to this document.
+            if self.document.is_some() {
+                self.panes = panel::ContextPanes::default();
+            }
             self.park_review();
             self.gutter = None;
             self.code.geoms.clear();
@@ -777,7 +785,6 @@ impl PatchState {
             self.document = Some(id);
             self.colors = None;
             self.reviewed = Reviewed::default();
-            self.panes = panel::ContextPanes::default();
             self.code.type_hover = None;
             self.interactions = inspection::Interactions::default();
             self.jump = None;

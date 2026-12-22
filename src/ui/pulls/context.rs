@@ -579,6 +579,87 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn references_survive_a_jump_to_another_review_file() {
+        use crate::ui::context::panel::{ContextPane, ContextUiState, place_references};
+        let mut state = ready();
+        let ctx = egui::Context::default();
+        state.remember(3);
+        state.select_file(0);
+        let index = state.project_index().unwrap();
+        let symbol = index.symbol_at("src/helper.rs", 1, "remote_only").unwrap();
+        let list = index.references_for_address(&symbol.address).unwrap();
+        place_references(
+            state.viewer.get_mut().inspection_mut(),
+            ContextPane::Current,
+            list,
+        );
+
+        let frame = |state: &State, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 700.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| state.show_context(ui, &mut ContextUiState::default()),
+            )
+        };
+        let row = |state: &State| {
+            let output = frame(state, vec![]);
+            let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("helper::remote_only") => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+            pos
+        };
+        let pos = row(&state).expect("reference row");
+        for pressed in [true, false] {
+            frame(
+                &state,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+            .drop_without_applying_deltas();
+        }
+        let dest = state.take_destination().expect("cross-file reference jump");
+        assert_eq!((dest.path.as_str(), dest.line), ("src/main.rs", 2));
+        state.detach();
+        state.restore(3, 248, &dest, &ctx, std::path::Path::new("."));
+        for _ in 0..200 {
+            state.poll_browser(&ctx);
+            if state.review_document().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        state.review_document().expect("destination file");
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::ui::pulls::page(ui, &state);
+        })
+        .drop_without_applying_deltas();
+        assert!(state.viewer.get_mut().initial_line.is_none());
+        assert!(
+            row(&state).is_some(),
+            "reference list disappeared after the jump"
+        );
+        state.select_file(0);
+        assert!(row(&state).is_none(), "unrelated file inherited references");
+    }
+
+    #[test]
     fn review_file_visit_keeps_path_line_and_context_through_history() {
         let mut state = ready();
         let ctx = egui::Context::default();
