@@ -3161,15 +3161,42 @@ mod tests {
         state.install_threads();
         let jump = click_text(|ui| page(ui, &state), "src/nav.rs · L2");
         state.handle(jump, &egui::Context::default(), std::path::Path::new("."));
-        let render = |s: &State| {
-            labels(900., |ui| {
-                page(ui, s);
-            })
+        let reply_visible = |state: &State| {
+            let ctx = egui::Context::default();
+            crate::ui::kit::install_fonts(&ctx);
+            let frame = |events| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900., 1000.),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    page(ui, state);
+                });
+                output.textures_delta.clear();
+                output.shapes
+            };
+            let idle = frame(vec![]);
+            let header = idle
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "Review by" => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .expect("merged diff review header");
+            frame(vec![egui::Event::PointerMoved(header)]);
+            frame(vec![]).iter().any(
+                |shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == crate::ui::kit::phosphor_icon("arrow-bend-up-left").unwrap().0.to_string()),
+            )
         };
-        let texts = render(&state);
-        assert!(texts.iter().any(|s| s.ends_with("Reply")), "{texts:?}");
+        assert!(reply_visible(&state));
         state.details.as_mut().unwrap().review.stale = true;
-        assert!(!render(&state).iter().any(|s| s.ends_with("Reply")));
+        assert!(!reply_visible(&state));
     }
 
     #[test]

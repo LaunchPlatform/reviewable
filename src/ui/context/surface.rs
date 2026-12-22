@@ -50,7 +50,7 @@ fn input(ui: &mut Ui, value: &mut Input, hint: &str, focus: Option<u64>) -> (boo
     if focus.is_some() {
         edit.request_focus();
     }
-    let focused = ui.memory(|m| m.had_focus_last_frame(edit.id));
+    let focused = ui.is_enabled() && ui.memory(|m| m.had_focus_last_frame(edit.id));
     let escape = focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
     let submit = clicked
         || focused
@@ -276,7 +276,6 @@ impl State {
                     order: u32::MAX - 1,
                     key: n.key,
                     collapsed: n.collapsed,
-                    reply_button: false,
                     editing: n.editing,
                     measured_height_bits: None,
                     body_lines: 5,
@@ -384,20 +383,11 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
         let mut submit = None;
         widgets::style(ui);
         paint_highlight(ui, s.highlight, key);
-        let animating = widgets::agent_frame(ui)
+        let mut reply_motion = false;
+        let animating = thread::Annotation::Agent
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 10.;
-                let actions = thread::HoverActions::for_card(ui);
-                ui.horizontal_wrapped(|ui| {
-                    if note_header(ui, n, state, &turns, &mut s.jump, &mut open, actions) {
-                        n.editing = !n.editing;
-                        n.collapsed = false;
-                        if n.editing {
-                            s.focus = Some(n.key);
-                        }
-                    }
-                });
+                note_header(ui, n, state, &turns, &mut s.jump, &mut s.focus, &mut open);
+
                 thread::Collapsed(n.collapsed).show_body(ui, |ui| {
                     for (idx, (i, m)) in turns.iter().enumerate() {
                         ui.separator();
@@ -409,9 +399,9 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                         }
                         ui.push_id(m.id, |ui| response(ui, m, &mut cancel));
                     }
-                    if n.editing {
+                    reply_motion = thread::Collapsed(!n.editing).show_body(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 16.;
-                        let focus = s.focus == Some(key);
+                        let focus = n.editing && !n.collapsed && s.focus == Some(key);
                         if focus {
                             s.focus = None;
                         }
@@ -432,7 +422,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                             n.editing = false;
                             ui.ctx().request_repaint();
                         }
-                    }
+                    });
                 })
             })
             .inner;
@@ -455,7 +445,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
         if let Some(input) = submit {
             s.send(ui.ctx(), Some(key), input);
         }
-        animating
+        animating || reply_motion
     })
 }
 
@@ -482,60 +472,63 @@ fn note_header(
     state: &review::ReviewUi<'_>,
     turns: &[(usize, &Message)],
     jump: &mut Option<Location>,
+    focus: &mut Option<u64>,
     open: &mut Option<(usize, u64)>,
-    actions: thread::HoverActions,
-) -> bool {
-    let width = ui.available_width();
-    if width < 405. && !turns.is_empty() {
-        ui.label(thread::icon_label(
-            ui,
-            "sparkle",
-            "Agent",
-            ui.visuals().strong_text_color(),
-        ));
-    }
-    if width >= 405. && !turns.is_empty() {
-        thread::provider(ui, "sparkle", "Agent", "Annotation");
-    }
-    if let Some(r) = &n.location.lines {
-        let origin = if r.base {
-            LineOrigin::Base
+) {
+    let actions = thread::HoverActions::for_card(ui);
+    ui.horizontal_wrapped(|ui| {
+        ui.set_row_height(24.);
+        if let Some((i, m)) = turns.first() {
+            thread::provider(ui, "sparkle", "Agent", "Annotation by");
+            if ui
+                .link(
+                    RichText::new(model(m.model))
+                        .underline()
+                        .color(ui.visuals().text_color()),
+                )
+                .clicked()
+            {
+                *open = Some((*i, m.id));
+            }
         } else {
-            LineOrigin::Review
-        };
-        if review::saved::anchor(state, origin, r.end).link(ui, r.start, r.end) {
-            *jump = Some(n.location.clone());
+            ui.label(thread::icon_label(
+                ui,
+                "sparkle",
+                "Ask AI",
+                thread::accent(ui),
+            ));
         }
-    } else {
-        ui.strong("Whole file");
-    }
-    if let Some((i, m)) = turns.first() {
-        if ui
-            .link(
-                RichText::new(model(m.model))
-                    .underline()
-                    .color(ui.visuals().text_color()),
-            )
-            .clicked()
-        {
-            *open = Some((*i, m.id));
-        }
-    } else {
-        ui.label(thread::icon_label(
-            ui,
-            "sparkle",
-            "Ask AI",
-            thread::accent(ui),
-        ));
-    }
-    let label = if n.editing && turns.is_empty() {
-        "Close draft"
-    } else if n.editing {
-        "Close reply"
-    } else if n.input.draft.is_empty() {
-        "Reply"
-    } else {
-        "Resume draft"
-    };
-    widgets::agent_actions(ui, actions, &mut n.collapsed, &mut n.dismissed, label)
+        thread::header_tools(ui, |ui| {
+            let label = if n.editing && turns.is_empty() {
+                thread::ReplyButton::CloseDraft
+            } else if n.editing {
+                thread::ReplyButton::Close
+            } else if n.input.draft.is_empty() {
+                thread::ReplyButton::Reply
+            } else {
+                thread::ReplyButton::Resume
+            };
+            if widgets::agent_actions(ui, actions, &mut n.collapsed, &mut n.dismissed, label) {
+                n.editing = !n.editing;
+                n.collapsed = false;
+                if n.editing {
+                    *focus = Some(n.key);
+                }
+            }
+            actions.show(ui, |ui| {
+                if let Some(r) = &n.location.lines {
+                    let origin = if r.base {
+                        LineOrigin::Base
+                    } else {
+                        LineOrigin::Review
+                    };
+                    if review::saved::anchor(state, origin, r.end).link(ui, r.start, r.end) {
+                        *jump = Some(n.location.clone());
+                    }
+                } else {
+                    ui.strong("Whole file");
+                }
+            });
+        });
+    });
 }

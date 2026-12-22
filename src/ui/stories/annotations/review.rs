@@ -51,9 +51,12 @@ impl Author {
         }
     }
 
-    fn show(self, ui: &mut Ui) {
+    fn identity(self, ui: &mut Ui) {
         let texture = self.portrait.unwrap_or(Portrait::Placeholder).texture(ui);
         thread::author(ui, self.handle, self.profile, Some(texture.id()));
+    }
+
+    fn timestamp(self, ui: &mut Ui) {
         if self.profile.is_some() {
             crate::ui::review::timestamp(
                 ui,
@@ -73,6 +76,7 @@ struct Thread {
     body: &'static str,
     replies: &'static [(Author, &'static str)],
     draft: Option<String>,
+    paused: String,
     collapsed: bool,
     resolved: bool,
 }
@@ -86,6 +90,7 @@ impl Thread {
             body,
             replies: &[],
             draft: None,
+            paused: String::new(),
             collapsed: false,
             resolved: false,
         }
@@ -95,25 +100,57 @@ impl Thread {
         let mut controls = thread::Controls {
             collapsed: self.collapsed,
             resolved: self.resolved,
-            action: thread::Action::Available,
-            show_replies: !self.resolved
-                || !self.replies.is_empty()
+            action: if self.draft.is_some() {
+                thread::Action::Hidden
+            } else {
+                thread::Action::Available
+            },
+            indent_replies: !self.replies.is_empty()
                 || posts
                     .iter()
                     .any(|p| p.kind == Kind::Reply && p.target == self.target),
         };
+        let mut focus_reply = false;
         let response = thread::show(ui, &mut controls, |ui, part| match part {
-            Part::Header(_) => {
-                view.header(ui, self.provider, self.target, self.target.line);
-                self.author.show(ui);
+            Part::Header => {
+                View::provider(ui, self.provider);
+                self.author.identity(ui);
+            }
+            Part::Reply(actions) => {
+                let button = thread::ReplyButton::for_thread(self.draft.as_deref(), &self.paused);
+                if !self.resolved && button.show(ui, actions).clicked() {
+                    if let Some(text) = self.draft.take() {
+                        self.paused = text;
+                    } else {
+                        self.draft = Some(std::mem::take(&mut self.paused));
+                        focus_reply = true;
+                    }
+                }
+            }
+            Part::Details(actions) => {
+                actions.show(ui, |ui| {
+                    self.author.timestamp(ui);
+                    view.line_label(ui, self.target, self.target.line);
+                });
             }
             Part::Body => {
                 ui.label(self.body);
             }
             Part::Replies => {
                 for (author, body) in self.replies {
-                    ui.horizontal(|ui| author.show(ui));
-                    ui.label(*body);
+                    ui.scope(|ui| {
+                        let hovered = ui.response().contains_pointer();
+                        ui.horizontal(|ui| {
+                            author.identity(ui);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if !hovered {
+                                    ui.set_invisible();
+                                }
+                                author.timestamp(ui);
+                            });
+                        });
+                        ui.label(*body);
+                    });
                 }
                 for post in posts
                     .iter()
@@ -127,21 +164,25 @@ impl Thread {
                 let mode = if self.draft.is_some() {
                     thread::ReplyRow::Editor
                 } else {
-                    thread::ReplyRow::Button
+                    thread::ReplyRow::Closed
                 };
                 thread::reply_row(ui, mode, |ui| {
-                    if let Some(draft) = &mut self.draft {
-                        if let Some(status) = editor(ui, draft, self.provider, Kind::Reply) {
-                            posts.push(Post {
-                                target: self.target,
-                                kind: Kind::Reply,
-                                body: std::mem::take(draft),
-                                status,
-                            });
-                            self.draft = None;
-                        }
-                    } else if thread::reply_button(ui, "Reply").clicked() {
-                        self.draft = Some(String::new());
+                    if let Some(draft) = &mut self.draft
+                        && let Some(status) = editor(
+                            ui,
+                            draft,
+                            self.provider,
+                            Kind::Reply,
+                            focus_reply.then_some(()),
+                        )
+                    {
+                        posts.push(Post {
+                            target: self.target,
+                            kind: Kind::Reply,
+                            body: std::mem::take(draft),
+                            status,
+                        });
+                        self.draft = None;
                     }
                 });
             }
@@ -174,21 +215,36 @@ struct Post {
 
 impl Post {
     fn show(&self, ui: &mut Ui, view: &mut View, provider: Source) {
-        ui.horizontal(|ui| {
+        let hovered = ui.response().contains_pointer();
+        ui.horizontal_wrapped(|ui| {
             if self.kind == Kind::Comment {
-                view.header(ui, Source::GitHub, self.target, self.target.line);
+                View::provider(ui, provider);
             }
-            Author::current(provider).show(ui);
+            Author::current(provider).identity(ui);
             match self.status {
                 Status::Pending => ui.colored_label(accent(ui), "Pending"),
                 Status::Submitted => ui.colored_label(green(ui), "Submitted locally"),
             };
+            if self.kind == Kind::Comment {
+                thread::header_tools(ui, |ui| {
+                    if !hovered {
+                        ui.set_invisible();
+                    }
+                    view.line_label(ui, self.target, self.target.line);
+                });
+            }
         });
         ui.label(&self.body);
     }
 }
 
-fn editor(ui: &mut Ui, draft: &mut String, provider: Source, kind: Kind) -> Option<Status> {
+fn editor(
+    ui: &mut Ui,
+    draft: &mut String,
+    provider: Source,
+    kind: Kind,
+    focus: Option<()>,
+) -> Option<Status> {
     let (hint, single) = match kind {
         Kind::Comment => ("Leave a review comment…", "Comment now"),
         Kind::Reply => ("Reply to this thread…", "Reply now"),
@@ -206,7 +262,7 @@ fn editor(ui: &mut Ui, draft: &mut String, provider: Source, kind: Kind) -> Opti
             ),
         );
         ui.vertical(|ui| {
-            composer(ui, draft, thread::InputMode::New(hint), |ui, ready| {
+            let (edit, status) = composer(ui, draft, thread::InputMode::New(hint), |ui, ready| {
                 if provider == Source::GitHub {
                     return match thread::actions(
                         ui,
@@ -225,8 +281,11 @@ fn editor(ui: &mut Ui, draft: &mut String, provider: Source, kind: Kind) -> Opti
                         .then_some(Status::Submitted)
                 })
                 .inner
-            })
-            .1
+            });
+            if focus.is_some() {
+                edit.request_focus();
+            }
+            status
         })
         .inner
     })
@@ -365,7 +424,7 @@ impl Review {
                     let mut keep = true;
                     let actions = thread::HoverActions::for_card(ui);
                     ui.horizontal(|ui| {
-                        Author::current(Source::GitHub).show(ui);
+                        Author::current(Source::GitHub).identity(ui);
                         view.line_label(ui, post.target, post.target.line);
                         ui.label(if post.kind == Kind::Reply {
                             "Reply"
@@ -423,12 +482,13 @@ impl Review {
                 let mut close = false;
                 thread::annotation(ui, |ui| {
                     ui.horizontal(|ui| {
-                        view.header(ui, Source::GitHub, target, target.line);
+                        thread::provider(ui, "github-logo", "GitHub", "Review");
+                        view.line_label(ui, target, target.line);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             close = kit::icon_button(ui, "x", "Cancel comment").clicked();
                         });
                     });
-                    if let Some(status) = editor(ui, draft, Source::GitHub, Kind::Comment) {
+                    if let Some(status) = editor(ui, draft, Source::GitHub, Kind::Comment, None) {
                         self.posts.push(Post {
                             target,
                             kind: Kind::Comment,
@@ -448,17 +508,18 @@ impl Review {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Example, Format, Side, Target, tests::click};
+    use super::super::{
+        Example, Format, Side, Target,
+        tests::{click, click_after_hover, icon},
+    };
     use super::{ORIGINAL, REVIEW, Status};
 
     #[test]
     fn switching_initial_input_keeps_drafts_separate() {
-        use super::super::Intent;
-        let trash = crate::ui::kit::phosphor_icon("trash")
-            .unwrap()
-            .0
-            .to_string();
-        let mut story = Example::new(Format::Input(Intent::Ask));
+        let close = |story: &mut Example| click_after_hover(story, "Ask AI", &icon("x"));
+        let mut story = Example::new(Format::Combined);
+        click(&mut story, "New annotation");
+        click(&mut story, "Ask AI");
         story.input.as_mut().unwrap().question = "Why clone?".into();
         click(&mut story, "Review comment");
         let draft = story.input.as_mut().unwrap();
@@ -470,14 +531,15 @@ mod tests {
         assert_eq!(draft.mode, crate::shell::ComposerMode::Ask);
         assert_eq!(draft.body, "Document the cost.");
         assert_eq!(draft.question, "Why clone?");
-        click(&mut story, &trash);
+        close(&mut story);
         click(&mut story, "Keep editing");
         assert_eq!(story.input.as_ref().unwrap().question, "Why clone?");
-        click(&mut story, &trash);
+        close(&mut story);
         click(&mut story, "Discard changes");
         assert!(story.input.is_none());
-        let mut blank = Example::new(Format::Input(Intent::Comment));
-        click(&mut blank, &trash);
+        let mut blank = Example::new(Format::Combined);
+        click(&mut blank, "New annotation");
+        close(&mut blank);
         assert!(blank.input.is_none());
     }
 
@@ -540,7 +602,7 @@ mod tests {
             .push_str("Document the ID.");
         click(&mut example, "Add to review");
         assert_eq!(example.review.pending(), 1);
-        click(&mut example, "Reply");
+        click_after_hover(&mut example, "@hubot", &icon("arrow-bend-up-left"));
         let root = example
             .review
             .threads
@@ -548,10 +610,20 @@ mod tests {
             .find(|t| t.target == ORIGINAL)
             .unwrap();
         root.draft.as_mut().unwrap().push_str("Good point.");
+        click_after_hover(&mut example, "@hubot", &icon("x-circle"));
+        assert!(
+            example
+                .review
+                .threads
+                .iter()
+                .all(|thread| thread.draft.is_none())
+        );
+        click_after_hover(&mut example, "@hubot", &icon("arrow-bend-up-left"));
         click(&mut example, "Add to review");
         assert_eq!(example.review.pending(), 2);
+        assert_eq!(example.review.posts[1].body, "Good point.");
         assert_eq!(example.review.posts[1].target, ORIGINAL);
-        click(&mut example, "Deleted line 42");
+        click_after_hover(&mut example, "@hubot", "Deleted line 42");
         assert_eq!(example.view.highlighted, Some(ORIGINAL));
         click(&mut example, "Unified");
         example.review.drafts.insert(line, "Unfinished".into());

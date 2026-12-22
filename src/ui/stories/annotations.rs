@@ -3,15 +3,15 @@
 use super::{Story, StoryState};
 use crate::ui::DiffMode;
 use crate::ui::kit;
-use egui::{Align, Align2, Color32, FontId, Layout, RichText, Stroke, Ui, vec2};
+use egui::{Align2, Color32, FontId, RichText, Stroke, Ui, vec2};
 
 pub(super) mod context;
 mod diagrams;
 mod review;
 
 use crate::ui::review::thread::{
-    Anchor, Collapsed, HoverActions, InputMode, Readiness, accent, annotation, card,
-    collapse_button, composer, green, icon_label, primary, red,
+    self, Anchor, Collapsed, HoverActions, InputMode, Readiness, accent, annotation, card,
+    composer, green, icon_label, primary, red,
 };
 
 use crate::ui::context::MODELS;
@@ -21,13 +21,8 @@ pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
             group: GROUP,
-            name: "Ask AI",
-            make: || Box::new(Example::new(Format::Input(Intent::Ask))),
-        },
-        Story {
-            group: GROUP,
-            name: "Review comment",
-            make: || Box::new(Example::new(Format::Input(Intent::Comment))),
+            name: "Agent and review",
+            make: || Box::new(Example::new(Format::Combined)),
         },
         Story {
             group: GROUP,
@@ -67,11 +62,7 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             group: GROUP,
             name: "Pending review",
-            make: || {
-                let mut story = Example::new(Format::Upstream);
-                story.review = review::Review::pending_example();
-                Box::new(story)
-            },
+            make: || Box::new(Example::pending_review()),
         },
         Story {
             group: GROUP,
@@ -118,14 +109,7 @@ pub(super) fn stories() -> Vec<Story> {
     ]
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Intent {
-    Ask,
-    Comment,
-}
-
 enum Format {
-    Input(Intent),
     Diff(&'static [Target]),
     Walkthrough,
     Brief,
@@ -133,6 +117,7 @@ enum Format {
     Article,
     Sequence,
     Upstream,
+    Combined,
 }
 
 struct Turn {
@@ -198,14 +183,13 @@ struct View {
 }
 
 impl View {
-    fn header(&mut self, ui: &mut Ui, source: Source, target: Target, start: u8) {
+    fn provider(ui: &mut Ui, source: Source) {
         let (icon, name, kind) = match source {
-            Source::Agent => ("sparkle", "Agent", "Annotation"),
-            Source::GitHub => ("github-logo", "GitHub", "Review"),
-            Source::GitLab => ("gitlab-logo", "GitLab", "Review"),
+            Source::Agent => ("sparkle", "Agent", "Annotation by"),
+            Source::GitHub => ("github-logo", "GitHub", "Review by"),
+            Source::GitLab => ("gitlab-logo", "GitLab", "Review by"),
         };
         crate::ui::review::thread::provider(ui, icon, name, kind);
-        self.line_label(ui, target, start);
     }
 
     fn line_label(&mut self, ui: &mut Ui, target: Target, start: u8) {
@@ -245,6 +229,7 @@ impl View {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
     Read,
+    PointerFocus,
     Focus,
     Editing,
 }
@@ -259,6 +244,13 @@ struct Conversation {
 }
 
 impl Example {
+    fn pending_review() -> Self {
+        Self {
+            review: review::Review::pending_example(),
+            ..Self::new(Format::Upstream)
+        }
+    }
+
     fn follow_up() -> Self {
         let mut example = Self::new(Format::Brief);
         let conversation = example.conversations.entry(REVIEW).or_default();
@@ -270,24 +262,8 @@ impl Example {
 
     fn new(format: Format) -> Self {
         Self {
-            // Match the focused editor after releasing a gutter range.
-            focus_input: matches!(format, Format::Input(Intent::Comment)),
-            input: if let Format::Input(intent) = format {
-                let mut draft = crate::shell::ReviewDraft::from_lines(
-                    "src/cache.rs",
-                    42,
-                    REVIEW.line.into(),
-                    1,
-                    crate::shell::LineOrigin::Review,
-                );
-                draft.delivery = crate::shell::Delivery::Ready;
-                if intent == Intent::Ask {
-                    draft.mode = crate::shell::ComposerMode::Ask;
-                }
-                Some(draft)
-            } else {
-                None
-            },
+            focus_input: false,
+            input: None,
             format,
             view: View::default(),
             diagrams: diagrams::Views::default(),
@@ -338,29 +314,7 @@ impl StoryState for Example {
                 ui.style_mut()
                     .text_styles
                     .insert(egui::TextStyle::Body, FontId::proportional(14.));
-                ui.horizontal_wrapped(|ui| {
-                    ui.monospace("src/cache.rs");
-                    ui.separator();
-                    if ui
-                        .selectable_value(
-                            &mut self.view.split,
-                            false,
-                            DiffMode::Unified.button_label(ui),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        self.view.highlighted = None;
-                    }
-                    ui.selectable_value(
-                        &mut self.view.split,
-                        true,
-                        DiffMode::Split.button_label(ui),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    ui.label("Local preview");
-                });
-                ui.separator();
+                self.toolbar(ui);
                 let upstream = matches!(self.format, Format::Upstream);
                 if upstream {
                     self.review.toolbar(ui, &mut self.view);
@@ -410,6 +364,9 @@ impl StoryState for Example {
                                 .show_line(ui, Target { side, line }, &mut self.view);
                         }
                     }
+                    if matches!(self.format, Format::Combined) && added == REVIEW {
+                        self.review.show_line(ui, REVIEW, &mut self.view);
+                    }
                     for &target in targets {
                         if target.line == line {
                             ui.push_id(target, |ui| self.annotation(ui, target, start));
@@ -427,6 +384,43 @@ impl StoryState for Example {
 }
 
 impl Example {
+    fn toolbar(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.monospace("src/cache.rs");
+            ui.separator();
+            if ui
+                .selectable_value(
+                    &mut self.view.split,
+                    false,
+                    DiffMode::Unified.button_label(ui),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                self.view.highlighted = None;
+            }
+            ui.selectable_value(&mut self.view.split, true, DiffMode::Split.button_label(ui))
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.label("Local preview");
+            if matches!(self.format, Format::Combined)
+                && self.input.is_none()
+                && ui.button("New annotation").clicked()
+            {
+                let mut draft = crate::shell::ReviewDraft::from_lines(
+                    "src/cache.rs",
+                    42,
+                    REVIEW.line.into(),
+                    1,
+                    crate::shell::LineOrigin::Review,
+                );
+                draft.delivery = crate::shell::Delivery::Ready;
+                self.input = Some(draft);
+                self.focus_input = true;
+            }
+        });
+        ui.separator();
+    }
+
     fn split_row(&mut self, ui: &mut Ui, number: u8, code: &str, jump: Option<Target>) {
         split_code_line(ui, number, code, |col, row, target| {
             if matches!(self.format, Format::Upstream) {
@@ -516,10 +510,6 @@ fn code_line(ui: &mut Ui, number: u8, code: &str, highlight: Option<Color32>) ->
 
 impl Example {
     fn annotation(&mut self, ui: &mut Ui, target: Target, start: u8) {
-        if !matches!(self.format, Format::Input(_)) {
-            self.existing_annotation(ui, target, start);
-            return;
-        }
         if let Some(draft) = &mut self.input {
             let action = annotation(ui, |ui| {
                 crate::ui::review::composer(
@@ -535,50 +525,19 @@ impl Example {
                 self.input = None;
             }
         }
-    }
-
-    fn existing_annotation(&mut self, ui: &mut Ui, target: Target, start: u8) {
         let conversation = self.conversations.entry(target).or_default();
         if conversation.dismissed {
             return;
         }
-        let color = target.side.color(ui);
-        let frame = card(ui).stroke(Stroke::new(1., color.gamma_multiply(0.65)));
+        let variant = match target.side {
+            Side::Added => thread::Annotation::Agent,
+            Side::Deleted => thread::Annotation::AgentOnDeletedLine,
+        };
         let previous = conversation.mode;
         let mut reply = None;
-        let block = frame.show(ui, |ui| {
-            let actions = HoverActions::for_card(ui);
-            ui.spacing_mut().item_spacing.y = 7.0;
-            ui.horizontal(|ui| {
-                self.view.header(ui, Source::Agent, target, start);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if actions.dismiss(ui) {
-                        conversation.dismissed = true;
-                    }
-                    collapse_button(ui, &mut conversation.collapsed);
-                    if conversation.collapsed || conversation.dismissed {
-                        conversation.mode = Mode::Read;
-                    } else if previous == Mode::Editing {
-                        if ui.button("Close reply").on_hover_text("Keep draft and return to reading (Esc)").clicked() {
-                            conversation.mode = Mode::Focus;
-                        }
-                    } else {
-                        let button = conversation.reply_button(ui);
-                        if button.clicked() || (ui.memory(|m| m.had_focus_last_frame(button.id))
-                            && ui.input_mut(|i| i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))) {
-                            conversation.mode = Mode::Editing;
-                        }
-                        if button.has_focus() && ui.available_width() > 155. {
-                            ui.small("Tab");
-                        }
-                        reply = Some(button);
-                    }
-                    if ui.available_width() > 115. {
-                        ui.label(MODELS[0]).on_hover_text("Explanation model");
-                    } else {
-                        ui.label("…").on_hover_text(MODELS[0]);
-                    }
-                });
+        let block = variant.show(ui, |ui| {
+            reply = conversation.header(ui, &mut self.view, target, start, |ui| {
+                ui.label(MODELS[0]).on_hover_text("Explanation model");
             });
             Collapsed(conversation.collapsed).show_body(ui, |ui| {
                 match target.side {
@@ -595,7 +554,14 @@ impl Example {
         {
             let clicked =
                 block.response.contains_pointer() && ui.input(|i| i.pointer.primary_clicked());
-            if conversation.mode == Mode::Focus || clicked {
+            if clicked {
+                button.request_focus();
+                conversation.mode = Mode::PointerFocus;
+            } else if conversation.mode == Mode::PointerFocus && !block.response.contains_pointer()
+            {
+                button.surrender_focus();
+                conversation.mode = Mode::Read;
+            } else if conversation.mode == Mode::Focus {
                 button.request_focus();
                 conversation.mode = Mode::Read;
             }
@@ -612,6 +578,54 @@ impl Example {
 }
 
 impl Conversation {
+    fn header(
+        &mut self,
+        ui: &mut Ui,
+        view: &mut View,
+        target: Target,
+        start: u8,
+        model: impl FnOnce(&mut Ui),
+    ) -> Option<egui::Response> {
+        let actions = HoverActions::for_card(ui);
+        let mut reply = None;
+
+        ui.horizontal_wrapped(|ui| {
+            ui.set_row_height(24.);
+            View::provider(ui, Source::Agent);
+            model(ui);
+            thread::header_tools(ui, |ui| {
+                let label = if self.mode == Mode::Editing {
+                    thread::ReplyButton::Close
+                } else if self.draft.is_empty() {
+                    thread::ReplyButton::Reply
+                } else {
+                    thread::ReplyButton::Resume
+                };
+                let (button, activated) = crate::ui::context::widgets::agent_buttons(
+                    ui,
+                    actions,
+                    &mut self.collapsed,
+                    &mut self.dismissed,
+                    label,
+                );
+                if activated {
+                    self.collapsed = false;
+                    self.mode = if self.mode != Mode::Editing {
+                        Mode::Editing
+                    } else if button.clicked_by(egui::PointerButton::Primary) {
+                        Mode::Read
+                    } else {
+                        Mode::Focus
+                    };
+                } else if self.mode != Mode::Editing && !self.collapsed {
+                    reply = Some(button);
+                }
+                actions.show(ui, |ui| view.line_label(ui, target, start));
+            });
+        });
+        reply
+    }
+
     fn agent_input(&mut self, ui: &mut Ui, hint: &str) -> (egui::Response, bool) {
         composer(ui, &mut self.draft, InputMode::Agent(hint), |ui, ready| {
             let mut selected = MODELS
@@ -624,16 +638,6 @@ impl Conversation {
         })
     }
 
-    fn reply_button(&self, ui: &mut Ui) -> egui::Response {
-        let label = if self.draft.is_empty() {
-            "Reply"
-        } else {
-            "Resume draft"
-        };
-        crate::ui::review::thread::reply_button(ui, label)
-            .on_hover_text("Ask a follow-up (Tab when focused)")
-    }
-
     fn show(&mut self, ui: &mut Ui, target: Target, previous: Mode) {
         for turn in &self.turns {
             ui.separator();
@@ -641,23 +645,22 @@ impl Conversation {
             ui.colored_label(green(ui), turn.model);
             ui.label(turn.answer);
         }
-        if self.mode != Mode::Editing {
-            return;
-        }
-        let (edit, send) = self.agent_input(ui, "Ask a follow-up about this code…");
-        if previous != Mode::Editing {
-            edit.request_focus();
-            edit.scroll_to_me(None);
-        }
-        let escape = ui.memory(|m| m.had_focus_last_frame(edit.id))
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        if send {
-            self.ask(target);
-        }
-        if send || escape {
-            self.mode = Mode::Focus;
-            ui.ctx().request_repaint();
-        }
+        Collapsed(self.mode != Mode::Editing).show_body(ui, |ui| {
+            let (edit, send) = self.agent_input(ui, "Ask a follow-up about this code…");
+            if previous != Mode::Editing && self.mode == Mode::Editing {
+                edit.request_focus();
+                edit.scroll_to_me(None);
+            }
+            let escape = ui.memory(|m| m.had_focus_last_frame(edit.id))
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            if send {
+                self.ask(target);
+            }
+            if send || escape {
+                self.mode = Mode::Focus;
+                ui.ctx().request_repaint();
+            }
+        });
     }
 }
 
@@ -682,8 +685,8 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
                 "The caller gets the original tree. The cache keeps the clone for later requests.",
             );
         }
-        Format::Input(_) | Format::Upstream => {}
-        Format::Brief | Format::Diff(_) => {
+        Format::Upstream => {}
+        Format::Brief | Format::Combined | Format::Diff(_) => {
             ui.colored_label(ui.visuals().strong_text_color(), "Cloning gives the caller its own tree while keeping the cached tree available for the next lookup.");
         }
         Format::Article => {
@@ -717,19 +720,25 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
 mod tests {
     use super::{Example, Format, MODELS, REVIEW};
 
+    pub(super) fn icon(name: &str) -> String {
+        crate::ui::kit::phosphor_icon(name).unwrap().0.to_string()
+    }
+
     pub(super) fn click(story: &mut impl super::StoryState, text: &str) {
+        click_after_hover(story, text, text);
+    }
+
+    pub(super) fn click_after_hover(story: &mut impl super::StoryState, hover: &str, text: &str) {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let mut pos = egui::Pos2::ZERO;
-        let discard = text == super::kit::phosphor_icon("trash").unwrap().0.to_string();
-        for step in 0..5 {
+        for step in 0..7 {
             let events = match step {
-                1 if discard => vec![egui::Event::PointerMoved(pos)],
-                2 => vec![egui::Event::PointerMoved(pos)],
-                3 | 4 => vec![egui::Event::PointerButton {
+                2 | 4 => vec![egui::Event::PointerMoved(pos)],
+                5 | 6 => vec![egui::Event::PointerButton {
                     pos,
                     button: egui::PointerButton::Primary,
-                    pressed: step == 3,
+                    pressed: step == 5,
                     modifiers: egui::Modifiers::NONE,
                 }],
                 _ => vec![],
@@ -744,8 +753,15 @@ mod tests {
             };
             let mut out = ctx.run_ui(input, |ui| story.ui(ui));
             out.textures_delta.clear();
-            if step == 1 || (step == 0 && discard) {
-                let text = if step == 0 { "Ask AI" } else { text };
+            if step == 1 && hover != text && hover != "Ask AI" {
+                assert!(
+                    !out.shapes.iter().any(|s| matches!(&s.shape,
+                        egui::Shape::Text(t) if t.galley.text().trim().ends_with(text))),
+                    "{text} should be hidden until hover"
+                );
+            }
+            if step == 1 || step == 3 {
+                let text = if step == 1 { hover } else { text };
                 pos = out
                     .shapes
                     .iter()
@@ -768,14 +784,58 @@ mod tests {
     }
 
     #[test]
+    fn annotation_and_editor_move_following_code_through_intermediate_positions() {
+        use super::{Mode, StoryState};
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut story = Example::new(Format::Brief);
+        let mut position = |collapsed, mode| {
+            let conversation = story.conversations.entry(REVIEW).or_default();
+            conversation.collapsed = collapsed;
+            conversation.mode = mode;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| story.ui(ui));
+            out.textures_delta.clear();
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "44" => Some(t.pos.y),
+                    _ => None,
+                })
+                .expect("next code line")
+        };
+        let mut from = position(false, Mode::Read);
+        for (collapsed, mode, grows) in [
+            (true, Mode::Read, false),
+            (false, Mode::Read, true),
+            (false, Mode::Editing, true),
+            (false, Mode::Read, false),
+        ] {
+            let mid = position(collapsed, mode);
+            let mut end = mid;
+            for _ in 0..20 {
+                end = position(collapsed, mode);
+            }
+            assert!(
+                if grows {
+                    from < mid && mid < end
+                } else {
+                    from > mid && mid > end
+                },
+                "collapsed={collapsed}, mode={mode:?}: {from} -> {mid} -> {end}"
+            );
+            from = end;
+        }
+    }
+
+    #[test]
     fn reply_is_opt_in_and_close_keeps_the_draft() {
         let mut story = Example::new(Format::Brief);
-        click(&mut story, "Reply");
+        click_after_hover(&mut story, MODELS[0], &icon("arrow-bend-up-left"));
         let chat = story.conversations.get_mut(&REVIEW).unwrap();
         assert_eq!(chat.mode, super::Mode::Editing);
         chat.draft = "What changes?".into();
-        click(&mut story, "Close reply");
-        click(&mut story, "Resume draft");
+        click_after_hover(&mut story, MODELS[0], &icon("x-circle"));
+        click_after_hover(&mut story, MODELS[0], &icon("arrow-bend-up-left"));
         assert_eq!(story.conversations[&REVIEW].draft, "What changes?");
     }
 
@@ -818,17 +878,28 @@ mod tests {
             })
             .unwrap();
         frame(&mut story, vec![Event::PointerMoved(pos)]);
-        for pressed in [true, false] {
-            frame(
-                &mut story,
-                vec![Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                }],
-            );
+        let click_card = |story: &mut Example| {
+            for pressed in [true, false] {
+                frame(
+                    story,
+                    vec![Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        click_card(&mut story);
+        frame(&mut story, vec![Event::PointerGone]);
+        for _ in 0..15 {
+            frame(&mut story, vec![]);
         }
+        let idle = frame(&mut story, vec![]);
+        assert!(!idle.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == icon("arrow-bend-up-left"))), "a pointer click must not pin Reply after leaving");
+        frame(&mut story, vec![Event::PointerMoved(pos)]);
+        click_card(&mut story);
         let focused = frame(&mut story, vec![]);
         assert!(focused.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke.width >= 2. && r.rect.width() > 600.)));
         frame(&mut story, vec![key(Key::Tab)]);
@@ -849,13 +920,13 @@ mod tests {
         chat.draft = "First line\nSecond line".into();
         chat.model = MODELS[2];
         let icon = |name| super::kit::phosphor_icon(name).unwrap().0.to_string();
-        click(&mut story, &icon("caret-down"));
+        click_after_hover(&mut story, MODELS[0], &icon("caret-down"));
         assert!(story.conversations[&REVIEW].collapsed, "header collapses");
         assert!(
             !story.conversations[&REVIEW].dismissed,
             "collapse keeps the header"
         );
-        click(&mut story, &icon("caret-right"));
+        click_after_hover(&mut story, MODELS[0], &icon("caret-right"));
         let chat = &story.conversations[&REVIEW];
         assert!(!chat.collapsed, "header expands");
         assert_eq!(chat.draft, "First line\nSecond line");
@@ -867,7 +938,7 @@ mod tests {
         use super::DELETED;
         let mut story = Example::new(Format::Diff(&[DELETED, REVIEW]));
         story.conversations.entry(REVIEW).or_default().draft = "How expensive is clone?".into();
-        click(&mut story, "Deleted line 43");
+        click_after_hover(&mut story, MODELS[0], "Deleted line 43");
         assert!(story.view.split, "deleted link opens split view");
         assert_eq!(story.view.highlighted, Some(DELETED));
         assert!(
@@ -880,20 +951,25 @@ mod tests {
             story.conversations[&REVIEW].draft,
             "How expensive is clone?"
         );
-        click(&mut story, "Deleted line 43");
+        click_after_hover(&mut story, MODELS[0], "Deleted line 43");
         assert_eq!(story.view.highlighted, Some(DELETED));
     }
 
     #[test]
     fn added_links_highlight_the_review_side_in_the_current_view() {
         for format in [Format::Diff(&[REVIEW]), Format::Upstream] {
+            let byline = if matches!(format, Format::Upstream) {
+                "@octocat"
+            } else {
+                MODELS[0]
+            };
             let mut story = Example::new(format);
-            click(&mut story, "Added line 43");
+            click_after_hover(&mut story, byline, "Added line 43");
             assert_eq!(story.view.highlighted, Some(REVIEW));
             assert!(!story.view.split);
             click(&mut story, "Split");
             story.view.highlighted = None;
-            click(&mut story, "Added line 43");
+            click_after_hover(&mut story, byline, "Added line 43");
             assert_eq!(story.view.highlighted, Some(REVIEW));
             assert!(story.view.split);
         }
@@ -902,7 +978,7 @@ mod tests {
     #[test]
     fn added_range_highlights_only_the_linked_review_lines() {
         let mut story = Example::new(Format::Article);
-        click(&mut story, "Added lines 42–43");
+        click_after_hover(&mut story, MODELS[0], "Added lines 42–43");
         for line in 41..=44 {
             assert_eq!(
                 story.view.highlights(super::Target { line, ..REVIEW }),

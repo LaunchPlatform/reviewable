@@ -1,7 +1,7 @@
 //! Context is a local interaction study. The story owns all chats and navigation.
 use super::{
-    Collapsed, Conversation, DiffMode, HoverActions, MODELS, Mode, REVIEW, SOURCE, Source, Story,
-    StoryState, View, accent, card, code_line, green,
+    Collapsed, Conversation, DiffMode, MODELS, Mode, REVIEW, SOURCE, Story, StoryState, View,
+    accent, card, code_line, green,
 };
 use crate::ui::{call_path::CallPathView, fixtures};
 use egui::{Align, Color32, Frame, Layout, RichText, ScrollArea, Ui, vec2};
@@ -364,47 +364,19 @@ impl Preview {
     fn annotation(&mut self, ui: &mut Ui) {
         let prev = self.inline.mode;
         let turns = self.inline.turns.len();
-        crate::ui::context::widgets::agent_frame(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 10.;
-            let actions = HoverActions::for_card(ui);
-            let width = ui.available_width();
-            ui.horizontal_wrapped(|ui| {
-                if width < 405. {
-                    self.view.line_label(ui, REVIEW, 43);
-                } else {
-                    self.view.header(ui, Source::Agent, REVIEW, 43);
-                }
-                if self.view.reveal.take().is_some() {
-                    self.reveal_code = true;
-                }
-                if ui.link(RichText::new(MODELS[0]).underline()).clicked() {
-                    self.sessions.select(Tab::Chat(0));
-                    self.layout = Pane::Docked;
-                    self.reveal_chat = true;
-                }
-                let label = if prev == Mode::Editing {
-                    "Close reply"
-                } else if self.inline.draft.is_empty() {
-                    "Reply"
-                } else {
-                    "Resume draft"
-                };
-                if crate::ui::context::widgets::agent_actions(
-                    ui,
-                    actions,
-                    &mut self.inline.collapsed,
-                    &mut self.inline.dismissed,
-                    label,
-                ) {
-                    self.inline.collapsed = false;
-                    self.inline.mode = if prev == Mode::Editing {
-                        Mode::Read
-                    } else {
-                        Mode::Editing
-                    };
-                }
+        crate::ui::review::thread::Annotation::Agent.show(ui, |ui| {
+            let mut open_chat = false;
+            self.inline.header(ui, &mut self.view, REVIEW, 43, |ui| {
+                open_chat = ui.link(RichText::new(MODELS[0]).underline()).clicked();
             });
+            if self.view.reveal.take().is_some() {
+                self.reveal_code = true;
+            }
+            if open_chat {
+                self.sessions.select(Tab::Chat(0));
+                self.layout = Pane::Docked;
+                self.reveal_chat = true;
+            }
             Collapsed(self.inline.collapsed).show_body(ui, |ui| {
                 ui.separator();
                 ui.label(EXPLANATION);
@@ -467,7 +439,11 @@ mod tests {
     fn switching_diff_modes_preserves_the_inline_draft() {
         use super::super::tests::click;
         let mut preview = Preview::new(Tab::References);
-        click(&mut preview, "Close reply");
+        super::super::tests::click_after_hover(
+            &mut preview,
+            super::MODELS[0],
+            &super::super::tests::icon("x-circle"),
+        );
         click(&mut preview, "Split");
         assert!(preview.view.split);
         click(&mut preview, "Ask AI");

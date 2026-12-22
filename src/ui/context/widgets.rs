@@ -2,7 +2,7 @@ use crate::ui::{
     DiffMode,
     context::panel::ContextEvent,
     kit,
-    review::thread::{HoverActions, accent, collapse_button, green, icon_label},
+    review::thread::{HoverActions, ReplyButton, accent, collapse_button, green, icon_label},
 };
 use egui::{Align, Frame, Layout, RichText, ScrollArea, Stroke, Ui, vec2};
 #[derive(Clone, Copy, PartialEq, Debug, serde::Deserialize, serde::Serialize, Default)]
@@ -323,26 +323,33 @@ pub(in crate::ui) fn style(ui: &mut Ui) {
     }
 }
 
-pub(in crate::ui) fn agent_frame(ui: &Ui) -> Frame {
-    crate::ui::review::thread::card(ui).stroke(Stroke::new(1., green(ui).gamma_multiply(0.5)))
-}
-
 /// Keep the controls together even when the model or line range wraps.
 pub(in crate::ui) fn agent_actions(
     ui: &mut Ui,
     actions: HoverActions,
     collapsed: &mut bool,
     dismissed: &mut bool,
-    label: &str,
+    label: ReplyButton,
 ) -> bool {
+    agent_buttons(ui, actions, collapsed, dismissed, label).1
+}
+
+pub(in crate::ui) fn agent_buttons(
+    ui: &mut Ui,
+    actions: HoverActions,
+    collapsed: &mut bool,
+    dismissed: &mut bool,
+    label: ReplyButton,
+) -> (egui::Response, bool) {
     let buttons = |ui: &mut Ui, collapsed: &mut bool| {
-        let reply = ui.button(label);
-        collapse_button(ui, collapsed);
-        (reply, actions.dismiss(ui))
+        let reply = label.show(ui, actions);
+        let dismiss = actions.dismiss(ui);
+        actions.show(ui, |ui| collapse_button(ui, collapsed));
+        (reply, dismiss)
     };
 
     // Measure without registering focusable controls. A right-to-left layout
-    // would put Dismiss first in the Tab order.
+    // would put Collapse first in the Tab order.
     let layout = Layout::left_to_right(Align::Center);
     let mut measure = ui.new_child(
         egui::UiBuilder::new()
@@ -357,12 +364,14 @@ pub(in crate::ui) fn agent_actions(
     if ui.available_size_before_wrap().x < width {
         ui.end_row();
     }
-    ui.add_space((ui.available_size_before_wrap().x - width).max(0.));
-    let (reply, dismiss) = ui.with_layout(layout, |ui| buttons(ui, collapsed)).inner;
+    let (reply, dismiss) = ui
+        .allocate_ui_with_layout(measure.min_size(), layout, |ui| buttons(ui, collapsed))
+        .inner;
     *dismissed |= dismiss;
-    reply.clicked()
+    let activated = reply.clicked()
         || ui.memory(|m| m.had_focus_last_frame(reply.id))
             && ui.input_mut(|i| {
                 i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
-            })
+            });
+    (reply, activated)
 }

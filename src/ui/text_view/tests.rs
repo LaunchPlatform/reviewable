@@ -3182,7 +3182,6 @@ fn inline_comments_keep_minimap_viewport_and_scrub_aligned_with_code_rows() {
         key: 1,
         editing: false,
         collapsed: false,
-        reply_button: false,
         measured_height_bits: None,
         body_lines: 40,
     }];

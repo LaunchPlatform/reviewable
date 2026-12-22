@@ -315,20 +315,30 @@ fn long_drafts_leave_room_for_submission() {
 }
 
 #[test]
-fn wide_annotations_reach_both_edges_of_the_editor() {
+fn inline_annotations_share_full_width_and_content_edges() {
+    use crate::ui::review::thread::Annotation;
     let ctx = egui::Context::default();
-    ctx.run_ui(egui::RawInput::default(), |ui| {
-        ui.set_width(980.);
-        let bounds = ui.available_rect_before_wrap();
-        let frame = super::widgets::agent_frame(ui).begin(ui);
-        let content = frame.content_ui.max_rect();
-        assert!(
-            (content.left() - bounds.left() - (bounds.right() - content.right())).abs() < 1.,
-            "wide cards lose space to an extra left gutter"
-        );
-        assert!(content.width() > 950.);
-    })
-    .drop_without_applying_deltas();
+    for width in [380., 980.] {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(width);
+            let bounds = ui.available_rect_before_wrap();
+            let mut measure = |variant: Annotation| {
+                let block = variant.show(ui, |ui| ui.max_rect().x_range());
+                assert_eq!(block.response.rect.x_range(), bounds.x_range());
+                block.inner
+            };
+            let content = measure(Annotation::Agent);
+            assert_eq!(measure(Annotation::Review), content);
+            #[cfg(feature = "storybook")]
+            assert_eq!(measure(Annotation::AgentOnDeletedLine), content);
+            assert!(
+                (content.min - bounds.left() - (bounds.right() - content.max)).abs() < 1.,
+                "wide cards lose space to an extra left gutter"
+            );
+            assert!(content.span() > width - 30.);
+        })
+        .drop_without_applying_deltas();
+    }
 }
 
 #[test]
@@ -429,7 +439,7 @@ fn asking_on_original_lines_replaces_the_editor_without_losing_review_text() {
 }
 
 #[test]
-fn annotation_dismiss_tracks_the_card_edge_across_reply_states() {
+fn annotation_collapse_tracks_the_card_edge_across_reply_states() {
     use crate::ui::review;
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
@@ -456,13 +466,13 @@ fn annotation_dismiss_tracks_the_card_edge_across_reply_states() {
         (key, s.focus.take().unwrap())
     });
     let dismiss = crate::ui::kit::phosphor_icon("x").unwrap().0.to_string();
-    for (key, width, collapsed, editing, draft, label) in [
-        (thread, 1400., false, false, "", "Reply"),
-        (thread, 800., true, false, "", "Reply"),
-        (thread, 640., false, true, "draft", "Close reply"),
-        (thread, 420., false, false, "draft", "Resume draft"),
-        (thread, 280., false, true, "", "Close reply"),
-        (whole_file, 600., false, true, "question", "Close draft"),
+    for (key, width, collapsed, editing, draft, icon) in [
+        (thread, 1400., false, false, "", "arrow-bend-up-left"),
+        (thread, 800., true, false, "", "arrow-bend-up-left"),
+        (thread, 640., false, true, "draft", "x-circle"),
+        (thread, 420., false, false, "draft", "arrow-bend-up-left"),
+        (thread, 280., false, true, "", "x-circle"),
+        (whole_file, 600., false, true, "question", "x-circle"),
     ] {
         super::with(&ctx, |s| {
             let note = s.book.notes.iter_mut().find(|n| n.key == key).unwrap();
@@ -500,19 +510,19 @@ fn annotation_dismiss_tracks_the_card_edge_across_reply_states() {
             "caret-down"
         };
         let toggle = bounds(&crate::ui::kit::phosphor_icon(caret).unwrap().0.to_string());
-        let reply = bounds(label);
+        let reply = bounds(&crate::ui::kit::phosphor_icon(icon).unwrap().0.to_string());
         let close = bounds(&dismiss);
         assert!(
-            reply.right() < toggle.left()
-                && toggle.right() < close.left()
+            reply.right() < close.left()
+                && close.right() < toggle.left()
                 && reply.y_range().contains(close.center().y)
                 && toggle.y_range().contains(close.center().y),
             "misaligned actions at {width}: {reply:?} {toggle:?} {close:?}"
         );
-        let gap = width - close.right();
+        let gap = width - toggle.right();
         assert!(
             (10.0..26.).contains(&gap),
-            "dismiss gap at {width} was {gap}"
+            "collapse gap at {width} was {gap}"
         );
     }
 }
@@ -537,8 +547,13 @@ fn tab_focuses_reply_before_the_other_annotation_actions() {
             |ui| {
                 let actions = crate::ui::review::thread::HoverActions::for_card(ui);
                 ui.horizontal_wrapped(|ui| {
-                    reply =
-                        super::widgets::agent_actions(ui, actions, &mut false, &mut false, "Reply");
+                    reply = super::widgets::agent_actions(
+                        ui,
+                        actions,
+                        &mut false,
+                        &mut false,
+                        crate::ui::review::thread::ReplyButton::Reply,
+                    );
                 });
             },
         )

@@ -37,7 +37,7 @@ pub(in crate::ui) fn card(ui: &Ui) -> Frame {
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) enum ReplyRow {
-    Button,
+    Closed,
     Editor,
 }
 
@@ -58,27 +58,26 @@ pub(in crate::ui) fn reply_row(
     let progress =
         ui.ctx()
             .animate_bool_with_easing(id, open, egui::emath::easing::quadratic_in_out);
-    let compact = ui.spacing().interact_size.y;
     let (expanded, previous) = ui
         .data(|data| data.get_temp::<(f32, f32)>(id))
-        .unwrap_or((compact, progress));
+        .unwrap_or((0., progress));
     let mut row = ui.new_child(egui::UiBuilder::new().id_salt("reply-row"));
     if progress < 1. && open {
         let mut clip = row.max_rect();
-        clip.set_height(egui::lerp(compact..=expanded, progress));
+        clip.set_height(expanded * progress);
         row.shrink_clip_rect(clip);
         row.multiply_opacity(progress);
-    } else if !open && progress > 0. {
-        row.multiply_opacity(1. - progress);
     }
     contents(&mut row);
     let mut rect = row.min_rect();
     let expanded = if open { rect.height() } else { expanded };
     let animating = (open && progress < 1.) || (!open && progress > 0.);
     if animating {
-        rect.set_height(egui::lerp(compact..=expanded, progress));
+        rect.set_height(expanded * progress);
     }
-    ui.advance_cursor_after_rect(rect);
+    if open || animating {
+        ui.advance_cursor_after_rect(rect);
+    }
     ui.data_mut(|data| data.insert_temp(id, (expanded, progress)));
     if animating {
         ReplyTransition::Animating
@@ -86,14 +85,6 @@ pub(in crate::ui) fn reply_row(
         ReplyTransition::Opened
     } else {
         ReplyTransition::Stable
-    }
-}
-
-pub(in crate::ui) fn reply_button(ui: &mut Ui, label: &str) -> egui::Response {
-    if ui.available_width() > 195. {
-        ui.button(icon_label(ui, "chat-circle", label, accent(ui)))
-    } else {
-        kit::icon_button(ui, "chat-circle", label)
     }
 }
 
@@ -184,6 +175,36 @@ impl Collapsed {
 }
 
 #[derive(Clone, Copy)]
+pub(in crate::ui) enum ReplyButton {
+    Reply,
+    Resume,
+    Close,
+    CloseDraft,
+}
+
+impl ReplyButton {
+    pub(in crate::ui) fn for_thread(open: Option<&str>, paused: &str) -> Self {
+        if open.is_some() {
+            Self::Close
+        } else if !paused.is_empty() {
+            Self::Resume
+        } else {
+            Self::Reply
+        }
+    }
+
+    pub(in crate::ui) fn show(self, ui: &mut Ui, actions: HoverActions) -> egui::Response {
+        let (icon, tip) = match self {
+            Self::Reply => ("arrow-bend-up-left", "Reply"),
+            Self::Resume => ("arrow-bend-up-left", "Resume draft"),
+            Self::Close => ("x-circle", "Close reply and keep draft"),
+            Self::CloseDraft => ("x-circle", "Close and keep draft"),
+        };
+        actions.show(ui, |ui| kit::icon_button(ui, icon, tip))
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(in crate::ui) struct HoverActions(f32);
 
 impl HoverActions {
@@ -209,8 +230,7 @@ impl HoverActions {
     }
 
     pub(in crate::ui) fn discard(self, ui: &mut Ui, tip: &str) -> bool {
-        self.show(ui, |ui| kit::icon_button(ui, "trash", tip))
-            .clicked()
+        self.show(ui, |ui| kit::icon_button(ui, "x", tip)).clicked()
     }
 
     pub(in crate::ui) fn dismiss(self, ui: &mut Ui) -> bool {
@@ -225,7 +245,9 @@ pub(in crate::ui) struct ThreadResponse {
 }
 
 pub(in crate::ui) enum Part {
-    Header(egui::Rect),
+    Header,
+    Reply(HoverActions),
+    Details(HoverActions),
     Body,
     Replies,
 }
@@ -240,19 +262,82 @@ pub(in crate::ui) struct Controls {
     pub collapsed: bool,
     pub resolved: bool,
     pub action: Action,
-    pub show_replies: bool,
+    pub indent_replies: bool,
+}
+
+/// Inline cards share their geometry regardless of provider or diff side.
+pub(in crate::ui) enum Annotation {
+    Review,
+    Agent,
+    #[cfg(feature = "storybook")]
+    AgentOnDeletedLine,
+}
+
+impl Annotation {
+    pub(in crate::ui) fn frame(self, ui: &Ui) -> Frame {
+        let base = card(ui);
+        let color = match self {
+            Self::Review => return base,
+            Self::Agent => green(ui),
+            #[cfg(feature = "storybook")]
+            Self::AgentOnDeletedLine => red(ui),
+        };
+        base.stroke(Stroke::new(1., color.gamma_multiply(0.5)))
+    }
+
+    pub(in crate::ui) fn show<R>(
+        self,
+        ui: &mut Ui,
+        content: impl FnOnce(&mut Ui) -> R,
+    ) -> egui::InnerResponse<R> {
+        self.frame(ui)
+            .outer_margin(egui::Margin::symmetric(0, 2))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 8.;
+                content(ui)
+            })
+    }
 }
 
 pub(in crate::ui) fn annotation<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
-    card(ui)
-        .outer_margin(egui::Margin::symmetric(4, 2))
-        .inner_margin(egui::Margin::symmetric(14, 10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 8.;
-            content(ui)
-        })
-        .inner
+    Annotation::Review.show(ui, content).inner
+}
+
+/// Reserve the same right-aligned space even while the controls are hidden.
+/// On narrow cards the controls wrap onto their own row below the byline.
+pub(in crate::ui) fn header_tools(ui: &mut Ui, tools: impl FnOnce(&mut Ui)) {
+    if ui.available_rect_before_wrap().width() < 280. {
+        ui.end_row();
+    }
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_rect_before_wrap().width().max(0.), 24.),
+        Layout::right_to_left(Align::Center).with_main_wrap(true),
+        tools,
+    );
+}
+
+impl Controls {
+    fn resolve_button(&self, ui: &mut Ui) -> bool {
+        match self.action {
+            Action::Busy => {
+                ui.spinner();
+            }
+            Action::Available => {
+                let (icon, label) = if self.resolved {
+                    ("arrow-counter-clockwise", "Reopen thread")
+                } else {
+                    ("check-circle", "Resolve thread")
+                };
+                return kit::icon_button(ui, icon, label).clicked();
+            }
+            Action::Hidden if self.resolved => {
+                ui.weak("Resolved");
+            }
+            Action::Hidden => {}
+        }
+        false
+    }
 }
 
 /// The caller owns the resolution state until its provider confirms the change.
@@ -263,59 +348,40 @@ pub(in crate::ui) fn show(
 ) -> ThreadResponse {
     let mut toggle = false;
     let animating = annotation(ui, |ui| {
-        let actions = |ui: &mut Ui| {
-            collapse_button(ui, &mut controls.collapsed);
-            if matches!(controls.action, Action::Busy) {
-                ui.spinner();
-            } else if matches!(controls.action, Action::Available) {
-                let (icon, label) = if controls.resolved {
-                    ("arrow-counter-clockwise", "Reopen")
-                } else {
-                    ("check-circle", "Resolve")
-                };
-                toggle = if ui.available_width() < 92. {
-                    kit::icon_button(ui, icon, label).clicked()
-                } else {
-                    ui.button(icon_label(
-                        ui,
-                        icon,
-                        label,
-                        ui.visuals().strong_text_color(),
-                    ))
-                    .clicked()
-                };
-            } else if controls.resolved {
-                ui.weak("Resolved");
-            }
-        };
-        // Reserve actions first so a long handle or date wraps inside the card.
-        let action_width = if ui.available_width() >= 510. {
-            132.
-        } else {
-            64.
-        };
-        // Limit the root hover area to the header and its own body.
+        // Edit and delete belong to the root comment, not its replies.
         let height_id = ui.scope_id().with("root-height");
         let mut rect = ui.available_rect_before_wrap();
         rect.set_height(
             ui.data(|data| data.get_temp::<f32>(height_id))
                 .unwrap_or_default(),
         );
-        ui.horizontal(|ui| {
-            let width = (ui.available_width() - action_width - ui.spacing().item_spacing.x).max(0.);
-            ui.allocate_ui_with_layout(
-                egui::vec2(width, 24.),
-                Layout::left_to_right(Align::Center).with_main_wrap(true),
-                |ui| content(ui, Part::Header(rect)),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), actions);
+        let comment_actions = HoverActions::for_rect(ui, rect);
+        // Thread controls share one hover area, including the open editor.
+        let actions = HoverActions(ui.ctx().animate_bool(
+            ui.scope_id().with("thread-actions"),
+            ui.rect_contains_pointer(ui.response().rect),
+        ));
+        ui.horizontal_wrapped(|ui| {
+            ui.set_row_height(24.);
+            content(ui, Part::Header);
+            header_tools(ui, |ui| {
+                actions.show(ui, |ui| collapse_button(ui, &mut controls.collapsed));
+                if !controls.collapsed {
+                    content(ui, Part::Reply(actions));
+                }
+                toggle = actions.show(ui, |ui| controls.resolve_button(ui));
+                content(ui, Part::Details(comment_actions));
+            });
         });
         let mut bottom = ui.min_rect().bottom();
         let animating = Collapsed(controls.collapsed).show_body(ui, |ui| {
             content(ui, Part::Body);
             bottom = ui.min_rect().bottom();
-            if controls.show_replies {
+            if controls.indent_replies {
                 ui.indent("thread", |ui| content(ui, Part::Replies));
+            } else {
+                // An empty indent would reserve a gap below a lone comment.
+                content(ui, Part::Replies);
             }
         });
         let height = bottom.min(ui.min_rect().bottom()) - rect.top();
