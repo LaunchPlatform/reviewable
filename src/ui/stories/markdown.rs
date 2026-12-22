@@ -6,6 +6,43 @@ pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
             group: "Markdown",
+            name: "Tables, quotes and code",
+            make: || {
+                Box::new(Fixture {
+                    active: true,
+                    source: r#"# Release checklist
+
+> [!NOTE]
+> Run these checks **before tagging** the release.
+
+| Check | What to verify | Passed |
+| :--- | :--- | ---: |
+| Build | Compile the library and the command-line tools on all platforms. | 12 |
+| Tests | Run `cargo test` with default features. | 8 |
+| Docs | Check links and examples. | 3 |
+
+## Example
+
+```rust
+fn main() {
+    // Check the release channel.
+    let channel = "stable";
+    println!("{channel}");
+}
+```
+
+---
+
+1. Prepare the release
+   - [x] Check versions
+   - [ ] Publish notes
+2. Verify the download"#,
+                    ..Fixture::default()
+                })
+            },
+        },
+        Story {
+            group: "Markdown",
             name: "File preview with blocked images",
             make: || {
                 Box::new(Fixture {
@@ -59,7 +96,7 @@ impl Default for Fixture {
 impl StoryState for Fixture {
     fn logic(&mut self, ctx: &egui::Context) {
         if self.active {
-            self.preview.sample(ctx, self.source);
+            self.preview.sample(ctx, self.path, self.source);
         }
     }
 

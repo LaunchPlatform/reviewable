@@ -1,18 +1,21 @@
 //! Render worker-parsed Markdown. Overview and file previews share the image pipeline.
 mod flowchart;
+pub(super) mod menu;
 mod selection;
 mod sequence;
+mod snippet;
+mod table;
 use super::images::{Images, Source};
 use crate::shell::markdown::{
-    Block, Cell, Diagram, DiagramBudget, Drawing, Markdown as Document, Span, Style,
+    Block, Cell, Diagram, DiagramBudget, Drawing, Markdown as Document, Quote, Span, Style,
 };
 use egui::{RichText, Ui};
-use pulldown_cmark::Alignment;
 use std::sync::atomic::AtomicBool;
 
 #[derive(Default)]
 pub(super) struct Markdown {
     document: Document,
+    pub(super) source: String,
     pub(super) sources: Vec<Source>,
 }
 
@@ -53,7 +56,11 @@ impl Markdown {
         if matches!(document.0.as_slice(), [Block::Plain(_)]) {
             sources.clear();
         }
-        Self { document, sources }
+        Self {
+            document,
+            sources,
+            source: String::new(),
+        }
     }
 
     // The immediate-mode viewer lays out even off-screen paragraphs. Keep
@@ -227,66 +234,48 @@ impl Document {
                     ui.monospace(source);
                 }
                 Block::Diagram(chart) => diagram(ui, chart),
-                Block::Line(cell) if surface == Surface::Preview => preview_line(ui, cell, images),
-                Block::Line(cell) => show_cell(ui, cell, images, egui::Align::Min),
-                Block::Table(columns, rows) => {
-                    let gap = ui.spacing().item_spacing.x;
-                    let width = ((ui.available_width() + gap) / crate::count_f32(columns.len())
-                        - gap)
-                        .max(96.);
-                    egui::ScrollArea::horizontal()
-                        .id_salt(ui.next_auto_id())
-                        .show(ui, |ui| {
-                            for (i, row) in rows.iter().enumerate() {
-                                if i == 1 {
-                                    ui.separator();
-                                }
-                                let fill = if i % 2 == 0 {
-                                    ui.visuals().code_bg_color
-                                } else {
-                                    egui::Color32::TRANSPARENT
-                                };
-                                egui::Frame::NONE.fill(fill).show(ui, |ui| {
-                                    ui.horizontal_top(|ui| {
-                                        for (cell, align) in row.iter().zip(columns) {
-                                            let align = match align {
-                                                Alignment::Right => egui::Align::Max,
-                                                Alignment::Center => egui::Align::Center,
-                                                _ => egui::Align::Min,
-                                            };
-                                            ui.allocate_ui_with_layout(
-                                                egui::vec2(width, 0.),
-                                                egui::Layout::top_down(align),
-                                                |ui| {
-                                                    ui.set_width(width);
-                                                    show_cell(ui, cell, images, align);
-                                                },
-                                            );
-                                        }
-                                    });
-                                });
-                            }
-                        });
+                Block::Rule => {
+                    ui.separator();
                 }
+                Block::Line(cell) => {
+                    let indent = (f32::from(cell.indent) * 18.).min(ui.available_width() * 0.35);
+                    let margin = if cell.quote.is_some() { 12. } else { 0. };
+                    let frame = egui::Frame::NONE
+                        .inner_margin(egui::epaint::MarginF32 {
+                            left: indent + margin,
+                            ..Default::default()
+                        })
+                        .show(ui, |ui| {
+                            if cell.code_block {
+                                snippet::show(ui, cell);
+                            } else if surface == Surface::Preview {
+                                preview_line(ui, cell, images);
+                            } else {
+                                show_cell(ui, cell, images, egui::Align::Min);
+                            }
+                        })
+                        .response
+                        .rect;
+                    if let Some(kind) = cell.quote {
+                        use pulldown_cmark::BlockQuoteKind as Kind;
+                        let color = match kind {
+                            Quote::Alert(Kind::Warning | Kind::Caution) => {
+                                ui.visuals().warn_fg_color
+                            }
+                            Quote::Alert(_) => ui.visuals().hyperlink_color,
+                            Quote::Plain => ui.visuals().weak_text_color(),
+                        };
+                        ui.painter()
+                            .vline(frame.left() + 2., frame.y_range(), (3., color));
+                    }
+                }
+                Block::Table(columns, rows) => table::show(ui, columns, rows, images),
             }
         }
     }
 }
 
 fn preview_line(ui: &mut Ui, cell: &Cell, images: Option<(&Images, &[Source])>) {
-    if cell.code_block {
-        egui::Frame::NONE
-            .fill(ui.visuals().code_bg_color)
-            .corner_radius(6)
-            .inner_margin(14)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let code: String = cell.spans.iter().map(|span| span.text.as_str()).collect();
-                let body = code.strip_suffix('\n').unwrap_or(&code);
-                ui.add(egui::Label::new(RichText::new(body).monospace()).wrap());
-            });
-        return;
-    }
     if let Some((first, rest)) = cell.spans.split_first() {
         match first.style {
             Style::Marker | Style::Task(_) => {
@@ -294,7 +283,7 @@ fn preview_line(ui: &mut Ui, cell: &Cell, images: Option<(&Images, &[Source])>) 
                     ui.add_space(6.);
                     run(ui, std::slice::from_ref(first), egui::Align::Min);
                     ui.vertical(|ui| {
-                        show_content(ui, rest, &cell.images, images, egui::Align::Min);
+                        show_content(ui, rest, images, egui::Align::Min);
                     });
                 });
                 return;
@@ -309,32 +298,81 @@ fn preview_line(ui: &mut Ui, cell: &Cell, images: Option<(&Images, &[Source])>) 
 }
 
 fn show_cell(ui: &mut Ui, cell: &Cell, images: Option<(&Images, &[Source])>, align: egui::Align) {
-    show_content(ui, &cell.spans, &cell.images, images, align);
+    show_content(ui, &cell.spans, images, align);
 }
 
 fn show_content(
     ui: &mut Ui,
     spans: &[Span],
-    indices: &[usize],
     images: Option<(&Images, &[Source])>,
     align: egui::Align,
 ) {
-    if spans.iter().any(|span| span.link.is_some()) {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            for spans in spans.chunk_by(|a, b| a.link == b.link) {
-                run(ui, spans, align);
-            }
-        });
-    } else if !spans.is_empty() {
-        run(ui, spans, align);
+    if spans
+        .iter()
+        .all(|s| s.link.is_none() && !matches!(s.style, Style::Image { .. }))
+    {
+        if !spans.is_empty() {
+            run(ui, spans, align);
+        }
+        return;
     }
-    if let Some((textures, sources)) = images {
-        for &index in indices {
-            if let Some(texture) = textures.texture(&sources[index]) {
-                ui.add(egui::Image::new(texture).max_width(ui.available_width()));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        for chunk in spans.chunk_by(|a, b| {
+            a.link == b.link
+                && !matches!(a.style, Style::Image { .. })
+                && !matches!(b.style, Style::Image { .. })
+        }) {
+            let first = &chunk[0];
+            let Style::Image { index, width } = first.style else {
+                run(ui, chunk, align);
+                continue;
+            };
+            if let Some((textures, sources)) = images
+                && let Some(src) = index.and_then(|i| sources.get(i))
+                && let Some(texture) = textures.texture(src)
+            {
+                let max = width
+                    .map_or(f32::INFINITY, f32::from)
+                    .min(ui.max_rect().width());
+                let mut image = egui::Image::new(texture).max_width(max);
+                if first.link.is_some() {
+                    image = image.sense(egui::Sense::click());
+                }
+                let response = ui.add(image);
+                if ui.is_rect_visible(response.rect) {
+                    textures.visible(src, ui.ctx());
+                }
+                response.container_context_menu(|ui| {
+                    if ui.button("Copy image").clicked() {
+                        textures.copy(src, ui.ctx());
+                        ui.close();
+                    }
+                    if let Some(url) = &first.link {
+                        copy_link(ui, url);
+                    }
+                });
+                if let Some(link) = &first.link {
+                    if response.clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(link.to_string()));
+                    }
+                    response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(link.as_ref());
+                } else if !first.text.is_empty() {
+                    response.on_hover_text(&first.text);
+                }
+            } else {
+                run(ui, chunk, align);
             }
         }
+    });
+}
+
+fn copy_link(ui: &mut Ui, link: &str) {
+    if ui.button("Copy link address").clicked() {
+        ui.ctx().copy_text(link.to_owned());
+        ui.close();
     }
 }
 
@@ -378,7 +416,14 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align) {
                 }
             }
             Style::Marker => text = text.strong(),
-            Style::Image => text = text.weak(),
+            Style::Alert => text = text.strong().color(ui.visuals().hyperlink_color),
+            Style::Image { .. } => {
+                text = if span.text.is_empty() {
+                    RichText::new("Image").weak()
+                } else {
+                    text.weak().italics()
+                }
+            }
             Style::Code => text = text.code(),
             Style::Task(done) => {
                 if let Some((icon, font)) =
@@ -395,7 +440,8 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align) {
         section.format.line_height = Some(section.format.font_id.size * 1.45);
     }
     if let Some(link) = spans[0].link.as_deref() {
-        ui.hyperlink_to(job, link);
+        ui.hyperlink_to(job, link)
+            .context_menu(|ui| copy_link(ui, link));
     } else {
         ui.add(egui::Label::new(job).wrap().halign(align));
     }
@@ -404,6 +450,133 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn readme_html_images_reach_the_same_resolver_as_markdown() {
+        let mut targets = Vec::new();
+        let doc = Document::with_images(
+            r#"<img src="docs/reviewable-demo.gif" alt="Reviewable demo" width="1280">
+
+<!-- <img src="hidden"> -->
+<p align="center"><IMG alt='Badge' src="status.png?a=1&amp;b=2"></p>
+
+![Logo](logo.png)"#,
+            |url| {
+                targets.push(url.to_owned());
+                Some(targets.len() - 1)
+            },
+            &AtomicBool::new(false),
+            &mut DiagramBudget::default(),
+        );
+        assert_eq!(
+            targets,
+            ["docs/reviewable-demo.gif", "status.png?a=1&b=2", "logo.png"]
+        );
+        assert!(matches!(&doc.0[0], Block::Line(c) if c.spans[0].text == "Reviewable demo"));
+    }
+
+    #[test]
+    fn a_description_gets_more_space_than_a_count() {
+        let doc = Markdown::parse(
+            "| ID | Description |\n| -- | -- |\n| 7 | A description with several words and room to breathe. |",
+        );
+        let mut output = egui::Context::default().run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600., 300.),
+                )),
+                ..Default::default()
+            },
+            |ui| doc.show(ui, &Images::default()),
+        );
+        output.textures_delta.clear();
+        let description = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("A description") => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            description.pos.x < 240.,
+            "half the table wasted on a single digit at {:?}",
+            description.pos
+        );
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn copy_fades_in_only_over_its_block_and_preserves_line_endings() {
+        use egui::{Event, OutputCommand, PointerButton, Shape};
+        let source = "fn main() {\r\n    let x = 42;\r\n}\r\n";
+        let doc = Markdown::parse(&format!(
+            "```rust ignore\r\n{source}```\r\n\r\n    unrelated"
+        ));
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let glyph = crate::ui::kit::phosphor_icon("copy").unwrap().0.to_string();
+        let frame = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(500., 400.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| doc.show(ui, &Images::default()),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let buttons = |out: &egui::FullOutput| {
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == glyph => {
+                        Some(t.pos + t.galley.rect.center().to_vec2())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let idle = frame(vec![]);
+        assert!(buttons(&idle).is_empty());
+        let code = idle
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text().starts_with("fn main") => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            code.galley
+                .job
+                .sections
+                .windows(2)
+                .any(|pair| pair[0].format.color != pair[1].format.color)
+        );
+        frame(vec![Event::PointerMoved(code.pos + egui::vec2(4., 4.))]);
+        let visible = buttons(&frame(vec![]));
+        assert_eq!(visible.len(), 1);
+        let pos = visible[0];
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let out = frame(vec![Event::PointerMoved(pos), button(true), button(false)]);
+        assert!(
+            out.platform_output
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd, OutputCommand::CopyText(text) if text == source))
+        );
+    }
 
     fn check_drag(
         frame: &impl Fn(Vec<egui::Event>) -> egui::FullOutput,
@@ -666,7 +839,20 @@ mod tests {
             frame(vec![]);
             assert_eq!(uploads.get(), 1);
         }
-        click(&initial, "code");
+        assert!(position(&initial, &icon("code")).is_none());
+        assert!(position(&initial, &icon("copy")).is_none());
+        let label = if chart {
+            "Class diagram"
+        } else if source.starts_with("sequence") {
+            "Sequence diagram"
+        } else {
+            "Flowchart"
+        };
+        frame(vec![Event::PointerMoved(
+            position(&initial, label).unwrap(),
+        )]);
+        let hovered = frame(vec![]);
+        click(&hovered, "code");
         let code = frame(vec![]);
         assert!(position(&code, &displayed).is_some());
         assert!(
