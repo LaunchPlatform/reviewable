@@ -84,6 +84,17 @@ pub(in crate::ui) fn settle_hover(
     if matches!(drag, DragState::Dragging) {
         return None;
     }
+    // Only an open toolbar has a bridge. Until then, leaving the occurrence
+    // or moving to another use of the same name restarts the delay.
+    current = current.filter(|hover| {
+        hover.bar.is_some()
+            || hit.as_ref().is_some_and(|h| {
+                same_hover(hover, h)
+                    && hover.start == h.start
+                    && hover.side == h.side
+                    && hover.context_pane == h.context_pane
+            })
+    });
     let inside = current
         .as_ref()
         .is_some_and(|hover| pointer.is_some_and(|pos| hover_contains(hover, pos)));
@@ -113,6 +124,7 @@ pub(in crate::ui) fn settle_hover(
     }
     if let Some(hit) = hit {
         return Some(crate::ui::Hover {
+            since: None,
             name: hit.name,
             file: hit.file,
             line: hit.line,

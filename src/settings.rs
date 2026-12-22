@@ -16,6 +16,7 @@ pub(crate) const MONOSPACE_FONT: &str = "monospace";
 
 pub(crate) const DEFAULT_INTERFACE_SIZE: f32 = 13.0;
 pub(crate) const DEFAULT_CODE_SIZE: f32 = 13.0;
+pub(crate) const MAX_HOVER_DELAY_MS: u16 = 5000;
 pub(crate) const MAX_DELETION_LINES: u16 = 100;
 pub(crate) const DEFAULT_ROW_HEIGHT: f32 = 18.0;
 pub(crate) const DEFAULT_GUTTER_WIDTH: f32 = 68.0;
@@ -130,6 +131,8 @@ pub(crate) struct UserSettings {
     pub(crate) code_size: f32,
     #[serde(default = "default_deletion_lines")]
     pub(crate) deletion_lines: u16,
+    #[serde(default = "default_hover_delay_ms")]
+    pub(crate) hover_delay_ms: u16,
     #[serde(default = "default_interface_font")]
     pub(crate) interface_font: String,
     #[serde(default = "default_code_font")]
@@ -144,6 +147,10 @@ fn default_file_comments() -> bool {
 
 fn default_interface_size() -> f32 {
     DEFAULT_INTERFACE_SIZE
+}
+
+fn default_hover_delay_ms() -> u16 {
+    350
 }
 
 fn default_deletion_lines() -> u16 {
@@ -176,6 +183,7 @@ impl Default for UserSettings {
             interface_size: DEFAULT_INTERFACE_SIZE,
             code_size: DEFAULT_CODE_SIZE,
             deletion_lines: default_deletion_lines(),
+            hover_delay_ms: default_hover_delay_ms(),
             interface_font: default_interface_font(),
             code_font: default_code_font(),
             zen_hud: ZenHud::Shown,
@@ -187,6 +195,7 @@ impl UserSettings {
     /// Clamps sizes and fills an empty font id. Unknown ids are kept so a
     /// face that is still being read can apply on a later frame.
     pub(crate) fn normalize(&mut self) {
+        self.hover_delay_ms = self.hover_delay_ms.min(MAX_HOVER_DELAY_MS);
         self.deletion_lines = self.deletion_lines.clamp(1, MAX_DELETION_LINES);
         self.interface_size = clamp_size(
             self.interface_size,
@@ -744,6 +753,7 @@ mod tests {
             theme: ThemeChoice::System,
             code_size: 16.5,
             deletion_lines: 7,
+            hover_delay_ms: 725,
             code_font: "jetbrains-mono".to_owned(),
             zen_hud: ZenHud::Hidden,
             review_file_comments: false,

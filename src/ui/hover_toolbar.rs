@@ -49,6 +49,16 @@ pub(in crate::ui) enum Header<'a> {
 }
 
 impl<'a> Header<'a> {
+    fn action(self) -> Option<HoverToolbarEvent> {
+        match self {
+            Self::Unavailable => Some(HoverToolbarEvent::Retry),
+            Self::Ready(info) if info.targets.first().is_some_and(|t| t.primary) => {
+                Some(HoverToolbarEvent::TypeDefinition(0))
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn info(self) -> Option<&'a crate::analysis::hover::Info> {
         if let Self::Ready(info) = self {
             Some(info)
@@ -68,92 +78,261 @@ pub(in crate::ui) fn show(
 ) -> HoverToolbarReport {
     let ctx = ui.ctx();
     let pointer = ctx.input(|input| input.pointer.hover_pos());
-    let (pos, pivot) = toolbar_pose(props.token, ctx.viewport_rect(), props.previous, pointer);
-    let type_action = match signature {
-        Some(Header::Unavailable) => Some(HoverToolbarEvent::Retry),
-        Some(Header::Ready(info)) if info.targets.first().is_some_and(|t| t.primary) => {
-            Some(HoverToolbarEvent::TypeDefinition(0))
-        }
-        _ => None,
+    let id = ui.make_persistent_id("hover-toolbar");
+    let screen = ctx.content_rect();
+    let pivot_id = id.with("pivot");
+    let previous_pivot = ctx
+        .data(|d| d.get_temp::<egui::Align2>(pivot_id))
+        .unwrap_or(egui::Align2::LEFT_TOP);
+    let reveal = id.with("reveal");
+    // A linked target can arrive after the preview has finished expanding.
+    // Sample once so local measurement and painting agree on its width.
+    let linked = matches!(
+        signature.and_then(Header::action),
+        Some(HoverToolbarEvent::TypeDefinition(_))
+    );
+    let duration = if linked && props.previous.is_some() && !props.offer.is_empty() {
+        ui.style().animation_time
+    } else {
+        0.
     };
-    let mut event = None;
-    let shown = egui::Area::new(ui.make_persistent_id("hover-toolbar"))
+    let progress = ctx.animate_value_with_time(id.with("type-action"), f32::from(linked), duration);
+    let progress = egui::emath::easing::quadratic_out(progress);
+    // Measure just this popup before placing it. Asking egui to discard the
+    // viewport on every change of animated size would rerun the entire app.
+    let mut measure = egui::Ui::new(
+        ctx.clone(),
+        id.with("measure"),
+        egui::UiBuilder::new().max_rect(screen).invisible(),
+    );
+    let _ = contents(
+        &mut measure,
+        reveal,
+        props,
+        signature,
+        previous_pivot,
+        progress,
+    );
+    let size = measure.min_size();
+    let (pos, pivot) = toolbar_pose(
+        props.token,
+        screen,
+        props.previous,
+        pointer,
+        size.y,
+        previous_pivot,
+    );
+    ctx.data_mut(|d| d.insert_temp(pivot_id, pivot));
+    // Use a top-left Area so neither the pivot nor the screen clamp depends
+    // on the cached size from the previous animation frame.
+    // Round the outer limit inward before egui snaps the origin to pixels.
+    let scale = ctx.pixels_per_point();
+    let limit = ((screen.max - size) * scale).floor() / scale;
+    let origin = pivot.anchor_size(pos, size).min.min(limit).max(screen.min);
+    let shown = egui::Area::new(id)
         .order(egui::Order::Foreground)
-        .fixed_pos(pos)
-        .pivot(pivot)
+        .default_size(size)
+        .fixed_pos(origin)
+        .constrain(false)
         .movable(false)
         .interactable(true)
         .show(ctx, |ui| {
-            let frame = egui::Frame::popup(ui.style());
-            frame.show(ui, |ui| {
-                let actions = type_action.is_some() || !props.offer.is_empty();
-                let mut divider = None;
-                // The previous frame's area width may have held only one action.
-                // Size against the viewport, independently of that cached width.
-                let width = (ctx.viewport_rect().width() - 32.).max(80.);
-                ui.set_max_width(width.min(520.));
-                // Keep the pointer inside when a shorter reply replaces the
-                // status row or the Retry action disappears.
-                if let Some(bar) = props
-                    .previous
-                    .filter(|r| pointer.is_some_and(|p| r.contains(p)))
-                {
-                    ui.set_min_size(
-                        bar.size().min(ctx.viewport_rect().size()) - frame.total_margin().sum(),
-                    );
-                }
-                if let Some(top) = signature {
-                    match top {
-                        Header::Ready(info) => {
-                            event = header(ui, info);
-                            if let Some(module) = &info.module {
-                                ui.add(
-                                    egui::Label::new(egui::RichText::new(module).small().weak())
-                                        .truncate(),
-                                );
-                            }
-                        }
-                        Header::Unavailable => {
-                            ui.weak("Type unavailable").on_hover_text(UNAVAILABLE_HINT);
-                        }
-                        Header::Loading => status(ui, "Inferring type…"),
-                        Header::Project(phase) => {
-                            use super::type_hover::Phase;
-                            match phase {
-                                Phase::Preparing | Phase::Indexing | Phase::Analyzing(_) => {
-                                    status(ui, &format!("{}…", phase.title()));
-                                }
-                                Phase::SyntaxOnly => {
-                                    ui.weak("Syntax only").on_hover_text(
-                                        "Rust type inference is unavailable for this revision.",
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    if actions {
-                        ui.add_space(2.);
-                        divider = Some(ui.cursor().top());
-                        ui.add_space(5.);
-                    }
-                }
-                if actions {
-                    let row = action_row(ui, props.offer, type_action, width);
-                    event = event.or(row);
-                }
-                if let Some(y) = divider {
-                    ui.painter().hline(
-                        ui.min_rect().x_range(),
-                        y,
-                        ui.visuals().widgets.noninteractive.bg_stroke,
-                    );
-                }
-            });
+            if ui.is_sizing_pass() {
+                // egui hides a new Area during its initial sizing pass.
+                ui.set_min_size(size);
+                ctx.request_discard("initialize hover toolbar");
+                return None;
+            }
+            ui.set_max_width(size.x);
+            contents(ui, reveal, props, signature, pivot, progress)
         });
     HoverToolbarReport {
         rect: shown.response.rect,
-        event,
+        event: shown.inner,
     }
+}
+
+fn contents(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    props: &HoverToolbarProps,
+    signature: Option<Header<'_>>,
+    pivot: egui::Align2,
+    progress: f32,
+) -> Option<HoverToolbarEvent> {
+    let ctx = ui.ctx().clone();
+    let pointer = ctx.input(|input| input.pointer.hover_pos());
+    let below = pivot == egui::Align2::LEFT_TOP;
+    let type_action = signature.and_then(Header::action);
+    let mut event = None;
+    let frame = egui::Frame::popup(ui.style());
+    frame.show(ui, |ui| {
+        let actions = type_action.is_some() || !props.offer.is_empty();
+        let mut divider = None;
+        if progress > 0. && progress < 1. {
+            let mut clip = ui.clip_rect();
+            clip.max.x = clip.right().min(ui.max_rect().right());
+            ui.shrink_clip_rect(clip);
+        }
+        // The previous frame's area width may have held only one action.
+        // Size against the viewport, independently of that cached width.
+        let width = (ctx.viewport_rect().width() - 32.).max(80.);
+        ui.set_max_width(width.min(520.));
+        // Keep the pointer inside when a shorter reply replaces the
+        // status row or the Retry action disappears.
+        if let Some(bar) = props
+            .previous
+            .filter(|r| pointer.is_some_and(|p| r.contains(p)))
+        {
+            ui.set_min_size(
+                bar.size().min(ctx.viewport_rect().size()) - frame.total_margin().sum(),
+            );
+        }
+        // Keep the buttons on the edge nearest the name.
+        if below && actions {
+            event = action_row(ui, props.offer, type_action, width, progress);
+        }
+        if let Some(top) = signature {
+            let previous = props
+                .previous
+                .filter(|_| actions)
+                .map(|bar| bar.width() - frame.total_margin().sum().x);
+            let (link, separator_y) =
+                reveal_header(ui, id, top, previous, actions.then_some(pivot));
+            divider = separator_y;
+            event = link.or(event);
+        } else {
+            ui.data_mut(|d| d.remove::<Reveal>(id));
+        }
+        if !below && actions {
+            let row = action_row(ui, props.offer, type_action, width, progress);
+            event = event.or(row);
+        }
+        if let Some(y) = divider {
+            ui.painter().hline(
+                ui.min_rect().x_range(),
+                y,
+                ui.visuals().widgets.noninteractive.bg_stroke,
+            );
+        }
+    });
+    event
+}
+
+#[derive(Clone, Copy)]
+struct Reveal {
+    from: egui::Vec2,
+    target: egui::Vec2,
+    frame: u64,
+    progress: f32,
+}
+
+/// Lay out at the final wrap width. Only the visible portion contributes to
+/// the popup size, so the buttons stay next to the token throughout.
+fn reveal_header(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    top: Header<'_>,
+    previous_width: Option<f32>,
+    pivot: Option<egui::Align2>,
+) -> (Option<HoverToolbarEvent>, Option<f32>) {
+    let frame = ui.ctx().cumulative_frame_nr();
+    let duration = ui.style().animation_time;
+    let mut motion = ui.data(|d| d.get_temp::<Reveal>(id));
+    // Status rows, including Retry, must be usable immediately. Animate
+    // only the extra space needed for a signature or its linked details.
+    let visible = previous_width
+        .filter(|_| duration > 0. && matches!(top, Header::Ready(_)))
+        .map(|width| {
+            let Some(m) = &mut motion else {
+                return egui::vec2(width, 0.);
+            };
+            // Measurement and painting must use the same animation progress.
+            if frame != m.frame {
+                m.progress = (m.progress + ui.input(|i| i.stable_dt) / duration).min(1.);
+                m.frame = frame;
+            }
+            let t = egui::emath::easing::quadratic_out(m.progress);
+            if m.progress >= 1. {
+                return egui::vec2(m.target.x.max(width), m.target.y);
+            }
+            let mut size = egui::lerp(m.from..=m.target, t);
+            size.x = size.x.max(width);
+            size.y = size.y.round().min(m.target.y);
+            size
+        });
+    // Include the separator in the reveal so it doesn't pop in ahead of the text.
+    let spacing = ui.spacing().item_spacing.y;
+    let gap = if pivot.is_some() { spacing + 7. } else { 0. };
+    let below = pivot == Some(egui::Align2::LEFT_TOP);
+    let mut bounds = ui.available_rect_before_wrap();
+    if below {
+        bounds.min.y += gap - spacing;
+    }
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt("signature").max_rect(bounds));
+    if let Some(mut clip) = visible {
+        clip.y = (clip.y - gap).max(0.);
+        child.shrink_clip_rect(egui::Rect::from_min_size(bounds.min, clip));
+    }
+    let event = signature_contents(&mut child, top);
+    let target = child.min_size() + egui::vec2(0., gap);
+    let size = visible.unwrap_or(target).min(target);
+    let next = motion
+        .filter(|m| m.target == target && visible.is_some())
+        .unwrap_or(Reveal {
+            from: size,
+            target,
+            frame,
+            progress: 0.,
+        });
+    ui.data_mut(|d| d.insert_temp(id, next));
+    if size != target {
+        ui.ctx().request_repaint();
+    }
+    if size.y <= gap {
+        if size.y > 0. {
+            ui.add_space(size.y);
+        }
+        return (event, None);
+    }
+    let divider = pivot.map(|_| {
+        if below {
+            bounds.top() - 5.
+        } else {
+            bounds.top() + size.y - 5.
+        }
+    });
+    ui.allocate_space(egui::vec2(size.x, size.y - gap.min(spacing)));
+    (event, divider)
+}
+
+fn signature_contents(ui: &mut egui::Ui, top: Header<'_>) -> Option<HoverToolbarEvent> {
+    match top {
+        Header::Ready(info) => {
+            let event = header(ui, info);
+            if let Some(module) = &info.module {
+                ui.add(egui::Label::new(egui::RichText::new(module).small().weak()).truncate());
+            }
+            return event;
+        }
+        Header::Unavailable => {
+            ui.weak("Type unavailable").on_hover_text(UNAVAILABLE_HINT);
+        }
+        Header::Loading => status(ui, "Inferring type…"),
+        Header::Project(phase) => {
+            use super::type_hover::Phase;
+            match phase {
+                Phase::Preparing | Phase::Indexing | Phase::Analyzing(_) => {
+                    status(ui, &format!("{}…", phase.title()));
+                }
+                Phase::SyntaxOnly => {
+                    ui.weak("Syntax only")
+                        .on_hover_text("Rust type inference is unavailable for this revision.");
+                }
+            }
+        }
+    }
+    None
 }
 
 fn status(ui: &mut egui::Ui, message: &str) {
@@ -168,6 +347,7 @@ fn action_row(
     offer: ToolbarOffer,
     ty: Option<HoverToolbarEvent>,
     width: f32,
+    progress: f32,
 ) -> Option<HoverToolbarEvent> {
     use HoverToolbarEvent::{CallPath, Definition, References, TypeDefinition};
     let actions = [
@@ -190,27 +370,36 @@ fn action_row(
     ];
     let font = egui::TextStyle::Button.resolve(ui.style());
     let spacing = ui.spacing();
-    let full_width = actions
+    let button_width = |label: &str| {
+        let text = ui
+            .painter()
+            .layout_no_wrap(label.into(), font.clone(), egui::Color32::WHITE);
+        text.size().x
+            + 16.
+            + spacing.icon_spacing
+            + 2. * spacing.button_padding.x
+            + spacing.item_spacing.x
+    };
+    let base_width = actions[..3]
         .iter()
         .filter(|(event, _, _)| event.is_some())
-        .map(|(_, _, label)| {
-            let text =
-                ui.painter()
-                    .layout_no_wrap((*label).into(), font.clone(), egui::Color32::WHITE);
-            text.size().x
-                + 16.
-                + spacing.icon_spacing
-                + 2. * spacing.button_padding.x
-                + spacing.item_spacing.x
-        })
+        .map(|(_, _, label)| button_width(label))
         .sum::<f32>();
-    let compact = full_width > width;
+    // Keep existing labels when only the late action needs an icon.
+    let compact = base_width > width;
+    let compact_type = base_width + button_width(actions[3].2) > width;
     ui.horizontal(|ui| {
         let mut clicked = None;
         for (event, icon, label) in actions {
             let Some(action) = event else {
                 continue;
             };
+            let is_type = matches!(action, TypeDefinition(_));
+            if is_type && progress <= 0. {
+                continue;
+            }
+            let compact =
+                compact || (compact_type && (is_type || action == HoverToolbarEvent::Retry));
             let glyph = super::kit::phosphor_icon(icon).filter(|(_, font)| {
                 ui.fonts_mut(|f| f.definitions().families.contains_key(&font.family))
             });
@@ -224,9 +413,19 @@ fn action_row(
             } else {
                 egui::Button::new(label)
             };
-            let response = ui
-                .add(button.wrap_mode(egui::TextWrapMode::Extend))
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let button = button.wrap_mode(egui::TextWrapMode::Extend);
+            let response = if is_type {
+                let mut child = ui.new_child(egui::UiBuilder::new().id_salt("type-action"));
+                child.multiply_opacity(progress);
+                let response = child.add(button);
+                let mut rect = response.rect;
+                rect.set_width(rect.width() * progress);
+                ui.advance_cursor_after_rect(rect);
+                response
+            } else {
+                ui.add(button)
+            }
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
             if response.clicked() {
                 clicked = Some(action);
             }
@@ -307,21 +506,26 @@ pub(in crate::ui) fn toolbar_pose(
     screen: egui::Rect,
     bar: Option<egui::Rect>,
     pointer: Option<egui::Pos2>,
+    height: f32,
+    previous_pivot: egui::Align2,
 ) -> (egui::Pos2, egui::Align2) {
     if let Some(bar) = bar
         && pointer.is_some_and(|pos| bar.contains(pos))
     {
-        return (bar.left_top(), egui::Align2::LEFT_TOP);
+        return (previous_pivot.pos_in_rect(&bar), previous_pivot);
     }
-    toolbar_anchor(token, screen)
+    toolbar_anchor(token, screen, height)
 }
 
-/// Top-left of the hover toolbar, just above or below the symbol.
+/// Pivot of the hover toolbar, just above or below the symbol.
 pub(in crate::ui) fn toolbar_anchor(
     token: egui::Rect,
     screen: egui::Rect,
+    height: f32,
 ) -> (egui::Pos2, egui::Align2) {
-    if token.top() > screen.top() + 52.0 {
+    let above = token.top() - screen.top() - 2.;
+    let below = screen.bottom() - token.bottom() - 2.;
+    if above >= height || above >= below {
         (
             token.left_top() + egui::vec2(0.0, -2.0),
             egui::Align2::LEFT_BOTTOM,
@@ -360,6 +564,226 @@ mod tests {
         });
         output.drop_without_applying_deltas();
         report.expect("painted")
+    }
+
+    #[test]
+    fn late_type_definition_grows_without_moving_the_existing_action() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut props = HoverToolbarProps {
+            token: egui::Rect::from_min_size(egui::pos2(80., 260.), egui::vec2(60., 18.)),
+            previous: None,
+            offer: super::ToolbarOffer {
+                references: true,
+                definition: true,
+                ..Default::default()
+            },
+        };
+        let mut info: crate::analysis::hover::Info = "let x: User".into();
+        let mut positions = Vec::new();
+        let mut widths = Vec::new();
+        for i in 0..22 {
+            if i == 3 {
+                info.targets.push(crate::analysis::hover::Target {
+                    name: "User".into(),
+                    primary: true,
+                    ..Default::default()
+                });
+            }
+            let input = egui::RawInput {
+                time: Some(f64::from(i) / 60.),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                props.previous =
+                    Some(super::show(ui, &props, Some(super::Header::Ready(&info))).rect);
+            });
+            widths.push(props.previous.expect("toolbar").width());
+            for s in &out.shapes {
+                if let egui::Shape::Text(t) = &s.shape
+                    && t.galley.text().contains("References")
+                {
+                    positions.push(t.pos);
+                }
+            }
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(positions.len(), widths.len());
+        assert!(positions.iter().all(|pos| *pos == positions[0]));
+        assert!(
+            widths[2] < widths[6] && widths[6] < widths[20],
+            "{widths:?}"
+        );
+        assert!(widths.windows(2).all(|w| w[0] <= w[1]), "{widths:?}");
+    }
+
+    #[test]
+    fn expanding_signature_uses_one_ui_pass_per_frame() {
+        let ctx = egui::Context::default();
+        let mut props = HoverToolbarProps {
+            token: egui::Rect::from_min_size(egui::pos2(700., 300.), egui::vec2(80., 18.)),
+            previous: None,
+            offer: super::ToolbarOffer {
+                references: true,
+                ..Default::default()
+            },
+        };
+        let info = "fn render(frame: &mut Frame, viewport: Rect, headers: &[StickyHeader])".into();
+        let mut passes = Vec::new();
+        let mut button_y = None;
+        for i in 0..20 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 600.),
+                )),
+                time: Some(f64::from(i) / 60.),
+                events: vec![egui::Event::PointerMoved(props.token.center())],
+                ..Default::default()
+            };
+            let mut count = 0;
+            let output = ctx.run_ui(input, |ui| {
+                count += 1;
+                let header = match i {
+                    0 => None,
+                    1 => Some(super::Header::Loading),
+                    _ => Some(super::Header::Ready(&info)),
+                };
+                props.previous = Some(super::show(ui, &props, header).rect);
+            });
+            if i > 0 {
+                passes.push(count);
+            }
+            let bar = props.previous.expect("toolbar");
+            assert!(bar.right() <= 800.5, "{bar:?}");
+            let y = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text().contains("References") => Some(t.pos.y),
+                    _ => None,
+                })
+                .expect("visible action");
+            assert!(
+                (y - *button_y.get_or_insert(y)).abs() < 0.5,
+                "frame {i}: {y} vs {button_y:?}"
+            );
+            output.drop_without_applying_deltas();
+        }
+        assert!(
+            passes.iter().all(|&n| n == 1),
+            "passes per frame: {passes:?}"
+        );
+    }
+
+    #[test]
+    fn signature_expands_gradually_from_the_action_row() {
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|s| s.animation_time = 0.15);
+        let token = egui::Rect::from_min_size(egui::pos2(100., 300.), egui::vec2(80., 18.));
+        let mut props = HoverToolbarProps {
+            token,
+            previous: None,
+            offer: super::ToolbarOffer {
+                references: true,
+                ..Default::default()
+            },
+        };
+        let info = "fn render(frame: &mut Frame, viewport: Rect, headers: &[StickyHeader])".into();
+        let mut draw = |time, header| {
+            let input = egui::RawInput {
+                time: Some(time),
+                events: vec![egui::Event::PointerMoved(token.center())],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                props.previous = Some(super::show(ui, &props, header).rect);
+            })
+            .drop_without_applying_deltas();
+            props.previous.expect("toolbar")
+        };
+        let bar = draw(0., None);
+        let ready = Some(super::Header::Ready(&info));
+        let start = draw(0.2, ready);
+        assert_eq!(bar, start);
+        let mid = draw(0.26, ready);
+        let end = draw(0.4, ready);
+        assert!(
+            bar.height() <= start.height()
+                && start.height() < mid.height()
+                && mid.height() < end.height(),
+            "{bar:?} -> {start:?} -> {mid:?} -> {end:?}"
+        );
+        assert!(bar.width() < mid.width() && mid.width() < end.width());
+        assert_eq!(bar.left_bottom(), mid.left_bottom());
+        assert_eq!(bar.left_bottom(), end.left_bottom());
+        assert_eq!(end, draw(0.6, ready));
+    }
+
+    #[test]
+    fn actions_stay_put_on_the_first_frame_of_each_signature_update() {
+        check_signature_updates(300.);
+        // The default egui area height would put the first popup over this token.
+        check_signature_updates(380.);
+        check_signature_updates(12.);
+    }
+
+    fn check_signature_updates(y: f32) {
+        use super::Header;
+        let ctx = egui::Context::default();
+        let token = egui::Rect::from_min_size(egui::pos2(110., y), egui::vec2(100., 18.));
+        let mut props = HoverToolbarProps {
+            token,
+            previous: None,
+            offer: super::ToolbarOffer {
+                calls: true,
+                references: true,
+                definition: true,
+            },
+        };
+        let info = crate::analysis::hover::Info {
+            text: "fn paint_headers(ui: &mut egui::Ui, viewport: egui::Rect, text_inset: f32, avoid: Option<egui::Rect>, headers: &[StickyHeader])".into(),
+            module: Some("reviewable::ui::text_view::sticky".into()),
+            ..Default::default()
+        };
+        // Inspect the painted label. The reported area rect can already
+        // reflect the next frame's position.
+        let mut position = None;
+        for header in [
+            None,
+            Some(Header::Loading),
+            Some(Header::Ready(&info)),
+            None,
+        ] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 600.),
+                )),
+                events: vec![egui::Event::PointerMoved(token.center())],
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                props.previous = Some(super::show(ui, &props, header).rect);
+            });
+            let at = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().contains("References") => Some(t.pos),
+                    _ => None,
+                })
+                .expect("References must stay visible");
+            output.drop_without_applying_deltas();
+            let bar = props.previous.expect("toolbar");
+            assert!(bar.contains(at), "{at:?} outside {bar:?}");
+            if token.top() < token.height() {
+                assert!(bar.top() > token.bottom(), "{bar:?}");
+            } else {
+                assert!(bar.bottom() < token.top(), "{bar:?}");
+            }
+            assert_eq!(at, *position.get_or_insert(at));
+        }
     }
 
     #[test]

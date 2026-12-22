@@ -1210,6 +1210,8 @@ struct CursorInfo {
 
 #[derive(Clone)]
 struct Hover {
+    /// Start of continuous hover on this occurrence, in egui time.
+    since: Option<f64>,
     name: String,
     file: String,
     line: Option<u32>,

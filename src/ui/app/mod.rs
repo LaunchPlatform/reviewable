@@ -622,6 +622,22 @@ pub(super) fn toolbar_offers(
     }
 }
 
+fn toolbar_ready(ui: &egui::Ui, hover: &mut super::Hover) -> bool {
+    if hover.bar.is_some() {
+        return true;
+    }
+    let (now, modifiers) = ui.input(|i| (i.time, i.modifiers));
+    let since = *hover.since.get_or_insert(now);
+    let delay = super::appearance::code_metrics(ui.ctx()).hover_delay_ms;
+    let remaining = f64::from(delay) / 1000. - (now - since);
+    if remaining <= 0. || super::text_view::jump_modifiers(modifiers) {
+        return true;
+    }
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+    false
+}
+
 pub(super) fn update_hover_toolbar(
     ui: &egui::Ui,
     code: &mut CodeState,
@@ -643,6 +659,9 @@ pub(super) fn update_hover_toolbar(
         super::text_view::ScrollActivity::Steady
     };
     *current = super::text_view::settle_hover(current.take(), pointer, hover_hit, drag, scroll);
+    let ready = current
+        .as_mut()
+        .is_some_and(|hover| toolbar_ready(ui, hover));
     let signature = super::type_hover::update(
         &mut code.type_hover,
         ui.ctx(),
@@ -660,7 +679,8 @@ pub(super) fn update_hover_toolbar(
     let signature = signature
         .map(|(info, _)| info)
         .or_else(|| source.header(current.as_ref()));
-    let toolbar = if matches!(drag, super::text_view::DragState::Dragging)
+    let toolbar = if !ready
+        || matches!(drag, super::text_view::DragState::Dragging)
         || (signature.is_none() && current.as_ref().is_some_and(|hover| hover.offer.is_empty()))
     {
         None
@@ -678,7 +698,7 @@ pub(super) fn update_hover_toolbar(
     *current =
         super::text_view::finish_hover(current.take(), pointer, toolbar.map(|r| r.rect), scroll);
     if let Some(hover) = current.as_ref() {
-        let state = if hover.offer.is_empty() {
+        let state = if hover.offer.is_empty() || hover.bar.is_none() {
             super::text_view::ToolbarState::Closed
         } else {
             super::text_view::ToolbarState::Open
@@ -1912,6 +1932,83 @@ mod occurrence_hover_tests {
     use super::paint_washes;
 
     const PATH: &str = "src/resolve.rs";
+
+    #[test]
+    fn toolbar_waits_on_each_symbol_unless_ctrl_is_pressed() {
+        use crate::ui::{CodeState, NameRole, hover_toolbar::ToolbarOffer, text_view, type_hover};
+        let ctx = egui::Context::default();
+        let mut current = None;
+        let mut code = CodeState::default();
+        let mut frame = |time, x, modifiers| {
+            let pointer = egui::pos2(x, 250.);
+            let token = egui::Rect::from_min_size(
+                egui::pos2(if x < 160. { 100. } else { 160. }, 240.),
+                egui::vec2(60., 20.),
+            );
+            let input = egui::RawInput {
+                time: Some(time),
+                events: vec![
+                    egui::Event::ModifiersChanged(modifiers),
+                    egui::Event::PointerMoved(pointer),
+                ],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                let start = usize::from(x >= 160.) * 6;
+                let hit = text_view::HoverHit {
+                    name: "value".into(),
+                    file: "main.rs".into(),
+                    line: Some(1),
+                    start,
+                    end: start + 5,
+                    side: 0,
+                    token,
+                    column: Some(0),
+                    offer: ToolbarOffer {
+                        references: true,
+                        ..Default::default()
+                    },
+                    role: NameRole::Value,
+                    context_pane: None,
+                };
+                super::update_hover_toolbar(
+                    ui,
+                    &mut code,
+                    &mut current,
+                    type_hover::Source {
+                        index: None,
+                        interactive: None,
+                        phase: None,
+                    },
+                    token.contains(pointer).then_some(hit),
+                    text_view::DragState::Idle,
+                    &mut Vec::new(),
+                );
+            })
+            .drop_without_applying_deltas();
+            current.as_ref().and_then(|h| h.bar).is_some()
+        };
+        let plain = egui::Modifiers::NONE;
+        assert!(!frame(0., 110., plain));
+        assert!(!frame(0.25, 170., plain));
+        assert!(!frame(0.4, 180., plain));
+        assert!(frame(0.61, 180., plain));
+        assert!(!frame(0.7, 110., plain));
+        assert!(frame(0.71, 110., egui::Modifiers::CTRL));
+        assert!(frame(0.72, 110., plain));
+        assert!(!frame(0.73, 300., plain));
+        assert!(frame(0.74, 170., egui::Modifiers::CTRL));
+        let settings = crate::settings::UserSettings {
+            hover_delay_ms: 100,
+            ..Default::default()
+        };
+        crate::ui::appearance::apply_style(&ctx, &settings, &[]);
+        assert!(!frame(1., 110., plain));
+        assert!(!frame(1.08, 300., plain));
+        assert!(!frame(1.09, 110., plain));
+        assert!(!frame(1.12, 110., plain));
+        assert!(frame(1.2, 110., plain));
+    }
 
     #[test]
     fn hovering_the_name_parameter_washes_both_body_uses_in_the_diff() {

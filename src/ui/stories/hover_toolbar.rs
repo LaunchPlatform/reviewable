@@ -53,6 +53,11 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: GROUP,
+            name: "Signature updates",
+            make: || Box::new(Fixture::new(Placement::Updates(0))),
+        },
+        Story {
+            group: GROUP,
             name: "Above the name",
             make: || Box::new(Fixture::new(Placement::Inline)),
         },
@@ -76,6 +81,7 @@ enum Placement {
     Loading,
     Inline,
     Typed,
+    Updates(u8),
     /// Paint the name at the very top of the window, so the bar flips below it.
     TopEdge,
 }
@@ -84,6 +90,7 @@ struct Fixture {
     placement: Placement,
     offer: ToolbarOffer,
     previous: Option<egui::Rect>,
+    replay: Option<f64>,
     clicks: usize,
     reference_clicks: usize,
     definition_clicks: usize,
@@ -99,9 +106,48 @@ impl Fixture {
                 definition: true,
             },
             previous: None,
+            replay: None,
             clicks: 0,
             reference_clicks: 0,
             definition_clicks: 0,
+        }
+    }
+
+    fn update_controls(&mut self, ui: &mut egui::Ui) {
+        if let Placement::Updates(stage) = &mut self.placement {
+            let now = ui.input(|i| i.time);
+            ui.horizontal(|ui| {
+                for (index, label) in [
+                    (0, "Actions only"),
+                    (1, "Loading"),
+                    (2, "Signature"),
+                    (3, "Type definition"),
+                ] {
+                    if ui.selectable_value(stage, index, label).clicked() {
+                        self.replay = None;
+                    }
+                }
+                if ui.button("Replay").clicked() {
+                    self.replay = Some(now);
+                }
+                ui.weak(format!("UI pass {}", ui.ctx().current_pass_index() + 1));
+            });
+            if let Some(start) = self.replay {
+                *stage = if now - start < 0.2 {
+                    0
+                } else if now - start < 0.6 {
+                    1
+                } else if now - start < 1. {
+                    2
+                } else {
+                    self.replay = None;
+                    3
+                };
+                ui.ctx().request_repaint();
+            }
+            ui.add_space(200.);
+        } else {
+            ui.add_space(64.);
         }
     }
 
@@ -122,7 +168,7 @@ impl StoryState for Fixture {
             "Call path clicks: {}. Reference clicks: {}. Definition clicks: {}.",
             self.clicks, self.reference_clicks, self.definition_clicks
         ));
-        ui.add_space(64.0);
+        self.update_controls(ui);
         let font = egui::TextStyle::Monospace.resolve(ui.style());
         let color = ui.visuals().text_color();
         let token = if matches!(self.placement, Placement::TopEdge) {
@@ -170,10 +216,23 @@ impl StoryState for Fixture {
                     .into(),
                 ..Default::default()
             });
+        let mut signature = crate::analysis::hover::Info {
+            text: "fn render(frame: &mut Frame, viewport: Rect, text_inset: f32, avoid: Option<Rect>, headers: &[StickyHeader])".into(),
+            module: Some("app::view".into()),
+            ..Default::default()
+        };
+        if matches!(self.placement, Placement::Updates(3)) {
+            signature.targets.push(crate::analysis::hover::Target {
+                name: "Frame".into(),
+                primary: true,
+                ..Default::default()
+            });
+        }
         let status = match self.placement {
+            Placement::Updates(2 | 3) => Some(Header::Ready(&signature)),
             Placement::Project(phase) => Some(Header::Project(phase)),
             Placement::Unavailable => Some(Header::Unavailable),
-            Placement::Loading => Some(Header::Loading),
+            Placement::Loading | Placement::Updates(1) => Some(Header::Loading),
             _ => info.as_ref().map(Header::Ready),
         };
         let report = crate::ui::hover_toolbar::show(ui, &props, status);

@@ -19,6 +19,7 @@ pub(in crate::ui) enum SettingsEvent {
     InterfaceSize(f32),
     CodeSize(f32),
     DeletionLines(u16),
+    HoverDelay(u16),
     InterfaceFont(String),
     CodeFont(String),
     ZenHud(ZenHud),
@@ -89,29 +90,7 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
     sample.size = interface_size;
     ui.label(egui::RichText::new(INTERFACE_SAMPLE).font(sample));
     ui.separator();
-    section(ui, "code", "Code", "Diff and file text.");
-    let code_size = size_row(
-        ui,
-        "code-size",
-        props.settings.code_size,
-        MIN_CODE_SIZE,
-        MAX_CODE_SIZE,
-    );
-    if (code_size - props.settings.code_size).abs() > f32::EPSILON {
-        events.push(SettingsEvent::CodeSize(code_size));
-    }
-    font_combo(
-        ui,
-        "code-font",
-        &props.settings.code_font,
-        props.code_fonts,
-        events,
-        SettingsEvent::CodeFont,
-    );
-    let mut code_sample = props.code_font.clone();
-    code_sample.size = code_size;
-    ui.label(egui::RichText::new(CODE_SAMPLE).font(code_sample));
-    deletion_height(ui, props.settings.deletion_lines, events);
+    code_section(ui, props, events);
     ui.separator();
     section(
         ui,
@@ -330,6 +309,50 @@ fn theme_button(
     if response.clicked() && current != choice {
         events.push(SettingsEvent::Theme(choice));
     }
+}
+
+fn code_section(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<SettingsEvent>) {
+    section(ui, "code", "Code", "Diff and file text.");
+    let code_size = size_row(
+        ui,
+        "code-size",
+        props.settings.code_size,
+        MIN_CODE_SIZE,
+        MAX_CODE_SIZE,
+    );
+    if (code_size - props.settings.code_size).abs() > f32::EPSILON {
+        events.push(SettingsEvent::CodeSize(code_size));
+    }
+    font_combo(
+        ui,
+        "code-font",
+        &props.settings.code_font,
+        props.code_fonts,
+        events,
+        SettingsEvent::CodeFont,
+    );
+    let mut code_sample = props.code_font.clone();
+    code_sample.size = code_size;
+    ui.label(egui::RichText::new(CODE_SAMPLE).font(code_sample));
+    deletion_height(ui, props.settings.deletion_lines, events);
+    hover_delay(ui, props.settings.hover_delay_ms, events);
+}
+
+fn hover_delay(ui: &mut egui::Ui, mut ms: u16, events: &mut Vec<SettingsEvent>) {
+    ui.horizontal_wrapped(|ui| {
+        let label = ui.label("Symbol hover delay (ms)");
+        let response = ui
+            .add(
+                egui::DragValue::new(&mut ms)
+                    .range(0..=crate::settings::MAX_HOVER_DELAY_MS)
+                    .speed(10),
+            )
+            .labelled_by(label.id);
+        if response.changed() {
+            events.push(SettingsEvent::HoverDelay(ms));
+        }
+    });
+    ui.weak("Hold Ctrl or Cmd to show the toolbar immediately. Set to 0 to skip the delay.");
 }
 
 fn deletion_height(ui: &mut egui::Ui, mut lines: u16, events: &mut Vec<SettingsEvent>) {
