@@ -558,7 +558,7 @@ mod tests {
                     &mut focus,
                     &mut None,
                     RangeStatus::Inline,
-                    false,
+                    crate::ui::review::Posting::ReviewOrDirect,
                 )
                 .is_some();
             });

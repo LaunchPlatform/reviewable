@@ -250,7 +250,10 @@ fn pull(p: &Value) -> Option<Pull> {
         branch: string(&p["headRefName"]),
         head: p["headRefOid"].as_str()?.to_owned(),
         // The open-only list omits state. Details and lookup require it.
-        status: PullStatus::from_state(p["state"].as_str().unwrap_or("OPEN"), p["isDraft"] == true),
+        status: match PullStatus::from_state(p["state"].as_str().unwrap_or("OPEN")) {
+            PullStatus::Open if p["isDraft"] == true => PullStatus::Draft,
+            status => status,
+        },
         commit_total: count(&p["commits"]),
         commits: items(&p["commits"]["nodes"])
             .map(|c| &c["commit"])
@@ -1122,10 +1125,8 @@ pub(super) fn validate_ranges(
     let current = &check.data["data"]["repository"]["pullRequest"];
     if current["headRefOid"] != target.head
         || current["baseRefOid"] != target.base
-        || !matches!(
-            current["state"].as_str(),
-            Some("OPEN" | "MERGED" | "CLOSED")
-        )
+        || PullStatus::from_state(current["state"].as_str().unwrap_or_default())
+            == PullStatus::Unavailable
     {
         return Err(message(
             "The PR changed while loading review ranges. Reopen it to refresh.",

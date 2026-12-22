@@ -582,7 +582,6 @@ impl Write {
         if pr["id"] != self.pull_id
             || !self.action.allowed_on(PullStatus::from_state(
                 pr["state"].as_str().unwrap_or_default(),
-                pr["isDraft"] == true,
             ))
             || pr["headRefOid"] != self.head
             || pr["baseRefOid"] != self.base

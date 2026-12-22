@@ -44,9 +44,8 @@ enum PullStatus {
 }
 
 impl PullStatus {
-    fn from_state(state: &str, draft: bool) -> Self {
+    fn from_state(state: &str) -> Self {
         match state {
-            "OPEN" if draft => Self::Draft,
             "OPEN" => Self::Open,
             "MERGED" => Self::Merged,
             "CLOSED" => Self::Closed,

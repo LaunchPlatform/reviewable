@@ -48,7 +48,11 @@ impl Book {
     }
     pub(super) fn set_delivery(&mut self, access: super::ReviewAccess) {
         self.threads.writes.submitting = access == super::ReviewAccess::Submitting;
-        self.threads.direct_only = access == super::ReviewAccess::DirectOnly;
+        self.threads.posting = if access == super::ReviewAccess::DirectOnly {
+            crate::ui::review::Posting::DirectOnly
+        } else {
+            crate::ui::review::Posting::ReviewOrDirect
+        };
         self.threads.read_only = access == super::ReviewAccess::ReadOnly;
         if let Some(draft) = &mut self.draft {
             if access == super::ReviewAccess::ReadOnly {

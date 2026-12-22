@@ -446,12 +446,14 @@ pub(in crate::ui) fn actions(
     ui: &mut Ui,
     single: &str,
     ready: Readiness,
-    direct_only: bool,
+    posting: super::Posting,
 ) -> Option<super::Action> {
     ui.with_layout(
         Layout::right_to_left(Align::Center).with_main_wrap(true),
         |ui| {
-            if !direct_only && primary(ui, "plus", "Add to review", ready) {
+            if posting == super::Posting::ReviewOrDirect
+                && primary(ui, "plus", "Add to review", ready)
+            {
                 return Some(super::Action::Pending);
             }
             let fill = if ui.visuals().dark_mode {

@@ -1,6 +1,7 @@
 use super::{CommitSelection, Details, Event, Failure, Pull, PullStatus, State, Tab};
 use crate::github::MergeMethod;
 use crate::ui::sidebar::{self, SideTab, SidebarEvent};
+use crate::ui::text_view::ReviewAccess;
 use crate::ui::{commits, kit};
 use egui::{Color32, Frame, RichText, ScrollArea, Ui};
 
@@ -1795,7 +1796,6 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
         let mut viewer = project_viewer(s);
         viewer.pull = s.number().unwrap_or_default();
         viewer.diff_mode();
-        use crate::ui::text_view::ReviewAccess;
         viewer.access = match s.current().map(|p| p.status) {
             None | Some(PullStatus::Unavailable) => ReviewAccess::ReadOnly,
             _ if s.commit.is_some() || stale || s.details.is_none() => ReviewAccess::ReadOnly,

@@ -16,6 +16,24 @@ pub(super) enum RangeStatus {
     Unavailable,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Posting {
+    #[default]
+    ReviewOrDirect,
+    DirectOnly,
+}
+
+impl Posting {
+    fn hint(self, ui: &mut Ui) {
+        let command = super::shortcut::CommandKey::current(ui.ctx()).name();
+        let prefix = match self {
+            Self::ReviewOrDirect => "Shift+Enter adds to review · ",
+            Self::DirectOnly => "",
+        };
+        ui.weak(format!("{prefix}{command}+Enter posts now"));
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Threads {
     // An AI question can share a selection with an unsent GitHub review.
@@ -31,7 +49,7 @@ pub(super) struct Threads {
     pub toggle: Option<usize>,
     pub writes: ThreadWrites,
     pub read_only: bool,
-    pub direct_only: bool,
+    pub posting: Posting,
     pub suggestion: Option<(u64, u32, u32)>,
     pub use_suggestion: bool,
     pub range_status: RangeStatus,
@@ -327,7 +345,7 @@ pub(super) fn composer(
     focus: &mut bool,
     edit_id: &mut Option<egui::Id>,
     status: RangeStatus,
-    direct_only: bool,
+    posting: Posting,
 ) -> Option<Action> {
     let reply = draft.reply_to.is_some();
     let base = egui::Id::unique(("annotation", draft.editor));
@@ -342,7 +360,7 @@ pub(super) fn composer(
     let submit = (focused && draft.mode == ComposerMode::Review)
         .then(|| take_submission(ui))
         .flatten()
-        .filter(|action| !direct_only || !matches!(action, Action::Pending));
+        .filter(|action| posting == Posting::ReviewOrDirect || !matches!(action, Action::Pending));
     let tab = key(Modifiers::SHIFT, Key::Tab) || key(Modifiers::NONE, Key::Tab);
     if tab && !reply && !draft.confirming {
         draft.mode = if draft.mode == ComposerMode::Ask {
@@ -417,12 +435,8 @@ pub(super) fn composer(
                 } else {
                     thread::Readiness::Ready
                 };
-                let action = thread::actions(
-                    ui,
-                    if reply { "Reply now" } else { "Comment now" },
-                    ready,
-                    direct_only,
-                );
+                let label = if reply { "Reply now" } else { "Comment now" };
+                let action = thread::actions(ui, label, ready, posting);
                 if matches!(ready, thread::Readiness::Ready) {
                     submit.or(action)
                 } else {
@@ -527,7 +541,7 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
         state.draft_focus,
         state.edit_id,
         status,
-        state.threads.direct_only,
+        state.threads.posting,
     );
     if draft.mode == ComposerMode::Review
         && !draft.confirming
@@ -594,14 +608,7 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
         && draft.mode == ComposerMode::Review
         && draft.delivery != Delivery::Unavailable
     {
-        let command = super::shortcut::CommandKey::current(ui.ctx()).name();
-        if state.threads.direct_only {
-            ui.weak(format!("{command}+Enter posts now"));
-        } else {
-            ui.weak(format!(
-                "Shift+Enter adds to review · {command}+Enter posts now"
-            ));
-        }
+        state.threads.posting.hint(ui);
     }
     match action {
         Some(Action::Asked) => {
@@ -1280,7 +1287,7 @@ mod tests {
             );
             assert_eq!(state.draft.as_ref().unwrap().delivery, Delivery::Ready);
         }
-        state.threads.direct_only = true;
+        state.threads.posting = super::Posting::DirectOnly;
         let out = frame(&ctx, &mut state, enter(Modifiers::SHIFT));
         assert_eq!(state.draft.as_ref().unwrap().delivery, Delivery::Ready);
         assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("Add to review"))));
@@ -1303,7 +1310,12 @@ mod tests {
             ctx.set_theme(theme);
             crate::ui::kit::install_fonts(&ctx);
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                super::thread::actions(ui, "Comment now", super::thread::Readiness::Ready, false);
+                super::thread::actions(
+                    ui,
+                    "Comment now",
+                    super::thread::Readiness::Ready,
+                    super::Posting::ReviewOrDirect,
+                );
             });
             out.textures_delta.clear();
             let label = out
@@ -1401,7 +1413,14 @@ fn editors_keep_separate_undo_histories() {
     let field = |draft: &mut ReviewDraft| {
         let mut id = None;
         ctx.run_ui(egui::RawInput::default(), |ui| {
-            composer(ui, draft, &mut true, &mut id, RangeStatus::Inline, false);
+            composer(
+                ui,
+                draft,
+                &mut true,
+                &mut id,
+                RangeStatus::Inline,
+                crate::ui::review::Posting::ReviewOrDirect,
+            );
         })
         .drop_without_applying_deltas();
         id.unwrap()
@@ -1430,7 +1449,7 @@ fn discard_stays_at_the_top_right_when_the_header_wraps() {
                 &mut false,
                 &mut None,
                 RangeStatus::Inline,
-                false,
+                crate::ui::review::Posting::ReviewOrDirect,
             );
         };
         ctx.run_ui(egui::RawInput::default(), &mut paint)
