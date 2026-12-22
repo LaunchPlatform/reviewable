@@ -5,6 +5,7 @@
 //! [`StoryState`] next to the component's other stories and listing it in [`all`].
 
 mod about;
+mod ai;
 mod annotations;
 mod call_path;
 mod cli_install;
@@ -92,6 +93,7 @@ pub fn all() -> Vec<Story> {
         about::stories(),
         github::stories(),
         settings::stories(),
+        ai::stories(),
         trust::stories(),
         vec![colors::STORY],
     ]

@@ -8,8 +8,12 @@ use crate::ui::{
 };
 use egui::{Align, Frame, Key, Layout, Modifiers, RichText, ScrollArea, Ui};
 
-fn model(index: usize) -> &'static str {
-    MODELS.get(index).copied().unwrap_or(MODELS[0])
+fn model(m: &Message) -> &str {
+    if m.label.is_empty() {
+        MODELS.get(m.model).copied().unwrap_or("Unavailable")
+    } else {
+        &m.label
+    }
 }
 pub(in crate::ui) fn actions(ui: &mut Ui, selected: &mut usize, ready: thread::Readiness) -> bool {
     if ui.available_width() < 238. {
@@ -27,11 +31,42 @@ pub(in crate::ui) fn actions(ui: &mut Ui, selected: &mut usize, ready: thread::R
     .inner
 }
 fn model_picker(ui: &mut Ui, selected: &mut usize) {
+    let models = ui
+        .ctx()
+        .data(|d| {
+            d.get_temp::<std::sync::Arc<super::models::Registry>>(egui::Id::unique("ai-registry"))
+        })
+        .unwrap_or_default();
     egui::ComboBox::from_id_salt("reply-model")
-        .selected_text(model(*selected))
+        .selected_text(if *selected < MODELS.len() {
+            format!("Demo · {}", models.label(*selected))
+        } else {
+            models.label(*selected).to_owned()
+        })
         .width(ui.available_width().min(136.))
         .truncate()
         .show_ui(ui, |ui| {
+            for m in models.items.iter().filter(|m| !m.disabled) {
+                ui.selectable_value(
+                    selected,
+                    m.id,
+                    format!("{} · {} · {}", m.name, m.model, m.root),
+                )
+                .on_hover_text(&m.root);
+            }
+            let manage = ui.button("Manage AI models…");
+            if manage.clicked() || manage.middle_clicked() {
+                let target = if manage.middle_clicked() {
+                    crate::ui::command_panel::TabPlacement::NewTab
+                } else {
+                    crate::ui::command_panel::pointer_placement(ui)
+                };
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(egui::Id::unique("manage-ai"), Some(target)));
+                ui.close();
+            }
+            ui.separator();
+            ui.weak("Offline simulation");
             for (i, name) in MODELS.iter().enumerate() {
                 ui.selectable_value(selected, i, *name);
             }
@@ -75,7 +110,11 @@ fn response(ui: &mut Ui, m: &Message, cancel: &mut Option<u64>) {
         Status::Failed => {
             ui.colored_label(
                 ui.visuals().error_fg_color,
-                "Simulated request failed. Try another question.",
+                if m.model >= MODELS.len() {
+                    "Live requests unavailable. Select another model."
+                } else {
+                    "Simulated request failed. Try another question."
+                },
             );
         }
         Status::Complete => {
@@ -103,8 +142,12 @@ pub(in crate::ui) fn header(
             )
         };
         let prev = snapshot(sessions);
+        let previous_len = sessions.chats.len();
         if let Some(event) = sessions.header(ui, expanded) {
             events.push(event);
+        }
+        for chat in &mut sessions.chats[previous_len..] {
+            chat.input.model = s.book.models.default;
         }
         if prev != snapshot(sessions) {
             s.dirty = true;
@@ -150,7 +193,7 @@ impl State {
                 ui.spacing_mut().item_spacing.y = 18.;
                 let chat = &self.book.sessions.chats[i];
                 if chat.messages.is_empty() {
-                    ui.weak("Local simulation · Ask about code or request a diagram.");
+                    ui.weak("Ask a question or select code to attach it.");
                 }
                 for m in &chat.messages {
                     let r = ui
@@ -188,7 +231,7 @@ impl State {
                                                 }
                                             }
                                         });
-                                        ui.weak(model(m.model));
+                                        ui.weak(model(m));
                                         response(ui, m, &mut cancel);
                                         if restore(ui, note, self.document.as_ref()) {
                                             self.entry =
@@ -201,7 +244,7 @@ impl State {
                                         }
                                     });
                             } else {
-                                ui.strong(model(m.model));
+                                ui.strong(model(m));
                                 response(ui, m, &mut cancel);
                             }
                         })
@@ -394,7 +437,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                         if idx > 0 || m.status == Status::Pending {
                             ui.colored_label(thread::accent(ui), format!("You   {}", m.question));
                         }
-                        if idx > 0 && ui.link(RichText::new(model(m.model)).underline()).clicked() {
+                        if idx > 0 && ui.link(RichText::new(model(m)).underline()).clicked() {
                             open = Some((*i, m.id));
                         }
                         ui.push_id(m.id, |ui| response(ui, m, &mut cancel));
@@ -482,7 +525,7 @@ fn note_header(
             thread::provider(ui, "sparkle", "Agent", "Annotation by");
             if ui
                 .link(
-                    RichText::new(model(m.model))
+                    RichText::new(model(m))
                         .underline()
                         .color(ui.visuals().text_color()),
                 )
