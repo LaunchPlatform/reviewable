@@ -323,6 +323,39 @@ mod tests {
     }
 
     #[test]
+    fn diff_pins_a_rust_function_with_twelve_parameter_lines() {
+        let source = "pub(super) fn paint_diff_scopes(
+    ui: &mut Ui,
+    layout: &ViewerLayout,
+    offset: Option<Vec2>,
+    viewport: Option<Rect>,
+    body: DiffBody<'_>,
+    old_scopes: &[Scope],
+    new_scopes: &[Scope],
+    gutter_extra: f32,
+    colors: PinColors<'_>,
+    avoid: Option<Rect>,
+    split: Option<SplitPins>,
+    cmds: &mut Vec<Cmd>,
+) -> PinStack {
+    paint_headers()
+}
+fn next() {}";
+        let scopes = scan_scopes(source, Family::Rust);
+        let pins = |line| diff_sticky_headers(&[], &scopes, None, Some(line_of(source, line)));
+        let headers = pins("paint_headers()");
+        assert_eq!(headers.len(), 1);
+        assert_eq!(headers[0].target_line, 1);
+        assert_eq!(headers[0].header_end_line, line_of(source, ") -> PinStack"));
+        assert!(
+            headers[0]
+                .name
+                .starts_with("pub(super) fn paint_diff_scopes(")
+        );
+        assert!(pins("fn next").is_empty());
+    }
+
+    #[test]
     fn rust_lifetimes_stay_inside_the_signature() {
         let source = [
             "fn parse(&mut self, input: &'a str) {",
