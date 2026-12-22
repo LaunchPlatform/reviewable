@@ -5,8 +5,8 @@ use crate::ui::JumpMotion;
 pub(super) const LEFT_MIN: f32 = 180.0;
 pub(super) const LEFT_MAX: f32 = 520.0;
 pub(super) const CENTER_MIN: f32 = 360.0;
-pub(super) const EXPLAIN_MIN: f32 = 240.0;
-pub(super) const EXPLAIN_COLLAPSED: f32 = 36.0;
+pub(super) const CONTEXT_MIN: f32 = 240.0;
+pub(super) const CONTEXT_COLLAPSED: f32 = 36.0;
 
 #[derive(Clone, Copy)]
 pub(super) struct ColumnWidths {
@@ -22,21 +22,21 @@ pub(super) struct ColumnRects {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum ExplainColumn {
+pub(super) enum ContextColumn {
     Collapsed,
     Open,
     Expanded,
 }
 
-/// Zen Fullscreen hides the left sidebar. Explain keeps its open, collapsed, or
+/// Zen Fullscreen hides the left sidebar. Context keeps its open, collapsed, or
 /// expanded width, and the code column takes what remains.
 pub(super) fn zen_fullscreen_widths(
     total: f32,
-    explain_pref: f32,
-    explain: ExplainColumn,
+    context_pref: f32,
+    context: ContextColumn,
 ) -> ColumnWidths {
     let total = total.max(0.0);
-    if matches!(explain, ExplainColumn::Expanded) {
+    if matches!(context, ContextColumn::Expanded) {
         return ColumnWidths {
             left: 0.0,
             center: 0.0,
@@ -44,15 +44,15 @@ pub(super) fn zen_fullscreen_widths(
         };
     }
     let mut left = 0.0;
-    let mut right = if matches!(explain, ExplainColumn::Open) {
-        explain_pref.max(EXPLAIN_MIN)
+    let mut right = if matches!(context, ContextColumn::Open) {
+        context_pref.max(CONTEXT_MIN)
     } else {
-        EXPLAIN_COLLAPSED.min(total)
+        CONTEXT_COLLAPSED.min(total)
     };
-    // Negative until Explain gives width back, matching the three-column layout.
+    // Negative until Context gives width back, matching the three-column layout.
     let mut center = total - right;
-    if matches!(explain, ExplainColumn::Open) && center < CENTER_MIN {
-        let from_right = (CENTER_MIN - center).min((right - EXPLAIN_MIN).max(0.0));
+    if matches!(context, ContextColumn::Open) && center < CENTER_MIN {
+        let from_right = (CENTER_MIN - center).min((right - CONTEXT_MIN).max(0.0));
         right -= from_right;
         center += from_right;
     }
@@ -68,29 +68,29 @@ pub(super) fn zen_fullscreen_widths(
 pub(super) fn column_widths(
     total: f32,
     left_pref: f32,
-    explain_pref: f32,
-    explain: ExplainColumn,
+    context_pref: f32,
+    context: ContextColumn,
 ) -> ColumnWidths {
     let total = total.max(0.0);
-    if matches!(explain, ExplainColumn::Expanded) {
+    if matches!(context, ContextColumn::Expanded) {
         return ColumnWidths {
             left: 0.0,
             center: 0.0,
             right: total,
         };
     }
-    let explain_open = matches!(explain, ExplainColumn::Open);
+    let context_open = matches!(context, ContextColumn::Open);
     let mut left = left_pref.clamp(LEFT_MIN, LEFT_MAX);
-    let mut right = if explain_open {
-        explain_pref.max(EXPLAIN_MIN)
+    let mut right = if context_open {
+        context_pref.max(CONTEXT_MIN)
     } else {
-        EXPLAIN_COLLAPSED.min(total)
+        CONTEXT_COLLAPSED.min(total)
     };
-    // Negative until the side columns give width back, so a wide stored Explain shrinks enough.
+    // Negative until the side columns give width back, so a wide stored Context shrinks enough.
     let mut center = total - left - right;
-    if explain_open && center < CENTER_MIN {
+    if context_open && center < CENTER_MIN {
         let need = CENTER_MIN - center;
-        let from_right = need.min((right - EXPLAIN_MIN).max(0.0));
+        let from_right = need.min((right - CONTEXT_MIN).max(0.0));
         right -= from_right;
         center += from_right;
         let from_left = (CENTER_MIN - center).min((left - LEFT_MIN).max(0.0));
@@ -182,12 +182,12 @@ pub(super) fn jump_pulse(jump: Option<&JumpMotion>, now: f64) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::ExplainColumn;
+    use super::ContextColumn;
 
     #[test]
     fn fullscreen_covers_the_file_column() {
         let total = 1680.0;
-        let full = super::column_widths(total, 280.0, 360.0, ExplainColumn::Expanded);
+        let full = super::column_widths(total, 280.0, 360.0, ContextColumn::Expanded);
         assert!(full.left < 1.0);
         assert!(full.center < 1.0);
         assert!((full.right - total).abs() < 1.0);
@@ -196,7 +196,7 @@ mod tests {
         assert!(rects.right.left() <= area.left() + 0.5);
         assert!(rects.right.right() >= area.right() - 0.5);
         assert!(!super::areas_overlap(rects.left, rects.right));
-        let normal = super::column_widths(total, 280.0, 900.0, ExplainColumn::Open);
+        let normal = super::column_widths(total, 280.0, 900.0, ContextColumn::Open);
         assert!(normal.right > 420.0);
         assert!(normal.center >= super::CENTER_MIN - 0.5);
         assert!(normal.left > 1.0);
@@ -204,28 +204,28 @@ mod tests {
 
     #[test]
     fn columns_fill_the_window_and_keep_the_center_minimum_when_it_fits() {
-        let fits = super::LEFT_MIN + super::CENTER_MIN + super::EXPLAIN_MIN;
+        let fits = super::LEFT_MIN + super::CENTER_MIN + super::CONTEXT_MIN;
         for total in [0.0, 200.0, 600.0, fits, 1000.0, 1680.0, 3000.0] {
             for left_pref in [0.0, 280.0, 2000.0] {
-                for explain_pref in [0.0, 360.0, 5000.0] {
-                    for explain_open in [false, true] {
-                        let explain = if explain_open {
-                            ExplainColumn::Open
+                for context_pref in [0.0, 360.0, 5000.0] {
+                    for context_open in [false, true] {
+                        let context = if context_open {
+                            ContextColumn::Open
                         } else {
-                            ExplainColumn::Collapsed
+                            ContextColumn::Collapsed
                         };
-                        let widths = super::column_widths(total, left_pref, explain_pref, explain);
-                        let case = format!("{total} {left_pref} {explain_pref} {explain_open}");
+                        let widths = super::column_widths(total, left_pref, context_pref, context);
+                        let case = format!("{total} {left_pref} {context_pref} {context_open}");
                         assert!(widths.left >= 0.0 && widths.center >= 0.0 && widths.right >= 0.0);
                         let sum = widths.left + widths.center + widths.right;
                         assert!((sum - total).abs() < 0.01, "{case}: sum {sum}");
                         assert!(widths.left <= super::LEFT_MAX + 0.01, "{case}");
-                        if explain_open && total >= fits {
+                        if context_open && total >= fits {
                             assert!(widths.center >= super::CENTER_MIN - 0.01, "{case}");
                         }
-                        if !explain_open && total >= fits {
+                        if !context_open && total >= fits {
                             assert!(
-                                (widths.right - super::EXPLAIN_COLLAPSED).abs() < 0.01,
+                                (widths.right - super::CONTEXT_COLLAPSED).abs() < 0.01,
                                 "{case}"
                             );
                         }
@@ -242,9 +242,9 @@ mod tests {
     }
 
     #[test]
-    fn zen_fullscreen_hides_the_left_sidebar_and_keeps_explain() {
+    fn zen_fullscreen_hides_the_left_sidebar_and_keeps_context() {
         let total = 1680.0;
-        let open = super::zen_fullscreen_widths(total, 360.0, ExplainColumn::Open);
+        let open = super::zen_fullscreen_widths(total, 360.0, ContextColumn::Open);
         assert!(open.left < 1.0);
         assert!((open.right - 360.0).abs() < 1.0);
         assert!((open.center - (total - 360.0)).abs() < 1.0);
@@ -256,23 +256,23 @@ mod tests {
         assert!(rects.left.width() < 0.5);
         assert!(!super::areas_overlap(rects.center, rects.right));
 
-        let collapsed = super::zen_fullscreen_widths(total, 360.0, ExplainColumn::Collapsed);
+        let collapsed = super::zen_fullscreen_widths(total, 360.0, ContextColumn::Collapsed);
         assert!(collapsed.left < 1.0);
-        assert!((collapsed.right - super::EXPLAIN_COLLAPSED).abs() < 1.0);
+        assert!((collapsed.right - super::CONTEXT_COLLAPSED).abs() < 1.0);
         assert!((collapsed.left + collapsed.center + collapsed.right - total).abs() < 0.01);
 
-        let expanded = super::zen_fullscreen_widths(total, 360.0, ExplainColumn::Expanded);
+        let expanded = super::zen_fullscreen_widths(total, 360.0, ContextColumn::Expanded);
         assert!(expanded.left < 1.0);
         assert!(expanded.center < 1.0);
         assert!((expanded.right - total).abs() < 1.0);
 
-        let wide = super::zen_fullscreen_widths(total, 5000.0, ExplainColumn::Open);
+        let wide = super::zen_fullscreen_widths(total, 5000.0, ContextColumn::Open);
         assert!(wide.left < 1.0);
         assert!(wide.center >= super::CENTER_MIN - 0.5);
-        assert!(wide.right >= super::EXPLAIN_MIN - 0.5);
+        assert!(wide.right >= super::CONTEXT_MIN - 0.5);
         assert!((wide.left + wide.center + wide.right - total).abs() < 0.01);
 
-        let narrow = super::zen_fullscreen_widths(200.0, 360.0, ExplainColumn::Open);
+        let narrow = super::zen_fullscreen_widths(200.0, 360.0, ContextColumn::Open);
         assert!(narrow.left < 1.0);
         assert!(narrow.center >= 0.0 && narrow.right >= 0.0);
         assert!((narrow.left + narrow.center + narrow.right - 200.0).abs() < 0.01);

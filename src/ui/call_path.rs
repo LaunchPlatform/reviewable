@@ -831,7 +831,7 @@ pub(super) fn edge_stroke(tone: PathTone, kind: CallEdgeKind) -> egui::Stroke {
 
 /// Widget id for one drawn box, salted from the Ui the diagram is drawn in.
 ///
-/// The parent keeps the same function clickable in both explain panes. The
+/// The parent keeps the same function clickable in both context panes. The
 /// index keeps a later visit of that function clickable in one diagram.
 pub(super) fn call_node_widget_id(ui: &egui::Ui, index: usize, address: &str) -> egui::Id {
     ui.make_persistent_id(("call-node", index, address))
@@ -1110,7 +1110,12 @@ pub(super) fn resolve_call_path<'a>(
 }
 
 impl super::ReviewApp {
-    pub(super) fn cycle_edge(&mut self, from: &str, to: &str, pane: super::explain::ExplainPane) {
+    pub(super) fn cycle_edge(
+        &mut self,
+        from: &str,
+        to: &str,
+        pane: super::context::panel::ContextPane,
+    ) {
         let sites = self
             .session
             .as_ref()
@@ -1118,8 +1123,8 @@ impl super::ReviewApp {
             .map(|index| crate::symbols::sites_for_edge(index, from, to))
             .unwrap_or_default();
         let cursor = match pane {
-            super::explain::ExplainPane::Current => &mut self.edge_cursor,
-            super::explain::ExplainPane::Before => &mut self.before_edge,
+            super::context::panel::ContextPane::Current => &mut self.edge_cursor,
+            super::context::panel::ContextPane::Before => &mut self.before_edge,
         };
         let Some(site) = advance_edge(cursor, from, to, &sites) else {
             return;
@@ -1153,9 +1158,9 @@ impl super::ReviewApp {
         line: Option<u32>,
         column: Option<u32>,
         role: crate::symbols::NameRole,
-        explain: Option<super::explain::ExplainPane>,
+        context_pane: Option<super::context::panel::ContextPane>,
     ) {
-        let pane = explain.unwrap_or(super::explain::ExplainPane::Current);
+        let pane = context_pane.unwrap_or(super::context::panel::ContextPane::Current);
         let outcome = self.session.as_ref().map(|session| {
             let Some(index) = session.index_for(pane) else {
                 return Err("The index is still running.".to_owned());
@@ -1180,16 +1185,16 @@ impl super::ReviewApp {
                         );
                         return;
                     };
-                    // Record the function before a later explain click replaces the view.
+                    // Record the function before a later context click replaces the view.
                     self.remember_visit(&dest);
                 }
                 if let Some(session) = &mut self.session
                     && let Some(index) = session.index_for(pane)
                 {
                     let view = CallPathView::new(path, index);
-                    super::explain::place_call_path(&mut session.explain, pane, view);
+                    super::context::panel::place_call_path(&mut session.context, pane, view);
                 }
-                self.explain_ui.open = true;
+                self.context_ui.open = true;
                 self.error = None;
             }
             Some(Err(message)) => self.error = Some(message),
@@ -1270,18 +1275,20 @@ mod tests {
     fn same_function_on_two_panes_gets_two_widget_ids() {
         let node = "reviewable://commit/abc/src/symbols.rs#sym/fn:resolve_role@b1";
         let ids = node_ids(&[
-            (super::super::explain::ExplainPane::Current, 0, node),
-            (super::super::explain::ExplainPane::Before, 0, node),
+            (super::super::context::panel::ContextPane::Current, 0, node),
+            (super::super::context::panel::ContextPane::Before, 0, node),
         ]);
         assert_ne!(ids[0], ids[1]);
     }
-    /// Box ids the way Explain scopes them: one `push_id` per pane.
-    fn node_ids(boxes: &[(super::super::explain::ExplainPane, usize, &str)]) -> Vec<egui::Id> {
+    /// Box ids the way Context scopes them: one `push_id` per pane.
+    fn node_ids(
+        boxes: &[(super::super::context::panel::ContextPane, usize, &str)],
+    ) -> Vec<egui::Id> {
         let ctx = egui::Context::default();
         let mut ids = Vec::new();
         ctx.run_ui(egui::RawInput::default(), |ui| {
             for (pane, index, address) in boxes {
-                let salt = super::super::explain::pane_salt(*pane);
+                let salt = super::super::context::panel::pane_salt(*pane);
                 ids.push(
                     ui.push_id(salt, |ui| super::call_node_widget_id(ui, *index, address))
                         .inner,
@@ -1706,7 +1713,7 @@ mod tests {
     }
 
     #[test]
-    fn call_path_keeps_the_function_when_explain_moves_on() {
+    fn call_path_keeps_the_function_when_context_moves_on() {
         let temp = crate::test_support::TempDir::new("call-path-history");
         let root = temp.to_path_buf();
         let source = "fn caller() {\n    target();\n}\nfn target() {}\n";
@@ -1735,7 +1742,7 @@ mod tests {
             line: Some(target.start_line),
             column: None,
             role: crate::symbols::NameRole::Value,
-            explain: None,
+            context_pane: None,
         });
         assert_eq!(app.tabs.active().view.name, "target");
         assert_eq!(app.tabs.active().view.path, target.path);
@@ -1747,7 +1754,7 @@ mod tests {
             line: Some(target.start_line),
             column: None,
             role: crate::symbols::NameRole::Value,
-            explain: None,
+            context_pane: None,
         });
         assert_eq!(app.tabs.earlier().len(), stacked);
         assert_eq!(app.tabs.active().view.name, "target");
@@ -1757,7 +1764,7 @@ mod tests {
             line: caller.start_line,
             name: caller.name.clone(),
             address: caller.address,
-            pane: super::super::explain::ExplainPane::Current,
+            pane: super::super::context::panel::ContextPane::Current,
         });
         assert_eq!(app.tabs.active().view.name, "caller");
         let listed = app.tabs.earlier();
@@ -1847,7 +1854,7 @@ mod tests {
             from_diff: false,
             new_tab,
             role: crate::symbols::NameRole::Method,
-            explain: None,
+            context_pane: None,
         };
         app.apply(open_target());
         assert_eq!(app.tabs.active().view.name, "target");
@@ -1864,7 +1871,7 @@ mod tests {
             line: other.start_line,
             name: other.name.clone(),
             address: other.address,
-            pane: super::super::explain::ExplainPane::Current,
+            pane: super::super::context::panel::ContextPane::Current,
         });
         assert_eq!(app.tabs.active().view.name, "other");
         let listed = app.tabs.earlier();
@@ -1918,7 +1925,7 @@ mod tests {
         assert_eq!(second.id, address);
         assert_eq!(first.path, second.path);
         assert!(first.line > 0 && second.line > 0);
-        let current = super::super::explain::ExplainPane::Current;
+        let current = super::super::context::panel::ContextPane::Current;
         let ids = node_ids(&[
             (current, visits[0], &first.id),
             (current, visits[1], &second.id),

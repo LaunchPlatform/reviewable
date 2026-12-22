@@ -364,7 +364,7 @@ impl crate::ui::ReviewApp {
 
     pub(super) fn open_project_search(&mut self) {
         self.side_tab = crate::ui::sidebar::SideTab::Search;
-        self.explain_ui.expanded = false;
+        self.context_ui.expanded = false;
         self.zen_fullscreen = crate::ui::ZenFullscreen::Off;
         self.global_search.focus = crate::ui::global_search::FocusRequest::Query;
         self.code.focused = false;

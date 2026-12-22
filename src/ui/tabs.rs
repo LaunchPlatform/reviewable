@@ -4,7 +4,7 @@ use super::Center;
 use super::CodeSelection;
 use super::DiffMode;
 use super::JumpLoad;
-use super::explain::ExplainPane;
+use super::context::panel::ContextPane;
 
 /// A jump keeps the whole file, same as selecting the file from the change list.
 pub(super) const JUMP_DIFF_CONTEXT: u32 = crate::git::FULL_FILE_CONTEXT;
@@ -349,7 +349,7 @@ impl super::ReviewApp {
         &self,
         address: &str,
         name: &str,
-        pane: ExplainPane,
+        pane: ContextPane,
     ) -> Option<crate::shell::ViewSnapshot> {
         let session = self.session.as_ref()?;
         let index = session.index_for(pane)?;
@@ -389,11 +389,11 @@ impl super::ReviewApp {
         line: u32,
         name: &str,
         source: JumpSource,
-        pane: ExplainPane,
+        pane: ContextPane,
     ) -> crate::shell::ViewSnapshot {
         let mut view = self.jumped_view(path, line, name, source);
         if matches!(source, JumpSource::Diff) {
-            let before = pane == ExplainPane::Before;
+            let before = pane == ContextPane::Before;
             view.highlight_side = Some(u8::from(!before));
             if before {
                 // Unified mode hides deleted rows behind a gutter marker.
@@ -417,9 +417,9 @@ impl super::ReviewApp {
             return String::new();
         }
         let pane = if side == Some(0) {
-            ExplainPane::Before
+            ContextPane::Before
         } else {
-            ExplainPane::Current
+            ContextPane::Current
         };
         let session = self.session.as_ref();
         let path = session.map_or(path, |session| session.source_path(pane, path));
@@ -434,8 +434,8 @@ impl super::ReviewApp {
                 return None;
             }
             match pane {
-                ExplainPane::Before => session.before_oid(),
-                ExplainPane::Current => Some(session.review_oid.as_str()),
+                ContextPane::Before => session.before_oid(),
+                ContextPane::Current => Some(session.review_oid.as_str()),
             }
         });
         if line == 0 {
@@ -957,7 +957,7 @@ mod tests {
             "lib.rs",
             source,
         ));
-        let pane = super::ExplainPane::Current;
+        let pane = super::ContextPane::Current;
         let dest = app
             .definition_view(&address, "target", pane)
             .expect("definition");
@@ -967,7 +967,7 @@ mod tests {
         assert_eq!(target.token, "target");
         assert_eq!(target.source_path, "lib.rs");
         assert!(
-            app.definition_view(&address, "target", super::ExplainPane::Before)
+            app.definition_view(&address, "target", super::ContextPane::Before)
                 .is_none()
         );
         assert!(

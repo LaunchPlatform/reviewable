@@ -45,7 +45,7 @@ protocol and stub servers.
 | Files, command panel file catalog and project search | Local working tree |
 | In-file find and minimap | Loaded document or pane |
 | Highlighting and scope headers | Loaded file lines or pinned blobs with their respective paths |
-| Explain, Ctrl/Cmd-click, references, pins, edge and call-path navigation | Index of the originating pane |
+| Context, Ctrl/Cmd-click, references, pins, edge and call-path navigation | Index of the originating pane |
 
 Workers resolve branch labels before loading a comparison. The original path
 of a rename is used on the left. Gitoxide reads regular files from the pinned

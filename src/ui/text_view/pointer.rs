@@ -58,7 +58,7 @@ pub(super) enum PointerIntent {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PointerOwnership {
-    /// Press began inside the code viewport, not on a nav button or the explain pane.
+    /// Press began inside the code viewport, not on a nav button or the context pane.
     pub press_in_code: bool,
     /// The code row under the pointer is the widget egui gave this press to.
     pub code_owns_pointer: bool,

@@ -1,0 +1,461 @@
+//! Local conversations shared by the Context panel and document hosts.
+mod history;
+pub(super) mod motion;
+pub(super) mod panel;
+mod surface;
+pub(super) mod widgets;
+use super::worker::Worker;
+use crate::shell::{
+    ViewKind, ViewSnapshot,
+    markdown::{DiagramBudget, Markdown},
+};
+use egui::Context;
+pub use history::History;
+use serde::{Deserialize, Serialize};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use widgets::{Sessions, Tab};
+
+pub(super) const MODELS: [&str; 3] = ["Claude Sonnet 4", "GPT-5", "Gemini 2.5 Pro"];
+pub(super) const FIRST: u64 = 1 << 62;
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct Input {
+    draft: String,
+    model: usize,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+struct Document {
+    repo: String,
+    view: ViewSnapshot,
+    blob: Option<String>,
+    before_path: Option<String>,
+}
+impl Document {
+    fn matches(&self, other: &Self) -> bool {
+        let (a, b) = (&self.view, &other.view);
+        self.repo == other.repo
+            && a.kind == b.kind
+            && a.path == b.path
+            && self.blob == other.blob
+            && match a.kind {
+                ViewKind::File => true,
+                ViewKind::Diff => a.endpoints == b.endpoints,
+                _ => {
+                    a.review == b.review
+                        && a.base == b.base
+                        && a.pull.as_ref().is_some_and(|p| p.file.is_some())
+                            == b.pull.as_ref().is_some_and(|p| p.file.is_some())
+                }
+            }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+struct Range {
+    base: bool,
+    start: u32,
+    end: u32,
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+struct Location {
+    document: Document,
+    lines: Option<Range>,
+}
+impl Location {
+    fn label(&self) -> String {
+        let path = &self.document.view.path;
+        match &self.lines {
+            None => format!("{path} · Whole file"),
+            Some(r) if r.start == r.end => format!("{path}:{}", r.end),
+            Some(r) => format!("{path}:{}–{}", r.start, r.end),
+        }
+    }
+    fn destination(&self) -> ViewSnapshot {
+        let mut v = self.document.view.clone();
+        v.reference = None;
+        v.name.clear();
+        v.hunk_index = None;
+        v.hunk_at = 0;
+        v.line = self.lines.as_ref().map_or(0, |r| r.start);
+        v.highlight_side = self.lines.as_ref().map(|r| u8::from(!r.base));
+        if v.highlight_side == Some(0) {
+            v.split = true;
+        }
+        let end = self.lines.as_ref().map_or(0, |r| r.end);
+        if v.pull.is_none() {
+            let base = v.highlight_side == Some(0);
+            let oid = v.endpoints.as_ref().map(|e| {
+                if base {
+                    e.before.as_str()
+                } else {
+                    e.review.as_str()
+                }
+            });
+            let path = if base {
+                self.document.before_path.as_ref().unwrap_or(&v.path)
+            } else {
+                &v.path
+            };
+            v.address = crate::symbols::line_note_address(oid, path, v.line, end);
+        } else {
+            v.address
+                .truncate(v.address.find('#').unwrap_or(v.address.len()));
+            if v.line > 0 {
+                use std::fmt::Write;
+                let _ = write!(v.address, "#L{}", v.line);
+            }
+        }
+        if let Some(p) = &mut v.pull {
+            p.comment_id = None;
+            p.diff_span = None;
+            if let Some(f) = &mut p.file {
+                f.line = v.line;
+                f.span = None;
+            }
+        }
+        v
+    }
+}
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+enum Status {
+    Pending,
+    Complete,
+    Cancelled,
+    Failed,
+}
+#[derive(Serialize, Deserialize, Clone)]
+struct Message {
+    id: u64,
+    thread: Option<u64>,
+    question: String,
+    model: usize,
+    status: Status,
+    answer: String,
+    #[serde(skip)]
+    rendered: Option<Arc<Markdown>>,
+}
+#[derive(Serialize, Deserialize, Clone)]
+struct Note {
+    key: u64,
+    location: Location,
+    dismissed: bool,
+    collapsed: bool,
+    input: Input,
+    #[serde(skip)]
+    editing: bool,
+}
+#[derive(Serialize, Deserialize, Clone)]
+struct Book {
+    sessions: Sessions<Input, Message>,
+    notes: Vec<Note>,
+    next: u64,
+}
+impl Default for Book {
+    fn default() -> Self {
+        Self {
+            sessions: Sessions {
+                selected: Tab::Paths,
+                active: None,
+                chats: vec![],
+            },
+            notes: vec![],
+            next: FIRST,
+        }
+    }
+}
+impl Book {
+    fn note(&mut self, location: Location) -> u64 {
+        let key = self.next;
+        self.next += 1;
+        self.notes.push(Note {
+            key,
+            location,
+            dismissed: false,
+            collapsed: false,
+            input: Input {
+                model: self.model(),
+                ..Input::default()
+            },
+            editing: true,
+        });
+        key
+    }
+    fn has_turns(&self, key: u64) -> bool {
+        self.sessions
+            .chats
+            .iter()
+            .any(|c| c.messages.iter().any(|m| m.thread == Some(key)))
+    }
+    fn model(&self) -> usize {
+        self.sessions
+            .active
+            .map_or(0, |i| self.sessions.chats[i].input.model)
+    }
+    fn message(&mut self, id: u64) -> Option<&mut Message> {
+        self.sessions
+            .chats
+            .iter_mut()
+            .flat_map(|c| &mut c.messages)
+            .find(|m| m.id == id)
+    }
+    fn submit(&mut self, thread: Option<u64>, input: Input) -> u64 {
+        let id = self.next;
+        self.next += 1;
+        let model = input.model;
+        self.sessions.submit(Message {
+            id,
+            thread,
+            question: input.draft,
+            model,
+            status: Status::Pending,
+            answer: String::new(),
+            rendered: None,
+        });
+        if let Some(i) = self.sessions.active {
+            self.sessions.chats[i].input.model = model;
+        }
+        id
+    }
+}
+
+trait Provider {
+    fn answer(question: &str, cancel: &AtomicBool) -> Option<String>;
+}
+struct Simulation;
+impl Provider for Simulation {
+    fn answer(question: &str, cancel: &AtomicBool) -> Option<String> {
+        for _ in 0..24 {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        let q = question.to_lowercase();
+        if q.trim() == "/fail" {
+            return None;
+        }
+        let answer = if q.contains("diagram") || q.contains("flow") {
+            "**Example lookup flow**\n\n```mermaid\nflowchart LR\n A[Lookup] --> B{Hit?}\n B -->|Yes| C[Return]\n B -->|No| D[Parse]\n D --> C\n```"
+        } else if q.contains("code") || q.contains("example") {
+            "**Example** · A cache hit can return early.\n\n```rust\nif let Some(tree) = cache.get(&id) {\n    return tree.clone();\n}\n```"
+        } else {
+            "**Simulated review** · Check what happens on a cache miss. A test with two lookups for the same key can verify that the second call reuses the first result."
+        };
+        Some(answer.to_owned())
+    }
+}
+fn render(text: &str, cancel: &AtomicBool) -> Arc<Markdown> {
+    Arc::new(Markdown::parse_cancelable(
+        text,
+        cancel,
+        &mut DiagramBudget::default(),
+    ))
+}
+type Reply = Option<(String, Arc<Markdown>)>;
+#[derive(Default)]
+struct State {
+    book: Book,
+    document: Option<Document>,
+    jobs: Vec<(u64, Option<Worker<Reply>>)>,
+    reveal_chat: Option<u64>,
+    reveal_code: Option<u64>,
+    entry: Option<(u64, motion::Entry)>,
+    highlight: Option<(u64, f64)>,
+    focus: Option<u64>,
+    open: bool,
+    jump: Option<Location>,
+    dirty: bool,
+    store: Option<history::Store>,
+}
+impl State {
+    fn send(&mut self, ctx: &Context, thread: Option<u64>, input: Input) {
+        let q = input.draft.clone();
+        let id = self.book.submit(thread, input);
+        self.open = true;
+        self.dirty = true;
+        self.reveal_chat = Some(id);
+        let job = Worker::start("simulated-answer", ctx.clone(), move |cancel| {
+            let text = Simulation::answer(&q, cancel)?;
+            let body = render(&text, cancel);
+            Some((text, body))
+        });
+        if let Ok(worker) = job {
+            self.jobs.push((id, Some(worker)));
+        } else {
+            self.complete(id, None);
+        }
+        ctx.request_repaint();
+    }
+    fn complete(&mut self, id: u64, result: Reply) {
+        if let Some(m) = self.book.message(id)
+            && m.status == Status::Pending
+        {
+            if let Some((text, body)) = result {
+                m.answer = text;
+                m.rendered = Some(body);
+                m.status = Status::Complete;
+            } else {
+                m.status = Status::Failed;
+            }
+            self.dirty = true;
+        }
+    }
+    fn cancel(&mut self, id: u64) {
+        self.jobs.retain(|(key, _)| *key != id);
+        if let Some(m) = self.book.message(id)
+            && m.status == Status::Pending
+        {
+            m.status = Status::Cancelled;
+            self.dirty = true;
+        }
+    }
+}
+// Only the UI accesses this window-local handle. Workers receive immutable request data.
+fn with<R>(ctx: &Context, f: impl FnOnce(&mut State) -> R) -> R {
+    let handle = ctx.data_mut(|d| {
+        Arc::clone(
+            d.get_temp_mut_or_default::<Arc<Mutex<State>>>(egui::Id::unique("review-context")),
+        )
+    });
+    let mut state = handle
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    f(&mut state)
+}
+pub(super) fn poll(ctx: &Context) {
+    with(ctx, |s| {
+        let mut done = vec![];
+        s.jobs.retain_mut(|(id, job)| {
+            if let Some(reply) = Worker::poll(job) {
+                done.push((*id, reply.ok().flatten()));
+                false
+            } else {
+                true
+            }
+        });
+        for (id, reply) in done {
+            s.complete(id, reply);
+        }
+        if s.dirty
+            && let Some(store) = &s.store
+        {
+            store.save(&s.book);
+            s.dirty = false;
+        }
+    });
+}
+#[cfg(feature = "storybook")]
+pub(super) use surface::actions;
+pub(super) use surface::{ask, blocks, header, inline, whole};
+pub(super) fn is_note(key: u64) -> bool {
+    (FIRST..crate::ui::viewer::DRAFT_KEY).contains(&key)
+}
+impl super::ReviewApp {
+    pub(super) fn prepare_context(&self, ctx: &Context) {
+        let document = if self.internal_page().is_some() {
+            self.pulls
+                .snapshot()
+                .filter(|v| matches!(v.kind, ViewKind::PullDiff(_)))
+                .map(|view| Document {
+                    repo: view
+                        .pull
+                        .as_ref()
+                        .map(|p| p.repository.clone())
+                        .unwrap_or_default(),
+                    view,
+                    blob: None,
+                    before_path: None,
+                })
+        } else {
+            self.session.as_ref().map(|session| {
+                let blob = match &session.center {
+                    super::Center::File {
+                        blob:
+                            Some(
+                                crate::worktree::LoadedBlob::Source { sha256, .. }
+                                | crate::worktree::LoadedBlob::DisplayOnly(sha256),
+                            ),
+                        ..
+                    } => Some(sha256.clone()),
+                    super::Center::File { id, .. } => {
+                        Some(format!("unindexed-{}-{id}", std::process::id()))
+                    }
+                    _ => None,
+                };
+                Document {
+                    repo: session.root.to_string_lossy().into_owned(),
+                    view: self.capture(),
+                    before_path: None,
+                    blob,
+                }
+            })
+        };
+        with(ctx, |s| s.document = document);
+    }
+    pub(super) fn finish_context(&mut self, ctx: &Context) {
+        let (open, jump) = with(ctx, |s| (std::mem::take(&mut s.open), s.jump.take()));
+        if open {
+            self.context_ui.open = true;
+            ctx.request_repaint();
+        }
+        if let Some(location) = jump {
+            self.context_ui.expanded = false;
+            let mut dest = location.destination();
+            if let Some(view) = with(ctx, |s| {
+                s.document
+                    .as_ref()
+                    .filter(|doc| doc.matches(&location.document))
+                    .map(|doc| doc.view.clone())
+            }) {
+                dest.split = dest.highlight_side == Some(0) || view.split;
+                dest.split_ratio = view.split_ratio;
+            } else if let Some(endpoints) = &dest.endpoints {
+                // A saved branch may now point elsewhere. Restore the immutable comparison.
+                dest.compare = crate::git::CompareKind::Commits;
+                dest.base.clone_from(&endpoints.before);
+                dest.review.clone_from(&endpoints.review);
+            }
+            let same_repo = if let Some(pull) = &dest.pull {
+                pull.repository == self.pulls.repository()
+            } else {
+                self.session
+                    .as_ref()
+                    .is_some_and(|session| session.root.to_string_lossy() == location.document.repo)
+            };
+            if same_repo {
+                self.navigate(&dest, super::tabs::TabTarget::Current);
+            } else {
+                with(ctx, |s| s.reveal_code = None);
+                self.error = Some("Open the original repository to visit this annotation.".into());
+            }
+            ctx.request_repaint();
+        }
+    }
+}
+
+pub(super) fn source_path(ctx: &Context, path: Option<&str>) {
+    if let Some(path) = path.filter(|p| !p.is_empty()) {
+        with(ctx, |s| {
+            if let Some(doc) = &mut s.document {
+                doc.before_path = Some(path.to_owned());
+            }
+        });
+    }
+}
+
+pub(super) fn deleted(ctx: &Context, start: u32, end: u32) {
+    with(ctx, |s| {
+        s.compose(Some(Range {
+            base: true,
+            start,
+            end,
+        }));
+    });
+    ctx.request_repaint();
+}
+
+#[cfg(test)]
+mod tests;

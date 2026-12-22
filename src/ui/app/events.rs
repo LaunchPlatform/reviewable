@@ -22,12 +22,12 @@ use crate::ui::about::VersionBadgeEvent;
 use crate::ui::cli_install::CliInstallEvent;
 use crate::ui::cli_install::CliInstallProps;
 use crate::ui::cli_install::CliProgressView;
+use crate::ui::context::panel::ContextEvent;
+use crate::ui::context::panel::ContextProps;
+use crate::ui::context::panel::ContextRepo;
+use crate::ui::context::panel::ContextUiState;
 use crate::ui::drop_overlay::DropOverlayProps;
 use crate::ui::drop_overlay::DropPreview;
-use crate::ui::explain::ExplainEvent;
-use crate::ui::explain::ExplainProps;
-use crate::ui::explain::ExplainRepo;
-use crate::ui::explain::ExplainUiState;
 use crate::ui::folder_picker::FolderPickerEvent;
 use crate::ui::folder_picker::FolderPickerFolder;
 use crate::ui::folder_picker::FolderPickerLoading;
@@ -111,7 +111,7 @@ pub(in crate::ui) fn hover_toolbar(
             line: hover.line,
             column: hover.column,
             role: hover.role,
-            explain: hover.explain,
+            context_pane: hover.context_pane,
         }),
         Some(HoverToolbarEvent::References) => cmds.push(Cmd::References {
             name: hover.name.clone(),
@@ -119,17 +119,17 @@ pub(in crate::ui) fn hover_toolbar(
             line: hover.line,
             column: hover.column,
             role: hover.role,
-            explain: hover.explain,
+            context_pane: hover.context_pane,
         }),
         Some(HoverToolbarEvent::Definition) => cmds.push(Cmd::Goto {
             name: hover.name.clone(),
             file: hover.file.clone(),
             line: hover.line,
             column: hover.column,
-            from_diff: hover.explain.is_some(),
+            from_diff: hover.context_pane.is_some(),
             new_tab: false,
             role: hover.role,
-            explain: hover.explain,
+            context_pane: hover.context_pane,
         }),
         Some(HoverToolbarEvent::Retry) | None => {}
     }
@@ -462,19 +462,19 @@ fn global_search_event_to_cmd(event: GlobalSearchEvent) -> GlobalSearchCmd {
     }
 }
 
-/// Draws the Explain panel. Its own events apply to `state` at once, so the rest
+/// Draws the Context panel. Its own events apply to `state` at once, so the rest
 /// of the frame lays out with them. Returns the graph node under the pointer.
-pub(in crate::ui) fn explain(
+pub(in crate::ui) fn show_context(
     ui: &mut egui::Ui,
-    state: &mut ExplainUiState,
+    state: &mut ContextUiState,
     indexing: Option<&super::super::IndexWait>,
     session: Option<&Session>,
     editor_symbol: Option<&str>,
     cmds: &mut Vec<Cmd>,
 ) -> Option<String> {
-    let props = ExplainProps {
-        repo: session.map(|session| ExplainRepo {
-            panes: &session.explain,
+    let props = ContextProps {
+        repo: session.map(|session| ContextRepo {
+            panes: &session.context,
             index: &session.index,
             index_ready: session.index_ready,
             before_index: session.before_index.as_deref(),
@@ -486,13 +486,13 @@ pub(in crate::ui) fn explain(
         }),
         editor_symbol,
     };
-    let report = crate::ui::explain::show(ui, *state, &props);
+    let report = crate::ui::context::panel::show(ui, *state, &props);
     for event in report.events {
         if state.on_event(&event) {
             continue;
         }
         match event {
-            ExplainEvent::OpenSymbol {
+            ContextEvent::OpenSymbol {
                 path,
                 line,
                 name,
@@ -505,10 +505,10 @@ pub(in crate::ui) fn explain(
                 address,
                 pane,
             }),
-            ExplainEvent::CycleEdge { from, to, pane } => {
+            ContextEvent::CycleEdge { from, to, pane } => {
                 cmds.push(Cmd::CycleEdge { from, to, pane });
             }
-            ExplainEvent::OpenReference {
+            ContextEvent::OpenReference {
                 pane,
                 path,
                 line,
@@ -523,10 +523,10 @@ pub(in crate::ui) fn explain(
                 start,
                 end,
             }),
-            ExplainEvent::Hide
-            | ExplainEvent::Expand
-            | ExplainEvent::Restore
-            | ExplainEvent::StackRatio(_) => {}
+            ContextEvent::Hide
+            | ContextEvent::Expand
+            | ContextEvent::Restore
+            | ContextEvent::StackRatio(_) => {}
         }
     }
     report.node_hover

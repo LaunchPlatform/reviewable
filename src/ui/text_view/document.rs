@@ -1,11 +1,11 @@
 //! The scrolled document: code rows interleaved with inline note blocks.
 
 use super::PaintEnv;
-use super::split_columns;
 use super::wheel::CodeWheel;
 use super::wheel::toolbar_scroll_offset;
 use crate::ui::IdentHit;
 use crate::ui::JUMP_SECS;
+use crate::ui::context::motion;
 
 pub(super) fn review_layout(
     center_id: u64,
@@ -40,8 +40,11 @@ pub(super) fn review_layout(
         env.review.draft.as_ref(),
         env.review.threads,
     );
+    attachments.extend_from_slice(&env.code.agent_blocks);
     for block in &mut attachments {
-        block.measured_height_bits = env.code.review_heights.get(&block.key).map(|h| h.to_bits());
+        block.measured_height_bits = block
+            .measured_height_bits
+            .or_else(|| env.code.review_heights.get(&block.key).map(|h| h.to_bits()));
     }
     let wrap_key = env.wrap.key();
     let key = crate::ui::ViewerLayoutKey {
@@ -153,25 +156,26 @@ pub(super) enum HorizontalScroll {
 pub(super) fn paint_block_strip(
     ui: &mut egui::Ui,
     placed: &crate::ui::viewer::PlacedStrip,
-    span: crate::ui::viewer::BlockSpan,
     key: u64,
     env: &mut PaintEnv<'_>,
-    layout: crate::diff::DiffLayout,
 ) {
     let width = ui.available_width().max(1.0);
     let (_, rect) = ui.allocate_space(egui::vec2(width, placed.height));
-    let visual = block_rect(
-        rect,
-        ui.clip_rect(),
-        span,
-        layout,
-        env.split_ratio,
-        env.split_reveal,
-    );
+    let visual = block_rect(rect, ui.clip_rect());
+    let opacity = ui.opacity();
+    ui.multiply_opacity(motion::opacity(ui.ctx(), env.code, key));
     let focusing_reply = key != crate::ui::viewer::DRAFT_KEY && *env.review.draft_focus;
     let crate::ui::review::InlineMeasurement { height, animating } =
         crate::ui::review::paint_inline_block(ui, visual, key, &mut env.review);
-    let resized = (height - visual.height()).abs() >= 1.;
+    ui.set_opacity(opacity);
+    let natural = height + rect.height() - visual.height();
+    let measured = env
+        .code
+        .review_heights
+        .get(&key)
+        .copied()
+        .unwrap_or(placed.height);
+    let resized = (natural - measured).abs() >= 1.;
     if env.code.measuring_jump == Some(key) {
         env.code.measuring_jump = None;
         if resized {
@@ -184,8 +188,10 @@ pub(super) fn paint_block_strip(
         if focusing_reply && !*env.review.draft_focus {
             *env.review.draft_scroll = true;
         }
-        let inset = rect.height() - visual.height();
-        env.code.review_heights.insert(key, height + inset);
+        if crate::ui::context::is_note(key) {
+            motion::resize(ui.ctx(), env.code, key, placed.height);
+        }
+        env.code.review_heights.insert(key, natural);
         if animating {
             // Intermediate heights change every frame. Reuse the measurement
             // on the next tick instead of laying out the whole diff twice.
@@ -196,29 +202,12 @@ pub(super) fn paint_block_strip(
     }
 }
 
-fn block_rect(
-    row: egui::Rect,
-    viewport: egui::Rect,
-    span: crate::ui::viewer::BlockSpan,
-    layout: crate::diff::DiffLayout,
-    ratio: f32,
-    reveal: f32,
-) -> egui::Rect {
-    // Code can be wider than the scroll area. Keep annotations in the visible
-    // columns while letting their full height scroll vertically with the row.
-    let full = egui::Rect::from_x_y_ranges(viewport.x_range(), row.y_range());
-    let crate::ui::viewer::BlockSpan::Pane(side) = span else {
-        return inset_block(full);
-    };
-    if layout != crate::diff::DiffLayout::Split {
-        return inset_block(full);
-    }
-    let (x, width) = block_column_at(full.width(), ratio, reveal, side);
-    let column = egui::Rect::from_min_size(
-        egui::pos2(full.left() + x, full.top()),
-        egui::vec2(width, full.height()),
-    );
-    inset_block(column)
+fn block_rect(row: egui::Rect, viewport: egui::Rect) -> egui::Rect {
+    // Only the code scrolls sideways. Discussions span the visible editor.
+    inset_block(egui::Rect::from_x_y_ranges(
+        viewport.x_range(),
+        row.y_range(),
+    ))
 }
 
 fn inset_block(rect: egui::Rect) -> egui::Rect {
@@ -226,21 +215,6 @@ fn inset_block(rect: egui::Rect) -> egui::Rect {
         return rect;
     }
     rect.shrink2(egui::vec2(2.0, 2.0))
-}
-
-/// Left edge and width of one pane inside a resting split row of `full` pixels.
-#[cfg(test)]
-pub(super) fn block_column(full: f32, ratio: f32, side: u8) -> (f32, f32) {
-    block_column_at(full, ratio, 1.0, side)
-}
-
-fn block_column_at(full: f32, ratio: f32, reveal: f32, side: u8) -> (f32, f32) {
-    let columns = split_columns(full, ratio, reveal);
-    if side == 0 {
-        (0.0, columns.left)
-    } else {
-        (columns.left + columns.gap, columns.right)
-    }
 }
 
 pub(super) fn horizontal_scroll(plan: super::wrap::WrapPlan) -> HorizontalScroll {
@@ -698,36 +672,14 @@ pub(super) fn review_line_band(row: egui::Rect, text_x: f32) -> egui::Rect {
 }
 
 #[test]
-fn long_lines_keep_review_blocks_in_the_visible_pane_while_scrolling() {
-    use crate::diff::DiffLayout;
-    use crate::ui::viewer::BlockSpan;
+fn long_lines_keep_review_blocks_at_full_viewport_width_while_scrolling() {
     use egui::Rect;
     let viewport = Rect::from_x_y_ranges(56.0..=1870.0, 0.0..=600.0);
     for offset in [0.0, 1030.0, 4186.0] {
         let row = Rect::from_x_y_ranges((56.0 - offset)..=(6056.0 - offset), -60.0..=120.0);
-        let unified = block_rect(
-            row,
-            viewport,
-            BlockSpan::Full,
-            DiffLayout::Unified,
-            0.5,
-            1.0,
+        assert_eq!(
+            block_rect(row, viewport),
+            Rect::from_x_y_ranges(58.0..=1868.0, -58.0..=118.0)
         );
-        assert_eq!(unified, Rect::from_x_y_ranges(58.0..=1868.0, -58.0..=118.0));
-        let split = |side| {
-            block_rect(
-                row,
-                viewport,
-                BlockSpan::Pane(side),
-                DiffLayout::Split,
-                0.35,
-                1.0,
-            )
-        };
-        let (left, right) = (split(0), split(1));
-        assert_eq!(left.left(), unified.left());
-        assert!((right.right() - unified.right()).abs() < 0.01);
-        assert!(left.right() < right.left());
-        assert!((left.right() - (viewport.left() + viewport.width() * 0.35)).abs() < 15.0);
     }
 }

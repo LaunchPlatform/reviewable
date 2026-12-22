@@ -36,7 +36,7 @@ pub(in crate::ui) struct HoverHit {
     pub offer: crate::ui::hover_toolbar::ToolbarOffer,
     pub column: Option<u32>,
     pub role: NameRole,
-    pub explain: Option<crate::ui::explain::ExplainPane>,
+    pub context_pane: Option<crate::ui::context::panel::ContextPane>,
 }
 
 fn same_hover(hover: &crate::ui::Hover, hit: &HoverHit) -> bool {
@@ -104,7 +104,7 @@ pub(in crate::ui) fn settle_hover(
             hover.start = hit.start;
             hover.end = hit.end;
             hover.side = hit.side;
-            hover.explain = hit.explain;
+            hover.context_pane = hit.context_pane;
             hover.offer = hit.offer;
             hover.column = hit.column;
             hover.role = hit.role;
@@ -124,7 +124,7 @@ pub(in crate::ui) fn settle_hover(
             offer: hit.offer,
             column: hit.column,
             role: hit.role,
-            explain: hit.explain,
+            context_pane: hit.context_pane,
         });
     }
     if matches!(scroll, ScrollActivity::Scrolled) {

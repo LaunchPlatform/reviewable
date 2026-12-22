@@ -1234,7 +1234,7 @@ mod tests {
     #[test]
     fn active_tab_bottom_opens_onto_the_page() {
         let ctx = egui::Context::default();
-        let tabs = vec!["explain.rs diff".to_owned(), "notes.rs diff".to_owned()];
+        let tabs = vec!["context.rs diff".to_owned(), "notes.rs diff".to_owned()];
         let props = super::TabBarProps {
             entries: &[],
             tabs: &tabs,

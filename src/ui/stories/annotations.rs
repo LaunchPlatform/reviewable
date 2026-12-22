@@ -14,7 +14,7 @@ use crate::ui::review::thread::{
     icon_label, primary, red,
 };
 
-const MODELS: [&str; 3] = ["Claude Sonnet 4", "GPT-5", "Gemini 2.5 Pro"];
+use crate::ui::context::MODELS;
 const GROUP: &str = "Code annotations";
 
 pub(super) fn stories() -> Vec<Story> {
@@ -606,22 +606,15 @@ impl Example {
 }
 
 impl Conversation {
-    fn agent_input(&mut self, ui: &mut Ui, hint: &str, submit: &str) -> (egui::Response, bool) {
-        composer(ui, &mut self.draft, InputMode::New(hint), |ui, ready| {
-            egui::ComboBox::from_id_salt("reply-model")
-                .selected_text(self.model)
-                .width(136.0)
-                .show_ui(ui, |ui| {
-                    for model in MODELS {
-                        ui.selectable_value(&mut self.model, model, model);
-                    }
-                })
-                .response
-                .on_hover_text("Agent model");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                primary(ui, "paper-plane-tilt", submit, ready)
-            })
-            .inner
+    fn agent_input(&mut self, ui: &mut Ui, hint: &str) -> (egui::Response, bool) {
+        composer(ui, &mut self.draft, InputMode::Agent(hint), |ui, ready| {
+            let mut selected = MODELS
+                .iter()
+                .position(|name| *name == self.model)
+                .unwrap_or_default();
+            let send = crate::ui::context::actions(ui, &mut selected, ready);
+            self.model = MODELS[selected];
+            send
         })
     }
 
@@ -645,7 +638,7 @@ impl Conversation {
         if self.mode != Mode::Editing {
             return;
         }
-        let (edit, send) = self.agent_input(ui, "Ask a follow-up about this code…", "Submit");
+        let (edit, send) = self.agent_input(ui, "Ask a follow-up about this code…");
         if previous != Mode::Editing {
             edit.request_focus();
             edit.scroll_to_me(None);

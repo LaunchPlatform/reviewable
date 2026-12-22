@@ -582,7 +582,7 @@ impl crate::ui::ReviewApp {
     }
 
     /// True while optional Zen Fullscreen is active (native monitor fullscreen hiding the top
-    /// bar, the left sidebar, file tabs, and history buttons). The explain
+    /// bar, the left sidebar, file tabs, and history buttons). The context
     /// column keeps its open, collapsed, or expanded width.
     pub(super) fn is_zen_fullscreen(&self) -> bool {
         self.session.is_some()
@@ -1252,7 +1252,7 @@ impl crate::ui::ReviewApp {
 
     /// Paints a compact floating exit pill at the lower-right of the code column while
     /// Zen Fullscreen is active. Sticky scope headers occupy the top of that column, and
-    /// the explain column owns the right side, including its hide and expand buttons.
+    /// the context column owns the right side, including its hide and expand buttons.
     pub(super) fn paint_zen_fullscreen_chip(
         &self,
         ui: &mut egui::Ui,
@@ -3583,13 +3583,13 @@ mod tests {
     #[test]
     fn zen_fullscreen_hides_top_bar_and_sidebars_while_preserving_panel_state() {
         let mut app = test_app();
-        app.explain_ui.open = true;
+        app.context_ui.open = true;
         app.sidebar_width = 290.0;
-        app.explain_width = 370.0;
+        app.context_width = 370.0;
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
 
-        // Normal Zen frame paints top bar, left sidebar, and right Explain handle.
+        // Normal Zen frame paints top bar, left sidebar, and right Context handle.
         let input = egui::RawInput {
             screen_rect: Some(screen),
             time: Some(1.0),
@@ -3602,11 +3602,11 @@ mod tests {
             "left sidebar visible before fullscreen"
         );
         assert!(
-            app.explain_handle_x.is_some(),
-            "right Explain sidebar visible before fullscreen"
+            app.context_handle_x.is_some(),
+            "right Context sidebar visible before fullscreen"
         );
 
-        // Enter Zen Fullscreen: top bar and left sidebar hide. Explain stays at its width.
+        // Enter Zen Fullscreen: top bar and left sidebar hide. Context stays at its width.
         app.toggle_zen_fullscreen();
         assert!(app.is_zen_fullscreen());
         let mut output = ctx.run_ui(input.clone(), |ui| app.paint_ui(ui));
@@ -3617,16 +3617,16 @@ mod tests {
             "left sidebar hidden in Zen Fullscreen: {}",
             app.left_handle_x
         );
-        let explain_x = app
-            .explain_handle_x
-            .expect("Explain column stays visible in Zen Fullscreen");
+        let context_x = app
+            .context_handle_x
+            .expect("Context column stays visible in Zen Fullscreen");
         assert!(
-            (explain_x - (1280.0 - 370.0)).abs() < 2.0,
-            "Explain keeps its width, divider at {explain_x}"
+            (context_x - (1280.0 - 370.0)).abs() < 2.0,
+            "Context keeps its width, divider at {context_x}"
         );
         assert!(
-            full_text.iter().any(|text| text == "Explain"),
-            "Explain column is painted in Zen Fullscreen, got {full_text:?}"
+            full_text.iter().any(|text| text == "Context"),
+            "Context column is painted in Zen Fullscreen, got {full_text:?}"
         );
         // The exit pill is hidden on its sizing pass. The next frame places it.
         let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
@@ -3637,15 +3637,15 @@ mod tests {
             .find(|(text, _)| text == "Zen Fullscreen · F")
             .map(|(_, rect)| *rect)
             .expect("Zen Fullscreen exit pill is painted");
-        let explain_label = rects
+        let context_label = rects
             .iter()
-            .find(|(text, _)| text == "Explain")
+            .find(|(text, _)| text == "Context")
             .map(|(_, rect)| *rect)
-            .expect("Explain title is painted");
-        assert_exit_pill_sits_in_the_code_corner(chip, explain_label, explain_x, screen);
-        assert!(app.explain_ui.open, "Explain open state preserved");
+            .expect("Context title is painted");
+        assert_exit_pill_sits_in_the_code_corner(chip, context_label, context_x, screen);
+        assert!(app.context_ui.open, "Context open state preserved");
         assert!((app.sidebar_width - 290.0).abs() < f32::EPSILON);
-        assert!((app.explain_width - 370.0).abs() < f32::EPSILON);
+        assert!((app.context_width - 370.0).abs() < f32::EPSILON);
 
         // Clicking the pill exits. The next frame restores the three columns.
         let mut output = ctx.run_ui(pointer_click(screen, 2.0, chip.center()), |ui| {
@@ -3664,21 +3664,21 @@ mod tests {
         let mut output = ctx.run_ui(restored, |ui| app.paint_ui(ui));
         output.textures_delta.clear();
         assert!(app.left_handle_x > 100.0);
-        assert!(app.explain_handle_x.is_some());
+        assert!(app.context_handle_x.is_some());
     }
 
     fn assert_exit_pill_sits_in_the_code_corner(
         chip: egui::Rect,
-        explain_label: egui::Rect,
-        explain_x: f32,
+        context_label: egui::Rect,
+        context_x: f32,
         screen: egui::Rect,
     ) {
         assert!(
-            chip.right() < explain_x - 4.0,
-            "exit pill {chip:?} covers the explain column, which starts at {explain_x}"
+            chip.right() < context_x - 4.0,
+            "exit pill {chip:?} covers the context column, which starts at {context_x}"
         );
         assert!(
-            chip.left() > explain_x * 0.5,
+            chip.left() > context_x * 0.5,
             "exit pill should sit on the right of the code column, got {chip:?}"
         );
         assert!(
@@ -3686,12 +3686,12 @@ mod tests {
             "exit pill should sit at the bottom of the code column, got {chip:?}"
         );
         assert!(
-            explain_label.left() + 1.0 > explain_x,
-            "Explain title {explain_label:?} should stay in the column past {explain_x}"
+            context_label.left() + 1.0 > context_x,
+            "Context title {context_label:?} should stay in the column past {context_x}"
         );
         assert!(
-            !chip.intersects(explain_label),
-            "exit pill {chip:?} overlaps the Explain title {explain_label:?}"
+            !chip.intersects(context_label),
+            "exit pill {chip:?} overlaps the Context title {context_label:?}"
         );
     }
 
@@ -3801,8 +3801,8 @@ mod tests {
             "Zen Fullscreen should keep the diff rows, got {full:?}"
         );
         assert!(
-            full.iter().any(|text| text == "Explain"),
-            "Zen Fullscreen should keep the explain column, got {full:?}"
+            full.iter().any(|text| text == "Context"),
+            "Zen Fullscreen should keep the context column, got {full:?}"
         );
         let full_viewport = app.code.viewport.expect("Zen Fullscreen paints the code");
         assert!(
@@ -3967,7 +3967,7 @@ mod tests {
     #[test]
     fn exiting_os_fullscreen_externally_exits_zen_fullscreen_and_restores_chrome() {
         let mut app = test_app();
-        app.explain_ui.open = true;
+        app.context_ui.open = true;
         let ctx = egui::Context::default();
 
         // Enter Zen Fullscreen and observe OS fullscreen confirmation.
@@ -5088,11 +5088,58 @@ mod tests {
     }
 
     #[test]
+    fn split_line_composer_uses_the_full_viewport_and_owns_the_center() {
+        let ctx = egui::Context::default();
+        let mut app = split_test_app();
+        let _ = paint_split_frame(&ctx, &mut app, 1.0, Vec::new());
+        crate::ui::context::deleted(&ctx, 2, 2);
+        let _ = paint_split_frame(&ctx, &mut app, 1.1, Vec::new());
+        let output = paint_split_frame(&ctx, &mut app, 1.2, Vec::new());
+        let track = app.code.split_track.unwrap();
+        let submit = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("Submit") => Some(t.pos),
+                _ => None,
+            })
+            .expect("visible deleted-line composer");
+        assert!(
+            submit.x > track.right() - 135.,
+            "Submit is confined to the original pane"
+        );
+        let center = egui::pos2(track.center().x, submit.y);
+        let out = paint_split_frame(&ctx, &mut app, 1.3, vec![egui::Event::PointerMoved(center)]);
+        assert_ne!(
+            out.platform_output.cursor_icon,
+            egui::CursorIcon::ResizeHorizontal
+        );
+    }
+
+    #[test]
+    fn split_divider_starts_below_the_whole_file_composer() {
+        let ctx = egui::Context::default();
+        let mut app = split_test_app();
+        let _ = paint_split_frame(&ctx, &mut app, 1.0, Vec::new());
+        let initial = app.code.split_dividers[0];
+        crate::ui::context::whole(&ctx);
+        let _ = paint_split_frame(&ctx, &mut app, 1.1, Vec::new());
+        let _ = paint_split_frame(&ctx, &mut app, 1.2, Vec::new());
+        assert_eq!(app.code.agent_blocks.len(), 1);
+        let divider = app.code.split_dividers[0];
+        assert!(
+            divider.top() > initial.top() + 80.,
+            "divider intercepts the file draft"
+        );
+        assert!((divider.bottom() - initial.bottom()).abs() < 1.);
+    }
+
+    #[test]
     fn split_divider_shows_resize_cursor_and_drags_without_selecting_text() {
         let ctx = egui::Context::default();
         let mut app = split_test_app();
         let _ = paint_split_frame(&ctx, &mut app, 1.0, Vec::new());
-        let divider = app.code.split_divider.expect("split divider measured");
+        let divider = app.code.split_dividers[0];
         let track = app.code.split_track.expect("split track measured");
         assert!(
             divider.width() >= 10.0,

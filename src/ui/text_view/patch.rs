@@ -8,7 +8,7 @@ use super::{
 use crate::symbols::SymbolIndex;
 use crate::ui::{
     CursorInfo,
-    explain::{self, ExplainEvent, ExplainPane},
+    context::panel::{self, ContextEvent, ContextPane},
 };
 use crate::ui::{FileHighlights, ScrollPolicy, ScrollRequest, worker::Worker};
 use std::sync::{
@@ -25,14 +25,14 @@ pub(super) struct Reviewed {
 }
 
 struct Jump {
-    pane: ExplainPane,
+    pane: ContextPane,
     line: u32,
     span: Option<(usize, usize)>,
 }
 
 impl Jump {
     #[cfg(test)]
-    fn definition(pane: ExplainPane, line: u32) -> Self {
+    fn definition(pane: ContextPane, line: u32) -> Self {
         Self {
             pane,
             line,
@@ -60,9 +60,9 @@ pub(in crate::ui) enum ReviewAccess {
 pub(in crate::ui) struct PatchState {
     pub(in crate::ui) initial_comment: Option<String>,
     pub(in crate::ui) initial_line: Option<(u32, Option<(usize, usize)>)>,
-    pub(in crate::ui) initial_pane: Option<ExplainPane>,
+    pub(in crate::ui) initial_pane: Option<ContextPane>,
     pub(in crate::ui) dependency_tab: Option<Box<crate::shell::ViewSnapshot>>,
-    pub(in crate::ui) definition_tab: Option<(ExplainPane, crate::shell::PullFile)>,
+    pub(in crate::ui) definition_tab: Option<(ContextPane, crate::shell::PullFile)>,
     chrome: CenterChrome,
     pub(in crate::ui) project: Option<Arc<SymbolIndex>>,
     pub(in crate::ui) phase: Option<crate::ui::type_hover::Phase>,
@@ -92,7 +92,7 @@ pub(in crate::ui) struct PatchState {
     paint_jobs: [Option<Worker<Option<Arc<crate::highlight::Highlighted>>>>; 2],
     scope_job: Option<Worker<crate::scope_headers::SideScopes>>,
     reviewed: Reviewed,
-    panes: explain::ExplainPanes,
+    panes: panel::ContextPanes,
     interactions: inspection::Interactions,
     jump: Option<Jump>,
     pulse: Option<crate::ui::NavLinePulse>,
@@ -279,6 +279,7 @@ impl PatchState {
         );
         book.set_delivery(self.access);
         let marks = self.interactions.marks(&self.reviewed);
+        let hover = self.interactions.hover.as_ref();
         let washes = crate::ui::app::pin_washes(&self.interactions.pins, path, |pane| {
             Some(self.reviewed.source(pane, path))
         });
@@ -303,7 +304,7 @@ impl PatchState {
                 cmds: &mut cmds,
                 tab_id: *id,
                 occurrence: self.interactions.occurrence.as_deref(),
-                mark_pane: self.interactions.hover.as_ref().and_then(|h| h.explain),
+                mark_pane: hover.and_then(|h| h.context_pane),
                 symbol_marks: &marks,
                 pin_washes: &washes,
                 pins: &self.interactions.pins,
@@ -533,7 +534,7 @@ impl PatchState {
             && line > 0
         {
             self.jump = Some(Jump {
-                pane: self.initial_pane.take().unwrap_or(ExplainPane::Current),
+                pane: self.initial_pane.take().unwrap_or(ContextPane::Current),
                 line,
                 span,
             });
@@ -544,10 +545,10 @@ impl PatchState {
         if let Some(hit) = hit
             && self.job.is_none()
         {
-            let pane = hit.explain.unwrap_or(ExplainPane::Current);
+            let pane = hit.context_pane.unwrap_or(ContextPane::Current);
             let (symbols, file) = match pane {
-                ExplainPane::Current => (self.reviewed.current.as_ref(), path),
-                ExplainPane::Before => (&self.reviewed.before, self.reviewed.old_path.as_str()),
+                ContextPane::Current => (self.reviewed.current.as_ref(), path),
+                ContextPane::Before => (&self.reviewed.before, self.reviewed.old_path.as_str()),
             };
             let info =
                 CursorInfo::resolve(symbols, &hit.name, file, hit.line, hit.column, hit.role);
@@ -563,14 +564,16 @@ impl PatchState {
                 );
                 ui.ctx().request_repaint();
             }
-            explain::place_explain_click(&mut self.panes, pane, info);
+            if hit.jump || hit.new_tab || ui.input(|i| i.pointer.primary_clicked()) {
+                panel::place_context_click(&mut self.panes, pane, info);
+            }
         }
     }
 
     // Full-context unified rows map directly to head lines, even in split mode.
     pub(in crate::ui) fn initial_hunk(&self, center: &Center) -> Option<usize> {
         let (line, _) = self.initial_line?;
-        if self.initial_pane != Some(ExplainPane::Current) {
+        if self.initial_pane != Some(ContextPane::Current) {
             return None;
         }
         let Center::Diff { cache, .. } = center else {
@@ -657,7 +660,7 @@ impl PatchState {
         cache: &crate::ui::DiffCache,
     ) -> Option<ScrollRequest> {
         let Jump { pane, line, span } = self.jump.take()?;
-        let side = Some(u8::from(pane == ExplainPane::Current));
+        let side = Some(u8::from(pane == ContextPane::Current));
         let find = |mode| super::diff_row_for_side_line(parsed, &cache.unified, line, mode, side);
         if self.mode() == DiffMode::Unified && find(DiffMode::Unified).is_none() {
             // Only a removed definition should reverse a closing pane.
@@ -692,17 +695,17 @@ impl PatchState {
         Some(ScrollRequest::range(row, row, ScrollPolicy::Center))
     }
 
-    pub(in crate::ui) fn explain(
+    pub(in crate::ui) fn show_context(
         &mut self,
         ui: &mut egui::Ui,
         center: &Center,
-        state: &mut explain::ExplainUiState,
+        state: &mut panel::ContextUiState,
     ) {
         let Center::Diff { path, parsed, .. } = center else {
             return;
         };
-        let props = explain::ExplainProps {
-            repo: Some(explain::ExplainRepo {
+        let props = panel::ContextProps {
+            repo: Some(panel::ContextRepo {
                 panes: &self.panes,
                 index: &self.reviewed.current,
                 index_ready: self.job.is_none(),
@@ -712,7 +715,7 @@ impl PatchState {
             }),
             editor_symbol: self.interactions.editor_symbol.as_deref(),
         };
-        let report = explain::show(ui, *state, &props);
+        let report = panel::show(ui, *state, &props);
         self.interactions.occurrence = report
             .node_hover
             .as_deref()
@@ -724,7 +727,7 @@ impl PatchState {
                 continue;
             }
             if !state.on_event(&event)
-                && let ExplainEvent::OpenSymbol {
+                && let ContextEvent::OpenSymbol {
                     pane,
                     line,
                     address,
@@ -732,11 +735,11 @@ impl PatchState {
                 } = event
             {
                 let index = match pane {
-                    ExplainPane::Before => &self.reviewed.before,
-                    ExplainPane::Current => &self.reviewed.current,
+                    ContextPane::Before => &self.reviewed.before,
+                    ContextPane::Current => &self.reviewed.current,
                 };
                 if let Some(symbol) = index.symbol_by_address(&address) {
-                    explain::activate_explain_link(
+                    panel::activate_context_link(
                         &mut state.expanded,
                         &mut self.panes,
                         pane,
@@ -772,7 +775,7 @@ impl PatchState {
             self.document = Some(id);
             self.colors = None;
             self.reviewed = Reviewed::default();
-            self.panes = explain::ExplainPanes::default();
+            self.panes = panel::ContextPanes::default();
             self.code.type_hover = None;
             self.interactions = inspection::Interactions::default();
             self.jump = None;
@@ -828,10 +831,10 @@ impl PatchState {
             old_side: None,
         };
         for (old, slot) in [
-            (ExplainPane::Current, &mut colors.new_side),
-            (ExplainPane::Before, &mut colors.old_side),
+            (ContextPane::Current, &mut colors.new_side),
+            (ContextPane::Before, &mut colors.old_side),
         ] {
-            if old == ExplainPane::Before
+            if old == ContextPane::Before
                 && input
                     .parsed
                     .sources
@@ -853,14 +856,14 @@ impl PatchState {
             }
             let side = input.clone();
             let unified = self.mode() == DiffMode::Unified;
-            let index = usize::from(old == ExplainPane::Before);
+            let index = usize::from(old == ContextPane::Before);
             let (view, publisher) = crate::highlight::Viewport::pair(ctx.clone());
             self.viewports[index] = Some(view);
             self.paint_jobs[index] =
                 Worker::queued(Priority::Visible, ctx.clone(), move |cancel| {
                     if let Some(blob) = side.blob(old) {
-                        let head = if unified && old == ExplainPane::Before {
-                            side.blob(ExplainPane::Current)
+                        let head = if unified && old == ContextPane::Before {
+                            side.blob(ContextPane::Current)
                         } else {
                             None
                         };
@@ -927,16 +930,16 @@ struct Input {
 }
 
 impl Input {
-    fn blob(&self, old: ExplainPane) -> Option<&crate::highlight::Blob> {
+    fn blob(&self, old: ContextPane) -> Option<&crate::highlight::Blob> {
         let sources = self.parsed.sources.as_ref()?;
-        if old == ExplainPane::Before {
+        if old == ContextPane::Before {
             sources.old.as_deref()
         } else {
             sources.new.as_deref()
         }
     }
-    fn path(&self, old: ExplainPane) -> &str {
-        if old == ExplainPane::Before {
+    fn path(&self, old: ContextPane) -> &str {
+        if old == ContextPane::Before {
             &self.old_path
         } else {
             &self.path
@@ -947,7 +950,7 @@ impl Input {
     // Missing lines may close a scope or string, so never join across a gap.
     fn fragments(
         &self,
-        old: ExplainPane,
+        old: ContextPane,
         cancel: &AtomicBool,
     ) -> Vec<(u32, Arc<crate::highlight::Blob>)> {
         let mut chunks: Vec<(u32, String)> = Vec::new();
@@ -956,7 +959,7 @@ impl Input {
             if cancel.load(Ordering::Relaxed) {
                 return Vec::new();
             }
-            if let Some(n) = if old == ExplainPane::Before {
+            if let Some(n) = if old == ContextPane::Before {
                 line.old_no
             } else {
                 line.new_no
@@ -986,7 +989,7 @@ impl Input {
     }
     fn paint(
         &self,
-        old: ExplainPane,
+        old: ContextPane,
         cancel: &AtomicBool,
     ) -> Option<Arc<crate::highlight::Highlighted>> {
         let path = self.path(old);
@@ -1029,8 +1032,8 @@ impl Input {
             scopes
         };
         crate::scope_headers::SideScopes {
-            new: side(ExplainPane::Current),
-            old: side(ExplainPane::Before),
+            new: side(ContextPane::Current),
+            old: side(ContextPane::Before),
             ..Default::default()
         }
     }
@@ -1039,7 +1042,7 @@ impl Input {
         let _timer = crate::timing::Stage::worker("file-index");
         let side = |old| {
             let path = self.path(old);
-            let oid = if old == ExplainPane::Before {
+            let oid = if old == ContextPane::Before {
                 &self.base
             } else {
                 &self.head
@@ -1057,8 +1060,8 @@ impl Input {
             SymbolIndex::default()
         };
         Reviewed {
-            current: Arc::new(side(ExplainPane::Current)),
-            before: side(ExplainPane::Before),
+            current: Arc::new(side(ContextPane::Current)),
+            before: side(ContextPane::Before),
             old_path: self.old_path.clone(),
             ..Default::default()
         }
@@ -1086,8 +1089,8 @@ fn review_document(
     (
         FileHighlights {
             path,
-            new_side: input.paint(ExplainPane::Current, cancel),
-            old_side: input.paint(ExplainPane::Before, cancel),
+            new_side: input.paint(ContextPane::Current, cancel),
+            old_side: input.paint(ContextPane::Before, cancel),
         },
         reviewed,
     )
@@ -1117,7 +1120,7 @@ fn remote_patch_colors_use_original_numbers_on_both_sides() {
 }
 
 #[test]
-fn pr_explain_inspects_both_sides_of_a_renamed_file() {
+fn pr_context_inspects_both_sides_of_a_renamed_file() {
     let ctx = egui::Context::default();
     let parsed = crate::diff::parse_unified("@@ -1 +1 @@\n-fn earlier() {}\n+fn later() {}");
     let (colors, reviewed) = review_document(
@@ -1170,9 +1173,25 @@ fn pr_explain_inspects_both_sides_of_a_renamed_file() {
             .unwrap();
         let pos = row.origin + egui::vec2(36., 6.);
         frame(&mut viewer, vec![egui::Event::PointerMoved(pos)]);
+        if side == 0 {
+            assert!(viewer.panes.before.is_none());
+        } else {
+            assert!(viewer.panes.current.is_none());
+        }
+        for pressed in [true, false] {
+            frame(
+                &mut viewer,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
     }
     viewer.split = false;
-    viewer.jump = Some(Jump::definition(ExplainPane::Before, 1));
+    viewer.jump = Some(Jump::definition(ContextPane::Before, 1));
     frame(&mut viewer, vec![]);
     assert!(viewer.split, "a deleted line requires the before pane");
     let before = viewer.panes.before.as_ref().unwrap().best.as_ref().unwrap();
@@ -1193,11 +1212,11 @@ fn pr_explain_inspects_both_sides_of_a_renamed_file() {
         column: Some(4),
         new_tab: true,
         role: crate::symbols::NameRole::Value,
-        explain: Some(ExplainPane::Before),
+        context_pane: Some(ContextPane::Before),
     });
     frame(&mut viewer, vec![]);
     let (pane, file) = viewer.definition_tab.take().unwrap();
-    assert_eq!(pane, ExplainPane::Before);
+    assert_eq!(pane, ContextPane::Before);
     assert_eq!((file.path.as_str(), file.line), ("original.rs", 1));
     assert!(viewer.destination.is_none() && viewer.jump.is_none());
 }
@@ -1239,10 +1258,10 @@ fn hover_frame(
 #[test]
 fn pr_definition_jump_flashes_only_the_definition_with_a_hunk_selected() {
     for (pane, line, split) in [
-        (ExplainPane::Current, 2, false),
-        (ExplainPane::Before, 1, false),
-        (ExplainPane::Current, 2, true),
-        (ExplainPane::Before, 1, true),
+        (ContextPane::Current, 2, false),
+        (ContextPane::Before, 1, false),
+        (ContextPane::Current, 2, true),
+        (ContextPane::Before, 1, true),
     ] {
         let ctx = egui::Context::default();
         let parsed = crate::diff::parse_unified(
@@ -1268,7 +1287,7 @@ fn pr_definition_jump_flashes_only_the_definition_with_a_hunk_selected() {
                 (rect.stroke.color == egui::Color32::from_rgb(132, 208, 255)).then_some(rect.rect)
             })
             .collect();
-        let expected_side = u8::from(split && pane == ExplainPane::Current);
+        let expected_side = u8::from(split && pane == ContextPane::Current);
         let expected_line = if split { line } else { 2 };
         let definition = viewer
             .code
@@ -1466,7 +1485,7 @@ fn pr_hover_offers_call_paths_references_and_definition() {
         .jump
         .as_ref()
         .expect("jump from helper(1) to fn helper");
-    assert_eq!((jump.pane, jump.line), (ExplainPane::Current, 1));
+    assert_eq!((jump.pane, jump.line), (ContextPane::Current, 1));
     frame(&mut viewer, away());
     click(&mut viewer, value, egui::PointerButton::Secondary);
     let menu = frame(&mut viewer, vec![]);
@@ -1481,15 +1500,15 @@ fn pr_reference_selects_the_exact_occurrence_in_the_before_pane() {
         document: Some(center.id()),
         ..Default::default()
     };
-    let event = ExplainEvent::OpenReference {
-        pane: ExplainPane::Before,
+    let event = ContextEvent::OpenReference {
+        pane: ContextPane::Before,
         path: "lib.rs".into(),
         line: 1,
         name: "go".into(),
         start: 15,
         end: 17,
     };
-    assert!(viewer.follow_link(&event, &mut explain::ExplainUiState::default(), "lib.rs"));
+    assert!(viewer.follow_link(&event, &mut panel::ContextUiState::default(), "lib.rs"));
     egui::Context::default()
         .run_ui(egui::RawInput::default(), |ui| {
             viewer.show(ui, &center, None, None, ("abc", "def"), &|_| None);
@@ -1589,15 +1608,15 @@ fn review_file_preserves_split_preference_and_routes_external_references() {
     };
     viewer.file_mode();
     assert_eq!(viewer.mode(), DiffMode::Unified);
-    let event = ExplainEvent::OpenReference {
-        pane: ExplainPane::Current,
+    let event = ContextEvent::OpenReference {
+        pane: ContextPane::Current,
         path: "other.rs".into(),
         line: 7,
         name: "test".into(),
         start: 3,
         end: 7,
     };
-    assert!(viewer.follow_link(&event, &mut explain::ExplainUiState::default(), "main.rs"));
+    assert!(viewer.follow_link(&event, &mut panel::ContextUiState::default(), "main.rs"));
     assert_eq!(viewer.destination.as_ref().unwrap().path, "other.rs");
     viewer.diff_mode();
     assert_eq!(viewer.mode(), DiffMode::Split);

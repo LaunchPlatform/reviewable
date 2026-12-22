@@ -12,7 +12,7 @@ Makes code review so enjoyable, you'll beg for more.
 - **Call path to here.** A diagram of how the code reached this function, from the names in the tree.
 - **Jump to the call.** Click a path and land on the line that called it.
 - **Zen mode.** Vim-like keys and a nav map. H, J, K, and L move through the changes.
-- **Zen fullscreen.** F fills the screen and keeps the explain column. Tab opens the two panes, and they stay until you switch back.
+- **Zen fullscreen.** F fills the screen and keeps the Context column. Tab opens the two panes, and they stay until you switch back.
 - **Back and forward.** Each tab keeps its own history.
 - **Highlight a name.** Hover lights one binding. Pin a color and it stays on that symbol while you scroll.
 - **Minimap.** On a long file the change is a small mark. Click it to jump there.
@@ -24,7 +24,7 @@ Makes code review so enjoyable, you'll beg for more.
 
 Select a PR or expand its commits, then choose a changed file. Before fetching review content, Reviewable asks whether to review once or trust the PR author for this repository on GitHub. Revoke access in **Settings → Trusted PR authors**. This choice leaves local project trust unchanged.
 
-Opening a changed file loads the full source at the reviewed revisions. **Unified** shows the complete review file with additions in green and deletion markers. Click a marker such as `-5` to see deleted lines. Drag the grip on the left edge to move the popup up or down. Release it to snap to the nearest line. Drag the top or bottom edge to resize it. Set the opening height in **Settings → Code → Deleted lines popup height** (1–100 lines, default 13). Short deletions fit their contents. Reopening restores the original position and configured height. **Split** shows both versions. Ctrl/Cmd-click or middle-click a file to open it in a new tab. Back and Forward revisit files within a PR, commit or range. Hover over a symbol to see its definition in **Explain** or choose **Call path to here**, **References**, or **Definition**. **Definition** jumps to the symbol when there’s a single target. Right-click a variable to keep its uses highlighted. The reviewed side supports cross-file navigation once its syntax index is ready. The original side supports inspection within the open file.
+Opening a changed file loads the full source at the reviewed revisions. **Unified** shows the complete review file with additions in green and deletion markers. Click a marker such as `-5` to see deleted lines. Drag the grip on the left edge to move the popup up or down. Release it to snap to the nearest line. Drag the top or bottom edge to resize it. Set the opening height in **Settings → Code → Deleted lines popup height** (1–100 lines, default 13). Short deletions fit their contents. Reopening restores the original position and configured height. **Split** shows both versions. Ctrl/Cmd-click or middle-click a file to open it in a new tab. Back and Forward revisit files within a PR, commit or range. Click a symbol to inspect it in an empty **Context** tab. Hover to choose **Call path to here**, **References**, or **Definition**. **Definition** jumps to the symbol when there’s a single target. Right-click a variable to keep its uses highlighted. The reviewed side supports cross-file navigation once its syntax index is ready. The original side supports inspection within the open file.
 
 While a PR tab is active, **Git** shows the PR commits and changed files. Choose a commit or range to review its changes, or click the branch comparison to return to the whole PR. **Files**, **Search**, and Ctrl/Cmd+P use the selected commit, the range’s head, or the PR head. The sidebar shows the PR number and revision. Choose **Working tree** to return to local files. No checkout is performed.
 
@@ -36,7 +36,7 @@ For lines outside the GitHub diff, Reviewable posts a file comment with the sele
 
 The PR list shows your pending comment count. Open **Overview** to read all pending comments and replies. With no pending review, choose **Review** beside **Commits**. Choose **Comment**, **Approve**, or **Request changes**, add a summary if required, then choose **Submit review** to publish. If GitHub declines a submission, the text stays available to edit and retry.
 
-In Zen, selecting lines leaves the code in focus. Press Tab for **Ask AI** (preview only), then Tab for **Review comment**. Press Enter to focus the editor if needed.
+In Zen, selecting lines leaves the code in focus. Press Tab for **Ask AI**, then Tab for **Review comment**. Press Enter to focus the editor if needed.
 
 The diff loads up to 100 threads with up to 100 comments each and displays current line threads. The overview fetches every page of pending comments, including outdated ones. Unsent text stays in memory. Individual commit comparisons, merged PRs and local files are read-only for line reviews.
 
@@ -48,10 +48,20 @@ In Zen, Tab switches between PRs and the selected PR’s commits. J/K move throu
 
 Under **Settings → Pull requests**, you can check the cleanup box by default and separately opt into deleting the matching local branch. Both settings start off. Local cleanup requires a confirmed remote deletion, a merged PR, and an unchanged local branch that is not checked out in any worktree.
 
+## Context and local chat
+
+Use **Call paths** and **References** to revisit inspections. The blue underline follows the visible tab. A green dot marks the conversation that receives inline questions. Select **+** to start another chat, or use **History** to reopen a conversation with its draft.
+
+Use **Ask AI** in the toolbar for a whole file. For a line or range, click or drag the line numbers and choose **Ask AI**. In Unified, open a deletion marker and right-click the deleted text to ask about the original lines. Select a model and press **Submit** or Ctrl/Cmd+Enter. The responses are simulated. Try asking for a diagram or a code example. Send `/fail` to exercise the failure state.
+
+Submitting replaces the editor with the pending answer. If you also typed a review comment, reselect the same range on the same side to resume it. The minimap shows AI annotations in violet and review comments in amber.
+
+Click an underlined model to return to its message. Click a source location in chat to find the code. Dismissing an annotation leaves the message in history. **Restore in code** becomes available when the matching source is open.
+
+Reviewable stores chat text, source locations and inline answers in `context-v1.json` in its local application data directory. This file is plain text. Avoid entering secrets. Only one running instance can save chat history at a time. A second instance keeps chats in memory until it exits.
+
 ## Coming soon
 
-- **Explain code.** Deeper help for a selection. Coming soon.
-- **Ask AI.** The input is available for preview.
 - **GitLab and Amendable.** Support for additional forges is planned.
 
 This build does not call a language model. Call path and go to definition match identifier names. They are not typechecked.

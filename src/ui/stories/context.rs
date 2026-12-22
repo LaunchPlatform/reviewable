@@ -1,17 +1,17 @@
-//! Explain panel stories. The panel's own events update its state; the rest are listed.
+//! Context panel stories. The panel's own events update its state; the rest are listed.
 
 use super::Story;
 use super::StoryState;
 use crate::diff::ParsedDiff;
 use crate::symbols::SymbolIndex;
-use crate::ui::explain::ExplainPane;
-use crate::ui::explain::ExplainPanes;
-use crate::ui::explain::ExplainProps;
-use crate::ui::explain::ExplainRepo;
-use crate::ui::explain::ExplainUiState;
+use crate::ui::context::panel::ContextPane;
+use crate::ui::context::panel::ContextPanes;
+use crate::ui::context::panel::ContextProps;
+use crate::ui::context::panel::ContextRepo;
+use crate::ui::context::panel::ContextUiState;
 use crate::ui::fixtures;
 
-const GROUP: &str = "Explain";
+const GROUP: &str = "Symbol inspection";
 
 const DIFF: &str = "\
 @@ -1,6 +1,9 @@
@@ -34,13 +34,13 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             group: GROUP,
             name: "Empty",
-            make: || Box::new(Fixture::new(ExplainPanes::default(), None)),
+            make: || Box::new(Fixture::new(ContextPanes::default(), None)),
         },
         Story {
             group: GROUP,
             name: "Single",
             make: || {
-                let panes = ExplainPanes {
+                let panes = ContextPanes {
                     current: Some(parse_cursor()),
                     ..Default::default()
                 };
@@ -66,9 +66,9 @@ pub(super) fn stories() -> Vec<Story> {
             name: "With graph",
             make: || {
                 let mut panes = both_sides();
-                crate::ui::explain::place_call_path(
+                crate::ui::context::panel::place_call_path(
                     &mut panes,
-                    ExplainPane::Current,
+                    ContextPane::Current,
                     fixtures::call_path_view(
                         "parse",
                         &[&["main", "run"], &["check", "run"], &["parse_all"]],
@@ -90,11 +90,11 @@ pub(super) fn stories() -> Vec<Story> {
                 cursor.enclosing = Some(fixtures::symbol("compile", "src/driver.rs", 30, 60));
                 let mut path = fixtures::call_path_view("parse", &[&["compile"]]);
                 path.path.definitions = 13;
-                let mut panes = ExplainPanes {
+                let mut panes = ContextPanes {
                     current: Some(cursor),
                     ..Default::default()
                 };
-                crate::ui::explain::place_call_path(&mut panes, ExplainPane::Current, path);
+                crate::ui::context::panel::place_call_path(&mut panes, ContextPane::Current, path);
                 Box::new(Fixture::new(panes, None))
             },
         },
@@ -109,12 +109,12 @@ fn parse_cursor() -> crate::ui::CursorInfo {
 }
 
 /// The current commit's `parse` above, the removed `old_parse` call below.
-fn both_sides() -> ExplainPanes {
+fn both_sides() -> ContextPanes {
     let before = crate::ui::CursorInfo {
         from_file: "src/parser.rs".to_owned(),
         ..fixtures::cursor_named("old_parse")
     };
-    ExplainPanes {
+    ContextPanes {
         current: Some(parse_cursor()),
         before: Some(before),
         ..Default::default()
@@ -122,22 +122,22 @@ fn both_sides() -> ExplainPanes {
 }
 
 struct Fixture {
-    state: ExplainUiState,
-    panes: ExplainPanes,
+    state: ContextUiState,
+    panes: ContextPanes,
     index: SymbolIndex,
     diff: Option<ParsedDiff>,
     last: String,
 }
 
 impl Fixture {
-    fn new(panes: ExplainPanes, diff: Option<&str>) -> Self {
+    fn new(panes: ContextPanes, diff: Option<&str>) -> Self {
         let symbols = vec![
             fixtures::symbol("parse", "src/parser.rs", 1, 4),
             fixtures::symbol("lex", "src/parser.rs", 5, 7),
             fixtures::symbol("render", "src/parser.rs", 8, 10),
         ];
         Self {
-            state: ExplainUiState::default(),
+            state: ContextUiState::default(),
             panes,
             index: fixtures::index(symbols, 42),
             diff: diff.map(crate::diff::parse_unified),
@@ -150,15 +150,15 @@ impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(format!("Last event: {}", self.last));
-            if !self.state.open && ui.button("Show explain").clicked() {
+            if !self.state.open && ui.button("Show context").clicked() {
                 self.state.open = true;
             }
         });
         if !self.state.open {
             return;
         }
-        let props = ExplainProps {
-            repo: Some(ExplainRepo {
+        let props = ContextProps {
+            repo: Some(ContextRepo {
                 panes: &self.panes,
                 index: &self.index,
                 index_ready: true,
@@ -176,11 +176,14 @@ impl StoryState for Fixture {
         let report = ui
             .allocate_ui(egui::vec2(width, height), |ui| {
                 ui.set_min_size(egui::vec2(width, height));
-                crate::ui::explain::show(ui, self.state, &props)
+                crate::ui::context::panel::show(ui, self.state, &props)
             })
             .inner;
         for event in report.events {
-            if !matches!(event, crate::ui::explain::ExplainEvent::StackRatio(_)) {
+            if !matches!(
+                event,
+                crate::ui::context::panel::ContextEvent::StackRatio(_)
+            ) {
                 self.last = format!("{event:?}");
             }
             self.state.on_event(&event);

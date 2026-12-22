@@ -1,6 +1,6 @@
 //! Per-tab views and the Back and Forward stacks.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InternalPage {
     RustSource(u64),
     Cli,
@@ -39,7 +39,7 @@ impl InternalPage {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ViewKind {
     Internal(InternalPage),
     PullDiff(u64),
@@ -50,7 +50,7 @@ pub(crate) enum ViewKind {
     File,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ReferenceSource {
     Commit(String),
     Worktree(String),
@@ -69,13 +69,13 @@ impl ViewKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PullFile {
     pub path: String,
     pub line: u32,
     pub span: Option<(usize, usize)>,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PullVisit {
     pub title: String,
     pub branch: String,
@@ -88,7 +88,7 @@ pub(crate) struct PullVisit {
 }
 
 /// The indexed source and exact occurrence kept by a reference visit.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReferenceTarget {
     pub(crate) source: ReferenceSource,
     /// Path in the indexed tree, which can differ from the tab's display path.
@@ -99,14 +99,15 @@ pub(crate) struct ReferenceTarget {
 
 /// The two trees whose rows a saved diff selection refers to. The original
 /// side is the merge base for three-dot comparisons.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DiffEndpoints {
     pub(crate) before: String,
     pub(crate) review: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub(crate) struct ViewSnapshot {
+    #[serde(skip)]
     pub(crate) source: Option<std::sync::Arc<crate::analysis::hover::Source>>,
     pub(crate) pull: Option<PullVisit>,
     pub(crate) endpoints: Option<DiffEndpoints>,

@@ -3,7 +3,7 @@ use super::viewer::{DRAFT_KEY, LineAttachment, comment_text_rows};
 use crate::shell::{ComposerMode, Delivery, ReviewComment, ReviewDraft};
 use egui::{Frame, Key, Modifiers, Ui};
 
-mod saved;
+pub(super) mod saved;
 pub(super) mod thread;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +18,8 @@ pub(super) enum RangeStatus {
 
 #[derive(Default)]
 pub(super) struct Threads {
+    // An AI question can share a selection with an unsent GitHub review.
+    paused_reviews: Vec<ReviewDraft>,
     pub viewer_handle: Option<String>,
     pub collapsed: std::collections::HashSet<usize>,
     pub reveal: Option<usize>,
@@ -227,6 +229,7 @@ fn range(start: u32, end: u32) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
+    Asked,
     Discard,
     Pending,
     Direct,
@@ -322,11 +325,10 @@ pub(super) fn composer(
     let focused = ui.is_enabled() && ui.memory(|m| m.has_focus(id));
     let key = |mods, key| focused && ui.input_mut(|i| i.consume_key(mods, key));
     let escape = key(Modifiers::NONE, Key::Escape);
-    let submit = if focused && draft.mode == ComposerMode::Review {
-        take_submission(ui)
-    } else {
-        None
-    };
+    let ask_submit = draft.mode == ComposerMode::Ask && key(Modifiers::COMMAND, Key::Enter);
+    let submit = (focused && draft.mode == ComposerMode::Review)
+        .then(|| take_submission(ui))
+        .flatten();
     let tab = key(Modifiers::SHIFT, Key::Tab) || key(Modifiers::NONE, Key::Tab);
     if tab && !reply && !draft.confirming {
         draft.mode = if draft.mode == ComposerMode::Ask {
@@ -350,7 +352,7 @@ pub(super) fn composer(
         ui.memory_mut(|m| m.request_focus(id));
     }
     let hint = if ask {
-        "Ask AI is coming soon…"
+        "Ask about this code…"
     } else if reply {
         "Reply to this thread…"
     } else {
@@ -384,7 +386,9 @@ pub(super) fn composer(
                     return None;
                 }
                 if ask {
-                    ui.weak("Coming soon · Tab to review");
+                    if super::context::ask(ui, draft, ask_submit.then_some(())) {
+                        return Some(Action::Asked);
+                    }
                     return None;
                 }
                 if draft.delivery == Delivery::Unavailable {
@@ -437,7 +441,9 @@ pub(super) fn paint_inline_block(
     );
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     let mut animating = false;
-    if key == DRAFT_KEY {
+    if super::context::is_note(key) {
+        super::context::inline(&mut child, key, state);
+    } else if key == DRAFT_KEY {
         thread::annotation(&mut child, |ui| {
             if let Some(draft) = state
                 .draft
@@ -465,19 +471,37 @@ pub(super) fn paint_inline_block(
     }
 }
 
+impl Threads {
+    fn prepare_editor(&mut self, draft: &mut ReviewDraft) -> RangeStatus {
+        if draft.reply_to.is_none()
+            && !draft.has_text()
+            && let Some(i) = self.paused_reviews.iter().position(|saved| {
+                saved.path == draft.path
+                    && saved.address == draft.address
+                    && saved.lines == draft.lines
+                    && saved.start_line == draft.start_line
+                    && saved.end_line == draft.end_line
+            })
+        {
+            draft.body = self.paused_reviews.swap_remove(i).body;
+        }
+        if self.writes.submitting
+            || draft
+                .reply_to
+                .is_some_and(|i| self.writes.busy.contains(&i))
+        {
+            RangeStatus::Loading
+        } else {
+            self.range_status
+        }
+    }
+}
+
 fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
     let Some(draft) = state.draft.as_mut() else {
         return;
     };
-    let status = if state.threads.writes.submitting
-        || draft
-            .reply_to
-            .is_some_and(|i| state.threads.writes.busy.contains(&i))
-    {
-        RangeStatus::Loading
-    } else {
-        state.threads.range_status
-    };
+    let status = state.threads.prepare_editor(draft);
     let action = composer(ui, draft, state.draft_focus, state.edit_id, status);
     if draft.mode == ComposerMode::Review
         && !draft.confirming
@@ -550,6 +574,13 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
         ));
     }
     match action {
+        Some(Action::Asked) => {
+            if let Some(saved) = state.draft.take().filter(|d| !d.body.is_empty()) {
+                state.threads.paused_reviews.push(saved);
+            }
+            *state.draft_focus = false;
+            *state.draft_scroll = false;
+        }
         Some(Action::Discard) => *state.draft = None,
         Some(Action::Pending) => draft.delivery = Delivery::Queue,
         Some(Action::Direct) => draft.delivery = Delivery::Publish,

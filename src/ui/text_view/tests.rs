@@ -61,7 +61,7 @@ fn value_hit(
         },
         column: None,
         role: crate::symbols::NameRole::Value,
-        explain: None,
+        context_pane: None,
     }
 }
 
@@ -125,7 +125,7 @@ fn pointer_path_across_the_gap_keeps_the_toolbar() {
         },
         column: None,
         role: crate::symbols::NameRole::Value,
-        explain: None,
+        context_pane: None,
     });
     let switched = step_hover(
         opened,
@@ -180,7 +180,7 @@ fn a_scroll_frame_keeps_the_toolbar_until_the_pane_settles() {
         },
         column: None,
         role: crate::symbols::NameRole::Value,
-        explain: None,
+        context_pane: None,
     });
     let kept = super::hover::finish_hover(
         super::hover::settle_hover(
@@ -828,18 +828,6 @@ fn a_three_line_selection_is_full_rows_without_a_gap() {
 }
 
 #[test]
-fn split_block_column_does_not_cross_the_divider() {
-    let full = 500.0;
-    let (left_x, left_w) = super::document::block_column(full, 0.35, 0);
-    let (right_x, right_w) = super::document::block_column(full, 0.35, 1);
-    assert!(left_w > 40.0);
-    assert!(right_w > 40.0);
-    assert!(left_x + left_w <= right_x + 0.01);
-    assert!((left_x + left_w + super::SPLIT_GAP - right_x).abs() < 0.01);
-    assert!((right_x + right_w - full).abs() < 0.01);
-}
-
-#[test]
 fn open_ease_starts_fast_and_stops_at_the_end() {
     assert!(super::open_ease(0.0).abs() < 1e-4);
     assert!((super::open_ease(1.0) - 1.0).abs() < 1e-4);
@@ -1041,7 +1029,7 @@ fn open_file_app() -> crate::ui::ReviewApp {
             lines,
             crate::ui::FileExtent::Full,
         ),
-        explain: crate::ui::explain::ExplainPanes::default(),
+        context: crate::ui::context::panel::ContextPanes::default(),
         highlights: None,
         scope_cache: None,
         highlight_line: None,
@@ -1445,7 +1433,7 @@ fn wheel_delta(toolbar: WheelToolbar, pointer_target: WheelPointer) -> f32 {
             },
             column: None,
             role: crate::symbols::NameRole::Value,
-            explain: None,
+            context_pane: None,
         });
         Some(painted)
     } else {
@@ -1838,7 +1826,7 @@ fn open(load: DeferredNavLoad) {
 const DOC_COMMENT_TEST_SOURCE: &str = "\
 /// Pane a diff click should fill. `split` is the side-by-side code view.
 /// `side` 0 is the left pane. A context line updates the current commit only.
-pub(super) fn explain_pane_for_span(split: bool, side: u8) -> u8 {
+pub(super) fn context_pane_for_span(split: bool, side: u8) -> u8 {
     if split {
         return side;
     }
@@ -1907,7 +1895,7 @@ fn doc_comment_mention_marks_that_parameter_and_not_another_split() {
     let index = crate::symbols::index_repo(&dir);
     let at = |line: &str, name: &str| marks_at_source_line(&index, source, line, name);
     let doc = "/// Pane a diff click should fill. `split` is the side-by-side code view.";
-    let signature = "pub(super) fn explain_pane_for_span(split: bool, side: u8) -> u8 {";
+    let signature = "pub(super) fn context_pane_for_span(split: bool, side: u8) -> u8 {";
     let use_split = "    if split {";
     let kept = "    let kept = split;";
     let string_line = "    let _ = \"split\";";
@@ -4369,4 +4357,41 @@ fn opening_a_reply_near_the_bottom_reveals_the_posting_controls() {
     );
     app.draft = None;
     animate(&mut app, 0.5);
+}
+
+#[test]
+fn diff_filename_is_centered_with_mode_controls() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let center = crate::ui::Center::diff(
+        "src/cache.rs".to_owned(),
+        crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new\n"),
+        crate::ui::DiffOrigin::Gitoxide,
+    );
+    for mut mode in [super::DiffMode::Unified, super::DiffMode::Split] {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(780.);
+            super::paint_center_header(ui, &center, &mut mode, super::CenterChrome::Full);
+        });
+        out.textures_delta.clear();
+        let center_y = |label: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().ends_with(label) => {
+                        Some(t.pos.y + t.galley.size().y * 0.5)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"))
+        };
+        let path = center_y("src/cache.rs");
+        for label in ["Unified", "Split"] {
+            let control = center_y(label);
+            assert!(
+                (path - control).abs() <= 1.,
+                "filename center {path}, {label} center {control}"
+            );
+        }
+    }
 }

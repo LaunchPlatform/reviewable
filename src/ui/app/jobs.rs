@@ -1253,11 +1253,11 @@ impl crate::ui::ReviewApp {
 
     fn refresh_current_analysis(&mut self) {
         if let Some(session) = &mut self.session {
-            crate::ui::explain::refresh_current(&mut session.explain, &session.index);
+            crate::ui::context::panel::refresh_current(&mut session.context, &session.index);
         }
         self.edge_cursor = None;
-        if self.hover.as_ref().and_then(|hover| hover.explain)
-            != Some(crate::ui::explain::ExplainPane::Before)
+        if self.hover.as_ref().and_then(|hover| hover.context_pane)
+            != Some(crate::ui::context::panel::ContextPane::Before)
         {
             self.hover = None;
         }
@@ -2292,7 +2292,7 @@ mod tests {
         assert!(linked(&app));
         let cursor = app.cursor_pinned("ping", "main.swift", 1, None);
         assert!(cursor.best.is_some());
-        let panes = &mut app.session.as_mut().unwrap().explain;
+        let panes = &mut app.session.as_mut().unwrap().context;
         panes.current = Some(cursor);
         panes.before = Some(crate::ui::fixtures::cursor_named("old"));
         app.edge_cursor = Some(crate::ui::EdgeCursor {
@@ -2313,7 +2313,7 @@ mod tests {
             !linked(&app),
             "revocation discards queued and applied links"
         );
-        let panes = &app.session.as_ref().unwrap().explain;
+        let panes = &app.session.as_ref().unwrap().context;
         assert!(panes.current.is_none());
         assert!(panes.before.is_some());
         assert!(app.edge_cursor.is_none());

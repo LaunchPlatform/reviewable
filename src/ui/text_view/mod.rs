@@ -72,6 +72,8 @@ pub(super) use pointer::jump_modifiers;
 #[cfg(test)]
 pub(super) use pointer::pointer_wants_jump;
 pub(in crate::ui) use row::code_job;
+#[cfg(feature = "storybook")]
+pub(in crate::ui) use row::line_colors;
 pub(in crate::ui) use row::token_color;
 #[cfg(test)]
 pub(super) use selection::range_text;
@@ -146,7 +148,7 @@ pub(super) struct PaintEnv<'a> {
     tab_id: u64,
     occurrence: Option<&'a str>,
     /// Resolved names of the hovered symbol, in the open file.
-    mark_pane: Option<super::explain::ExplainPane>,
+    mark_pane: Option<super::context::panel::ContextPane>,
     symbol_marks: &'a [crate::symbols::SymbolMark],
     /// Kept marks. A range that is also hovered keeps this color.
     pin_washes: &'a [super::PinWash],
@@ -216,7 +218,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) cmds: &'a mut Vec<Cmd>,
     pub(super) tab_id: u64,
     pub(super) occurrence: Option<&'a str>,
-    pub(super) mark_pane: Option<super::explain::ExplainPane>,
+    pub(super) mark_pane: Option<super::context::panel::ContextPane>,
     pub(super) symbol_marks: &'a [crate::symbols::SymbolMark],
     pub(super) pin_washes: &'a [super::PinWash],
     pub(super) pins: &'a [super::SymbolPin],
@@ -282,34 +284,48 @@ fn paint_center_header(
     mode: &mut DiffMode,
     chrome: CenterChrome,
 ) {
-    ui.horizontal_wrapped(|ui| match center {
-        Center::Diff { path, .. } if chrome == CenterChrome::ReviewFile => {
+    let (path, diff, notice) = match center {
+        Center::None => {
+            ui.label("No file selected");
+            return;
+        }
+        Center::Diff { path, parsed, .. }
+            if parsed.binary || (parsed.lines.is_empty() && parsed.rows.is_empty()) =>
+        {
             ui.monospace(path);
-            ui.label("Read only");
+            return;
+        }
+        Center::Diff { path, .. } if chrome == CenterChrome::ReviewFile => {
+            (path, false, "Read only")
         }
         Center::Diff { path, fallback, .. } => {
-            ui.monospace(path);
-            ui.label("diff");
-            if *fallback {
-                ui.label("Loaded with git.");
-            }
-            for layout in [DiffMode::Unified, DiffMode::Split] {
-                ui.selectable_value(mode, layout, layout.button_label(ui))
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-            }
+            (path, true, if *fallback { "Loaded with git." } else { "" })
         }
         Center::File {
             path, truncated, ..
-        } => {
-            ui.monospace(path);
-            ui.label("Read only");
+        } => (
+            path,
+            false,
             if *truncated {
-                ui.label("Showing the first 1 MB.");
-            }
-        }
-        Center::None => {
-            ui.label("No file selected");
-        }
+                "Read only · Showing the first 1 MB."
+            } else {
+                "Read only"
+            },
+        ),
+    };
+    ui.scope(|ui| {
+        super::context::widgets::style(ui);
+        egui::Frame::new()
+            .fill(ui.visuals().panel_fill)
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .corner_radius(6)
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if super::context::widgets::toolbar(ui, path, notice, diff.then_some(mode)) {
+                    super::context::whole(ui.ctx());
+                }
+            });
     });
 }
 
@@ -392,7 +408,7 @@ fn paint_center_body(
 fn before_path(session: &Session) -> Option<&str> {
     match &session.center {
         Center::Diff { path, .. } => {
-            Some(session.source_path(super::explain::ExplainPane::Before, path))
+            Some(session.source_path(super::context::panel::ContextPane::Before, path))
         }
         _ => None,
     }
@@ -452,6 +468,10 @@ fn paint_document(
         ..
     } = view;
     let prior_viewport = code.viewport;
+    let original = session
+        .and_then(before_path)
+        .or_else(|| reviewed.map(|r| r.old_path.as_str()));
+    super::context::source_path(ui.ctx(), original);
     if deletion_popup.is_none() || open_deletion.is_none() {
         code.deletion_selection = None;
         code.deletion_position = DeletionPosition::default();
@@ -469,6 +489,9 @@ fn paint_document(
         paint_center_header(ui, center, view.mode, chrome);
     }
     reset_code_for_view(code, document_key(center, paint_mode), open_deletion);
+    if let Center::File { path, .. } | Center::Diff { path, .. } = center {
+        super::context::blocks(ui.ctx(), path, code);
+    }
     let (active_hunk_line, hunk_flash) = code.prepare_minimap(ui, center, highlights, paint_mode);
     let zen_line = view.zen_line.filter(|_| {
         matches!(
@@ -484,14 +507,12 @@ fn paint_document(
         line: zen_line.or_else(|| session.and_then(|s| s.highlight_line)),
         line_side: session.map_or(view.nav_split_focus, |s| s.highlight_side),
         index: session
-            .and_then(|s| s.index_for(super::explain::ExplainPane::Current))
+            .and_then(|s| s.index_for(super::context::panel::ContextPane::Current))
             .or_else(|| reviewed.map(|r| r.current.as_ref())),
         before_index: session
-            .and_then(|s| s.index_for(super::explain::ExplainPane::Before))
+            .and_then(|s| s.index_for(super::context::panel::ContextPane::Before))
             .or_else(|| reviewed.map(|r| &r.before)),
-        before_path: session
-            .and_then(before_path)
-            .or_else(|| reviewed.map(|r| r.old_path.as_str())),
+        before_path: original,
         pulse: view.pulse,
         nav_line_pulse: view.nav_line_pulse,
         nav_split_focus: view.nav_split_focus,
@@ -595,7 +616,7 @@ fn reset_code_for_view(code: &mut CodeState, drawn: String, open_deletion: &mut 
     code.selection = None;
     code.focused = false;
     code.geoms.clear();
-    code.split_divider = None;
+    code.split_dividers.clear();
     code.split_track = None;
     code.divider_drag = false;
     code.deletion_marks.clear();
@@ -611,13 +632,15 @@ pub(super) fn empty_state(ui: &mut egui::Ui) {
 
 fn update_diff_viewport(
     ui: &egui::Ui,
+    layout: &super::viewer::ViewerLayout,
+    origin: Option<f32>,
     viewport: Option<egui::Rect>,
     diff_layout: crate::diff::DiffLayout,
     env: &mut PaintEnv<'_>,
 ) {
     let Some(viewport) = viewport else {
         env.code.split_track = None;
-        env.code.split_divider = None;
+        env.code.split_dividers.clear();
         return;
     };
     if diff_layout == crate::diff::DiffLayout::Split {
@@ -627,17 +650,16 @@ fn update_diff_viewport(
         let frame = PaneFrame::split_gap(viewport, columns.left, columns.gap);
         *env.find_frame = Some(frame);
         let x = viewport.left() + columns.left + columns.gap * 0.5;
-        let divider_rect = egui::Rect::from_min_max(
-            egui::pos2(x - SPLIT_DIVIDER_HALF_W, viewport.top()),
-            egui::pos2(x + SPLIT_DIVIDER_HALF_W, viewport.bottom()),
-        )
-        .intersect(viewport);
         env.code.split_track = Some(viewport);
-        let dragging = env.code.divider_drag;
-        let show_grip = columns.left >= DIVIDER_MIN_LEFT || dragging;
-        env.code.split_divider = show_grip.then_some(divider_rect);
-        if show_grip {
-            paint_split_grip(ui, viewport, divider_rect, x, env);
+        env.code.split_dividers.clear();
+        if columns.left >= DIVIDER_MIN_LEFT || env.code.divider_drag {
+            let track = egui::Rect::from_x_y_ranges(
+                x - SPLIT_DIVIDER_HALF_W..=x + SPLIT_DIVIDER_HALF_W,
+                viewport.y_range(),
+            )
+            .intersect(viewport);
+            divider_segments(&mut env.code.split_dividers, track, layout, origin);
+            paint_split_grip(ui, viewport, x, env);
         }
         if let Some(side) = env.nav_split_focus {
             let index = usize::from(side);
@@ -661,21 +683,48 @@ fn update_diff_viewport(
     } else {
         *env.find_frame = Some(PaneFrame::unified(viewport));
         env.code.split_track = None;
-        env.code.split_divider = None;
+        env.code.split_dividers.clear();
     }
 }
 
-fn paint_split_grip(
-    ui: &egui::Ui,
-    viewport: egui::Rect,
-    divider_rect: egui::Rect,
-    x: f32,
-    env: &PaintEnv<'_>,
+/// Leave full-width annotation strips free of both divider paint and drag targets.
+fn divider_segments(
+    segments: &mut Vec<egui::Rect>,
+    mut track: egui::Rect,
+    layout: &super::viewer::ViewerLayout,
+    origin: Option<f32>,
 ) {
+    if let Some(top) = origin {
+        let first = layout
+            .strips
+            .partition_point(|p| top + p.y + p.height <= track.top());
+        for placed in &layout.strips[first..] {
+            let y = top + placed.y;
+            if y >= track.bottom() {
+                break;
+            }
+            if matches!(placed.strip, super::viewer::Strip::Block { .. }) {
+                if y > track.top() {
+                    segments.push(egui::Rect::from_x_y_ranges(
+                        track.x_range(),
+                        track.top()..=y,
+                    ));
+                }
+                track.min.y = y + placed.height;
+            }
+        }
+    }
+    if track.height() > 0. {
+        segments.push(track);
+    }
+}
+
+fn paint_split_grip(ui: &egui::Ui, viewport: egui::Rect, x: f32, env: &PaintEnv<'_>) {
     let dragging = env.code.divider_drag;
     let hovered = !dragging
         && env.pointer.pos.is_some_and(|pos| {
-            divider_rect.contains(pos) && env.hover_bar.is_none_or(|bar| !bar.contains(pos))
+            env.code.split_dividers.iter().any(|d| d.contains(pos))
+                && env.hover_bar.is_none_or(|bar| !bar.contains(pos))
         });
     if dragging || hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -699,14 +748,21 @@ fn paint_split_grip(
             egui::Color32::from_gray(135),
         )
     };
-    ui.painter().vline(
-        x,
-        viewport.y_range(),
-        egui::Stroke::new(line_width, line_color),
-    );
+    for segment in &env.code.split_dividers {
+        ui.painter().vline(
+            x,
+            segment.y_range(),
+            egui::Stroke::new(line_width, line_color),
+        );
+    }
     let grip =
         egui::Rect::from_center_size(egui::pos2(x, viewport.center().y), egui::vec2(4.0, 28.0));
-    if viewport.height() >= 48.0 {
+    if env
+        .code
+        .split_dividers
+        .iter()
+        .any(|d| d.height() >= 48. && d.contains_rect(grip))
+    {
         ui.painter()
             .rect_filled(grip, egui::CornerRadius::same(2), grip_color);
     }
@@ -1067,7 +1123,7 @@ pub(super) fn show_diff(
         env,
         cmds,
     );
-    update_diff_viewport(ui, viewport, diff_layout, env);
+    update_diff_viewport(ui, &layout, origin, viewport, diff_layout, env);
     if let Some(map_rect) = map_rect {
         paint_minimap_rail(
             ui,
@@ -1178,8 +1234,8 @@ fn paint_diff_strip(
                 None
             }
         }
-        super::viewer::Strip::Block { key, span, .. } => {
-            paint_block_strip(ui, placed, span, key, env, diff_layout);
+        super::viewer::Strip::Block { key, .. } => {
+            paint_block_strip(ui, placed, key, env);
             None
         }
     }
@@ -1202,6 +1258,11 @@ fn show_open_deletion_popup(
     let mark = model.marks.get(index)?;
     let (rect, deleted) =
         show_deletion_frame(ui, &anchor, mark, env.tab_id, path, old_side, env.code);
+    if let Some((start, end)) = env.code.asked_deleted.take() {
+        super::context::deleted(ui.ctx(), start, end);
+        *env.open_deletion = None;
+        return None;
+    }
     *env.deletion_popup = Some(rect);
     deleted
 }
@@ -1280,8 +1341,8 @@ pub(super) fn show_file(
                 };
                 paint_row(ui, path, index, &[span], placed.height, env)
             }
-            super::viewer::Strip::Block { key, span, .. } => {
-                paint_block_strip(ui, placed, span, key, env, crate::diff::DiffLayout::Unified);
+            super::viewer::Strip::Block { key, .. } => {
+                paint_block_strip(ui, placed, key, env);
                 None
             }
         },

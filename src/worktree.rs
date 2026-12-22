@@ -49,6 +49,7 @@ pub(crate) struct LoadedFile {
 pub(crate) enum LoadedBlob {
     Source { sha1: String, sha256: String },
     Unindexed,
+    DisplayOnly(String),
 }
 
 impl LoadedBlob {
@@ -133,6 +134,16 @@ pub(crate) fn read_worktree_file_cancellable(
         LoadedBlob::from_bytes(&bytes)
     } else {
         LoadedBlob::Unindexed
+    };
+    // Preserve exact identity for local annotations even without a grammar.
+    // A display-only blob never qualifies as an indexed symbol source.
+    let blob = if matches!(blob, LoadedBlob::Unindexed) && !truncated {
+        LoadedBlob::DisplayOnly(reviewable_model::blob_id(
+            &bytes,
+            reviewable_model::ObjectHash::Sha256,
+        ))
+    } else {
+        blob
     };
     if expected_blob.is_some_and(|expected| !blob.matches(expected)) {
         return Err(WorktreeError::Changed);

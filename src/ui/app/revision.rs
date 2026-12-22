@@ -2,7 +2,7 @@
 use crate::symbols::SymbolIndex;
 use crate::ui::Center;
 use crate::ui::Session;
-use crate::ui::explain::ExplainPane;
+use crate::ui::context::panel::ContextPane;
 
 #[derive(PartialEq, Eq, Hash)]
 pub(super) struct Sources {
@@ -54,9 +54,9 @@ impl Session {
         }
     }
 
-    pub(in crate::ui) fn index_for(&self, pane: ExplainPane) -> Option<&SymbolIndex> {
+    pub(in crate::ui) fn index_for(&self, pane: ContextPane) -> Option<&SymbolIndex> {
         match pane {
-            ExplainPane::Current => {
+            ContextPane::Current => {
                 if let Center::File {
                     path,
                     blob: Some(blob),
@@ -71,12 +71,12 @@ impl Session {
                 }
                 self.index_ready.then_some(&self.index)
             }
-            ExplainPane::Before => self.before_index.as_deref(),
+            ContextPane::Before => self.before_index.as_deref(),
         }
     }
 
-    pub(in crate::ui) fn source_path<'a>(&'a self, pane: ExplainPane, path: &'a str) -> &'a str {
-        if pane == ExplainPane::Before {
+    pub(in crate::ui) fn source_path<'a>(&'a self, pane: ContextPane, path: &'a str) -> &'a str {
+        if pane == ContextPane::Before {
             self.changes
                 .iter()
                 .find(|change| change.path == path)
@@ -108,7 +108,7 @@ impl crate::ui::ReviewApp {
             };
             (
                 before,
-                session.source_path(ExplainPane::Before, &draft.path),
+                session.source_path(ContextPane::Before, &draft.path),
             )
         } else {
             (session.review_oid.as_str(), draft.path.as_str())
