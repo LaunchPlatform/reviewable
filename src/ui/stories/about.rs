@@ -76,6 +76,7 @@ impl StoryState for StatusBarFixture {
         ui.label("Click the version at the right end of the bar to toggle the About dialog.");
         ui.add_space(8.0);
         egui::Frame::group(ui.style()).show(ui, |ui| {
+            crate::ui::appearance::apply_colors(ui.visuals_mut());
             egui::Sides::new().shrink_left().show(
                 ui,
                 |ui| {

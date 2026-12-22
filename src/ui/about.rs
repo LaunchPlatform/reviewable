@@ -83,15 +83,14 @@ pub(in crate::ui) fn version_label(version: &str) -> String {
     format!("v{version}")
 }
 
-/// Shows the current version or a high-contrast preview badge at the right edge.
+/// Marks preview builds on the version button and reveals their target on hover.
 pub(in crate::ui) fn show_version_button(
     ui: &mut egui::Ui,
     version: &str,
     preview: Option<&str>,
 ) -> Option<VersionBadgeEvent> {
-    let button = if let Some(identity) = preview {
-        let label = egui::RichText::new(format!("PREVIEW  {identity}"))
-            .strong()
+    let button = if preview.is_some() {
+        let label = egui::RichText::new(format!("{} · Preview", version_label(version)))
             .color(egui::Color32::BLACK);
         egui::Button::new(label)
             .fill(egui::Color32::from_rgb(255, 191, 47))
@@ -102,7 +101,12 @@ pub(in crate::ui) fn show_version_button(
     let response = ui
         .add(button)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("About Reviewable");
+        .on_hover_ui(|ui| {
+            if let Some(identity) = preview {
+                ui.label(identity);
+            }
+            ui.label("About Reviewable");
+        });
     response.clicked().then_some(VersionBadgeEvent::Clicked)
 }
 
