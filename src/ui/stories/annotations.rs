@@ -631,12 +631,8 @@ impl Conversation {
         } else {
             "Resume draft"
         };
-        let button = if ui.available_width() > 195. {
-            ui.button(icon_label(ui, "chat-circle", label, accent(ui)))
-        } else {
-            kit::icon_button(ui, "chat-circle", label)
-        };
-        button.on_hover_text("Ask a follow-up (Tab when focused)")
+        crate::ui::review::thread::reply_button(ui, label)
+            .on_hover_text("Ask a follow-up (Tab when focused)")
     }
 
     fn show(&mut self, ui: &mut Ui, target: Target, previous: Mode) {

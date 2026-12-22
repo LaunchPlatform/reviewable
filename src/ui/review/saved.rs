@@ -2,7 +2,7 @@
 use super::{CommentEditor, EditAction, ReviewComment, ReviewDraft, ReviewUi, thread};
 use crate::shell::ReviewSubject;
 use egui::Ui;
-use thread::Anchor;
+use thread::{Anchor, ReplyTransition};
 
 fn identity(ui: &mut Ui, handle: &str, avatar: Option<egui::TextureId>) {
     let login = handle.trim_start_matches('@');
@@ -15,7 +15,13 @@ fn identity(ui: &mut Ui, handle: &str, avatar: Option<egui::TextureId>) {
     thread::author(ui, handle, profile.as_deref(), avatar);
 }
 
-fn author(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut ReviewUi<'_>) {
+fn author(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    index: usize,
+    comment: &ReviewComment,
+    state: &mut ReviewUi<'_>,
+) {
     identity(
         ui,
         &comment.author,
@@ -32,22 +38,29 @@ fn author(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut Review
         && (comment.submitted || !state.threads.writes.submitting)
         && !state.threads.editors.contains_key(&root)
         && !state.threads.writes.busy.contains(&root)
-        && state
-            .draft
-            .as_ref()
-            .is_none_or(|d| d.reply_to != Some(root))
+        && (comment.edit_id.is_some() || comment.delete_id.is_some())
     {
-        if let Some(id) = &comment.edit_id
-            && let Some(editor) = CommentEditor::start(ui, id, &comment.body)
-        {
-            state.threads.editors.insert(root, editor);
-            ui.ctx().request_repaint();
-        }
-        if let Some(id) = &comment.delete_id
-            && super::confirm_delete(ui, id)
-        {
-            state.threads.delete = Some(index);
-        }
+        ui.scope(|ui| {
+            // Keep the header layout stable and the confirmation reachable
+            // when the pointer leaves the comment for the popup.
+            let confirming = comment.delete_id.as_deref().is_some_and(|id| {
+                egui::Popup::is_id_open(ui.ctx(), super::delete_popup_id(ui, id))
+            });
+            if !confirming && !ui.rect_contains_pointer(rect) {
+                ui.set_invisible();
+            }
+            if let Some(id) = &comment.edit_id
+                && let Some(editor) = CommentEditor::start(ui, id, &comment.body)
+            {
+                state.threads.editors.insert(root, editor);
+                ui.ctx().request_repaint();
+            }
+            if let Some(id) = &comment.delete_id
+                && super::confirm_delete(ui, id)
+            {
+                state.threads.delete = Some(index);
+            }
+        });
     }
     if !comment.submitted {
         ui.colored_label(thread::accent(ui), "Pending")
@@ -95,7 +108,13 @@ pub(super) fn sending(ui: &mut Ui, draft: &ReviewDraft, state: &ReviewUi<'_>) {
     ui.label(&draft.body);
 }
 
-fn header(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>) {
+fn header(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    index: usize,
+    c: &ReviewComment,
+    state: &mut ReviewUi<'_>,
+) {
     thread::provider(ui, "github-logo", "GitHub", "Review");
     match c.subject {
         ReviewSubject::File => {
@@ -111,7 +130,7 @@ fn header(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>
             }
         }
     }
-    author(ui, index, c, state);
+    author(ui, rect, index, c, state);
 }
 
 fn body(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut ReviewUi<'_>) {
@@ -144,7 +163,7 @@ fn body(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut ReviewUi
     }
 }
 
-fn show_reply_input(index: usize, c: &ReviewComment, state: &ReviewUi<'_>) -> bool {
+fn show_reply_controls(index: usize, c: &ReviewComment, state: &ReviewUi<'_>) -> bool {
     !state.threads.editors.contains_key(&index)
         && ((!c.resolved && !state.threads.read_only)
             || state
@@ -153,77 +172,74 @@ fn show_reply_input(index: usize, c: &ReviewComment, state: &ReviewUi<'_>) -> bo
                 .is_some_and(|d| d.reply_to == Some(index)))
 }
 
-fn replies(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>) {
+fn replies(
+    ui: &mut Ui,
+    index: usize,
+    c: &ReviewComment,
+    state: &mut ReviewUi<'_>,
+) -> ReplyTransition {
     for (i, reply) in state
         .comments
         .iter()
         .enumerate()
         .filter(|(_, r)| r.reply_to == Some(index) && r.path == c.path)
     {
-        ui.horizontal_wrapped(|ui| author(ui, i, reply, state));
-        body(ui, i, reply, state);
+        ui.push_id(i, |ui| {
+            ui.set_width(ui.available_width());
+            let rect = ui.response().rect;
+            ui.horizontal_wrapped(|ui| author(ui, rect, i, reply, state));
+            body(ui, i, reply, state);
+        });
     }
     if let Some(error) = state.threads.writes.errors.get(&index) {
         ui.colored_label(ui.visuals().error_fg_color, error);
     }
-    if !show_reply_input(index, c, state) {
-        return;
+    if !show_reply_controls(index, c, state) {
+        return ReplyTransition::Stable;
     }
-    let editing = state
-        .draft
-        .as_ref()
-        .is_some_and(|d| d.reply_to == Some(index));
-    if let Some(draft) = state
-        .draft
-        .as_ref()
-        .filter(|d| editing && d.delivery == super::Delivery::Sending)
-    {
+    let reply = state.draft.as_ref().filter(|d| d.reply_to == Some(index));
+    if let Some(draft) = reply.filter(|d| d.delivery == super::Delivery::Sending) {
         sending(ui, draft, state);
-        return;
+        return ReplyTransition::Stable;
     }
-    ui.horizontal_top(|ui| {
-        thread::avatar(ui, "You", (state.avatar)(""));
-        ui.vertical(|ui| {
-            if editing {
-                super::edit(ui, state);
-            } else {
-                let busy = state
-                    .draft
-                    .as_ref()
-                    .is_some_and(|d| d.has_text() && d.delivery != super::Delivery::Sending)
-                    || state.threads.writes.busy.contains(&index);
-                ui.add_enabled_ui(!busy, |ui| {
-                    let mut body = String::new();
-                    let (input, _) = thread::composer(
-                        ui,
-                        &mut body,
-                        thread::InputMode::New("Reply to this thread…"),
-                        |ui, ready| thread::actions(ui, "Reply now", ready),
-                    );
-                    if input.changed()
-                        || (input.has_focus() && !ui.input(|i| i.pointer.primary_down()))
-                        || input.clicked()
-                    {
-                        let mut reply = ReviewDraft::reply(index, c);
-                        reply.delivery = super::Delivery::Ready;
-                        reply.body = body;
-                        state.threads.writes.park_sending(state.draft);
-                        *state.draft = Some(reply);
-                        *state.draft_scroll = true;
-                        *state.draft_focus = true;
-                        ui.ctx().request_repaint();
-                    }
-                })
-                .response
-                .on_disabled_hover_text("Finish or discard your draft first");
-            }
+    if reply.is_none() {
+        return thread::reply_row(ui, thread::ReplyRow::Button, |ui| {
+            reply_button(ui, index, c, state);
         });
-    });
+    }
+    thread::reply_row(ui, thread::ReplyRow::Editor, |ui| {
+        ui.horizontal_top(|ui| {
+            thread::avatar(ui, "You", (state.avatar)(""));
+            ui.vertical(|ui| super::edit(ui, state));
+        });
+    })
 }
 
-pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
+fn reply_button(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>) {
+    let busy = state
+        .draft
+        .as_ref()
+        .is_some_and(|d| d.has_text() && d.delivery != super::Delivery::Sending)
+        || state.threads.writes.busy.contains(&index);
+    if ui
+        .add_enabled_ui(!busy, |ui| thread::reply_button(ui, "Reply"))
+        .inner
+        .on_disabled_hover_text("Finish or discard your draft first")
+        .clicked()
+    {
+        let mut reply = ReviewDraft::reply(index, c);
+        reply.delivery = super::Delivery::Ready;
+        state.threads.writes.park_sending(state.draft);
+        *state.draft = Some(reply);
+        *state.draft_scroll = true;
+        *state.draft_focus = true;
+        ui.ctx().request_repaint();
+    }
+}
+
+pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) -> ReplyTransition {
     let Some(c) = state.comments.get(index) else {
-        return;
+        return ReplyTransition::Stable;
     };
     let action = if state.threads.writes.busy.contains(&index) {
         thread::Action::Busy
@@ -244,7 +260,7 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
         collapsed: state.threads.collapsed.contains(&index),
         resolved: c.resolved,
         action,
-        show_replies: show_reply_input(index, c, state)
+        show_replies: show_reply_controls(index, c, state)
             || state.threads.writes.errors.contains_key(&index)
             || state
                 .comments
@@ -252,10 +268,11 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
                 .any(|r| r.reply_to == Some(index) && r.path == c.path),
     };
     let was_editing = state.threads.editors.contains_key(&index);
+    let mut transition = ReplyTransition::Stable;
     let toggle = thread::show(ui, &mut controls, |ui, part| match part {
-        thread::Part::Header => header(ui, index, c, state),
+        thread::Part::Header(rect) => header(ui, rect, index, c, state),
         thread::Part::Body => body(ui, index, c, state),
-        thread::Part::Replies => replies(ui, index, c, state),
+        thread::Part::Replies => transition = replies(ui, index, c, state),
     });
     if controls.collapsed && (was_editing || !state.threads.editors.contains_key(&index)) {
         state.threads.collapsed.insert(index);
@@ -265,4 +282,5 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
     if toggle {
         state.threads.toggle = Some(index);
     }
+    transition
 }

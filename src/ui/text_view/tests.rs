@@ -3173,7 +3173,7 @@ fn inline_comments_keep_minimap_viewport_and_scrub_aligned_with_code_rows() {
         key: 1,
         editing: false,
         collapsed: false,
-        reply_box: false,
+        reply_button: false,
         measured_height_bits: None,
         body_lines: 40,
     }];
@@ -4320,4 +4320,53 @@ fn diff_button_accessible_names_exclude_decorative_glyphs() {
         }
     });
     output.textures_delta.clear();
+}
+
+#[test]
+fn opening_a_reply_near_the_bottom_reveals_the_posting_controls() {
+    let mut app = crate::ui::ReviewApp::new(None);
+    let path = "src/lib.rs";
+    app.session = Some(crate::ui::fixtures::file_session(
+        "/tmp/reviewable-reply".into(),
+        crate::symbols::SymbolIndex::default(),
+        path,
+        &"line\n".repeat(80),
+    ));
+    app.comments
+        .push(crate::ui::fixtures::note(path, 14, 14, "Question"));
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900., 420.));
+    let fully_visible = |app: &crate::ui::ReviewApp| {
+        let layout = &app.code.viewer_layout.as_ref().unwrap().layout;
+        let card = layout.strip_for_key(0).unwrap();
+        let top = app.code.scroll_offset.unwrap().y;
+        card.y >= top && card.y + card.height <= top + app.code.viewport.unwrap().height() + 1.
+    };
+    let _ = paint_center_cmds(&mut app, &ctx, screen, vec![], 0.);
+    assert!(fully_visible(&app), "compact thread should fit");
+    let mut draft = crate::shell::ReviewDraft::reply(0, &app.comments[0]);
+    draft.delivery = crate::shell::Delivery::Ready;
+    app.draft = Some(draft);
+    app.review_flags.draft_focus = true;
+    app.review_flags.draft_scroll = true;
+    let animate = |app: &mut crate::ui::ReviewApp, start: f64| {
+        let before = ctx.cumulative_pass_nr();
+        for frame in 1..=30 {
+            let time = start + f64::from(frame) / 60.;
+            let _ = paint_center_cmds(app, &ctx, screen, vec![], time);
+        }
+        let passes = ctx.cumulative_pass_nr() - before;
+        assert!(
+            passes <= 31,
+            "reply transition took {passes} passes for 30 frames"
+        );
+    };
+    animate(&mut app, 0.);
+    assert!(
+        fully_visible(&app),
+        "expanded reply extends outside the viewport"
+    );
+    app.draft = None;
+    animate(&mut app, 0.5);
 }

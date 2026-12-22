@@ -50,7 +50,7 @@ pub(super) struct LineAttachment {
     pub(super) lines: crate::shell::LineOrigin,
     pub(super) order: u32,
     pub(super) key: u64,
-    pub(super) reply_box: bool,
+    pub(super) reply_button: bool,
     pub(super) collapsed: bool,
     pub(super) editing: bool,
     pub(super) measured_height_bits: Option<u32>,
@@ -237,8 +237,8 @@ pub(super) fn review_block_height(block: &LineAttachment) -> f32 {
     }
     let footer = if block.editing {
         180.
-    } else if block.reply_box {
-        104.
+    } else if block.reply_button {
+        52.
     } else {
         28.
     };
@@ -422,7 +422,7 @@ mod tests {
             order,
             key,
             collapsed: false,
-            reply_box: false,
+            reply_button: false,
             editing: false,
             measured_height_bits: None,
             body_lines: 1,

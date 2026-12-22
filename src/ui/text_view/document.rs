@@ -168,7 +168,9 @@ pub(super) fn paint_block_strip(
         env.split_ratio,
         env.split_reveal,
     );
-    let height = crate::ui::review::paint_inline_block(ui, visual, key, &mut env.review);
+    let focusing_reply = key != crate::ui::viewer::DRAFT_KEY && *env.review.draft_focus;
+    let crate::ui::review::InlineMeasurement { height, animating } =
+        crate::ui::review::paint_inline_block(ui, visual, key, &mut env.review);
     let resized = (height - visual.height()).abs() >= 1.;
     if env.code.measuring_jump == Some(key) {
         env.code.measuring_jump = None;
@@ -177,9 +179,20 @@ pub(super) fn paint_block_strip(
         }
     }
     if resized {
+        // The first scroll targeted the compact thread. Once this editor takes
+        // focus, use its measured height on the next layout pass.
+        if focusing_reply && !*env.review.draft_focus {
+            *env.review.draft_scroll = true;
+        }
         let inset = rect.height() - visual.height();
         env.code.review_heights.insert(key, height + inset);
-        ui.ctx().request_discard("inline review changed height");
+        if animating {
+            // Intermediate heights change every frame. Reuse the measurement
+            // on the next tick instead of laying out the whole diff twice.
+            ui.ctx().request_repaint();
+        } else {
+            ui.ctx().request_discard("inline review changed height");
+        }
     }
 }
 

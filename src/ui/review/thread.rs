@@ -35,6 +35,68 @@ pub(in crate::ui) fn card(ui: &Ui) -> Frame {
         .inner_margin(10)
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::ui) enum ReplyRow {
+    Button,
+    Editor,
+}
+
+pub(in crate::ui) enum ReplyTransition {
+    Stable,
+    Animating,
+    Opened,
+}
+
+/// Reveal the live editor so it can accept keystrokes from the first frame.
+pub(in crate::ui) fn reply_row(
+    ui: &mut Ui,
+    mode: ReplyRow,
+    contents: impl FnOnce(&mut Ui),
+) -> ReplyTransition {
+    let open = matches!(mode, ReplyRow::Editor);
+    let id = ui.scope_id().with("reply-row");
+    let progress =
+        ui.ctx()
+            .animate_bool_with_easing(id, open, egui::emath::easing::quadratic_in_out);
+    let compact = ui.spacing().interact_size.y;
+    let (expanded, previous) = ui
+        .data(|data| data.get_temp::<(f32, f32)>(id))
+        .unwrap_or((compact, progress));
+    let mut row = ui.new_child(egui::UiBuilder::new().id_salt("reply-row"));
+    if progress < 1. && open {
+        let mut clip = row.max_rect();
+        clip.set_height(egui::lerp(compact..=expanded, progress));
+        row.shrink_clip_rect(clip);
+        row.multiply_opacity(progress);
+    } else if !open && progress > 0. {
+        row.multiply_opacity(1. - progress);
+    }
+    contents(&mut row);
+    let mut rect = row.min_rect();
+    let expanded = if open { rect.height() } else { expanded };
+    let animating = (open && progress < 1.) || (!open && progress > 0.);
+    if animating {
+        rect.set_height(egui::lerp(compact..=expanded, progress));
+    }
+    ui.advance_cursor_after_rect(rect);
+    ui.data_mut(|data| data.insert_temp(id, (expanded, progress)));
+    if animating {
+        ReplyTransition::Animating
+    } else if open && previous < 1. {
+        ReplyTransition::Opened
+    } else {
+        ReplyTransition::Stable
+    }
+}
+
+pub(in crate::ui) fn reply_button(ui: &mut Ui, label: &str) -> egui::Response {
+    if ui.available_width() > 195. {
+        ui.button(icon_label(ui, "chat-circle", label, accent(ui)))
+    } else {
+        kit::icon_button(ui, "chat-circle", label)
+    }
+}
+
 pub(in crate::ui) fn collapse_button(ui: &mut Ui, collapsed: &mut bool) {
     let (icon, tip) = if *collapsed {
         ("caret-right", "Expand thread")
@@ -47,7 +109,7 @@ pub(in crate::ui) fn collapse_button(ui: &mut Ui, collapsed: &mut bool) {
 }
 
 pub(in crate::ui) enum Part {
-    Header,
+    Header(egui::Rect),
     Body,
     Replies,
 }
@@ -85,52 +147,56 @@ pub(in crate::ui) fn show(
 ) -> bool {
     let mut toggle = false;
     annotation(ui, |ui| {
-        let actions = |ui: &mut Ui| {
-            collapse_button(ui, &mut controls.collapsed);
-            if matches!(controls.action, Action::Busy) {
-                ui.spinner();
-            } else if matches!(controls.action, Action::Available) {
-                let (icon, label) = if controls.resolved {
-                    ("arrow-counter-clockwise", "Reopen")
-                } else {
-                    ("check-circle", "Resolve")
-                };
-                toggle = if ui.available_width() < 92. {
-                    kit::icon_button(ui, icon, label).clicked()
-                } else {
-                    ui.button(icon_label(
-                        ui,
-                        icon,
-                        label,
-                        ui.visuals().strong_text_color(),
-                    ))
-                    .clicked()
-                };
-            } else if controls.resolved {
-                ui.weak("Resolved");
+        ui.scope(|ui| {
+            let actions = |ui: &mut Ui| {
+                collapse_button(ui, &mut controls.collapsed);
+                if matches!(controls.action, Action::Busy) {
+                    ui.spinner();
+                } else if matches!(controls.action, Action::Available) {
+                    let (icon, label) = if controls.resolved {
+                        ("arrow-counter-clockwise", "Reopen")
+                    } else {
+                        ("check-circle", "Resolve")
+                    };
+                    toggle = if ui.available_width() < 92. {
+                        kit::icon_button(ui, icon, label).clicked()
+                    } else {
+                        ui.button(icon_label(
+                            ui,
+                            icon,
+                            label,
+                            ui.visuals().strong_text_color(),
+                        ))
+                        .clicked()
+                    };
+                } else if controls.resolved {
+                    ui.weak("Resolved");
+                }
+            };
+            // Reserve actions first so a long handle or date wraps inside the card.
+            let action_width = if ui.available_width() >= 510. {
+                132.
+            } else {
+                64.
+            };
+            let rect = ui.response().rect;
+            ui.horizontal(|ui| {
+                let width =
+                    (ui.available_width() - action_width - ui.spacing().item_spacing.x).max(0.);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, 24.),
+                    Layout::left_to_right(Align::Center).with_main_wrap(true),
+                    |ui| content(ui, Part::Header(rect)),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), actions);
+            });
+            if !controls.collapsed {
+                content(ui, Part::Body);
             }
-        };
-        // Reserve actions first so a long handle or date wraps inside the card.
-        let action_width = if ui.available_width() >= 510. {
-            132.
-        } else {
-            64.
-        };
-        ui.horizontal(|ui| {
-            let width = (ui.available_width() - action_width - ui.spacing().item_spacing.x).max(0.);
-            ui.allocate_ui_with_layout(
-                egui::vec2(width, 24.),
-                Layout::left_to_right(Align::Center).with_main_wrap(true),
-                |ui| content(ui, Part::Header),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), actions);
         });
-        if !controls.collapsed {
-            content(ui, Part::Body);
-            // Even an empty indent reserves a row gap and paints a short guide.
-            if controls.show_replies {
-                ui.indent("thread", |ui| content(ui, Part::Replies));
-            }
+        // Even an empty indent reserves a row gap and paints a short guide.
+        if !controls.collapsed && controls.show_replies {
+            ui.indent("thread", |ui| content(ui, Part::Replies));
         }
     });
     toggle
@@ -192,8 +258,12 @@ pub(in crate::ui) fn primary(ui: &mut Ui, icon: &str, label: &str, ready: Readin
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) enum InputMode<'a> {
+    #[cfg(feature = "storybook")]
     New(&'a str),
-    Edit { id: egui::Id, original: &'a str },
+    Edit {
+        id: egui::Id,
+        original: &'a str,
+    },
 }
 
 // Keep the model and actions inside the same border as the editable text.
@@ -214,6 +284,7 @@ pub(in crate::ui) fn composer<R>(
                 .desired_width(f32::INFINITY)
                 .desired_rows(2);
             let edit = match mode {
+                #[cfg(feature = "storybook")]
                 InputMode::New(hint) => ui.add(input.hint_text(hint)),
                 InputMode::Edit { id, .. } => {
                     let filter = egui::EventFilter {

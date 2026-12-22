@@ -46,7 +46,7 @@ Repeat on Windows, macOS, and Linux with a test account. Start signed out, cance
 
 Existing installations must approve increased permissions. Reading PRs and individual commits requires **Pull requests** and **Contents** read access. The overview uses **Checks** and **Commit statuses** to display results. Posting comments, replies and reviews requires **Pull requests** write access. Confirmed merges and branch deletions require **Contents** write access and remain subject to the user's permissions and repository rules. Reviewable rechecks the target branch, draft status and head SHA before requesting a merge. It submits the reviewed head SHA so GitHub can reject a merge if the branch has advanced. See [GitHub App permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps).
 
-Inline comments and replies expand to fit their contents and scroll with the diff. Collapse a thread to hide the conversation. Saved comments render Markdown, including links, code blocks, task lists and tables. Inline reviews show image descriptions without downloading images. The editor shows Markdown source and scrolls independently while you type.
+Inline comments and replies expand to fit their contents and scroll with the diff. Click **Reply** to open the reply editor. Collapse a thread to hide the conversation. Saved comments render Markdown, including links, code blocks, task lists and tables. Inline reviews show image descriptions without downloading images. The editor shows Markdown source and scrolls independently while you type.
 
 ### Submitting a review
 
@@ -56,7 +56,7 @@ In split view, **Original** uses the left file’s line numbers and **Current** 
 
 By default, Reviewable adds “Reviewed with [Reviewable](https://github.com/LaunchPlatform/reviewable)” below your summary when you submit a review. Clear the checkbox at the bottom of the summary field to omit the footer for this review. Change the default in **Settings → Pull requests**. The footer never counts toward a required summary.
 
-Use the pencil icon on a review comment or reply in the diff or pending list to edit its Markdown in place. Choose **Save changes** or press Shift+Enter to update the comment on GitHub. Choose **Cancel** or press Escape to discard your changes. The pencil appears when GitHub allows editing. Reviewable checks the original text and publication state before saving. Pending comments stay pending. The **edited** mark appears when GitHub reports an edit time.
+Hover over an inline comment or reply to reveal its available edit and delete actions, even while drafting a reply. Use the pencil icon on a review comment or reply in the diff or pending list to edit its Markdown in place. Choose **Save changes** or press Shift+Enter to update the comment on GitHub. Choose **Cancel** or press Escape to discard your changes. The pencil appears when GitHub allows editing. Reviewable checks the original text and publication state before saving. Pending comments stay pending. The **edited** mark appears when GitHub reports an edit time.
 
 Use the trash icon on an inline comment or reply, or in the pending list, to delete that comment from GitHub. The icon appears when GitHub grants delete permission. Confirming the deletion rechecks the comment text, publication state and permissions before sending the request. Reviewable then reloads the PR and pending count.
 
