@@ -91,15 +91,6 @@ pub(in crate::ui) struct StickyScopeReport {
 
 const SCROLLBAR_GAP: f32 = 14.0;
 
-/// Foreground layer of the pin stack in this `Ui` scope.
-///
-/// The Zen highlight stroke is painted on this same layer, after the pins, so
-/// it sits on the frame without covering the Zen HUD. A new unregistered
-/// foreground layer is drawn after every area, including that HUD.
-pub(in crate::ui) fn pin_layer_id(scope: egui::Id) -> egui::LayerId {
-    egui::LayerId::new(egui::Order::Foreground, scope.with("sticky-scopes"))
-}
-
 /// Paints the pins and reports a click. Nothing is drawn when `lines` is empty.
 pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &StickyScopeProps<'_>) -> StickyScopeReport {
     if props.lines.is_empty()
@@ -143,7 +134,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &StickyScopeProps<'_>) -> St
     // The pin is already at `rect`. A fade would blank it for a moment when the
     // stack first appears, and a constrain pass would slide it using last
     // frame's size. The limit still clips the text.
-    egui::Area::new(pin_layer_id(ui.scope_id()).id)
+    egui::Area::new(ui.scope_id().with("sticky-scopes"))
         .order(egui::Order::Foreground)
         .fixed_pos(rect.left_top())
         .constrain_to(limit)

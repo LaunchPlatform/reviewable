@@ -681,33 +681,32 @@ fn update_diff_viewport(
         let x = viewport.left() + columns.left + columns.gap * 0.5;
         env.code.split_track = Some(viewport);
         env.code.split_dividers.clear();
-        if columns.left >= DIVIDER_MIN_LEFT || env.code.divider_drag {
+        let show_divider = columns.left >= DIVIDER_MIN_LEFT || env.code.divider_drag;
+        // During the split animation the frame can appear before the drag handle.
+        if show_divider || env.nav_split_focus.is_some() {
             let track = egui::Rect::from_x_y_ranges(
                 x - SPLIT_DIVIDER_HALF_W..=x + SPLIT_DIVIDER_HALF_W,
                 viewport.y_range(),
             )
             .intersect(viewport);
             divider_segments(&mut env.code.split_dividers, track, layout, origin);
+        }
+        if show_divider {
             paint_split_grip(ui, viewport, x, env);
         }
         if let Some(side) = env.nav_split_focus {
-            let index = usize::from(side);
-            let pin = env.code.sticky_rects[index].map(|rect| {
-                // The pin area is opened under `push_id(side)`.
-                (
-                    rect,
-                    crate::ui::sticky_scope::pin_layer_id(ui.scope_id().with(side)),
-                )
-            });
-            let focused = frame.pane(side);
-            let other = frame.pane(1 - side);
             paint_split_focus(
                 ui,
-                focus_clip_rect(viewport, focused, other),
                 viewport,
-                focused,
-                pin,
+                frame.pane(side),
+                frame.pane(1 - side),
+                env.code.sticky_rects[usize::from(side)],
+                &env.code.split_dividers,
             );
+        }
+        if !show_divider {
+            // The segments were only needed for clipping. Keep drag targets disabled.
+            env.code.split_dividers.clear();
         }
     } else {
         *env.find_frame = Some(PaneFrame::unified(viewport));
@@ -808,26 +807,27 @@ fn focus_clip_rect(viewport: egui::Rect, focused: egui::Rect, other: egui::Rect)
     clip
 }
 
-fn paint_split_focus(
+pub(super) fn paint_split_focus(
     ui: &egui::Ui,
-    clip: egui::Rect,
     viewport: egui::Rect,
-    pane_rect: egui::Rect,
-    pin: Option<(egui::Rect, egui::LayerId)>,
+    focused: egui::Rect,
+    other: egui::Rect,
+    pin: Option<egui::Rect>,
+    segments: &[egui::Rect],
 ) {
-    // The code panel is under the Zen HUD. A full-pane stroke on the pin's
-    // foreground layer would also paint across that HUD, because the pin area
-    // is kept above it. Redraw only the band the pin covers.
-    let frame = focus_frame_rect(pane_rect, viewport);
-    let panel = ui.painter().with_clip_rect(clip);
-    paint_focus_strokes(&panel, frame);
-    let Some((pin_rect, layer)) = pin else {
-        return;
-    };
-    let visual = frame.expand(FOCUS_GLOW).intersect(clip);
-    let band = egui::Rect::from_x_y_ranges(visual.x_range(), pin_rect.y_range());
-    let painter = ui.ctx().layer_painter(layer).with_clip_rect(band);
-    paint_focus_strokes(&painter, frame);
+    // Clip one continuous outline. Framing each band separately would add
+    // horizontal strokes across code on either side of every comment.
+    let mut clip = focus_clip_rect(viewport, focused, other);
+    if let Some(pin) = pin {
+        clip.min.y = clip.top().max(pin.bottom());
+    }
+    let frame = focus_frame_rect(focused, viewport);
+    for segment in segments {
+        let band = egui::Rect::from_x_y_ranges(clip.x_range(), segment.y_range()).intersect(clip);
+        if band.is_positive() {
+            paint_focus_strokes(&ui.painter().with_clip_rect(band), frame);
+        }
+    }
 }
 
 /// Rectangle whose outside stroke is the focus frame.
@@ -895,7 +895,7 @@ fn paint_focus_strokes(painter: &egui::Painter, frame: egui::Rect) {
 }
 
 /// Returns the screen rect for the left (`0`) or right (`1`) pane of a resting split diff.
-#[cfg(test)]
+#[cfg(any(test, feature = "storybook"))]
 pub(super) fn split_pane_rect(viewport: egui::Rect, split_ratio: f32, side: u8) -> egui::Rect {
     let inner = (viewport.width() - SPLIT_GAP).max(1.0);
     let left_w = split_left_width(inner, split_ratio);
