@@ -453,7 +453,7 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
                 n.editing = false;
                 n.input.model = selected;
             }
-            s.send(
+            s.send_with_excerpt(
                 ui.ctx(),
                 Some(key),
                 Input {
@@ -461,6 +461,7 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
                     model: selected,
                 },
                 intent,
+                draft.excerpt.take(),
             );
             true
         } else {

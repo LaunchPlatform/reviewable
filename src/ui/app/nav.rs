@@ -1645,7 +1645,11 @@ impl crate::ui::ReviewApp {
         }
         self.jump_span = None;
         if let Some(target_line) = target_line {
-            self.nav.reset_file_cursor(target_line);
+            if self.nav.free_form() {
+                self.nav.set_line_cursor(target_line);
+            } else {
+                self.nav.reset_file_cursor(target_line);
+            }
             let actual = self.focus_nav_line(target_line).unwrap_or(target_line);
             self.start_nav_line_pulse(pulse_side, actual, now);
         } else {
@@ -1991,10 +1995,6 @@ impl crate::ui::ReviewApp {
             crate::shell::ReviewDraft::from_lines(&path, start_line, end_line, side, origin);
         draft.source = crate::shell::DraftSource::Zen;
         draft.mode = self.nav.selection_action();
-        draft.excerpt = self
-            .session
-            .as_ref()
-            .and_then(|session| self.nav.excerpt(&session.center));
         self.pin_review_address(&mut draft);
         self.draft = Some(draft);
         self.review_flags.draft_scroll = true;
@@ -2079,8 +2079,17 @@ impl crate::ui::ReviewApp {
             return;
         }
         if let Some((start, end)) = self.nav.visual_line_range() {
-            // A motion earlier in this frame may have changed the draft range.
+            // A motion earlier in this frame may have changed either endpoint.
             self.review_flags.draft_focus = self.ensure_zen_draft(start, end);
+            if self.review_flags.draft_focus
+                && let Some(draft) = &mut self.draft
+                && !draft.has_text()
+            {
+                draft.excerpt = self
+                    .session
+                    .as_ref()
+                    .and_then(|session| self.nav.excerpt(&session.center));
+            }
         }
     }
 
@@ -2396,22 +2405,21 @@ mod tests {
                 .excerpt(&app.session.as_ref().unwrap().center)
                 .unwrap()
         };
-        assert_eq!(excerpt(&app).selected, "éx word\n\nx\n012");
+        assert_eq!(excerpt(&app), crate::shell::Excerpt { start: 2, end: 3 });
         for key in [Escape, LineEnd, H, V, K, K, K, LineStart, L, L, Ask] {
             app.apply_nav_key(key, 2.);
         }
         let draft = app.draft.as_ref().unwrap();
         let source = draft.excerpt.as_ref().unwrap();
-        assert_eq!(source.selected, "éx word\n\nx\n012345678");
-        assert!(source.context.contains("a\téx word"));
+        assert_eq!((source.start, source.end), (2, 9));
         assert_eq!((draft.start_line, draft.end_line), (1, 4));
         app.nav.finish_composing();
         assert!(app.nav.free_form());
-        assert_eq!(excerpt(&app).selected, "é");
+        assert_eq!(excerpt(&app), crate::shell::Excerpt { start: 2, end: 4 });
         for key in [LineEnd, BackWord] {
             app.apply_nav_key(key, 3.);
         }
-        assert_eq!(excerpt(&app).selected, "w");
+        assert_eq!(excerpt(&app), crate::shell::Excerpt { start: 6, end: 7 });
         app.apply_nav_key(Escape, 4.);
         assert!(!app.nav.free_form());
         assert_eq!(app.nav.line_cursor(), 1);

@@ -76,7 +76,6 @@ pub(in crate::ui) use row::code_job;
 pub(in crate::ui) use row::token_color;
 #[cfg(feature = "storybook")]
 pub(in crate::ui) use row::{diff_token_color, edit_color, line_colors};
-#[cfg(test)]
 pub(super) use selection::range_text;
 #[cfg(test)]
 pub(super) use selection::selected_text;

@@ -2986,7 +2986,7 @@ mod tests {
         assert_eq!((draft.start_line, draft.end_line), (1, 2));
         let editor = draft.editor;
         if free {
-            assert!(draft.excerpt.as_ref().unwrap().selected.contains('\n'));
+            assert_eq!(draft.excerpt.unwrap().start, 1);
             assert_eq!(viewer.nav.cursor().unwrap().block("abc"), Some(1..2));
         }
         viewer.delivery(editor, Some(crate::shell::Delivery::Sending));

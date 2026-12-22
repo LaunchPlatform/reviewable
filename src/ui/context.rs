@@ -301,6 +301,17 @@ struct State {
 }
 impl State {
     fn send(&mut self, ctx: &Context, thread: Option<u64>, input: Input, intent: live::Intent) {
+        self.send_with_excerpt(ctx, thread, input, intent, None);
+    }
+
+    fn send_with_excerpt(
+        &mut self,
+        ctx: &Context,
+        thread: Option<u64>,
+        input: Input,
+        intent: live::Intent,
+        excerpt: Option<crate::shell::Excerpt>,
+    ) {
         let model = input.model;
         let q = input.draft.clone();
         let id = self.book.submit(thread, input);
@@ -311,8 +322,21 @@ impl State {
             self.prepare_live(ctx, id, model, thread, q, intent);
             return;
         }
+        let selection = excerpt.and_then(|cols| {
+            let note = self.book.notes.iter().find(|n| Some(n.key) == thread)?;
+            Some((
+                self.live.source.clone()?,
+                note.location.lines.clone()?,
+                cols,
+            ))
+        });
         let job = Worker::start("simulated-answer", ctx.clone(), move |cancel| {
-            let text = Simulation::answer(&q, cancel)?;
+            let request = if let Some((source, range, cols)) = selection {
+                format!("{q}\n\n{}", source.excerpt(&range, cols, cancel).ok()?)
+            } else {
+                q
+            };
+            let text = Simulation::answer(&request, cancel)?;
             let body = render(&text, cancel);
             Some((text, body))
         });

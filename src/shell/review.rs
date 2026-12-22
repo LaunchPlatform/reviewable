@@ -84,10 +84,11 @@ pub(crate) enum Delivery {
     Failed(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Half-open scalar offsets on the draft's first and last source lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Excerpt {
-    pub(crate) selected: String,
-    pub(crate) context: String,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -124,46 +124,11 @@ impl Cursor {
         }
         let anchor = self.anchor.unwrap_or(self.line);
         let (first, last) = (anchor.min(self.line), anchor.max(self.line));
-        let lo = first.saturating_sub(2).max(1);
-        let hi = last.saturating_add(2);
-        let mut context = Vec::new();
-        let mut selected = Vec::new();
-        let mut collect = |n: u32, text: &str| {
-            if (lo..=hi).contains(&n) {
-                context.push(format!("{n}  {text}"));
-                if let Some(cols) = self.columns(n, text) {
-                    selected.push(crate::ui::text_view::slice_chars(
-                        text, cols.start, cols.end,
-                    ));
-                }
-            }
-        };
-        match center {
-            Center::None => return None,
-            Center::File { lines, .. } => {
-                for (n, text) in (lo..=hi).zip(lines.iter().skip(usize::try_from(lo - 1).ok()?)) {
-                    collect(n, text);
-                }
-            }
-            Center::Diff { parsed, .. } => {
-                for row in &parsed.rows {
-                    let (n, text) = if view == FileView::SplitLeft {
-                        (row.left_no, &row.left_text)
-                    } else {
-                        (row.right_no, &row.right_text)
-                    };
-                    if let (Some(n), Some(text)) = (n, text) {
-                        if n > hi {
-                            break;
-                        }
-                        collect(n, text);
-                    }
-                }
-            }
-        }
         Some(crate::shell::Excerpt {
-            selected: selected.join("\n"),
-            context: context.join("\n"),
+            start: self
+                .columns(first, source_line(center, view, first)?)?
+                .start,
+            end: self.columns(last, source_line(center, view, last)?)?.end,
         })
     }
 }
