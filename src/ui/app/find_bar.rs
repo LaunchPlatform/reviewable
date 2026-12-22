@@ -33,6 +33,16 @@ pub(in crate::ui) struct DocumentFind {
 }
 
 impl DocumentFind {
+    pub(in crate::ui) fn menu_step(&mut self, backward: bool) {
+        if self.find.is_open()
+            && let Some(cache) = &self.find_cache
+        {
+            self.find.on_event(
+                &crate::ui::find::FindEvent::Step { backward },
+                cache.matches.hits.len(),
+            );
+        }
+    }
     fn find_key(&self, center: Option<&Center>, mode: DiffMode) -> Option<FindCacheKey> {
         if !self.find.is_open() {
             return None;
@@ -364,6 +374,7 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn open_project_search(&mut self) {
+        self.sidebar_hidden = false;
         self.side_tab = crate::ui::sidebar::SideTab::Search;
         self.context_ui.expanded = false;
         self.zen_fullscreen = crate::ui::ZenFullscreen::Off;

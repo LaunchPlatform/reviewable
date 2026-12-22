@@ -626,6 +626,49 @@ impl PatchState {
         self.chrome = CenterChrome::Patch;
     }
 
+    pub(in crate::ui) fn menu_document(
+        &self,
+        center: &Center,
+    ) -> Option<crate::ui::project_menu::Document> {
+        let mut doc = crate::ui::project_menu::Document::capture(
+            center,
+            self.mode(),
+            &self.code,
+            &self.search,
+        )?;
+        if self.chrome == CenterChrome::ReviewFile {
+            doc.mode = None;
+        }
+        Some(doc)
+    }
+    pub(in crate::ui) fn menu_action(
+        &mut self,
+        ctx: &egui::Context,
+        center: &Center,
+        event: &crate::ui::project_menu::Event,
+    ) {
+        use crate::ui::project_menu::{Edit, Event, View};
+        match event {
+            Event::Edit(Edit::Copy, None) => self.code.copy_menu = true,
+            Event::Edit(Edit::SelectAll, None) => self.code.select_all(
+                center,
+                self.painted_mode(),
+                self.search.find.focused().side(),
+            ),
+            Event::Next | Event::Previous => {
+                self.search.menu_step(matches!(event, Event::Previous))
+            }
+            Event::View(View::Layout(mode))
+                if self.chrome != CenterChrome::ReviewFile && *mode != self.mode() =>
+            {
+                if let Center::Diff { parsed, .. } = center {
+                    self.switch_header(ctx, parsed, *mode);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn switch_header(
         &mut self,
         ctx: &egui::Context,

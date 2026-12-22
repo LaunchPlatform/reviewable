@@ -370,3 +370,40 @@ pub(super) fn caret_on(text: &str, name: &str, row: usize, side: u8) -> CodeSele
 pub(in crate::ui) fn selection_nonempty(selection: Option<CodeSelection>) -> bool {
     selection.is_some_and(|selection| selection.anchor != selection.head)
 }
+impl crate::ui::CodeState {
+    pub(in crate::ui) fn select_all(&mut self, center: &Center, mode: DiffMode, focused: u8) {
+        let side = if mode == DiffMode::Split && matches!(center, Center::Diff { .. }) {
+            focused
+        } else {
+            0
+        };
+        let (len, end) = match center {
+            Center::None => return,
+            Center::File { lines, .. } => (lines.len(), lines.last().map(String::as_str)),
+            Center::Diff { parsed, .. } if mode == DiffMode::Split => (
+                parsed.rows.len(),
+                parsed.rows.last().and_then(|r| {
+                    if side == 1 {
+                        r.right_text.as_deref()
+                    } else {
+                        r.left_text.as_deref()
+                    }
+                }),
+            ),
+            Center::Diff { cache, .. } => (
+                cache.unified.rows.len(),
+                cache.unified.rows.last().map(|r| r.text.as_str()),
+            ),
+        };
+        self.selection = len.checked_sub(1).map(|row| CodeSelection {
+            anchor: TextLoc { row: 0, col: 0 },
+            head: TextLoc {
+                row,
+                col: end.unwrap_or_default().chars().count(),
+            },
+            side,
+            dragging: false,
+        });
+        self.focused = true;
+    }
+}

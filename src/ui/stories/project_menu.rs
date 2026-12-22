@@ -23,6 +23,16 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: GROUP,
+            name: "Edit menu",
+            make: || Box::new(Fixture::new(Surface::Edit)),
+        },
+        Story {
+            group: GROUP,
+            name: "View menu",
+            make: || Box::new(Fixture::new(Surface::View)),
+        },
+        Story {
+            group: GROUP,
             name: "Zen toolbar",
             make: || {
                 let mut fixture = Fixture::new(Surface::Review);
@@ -43,6 +53,8 @@ pub(super) fn stories() -> Vec<Story> {
 enum Surface {
     Review,
     Menu,
+    Edit,
+    View,
     Picker,
 }
 
@@ -50,6 +62,9 @@ struct Fixture {
     surface: Surface,
     project: PathBuf,
     mode: DiffMode,
+    wrap: bool,
+    sidebar: bool,
+    context: bool,
     nav: NavMode,
     dir: PathBuf,
     input: folder_picker::Input,
@@ -74,6 +89,9 @@ impl Fixture {
             surface,
             project: CURRENT.into(),
             mode: DiffMode::Unified,
+            wrap: false,
+            sidebar: true,
+            context: true,
             nav: NavMode::Off,
             dir: WORK.into(),
             input: folder_picker::Input {
@@ -182,15 +200,34 @@ impl StoryState for Fixture {
                 .map(|p| p.1),
             recent: &recent,
             theme,
+            document: Some(project_menu::Document {
+                mode: Some(self.mode),
+                selection: true,
+                matches: false,
+            }),
+            wrap: self.wrap,
+            sidebar: self.sidebar,
+            context: Some(self.context),
+            review: false,
             nav: self.nav,
         };
-        let initial = if self.surface == Surface::Menu {
-            self.surface = Surface::Review;
-            Some(egui::SetOpenCommand::Bool(true))
-        } else {
-            None
+        use project_menu::{Menu, View};
+        let initial = match self.surface {
+            Surface::Menu => Some(Menu::Project),
+            Surface::Edit => Some(Menu::Edit),
+            Surface::View => Some(Menu::View),
+            _ => None,
         };
+        if initial.is_some() {
+            self.surface = Surface::Review;
+        }
         match project_menu::show(ui, &props, initial) {
+            Some(project_menu::Event::View(view)) => match view {
+                View::Layout(mode) => self.mode = mode,
+                View::Wrap => self.wrap = !self.wrap,
+                View::Sidebar => self.sidebar = !self.sidebar,
+                View::Context => self.context = !self.context,
+            },
             Some(project_menu::Event::Zen) => {
                 self.nav = if self.nav == NavMode::Zen {
                     NavMode::Off
@@ -253,6 +290,8 @@ fn review_toolbar_starts_with_project_and_keeps_the_repository_name() {
         egui::Shape::Text(text) => Some(text.galley.text()),
         _ => None,
     });
-    assert_eq!(labels.next(), Some("Project ▾"));
+    assert_eq!(labels.next(), Some("Project"));
+    assert_eq!(labels.next(), Some("Edit"));
+    assert_eq!(labels.next(), Some("View"));
     assert!(labels.any(|label| label.ends_with("reviewable")));
 }

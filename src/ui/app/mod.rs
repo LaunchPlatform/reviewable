@@ -145,6 +145,7 @@ impl super::ReviewApp {
             preferences: Preferences::new(std::sync::Arc::clone(&repaint_lock)),
             #[cfg(test)]
             zen_map_frames: 0,
+            sidebar_hidden: false,
             sidebar_width: 280.0,
             git_split_ratio: 0.5,
             context_width: 360.0,
@@ -225,6 +226,11 @@ impl super::ReviewApp {
                 .and_then(|s| s.checked_out_branch.as_deref()),
             recent: &self.preferences.settings().recent_projects,
             theme: self.preferences.settings().theme,
+            document: self.menu_document(),
+            wrap: self.line_wrap == super::text_view::LineWrap::Wrap,
+            sidebar: !self.sidebar_hidden,
+            context: self.menu_context(),
+            review: self.in_review(),
             nav: self.nav_mode,
         };
         if let Some(event) = super::project_menu::show(ui, &props, None) {
@@ -1199,8 +1205,8 @@ impl super::ReviewApp {
         } else {
             self.context_column()
         };
-        let zen_fullscreen = self.is_zen_fullscreen();
-        let widths = if zen_fullscreen {
+        let hide_sidebar = self.is_zen_fullscreen() || self.sidebar_hidden;
+        let widths = if hide_sidebar {
             layout::zen_fullscreen_widths(area.width(), self.context_width, context_column)
         } else {
             column_widths(
@@ -1211,7 +1217,7 @@ impl super::ReviewApp {
             )
         };
         let rects = column_rects(area, &widths);
-        self.left_handle_x = if zen_fullscreen {
+        self.left_handle_x = if hide_sidebar {
             area.left()
         } else {
             rects.left.right()
@@ -1222,7 +1228,7 @@ impl super::ReviewApp {
             None
         };
         self.global_search.input_focused = false;
-        if !zen_fullscreen {
+        if !hide_sidebar {
             column_ui(ui, rects.left, "col-files", |ui| {
                 let focus = events::sidebar(ui, self, cmds);
                 if focus.took_search_focus {
@@ -1236,7 +1242,7 @@ impl super::ReviewApp {
             if !reviewing_file {
                 self.context_handle_x = None;
                 content.set_right(area.right());
-                if !zen_fullscreen {
+                if !hide_sidebar {
                     ui.painter().vline(
                         rects.left.right(),
                         area.y_range(),
@@ -1419,16 +1425,16 @@ impl super::ReviewApp {
         rects: &layout::ColumnRects,
     ) {
         let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-        let zen_fullscreen = self.is_zen_fullscreen();
+        let hide_sidebar = self.is_zen_fullscreen() || self.sidebar_hidden;
         if !self.context_ui.expanded {
-            if !zen_fullscreen {
+            if !hide_sidebar {
                 ui.painter()
                     .vline(rects.left.right(), area.y_range(), stroke);
             }
             ui.painter()
                 .vline(rects.right.left(), area.y_range(), stroke);
         }
-        if !zen_fullscreen
+        if !hide_sidebar
             && !self.context_ui.expanded
             && let Some(x) = column_drag(ui, "handle-left", handle_rect(rects.left.right(), area))
         {
@@ -1439,7 +1445,7 @@ impl super::ReviewApp {
             && let Some(x) =
                 column_drag(ui, "handle-context", handle_rect(rects.right.left(), area))
         {
-            let side = if zen_fullscreen { 0.0 } else { LEFT_MIN };
+            let side = if hide_sidebar { 0.0 } else { LEFT_MIN };
             let max_context = (area.width() - side - CENTER_MIN).max(CONTEXT_MIN);
             self.context_width = clamp_width(area.right() - x, CONTEXT_MIN, max_context);
         }
@@ -1810,6 +1816,7 @@ impl super::ReviewApp {
         self.sync_local_reviews();
         let mut cmds = self.apply_navigation_shortcuts(ui.ctx());
         self.project_shortcuts(ui.ctx(), &mut cmds);
+        self.menu_shortcuts(ui.ctx(), &mut cmds);
         let (scroll, pulse) = self.prepare_frame_jump(ui.ctx());
         let zen_fullscreen = self.is_zen_fullscreen();
         if !zen_fullscreen && !self.context_ui.expanded {
@@ -3638,6 +3645,13 @@ mod global_search_tests {
         let ctx = egui::Context::default();
         let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
         app.side_tab = SideTab::Git;
+        let _ = run_frame(
+            &mut app,
+            &ctx,
+            0.,
+            vec![key_event(egui::Key::S, egui::Modifiers::ALT)],
+        );
+        assert!(app.sidebar_hidden);
         app.context_ui.expanded = true;
 
         let ctrl_shift = egui::Modifiers {
@@ -3652,6 +3666,7 @@ mod global_search_tests {
             vec![key_event(egui::Key::F, ctrl_shift)],
         );
         assert_eq!(app.side_tab, SideTab::Search);
+        assert!(!app.sidebar_hidden);
         assert!(
             !app.context_ui.expanded,
             "Ctrl+Shift+F must restore the sidebar if Context was expanded"
@@ -4982,7 +4997,7 @@ mod worker_progress_and_repaint_tests {
             let mut app = ReviewApp::new(None);
             let ctx = egui::Context::default();
             let mut time = 0.;
-            for (title, click) in [("Project ▾", Primary), ("Manage CLI", button)] {
+            for (title, click) in [("Project", Primary), ("Manage CLI", button)] {
                 run_frame_with_events(&mut app, &ctx, time, vec![]);
                 time += 0.1;
                 let (items, _) = run_frame_with_events(&mut app, &ctx, time, vec![]);

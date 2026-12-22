@@ -36,6 +36,19 @@ impl State {
         })
     }
 
+    pub(in crate::ui) fn menu_document(&self) -> Option<crate::ui::project_menu::Document> {
+        self.viewer.borrow().menu_document(self.review_document()?)
+    }
+    pub(in crate::ui) fn menu_action(
+        &self,
+        ctx: &egui::Context,
+        event: &crate::ui::project_menu::Event,
+    ) {
+        if let Some(center) = self.review_document() {
+            self.viewer.borrow_mut().menu_action(ctx, center, event);
+        }
+    }
+
     pub(in crate::ui) fn open_find(&self) {
         if let Some(center) = self.review_document() {
             self.viewer.borrow_mut().open_find(center);
