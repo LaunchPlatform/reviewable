@@ -1,5 +1,6 @@
 //! The PR and commit lists share a Zen level. Opening either leads to its changes.
 use super::{CommitClick, Event, Failure, NavKey, State, Tab};
+use crate::ui::command_panel::{ZenList, ZenRow, ZenTarget};
 use crate::ui::nav::{
     FileView, NavLevel, NavMapModel, NavMotion, NavNodeLabel, StackedViewTab, TransitionKind,
     TransitionView, ViewStack, ViewStep,
@@ -117,6 +118,49 @@ impl State {
     fn hud_transition(&self, now: f64) -> Option<TransitionView> {
         let transition = self.hud.motion.transition_view(now)?;
         (self.hud.destination == Some(self.hud_position())).then_some(transition)
+    }
+
+    pub(in crate::ui) fn zen_list(&self) -> Option<ZenList> {
+        if self.unavailable() || self.pending_review.is_some() || self.browser.target.is_some() {
+            return None;
+        }
+        if let Some(controls) = self.diff_controls() {
+            return (controls.level == NavLevel::Hunk && self.review_document().is_some())
+                .then_some(ZenList::Hunks);
+        }
+        (self.commit.is_none() && self.tab != Tab::Commits).then_some(ZenList::Pulls)
+    }
+
+    pub(in crate::ui) fn zen_rows(&self) -> Vec<ZenRow> {
+        self.filtered_pulls()
+            .map(|(_, pull)| ZenRow {
+                label: format!(
+                    "#{} {}  @{}  {} → {}",
+                    pull.number, pull.title, pull.author, pull.branch, pull.base
+                ),
+                target: ZenTarget::Pull(pull.number),
+            })
+            .collect()
+    }
+
+    pub(in crate::ui) fn zen_open(&self, number: u64) -> Option<Event> {
+        self.filtered_pulls()
+            .find(|(_, p)| p.number == number)
+            .map(|(i, _)| Event::Open(i))
+    }
+
+    pub(in crate::ui) fn zen_hunk(&self, id: u64, index: usize) -> Option<Event> {
+        if self.review_document()?.id() != id {
+            return None;
+        }
+        let file = self.file?;
+        let hunks = &self.changes()?.hunks;
+        let to = hunks.binary_search(&(file, index)).ok()?;
+        self.viewer.borrow_mut().reveal = true;
+        Some(Event::Hunk {
+            from: self.hunk,
+            to,
+        })
     }
 
     fn open_neighbor(&self, key: NavKey) -> Option<Event> {

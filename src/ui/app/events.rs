@@ -733,6 +733,9 @@ pub(in crate::ui) fn command_panel(
             continue;
         };
         match choice {
+            crate::ui::command_panel::PanelChoice::Zen(target) => {
+                cmds.push(Cmd::ChooseZen(target.clone()));
+            }
             crate::ui::command_panel::PanelChoice::File { path, placement } => {
                 cmds.push(Cmd::File {
                     path: path.clone(),

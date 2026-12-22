@@ -1775,6 +1775,7 @@ enum Cmd {
     GlobalSearch(GlobalSearchCmd),
     ToggleZen,
     ToggleZenFullscreen,
+    ChooseZen(command_panel::ZenTarget),
     NavKey(nav::NavKey),
     NavG,
     /// A row chosen in the command panel.

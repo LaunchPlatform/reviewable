@@ -500,6 +500,39 @@ struct ZenShortcutContext {
     split_ratio: f32,
 }
 
+// Keep repeats before the slash. Everything after its text event belongs to the field.
+fn capture_zen_keys(input: &mut egui::InputState, ctx: &ZenShortcutContext) -> (Vec<Cmd>, bool) {
+    let mut found = Vec::new();
+    let mut search = false;
+    let mut slash_text = false;
+    input.events.retain(|event| {
+        if search {
+            return !(std::mem::take(&mut slash_text)
+                && matches!(event,egui::Event::Text(text) if text == "/"));
+        }
+        let egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } = event
+        else {
+            return true;
+        };
+        if *key == egui::Key::Slash && modifiers.is_none() {
+            search = true;
+            slash_text = true;
+            return false;
+        }
+        if let Some(cmd) = map_zen_shortcut(*key, *modifiers, ctx) {
+            found.push(cmd);
+            return false;
+        }
+        true
+    });
+    (found, search)
+}
+
 fn map_zen_shortcut(
     key: egui::Key,
     modifiers: egui::Modifiers,
@@ -511,9 +544,6 @@ fn map_zen_shortcut(
     let ctrl_only = modifiers.ctrl && !modifiers.alt && !modifiers.shift && !modifiers.mac_cmd;
 
     match key {
-        egui::Key::Slash if plain && ctx.in_list => Some(Cmd::Palette(
-            crate::ui::command_panel::CommandId::FindInFile,
-        )),
         egui::Key::H if plain => Some(Cmd::NavKey(NavKey::H)),
         egui::Key::J if plain => Some(Cmd::NavKey(NavKey::J)),
         egui::Key::K if plain => Some(Cmd::NavKey(NavKey::K)),
@@ -993,7 +1023,7 @@ impl crate::ui::ReviewApp {
     /// Captures Zen mode toggle (`Alt+Z` / `Ctrl+Shift+Z`) and, while Zen mode is active,
     /// captures Vim-inspired navigation shortcuts before any widgets paint so `Tab` never
     /// moves focus into inputs or toolbar buttons.
-    pub(super) fn take_nav_shortcuts(&self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
+    pub(super) fn take_nav_shortcuts(&mut self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
         if self.session.is_none()
             || self.picker.is_some()
             || self.command_panel.is_open()
@@ -1055,46 +1085,27 @@ impl crate::ui::ReviewApp {
             split_ratio: patch.map_or(self.split_ratio, |p| p.ratio),
         };
 
-        // Use each key press in this frame. A repeat is a key press.
-        // A press that stays in `events` is lost on the next frame.
-        let captured = ctx.input_mut(|input| {
-            let mut found = Vec::new();
-            input.events.retain(|event| {
-                let egui::Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } = event
-                else {
-                    return true;
-                };
-                if let Some(cmd) = map_zen_shortcut(*key, *modifiers, &shortcut_ctx) {
-                    found.push(cmd);
-                    false
-                } else {
-                    true
-                }
-            });
-            found
-        });
-        if self.pull_navigation() {
-            cmds.extend(captured.into_iter().filter(|cmd| {
-                matches!(
-                    cmd,
-                    Cmd::NavKey(_)
-                        | Cmd::NavG
-                        | Cmd::SetSplitRatio(_)
-                        | Cmd::Palette(_)
-                        | Cmd::ToggleZenFullscreen
-                )
-            }));
-        } else {
-            cmds.extend(captured);
+        let (captured, search) = ctx.input_mut(|input| capture_zen_keys(input, &shortcut_ctx));
+        for cmd in captured {
+            // Resolve the search scope after any earlier movement in this frame.
+            if search && matches!(cmd, Cmd::NavKey(_) | Cmd::NavG) {
+                self.apply(cmd);
+            } else {
+                cmds.push(cmd);
+            }
+        }
+        if search {
+            if let Some(list) = self.zen_list() {
+                self.toggle_command_panel(ctx, crate::ui::command_panel::PanelMode::Zen(list));
+            } else if shortcut_ctx.in_list {
+                cmds.push(Cmd::Palette(
+                    crate::ui::command_panel::CommandId::FindInFile,
+                ));
+            }
         }
     }
 
-    fn pull_navigation(&self) -> bool {
+    pub(super) fn pull_navigation(&self) -> bool {
         matches!(
             self.internal_page(),
             Some(crate::shell::InternalPage::PullRequest(_))
@@ -1394,7 +1405,7 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    fn apply_nav_effect(&mut self, effect: NavEffect, now: f64) {
+    pub(super) fn apply_nav_effect(&mut self, effect: NavEffect, now: f64) {
         self.frame_time = now;
         match effect {
             NavEffect::SelectBranch(branch) => {
@@ -2127,7 +2138,7 @@ mod tests {
     }
 
     #[test]
-    fn zen_hunk_shortcuts_leave_paging_and_find_available() {
+    fn zen_hunk_shortcuts_keep_paging_available() {
         let ctx = egui::Context::default();
         let mut app = test_app();
         app.nav_mode = NavMode::Off;
@@ -2139,7 +2150,6 @@ mod tests {
                 key_event(egui::Key::F, egui::Modifiers::CTRL),
                 key_event(egui::Key::B, egui::Modifiers::CTRL),
                 key_event(egui::Key::PageDown, egui::Modifiers::NONE),
-                key_event(egui::Key::Slash, egui::Modifiers::NONE),
             ],
             ..Default::default()
         };
@@ -2151,9 +2161,114 @@ mod tests {
                 Cmd::NavKey(NavKey::NextFile),
                 Cmd::NavKey(NavKey::PrevFile),
                 Cmd::NavKey(NavKey::PageDown),
-                Cmd::Palette(crate::ui::command_panel::CommandId::FindInFile)
             ]
         ));
+    }
+
+    #[test]
+    fn zen_search_uses_the_level_reached_before_slash_and_drops_replaced_diffs() {
+        use crate::ui::command_panel::{PanelMode, ZenList};
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut app = test_app();
+        app.nav.sync_to_hunk(app.diff_mode, None);
+        let frame = |app: &mut ReviewApp, keys: &[egui::Key]| {
+            let input = egui::RawInput {
+                events: keys
+                    .iter()
+                    .map(|&k| key_event(k, egui::Modifiers::NONE))
+                    .collect(),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| app.paint_ui(ui))
+                .drop_without_applying_deltas();
+        };
+        frame(&mut app, &[egui::Key::Slash]);
+        assert!(app.command_panel.is_open());
+        app.session.as_mut().unwrap().center = Center::diff(
+            "other.rs".into(),
+            regions_diff(2),
+            crate::ui::DiffOrigin::Gitoxide,
+        );
+        frame(&mut app, &[]);
+        assert!(!app.command_panel.is_open());
+        frame(&mut app, &[egui::Key::H, egui::Key::Slash]);
+        assert!(app.command_panel.is_open());
+        assert_eq!(app.command_panel.mode(), PanelMode::Zen(ZenList::Branches));
+    }
+
+    #[test]
+    fn zen_search_matches_both_sides_and_reveals_the_original_hunk() {
+        use crate::ui::command_panel::ZenList;
+        let mut app = diff_test_app("@@ -1,3 +1,3 @@\n-old\n+new\n same\n-removed\n+added\n");
+        app.nav.sync_to_hunk(app.diff_mode, None);
+        let source = app.zen_source(ZenList::Hunks).unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        for term in ["REMOVED", "added"] {
+            let (hits, total) = source.search(term, &cancel);
+            assert_eq!(total, 1);
+            assert!(hits[0].label.contains(&term.to_lowercase()));
+            app.apply(Cmd::ChooseZen(hits[0].target.clone()));
+            assert_eq!(app.hunk_index, Some(1));
+        }
+        assert_eq!(source.search("same", &cancel).1, 0);
+        app.session.as_mut().unwrap().center = Center::diff(
+            "other.rs".into(),
+            regions_diff(3),
+            crate::ui::DiffOrigin::Gitoxide,
+        );
+        app.hunk_index = None;
+        app.apply(Cmd::ChooseZen(
+            source.search("added", &cancel).0[0].target.clone(),
+        ));
+        assert_eq!(app.hunk_index, None);
+    }
+
+    #[test]
+    fn zen_branch_search_keeps_typed_navigation_keys_and_cancels_without_moving() {
+        use crate::ui::command_panel::{ZenList, ZenTarget};
+        let mut app = test_app();
+        app.nav.sync_to_branch();
+        app.session.as_mut().unwrap().branches = vec!["main".into(), "feature/jump".into()];
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let frame = |app: &mut ReviewApp, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(960., 640.),
+                )),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| app.paint_ui(ui))
+                .drop_without_applying_deltas();
+        };
+        let key = |k| key_event(k, egui::Modifiers::NONE);
+        frame(
+            &mut app,
+            vec![
+                key(egui::Key::Slash),
+                egui::Event::Text("/".into()),
+                key(egui::Key::J),
+                egui::Event::Text("j".into()),
+            ],
+        );
+        assert!(app.command_panel.is_open());
+        assert_eq!(app.command_panel.query(), "j");
+        frame(&mut app, vec![egui::Event::Text("ump".into())]);
+        assert_eq!(app.command_panel.query(), "jump");
+        let source = app.zen_source(ZenList::Branches).unwrap();
+        let (hits, total) = source.search(
+            app.command_panel.query(),
+            &std::sync::atomic::AtomicBool::new(false),
+        );
+        assert_eq!(total, 1);
+        assert_eq!(hits[0].target, ZenTarget::Branch("feature/jump".into()));
+        frame(&mut app, vec![key(egui::Key::Escape)]);
+        assert!(!app.command_panel.is_open());
+        assert_eq!(app.nav.level(), NavLevel::Target);
+        assert!(app.view_wait.is_none());
     }
 
     #[test]

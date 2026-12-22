@@ -27,6 +27,37 @@ pub(in crate::ui) enum PanelMode {
     Files,
     Diffs,
     Commands,
+    Zen(ZenList),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum ZenList {
+    Pulls,
+    Branches,
+    Hunks,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum ZenTarget {
+    Pull(u64),
+    Branch(String),
+    Hunk { id: u64, index: usize },
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::ui) struct ZenRow {
+    pub(super) label: String,
+    pub(super) target: ZenTarget,
+}
+
+impl PanelMode {
+    fn for_query(self, query: &str) -> Self {
+        if matches!(self, Self::Zen(_)) {
+            self
+        } else {
+            forced_mode(query).unwrap_or(self)
+        }
+    }
 }
 
 /// Where a chosen file or diff opens.
@@ -168,6 +199,7 @@ pub(in crate::ui) struct CommandPanelProps<'a> {
     pub(in crate::ui) focus: FocusRequest,
     pub(super) pending: Option<std::time::Instant>,
     pub(super) queued: Option<TabPlacement>,
+    pub(super) zen: &'a [ZenRow],
     pub(super) ranked_total: Option<usize>,
     pub(in crate::ui) files: &'a [PanelFile<'a>],
     pub(in crate::ui) diffs: &'a [PanelDiff<'a>],
@@ -202,6 +234,7 @@ pub(in crate::ui) enum PanelChoice {
         placement: TabPlacement,
     },
     Command(CommandId, TabPlacement),
+    Zen(ZenTarget),
 }
 
 /// Events from one frame, plus whether the field took the focus it was offered.
@@ -269,7 +302,7 @@ impl CommandPanelState {
 
     /// Mode after a leading `>` or `#`, otherwise the mode last chosen.
     pub(in crate::ui) fn effective_mode(&self) -> PanelMode {
-        forced_mode(&self.query).unwrap_or(self.mode)
+        self.mode.for_query(&self.query)
     }
 
     /// True when the same shortcut should dismiss the panel instead of switching lists.
@@ -867,6 +900,7 @@ enum RowKind<'a> {
     File(PanelFile<'a>),
     Diff(PanelDiff<'a>),
     Command(CommandSpec),
+    Zen(&'a ZenRow),
 }
 
 #[derive(Default)]
@@ -878,9 +912,9 @@ struct Rows<'a> {
 
 fn build_rows<'a>(props: &CommandPanelProps<'a>, query: &str, mode: PanelMode) -> Rows<'a> {
     if let Some(total) = props.ranked_total
-        && mode != PanelMode::Commands
+        && matches!(mode, PanelMode::Files | PanelMode::Diffs)
     {
-        let kind = if mode != forced_mode(props.query).unwrap_or(props.mode) {
+        let kind = if mode != props.mode.for_query(props.query) {
             return Rows {
                 stale: true,
                 kind: Vec::new(),
@@ -914,6 +948,11 @@ fn build_rows<'a>(props: &CommandPanelProps<'a>, query: &str, mode: PanelMode) -
                 total: listed.total,
             }
         }
+        PanelMode::Zen(_) => Rows {
+            kind: props.zen.iter().map(RowKind::Zen).collect(),
+            total: props.ranked_total.unwrap_or(props.zen.len()),
+            stale: query != props.query || props.pending.is_some(),
+        },
         PanelMode::Commands => {
             let listed = list_commands(props.commands, query);
             Rows {
@@ -935,6 +974,7 @@ fn choice_for(row: &RowKind<'_>, placement: TabPlacement) -> PanelChoice {
             path: diff.path.to_owned(),
             placement,
         },
+        RowKind::Zen(row) => PanelChoice::Zen(row.target.clone()),
         RowKind::Command(command) => PanelChoice::Command(command.id, placement),
     }
 }
@@ -958,7 +998,7 @@ fn alternate_choice(row: &RowKind<'_>, placement: TabPlacement) -> Option<PanelC
                 })
             }
         }
-        RowKind::Command(_) => None,
+        RowKind::Command(_) | RowKind::Zen(_) => None,
     }
 }
 
@@ -993,10 +1033,12 @@ pub(in crate::ui) fn show_in(
     }
 
     let mut query = props.query.to_owned();
-    let mut mode = forced_mode(&query).unwrap_or(props.mode);
+    let mut mode = props.mode.for_query(&query);
     let mut selected = props.selected;
     let mut focus = props.focus;
-    if let Some(direction) = keys.cycle {
+    if let Some(direction) = keys.cycle
+        && !matches!(mode, PanelMode::Zen(_))
+    {
         query = strip_mode_prefix(&query);
         mode = cycle_mode(mode, direction);
         selected = 0;
@@ -1037,7 +1079,7 @@ pub(in crate::ui) fn show_in(
                     let before_edit = query.clone();
                     paint_query(ui, edit_id, &mut query, mode, focus);
                     if query != before_edit {
-                        mode = forced_mode(&query).unwrap_or(mode);
+                        mode = mode.for_query(&query);
                         selected = 0;
                         reveal = RowReveal::Scroll;
                     }
@@ -1095,8 +1137,7 @@ fn seal_report_with(
     edit_id: egui::Id,
     seal: &ReportSeal<'_>,
 ) {
-    let changed =
-        seal.query != props.query || seal.mode != forced_mode(props.query).unwrap_or(props.mode);
+    let changed = seal.query != props.query || seal.mode != props.mode.for_query(props.query);
     if changed {
         ui.ctx().request_repaint();
     }
@@ -1171,16 +1212,24 @@ fn paint_modes(
     let mut picked = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        for (label, candidate) in [
-            ("Files", PanelMode::Files),
-            ("Diffs", PanelMode::Diffs),
-            ("Commands", PanelMode::Commands),
-        ] {
-            let response = ui
-                .selectable_label(mode == candidate, label)
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if response.clicked() {
-                picked = Some(candidate);
+        if let PanelMode::Zen(list) = mode {
+            ui.strong(match list {
+                ZenList::Pulls => "Pull requests",
+                ZenList::Branches => "Branches",
+                ZenList::Hunks => "Hunks in this file",
+            });
+        } else {
+            for (label, candidate) in [
+                ("Files", PanelMode::Files),
+                ("Diffs", PanelMode::Diffs),
+                ("Commands", PanelMode::Commands),
+            ] {
+                let response = ui
+                    .selectable_label(mode == candidate, label)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if response.clicked() {
+                    picked = Some(candidate);
+                }
             }
         }
         if mode != PanelMode::Commands
@@ -1224,6 +1273,9 @@ fn paint_query(
     let hint = match mode {
         PanelMode::Files => "File name, # for diffs, > for commands",
         PanelMode::Diffs => "Changed file, > for commands",
+        PanelMode::Zen(ZenList::Pulls) => "Search by title, #number, @author or branch",
+        PanelMode::Zen(ZenList::Branches) => "Search branch names",
+        PanelMode::Zen(ZenList::Hunks) => "Search changed text or hunk headers",
         PanelMode::Commands => "Command",
     };
     let response = ui.add(
@@ -1235,7 +1287,9 @@ fn paint_query(
     );
     if grab {
         response.request_focus();
-        if let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), edit_id) {
+        if !response.changed()
+            && let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), edit_id)
+        {
             edit_state
                 .cursor
                 .set_char_range(Some(egui::text::CCursorRange::select_all_str(query)));
@@ -1289,6 +1343,7 @@ fn mode_salt(mode: PanelMode) -> &'static str {
     match mode {
         PanelMode::Files => "files",
         PanelMode::Diffs => "diffs",
+        PanelMode::Zen(_) => "zen",
         PanelMode::Commands => "commands",
     }
 }
@@ -1332,7 +1387,7 @@ fn paint_row(
                 let (alt_label, tip) = match row {
                     RowKind::File(_) => ("Diff", "Open the git diff"),
                     RowKind::Diff(_) => ("File", "Open the file"),
-                    RowKind::Command(_) => ("", ""),
+                    RowKind::Command(_) | RowKind::Zen(_) => ("", ""),
                 };
                 let alt = ui
                     .button(alt_label)
@@ -1394,6 +1449,7 @@ fn row_label(ui: &egui::Ui, row: &RowKind<'_>) -> egui::WidgetText {
         ))
         .into(),
         RowKind::Diff(diff) => left_job(diff_label(ui, diff)).into(),
+        RowKind::Zen(row) => row.label.as_str().into(),
         RowKind::Command(command) => left_job(command_label(ui, command)).into(),
     }
 }
@@ -1501,6 +1557,7 @@ fn footer_message(
             "Up and down to select. Enter runs the command. Tab switches list. Esc closes."
                 .to_owned()
         }
+        PanelMode::Zen(_) => "↑ ↓ to select. Enter to jump. Esc to cancel.".to_owned(),
         PanelMode::Files | PanelMode::Diffs => format!(
             "Up and down to select. Enter opens. {} opens a new tab. Tab switches list. Esc closes.",
             key.new_tab()
@@ -1541,6 +1598,7 @@ fn empty_message(props: &CommandPanelProps<'_>, mode: PanelMode) -> &'static str
                 "No matching diffs."
             }
         }
+        PanelMode::Zen(_) => "No matches.",
         PanelMode::Commands => "No matching commands.",
     }
 }
@@ -1581,6 +1639,7 @@ mod tests {
             focus: FocusRequest::Grab,
             pending: None,
             queued: None,
+            zen: &[],
             ranked_total: Some(1),
             files: &[file("old.rs", FileMark::Plain)],
             diffs: &[],
