@@ -1,5 +1,7 @@
 //! Render worker-parsed Markdown. Overview and file previews share the image pipeline.
 mod flowchart;
+mod layout;
+pub(super) use layout::Layout;
 pub(super) mod menu;
 mod selection;
 mod sequence;
@@ -63,7 +65,7 @@ impl Markdown {
         }
     }
 
-    // The immediate-mode viewer lays out even off-screen paragraphs. Keep
+    // The first layout measures even off-screen paragraphs. Keep
     // pathological files on the virtualized source viewer instead.
     pub(super) fn fits_preview(&self) -> bool {
         self.document.0.len() <= 4096
@@ -91,6 +93,7 @@ impl Markdown {
         images: &Images,
         size: f32,
         selection: &menu::Selection,
+        layout: &mut Layout,
     ) {
         let style = ui.style_mut();
         let body = egui::TextStyle::Body;
@@ -120,8 +123,9 @@ impl Markdown {
         colors.widgets.noninteractive.fg_stroke.color = body_color;
         colors.code_bg_color = code;
         colors.hyperlink_color = link;
+        layout.prepare(ui, self.document.0.len());
         self.document
-            .render(ui, Some((images, &self.sources)), Some(selection));
+            .render(ui, Some((images, &self.sources)), Some((selection, layout)));
     }
 
     pub(super) fn show(&self, ui: &mut Ui, images: &Images) {
@@ -233,9 +237,10 @@ impl Document {
         &self,
         ui: &mut Ui,
         images: Option<(&Images, &[Source])>,
-        selection: Option<&menu::Selection>,
+        preview: Option<(&menu::Selection, &mut Layout)>,
     ) {
-        for block in &self.0 {
+        let (selection, mut layout) = preview.unzip();
+        for (index, block) in self.0.iter().enumerate() {
             match block {
                 Block::Plain(source) => {
                     ui.weak("Large table shown as plain text.");
@@ -246,40 +251,55 @@ impl Document {
                     ui.separator();
                 }
                 Block::Line(cell) => {
-                    let indent = (f32::from(cell.indent) * 18.).min(ui.available_width() * 0.35);
-                    let margin = if cell.quote.is_some() { 12. } else { 0. };
-                    let frame = egui::Frame::NONE
-                        .inner_margin(egui::epaint::MarginF32 {
-                            left: indent + margin,
-                            ..Default::default()
-                        })
-                        .show(ui, |ui| {
-                            if cell.code_block {
-                                snippet::show(ui, cell, selection);
-                            } else if selection.is_some() {
-                                preview_line(ui, cell, images);
-                            } else {
-                                show_cell(ui, cell, images, egui::Align::Min);
-                            }
-                        })
-                        .response
-                        .rect;
-                    if let Some(kind) = cell.quote {
-                        use pulldown_cmark::BlockQuoteKind as Kind;
-                        let color = match kind {
-                            Quote::Alert(Kind::Warning | Kind::Caution) => {
-                                ui.visuals().warn_fg_color
-                            }
-                            Quote::Alert(_) => ui.visuals().hyperlink_color,
-                            Quote::Plain => ui.visuals().weak_text_color(),
-                        };
-                        ui.painter()
-                            .vline(frame.left() + 2., frame.y_range(), (3., color));
-                    }
+                    let size = layout.as_mut().map(|cache| &mut cache.blocks[index]);
+                    layout::show(ui, size, std::slice::from_ref(cell), |ui| {
+                        line(ui, cell, images, selection);
+                    });
                 }
-                Block::Table(columns, rows) => table::show(ui, columns, rows, images),
+                Block::Table(columns, rows) => {
+                    let cache = layout
+                        .as_mut()
+                        .map(|cache| cache.tables.entry(index).or_default());
+                    table::show(ui, columns, rows, images, cache);
+                }
             }
         }
+    }
+}
+
+fn line(
+    ui: &mut Ui,
+    cell: &Cell,
+    images: Option<(&Images, &[Source])>,
+    selection: Option<&menu::Selection>,
+) {
+    let indent = (f32::from(cell.indent) * 18.).min(ui.available_width() * 0.35);
+    let margin = if cell.quote.is_some() { 12. } else { 0. };
+    let frame = egui::Frame::NONE
+        .inner_margin(egui::epaint::MarginF32 {
+            left: indent + margin,
+            ..Default::default()
+        })
+        .show(ui, |ui| {
+            if cell.code_block {
+                snippet::show(ui, cell, selection);
+            } else if selection.is_some() {
+                preview_line(ui, cell, images);
+            } else {
+                show_cell(ui, cell, images, egui::Align::Min);
+            }
+        })
+        .response
+        .rect;
+    if let Some(kind) = cell.quote {
+        use pulldown_cmark::BlockQuoteKind as Kind;
+        let color = match kind {
+            Quote::Alert(Kind::Warning | Kind::Caution) => ui.visuals().warn_fg_color,
+            Quote::Alert(_) => ui.visuals().hyperlink_color,
+            Quote::Plain => ui.visuals().weak_text_color(),
+        };
+        ui.painter()
+            .vline(frame.left() + 2., frame.y_range(), (3., color));
     }
 }
 
@@ -458,6 +478,62 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrolled_preview_matches_fresh_layout_after_reflow() {
+        use egui::{Pos2, Rect, Shape, vec2};
+        let source = format!(
+            "{}| Name | Description |\n| --- | --- |\n{}\nLast paragraph",
+            "A **wrapped** paragraph with a link to [the docs](https://example.org).\n\n"
+                .repeat(12),
+            "| Test | Some more words to wrap in narrow columns |\n".repeat(20),
+        );
+        let doc = Markdown::parse(&source);
+        let ctx = egui::Context::default();
+        let paint = |layout: &mut Layout, width, size, offset| {
+            let mut extent = 0.;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 220.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    extent = egui::ScrollArea::vertical()
+                        .vertical_scroll_offset(offset)
+                        .show(ui, |ui| {
+                            doc.show_preview(
+                                ui,
+                                &Images::default(),
+                                size,
+                                &menu::Selection::default(),
+                                layout,
+                            );
+                        })
+                        .content_size
+                        .y;
+                },
+            );
+            output.textures_delta.clear();
+            let text = output
+                .shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    Shape::Text(t) => Some((t.pos, t.galley.text().to_owned())),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            (extent, text)
+        };
+        let mut layout = Layout::default();
+        for (width, size) in [(650., 16.), (320., 16.), (320., 21.)] {
+            let (height, _) = paint(&mut layout, width, size, 0.);
+            let offset = height - 220.;
+            let cached = paint(&mut layout, width, size, offset);
+            assert!(cached.1.iter().any(|(_, text)| text == "Last paragraph"));
+            assert_eq!(cached, paint(&mut Layout::default(), width, size, offset));
+        }
+    }
+
     #[test]
     fn malformed_html_does_not_turn_following_blocks_into_links() {
         let doc = Document::parse(
