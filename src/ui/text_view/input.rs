@@ -124,8 +124,13 @@ impl crate::ui::ReviewApp {
                 .sync_diff_layout_for_side(self.diff_mode, Some(drag.side));
             self.nav
                 .adopt_line_selection(draft.start_line, draft.end_line);
-            self.draft = None;
-            return;
+            if drag.anchor == drag.head {
+                self.draft = None;
+                return;
+            }
+            draft.source = crate::shell::DraftSource::Zen;
+            self.nav
+                .set_composer_mode(draft.mode, None, self.frame_time);
         }
         self.draft = Some(draft);
         self.review_flags.draft_scroll = true;

@@ -1525,11 +1525,27 @@ fn pr_reference_selects_the_exact_occurrence_in_the_before_pane() {
 
 #[test]
 fn pr_gutter_opens_the_shared_review_composer() {
-    let parsed = crate::diff::parse_unified("@@ -1,2 +1,2 @@\n-one\n-two\n+three\n+four");
+    use crate::ui::NavMode;
+    check_pr_gutter(NavMode::Off, DiffMode::Split, 0);
+    check_pr_gutter(NavMode::Zen, DiffMode::Split, 0);
+    check_pr_gutter(NavMode::Zen, DiffMode::Split, 1);
+    check_pr_gutter(NavMode::Zen, DiffMode::Unified, 0);
+}
+
+#[cfg(test)]
+fn check_pr_gutter(zen: crate::ui::NavMode, mode: DiffMode, side: u8) {
+    let parsed = crate::diff::parse_unified(match mode {
+        DiffMode::Unified => "@@ -0,0 +1,2 @@\n+three\n+four",
+        DiffMode::Split => "@@ -1,2 +1,2 @@\n-one\n-two\n+three\n+four",
+    });
+    let base = "a".repeat(40);
+    let head = "b".repeat(40);
     let center = Center::diff("new.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
     let ctx = egui::Context::default();
     let mut viewer = PatchState {
-        split: true,
+        split: mode == DiffMode::Split,
+        zen,
+        access: ReviewAccess::Pull,
         ..Default::default()
     };
     let frame = |viewer: &mut PatchState, events| {
@@ -1548,7 +1564,7 @@ fn pr_gutter_opens_the_shared_review_composer() {
                     &center,
                     Some(0),
                     Some("old.rs"),
-                    ("abc", "def"),
+                    (&base, &head),
                     &|_| None,
                 );
             },
@@ -1564,11 +1580,15 @@ fn pr_gutter_opens_the_shared_review_composer() {
             .code
             .geoms
             .iter()
-            .find(|g| g.side == 0 && g.line_no == Some(line))
+            .find(|g| g.side == side && g.line_no == Some(line))
             .unwrap();
         egui::pos2(g.rect.left() + 12., g.rect.center().y)
     };
-    let (start, end) = (point(1), point(2));
+    let (start, end) = if side == 0 {
+        (point(1), point(2))
+    } else {
+        (point(2), point(1))
+    };
     let press = |pos, pressed| egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
@@ -1583,6 +1603,7 @@ fn pr_gutter_opens_the_shared_review_composer() {
         frame(&mut viewer, vec![]),
         "the PR gutter should open Review comment"
     );
+    frame(&mut viewer, vec![egui::Event::Text("ready".into())]);
     let draft = viewer
         .books
         .values()
@@ -1592,9 +1613,15 @@ fn pr_gutter_opens_the_shared_review_composer() {
         .as_ref()
         .unwrap();
     assert_eq!((draft.start_line, draft.end_line), (1, 2));
+    assert_eq!(draft.body, "ready", "the review editor retains focus");
+    let (oid, path) = if mode == DiffMode::Split && side == 0 {
+        (base.as_str(), "old.rs")
+    } else {
+        (head.as_str(), "new.rs")
+    };
     assert_eq!(
         draft.address,
-        crate::symbols::line_note_address(Some("abc"), "old.rs", 1, 2)
+        crate::symbols::line_note_address(Some(oid), path, 1, 2)
     );
     viewer.clear_document();
     assert!(frame(&mut viewer, vec![]));

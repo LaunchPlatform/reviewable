@@ -144,6 +144,7 @@ struct Turn {
 struct Example {
     format: Format,
     input: Option<crate::shell::ReviewDraft>,
+    focus_input: bool,
     view: View,
     diagrams: diagrams::Views,
     conversations: std::collections::HashMap<Target, Conversation>,
@@ -269,6 +270,8 @@ impl Example {
 
     fn new(format: Format) -> Self {
         Self {
+            // Match the focused editor after releasing a gutter range.
+            focus_input: matches!(format, Format::Input(Intent::Comment)),
             input: if let Format::Input(intent) = format {
                 let mut draft = crate::shell::ReviewDraft::from_lines(
                     "src/cache.rs",
@@ -522,7 +525,7 @@ impl Example {
                 crate::ui::review::composer(
                     ui,
                     draft,
-                    &mut false,
+                    &mut self.focus_input,
                     &mut None,
                     crate::ui::review::RangeStatus::Inline,
                 )

@@ -158,7 +158,25 @@ impl Book {
         mode: DiffMode,
         zen: crate::ui::NavMode,
     ) -> Option<(u8, u32, u32)> {
+        // Keyboard selections below carry their own action. Only a pointer range
+        // should skip the initial Select lines step.
+        if zen == crate::ui::NavMode::Zen
+            && let Some(range) = &drag
+        {
+            nav.clear_visual_lines();
+            *compose = None;
+            nav.sync_diff_layout_for_side(mode, Some(range.side));
+            nav.set_line_cursor(range.head);
+        }
+        let open_review = drag.as_ref().is_some_and(|d| d.anchor != d.head);
         self.select(drag, source, mode, zen);
+        if open_review
+            && let Some(draft) = &mut self.draft
+            && draft.mode == crate::shell::ComposerMode::Idle
+        {
+            draft.mode = crate::shell::ComposerMode::Review;
+            self.flags.draft_focus = true;
+        }
         let visual = nav
             .visual_line_range()
             .map(|(a, b)| (nav.file_view().active_side(), a, b));
