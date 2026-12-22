@@ -41,13 +41,18 @@ pub(in crate::ui) enum ReplyRow {
     Editor,
 }
 
+pub(in crate::ui) enum ReplyTransition {
+    Stable,
+    Animating,
+    Opened,
+}
+
 /// Reveal the live editor so it can accept keystrokes from the first frame.
-/// Return whether the opening transition just reached its full height.
 pub(in crate::ui) fn reply_row(
     ui: &mut Ui,
     mode: ReplyRow,
     contents: impl FnOnce(&mut Ui),
-) -> bool {
+) -> ReplyTransition {
     let open = matches!(mode, ReplyRow::Editor);
     let id = ui.scope_id().with("reply-row");
     let progress =
@@ -69,12 +74,19 @@ pub(in crate::ui) fn reply_row(
     contents(&mut row);
     let mut rect = row.min_rect();
     let expanded = if open { rect.height() } else { expanded };
-    if (open && progress < 1.) || (!open && progress > 0.) {
+    let animating = (open && progress < 1.) || (!open && progress > 0.);
+    if animating {
         rect.set_height(egui::lerp(compact..=expanded, progress));
     }
     ui.advance_cursor_after_rect(rect);
     ui.data_mut(|data| data.insert_temp(id, (expanded, progress)));
-    open && previous < 1. && progress >= 1.
+    if animating {
+        ReplyTransition::Animating
+    } else if open && previous < 1. {
+        ReplyTransition::Opened
+    } else {
+        ReplyTransition::Stable
+    }
 }
 
 pub(in crate::ui) fn reply_button(ui: &mut Ui, label: &str) -> egui::Response {

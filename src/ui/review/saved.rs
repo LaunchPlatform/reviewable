@@ -2,7 +2,7 @@
 use super::{CommentEditor, EditAction, ReviewComment, ReviewDraft, ReviewUi, thread};
 use crate::shell::ReviewSubject;
 use egui::Ui;
-use thread::Anchor;
+use thread::{Anchor, ReplyTransition};
 
 fn identity(ui: &mut Ui, handle: &str, avatar: Option<egui::TextureId>) {
     let login = handle.trim_start_matches('@');
@@ -153,7 +153,12 @@ fn show_reply_controls(index: usize, c: &ReviewComment, state: &ReviewUi<'_>) ->
                 .is_some_and(|d| d.reply_to == Some(index)))
 }
 
-fn replies(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>) {
+fn replies(
+    ui: &mut Ui,
+    index: usize,
+    c: &ReviewComment,
+    state: &mut ReviewUi<'_>,
+) -> ReplyTransition {
     for (i, reply) in state
         .comments
         .iter()
@@ -167,29 +172,24 @@ fn replies(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_
         ui.colored_label(ui.visuals().error_fg_color, error);
     }
     if !show_reply_controls(index, c, state) {
-        return;
+        return ReplyTransition::Stable;
     }
     let reply = state.draft.as_ref().filter(|d| d.reply_to == Some(index));
     if let Some(draft) = reply.filter(|d| d.delivery == super::Delivery::Sending) {
         sending(ui, draft, state);
-        return;
+        return ReplyTransition::Stable;
     }
     if reply.is_none() {
-        thread::reply_row(ui, thread::ReplyRow::Button, |ui| {
+        return thread::reply_row(ui, thread::ReplyRow::Button, |ui| {
             reply_button(ui, index, c, state);
         });
-        return;
     }
-    let opened = thread::reply_row(ui, thread::ReplyRow::Editor, |ui| {
+    thread::reply_row(ui, thread::ReplyRow::Editor, |ui| {
         ui.horizontal_top(|ui| {
             thread::avatar(ui, "You", (state.avatar)(""));
             ui.vertical(|ui| super::edit(ui, state));
         });
-    });
-    if opened {
-        *state.draft_scroll = true;
-        ui.ctx().request_repaint();
-    }
+    })
 }
 
 fn reply_button(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>) {
@@ -214,9 +214,9 @@ fn reply_button(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut Review
     }
 }
 
-pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
+pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) -> ReplyTransition {
     let Some(c) = state.comments.get(index) else {
-        return;
+        return ReplyTransition::Stable;
     };
     let action = if state.threads.writes.busy.contains(&index) {
         thread::Action::Busy
@@ -245,10 +245,11 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
                 .any(|r| r.reply_to == Some(index) && r.path == c.path),
     };
     let was_editing = state.threads.editors.contains_key(&index);
+    let mut transition = ReplyTransition::Stable;
     let toggle = thread::show(ui, &mut controls, |ui, part| match part {
         thread::Part::Header => header(ui, index, c, state),
         thread::Part::Body => body(ui, index, c, state),
-        thread::Part::Replies => replies(ui, index, c, state),
+        thread::Part::Replies => transition = replies(ui, index, c, state),
     });
     if controls.collapsed && (was_editing || !state.threads.editors.contains_key(&index)) {
         state.threads.collapsed.insert(index);
@@ -258,4 +259,5 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
     if toggle {
         state.threads.toggle = Some(index);
     }
+    transition
 }

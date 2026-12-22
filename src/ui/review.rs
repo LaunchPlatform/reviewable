@@ -407,14 +407,22 @@ pub(super) fn composer(
         .inner
 }
 
+pub(super) struct InlineMeasurement {
+    pub height: f32,
+    pub animating: bool,
+}
+
 pub(super) fn paint_inline_block(
     ui: &mut Ui,
     rect: egui::Rect,
     key: u64,
     state: &mut ReviewUi<'_>,
-) -> f32 {
+) -> InlineMeasurement {
     if rect.width() < 10. || rect.height() < 10. {
-        return rect.height();
+        return InlineMeasurement {
+            height: rect.height(),
+            animating: false,
+        };
     }
     // The document already reserved this strip. A separate child lets the
     // thread report its natural height without advancing the code cursor.
@@ -424,6 +432,7 @@ pub(super) fn paint_inline_block(
             .max_rect(rect),
     );
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    let mut animating = false;
     if key == DRAFT_KEY {
         thread::annotation(&mut child, |ui| {
             if let Some(draft) = state
@@ -437,9 +446,19 @@ pub(super) fn paint_inline_block(
             }
         });
     } else if let Ok(index) = usize::try_from(key) {
-        saved::show(&mut child, index, state);
+        match saved::show(&mut child, index, state) {
+            thread::ReplyTransition::Animating => animating = true,
+            thread::ReplyTransition::Opened => {
+                *state.draft_scroll = true;
+                ui.ctx().request_repaint();
+            }
+            thread::ReplyTransition::Stable => {}
+        }
     }
-    child.min_rect().height().ceil()
+    InlineMeasurement {
+        height: child.min_rect().height().ceil(),
+        animating,
+    }
 }
 
 fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {

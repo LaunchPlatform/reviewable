@@ -4350,11 +4350,23 @@ fn opening_a_reply_near_the_bottom_reveals_the_posting_controls() {
     app.draft = Some(draft);
     app.review_flags.draft_focus = true;
     app.review_flags.draft_scroll = true;
-    for time in [0.1, 0.2, 0.4, 0.6, 1.] {
-        let _ = paint_center_cmds(&mut app, &ctx, screen, vec![], time);
-    }
+    let animate = |app: &mut crate::ui::ReviewApp, start: f64| {
+        let before = ctx.cumulative_pass_nr();
+        for frame in 1..=30 {
+            let time = start + f64::from(frame) / 60.;
+            let _ = paint_center_cmds(app, &ctx, screen, vec![], time);
+        }
+        let passes = ctx.cumulative_pass_nr() - before;
+        assert!(
+            passes <= 31,
+            "reply transition took {passes} passes for 30 frames"
+        );
+    };
+    animate(&mut app, 0.);
     assert!(
         fully_visible(&app),
         "expanded reply extends outside the viewport"
     );
+    app.draft = None;
+    animate(&mut app, 0.5);
 }
