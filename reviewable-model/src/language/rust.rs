@@ -36,6 +36,29 @@ pub struct Rust;
 /// Singleton Rust language module.
 pub static LANGUAGE: Rust = Rust;
 
+// A named formatting argument is not an assignment to a local. Blank its
+// label without moving the expression or touching assignments inside blocks.
+fn mask_format_labels(node: Node<'_>, source: &mut String) {
+    let mut cursor = node.walk();
+    let mut start_arg = true;
+    let mut label = None;
+    for token in node
+        .children(&mut cursor)
+        .skip(1)
+        .filter(|child| !child.is_extra())
+    {
+        if token.kind() == "="
+            && let Some(start) = label
+        {
+            let end = token.end_byte() - node.start_byte();
+            source.replace_range(start..end, &" ".repeat(end - start));
+        }
+        label = (start_arg && token.kind() == "identifier")
+            .then_some(token.start_byte() - node.start_byte());
+        start_arg = token.kind() == ",";
+    }
+}
+
 impl Language for Rust {
     fn id(&self) -> &'static str {
         "rust"
@@ -78,26 +101,63 @@ impl Language for Rust {
         }
     }
 
-    fn macro_expressions(&self, node: Node<'_>, src: &str) -> Option<String> {
+    fn macro_expressions(&self, node: Node<'_>, src: &str) -> Option<(String, u32)> {
         let invocation = node.parent()?;
         if invocation.kind() != "macro_invocation" {
             return None;
         }
-        let name = invocation
-            .child_by_field_name("macro")?
+        let path = invocation.child_by_field_name("macro")?;
+        let name = path
+            .child_by_field_name("name")
+            .unwrap_or(path)
             .utf8_text(src.as_bytes())
             .ok()?;
         // Arbitrary macros can quote code or take patterns instead of expressions.
-        match name.rsplit("::").next()? {
-            "assert" | "assert_eq" | "assert_ne" | "debug_assert" | "debug_assert_eq"
-            | "debug_assert_ne" | "dbg" | "vec" | "format" | "format_args" | "print"
-            | "println" | "eprint" | "eprintln" | "write" | "writeln" | "panic" | "unreachable"
-            | "trace" | "debug" | "info" | "warn" | "error" => {}
+        let logging = matches!(name, "trace" | "debug" | "info" | "warn" | "error");
+        if let Some(prefix) = path.child_by_field_name("path") {
+            let prefix = prefix
+                .utf8_text(src.as_bytes())
+                .ok()?
+                .trim_start_matches("::");
+            let known_prefix = if logging {
+                matches!(prefix, "log" | "tracing")
+            } else {
+                matches!(prefix, "std" | "core" | "alloc")
+            };
+            if !known_prefix {
+                return None;
+            }
+        }
+        match name {
+            "matches" | "assert" | "assert_eq" | "assert_ne" | "debug_assert"
+            | "debug_assert_eq" | "debug_assert_ne" | "dbg" | "vec" | "format" | "format_args"
+            | "print" | "println" | "eprint" | "eprintln" | "write" | "writeln" | "panic"
+            | "unreachable" => {}
+            _ if logging => {}
             _ => return None,
         }
-        let args = src.get(node.start_byte() + 1..node.end_byte().checked_sub(1)?)?;
+        // Only the scrutinee of matches! is an expression. Leave the pattern
+        // on the regular token walk so Err(Failure(_)) never becomes calls.
+        let mut cursor = node.walk();
+        let (end, resume) = if name == "matches" {
+            let (index, comma) = node
+                .children(&mut cursor)
+                .enumerate()
+                .find(|(_, child)| child.kind() == ",")?;
+            (comma.start_byte(), u32::try_from(index + 1).ok()?)
+        } else {
+            (node.end_byte().checked_sub(1)?, node.child_count())
+        };
+        let args = src.get(node.start_byte() + 1..end)?;
+        if !args.contains('(') {
+            return None;
+        }
         // An array handles comma-separated expressions and vec![value; count].
-        args.contains('(').then(|| format!("[{args}];"))
+        let mut source = format!("[{args}];");
+        if !matches!(name, "matches" | "dbg" | "vec") && args.contains('=') {
+            mask_format_labels(node, &mut source);
+        }
+        Some((source, resume))
     }
 
     fn name_use(&self, node: Node<'_>) -> Option<NameUse> {

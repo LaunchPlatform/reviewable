@@ -235,7 +235,7 @@ fn walk(node: Node<'_>, ctx: &mut Ctx<'_>) {
     // Bound repeated parsing of deeply nested macro arguments.
     if kind == "token_tree"
         && ctx.macro_depth < 16
-        && let Some(args) = lang.macro_expressions(node, ctx.src)
+        && let Some((args, resume)) = lang.macro_expressions(node, ctx.src)
         && let Some(mut tree) = parse_arguments(ctx, &args)
     {
         // Shift the tree itself so parent() also sees original file offsets.
@@ -252,6 +252,11 @@ fn walk(node: Node<'_>, ctx: &mut Ctx<'_>) {
         ctx.macro_depth += 1;
         walk_children(root, ctx);
         ctx.macro_depth -= 1;
+        for index in resume..node.child_count() {
+            if let Some(child) = node.child(index) {
+                walk(child, ctx);
+            }
+        }
         return;
     }
     if lang.is_block(kind) {
@@ -1475,6 +1480,48 @@ fn menu() {
             .map(|(at, _)| (menu, u32::try_from(at).unwrap()))
             .collect();
         assert_eq!(calls, expected);
+    }
+
+    #[test]
+    fn rust_macro_patterns_and_format_labels_are_not_calls_or_writes() {
+        let src = r#"
+fn check(label: bool) {
+    std :: assert!(matches!(send(), Err(Failure(_))));
+    println!("{label}", label = ui.render::<bool>());
+    debug_assert_eq!(crate::read(), true);
+    custom::info!(quoted());
+}
+"#;
+        let file = parse("rust", src);
+        let calls: Vec<_> = file
+            .sites
+            .iter()
+            .filter(|site| site.ref_kind == REF_CALL)
+            .map(|site| (file.strings[idx(site.name)].as_str(), site.form))
+            .collect();
+        assert!(
+            calls.contains(&("send", crate::model::CALL_BARE)),
+            "{calls:?}"
+        );
+        assert!(
+            calls.contains(&("render", crate::model::CALL_METHOD)),
+            "{calls:?}"
+        );
+        assert!(
+            calls.contains(&("read", crate::model::CALL_SCOPED)),
+            "{calls:?}"
+        );
+        assert!(
+            !calls
+                .iter()
+                .any(|(name, _)| matches!(*name, "Err" | "Failure" | "quoted"))
+        );
+        assert!(
+            !file
+                .sites
+                .iter()
+                .any(|site| file.strings[idx(site.name)] == "label")
+        );
     }
 
     #[test]

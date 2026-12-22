@@ -319,9 +319,9 @@ pub trait Language: Send + Sync {
         None
     }
 
-    /// Return a parseable expression list for opaque macro arguments.
+    /// Return a parseable expression list and the first unconsumed child index.
     /// Argument bytes must retain their offsets relative to the opening delimiter.
-    fn macro_expressions(&self, _node: Node<'_>, _src: &str) -> Option<String> {
+    fn macro_expressions(&self, _node: Node<'_>, _src: &str) -> Option<(String, u32)> {
         None
     }
 }
