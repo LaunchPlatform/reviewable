@@ -400,8 +400,8 @@ fn a_scroll_moves_the_hover_with_the_text_or_hides_it() {
     let under_after = super::hover::anchored_underline(drawn);
     assert!((under_after[0].x - under_before[0].x - delta.x).abs() < 0.5);
     assert!((under_after[0].y - under_before[0].y - delta.y).abs() < 0.5);
-    let (bar_before, _) = crate::ui::hover_toolbar::toolbar_anchor(cached, screen);
-    let (bar_after, _) = crate::ui::hover_toolbar::toolbar_anchor(drawn, screen);
+    let (bar_before, _) = crate::ui::hover_toolbar::toolbar_anchor(cached, screen, 30.);
+    let (bar_after, _) = crate::ui::hover_toolbar::toolbar_anchor(drawn, screen, 30.);
     assert!((bar_after.x - bar_before.x - delta.x).abs() < 0.5);
     assert!((bar_after.y - bar_before.y - delta.y).abs() < 0.5);
     let above = hover_geom(
@@ -448,13 +448,23 @@ fn wheel_over_the_toolbar_keeps_the_bar_under_the_pointer() {
     let token = egui::Rect::from_min_max(egui::pos2(100.0, 200.0), egui::pos2(180.0, 218.0));
     let moved = token.translate(egui::vec2(0.0, -80.0));
     let bar = egui::Rect::from_min_max(egui::pos2(100.0, 160.0), egui::pos2(280.0, 188.0));
-    let (pos, pivot) =
-        crate::ui::hover_toolbar::toolbar_pose(moved, screen, Some(bar), Some(bar.center()));
+    let (pos, pivot) = crate::ui::hover_toolbar::toolbar_pose(
+        moved,
+        screen,
+        Some(bar),
+        Some(bar.center()),
+        egui::AreaState::default(),
+    );
     assert_eq!(pos, bar.left_top());
     assert_eq!(pivot, egui::Align2::LEFT_TOP);
-    let (follow, _) =
-        crate::ui::hover_toolbar::toolbar_pose(moved, screen, Some(bar), Some(moved.center()));
-    let (anchored, _) = crate::ui::hover_toolbar::toolbar_anchor(moved, screen);
+    let (follow, _) = crate::ui::hover_toolbar::toolbar_pose(
+        moved,
+        screen,
+        Some(bar),
+        Some(moved.center()),
+        egui::AreaState::default(),
+    );
+    let (anchored, _) = crate::ui::hover_toolbar::toolbar_anchor(moved, screen, 30.);
     assert_eq!(follow, anchored);
 }
 

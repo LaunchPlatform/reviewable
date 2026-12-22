@@ -53,6 +53,11 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: GROUP,
+            name: "Signature updates",
+            make: || Box::new(Fixture::new(Placement::Updates(0))),
+        },
+        Story {
+            group: GROUP,
             name: "Above the name",
             make: || Box::new(Fixture::new(Placement::Inline)),
         },
@@ -76,6 +81,7 @@ enum Placement {
     Loading,
     Inline,
     Typed,
+    Updates(u8),
     /// Paint the name at the very top of the window, so the bar flips below it.
     TopEdge,
 }
@@ -122,7 +128,16 @@ impl StoryState for Fixture {
             "Call path clicks: {}. Reference clicks: {}. Definition clicks: {}.",
             self.clicks, self.reference_clicks, self.definition_clicks
         ));
-        ui.add_space(64.0);
+        if let Placement::Updates(stage) = &mut self.placement {
+            ui.horizontal(|ui| {
+                ui.selectable_value(stage, 0, "Actions only");
+                ui.selectable_value(stage, 1, "Loading");
+                ui.selectable_value(stage, 2, "Signature");
+            });
+            ui.add_space(200.);
+        } else {
+            ui.add_space(64.);
+        }
         let font = egui::TextStyle::Monospace.resolve(ui.style());
         let color = ui.visuals().text_color();
         let token = if matches!(self.placement, Placement::TopEdge) {
@@ -170,10 +185,16 @@ impl StoryState for Fixture {
                     .into(),
                 ..Default::default()
             });
+        let signature = crate::analysis::hover::Info {
+            text: "fn render(frame: &mut Frame, viewport: Rect, text_inset: f32, avoid: Option<Rect>, headers: &[StickyHeader])".into(),
+            module: Some("app::view".into()),
+            ..Default::default()
+        };
         let status = match self.placement {
+            Placement::Updates(2) => Some(Header::Ready(&signature)),
             Placement::Project(phase) => Some(Header::Project(phase)),
             Placement::Unavailable => Some(Header::Unavailable),
-            Placement::Loading => Some(Header::Loading),
+            Placement::Loading | Placement::Updates(1) => Some(Header::Loading),
             _ => info.as_ref().map(Header::Ready),
         };
         let report = crate::ui::hover_toolbar::show(ui, &props, status);

@@ -68,7 +68,16 @@ pub(in crate::ui) fn show(
 ) -> HoverToolbarReport {
     let ctx = ui.ctx();
     let pointer = ctx.input(|input| input.pointer.hover_pos());
-    let (pos, pivot) = toolbar_pose(props.token, ctx.viewport_rect(), props.previous, pointer);
+    let id = ui.make_persistent_id("hover-toolbar");
+    let state = egui::AreaState::load(ctx, id).unwrap_or_default();
+    let (pos, pivot) = toolbar_pose(
+        props.token,
+        ctx.viewport_rect(),
+        props.previous,
+        pointer,
+        state,
+    );
+    let below = pivot == egui::Align2::LEFT_TOP;
     let type_action = match signature {
         Some(Header::Unavailable) => Some(HoverToolbarEvent::Retry),
         Some(Header::Ready(info)) if info.targets.first().is_some_and(|t| t.primary) => {
@@ -77,7 +86,7 @@ pub(in crate::ui) fn show(
         _ => None,
     };
     let mut event = None;
-    let shown = egui::Area::new(ui.make_persistent_id("hover-toolbar"))
+    let shown = egui::Area::new(id)
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
         .pivot(pivot)
@@ -102,10 +111,17 @@ pub(in crate::ui) fn show(
                         bar.size().min(ctx.viewport_rect().size()) - frame.total_margin().sum(),
                     );
                 }
+                // Keep the buttons on the edge nearest the name.
+                if below && actions {
+                    event = action_row(ui, props.offer, type_action, width);
+                }
                 if let Some(top) = signature {
+                    if below && actions {
+                        divider = Some(divider_space(ui));
+                    }
                     match top {
                         Header::Ready(info) => {
-                            event = header(ui, info);
+                            event = header(ui, info).or(event);
                             if let Some(module) = &info.module {
                                 ui.add(
                                     egui::Label::new(egui::RichText::new(module).small().weak())
@@ -131,13 +147,11 @@ pub(in crate::ui) fn show(
                             }
                         }
                     }
-                    if actions {
-                        ui.add_space(2.);
-                        divider = Some(ui.cursor().top());
-                        ui.add_space(5.);
+                    if !below && actions {
+                        divider = Some(divider_space(ui));
                     }
                 }
-                if actions {
+                if !below && actions {
                     let row = action_row(ui, props.offer, type_action, width);
                     event = event.or(row);
                 }
@@ -150,10 +164,22 @@ pub(in crate::ui) fn show(
                 }
             });
         });
+    // Area positioned this pass using its cached size. Its response already
+    // reports the new size, but the painted widgets still use the old origin.
+    if state.size != Some(shown.response.rect.size()) {
+        ctx.request_discard("hover toolbar changed size");
+    }
     HoverToolbarReport {
         rect: shown.response.rect,
         event,
     }
+}
+
+fn divider_space(ui: &mut egui::Ui) -> f32 {
+    ui.add_space(2.);
+    let y = ui.cursor().top();
+    ui.add_space(5.);
+    y
 }
 
 fn status(ui: &mut egui::Ui, message: &str) {
@@ -307,21 +333,25 @@ pub(in crate::ui) fn toolbar_pose(
     screen: egui::Rect,
     bar: Option<egui::Rect>,
     pointer: Option<egui::Pos2>,
+    state: egui::AreaState,
 ) -> (egui::Pos2, egui::Align2) {
     if let Some(bar) = bar
         && pointer.is_some_and(|pos| bar.contains(pos))
     {
-        return (bar.left_top(), egui::Align2::LEFT_TOP);
+        return (state.pivot.pos_in_rect(&bar), state.pivot);
     }
-    toolbar_anchor(token, screen)
+    toolbar_anchor(token, screen, state.size.unwrap_or_default().y)
 }
 
-/// Top-left of the hover toolbar, just above or below the symbol.
+/// Pivot of the hover toolbar, just above or below the symbol.
 pub(in crate::ui) fn toolbar_anchor(
     token: egui::Rect,
     screen: egui::Rect,
+    height: f32,
 ) -> (egui::Pos2, egui::Align2) {
-    if token.top() > screen.top() + 52.0 {
+    let above = token.top() - screen.top() - 2.;
+    let below = screen.bottom() - token.bottom() - 2.;
+    if above >= height || above >= below {
         (
             token.left_top() + egui::vec2(0.0, -2.0),
             egui::Align2::LEFT_BOTTOM,
@@ -360,6 +390,71 @@ mod tests {
         });
         output.drop_without_applying_deltas();
         report.expect("painted")
+    }
+
+    #[test]
+    fn actions_stay_put_on_the_first_frame_of_each_signature_update() {
+        check_signature_updates(300., false);
+        check_signature_updates(12., true);
+    }
+
+    fn check_signature_updates(y: f32, below: bool) {
+        use super::Header;
+        let ctx = egui::Context::default();
+        let token = egui::Rect::from_min_size(egui::pos2(110., y), egui::vec2(100., 18.));
+        let mut props = HoverToolbarProps {
+            token,
+            previous: None,
+            offer: super::ToolbarOffer {
+                calls: true,
+                references: true,
+                definition: true,
+            },
+        };
+        let info = crate::analysis::hover::Info {
+            text: "fn paint_headers(ui: &mut egui::Ui, viewport: egui::Rect, text_inset: f32, avoid: Option<egui::Rect>, headers: &[StickyHeader])".into(),
+            module: Some("reviewable::ui::text_view::sticky".into()),
+            ..Default::default()
+        };
+        // Warm up the area once. Inspect the actual painted label, since the
+        // reported area rect can already reflect the next frame's position.
+        props.previous = Some(frame(&ctx, 0., vec![], &props).rect);
+        let mut position = None;
+        for header in [
+            None,
+            Some(Header::Loading),
+            Some(Header::Ready(&info)),
+            None,
+        ] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 600.),
+                )),
+                events: vec![egui::Event::PointerMoved(token.center())],
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                props.previous = Some(super::show(ui, &props, header).rect);
+            });
+            let at = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().contains("References") => Some(t.pos),
+                    _ => None,
+                })
+                .expect("References must stay visible");
+            output.drop_without_applying_deltas();
+            let bar = props.previous.expect("toolbar");
+            assert!(bar.contains(at), "{at:?} outside {bar:?}");
+            if below {
+                assert!(bar.top() > token.bottom(), "{bar:?}");
+            } else {
+                assert!(bar.bottom() < token.top(), "{bar:?}");
+            }
+            assert_eq!(at, *position.get_or_insert(at));
+        }
     }
 
     #[test]
