@@ -678,7 +678,8 @@ fn layout_row_spans(
             } else {
                 super::wrap::WrapSpan::Full
             };
-            ui.painter().layout_job(code_job(
+            ui.painter().layout_job(line_job(
+                span.kind,
                 span.text,
                 span.tokens,
                 fg,
@@ -984,6 +985,18 @@ pub(in crate::ui) fn code_job(
     font: &egui::FontId,
     shade: crate::ui::appearance::Shade,
 ) -> egui::text::LayoutJob {
+    line_job(None, text, tokens, fallback, wrap, font, shade)
+}
+
+pub(super) fn line_job(
+    kind: Option<LineKind>,
+    text: &str,
+    tokens: &[TokenSpan],
+    fallback: egui::Color32,
+    wrap: super::wrap::CodeWrap,
+    font: &egui::FontId,
+    shade: crate::ui::appearance::Shade,
+) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let pitch = match wrap {
         super::wrap::CodeWrap::Scroll => {
@@ -1023,11 +1036,13 @@ pub(in crate::ui) fn code_job(
         if start > cursor {
             job.append(&text[cursor..start], 0.0, format(fallback));
         }
-        job.append(
-            &text[start..end],
-            0.0,
-            format(token_color(token.kind, shade)),
-        );
+        let ink = match (kind, token.kind) {
+            (Some(LineKind::Added | LineKind::Removed), TokenKind::Comment) => {
+                diff_comment_color(shade)
+            }
+            _ => token_color(token.kind, shade),
+        };
+        job.append(&text[start..end], 0.0, format(ink));
         cursor = end;
     }
     if cursor < text.len() && text.is_char_boundary(cursor) {
@@ -1492,6 +1507,14 @@ pub(super) fn paint_edits(
     }
 }
 
+// The subdued comment ink for plain code loses contrast on the stronger fills.
+pub(in crate::ui) fn diff_comment_color(shade: crate::ui::appearance::Shade) -> egui::Color32 {
+    match shade {
+        crate::ui::appearance::Shade::Dark => egui::Color32::from_rgb(196, 207, 217),
+        crate::ui::appearance::Shade::Light => egui::Color32::from_rgb(77, 86, 98),
+    }
+}
+
 pub(in crate::ui) fn edit_color(
     kind: LineKind,
     shade: crate::ui::appearance::Shade,
@@ -1500,8 +1523,8 @@ pub(in crate::ui) fn edit_color(
     match (kind, shade) {
         (LineKind::Added, Shade::Light) => egui::Color32::from_rgb(169, 233, 183),
         (LineKind::Removed, Shade::Light) => egui::Color32::from_rgb(255, 191, 187),
-        (LineKind::Added, Shade::Dark) => egui::Color32::from_rgb(28, 106, 64),
-        (LineKind::Removed, Shade::Dark) => egui::Color32::from_rgb(141, 49, 58),
+        (LineKind::Added, Shade::Dark) => egui::Color32::from_rgb(23, 97, 57),
+        (LineKind::Removed, Shade::Dark) => egui::Color32::from_rgb(134, 45, 54),
         _ => egui::Color32::TRANSPARENT,
     }
 }

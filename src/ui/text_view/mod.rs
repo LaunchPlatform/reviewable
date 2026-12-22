@@ -74,7 +74,7 @@ pub(super) use pointer::pointer_wants_jump;
 pub(in crate::ui) use row::code_job;
 pub(in crate::ui) use row::token_color;
 #[cfg(feature = "storybook")]
-pub(in crate::ui) use row::{edit_color, line_colors};
+pub(in crate::ui) use row::{diff_comment_color, edit_color, line_colors};
 #[cfg(test)]
 pub(super) use selection::range_text;
 #[cfg(test)]

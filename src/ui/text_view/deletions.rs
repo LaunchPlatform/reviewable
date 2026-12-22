@@ -599,7 +599,8 @@ impl DeletedRows<'_> {
             nav_line: None,
             tokens: super::line_tokens(self.old_side, line.old_no),
         };
-        let galley = ui.painter().layout_job(super::row::code_job(
+        let galley = ui.painter().layout_job(super::row::line_job(
+            span.kind,
             span.text,
             span.tokens,
             color,

@@ -67,6 +67,7 @@ impl StoryState for Colors {
                         text_view::edit_color(LineKind::Removed, shade),
                     ),
                     ("Deleted text", deleted),
+                    ("Diff comment", text_view::diff_comment_color(shade)),
                     ("Hunk", hunk),
                     ("Hunk text", header),
                 ],
