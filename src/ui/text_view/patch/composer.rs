@@ -165,20 +165,24 @@ impl Book {
     ) -> Option<(u8, u32, u32)> {
         // Only a newly accepted pointer range skips Select lines. A second
         // drag must leave navigation with the draft that still owns the editor.
-        let range = drag
+        let pointer = drag
             .as_ref()
-            .filter(|d| zen == crate::ui::NavMode::Zen && d.anchor != d.head)
-            .map(|d| (d.side, d.head));
+            .filter(|_| zen == crate::ui::NavMode::Zen)
+            .map(|d| (d.side, d.anchor, d.head));
         self.select(drag, source, mode, zen);
-        if let Some((side, head)) = range
+        if let Some((side, anchor, head)) = pointer
             && let Some(draft) = &mut self.draft
             && draft.mode == crate::shell::ComposerMode::Idle
         {
-            nav.reset_file_cursor(head);
             nav.sync_diff_layout_for_side(mode, Some(side));
             *compose = None;
-            draft.mode = crate::shell::ComposerMode::Review;
-            self.flags.draft_focus = true;
+            if anchor == head {
+                nav.adopt_line_selection(head, head);
+            } else {
+                nav.reset_file_cursor(head);
+                draft.mode = crate::shell::ComposerMode::Review;
+                self.flags.draft_focus = true;
+            }
         }
         let visual = nav
             .visual_line_range()
@@ -726,7 +730,12 @@ fn zen_gutter_keeps_navigation_on_a_typed_draft() {
             NavMode::Zen,
         );
     };
+    nav.adopt_line_selection(10, 12);
     select(&mut book, &mut nav, 0, 2, 2);
+    assert_eq!(
+        nav.line_target(),
+        Some((crate::ui::nav::FileView::SplitLeft, 2, 2))
+    );
     assert_eq!(
         book.draft.as_ref().unwrap().mode,
         crate::shell::ComposerMode::Idle

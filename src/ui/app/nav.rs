@@ -2013,26 +2013,20 @@ impl crate::ui::ReviewApp {
         if self.nav.selection_action() == crate::shell::ComposerMode::Idle {
             return;
         }
-        if self.draft.is_none()
-            && let Some((start, end)) = self.nav.visual_line_range()
-        {
-            self.open_nav_comment_draft(start, end);
+        if let Some((start, end)) = self.nav.visual_line_range() {
+            // A motion earlier in this frame may have changed the draft range.
+            self.review_flags.draft_focus = self.ensure_zen_draft(start, end);
         }
-        if let Some(draft) = &mut self.draft
-            && draft.source == crate::shell::DraftSource::Zen
-        {
-            draft.mode = self.nav.selection_action();
-        }
-        self.review_flags.draft_focus = true;
     }
 
-    fn ensure_zen_draft(&mut self, start_line: u32, end_line: u32) {
+    /// Returns whether the draft now belongs to the requested range.
+    fn ensure_zen_draft(&mut self, start_line: u32, end_line: u32) -> bool {
         let Some(path) = self
             .session
             .as_ref()
             .and_then(super::session::selected_path)
         else {
-            return;
+            return false;
         };
         let origin = self.nav_line_origin();
         if let Some(draft) = &mut self.draft {
@@ -2044,14 +2038,15 @@ impl crate::ui::ReviewApp {
             {
                 draft.mode = self.nav.selection_action();
                 draft.source = crate::shell::DraftSource::Zen;
-                return;
+                return true;
             }
             if draft.has_text() {
-                return;
+                return false;
             }
         }
         self.open_nav_comment_draft(start_line, end_line);
         self.review_flags.draft_focus = false;
+        true
     }
 }
 
@@ -2235,7 +2230,7 @@ mod tests {
                     ui.input(|i| {
                         assert!(
                             matches!(i.events.as_slice(), [egui::Event::Text(s)] if s == "Hello")
-                        )
+                        );
                     });
                 })
                 .drop_without_applying_deltas();
@@ -2245,6 +2240,26 @@ mod tests {
             assert_eq!((draft.start_line, draft.end_line), range);
             assert!(app.review_flags.draft_focus);
         }
+    }
+
+    #[test]
+    fn zen_line_actions_focus_the_extended_range_over_an_empty_draft() {
+        let mut app = test_app();
+        for key in [NavKey::L, NavKey::L, NavKey::V, NavKey::Tab] {
+            app.apply_nav_key(key, 1.);
+        }
+        app.sync_zen_composer();
+        let start = app.draft.as_ref().unwrap().start_line;
+        assert!(!app.review_flags.draft_focus);
+
+        // Both keys arrive before the next paint.
+        app.apply_nav_key(NavKey::J, 1.1);
+        app.apply_nav_key(NavKey::Comment, 1.1);
+        app.sync_zen_composer();
+        let draft = app.draft.unwrap();
+        assert_eq!((draft.start_line, draft.end_line), (start, start + 1));
+        assert_eq!(draft.mode, crate::shell::ComposerMode::Review);
+        assert!(app.review_flags.draft_focus);
     }
 
     #[test]

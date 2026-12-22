@@ -876,6 +876,10 @@ impl NavState {
                     return None;
                 }
                 let (view, start, end) = ctx.composer_target?;
+                // Switching to an empty split pane can leave the previous cursor unmapped.
+                if self.level != NavLevel::Hunk && end > ctx.line_count {
+                    return None;
+                }
                 // Keep the anchor and head of a backwards selection intact.
                 if self.visual_anchor.is_none() {
                     self.file_view = view;
@@ -2862,6 +2866,20 @@ mod tests {
         );
         assert_eq!(nav.level(), NavLevel::Hunk);
         assert_eq!(nav.visual_commit_anchor(), None);
+    }
+
+    #[test]
+    fn zen_line_actions_ignore_a_cursor_left_on_an_empty_split_side() {
+        let mut ctx = sample_ctx(&[], &[], &[]);
+        let mut nav = NavState::new();
+        nav.adopt_line_selection(3, 3);
+        nav.clear_visual_lines();
+        nav.on_key(NavKey::ShiftTab, &ctx, 1.);
+        assert_eq!(nav.file_view(), FileView::SplitLeft);
+        ctx.line_count = 0;
+        ctx.composer_target = nav.line_target();
+        assert_eq!(nav.on_key(NavKey::Ask, &ctx, 1.1), None);
+        assert_eq!(nav.visual_line_range(), None);
     }
 
     #[test]
