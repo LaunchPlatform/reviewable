@@ -335,9 +335,19 @@ pub(in crate::ui) fn agent_actions(
     dismissed: &mut bool,
     label: &str,
 ) -> bool {
+    agent_buttons(ui, actions, collapsed, dismissed, label).1
+}
+
+pub(in crate::ui) fn agent_buttons(
+    ui: &mut Ui,
+    actions: HoverActions,
+    collapsed: &mut bool,
+    dismissed: &mut bool,
+    label: &str,
+) -> (egui::Response, bool) {
     let buttons = |ui: &mut Ui, collapsed: &mut bool| {
-        let reply = ui.button(label);
-        collapse_button(ui, collapsed);
+        let reply = actions.show(ui, |ui| ui.button(label));
+        actions.show(ui, |ui| collapse_button(ui, collapsed));
         (reply, actions.dismiss(ui))
     };
 
@@ -357,12 +367,14 @@ pub(in crate::ui) fn agent_actions(
     if ui.available_size_before_wrap().x < width {
         ui.end_row();
     }
-    ui.add_space((ui.available_size_before_wrap().x - width).max(0.));
-    let (reply, dismiss) = ui.with_layout(layout, |ui| buttons(ui, collapsed)).inner;
+    let (reply, dismiss) = ui
+        .allocate_ui_with_layout(measure.min_size(), layout, |ui| buttons(ui, collapsed))
+        .inner;
     *dismissed |= dismiss;
-    reply.clicked()
+    let activated = reply.clicked()
         || ui.memory(|m| m.had_focus_last_frame(reply.id))
             && ui.input_mut(|i| {
                 i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
-            })
+            });
+    (reply, activated)
 }

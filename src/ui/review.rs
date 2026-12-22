@@ -216,7 +216,6 @@ pub(super) fn inline_attachments(
             order: u32::try_from(index).unwrap_or(u32::MAX),
             key: u64::try_from(index).unwrap_or(0),
             collapsed: threads.collapsed.contains(&index),
-            reply_button: !comment.resolved && !threads.read_only,
             editing: draft.is_some_and(|d| d.path == path && d.reply_to == Some(index)),
             measured_height_bits: None,
             body_lines: comment_text_rows(&comment.body)
@@ -240,7 +239,6 @@ pub(super) fn inline_attachments(
                 .unwrap_or(u32::MAX),
             key: DRAFT_KEY,
             collapsed: false,
-            reply_button: false,
             editing: true,
             measured_height_bits: None,
             body_lines: 0,
@@ -955,6 +953,7 @@ mod tests {
         let height = |out: &egui::FullOutput| {
             painted_rect(out, ctx.global_style().visuals.window_fill()).height()
         };
+        hover(&ctx, &mut state, "File question");
         click(&ctx, &mut state, "Reply");
         let opening = height(&frame(&ctx, &mut state, vec![]));
         settle_reply(&ctx, &mut state);
@@ -977,7 +976,7 @@ mod tests {
                 .any(|s| s.contains("L0") || s.contains("Line 1")),
             "{labels:?}"
         );
-        assert_eq!(labels.iter().filter(|&&s| s == "File").count(), 2);
+        assert_eq!(labels.iter().filter(|&&s| s == "File").count(), 1);
         let trash = icon("trash");
         hover(&ctx, &mut state, "Reply");
         click(&ctx, &mut state, &trash);
@@ -1019,6 +1018,7 @@ mod tests {
         let initial = frame(&ctx, &mut state, vec![]);
         assert_eq!(count(&initial, &pencil), 0);
         assert_eq!(count(&initial, &trash), 0);
+        hover(&ctx, &mut state, "Original");
         click(&ctx, &mut state, "Reply");
         frame(&ctx, &mut state, vec![Event::Text("Draft".into())]);
         settle_reply(&ctx, &mut state);
@@ -1042,6 +1042,56 @@ mod tests {
         assert_eq!(state.threads.editors[&0].text, "Follow-up");
         click(&ctx, &mut state, "Cancel");
         assert_eq!(state.draft.as_ref().unwrap().body, "Draft");
+    }
+
+    fn assert_github_thread_header(ctx: &egui::Context, state: &mut ReviewUi<'_>) {
+        let idle = frame(ctx, state, vec![]);
+        for label in ["Lines 120–129", "Resolve", "Reply"] {
+            assert!(
+                !idle.shapes.iter().any(|s| matches!(&s.shape,
+                egui::Shape::Text(t) if t.galley.text().contains(label))),
+                "visible at rest: {label}"
+            );
+        }
+        hover(ctx, state, "@fangpenlin");
+        let out = frame(ctx, state, vec![]);
+        let fill = ctx.global_style().visuals.window_fill();
+        assert_eq!(painted_rect(&idle, fill), painted_rect(&out, fill));
+        let position = |label: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().ends_with(label) => {
+                        Some(t.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"))
+        };
+        let resolve = position("Resolve");
+        let reply = position("Reply");
+        assert!(
+            resolve.right() < reply.left() && resolve.y_range().contains(reply.center().y),
+            "Resolve should precede Reply on the same row"
+        );
+        for label in [
+            "GitHub",
+            "Review by",
+            "Lines 120–129",
+            "@fangpenlin",
+            "test",
+            "Pending",
+            "follow up",
+            "Resolve",
+            "Reply",
+        ] {
+            assert!(
+                out.shapes.iter().any(
+                    |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains(label))
+                ),
+                "missing {label}"
+            );
+        }
     }
 
     #[test]
@@ -1068,26 +1118,7 @@ mod tests {
             draft_scroll: &mut false,
             draft_focus: &mut false,
         };
-        let out = frame(&ctx, &mut state, vec![]);
-        for label in [
-            "GitHub",
-            "Review",
-            "Lines 120–129",
-            "@fangpenlin",
-            "test",
-            "Pending",
-            "follow up",
-            "edited",
-            "Resolve",
-            "Reply",
-        ] {
-            assert!(
-                out.shapes.iter().any(
-                    |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains(label))
-                ),
-                "missing {label}"
-            );
-        }
+        assert_github_thread_header(&ctx, &mut state);
         assert_eq!(
             inline_attachments("f", &comments, None, state.threads).len(),
             1
@@ -1096,6 +1127,11 @@ mod tests {
         hover(&ctx, &mut state, "follow up");
         state.threads.read_only = true;
         let out = frame(&ctx, &mut state, vec![]);
+        assert!(
+            out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "edited"))
+        );
         assert!(
             !out.shapes
                 .iter()
@@ -1127,10 +1163,13 @@ mod tests {
         assert_eq!(state.threads.delete, None);
         click(&ctx, &mut state, "Delete comment");
         assert_eq!(state.threads.delete.take(), Some(1));
+        hover(&ctx, &mut state, "@fangpenlin");
         click(&ctx, &mut state, "Lines 120–129");
         assert_eq!(state.threads.jump, Some(0));
+        hover(&ctx, &mut state, "@fangpenlin");
         click(&ctx, &mut state, "Resolve");
         assert_eq!(state.threads.toggle, Some(0));
+        hover(&ctx, &mut state, "@fangpenlin");
         check_thread_animation(&ctx, &mut state);
     }
 
@@ -1223,6 +1262,7 @@ mod tests {
         };
         let editing = card_top(&frame(&ctx, &mut state, vec![]));
         state.draft.as_mut().unwrap().delivery = crate::shell::Delivery::Sending;
+        hover(&ctx, &mut state, "You");
         let out = frame(&ctx, &mut state, vec![]);
         assert_eq!(card_top(&out), editing, "card shifted when sending");
         assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Path(path) if !path.closed && path.points.len() > 4)), "missing loading indicator");
@@ -1236,7 +1276,7 @@ mod tests {
             .collect();
         for expected in [
             "GitHub",
-            "Review",
+            "Review by",
             "Original lines 5–8",
             "You",
             "Check the return value",
@@ -1368,6 +1408,7 @@ mod tests {
         saved.submitted = true;
         let upstream = [saved];
         state.comments = &upstream;
+        hover(&ctx, &mut state, "A question");
         click(&ctx, &mut state, "Reply");
         assert_eq!(
             state.draft.as_ref().unwrap().delivery,
@@ -1608,10 +1649,20 @@ fn dated_thread_keeps_the_collapse_control_inside_the_card() {
         draft_scroll: &mut false,
         draft_focus: &mut false,
     };
-    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(535., 220.));
-        paint_inline_block(ui, rect, 0, &mut state);
-    });
+    let mut paint = |events| {
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(535., 220.));
+                paint_inline_block(ui, rect, 0, &mut state);
+            },
+        )
+    };
+    paint(vec![]).textures_delta.clear();
+    let mut output = paint(vec![egui::Event::PointerMoved(egui::pos2(35., 24.))]);
     output.textures_delta.clear();
     let collapse = super::kit::phosphor_icon("caret-down")
         .unwrap()
