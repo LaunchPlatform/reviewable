@@ -1,7 +1,7 @@
 //! Context is a local interaction study. The story owns all chats and navigation.
 use super::{
-    Conversation, DiffMode, MODELS, Mode, REVIEW, SOURCE, Source, Story, StoryState, View, accent,
-    card, code_line, collapse_button, green, kit,
+    Collapsed, Conversation, DiffMode, HoverActions, MODELS, Mode, REVIEW, SOURCE, Source, Story,
+    StoryState, View, accent, card, code_line, collapse_button, green,
 };
 use crate::ui::{call_path::CallPathView, fixtures};
 use egui::{Align, Color32, Frame, Layout, RichText, ScrollArea, Ui, vec2};
@@ -367,6 +367,7 @@ impl Preview {
         crate::ui::context::widgets::agent_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 10.;
+            let actions = HoverActions::for_card(ui);
             let width = ui.available_width();
             ui.horizontal_wrapped(|ui| {
                 if width < 405. {
@@ -393,17 +394,17 @@ impl Preview {
                     }
                 }
                 collapse_button(ui, &mut self.inline.collapsed);
-                if kit::icon_button(ui, "x", "Dismiss annotation").clicked() {
+                if actions.dismiss(ui) {
                     self.inline.dismissed = true;
                 }
             });
-            if !self.inline.collapsed {
+            Collapsed(self.inline.collapsed).show_body(ui, |ui| {
                 ui.separator();
                 ui.label(EXPLANATION);
                 ui.spacing_mut().item_spacing.y = 18.;
                 ui.add_space(9.);
                 self.inline.show(ui, REVIEW, prev);
-            }
+            });
         });
         if let Some(turn) = self.inline.turns.get(turns) {
             self.sessions.submit(Message {

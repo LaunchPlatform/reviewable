@@ -10,8 +10,8 @@ mod diagrams;
 mod review;
 
 use crate::ui::review::thread::{
-    Anchor, InputMode, Readiness, accent, annotation, card, collapse_button, composer, green,
-    icon_label, primary, red,
+    Anchor, Collapsed, HoverActions, InputMode, Readiness, accent, annotation, card,
+    collapse_button, composer, green, icon_label, primary, red,
 };
 
 use crate::ui::context::MODELS;
@@ -546,11 +546,12 @@ impl Example {
         let previous = conversation.mode;
         let mut reply = None;
         let block = frame.show(ui, |ui| {
+            let actions = HoverActions::for_card(ui);
             ui.spacing_mut().item_spacing.y = 7.0;
             ui.horizontal(|ui| {
                 self.view.header(ui, Source::Agent, target, start);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if kit::icon_button(ui, "x", "Dismiss annotation").clicked() {
+                    if actions.dismiss(ui) {
                         conversation.dismissed = true;
                     }
                     collapse_button(ui, &mut conversation.collapsed);
@@ -578,14 +579,15 @@ impl Example {
                     }
                 });
             });
-            if conversation.collapsed { return; }
-            match target.side {
-                Side::Deleted => {
-                    ui.label("The old lookup removed the tree, so this return moves it straight to the caller. There’s no tree left in the cache.");
+            Collapsed(conversation.collapsed).show_body(ui, |ui| {
+                match target.side {
+                    Side::Deleted => {
+                        ui.label("The old lookup removed the tree, so this return moves it straight to the caller. There’s no tree left in the cache.");
+                    }
+                    Side::Added => explanation(ui, &self.format, &mut self.diagrams),
                 }
-                Side::Added => explanation(ui, &self.format, &mut self.diagrams),
-            }
-            conversation.show(ui, target, previous);
+                conversation.show(ui, target, previous);
+            });
         });
         if let Some(button) = reply
             && conversation.mode != Mode::Editing
@@ -718,8 +720,10 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let mut pos = egui::Pos2::ZERO;
+        let discard = text == super::kit::phosphor_icon("trash").unwrap().0.to_string();
         for step in 0..5 {
             let events = match step {
+                1 if discard => vec![egui::Event::PointerMoved(pos)],
                 2 => vec![egui::Event::PointerMoved(pos)],
                 3 | 4 => vec![egui::Event::PointerButton {
                     pos,
@@ -739,7 +743,8 @@ mod tests {
             };
             let mut out = ctx.run_ui(input, |ui| story.ui(ui));
             out.textures_delta.clear();
-            if step == 1 {
+            if step == 1 || (step == 0 && discard) {
+                let text = if step == 0 { "Ask AI" } else { text };
                 pos = out
                     .shapes
                     .iter()

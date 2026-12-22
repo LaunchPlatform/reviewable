@@ -102,7 +102,7 @@ impl Thread {
                     .iter()
                     .any(|p| p.kind == Kind::Reply && p.target == self.target),
         };
-        let toggle = thread::show(ui, &mut controls, |ui, part| match part {
+        let response = thread::show(ui, &mut controls, |ui, part| match part {
             Part::Header(_) => {
                 view.header(ui, self.provider, self.target, self.target.line);
                 self.author.show(ui);
@@ -147,7 +147,7 @@ impl Thread {
             }
         });
         self.collapsed = controls.collapsed;
-        if toggle {
+        if response.toggle {
             self.resolved = !self.resolved;
             self.collapsed = self.resolved;
         }

@@ -108,6 +108,58 @@ pub(in crate::ui) fn collapse_button(ui: &mut Ui, collapsed: &mut bool) {
     }
 }
 
+/// The caller owns the open state. egui remembers the measured body height.
+pub(in crate::ui) struct Collapsed(pub bool);
+
+impl Collapsed {
+    /// Returns whether the document should reuse this intermediate height.
+    pub(in crate::ui) fn show_body(self, ui: &mut Ui, body: impl FnOnce(&mut Ui)) -> bool {
+        let id = ui.scope_id().with("annotation-body");
+        let mut state =
+            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, !self.0);
+        state.set_open(!self.0);
+        let progress = state.openness(ui.ctx());
+        state.show_body_unindented(ui, body);
+        progress > 0. && progress < 1.
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::ui) struct HoverActions(f32);
+
+impl HoverActions {
+    pub(in crate::ui) fn for_rect(ui: &Ui, rect: egui::Rect) -> Self {
+        let id = ui.scope_id().with("annotation-actions");
+        Self(ui.ctx().animate_bool(id, ui.rect_contains_pointer(rect)))
+    }
+
+    pub(in crate::ui) fn for_card(ui: &Ui) -> Self {
+        Self::for_rect(ui, ui.response().rect)
+    }
+
+    // Preserve layout, tab order and the parent card's own opacity.
+    pub(in crate::ui) fn show<R>(self, ui: &mut Ui, button: impl FnOnce(&mut Ui) -> R) -> R {
+        if ui.memory(|m| m.has_focus(ui.next_auto_id())) {
+            return button(ui);
+        }
+        let previous = ui.opacity();
+        ui.multiply_opacity(self.0);
+        let result = button(ui);
+        ui.set_opacity(previous);
+        result
+    }
+
+    pub(in crate::ui) fn dismiss(self, ui: &mut Ui) -> bool {
+        self.show(ui, |ui| kit::icon_button(ui, "x", "Dismiss annotation"))
+            .clicked()
+    }
+}
+
+pub(in crate::ui) struct ThreadResponse {
+    pub toggle: bool,
+    pub animating: bool,
+}
+
 pub(in crate::ui) enum Part {
     Header(egui::Rect),
     Body,
@@ -144,62 +196,69 @@ pub(in crate::ui) fn show(
     ui: &mut Ui,
     controls: &mut Controls,
     mut content: impl FnMut(&mut Ui, Part),
-) -> bool {
+) -> ThreadResponse {
     let mut toggle = false;
-    annotation(ui, |ui| {
-        ui.scope(|ui| {
-            let actions = |ui: &mut Ui| {
-                collapse_button(ui, &mut controls.collapsed);
-                if matches!(controls.action, Action::Busy) {
-                    ui.spinner();
-                } else if matches!(controls.action, Action::Available) {
-                    let (icon, label) = if controls.resolved {
-                        ("arrow-counter-clockwise", "Reopen")
-                    } else {
-                        ("check-circle", "Resolve")
-                    };
-                    toggle = if ui.available_width() < 92. {
-                        kit::icon_button(ui, icon, label).clicked()
-                    } else {
-                        ui.button(icon_label(
-                            ui,
-                            icon,
-                            label,
-                            ui.visuals().strong_text_color(),
-                        ))
-                        .clicked()
-                    };
-                } else if controls.resolved {
-                    ui.weak("Resolved");
-                }
-            };
-            // Reserve actions first so a long handle or date wraps inside the card.
-            let action_width = if ui.available_width() >= 510. {
-                132.
-            } else {
-                64.
-            };
-            let rect = ui.response().rect;
-            ui.horizontal(|ui| {
-                let width =
-                    (ui.available_width() - action_width - ui.spacing().item_spacing.x).max(0.);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(width, 24.),
-                    Layout::left_to_right(Align::Center).with_main_wrap(true),
-                    |ui| content(ui, Part::Header(rect)),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), actions);
-            });
-            if !controls.collapsed {
-                content(ui, Part::Body);
+    let animating = annotation(ui, |ui| {
+        let actions = |ui: &mut Ui| {
+            collapse_button(ui, &mut controls.collapsed);
+            if matches!(controls.action, Action::Busy) {
+                ui.spinner();
+            } else if matches!(controls.action, Action::Available) {
+                let (icon, label) = if controls.resolved {
+                    ("arrow-counter-clockwise", "Reopen")
+                } else {
+                    ("check-circle", "Resolve")
+                };
+                toggle = if ui.available_width() < 92. {
+                    kit::icon_button(ui, icon, label).clicked()
+                } else {
+                    ui.button(icon_label(
+                        ui,
+                        icon,
+                        label,
+                        ui.visuals().strong_text_color(),
+                    ))
+                    .clicked()
+                };
+            } else if controls.resolved {
+                ui.weak("Resolved");
+            }
+        };
+        // Reserve actions first so a long handle or date wraps inside the card.
+        let action_width = if ui.available_width() >= 510. {
+            132.
+        } else {
+            64.
+        };
+        // Limit the root hover area to the header and its own body.
+        let height_id = ui.scope_id().with("root-height");
+        let mut rect = ui.available_rect_before_wrap();
+        rect.set_height(
+            ui.data(|data| data.get_temp::<f32>(height_id))
+                .unwrap_or_default(),
+        );
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - action_width - ui.spacing().item_spacing.x).max(0.);
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, 24.),
+                Layout::left_to_right(Align::Center).with_main_wrap(true),
+                |ui| content(ui, Part::Header(rect)),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), actions);
+        });
+        let mut bottom = ui.min_rect().bottom();
+        let animating = Collapsed(controls.collapsed).show_body(ui, |ui| {
+            content(ui, Part::Body);
+            bottom = ui.min_rect().bottom();
+            if controls.show_replies {
+                ui.indent("thread", |ui| content(ui, Part::Replies));
             }
         });
-        // Even an empty indent reserves a row gap and paints a short guide.
-        if !controls.collapsed && controls.show_replies {
-            ui.indent("thread", |ui| content(ui, Part::Replies));
-        }
+        let height = bottom.min(ui.min_rect().bottom()) - rect.top();
+        ui.data_mut(|data| data.insert_temp(height_id, height));
+        animating
     });
-    toggle
+    ThreadResponse { toggle, animating }
 }
 
 pub(in crate::ui) fn provider(ui: &mut Ui, icon: &str, name: &str, kind: &str) {
