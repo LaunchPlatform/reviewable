@@ -188,7 +188,7 @@ pub(super) fn paint_block_strip(
         if focusing_reply && !*env.review.draft_focus {
             *env.review.draft_scroll = true;
         }
-        if crate::ui::context::is_note(key) {
+        if !animating && crate::ui::context::is_note(key) {
             motion::resize(ui.ctx(), env.code, key, placed.height);
         }
         env.code.review_heights.insert(key, natural);

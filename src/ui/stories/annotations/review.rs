@@ -102,7 +102,7 @@ impl Thread {
                     .iter()
                     .any(|p| p.kind == Kind::Reply && p.target == self.target),
         };
-        let toggle = thread::show(ui, &mut controls, |ui, part| match part {
+        let response = thread::show(ui, &mut controls, |ui, part| match part {
             Part::Header(_) => {
                 view.header(ui, self.provider, self.target, self.target.line);
                 self.author.show(ui);
@@ -147,7 +147,7 @@ impl Thread {
             }
         });
         self.collapsed = controls.collapsed;
-        if toggle {
+        if response.toggle {
             self.resolved = !self.resolved;
             self.collapsed = self.resolved;
         }
@@ -349,26 +349,32 @@ impl Review {
                     }
                 });
             });
+            let mut row = 0;
             self.posts.retain(|post| {
                 if post.status != Status::Pending {
                     return true;
                 }
-                let mut keep = true;
                 ui.separator();
-                ui.horizontal(|ui| {
-                    Author::current(Source::GitHub).show(ui);
-                    view.line_label(ui, post.target, post.target.line);
-                    ui.label(if post.kind == Kind::Reply {
-                        "Reply"
-                    } else {
-                        "Comment"
+                row += 1;
+                ui.push_id(("pending", row), |ui| {
+                    let mut keep = true;
+                    let actions = thread::HoverActions::for_card(ui);
+                    ui.horizontal(|ui| {
+                        Author::current(Source::GitHub).show(ui);
+                        view.line_label(ui, post.target, post.target.line);
+                        ui.label(if post.kind == Kind::Reply {
+                            "Reply"
+                        } else {
+                            "Comment"
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            keep = !actions.discard(ui, "Discard pending comment");
+                        });
                     });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        keep = !kit::icon_button(ui, "trash", "Discard pending comment").clicked();
-                    });
-                });
-                ui.label(&post.body);
-                keep
+                    ui.label(&post.body);
+                    keep
+                })
+                .inner
             });
         });
     }

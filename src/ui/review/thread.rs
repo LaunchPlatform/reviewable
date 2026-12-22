@@ -108,6 +108,122 @@ pub(in crate::ui) fn collapse_button(ui: &mut Ui, collapsed: &mut bool) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct BodyMotion {
+    frame: u64,
+    progress: f32,
+    height: f32,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::ui) struct Collapsed(pub bool);
+
+impl Collapsed {
+    /// Clip the whole discussion, including the gap under the header. Report
+    /// intermediate measurements to the document without starting a second resize.
+    pub(in crate::ui) fn show_body(self, ui: &mut Ui, body: impl FnOnce(&mut Ui)) -> bool {
+        let id = ui.scope_id().with("annotation-body");
+        let frame = ui.ctx().cumulative_frame_nr();
+        let target = if self.0 { 0. } else { 1. };
+        let duration = ui.style().animation_time;
+        // A pane that wasn't painted may have changed state in another view.
+        let previous = ui
+            .data(|d| d.get_temp::<BodyMotion>(id))
+            .filter(|m| frame <= m.frame + 1 && duration > 0.);
+        let progress = previous.map_or(target, |m| {
+            if m.frame == frame {
+                return m.progress;
+            }
+            let step = ui.input(|i| i.stable_dt) / duration;
+            m.progress + (target - m.progress).clamp(-step, step)
+        });
+        let moving = (progress - target).abs() > f32::EPSILON;
+        if moving {
+            ui.ctx().request_repaint();
+        }
+        let mut height = previous.map_or(0., |m| m.height);
+        if progress > 0. {
+            let gap = ui.spacing().item_spacing.y;
+            let fraction = egui::emath::easing::quadratic_in_out(progress);
+            let visible = |height: f32| (height + gap) * fraction - gap;
+            let mut child = ui.new_child(egui::UiBuilder::new().id_salt("annotation-body"));
+            if progress < 1. {
+                let mut clip = child.clip_rect();
+                clip.max.y = clip
+                    .bottom()
+                    .min(child.max_rect().top() + visible(height).max(0.));
+                child.set_clip_rect(clip);
+            }
+            if self.0 {
+                let opacity = child.opacity();
+                child.disable();
+                child.set_opacity(opacity);
+            }
+            body(&mut child);
+            let mut rect = child.min_rect();
+            height = rect.height();
+            if visible(height) < 0. {
+                ui.add_space(visible(height));
+            } else {
+                rect.set_height(visible(height));
+                ui.advance_cursor_after_rect(rect);
+            }
+        }
+        ui.data_mut(|d| {
+            d.insert_temp(
+                id,
+                BodyMotion {
+                    frame,
+                    progress,
+                    height,
+                },
+            )
+        });
+        moving || previous.is_some_and(|m| (m.progress - progress).abs() > f32::EPSILON)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::ui) struct HoverActions(f32);
+
+impl HoverActions {
+    pub(in crate::ui) fn for_rect(ui: &Ui, rect: egui::Rect) -> Self {
+        let id = ui.scope_id().with("annotation-actions");
+        Self(ui.ctx().animate_bool(id, ui.rect_contains_pointer(rect)))
+    }
+
+    pub(in crate::ui) fn for_card(ui: &Ui) -> Self {
+        Self::for_rect(ui, ui.response().rect)
+    }
+
+    // Preserve layout, tab order and the parent card's own opacity.
+    pub(in crate::ui) fn show<R>(self, ui: &mut Ui, button: impl FnOnce(&mut Ui) -> R) -> R {
+        if ui.memory(|m| m.has_focus(ui.next_auto_id())) {
+            return button(ui);
+        }
+        let previous = ui.opacity();
+        ui.multiply_opacity(self.0);
+        let result = button(ui);
+        ui.set_opacity(previous);
+        result
+    }
+
+    pub(in crate::ui) fn discard(self, ui: &mut Ui, tip: &str) -> bool {
+        self.show(ui, |ui| kit::icon_button(ui, "trash", tip))
+            .clicked()
+    }
+
+    pub(in crate::ui) fn dismiss(self, ui: &mut Ui) -> bool {
+        self.show(ui, |ui| kit::icon_button(ui, "x", "Dismiss annotation"))
+            .clicked()
+    }
+}
+
+pub(in crate::ui) struct ThreadResponse {
+    pub toggle: bool,
+    pub animating: bool,
+}
+
 pub(in crate::ui) enum Part {
     Header(egui::Rect),
     Body,
@@ -144,62 +260,69 @@ pub(in crate::ui) fn show(
     ui: &mut Ui,
     controls: &mut Controls,
     mut content: impl FnMut(&mut Ui, Part),
-) -> bool {
+) -> ThreadResponse {
     let mut toggle = false;
-    annotation(ui, |ui| {
-        ui.scope(|ui| {
-            let actions = |ui: &mut Ui| {
-                collapse_button(ui, &mut controls.collapsed);
-                if matches!(controls.action, Action::Busy) {
-                    ui.spinner();
-                } else if matches!(controls.action, Action::Available) {
-                    let (icon, label) = if controls.resolved {
-                        ("arrow-counter-clockwise", "Reopen")
-                    } else {
-                        ("check-circle", "Resolve")
-                    };
-                    toggle = if ui.available_width() < 92. {
-                        kit::icon_button(ui, icon, label).clicked()
-                    } else {
-                        ui.button(icon_label(
-                            ui,
-                            icon,
-                            label,
-                            ui.visuals().strong_text_color(),
-                        ))
-                        .clicked()
-                    };
-                } else if controls.resolved {
-                    ui.weak("Resolved");
-                }
-            };
-            // Reserve actions first so a long handle or date wraps inside the card.
-            let action_width = if ui.available_width() >= 510. {
-                132.
-            } else {
-                64.
-            };
-            let rect = ui.response().rect;
-            ui.horizontal(|ui| {
-                let width =
-                    (ui.available_width() - action_width - ui.spacing().item_spacing.x).max(0.);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(width, 24.),
-                    Layout::left_to_right(Align::Center).with_main_wrap(true),
-                    |ui| content(ui, Part::Header(rect)),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), actions);
-            });
-            if !controls.collapsed {
-                content(ui, Part::Body);
+    let animating = annotation(ui, |ui| {
+        let actions = |ui: &mut Ui| {
+            collapse_button(ui, &mut controls.collapsed);
+            if matches!(controls.action, Action::Busy) {
+                ui.spinner();
+            } else if matches!(controls.action, Action::Available) {
+                let (icon, label) = if controls.resolved {
+                    ("arrow-counter-clockwise", "Reopen")
+                } else {
+                    ("check-circle", "Resolve")
+                };
+                toggle = if ui.available_width() < 92. {
+                    kit::icon_button(ui, icon, label).clicked()
+                } else {
+                    ui.button(icon_label(
+                        ui,
+                        icon,
+                        label,
+                        ui.visuals().strong_text_color(),
+                    ))
+                    .clicked()
+                };
+            } else if controls.resolved {
+                ui.weak("Resolved");
+            }
+        };
+        // Reserve actions first so a long handle or date wraps inside the card.
+        let action_width = if ui.available_width() >= 510. {
+            132.
+        } else {
+            64.
+        };
+        // Limit the root hover area to the header and its own body.
+        let height_id = ui.scope_id().with("root-height");
+        let mut rect = ui.available_rect_before_wrap();
+        rect.set_height(
+            ui.data(|data| data.get_temp::<f32>(height_id))
+                .unwrap_or_default(),
+        );
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - action_width - ui.spacing().item_spacing.x).max(0.);
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, 24.),
+                Layout::left_to_right(Align::Center).with_main_wrap(true),
+                |ui| content(ui, Part::Header(rect)),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), actions);
+        });
+        let mut bottom = ui.min_rect().bottom();
+        let animating = Collapsed(controls.collapsed).show_body(ui, |ui| {
+            content(ui, Part::Body);
+            bottom = ui.min_rect().bottom();
+            if controls.show_replies {
+                ui.indent("thread", |ui| content(ui, Part::Replies));
             }
         });
-        // Even an empty indent reserves a row gap and paints a short guide.
-        if !controls.collapsed && controls.show_replies {
-            ui.indent("thread", |ui| content(ui, Part::Replies));
-        }
+        let height = bottom.min(ui.min_rect().bottom()) - rect.top();
+        ui.data_mut(|data| data.insert_temp(height_id, height));
+        animating
     });
-    toggle
+    ThreadResponse { toggle, animating }
 }
 
 pub(in crate::ui) fn provider(ui: &mut Ui, icon: &str, name: &str, kind: &str) {
@@ -393,4 +516,81 @@ impl Anchor {
         let (label, hint) = self.label(ui, start, end);
         ui.link(label).on_hover_text(hint).clicked()
     }
+}
+
+#[test]
+fn reversing_a_thread_midway_keeps_the_current_height() {
+    let ctx = egui::Context::default();
+    let frame = |state: Collapsed| {
+        let mut height = 0.;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.label("Header");
+            state.show_body(ui, |ui| ui.add_space(300.));
+            height = ui.min_rect().height();
+        })
+        .drop_without_applying_deltas();
+        height
+    };
+    let open = frame(Collapsed(false));
+    frame(Collapsed(false));
+    let mut closing = open;
+    let start = ctx.input(|i| i.time);
+    while ctx.input(|i| i.time) - start < f64::from(ctx.global_style().animation_time) / 2. {
+        closing = frame(Collapsed(true));
+    }
+    let reversed = frame(Collapsed(false));
+    assert!(closing < reversed && reversed < open);
+    assert!(
+        reversed - closing < open / 4.,
+        "jumped from {closing} to {reversed}"
+    );
+}
+
+#[test]
+fn returning_to_an_inactive_pane_uses_the_current_thread_state() {
+    let ctx = egui::Context::default();
+    let render = |pane: &str, state: Collapsed| {
+        let mut shown = false;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.push_id(pane, |ui| {
+                state.show_body(ui, |_| shown = true);
+            });
+        })
+        .drop_without_applying_deltas();
+        shown
+    };
+    assert!(render("unified", Collapsed(false)));
+    assert!(!render("split", Collapsed(true)));
+    assert!(!render("unified", Collapsed(true)));
+}
+
+#[test]
+fn pressing_a_hidden_dismiss_button_only_reveals_it() {
+    let ctx = egui::Context::default();
+    let frame = |events| {
+        let mut clicked = false;
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                clicked = HoverActions::for_card(ui).dismiss(ui);
+            },
+        )
+        .drop_without_applying_deltas();
+        clicked
+    };
+    frame(vec![]);
+    let pos = egui::pos2(8., 8.);
+    let press = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(vec![egui::Event::PointerMoved(pos), press(true)]);
+    assert!(!frame(vec![press(false)]));
+    frame(vec![press(true)]);
+    assert!(frame(vec![press(false)]));
 }

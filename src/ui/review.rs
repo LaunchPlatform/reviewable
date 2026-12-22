@@ -68,8 +68,16 @@ pub(super) enum EditAction {
 }
 
 impl CommentEditor {
-    pub(super) fn start(ui: &mut Ui, id: &str, body: &str) -> Option<Self> {
-        super::kit::icon_button(ui, "pencil-simple", "Edit comment")
+    pub(super) fn start(
+        ui: &mut Ui,
+        actions: thread::HoverActions,
+        id: &str,
+        body: &str,
+    ) -> Option<Self> {
+        actions
+            .show(ui, |ui| {
+                super::kit::icon_button(ui, "pencil-simple", "Edit comment")
+            })
             .clicked()
             .then(|| Self {
                 id: id.into(),
@@ -125,28 +133,31 @@ fn delete_popup_id(ui: &Ui, id: &str) -> egui::Id {
     ui.make_persistent_id(("delete-comment", id))
 }
 
-pub(super) fn confirm_delete(ui: &mut Ui, id: &str) -> bool {
-    let button = super::kit::icon_button(ui, "trash", "Delete comment");
+pub(super) fn confirm_delete(ui: &mut Ui, actions: thread::HoverActions, id: &str) -> bool {
+    let popup = delete_popup_id(ui, id);
+    let trash = |ui: &mut Ui| super::kit::icon_button(ui, "trash", "Delete comment");
+    // Moving into the confirmation must keep its anchor visible.
+    let button = if egui::Popup::is_id_open(ui.ctx(), popup) {
+        trash(ui)
+    } else {
+        actions.show(ui, trash)
+    };
     let mut confirmed = false;
-    egui::Popup::menu(&button)
-        .id(delete_popup_id(ui, id))
-        .show(|ui| {
-            ui.label("Delete this comment from GitHub? This cannot be undone.");
-            ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
-                    ui.close();
-                }
-                if ui
-                    .button(
-                        egui::RichText::new("Delete comment").color(ui.visuals().error_fg_color),
-                    )
-                    .clicked()
-                {
-                    confirmed = true;
-                    ui.close();
-                }
-            });
+    egui::Popup::menu(&button).id(popup).show(|ui| {
+        ui.label("Delete this comment from GitHub? This cannot be undone.");
+        ui.horizontal(|ui| {
+            if ui.button("Cancel").clicked() {
+                ui.close();
+            }
+            if ui
+                .button(egui::RichText::new("Delete comment").color(ui.visuals().error_fg_color))
+                .clicked()
+            {
+                confirmed = true;
+                ui.close();
+            }
         });
+    });
     confirmed
 }
 
@@ -338,9 +349,10 @@ pub(super) fn composer(
         };
     }
     // Reserve the top-right corner before the mode labels wrap in narrow panes.
+    let actions = thread::HoverActions::for_card(ui);
     let (selected, discard) = ui
         .with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-            let discard = super::kit::icon_button(ui, "trash", "Discard draft").clicked();
+            let discard = actions.discard(ui, "Discard draft");
             let selected = ui.vertical(|ui| mode_header(ui, draft)).inner;
             (selected, discard)
         })
@@ -442,7 +454,7 @@ pub(super) fn paint_inline_block(
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     let mut animating = false;
     if super::context::is_note(key) {
-        super::context::inline(&mut child, key, state);
+        animating = super::context::inline(&mut child, key, state);
     } else if key == DRAFT_KEY {
         thread::annotation(&mut child, |ui| {
             if let Some(draft) = state
@@ -728,6 +740,79 @@ mod tests {
     }
 
     #[test]
+    fn edit_button_fades_in_and_out_without_moving_the_card() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut root = crate::ui::fixtures::note("f", 73, 82, "One comment");
+        root.submitted = true;
+        root.edit_id = Some("root".into());
+        let mut state = ReviewUi {
+            threads: &mut super::Threads::default(),
+            mapped: None,
+            avatar: &|_| None,
+            comments: &[root],
+            draft: &mut None,
+            edit_id: &mut None,
+            draft_scroll: &mut false,
+            draft_focus: &mut false,
+        };
+        let pencil = crate::ui::kit::phosphor_icon("pencil-simple")
+            .unwrap()
+            .0
+            .to_string();
+        let alpha = |out: &egui::FullOutput| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == pencil => Some(t.fallback_color.a()),
+                    _ => None,
+                })
+                .unwrap_or(0)
+        };
+        let idle = frame(&ctx, &mut state, vec![]);
+        assert_eq!(alpha(&idle), 0);
+        let entering = frame(
+            &ctx,
+            &mut state,
+            vec![Event::PointerMoved(egui::pos2(30., 40.))],
+        );
+        settle_reply(&ctx, &mut state);
+        let hovered = frame(&ctx, &mut state, vec![]);
+        let leaving = frame(
+            &ctx,
+            &mut state,
+            vec![Event::PointerMoved(egui::pos2(710., 40.))],
+        );
+        for transition in [&entering, &leaving] {
+            assert!(0 < alpha(transition) && alpha(transition) < alpha(&hovered));
+            let fill = ctx.global_style().visuals.window_fill();
+            assert_eq!(painted_rect(transition, fill), painted_rect(&idle, fill));
+        }
+        settle_reply(&ctx, &mut state);
+        assert_eq!(alpha(&frame(&ctx, &mut state, vec![])), 0);
+    }
+
+    #[test]
+    fn keyboard_focus_reveals_an_action_without_hover() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let pencil = crate::ui::kit::phosphor_icon("pencil-simple")
+            .unwrap()
+            .0
+            .to_string();
+        let paint = |ui: &mut egui::Ui| {
+            super::thread::HoverActions::for_card(ui).show(ui, |ui| {
+                crate::ui::kit::icon_button(ui, "pencil-simple", "Edit comment").request_focus();
+            });
+        };
+        ctx.run_ui(egui::RawInput::default(), paint)
+            .drop_without_applying_deltas();
+        let mut output = ctx.run_ui(egui::RawInput::default(), paint);
+        output.textures_delta.clear();
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == pencil && t.fallback_color.a() > 0)));
+    }
+
+    #[test]
     fn editing_a_lone_comment_does_not_reserve_an_empty_reply_row() {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
@@ -869,6 +954,7 @@ mod tests {
         );
         assert_eq!(labels.iter().filter(|&&s| s == "File").count(), 2);
         let trash = icon("trash");
+        hover(&ctx, &mut state, "Reply");
         click(&ctx, &mut state, &trash);
         let closing = height(&frame(&ctx, &mut state, vec![]));
         assert!(height(&initial) < closing && closing < height(&out));
@@ -923,9 +1009,10 @@ mod tests {
         click(&ctx, &mut state, "Cancel");
         assert_eq!(state.threads.delete, None);
         hover(&ctx, &mut state, "Follow-up");
+        settle_reply(&ctx, &mut state);
         let nested = frame(&ctx, &mut state, vec![]);
         assert_eq!(count(&nested, &pencil), 1);
-        assert_eq!(count(&nested, &trash), 1);
+        assert_eq!(count(&nested, &trash), 0);
         click(&ctx, &mut state, &pencil);
         assert_eq!(state.threads.editors[&0].text, "Follow-up");
         click(&ctx, &mut state, "Cancel");
@@ -1019,11 +1106,30 @@ mod tests {
         assert_eq!(state.threads.jump, Some(0));
         click(&ctx, &mut state, "Resolve");
         assert_eq!(state.threads.toggle, Some(0));
-        let collapse = icon("caret-down");
-        click(&ctx, &mut state, &collapse);
-        let blocks = inline_attachments("f", &comments, None, state.threads);
+        check_thread_animation(&ctx, &mut state);
+    }
+
+    fn check_thread_animation(ctx: &egui::Context, state: &mut ReviewUi<'_>) {
+        let collapse = crate::ui::kit::phosphor_icon("caret-down")
+            .unwrap()
+            .0
+            .to_string();
+        click(ctx, state, &collapse);
+        let blocks = inline_attachments("f", state.comments, None, state.threads);
         assert!(blocks[0].collapsed);
-        let out = frame(&ctx, &mut state, vec![]);
+        let height = |out: &egui::FullOutput| {
+            painted_rect(out, ctx.global_style().visuals.window_fill()).height()
+        };
+        let closing = height(&frame(ctx, state, vec![]));
+        settle_reply(ctx, state);
+        let out = frame(ctx, state, vec![]);
+        let closed = height(&out);
+        assert!(closing > closed);
+        state.threads.collapsed.remove(&0);
+        let opening = height(&frame(ctx, state, vec![]));
+        settle_reply(ctx, state);
+        let open = height(&frame(ctx, state, vec![]));
+        assert!(closed < opening && opening < open && closing < open);
         assert!(
             !out.shapes
                 .iter()
@@ -1293,11 +1399,20 @@ fn discard_stays_at_the_top_right_when_the_header_wraps() {
     for width in [190., 640.] {
         let mut draft = ReviewDraft::from_lines("f", 100, 120, 0, crate::shell::LineOrigin::Review);
         let mut corner = egui::Pos2::ZERO;
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut paint = |ui: &mut egui::Ui| {
             ui.set_width(width);
             corner = ui.available_rect_before_wrap().right_top();
             composer(ui, &mut draft, &mut false, &mut None, RangeStatus::Inline);
-        });
+        };
+        ctx.run_ui(egui::RawInput::default(), &mut paint)
+            .drop_without_applying_deltas();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::PointerMoved(egui::pos2(20., 20.))],
+                ..Default::default()
+            },
+            paint,
+        );
         output.textures_delta.clear();
         let icon = output
             .shapes

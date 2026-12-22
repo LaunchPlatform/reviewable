@@ -3,7 +3,6 @@ use super::{
 };
 use crate::shell::{LineOrigin, ReviewDraft};
 use crate::ui::{
-    kit,
     review::{self, thread},
     viewer::LineAttachment,
 };
@@ -349,10 +348,21 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
         }
     })
 }
-pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>) {
+fn paint_highlight(ui: &Ui, highlight: Option<(u64, f64)>, key: u64) {
+    if let Some((target, until)) = highlight
+        && target == key
+        && ui.input(|i| i.time) < until
+    {
+        ui.painter()
+            .rect_filled(ui.max_rect(), 5., thread::accent(ui));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
+    }
+}
+pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>) -> bool {
     with(&ui.ctx().clone(), |s| {
         let Some(n) = s.book.notes.iter_mut().find(|n| n.key == key) else {
-            return;
+            return false;
         };
         let prev = (n.dismissed, n.collapsed);
         let mut turns: Vec<_> = s
@@ -373,59 +383,56 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
         let mut open = None;
         let mut submit = None;
         widgets::style(ui);
-        if let Some((target, until)) = s.highlight
-            && target == key
-            && ui.input(|i| i.time) < until
-        {
-            ui.painter()
-                .rect_filled(ui.max_rect(), 5., thread::accent(ui));
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(100));
-        }
-        widgets::agent_frame(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 10.;
-            ui.horizontal_wrapped(|ui| {
-                note_header(ui, n, state, &turns, &mut s.jump, &mut s.focus, &mut open);
-            });
-            if n.collapsed {
-                return;
-            }
-            for (idx, (i, m)) in turns.iter().enumerate() {
-                ui.separator();
-                if idx > 0 || m.status == Status::Pending {
-                    ui.colored_label(thread::accent(ui), format!("You   {}", m.question));
-                }
-                if idx > 0 && ui.link(RichText::new(model(m.model)).underline()).clicked() {
-                    open = Some((*i, m.id));
-                }
-                ui.push_id(m.id, |ui| response(ui, m, &mut cancel));
-            }
-            if n.editing {
-                ui.spacing_mut().item_spacing.y = 16.;
-                let focus = s.focus == Some(key);
-                if focus {
-                    s.focus = None;
-                }
-                let (send, escape, changed) = input(
-                    ui,
-                    &mut n.input,
-                    "Ask about this code…",
-                    focus.then_some(key),
-                );
-                s.dirty |= changed;
-                if send {
-                    submit = Some(Input {
-                        draft: std::mem::take(&mut n.input.draft),
-                        model: n.input.model,
-                    });
-                }
-                if send || escape {
-                    n.editing = false;
-                    ui.ctx().request_repaint();
-                }
-            }
-        });
+        paint_highlight(ui, s.highlight, key);
+        let animating = widgets::agent_frame(ui)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 10.;
+                let actions = thread::HoverActions::for_card(ui);
+                ui.horizontal_wrapped(|ui| {
+                    note_header(ui, n, state, &turns, &mut s.jump, &mut s.focus, &mut open);
+                    if actions.dismiss(ui) {
+                        n.dismissed = true;
+                    }
+                });
+                thread::Collapsed(n.collapsed).show_body(ui, |ui| {
+                    for (idx, (i, m)) in turns.iter().enumerate() {
+                        ui.separator();
+                        if idx > 0 || m.status == Status::Pending {
+                            ui.colored_label(thread::accent(ui), format!("You   {}", m.question));
+                        }
+                        if idx > 0 && ui.link(RichText::new(model(m.model)).underline()).clicked() {
+                            open = Some((*i, m.id));
+                        }
+                        ui.push_id(m.id, |ui| response(ui, m, &mut cancel));
+                    }
+                    if n.editing {
+                        ui.spacing_mut().item_spacing.y = 16.;
+                        let focus = s.focus == Some(key);
+                        if focus {
+                            s.focus = None;
+                        }
+                        let (send, escape, changed) = input(
+                            ui,
+                            &mut n.input,
+                            "Ask about this code…",
+                            focus.then_some(key),
+                        );
+                        s.dirty |= changed;
+                        if send {
+                            submit = Some(Input {
+                                draft: std::mem::take(&mut n.input.draft),
+                                model: n.input.model,
+                            });
+                        }
+                        if send || escape {
+                            n.editing = false;
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                })
+            })
+            .inner;
         if turns.is_empty() && n.dismissed {
             n.dismissed = false;
             n.editing = false;
@@ -445,7 +452,8 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
         if let Some(input) = submit {
             s.send(ui.ctx(), Some(key), input);
         }
-    });
+        animating
+    })
 }
 
 fn restore(ui: &mut Ui, note: &Note, current: Option<&super::Document>) -> bool {
@@ -538,7 +546,4 @@ fn note_header(
         }
     }
     thread::collapse_button(ui, &mut n.collapsed);
-    if kit::icon_button(ui, "x", "Dismiss annotation").clicked() {
-        n.dismissed = true;
-    }
 }

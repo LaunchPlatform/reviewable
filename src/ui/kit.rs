@@ -103,14 +103,16 @@ pub(super) fn icon_label(
 
 /// A button showing a Phosphor icon, or the icon name when the glyph is missing.
 pub fn icon_button(ui: &mut egui::Ui, name: &str, tip: &str) -> egui::Response {
-    match phosphor_icon(name) {
-        Some((glyph, font)) => ui
-            .add(egui::Button::new(
-                egui::RichText::new(glyph.to_string()).font(font),
-            ))
-            .on_hover_text(tip),
-        None => ui.button(name).on_hover_text(tip),
+    let mut button = match phosphor_icon(name) {
+        Some((glyph, font)) => egui::Button::new(egui::RichText::new(glyph.to_string()).font(font)),
+        None => egui::Button::new(name),
+    };
+    // Hit testing uses the previous frame. A first tap on a transparent
+    // action should reveal it, while Tab must still reach it.
+    if ui.opacity() == 0. {
+        button = button.sense(egui::Sense::focusable_noninteractive());
     }
+    ui.add(button).on_hover_text(tip)
 }
 
 /// A child Ui that fills `rect`, top down, clipped to it.
