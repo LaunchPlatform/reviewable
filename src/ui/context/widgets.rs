@@ -323,10 +323,6 @@ pub(in crate::ui) fn style(ui: &mut Ui) {
     }
 }
 
-pub(in crate::ui) fn agent_frame(ui: &Ui) -> Frame {
-    crate::ui::review::thread::card(ui).stroke(Stroke::new(1., green(ui).gamma_multiply(0.5)))
-}
-
 /// Keep the controls together even when the model or line range wraps.
 pub(in crate::ui) fn agent_actions(
     ui: &mut Ui,

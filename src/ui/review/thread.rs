@@ -265,16 +265,43 @@ pub(in crate::ui) struct Controls {
     pub indent_replies: bool,
 }
 
+/// Inline cards share their geometry regardless of provider or diff side.
+pub(in crate::ui) enum Annotation {
+    Review,
+    Agent,
+    #[cfg(feature = "storybook")]
+    AgentOnDeletedLine,
+}
+
+impl Annotation {
+    pub(in crate::ui) fn frame(self, ui: &Ui) -> Frame {
+        let base = card(ui);
+        let color = match self {
+            Self::Review => return base,
+            Self::Agent => green(ui),
+            #[cfg(feature = "storybook")]
+            Self::AgentOnDeletedLine => red(ui),
+        };
+        base.stroke(Stroke::new(1., color.gamma_multiply(0.5)))
+    }
+
+    pub(in crate::ui) fn show<R>(
+        self,
+        ui: &mut Ui,
+        content: impl FnOnce(&mut Ui) -> R,
+    ) -> egui::InnerResponse<R> {
+        self.frame(ui)
+            .outer_margin(egui::Margin::symmetric(0, 2))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 8.;
+                content(ui)
+            })
+    }
+}
+
 pub(in crate::ui) fn annotation<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
-    card(ui)
-        .outer_margin(egui::Margin::symmetric(4, 2))
-        .inner_margin(egui::Margin::symmetric(14, 10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 8.;
-            content(ui)
-        })
-        .inner
+    Annotation::Review.show(ui, content).inner
 }
 
 /// Reserve the same right-aligned space even while the controls are hidden.

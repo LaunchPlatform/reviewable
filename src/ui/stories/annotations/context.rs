@@ -364,9 +364,7 @@ impl Preview {
     fn annotation(&mut self, ui: &mut Ui) {
         let prev = self.inline.mode;
         let turns = self.inline.turns.len();
-        crate::ui::context::widgets::agent_frame(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 10.;
+        crate::ui::review::thread::Annotation::Agent.show(ui, |ui| {
             let mut open_chat = false;
             self.inline.header(ui, &mut self.view, REVIEW, 43, |ui| {
                 open_chat = ui.link(RichText::new(MODELS[0]).underline()).clicked();

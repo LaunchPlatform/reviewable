@@ -43,7 +43,10 @@ impl StoryState for Colors {
                     ("Active tab", thread::accent(ui)),
                     ("Active chat", thread::green(ui)),
                     ("Deleted line", thread::red(ui)),
-                    ("Card border", widgets::agent_frame(ui).stroke.color),
+                    (
+                        "Card border",
+                        thread::Annotation::Agent.frame(ui).stroke.color,
+                    ),
                 ];
                 group(ui, "Context and annotations", &colors);
             });

@@ -529,13 +529,13 @@ impl Example {
         if conversation.dismissed {
             return;
         }
-        let color = target.side.color(ui);
-        let frame = card(ui).stroke(Stroke::new(1., color.gamma_multiply(0.65)));
+        let variant = match target.side {
+            Side::Added => thread::Annotation::Agent,
+            Side::Deleted => thread::Annotation::AgentOnDeletedLine,
+        };
         let previous = conversation.mode;
         let mut reply = None;
-        let block = frame.show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 7.0;
-            ui.set_width(ui.available_width());
+        let block = variant.show(ui, |ui| {
             reply = conversation.header(ui, &mut self.view, target, start, |ui| {
                 ui.label(MODELS[0]).on_hover_text("Explanation model");
             });

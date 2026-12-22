@@ -384,11 +384,8 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
         widgets::style(ui);
         paint_highlight(ui, s.highlight, key);
         let mut reply_motion = false;
-        let animating = widgets::agent_frame(ui)
+        let animating = thread::Annotation::Agent
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 10.;
-
                 note_header(ui, n, state, &turns, &mut s.jump, &mut s.focus, &mut open);
 
                 thread::Collapsed(n.collapsed).show_body(ui, |ui| {

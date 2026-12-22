@@ -315,20 +315,30 @@ fn long_drafts_leave_room_for_submission() {
 }
 
 #[test]
-fn wide_annotations_reach_both_edges_of_the_editor() {
+fn inline_annotations_share_full_width_and_content_edges() {
+    use crate::ui::review::thread::Annotation;
     let ctx = egui::Context::default();
-    ctx.run_ui(egui::RawInput::default(), |ui| {
-        ui.set_width(980.);
-        let bounds = ui.available_rect_before_wrap();
-        let frame = super::widgets::agent_frame(ui).begin(ui);
-        let content = frame.content_ui.max_rect();
-        assert!(
-            (content.left() - bounds.left() - (bounds.right() - content.right())).abs() < 1.,
-            "wide cards lose space to an extra left gutter"
-        );
-        assert!(content.width() > 950.);
-    })
-    .drop_without_applying_deltas();
+    for width in [380., 980.] {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(width);
+            let bounds = ui.available_rect_before_wrap();
+            let mut measure = |variant: Annotation| {
+                let block = variant.show(ui, |ui| ui.max_rect().x_range());
+                assert_eq!(block.response.rect.x_range(), bounds.x_range());
+                block.inner
+            };
+            let content = measure(Annotation::Agent);
+            assert_eq!(measure(Annotation::Review), content);
+            #[cfg(feature = "storybook")]
+            assert_eq!(measure(Annotation::AgentOnDeletedLine), content);
+            assert!(
+                (content.min - bounds.left() - (bounds.right() - content.max)).abs() < 1.,
+                "wide cards lose space to an extra left gutter"
+            );
+            assert!(content.span() > width - 30.);
+        })
+        .drop_without_applying_deltas();
+    }
 }
 
 #[test]
