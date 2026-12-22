@@ -97,7 +97,7 @@ impl State {
             active_file: Some(path),
             hunks: &hunks,
             active_hunk,
-            hunk_selection: hunk_selection(center, active_hunk, view),
+            hunk_selection: hunk_selection(center, active_hunk, view, viewer.draft_for_path(path)),
             line_count,
             active_line,
             line_window,

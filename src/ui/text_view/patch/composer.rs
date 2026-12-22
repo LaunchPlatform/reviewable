@@ -186,7 +186,14 @@ impl Book {
         if let Some(action) = compose.take()
             && let Some((side, anchor, head)) = visual
         {
-            self.select(Some(GutterDrag { anchor, head, side }), source, mode, zen);
+            // A split pane may still be painted while closing. Use the
+            // keyboard's target layout for source coordinates.
+            let target = if nav.file_view().is_split() {
+                DiffMode::Split
+            } else {
+                DiffMode::Unified
+            };
+            self.select(Some(GutterDrag { anchor, head, side }), source, target, zen);
             if let Some(draft) = &mut self.draft {
                 draft.mode = action;
                 self.flags.draft_focus = action != crate::shell::ComposerMode::Idle;
@@ -546,6 +553,14 @@ impl PatchState {
         book.start_visual();
     }
 
+    pub(in crate::ui) fn draft_for_path(&self, path: &str) -> Option<&ReviewDraft> {
+        let book = self.books.get(self.active_book.as_ref()?)?;
+        book.draft
+            .as_ref()
+            .filter(|d| d.path == path)
+            .or_else(|| book.parked.get(path))
+    }
+
     pub(in crate::ui) fn zen_composer_mode(&self) -> Option<crate::shell::ComposerMode> {
         let draft = self.books.get(self.active_book.as_ref()?)?.draft.as_ref()?;
         (draft.source == crate::shell::DraftSource::Zen).then_some(draft.mode)
@@ -650,6 +665,35 @@ impl PatchState {
             .comments
             .first()
     }
+}
+
+#[test]
+fn zen_hunk_actions_target_review_while_split_is_closing() {
+    use crate::ui::{NavMode, nav::NavState};
+    let mut book = Book::default();
+    let source = Source {
+        path: "a.rs",
+        before: "old.rs",
+        base: "base",
+        head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    };
+    let mut nav = NavState::default();
+    nav.adopt_line_selection(5, 7);
+    book.select_navigation(
+        &mut nav,
+        &mut Some(crate::shell::ComposerMode::Review),
+        None,
+        &source,
+        DiffMode::Split,
+        NavMode::Zen,
+    );
+    let draft = book.draft.unwrap();
+    assert_eq!(draft.lines, LineOrigin::Review);
+    assert!(
+        draft
+            .address
+            .contains("/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/a.rs#")
+    );
 }
 
 #[test]

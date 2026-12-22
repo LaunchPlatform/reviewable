@@ -1713,6 +1713,19 @@ impl super::ReviewApp {
         // never moves focus into inputs while Zen mode is active.
         self.take_nav_shortcuts(ctx, &mut cmds);
         if self.internal_page().is_some() {
+            // Open the PR editor before paint so it receives the first typed
+            // character. Apply any preceding hunk motions in order.
+            if matches!(
+                cmds.last(),
+                Some(Cmd::NavKey(
+                    crate::ui::nav::NavKey::CommentHunk | crate::ui::nav::NavKey::AskHunk
+                ))
+            ) {
+                for cmd in cmds {
+                    self.apply(cmd);
+                }
+                return Vec::new();
+            }
             return cmds;
         }
         // Apply the key before the composer and the map paint, so Tab changes both this frame.

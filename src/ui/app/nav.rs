@@ -106,6 +106,8 @@ impl OwnedNavSnapshot {
         let file_view = app.nav.file_view();
         let (hunks, active_hunk, line_count) =
             center_metrics(&session.center, app.hunk_at, app.hunk_index, file_view);
+        let hunk_selection =
+            hunk_selection(&session.center, active_hunk, file_view, app.draft.as_ref());
         let active_line = active_line_for_view(session, file_view, line_count, &hunks, active_hunk);
         let line_window = match &session.center {
             Center::Diff { parsed, .. } if line_count > 0 => {
@@ -183,7 +185,7 @@ impl OwnedNavSnapshot {
             active_file,
             hunks,
             active_hunk,
-            hunk_selection: hunk_selection(&session.center, active_hunk, file_view),
+            hunk_selection,
             line_count,
             active_line,
             page_lines,
@@ -327,26 +329,32 @@ pub(in crate::ui) fn hunk_selection(
     center: &Center,
     index: Option<usize>,
     view: FileView,
+    draft: Option<&crate::shell::ReviewDraft>,
 ) -> Option<(FileView, u32, u32)> {
-    let Center::Diff { cache, .. } = center else {
+    let Center::Diff { cache, path, .. } = center else {
         return None;
     };
     let mark = cache.hunk_marks.get(index?)?;
-    if (view == FileView::SplitLeft || mark.added.is_none())
-        && let Some((start, end)) = mark.removed
+    let (target, (start, end)) = match (view, mark.removed, mark.added) {
+        (FileView::SplitLeft, Some(lines), _) | (_, Some(lines), None) => {
+            (FileView::SplitLeft, lines)
+        }
+        (FileView::Unified, _, Some(lines)) => (FileView::Unified, lines),
+        (_, _, Some(lines)) => (FileView::SplitRight, lines),
+        (_, None, None) => return None,
+    };
+    // A composer with unsent text owns its range. Never redirect its input
+    // or repurpose a failed submission as a draft on another hunk.
+    if let Some(draft) = draft
+        && draft.path == *path
+        && (draft.reply_to.is_some()
+            || draft.has_text()
+                && (draft.lines.is_base() != (target == FileView::SplitLeft)
+                    || (draft.start_line, draft.end_line) != (start, end)))
     {
-        return Some((FileView::SplitLeft, start, end));
+        return None;
     }
-    let (start, end) = mark.added?;
-    Some((
-        if view.is_split() {
-            FileView::SplitRight
-        } else {
-            view
-        },
-        start,
-        end,
-    ))
+    Some((target, start, end))
 }
 
 pub(in crate::ui) fn center_metrics(
@@ -531,15 +539,22 @@ struct ZenShortcutContext {
     split_ratio: f32,
 }
 
-// Keep repeats before the slash. Everything after its text event belongs to the field.
+// Keep motions before search or composition. Subsequent input belongs to the field.
 fn capture_zen_keys(input: &mut egui::InputState, ctx: &ZenShortcutContext) -> (Vec<Cmd>, bool) {
     let mut found = Vec::new();
     let mut search = false;
-    let mut trigger = None;
+    let mut captured_key: Option<egui::Key> = None;
     let mut composing = false;
     input.events.retain(|event| {
+        // egui-winit pairs printable keys with Text. Consume each navigation
+        // letter, including motions before a composer opens in this frame.
+        if let (Some(key), egui::Event::Text(text)) = (captured_key.take(), event)
+            && text.eq_ignore_ascii_case(key.symbol_or_name())
+        {
+            return false;
+        }
         if search || composing {
-            return !matches!((trigger.take(), event), (Some(name), egui::Event::Text(text)) if text.eq_ignore_ascii_case(name));
+            return true;
         }
         let egui::Event::Key {
             key,
@@ -552,12 +567,12 @@ fn capture_zen_keys(input: &mut egui::InputState, ctx: &ZenShortcutContext) -> (
         };
         if *key == egui::Key::Slash && modifiers.is_none() {
             search = true;
-            trigger = Some("/");
+            captured_key = Some(*key);
             return false;
         }
         if let Some(cmd) = map_zen_shortcut(*key, *modifiers, ctx) {
             composing = matches!(cmd, Cmd::NavKey(NavKey::CommentHunk | NavKey::AskHunk));
-            trigger = Some(key.name());
+            captured_key = Some(*key);
             found.push(cmd);
             return false;
         }
@@ -2209,6 +2224,8 @@ mod tests {
             }
             let input = egui::RawInput {
                 events: vec![
+                    key_event(egui::Key::K, egui::Modifiers::NONE),
+                    egui::Event::Text("k".into()),
                     key_event(key, egui::Modifiers::NONE),
                     egui::Event::Text(text.into()),
                     egui::Event::Text("Hello".into()),
@@ -2231,6 +2248,22 @@ mod tests {
             assert_eq!((draft.start_line, draft.end_line), range);
             assert!(app.review_flags.draft_focus);
         }
+    }
+
+    #[test]
+    fn zen_hunk_actions_leave_a_different_draft_alone() {
+        let mut app = test_app();
+        app.apply_nav_key(NavKey::L, 1.);
+        app.open_nav_comment_draft(50, 51);
+        let draft = app.draft.as_mut().unwrap();
+        draft.source = crate::shell::DraftSource::Pointer;
+        draft.body = "unfinished".into();
+        app.review_flags.draft_focus = false;
+        app.apply_nav_key(NavKey::AskHunk, 1.1);
+        app.sync_zen_composer();
+        assert!(!app.review_flags.draft_focus);
+        assert_eq!(app.nav.level(), NavLevel::Hunk);
+        assert_eq!(app.draft.unwrap().body, "unfinished");
     }
 
     #[test]
