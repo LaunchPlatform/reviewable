@@ -222,6 +222,9 @@ fn pull_badge(ui: &Ui, status: PullStatus) -> (&'static str, &'static str, Color
     }
 }
 
+mod actions;
+#[cfg(feature = "storybook")]
+pub(in crate::ui) use actions::action_colors;
 mod list;
 mod review_status;
 use list::list;
@@ -921,6 +924,8 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
         if !p.status.is_open() {
             if p.status == PullStatus::Merged {
                 branch_cleanup(ui, s, d, event);
+            } else if p.status == PullStatus::Closed {
+                actions::show(ui, s, p, d, event);
             }
             return;
         }
@@ -943,10 +948,7 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
                 "Conflict status unknown".into()
             });
         });
-        if p.status == PullStatus::Draft || d.conflict {
-            return;
-        }
-        ui.add_enabled_ui(!s.writing, |ui| merge_controls(ui, s, p, d, event));
+        actions::show(ui, s, p, d, event);
     });
     labels(ui, d);
 }
@@ -995,12 +997,8 @@ fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Opt
         return;
     }
     ui.horizontal(|ui| {
-        let green = Color32::from_rgb(31, 130, 84);
+        let green = actions::MERGE;
         ui.spacing_mut().item_spacing.x = 1.;
-        let mut label = icon_label(ui, "git-merge", method_label(method));
-        for section in &mut label.sections {
-            section.format.color = Color32::WHITE;
-        }
         let split = d.methods.len() > 1;
         let width = ui.available_width() - if split { 35. } else { 0. };
         let mut radius = egui::CornerRadius::same(6);
@@ -1011,7 +1009,9 @@ fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Opt
         if ui
             .add_sized(
                 [width, 34.],
-                egui::Button::new(label).corner_radius(radius).fill(green),
+                actions::button("git-merge", method_label(method), Color32::WHITE, 16.)
+                    .corner_radius(radius)
+                    .fill(green),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
@@ -1462,69 +1462,7 @@ fn pull_url(s: &State, p: &Pull) -> String {
     format!("https://github.com/{}/pull/{}", s.repo, p.number)
 }
 
-fn actions(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
-    use super::lifecycle::Action;
-    let id = ui.make_persistent_id((
-        "pr-actions",
-        &s.repo,
-        p.number,
-        &p.head,
-        &p.base,
-        s.generation,
-    ));
-    let button = ui
-        .button("Actions ▼")
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if button.clicked() {
-        ui.data_mut(|data| data.remove::<bool>(id));
-    }
-    egui::Popup::menu(&button)
-        .id(id)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.set_min_width(185.);
-            let confirm = ui
-                .data(|data| data.get_temp::<bool>(id))
-                .unwrap_or_default();
-            if !confirm && ui.button("Copy PR link").clicked() {
-                ui.ctx().copy_text(pull_url(s, p));
-                ui.close();
-            }
-            let Some(d) = &s.details else { return };
-            for action in d.actions(p.status) {
-                let enabled = s.worker.is_none() && !s.writing && s.current_merge().is_none();
-                if confirm {
-                    if action == Action::Close {
-                        ui.label(format!("Close #{} without merging?", p.number));
-                        ui.horizontal(|ui| {
-                            if ui.button("Cancel").clicked() {
-                                ui.close();
-                            }
-                            if ui
-                                .add_enabled(enabled, egui::Button::new("Confirm close"))
-                                .clicked()
-                            {
-                                *event = Some(Event::ChangeStatus(action));
-                                ui.close();
-                            }
-                        });
-                    }
-                } else if ui
-                    .add_enabled(enabled, egui::Button::new(action.label()))
-                    .clicked()
-                {
-                    if action == Action::Close {
-                        ui.data_mut(|data| data.insert_temp(id, true));
-                    } else {
-                        *event = Some(Event::ChangeStatus(action));
-                        ui.close();
-                    }
-                }
-            }
-        });
-}
-
-fn title_row(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
+fn title_row(ui: &mut Ui, s: &State, p: &Pull) {
     let mut title = egui::text::LayoutJob::default();
     let font = egui::FontId::proportional(if ui.available_width() > 500. {
         23.
@@ -1541,19 +1479,23 @@ fn title_row(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
         0.,
         egui::TextFormat::simple(font, ui.visuals().weak_text_color()),
     );
-    let mut link = |ui: &mut Ui| {
-        actions(ui, s, p, event);
+    let link = |ui: &mut Ui| {
         ui.hyperlink_to(
             icon_label(ui, "arrow-square-out", "View on GitHub"),
             pull_url(s, p),
-        );
+        )
+        .context_menu(|ui| {
+            if kit::menu_item(ui, "copy", "Copy PR link") {
+                ui.ctx().copy_text(pull_url(s, p));
+            }
+        });
         if s.current_merge().is_none() && s.progress_visible() {
             crate::ui::progress::paint_spinner(ui, 14.);
         } else {
             ui.allocate_space(egui::Vec2::splat(14.));
         }
     };
-    if ui.available_width() < 460. {
+    if ui.available_width() < 360. {
         ui.add(egui::Label::new(title).wrap());
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), link);
@@ -1620,7 +1562,7 @@ fn status_badge(ui: &mut Ui, icon: &str, status: &str, color: Color32) {
 }
 
 fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
-    title_row(ui, s, p, event);
+    title_row(ui, s, p);
     ui.horizontal_wrapped(|ui| {
         let (icon, status, color) = pull_badge(ui, p.status);
         status_badge(ui, icon, status, color);
@@ -3175,6 +3117,100 @@ mod tests {
             state.zen(crate::ui::nav::NavKey::Top),
             Some(super::Event::Open(1))
         ));
+    }
+
+    #[test]
+    fn status_controls_survive_conflict_refresh() {
+        let mut state = State::sample();
+        state.confirm = true;
+        let mut details = State::sample().details.unwrap();
+        details.conflict = true;
+        state.install_details(&egui::Context::default(), state.list[0].clone(), details);
+        let texts = labels(960., |ui| {
+            page(ui, &state);
+        });
+        assert!(texts.iter().any(|t| t == "Close PR"));
+        assert!(texts.iter().any(|t| t == "Convert to draft"));
+    }
+
+    #[test]
+    fn status_controls_update_sidebar_after_deselection() {
+        let mut state = State::sample();
+        state.selected = None;
+        state.details = None;
+        state.status_changed(
+            &egui::Context::default(),
+            248,
+            super::PullStatus::Closed,
+            vec![],
+        );
+        assert!(!state.has_pulls());
+        assert!(state.worker.is_none());
+    }
+
+    #[test]
+    fn status_controls_center_icons_and_labels_independently() {
+        for (icon, label) in [
+            ("paper-plane-tilt", "Ready for review"),
+            ("arrow-counter-clockwise", "Reopen pull request"),
+        ] {
+            let center = std::cell::Cell::new(0.);
+            let painted = shapes(|ui| {
+                let button = super::actions::button(icon, label, egui::Color32::WHITE, 19.);
+                center.set(ui.add_sized([250., 34.], button).rect.center().y);
+            });
+            let glyph = crate::ui::kit::phosphor_icon(icon).unwrap().0.to_string();
+            for text in [glyph.as_str(), label] {
+                let y = painted
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.text() == text => {
+                            Some(t.pos.y + t.galley.rect.center().y)
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                assert!(
+                    (y - center.get()).abs() <= 1.,
+                    "{text} at {y} vs {center:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn status_controls_fit_the_narrow_merge_card_and_follow_pr_state() {
+        use super::PullStatus;
+        let mut state = State::sample();
+        for (status, expected) in [
+            (PullStatus::Open, &["Convert to draft", "Close PR"][..]),
+            (PullStatus::Draft, &["Ready for review", "Close PR"][..]),
+            (PullStatus::Closed, &["Reopen pull request"][..]),
+            (PullStatus::Merged, &[][..]),
+        ] {
+            state.list[0].status = status;
+            let texts = labels(218., |ui| {
+                super::merge(
+                    ui,
+                    &state,
+                    state.current().unwrap(),
+                    state.details.as_ref().unwrap(),
+                    &mut None,
+                );
+            });
+            for name in [
+                "Convert to draft",
+                "Close PR",
+                "Ready for review",
+                "Reopen pull request",
+            ] {
+                assert_eq!(
+                    texts.iter().any(|t| t == name),
+                    expected.contains(&name),
+                    "{name} in {texts:?}"
+                );
+            }
+        }
     }
 
     #[test]

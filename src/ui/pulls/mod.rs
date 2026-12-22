@@ -32,6 +32,8 @@ use refresh::ListRefresh;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
+#[cfg(feature = "storybook")]
+pub(super) use view::action_colors;
 pub(super) use view::{
     cleanup_status, column, context_header, page, review_files, review_git, status,
 };
@@ -190,6 +192,7 @@ pub(super) enum Event {
     Step(NavKey),
     Hunk { from: Option<usize>, to: usize },
     Tab(Tab),
+    ConfirmClose,
     ChangeStatus(lifecycle::Action),
     ChooseMethod(MergeMethod),
     AutoDelete(bool),
@@ -288,6 +291,7 @@ pub(super) struct State {
     writes: Vec<reviews::Job>,
     review_stage: reviews::Stage,
     confirm: bool,
+    confirm_close: bool,
     #[cfg(feature = "storybook")]
     preview_closed_status: PullStatus,
     file_comments: file_comment::Policy,
@@ -576,6 +580,7 @@ impl State {
     }
 
     fn start(&mut self, ctx: &egui::Context, request: Request) {
+        self.confirm_close = false;
         if let Request::List(root) = &request {
             self.git_root.clone_from(root);
         }
@@ -954,7 +959,8 @@ impl State {
         if prior.status != pull.status
             || prior.branch != pull.branch
             || self.details.as_ref().is_some_and(|old| {
-                old.methods != details.methods
+                old.conflict != details.conflict
+                    || old.methods != details.methods
                     || old.source != details.source
                     || old.deletable != details.deletable
             })
@@ -1103,6 +1109,7 @@ impl State {
     }
 
     fn reset_page(&mut self) {
+        self.confirm_close = false;
         self.preview = preview::Preview::default();
         self.browser = context::Browser::default();
         self.context.catalog = Arc::default();
@@ -1280,6 +1287,7 @@ impl State {
             && matches!(
                 event,
                 Event::Comment
+                    | Event::ConfirmClose
                     | Event::ChangeStatus(_)
                     | Event::Merge
                     | Event::Confirm
@@ -1552,7 +1560,11 @@ impl State {
             }
             Event::Tab(tab) => self.switch_view(tab, ctx),
             Event::Confirm => self.confirm = true,
-            Event::Cancel => self.confirm = false,
+            Event::ConfirmClose => self.confirm_close = true,
+            Event::Cancel => {
+                self.confirm = false;
+                self.confirm_close = false;
+            }
             Event::CancelMerge => self.cancel_merge(),
             Event::DeleteBranch => self.delete_branch(ctx, root),
             Event::SwitchAndRetry(n) => self.switch_and_retry(n, ctx, root),
@@ -1690,6 +1702,7 @@ impl State {
                         Action::Draft => PullStatus::Draft,
                     };
                     self.confirm = false;
+                    self.confirm_close = false;
                     self.set_status(ctx, i, status);
                 }
             }
@@ -1901,6 +1914,12 @@ impl State {
         state
     }
 
+    #[cfg(feature = "storybook")]
+    pub(super) fn closed_sample() -> Self {
+        let mut state = Self::sample();
+        state.list[0].status = PullStatus::Closed;
+        state
+    }
     #[cfg(feature = "storybook")]
     pub(super) fn draft_sample() -> Self {
         let mut state = Self::sample();

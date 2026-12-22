@@ -17,7 +17,7 @@ impl Action {
         match self {
             Self::Draft => "Convert to draft",
             Self::Ready => "Ready for review",
-            Self::Close => "Close pull request",
+            Self::Close => "Close PR",
             Self::Reopen => "Reopen pull request",
         }
     }
@@ -89,7 +89,8 @@ fn status(pr: &Value) -> Option<PullStatus> {
 
 impl State {
     pub(super) fn change_status(&mut self, ctx: &egui::Context, action: Action) {
-        if self.worker.is_none()
+        if (action != Action::Close || self.confirm_close)
+            && self.worker.is_none()
             && let (Some(p), Some(d)) = (self.current(), &self.details)
             && let Some(change) = Change::new(p, d, action)
         {
@@ -105,10 +106,12 @@ impl State {
         status: PullStatus,
         actions: Vec<Action>,
     ) {
-        if let Some(i) = self.selected
-            && self.list[i].number == number
-        {
-            self.set_status(ctx, i, status);
+        // Trust can be revoked while a write is in flight, clearing selection.
+        let Some(i) = self.list.iter().position(|pull| pull.number == number) else {
+            return;
+        };
+        self.set_status(ctx, i, status);
+        if self.selected == Some(i) {
             if let Some(d) = &mut self.details {
                 d.actions = actions;
             }
@@ -260,6 +263,9 @@ mod tests {
         let root = std::path::Path::new(".");
         state.handle(Event::ChangeStatus(Action::Reopen), &ctx, root);
         assert!(!state.writing());
+        state.handle(Event::ChangeStatus(Action::Close), &ctx, root);
+        assert!(!state.writing());
+        state.handle(Event::ConfirmClose, &ctx, root);
         state.handle(Event::ChangeStatus(Action::Close), &ctx, root);
         assert!(state.writing());
         assert!(state.write_blocks(&Event::ChangeStatus(Action::Close)));
