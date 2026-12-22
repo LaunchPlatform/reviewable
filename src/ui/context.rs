@@ -5,6 +5,7 @@ mod history;
 pub(super) mod live;
 pub(super) mod models;
 pub(super) mod motion;
+mod openrouter;
 pub(super) mod panel;
 mod provider;
 mod surface;
@@ -358,8 +359,15 @@ fn with<R>(ctx: &Context, f: impl FnOnce(&mut State) -> R) -> R {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     f(&mut state)
 }
-pub(super) fn poll(ctx: &Context) {
+pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
     with(ctx, |s| {
+        if !tabs
+            .tabs()
+            .iter()
+            .any(|tab| tab.view.kind == ViewKind::Internal(crate::shell::InternalPage::Ai))
+        {
+            s.settings.leave();
+        }
         s.dirty |= s.settings.poll(&mut s.book.models);
         ctx.data_mut(|d| {
             d.insert_temp(
