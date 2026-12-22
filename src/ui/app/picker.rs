@@ -127,7 +127,42 @@ where
     }
     report("Reading folders…".to_owned());
     match child_dirs_cancellable(&dir, cancel, report) {
-        ChildDirsOutcome::Ready(listing) => PickerOutcome::Ready(FolderBrowse { dir, listing }),
+        ChildDirsOutcome::Ready(listing) => {
+            let mut repositories = std::collections::HashMap::new();
+            for path in std::iter::once(&dir).chain(listing.iter().flatten()) {
+                if cancel.load(Ordering::Relaxed) {
+                    return PickerOutcome::Cancelled;
+                }
+                if path.join(".git").exists()
+                    && let Ok(repo) = gix::open(path)
+                {
+                    let branch = repo.head_name().ok().flatten().map_or_else(
+                        || "Detached HEAD".to_owned(),
+                        |name| name.shorten().to_string(),
+                    );
+                    repositories.insert(path.clone(), branch);
+                }
+            }
+            let home = home_dir();
+            let mut places = vec![("Home".to_owned(), home.clone())];
+            for name in ["workspace", "code", "Desktop", "Documents", "Downloads"] {
+                let path = home.join(name);
+                if path.is_dir() {
+                    let label = match name {
+                        "workspace" => "Workspace",
+                        "code" => "Code",
+                        other => other,
+                    };
+                    places.push((label.to_owned(), path));
+                }
+            }
+            PickerOutcome::Ready(FolderBrowse {
+                dir,
+                listing,
+                repositories,
+                places,
+            })
+        }
         ChildDirsOutcome::Cancelled => PickerOutcome::Cancelled,
     }
 }
@@ -136,13 +171,20 @@ where
 pub(in crate::ui) struct FolderBrowse {
     pub dir: PathBuf,
     pub listing: Result<Vec<PathBuf>, String>,
+    pub repositories: std::collections::HashMap<PathBuf, String>,
+    pub places: Vec<(String, PathBuf)>,
 }
 
 #[cfg(test)]
 impl FolderBrowse {
     pub(in crate::ui) fn at(dir: PathBuf) -> Self {
         let listing = child_dirs(&dir);
-        Self { dir, listing }
+        Self {
+            dir,
+            listing,
+            repositories: std::collections::HashMap::new(),
+            places: Vec::new(),
+        }
     }
 }
 

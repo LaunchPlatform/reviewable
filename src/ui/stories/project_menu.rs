@@ -1,0 +1,240 @@
+//! Production project controls with fixture projects and review content.
+use super::{Story, StoryState, annotations};
+use crate::git::{ChangedFile, FileStat};
+use crate::settings::ThemeChoice;
+use crate::ui::review::thread::{accent, green, red};
+use crate::ui::{DiffMode, NavMode, context::widgets, folder_picker, project_menu};
+use egui::{RichText, Ui};
+use std::path::{Path, PathBuf};
+
+const GROUP: &str = "Project menu";
+
+pub(super) fn stories() -> Vec<Story> {
+    vec![
+        Story {
+            group: GROUP,
+            name: "Review toolbar",
+            make: || Box::new(Fixture::new(Surface::Review)),
+        },
+        Story {
+            group: GROUP,
+            name: "Commands and recent projects",
+            make: || Box::new(Fixture::new(Surface::Menu)),
+        },
+        Story {
+            group: GROUP,
+            name: "Zen toolbar",
+            make: || {
+                let mut fixture = Fixture::new(Surface::Review);
+                fixture.nav = NavMode::Zen;
+                fixture.mode = DiffMode::Split;
+                Box::new(fixture)
+            },
+        },
+        Story {
+            group: GROUP,
+            name: "Open project",
+            make: || Box::new(Fixture::new(Surface::Picker)),
+        },
+    ]
+}
+
+#[derive(PartialEq)]
+enum Surface {
+    Review,
+    Menu,
+    Picker,
+}
+
+struct Fixture {
+    surface: Surface,
+    project: PathBuf,
+    mode: DiffMode,
+    nav: NavMode,
+    dir: PathBuf,
+    input: folder_picker::Input,
+}
+
+const WORK: &str = "/home/ada/workspace";
+const CURRENT: &str = "/home/ada/workspace/reviewable";
+const PROJECTS: &[(&str, &str)] = &[
+    ("/home/ada/workspace/atlas", "main"),
+    ("/home/ada/workspace/design-system", "next"),
+    ("/home/ada/workspace/gateway", "main"),
+    (CURRENT, "master"),
+    ("/home/ada/workspace/web", "develop"),
+    ("/home/ada/code/reviewable", "experiment"),
+];
+impl Fixture {
+    fn new(surface: Surface) -> Self {
+        Self {
+            surface,
+            project: CURRENT.into(),
+            mode: DiffMode::Unified,
+            nav: NavMode::Off,
+            dir: WORK.into(),
+            input: folder_picker::Input {
+                selected: Some(PROJECTS[0].0.into()),
+                ..Default::default()
+            },
+        }
+    }
+
+    fn picker(&mut self, ui: &Ui) {
+        use folder_picker::FolderPickerEvent;
+        let places = vec![
+            ("Home".into(), PathBuf::from("/home/ada")),
+            ("Workspace".into(), WORK.into()),
+            ("Code".into(), "/home/ada/code".into()),
+            ("Desktop".into(), "/home/ada/Desktop".into()),
+        ];
+        let repositories = PROJECTS
+            .iter()
+            .map(|&(path, branch)| (PathBuf::from(path), branch.to_owned()))
+            .collect();
+        let listing = Ok(places
+            .iter()
+            .map(|(_, path)| path.clone())
+            .chain(["/home/ada/workspace/archive".into()])
+            .chain(PROJECTS.iter().map(|p| p.0.into()))
+            .filter(|p| p.parent() == Some(&self.dir))
+            .collect());
+        let props = folder_picker::FolderPickerProps {
+            folder: Some(folder_picker::FolderPickerFolder {
+                current: &self.dir,
+                listing: &listing,
+                places: &places,
+                repositories: &repositories,
+            }),
+            pending_label: "",
+            loading: None,
+        };
+        let Some(event) = folder_picker::show(ui, &props, &mut self.input) else {
+            return;
+        };
+        match event {
+            FolderPickerEvent::Enter(dir) => self.dir = dir,
+            FolderPickerEvent::Up => {
+                self.dir.pop();
+            }
+            FolderPickerEvent::Choose => {
+                self.project = self
+                    .input
+                    .selected
+                    .take()
+                    .unwrap_or_else(|| self.dir.clone());
+                self.surface = Surface::Review;
+            }
+            FolderPickerEvent::Cancel | FolderPickerEvent::Close => self.surface = Surface::Review,
+        }
+        self.input = folder_picker::Input::default();
+    }
+}
+
+fn code(ui: &mut Ui, side: Side) {
+    ui.spacing_mut().item_spacing.y = 1.;
+    ui.label(
+        RichText::new("@@ -41,3 +41,8 @@   impl TreeCache")
+            .monospace()
+            .color(accent(ui)),
+    );
+    for (n, line) in annotations::SOURCE {
+        if n == 42 && !matches!(side, Side::New) {
+            annotations::code_line(ui, n, "    parse(id)", Some(red(ui)));
+        }
+        if matches!(side, Side::Old) && (42..=47).contains(&n) {
+            continue;
+        }
+        let number = if matches!(side, Side::Old) && n == 48 {
+            43
+        } else {
+            n
+        };
+        annotations::code_line(ui, number, line, (42..=47).contains(&n).then(|| green(ui)));
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Side {
+    Unified,
+    Old,
+    New,
+}
+
+impl StoryState for Fixture {
+    fn ui(&mut self, ui: &mut Ui) {
+        use egui::ThemePreference;
+        let theme = match ui.ctx().options(|o| o.theme_preference) {
+            ThemePreference::System => ThemeChoice::System,
+            ThemePreference::Light => ThemeChoice::Light,
+            ThemePreference::Dark => ThemeChoice::Dark,
+        };
+        let recent =
+            [PROJECTS[0], PROJECTS[1], PROJECTS[5], PROJECTS[3]].map(|p| PathBuf::from(p.0));
+        let props = project_menu::Header {
+            root: Some(&self.project),
+            branch: PROJECTS
+                .iter()
+                .find(|p| Path::new(p.0) == self.project)
+                .map(|p| p.1),
+            recent: &recent,
+            theme,
+            nav: self.nav,
+        };
+        let initial = if self.surface == Surface::Menu {
+            self.surface = Surface::Review;
+            Some(egui::SetOpenCommand::Bool(true))
+        } else {
+            None
+        };
+        match project_menu::show(ui, &props, initial) {
+            Some(project_menu::Event::Zen) => {
+                self.nav = if self.nav == NavMode::Zen {
+                    NavMode::Off
+                } else {
+                    NavMode::Zen
+                };
+            }
+            Some(project_menu::Event::Browse) => self.surface = Surface::Picker,
+            Some(project_menu::Event::Recent(root)) => self.project = root,
+            Some(project_menu::Event::Theme(choice)) => ui.ctx().set_theme(match choice {
+                ThemeChoice::System => ThemePreference::System,
+                ThemeChoice::Light => ThemePreference::Light,
+                ThemeChoice::Dark => ThemePreference::Dark,
+            }),
+            _ => {}
+        }
+        ui.separator();
+        ui.scope(|ui| {
+            widgets::style(ui);
+            let change = ChangedFile {
+                path: "src/cache.rs".into(),
+                status: "M".into(),
+                old_path: None,
+                hunk_count: 1,
+                stat: FileStat::Lines {
+                    added: 6,
+                    removed: 1,
+                },
+            };
+            let props = widgets::Title {
+                path: &change.path,
+                notice: "",
+                change: Some(&change),
+            };
+            widgets::toolbar(ui, &props, Some(&mut self.mode));
+        });
+        ui.separator();
+        if self.mode == DiffMode::Split {
+            ui.columns(2, |cols| {
+                code(&mut cols[0], Side::Old);
+                code(&mut cols[1], Side::New);
+            });
+        } else {
+            code(ui, Side::Unified);
+        }
+        if self.surface == Surface::Picker {
+            self.picker(ui);
+        }
+    }
+}

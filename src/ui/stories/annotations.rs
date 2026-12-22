@@ -455,7 +455,7 @@ fn split_code_line(
     });
 }
 
-const SOURCE: [(u8, &str); 8] = [
+pub(super) const SOURCE: [(u8, &str); 8] = [
     (41, "fn load(&mut self, id: Id) -> Tree {"),
     (42, "    if let Some(t) = self.get(&id) {"),
     (43, "        return t.clone();"),
@@ -466,7 +466,12 @@ const SOURCE: [(u8, &str); 8] = [
     (48, "}"),
 ];
 
-fn code_line(ui: &mut Ui, number: u8, code: &str, highlight: Option<Color32>) -> egui::Rect {
+pub(super) fn code_line(
+    ui: &mut Ui,
+    number: u8,
+    code: &str,
+    highlight: Option<Color32>,
+) -> egui::Rect {
     let ink = ui.visuals().strong_text_color();
     let keyword = if ui.visuals().dark_mode {
         Color32::from_rgb(205, 167, 255)

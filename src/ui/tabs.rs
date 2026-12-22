@@ -1433,6 +1433,7 @@ mod tests {
         let mut app = crate::ui::ReviewApp::new(None);
         open_tabs(&mut app, &["src/kept.rs", "src/active.rs"]);
         app.picker = Some(crate::ui::PickerState {
+            input: crate::ui::folder_picker::Input::default(),
             browse: None,
             pending_label: String::new(),
         });

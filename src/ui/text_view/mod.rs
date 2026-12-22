@@ -283,17 +283,17 @@ fn paint_center_header(
     center: &Center,
     mode: &mut DiffMode,
     chrome: CenterChrome,
-) {
+    change: Option<&crate::git::ChangedFile>,
+) -> Option<super::context::widgets::ToolbarEvent> {
     let (path, diff, notice) = match center {
         Center::None => {
             ui.label("No file selected");
-            return;
+            return None;
         }
         Center::Diff { path, parsed, .. }
             if parsed.binary || (parsed.lines.is_empty() && parsed.rows.is_empty()) =>
         {
-            ui.monospace(path);
-            return;
+            (path, false, "")
         }
         Center::Diff { path, .. } if chrome == CenterChrome::ReviewFile => {
             (path, false, "Read only")
@@ -322,11 +322,19 @@ fn paint_center_header(
             .inner_margin(egui::Margin::symmetric(8, 4))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                if super::context::widgets::toolbar(ui, path, notice, diff.then_some(mode)) {
-                    super::context::whole(ui.ctx());
-                }
-            });
-    });
+                super::context::widgets::toolbar(
+                    ui,
+                    &super::context::widgets::Title {
+                        path,
+                        notice,
+                        change,
+                    },
+                    diff.then_some(mode),
+                )
+            })
+            .inner
+    })
+    .inner
 }
 
 fn paint_center_body(
@@ -423,6 +431,15 @@ fn clear_row_geometry(code: &mut CodeState) {
 }
 
 impl CenterPaint<'_> {
+    fn focused_line(&self) -> Option<u32> {
+        self.zen_line.filter(|_| {
+            matches!(
+                self.zen_level,
+                Some(super::nav::NavLevel::Line | super::nav::NavLevel::Selection)
+            )
+        })
+    }
+
     fn focused_hunk<'a>(&self, center: &'a Center) -> Option<&'a crate::diff::HunkMark> {
         if self.zen_level != Some(super::nav::NavLevel::Hunk)
             && !(self.chrome == CenterChrome::Patch
@@ -444,7 +461,20 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         clear_closed_center(ui, view.code);
         return None;
     };
-    paint_document(ui, &session.center, session.highlights.as_ref(), None, view)
+    let change = match &session.center {
+        Center::Diff { path, .. } | Center::File { path, .. } => {
+            session.changes.iter().find(|file| file.path == *path)
+        }
+        Center::None => None,
+    };
+    paint_document(
+        ui,
+        &session.center,
+        session.highlights.as_ref(),
+        None,
+        change,
+        view,
+    )
 }
 
 // Both local and remote documents use the same editor and review controls.
@@ -453,9 +483,11 @@ fn paint_document(
     center: &Center,
     highlights: Option<&FileHighlights>,
     reviewed: Option<&patch::Reviewed>,
+    change: Option<&crate::git::ChangedFile>,
     view: CenterPaint<'_>,
 ) -> Option<IdentHit> {
     let nav_hunk = view.focused_hunk(center);
+    let zen_line = view.focused_line();
     let CenterPaint {
         session,
         code,
@@ -485,20 +517,17 @@ fn paint_document(
     // left pane, or close it, while the scroll lands on the same row.
     let paint_mode = code.begin_layout(ui.ctx(), *view.mode);
     let reveal = code.split_reveal.shown();
-    if chrome != CenterChrome::Code {
-        paint_center_header(ui, center, view.mode, chrome);
+    if chrome != CenterChrome::Code
+        && let Some(super::context::widgets::ToolbarEvent::Ask) =
+            paint_center_header(ui, center, view.mode, chrome, change)
+    {
+        super::context::whole(ui.ctx());
     }
     reset_code_for_view(code, document_key(center, paint_mode), open_deletion);
     if let Center::File { path, .. } | Center::Diff { path, .. } = center {
         super::context::blocks(ui.ctx(), path, code);
     }
     let (active_hunk_line, hunk_flash) = code.prepare_minimap(ui, center, highlights, paint_mode);
-    let zen_line = view.zen_line.filter(|_| {
-        matches!(
-            view.zen_level,
-            Some(super::nav::NavLevel::Line | super::nav::NavLevel::Selection)
-        )
-    });
     let scroll = view.scroll.or_else(|| code.layout_land(center, paint_mode));
     let mut env = PaintEnv {
         nav_hunk,
@@ -627,7 +656,7 @@ fn reset_code_for_view(code: &mut CodeState, drawn: String, open_deletion: &mut 
 pub(super) fn empty_state(ui: &mut egui::Ui) {
     ui.add_space(24.0);
     ui.label("Open a repository.");
-    ui.label("Drop a folder here, type a path above, or use Browse.");
+    ui.label("Drop a folder here or choose Project → Open project.");
 }
 
 fn update_diff_viewport(

@@ -71,6 +71,17 @@ impl Preferences {
         }
     }
 
+    pub(super) fn remember_project(&mut self, root: &std::path::Path) {
+        let recent = &mut self.settings.recent_projects;
+        if root.to_str().is_none() || recent.first().is_some_and(|p| p == root) {
+            return;
+        }
+        recent.retain(|p| p != root);
+        recent.insert(0, root.to_owned());
+        recent.truncate(7);
+        self.commit();
+    }
+
     pub(super) fn allow_images(&mut self, repo: crate::settings::ImageRepo) {
         if !self.settings.image_repos.contains(&repo) {
             self.settings.image_repos.push(repo);

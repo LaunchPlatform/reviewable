@@ -108,6 +108,8 @@ pub(crate) enum ReviewAttribution {
 /// Preferences written to `settings.json`.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct UserSettings {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) recent_projects: Vec<PathBuf>,
     #[serde(default)]
     pub(crate) delete_branch_after_merge: bool,
     #[serde(default = "default_file_comments")]
@@ -163,6 +165,7 @@ fn default_code_font() -> String {
 impl Default for UserSettings {
     fn default() -> Self {
         Self {
+            recent_projects: Vec::new(),
             image_repos: Vec::new(),
             trusted_pr_authors: Vec::new(),
             review_file_comments: default_file_comments(),

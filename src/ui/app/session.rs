@@ -1081,6 +1081,7 @@ impl crate::ui::ReviewApp {
         if let Some(choice) = self.trust_restrictions.get(&root) {
             session.trust = *choice;
         }
+        self.preferences.remember_project(&root);
         self.path_input = root.display().to_string();
         self.close_picker();
         let same_root = self

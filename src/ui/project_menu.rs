@@ -1,0 +1,227 @@
+//! Project switching and window preferences. The host owns the session and history.
+use std::path::{Path, PathBuf};
+
+use super::command_panel::{TabPlacement, pointer_placement};
+use super::review::thread::{accent, icon_label};
+use super::shortcut::CommandKey;
+use crate::settings::ThemeChoice;
+use crate::shell::InternalPage;
+use egui::{Align, Button, Layout, RichText, Ui};
+
+pub(super) struct Header<'a> {
+    pub root: Option<&'a Path>,
+    pub branch: Option<&'a str>,
+    pub recent: &'a [PathBuf],
+    pub theme: ThemeChoice,
+    pub nav: super::NavMode,
+}
+
+pub(super) enum Event {
+    Browse,
+    Reload,
+    Recent(PathBuf),
+    GoTo,
+    Zen,
+    Fullscreen,
+    Page(InternalPage, TabPlacement),
+    Theme(ThemeChoice),
+}
+
+pub(super) fn show(
+    ui: &mut Ui,
+    props: &Header<'_>,
+    initial: Option<egui::SetOpenCommand>,
+) -> Option<Event> {
+    let mut event = None;
+    ui.horizontal(|ui| {
+        ui.set_min_height(32.);
+        ui.strong("Reviewable");
+        ui.separator();
+        let trigger = ui
+            .button("Project ▾")
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let mut popup = egui::Popup::menu(&trigger);
+        if let Some(command) = initial {
+            popup = popup.open_memory(command);
+        }
+        popup.show(|ui| {
+            event = menu(ui, props);
+            if event.is_some() {
+                ui.close();
+            }
+        });
+        if let Some(root) = props.root {
+            let room = ui.available_width() - 136.;
+            if room > 60. {
+                ui.separator();
+                let name = root
+                    .file_name()
+                    .unwrap_or(root.as_os_str())
+                    .to_string_lossy();
+                let label = icon_label(ui, "git-branch", &name, accent(ui));
+                ui.allocate_ui(egui::vec2(room, 24.), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(label).truncate())
+                            .on_hover_text(root.display().to_string());
+                        if let Some(branch) = props.branch
+                            && ui.available_width() > 40.
+                        {
+                            ui.add(egui::Label::new(RichText::new(branch).weak()).truncate())
+                                .on_hover_text(branch);
+                        }
+                    });
+                });
+            }
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.visuals_mut().interact_cursor = Some(egui::CursorIcon::PointingHand);
+            if let Some(choice) = theme_menu(ui, props.theme) {
+                event = Some(Event::Theme(choice));
+            }
+            let zen = props.nav == super::NavMode::Zen;
+            if ui
+                .add_enabled_ui(zen, |ui| {
+                    super::kit::icon_button(ui, "corners-out", "Zen full screen (F)")
+                        .on_disabled_hover_text("Enter Zen mode first")
+                })
+                .inner
+                .clicked()
+            {
+                event = Some(Event::Fullscreen);
+            }
+            let key = CommandKey::current(ui.ctx()).zen_toggle();
+            let color = if zen {
+                accent(ui)
+            } else {
+                ui.visuals().strong_text_color()
+            };
+            if ui
+                .add(Button::new(icon_label(ui, "frame-corners", "", color)).selected(zen))
+                .on_hover_text(format!("Zen mode ({key})"))
+                .clicked()
+            {
+                event = Some(Event::Zen);
+            }
+        });
+    });
+    event
+}
+
+fn theme_menu(ui: &mut Ui, current: ThemeChoice) -> Option<ThemeChoice> {
+    use ThemeChoice::{Dark, Light, System};
+    let appearance = |choice| match choice {
+        System => ("monitor", "Match system"),
+        Light => ("sun", "Light"),
+        Dark => ("moon", "Dark"),
+    };
+    let (icon, title) = appearance(current);
+    let trigger = super::kit::icon_button(ui, icon, &format!("Theme · {title}"))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let mut change = None;
+    egui::Popup::menu(&trigger)
+        .align(egui::RectAlign::BOTTOM_END)
+        .show(|ui| {
+            ui.set_min_width(162.);
+            ui.visuals_mut().interact_cursor = Some(egui::CursorIcon::PointingHand);
+            ui.spacing_mut().interact_size.y = 30.;
+            for choice in [System, Light, Dark] {
+                let (icon, title) = appearance(choice);
+                let active = current == choice;
+                let label = icon_label(ui, icon, title, ui.visuals().strong_text_color());
+                let mut button = Button::new(label).selected(active);
+                if active {
+                    button = button.shortcut_text("✓");
+                }
+                if ui.add(button).clicked() {
+                    change = (!active).then_some(choice);
+                    ui.close();
+                }
+            }
+        });
+    change
+}
+
+fn menu(ui: &mut Ui, props: &Header<'_>) -> Option<Event> {
+    let key = CommandKey::current(ui.ctx());
+    ui.set_width(282.);
+    ui.visuals_mut().interact_cursor = Some(egui::CursorIcon::PointingHand);
+    ui.spacing_mut().interact_size.y = 30.;
+    let item = |icon, title, shortcut: &'static str| {
+        Button::new(icon_label(
+            ui,
+            icon,
+            title,
+            ui.visuals().strong_text_color(),
+        ))
+        .shortcut_text(shortcut)
+    };
+    let open = item("folder-open", "Open project…", key.open_project());
+    let reload = item("arrows-clockwise", "Reload project", key.reload_project());
+    let goto = item("magnifying-glass", "Go to…", key.palette());
+    let cli = item("terminal", "Manage CLI", "");
+    let settings = item("gear", "Settings", key.settings());
+    if ui.add(open).clicked() {
+        return Some(Event::Browse);
+    }
+    if ui.add_enabled(props.root.is_some(), reload).clicked() {
+        return Some(Event::Reload);
+    }
+    if ui.add(goto).clicked() {
+        return Some(Event::GoTo);
+    }
+    let mut recent = props
+        .recent
+        .iter()
+        .filter(|p| Some(p.as_path()) != props.root)
+        .take(6)
+        .peekable();
+    if recent.peek().is_some() {
+        ui.separator();
+        ui.label(RichText::new("RECENT PROJECTS").size(11.).strong());
+        for path in recent {
+            let name = path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy();
+            let parent = path.parent().unwrap_or(Path::new(""));
+            let mut job = egui::text::LayoutJob::default();
+            job.append(
+                &name,
+                0.,
+                egui::TextFormat::simple(
+                    egui::FontId::proportional(14.),
+                    ui.visuals().strong_text_color(),
+                ),
+            );
+            job.append(
+                &format!("\n{}", parent.display()),
+                0.,
+                egui::TextFormat::simple(
+                    egui::FontId::proportional(12.),
+                    ui.visuals().text_color(),
+                ),
+            );
+            let button = Button::new((icon_label(ui, "git-branch", "", accent(ui)), job))
+                .truncate()
+                .min_size(egui::vec2(0., 44.));
+            if ui
+                .add(button)
+                .on_hover_text(path.display().to_string())
+                .clicked()
+            {
+                return Some(Event::Recent(path.clone()));
+            }
+        }
+    }
+    ui.separator();
+    for (page, button) in [(InternalPage::Cli, cli), (InternalPage::Settings, settings)] {
+        let response = ui.add(button);
+        if response.middle_clicked() {
+            return Some(Event::Page(page, TabPlacement::NewTab));
+        }
+        if response.clicked() {
+            return Some(Event::Page(page, pointer_placement(ui)));
+        }
+    }
+    None
+}

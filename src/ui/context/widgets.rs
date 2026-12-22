@@ -236,73 +236,207 @@ impl<I: Default, M> Sessions<I, M> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum ToolbarEvent {
+    Ask,
+}
+
+pub(in crate::ui) struct Title<'a> {
+    pub path: &'a str,
+    pub notice: &'a str,
+    pub change: Option<&'a crate::git::ChangedFile>,
+}
+
+fn change_label(ui: &Ui, props: &Title<'_>) -> (egui::text::LayoutJob, String) {
+    use crate::git::FileListMark;
+    use crate::ui::review::thread::red;
+    let path = props.path;
+    let mut suffix = egui::text::LayoutJob::default();
+    let mut detail = path.to_owned();
+    if let Some(file) = props.change {
+        let mark = file.status.chars().next().unwrap_or('?');
+        let (kind, tint) = match mark {
+            'A' => ("Added", green(ui)),
+            'D' => ("Deleted", red(ui)),
+            'R' => ("Renamed", accent(ui)),
+            'C' => ("Copied", accent(ui)),
+            'M' => ("Modified", ui.visuals().warn_fg_color),
+            'T' => ("Type changed", accent(ui)),
+            'U' => ("Unmerged", red(ui)),
+            _ => ("Changed", accent(ui)),
+        };
+        detail = format!("{kind} · {path}");
+        if let Some(old) = &file.old_path {
+            detail.push_str("\nFrom ");
+            detail.push_str(old);
+        }
+        let mut add = |text: &str, color| {
+            suffix.append(
+                text,
+                6.,
+                egui::TextFormat::simple(egui::FontId::monospace(13.), color),
+            );
+        };
+        add(&mark.to_string(), tint);
+        match file.stat.list_mark() {
+            Some(FileListMark::Counts { added, removed }) => {
+                add(&added, green(ui));
+                add(&removed, red(ui));
+            }
+            Some(FileListMark::Marker(label)) => add(label, ui.visuals().text_color()),
+            None => {}
+        }
+    }
+    (suffix, detail)
+}
+
+pub(in crate::ui) fn title(ui: &mut Ui, props: &Title<'_>) {
+    use crate::ui::file_icons::{self, EntryKind};
+    let path = props.path;
+    let icon = file_icons::file_icon(path, EntryKind::File);
+    let (glyph, color) = file_icons::icon_glyph_and_color(ui, icon);
+    let family = egui::FontFamily::Name(file_icons::SETI_FAMILY.into());
+    if ui.available_width() > 90. && ui.fonts(|f| f.definitions().families.contains_key(&family)) {
+        ui.label(
+            RichText::new(glyph.to_string())
+                .font(egui::FontId::new(19., family))
+                .color(color),
+        );
+    }
+    let (mut suffix, mut detail) = change_label(ui, props);
+    let available = ui.available_width();
+    let gap = ui.spacing().item_spacing.x;
+    let measure = |text: &str| {
+        ui.painter()
+            .layout_no_wrap(
+                text.to_owned(),
+                egui::FontId::proportional(16.),
+                ui.visuals().text_color(),
+            )
+            .size()
+            .x
+    };
+    let filename = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let mut stats = ui.painter().layout_job(suffix.clone());
+    if !suffix.text.is_empty() {
+        detail.push('\n');
+        detail.push_str(&suffix.text);
+    }
+    if !props.notice.is_empty() {
+        detail.push('\n');
+        detail.push_str(props.notice);
+    }
+    if measure(filename) + stats.size().x + gap > available && suffix.sections.len() > 1 {
+        suffix.sections.truncate(1);
+        suffix
+            .text
+            .truncate(suffix.sections[0].byte_range.end.into());
+        stats = ui.painter().layout_job(suffix);
+    }
+    let show_stats = props.change.is_some() && available >= stats.size().x + gap + 28.;
+    let room = if show_stats {
+        available - stats.size().x - gap
+    } else {
+        available
+    };
+    let name = if measure(path) <= room {
+        path
+    } else {
+        filename
+    };
+    if room > 10. {
+        ui.allocate_ui_with_layout(
+            vec2(room.min(measure(name) + 2.), 24.),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.add(egui::Label::new(RichText::new(name).size(16.)).truncate())
+                    .on_hover_text(&detail);
+            },
+        );
+    }
+    if show_stats {
+        let (rect, response) = ui.allocate_exact_size(stats.size(), egui::Sense::hover());
+        ui.painter()
+            .galley(rect.min, stats, ui.visuals().text_color());
+        response.on_hover_text(&detail);
+    }
+    if !props.notice.is_empty() && ui.available_width() > 75. {
+        ui.add(egui::Label::new(RichText::new(props.notice).weak()).truncate())
+            .on_hover_text(props.notice);
+    }
+}
+
 pub(in crate::ui) fn toolbar(
     ui: &mut Ui,
-    path: &str,
-    notice: &str,
+    props: &Title<'_>,
     mode: Option<&mut DiffMode>,
-) -> bool {
-    let narrow = ui.available_width() < 415.;
-    let label = |ui: &mut Ui| {
-        ui.add(egui::Label::new(RichText::new(path).size(16.)).truncate())
-            .on_hover_text(path);
-        if !notice.is_empty() {
-            ui.weak(notice);
-        }
-    };
-    if narrow {
-        label(ui);
-    }
+) -> Option<ToolbarEvent> {
     ui.horizontal(|ui| {
-        ui.set_height(30.);
-        if !narrow {
-            let reserved = if mode.is_some() { 270. } else { 104. };
-            let layout = if notice.is_empty() {
-                Layout::left_to_right(Align::Center)
+        ui.set_min_height(30.);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            ui.spacing_mut().button_padding.x = 6.;
+            ui.visuals_mut().interact_cursor = Some(egui::CursorIcon::PointingHand);
+            let ask = if ui.available_width() < 220. {
+                ""
             } else {
-                Layout::top_down(Align::Min)
+                "Ask AI"
             };
-            ui.allocate_ui_with_layout(vec2(ui.available_width() - reserved, 30.), layout, label);
-        }
-        buttons(ui, mode)
+            let clicked = ui
+                .button(icon_label(ui, "sparkle", ask, accent(ui)))
+                .on_hover_text("Ask AI")
+                .clicked();
+            if let Some(current) = mode {
+                ui.separator();
+                mode_buttons(ui, current);
+            }
+            let room = ui.available_width();
+            if room > 10. {
+                ui.allocate_ui_with_layout(
+                    vec2(room, 30.),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
+                        title(ui, props);
+                    },
+                );
+            }
+            clicked.then_some(ToolbarEvent::Ask)
+        })
+        .inner
     })
     .inner
 }
 
-fn buttons(ui: &mut Ui, mut mode: Option<&mut DiffMode>) -> bool {
-    let mut ask = false;
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 4.;
-        ui.spacing_mut().button_padding.x = 6.;
-        if ui
-            .button(icon_label(ui, "sparkle", "Ask AI", accent(ui)))
-            .clicked()
-        {
-            ask = true;
+fn mode_buttons(ui: &mut Ui, current: &mut DiffMode) {
+    let room = ui.available_width();
+    for mode in [DiffMode::Split, DiffMode::Unified] {
+        let split = mode == DiffMode::Split;
+        let selected = *current == mode;
+        let label = if split { "Split" } else { "Unified" };
+        let button = if room < 170. {
+            let icon = if split { "columns" } else { "rectangle" };
+            egui::Button::new(icon_label(ui, icon, "", ui.visuals().strong_text_color()))
+                .min_size(vec2(30., 30.))
+        } else if room < 255. {
+            egui::Button::new(label).min_size(vec2(0., 30.))
+        } else {
+            egui::Button::new(mode.button_label(ui))
+                .min_size(vec2(if split { 66. } else { 84. }, 30.))
         }
-        let Some(current) = mode.take() else {
-            return;
-        };
-        for mode in [DiffMode::Split, DiffMode::Unified] {
-            let split = mode == DiffMode::Split;
-            let selected = *current == mode;
-            let button = egui::Button::new(mode.button_label(ui))
-                .frame(selected)
-                .min_size(vec2(if split { 66. } else { 84. }, 30.));
-            let response = ui.add(button);
-            if response.clicked() {
-                *current = mode;
-            }
-            if selected {
-                ui.painter().hline(
-                    response.rect.shrink(3.).x_range(),
-                    response.rect.bottom() - 1.,
-                    Stroke::new(2., accent(ui)),
-                );
-            }
+        .frame(selected);
+        let response = ui.add(button).on_hover_text(label);
+        if response.clicked() {
+            *current = mode;
         }
-    });
-    ask
+        if selected {
+            ui.painter().hline(
+                response.rect.shrink(3.).x_range(),
+                response.rect.bottom() - 1.,
+                Stroke::new(2., accent(ui)),
+            );
+        }
+    }
 }
 
 pub(in crate::ui) fn style(ui: &mut Ui) {

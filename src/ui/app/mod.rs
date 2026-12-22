@@ -118,7 +118,6 @@ impl super::ReviewApp {
             pulls: super::pulls::State::default(),
             diff_mode: DiffMode::Unified,
             context_ui: super::context::panel::ContextUiState::default(),
-            path_edit_id: None,
             jump: None,
             picker: None,
             picker_wait: None,
@@ -217,60 +216,19 @@ impl super::ReviewApp {
     }
 
     pub(super) fn top_bar(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new("Reviewable").strong());
-            let edit = egui::TextEdit::singleline(&mut self.path_input)
-                .desired_width(280.0)
-                .hint_text("Path to a repository");
-            let response = ui.add(edit);
-            self.path_edit_id = Some(response.id);
-            if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-                cmds.push(Cmd::OpenPath);
-            }
-            if ui.button("Open").clicked() {
-                cmds.push(Cmd::OpenPath);
-            }
-            if ui.button("Browse").clicked() {
-                cmds.push(Cmd::Browse);
-            }
-            if ui
-                .button("Go to")
-                .on_hover_text(format!(
-                    "Files, diffs, and commands ({})",
-                    crate::ui::shortcut::CommandKey::current(ui.ctx()).palette()
-                ))
-                .clicked()
-            {
-                self.toggle_command_panel(ui.ctx(), super::command_panel::PanelMode::Files);
-            }
-            cmds.extend(events::cli_button(ui));
-            cmds.extend(events::settings_button(ui));
-            if self.session.is_some() {
-                let zen_active = self.nav_mode == super::NavMode::Zen;
-                let zen_button = egui::Button::new(if zen_active { "Zen ●" } else { "Zen" })
-                    .selected(zen_active);
-                if ui
-                    .add(zen_button)
-                    .on_hover_text(format!(
-                        "Toggle Zen keyboard navigation (H/J/K/L, Tab/Shift+Tab, V, F) — {}",
-                        crate::ui::shortcut::CommandKey::current(ui.ctx()).zen_toggle()
-                    ))
-                    .clicked()
-                {
-                    cmds.push(Cmd::ToggleZen);
-                }
-                if zen_active
-                    && ui
-                        .button("Fullscreen")
-                        .on_hover_text(
-                            "Enter Zen Fullscreen — hide the left sidebar and keep Context next to the code (F)",
-                        )
-                        .clicked()
-                {
-                    cmds.push(Cmd::ToggleZenFullscreen);
-                }
-            }
-        });
+        let props = super::project_menu::Header {
+            root: self.session.as_ref().map(|s| s.root.as_path()),
+            branch: self
+                .session
+                .as_ref()
+                .and_then(|s| s.checked_out_branch.as_deref()),
+            recent: &self.preferences.settings().recent_projects,
+            theme: self.preferences.settings().theme,
+            nav: self.nav_mode,
+        };
+        if let Some(event) = super::project_menu::show(ui, &props, None) {
+            self.project_event(ui.ctx(), event, cmds);
+        }
     }
 
     pub(in crate::ui) fn progress_show_delay(&self) -> std::time::Duration {
@@ -377,6 +335,7 @@ impl super::ReviewApp {
         let delay = self.progress_show_delay();
         let started_times = [
             self.open_wait.as_ref().map(|wait| wait.started_at),
+            self.picker_wait.as_ref().map(|wait| wait.started_at),
             self.view_wait.as_ref().map(|wait| wait.started_at),
             self.git_wait.as_ref().map(|wait| wait.started_at),
             self.cli_wait.as_ref().map(|wait| wait.started_at),
@@ -1472,7 +1431,13 @@ impl super::ReviewApp {
         if self.internal_page().is_none() {
             self.finish_code_interactions(ui, hit, open_path, cmds);
         }
-        events::folder_picker(ui, self.picker.as_ref(), self.picker_wait.as_ref(), cmds);
+        events::folder_picker(
+            ui,
+            self.picker.as_mut(),
+            self.picker_wait.as_ref(),
+            self.progress_show_delay,
+            cmds,
+        );
         if self.about == super::AboutState::Open {
             events::about_window(ui, cmds);
         }
@@ -1588,10 +1553,7 @@ impl super::ReviewApp {
     fn handle_history_shortcuts(&self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
         let typing = ctx.text_edit_focused()
             || self.global_search.input_focused
-            || ctx.memory(|mem| {
-                self.path_edit_id.is_some_and(|id| mem.has_focus(id))
-                    || self.review_edit_id.is_some_and(|id| mem.has_focus(id))
-            });
+            || ctx.memory(|mem| self.review_edit_id.is_some_and(|id| mem.has_focus(id)));
         let (mouse_back, mouse_forward, alt_left, alt_right) = ctx.input(|input| {
             (
                 input.pointer.button_pressed(egui::PointerButton::Extra1),
@@ -1798,9 +1760,7 @@ impl super::ReviewApp {
         }
         self.sync_local_reviews();
         let mut cmds = self.apply_navigation_shortcuts(ui.ctx());
-        if self.picker.is_none() && !self.command_panel.is_open() {
-            Self::take_settings_shortcut(ui.ctx(), &mut cmds);
-        }
+        self.project_shortcuts(ui.ctx(), &mut cmds);
         let (scroll, pulse) = self.prepare_frame_jump(ui.ctx());
         let zen_fullscreen = self.is_zen_fullscreen();
         if !zen_fullscreen && !self.context_ui.expanded {
@@ -1870,6 +1830,24 @@ impl super::ReviewApp {
         self.sync_zen_fullscreen_viewport(ui.ctx());
         self.sync_tab();
         self.github.sync_pages(&self.tabs);
+    }
+
+    fn project_shortcuts(&self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
+        if self.picker.is_none() && !self.command_panel.is_open() {
+            Self::take_settings_shortcut(ctx, cmds);
+            if !ctx.any_popup_open() {
+                ctx.input_mut(|input| {
+                    if input.consume_key(egui::Modifiers::COMMAND, egui::Key::O) {
+                        cmds.push(Cmd::Browse);
+                    }
+                    if self.session.is_some()
+                        && input.consume_key(egui::Modifiers::COMMAND, egui::Key::R)
+                    {
+                        cmds.push(Cmd::Refresh);
+                    }
+                });
+            }
+        }
     }
 
     fn apply_frame_commands(&mut self, ui: &egui::Ui, cmds: Vec<Cmd>) {
@@ -3214,6 +3192,7 @@ mod drag_and_drop_tests {
         let ctx = egui::Context::default();
         let mut app = ReviewApp::new(None);
         app.picker = Some(crate::ui::PickerState {
+            input: crate::ui::folder_picker::Input::default(),
             browse: Some(FolderBrowse::at(repo.to_path_buf())),
             pending_label: String::new(),
         });
@@ -3258,6 +3237,10 @@ mod drag_and_drop_tests {
         let expected_two = canonical(&repo_two);
         let session = app.session.as_ref().expect("second repo should open");
         assert_eq!(session.root, expected_two);
+        assert_eq!(
+            app.preferences.settings().recent_projects,
+            [expected_two.clone(), expected_root]
+        );
         assert_eq!(app.path_input, expected_two.display().to_string());
         assert!(app.error.is_none(), "unexpected error: {:?}", app.error);
     }
@@ -3352,6 +3335,10 @@ mod drag_and_drop_tests {
         );
         assert_eq!(app.path_input, expected_root.display().to_string());
 
+        assert_eq!(
+            app.preferences.settings().recent_projects,
+            std::slice::from_ref(&expected_root)
+        );
         // Multiple folder drop is rejected immediately without disk I/O.
         let _ = run_frame(
             &mut app,
@@ -4109,6 +4096,7 @@ mod async_picker_tests {
         let ctx = egui::Context::default();
         let mut app = ReviewApp::new(None);
         app.path_input = temp.display().to_string();
+        app.progress_show_delay = std::time::Duration::ZERO;
 
         // Browse opens the picker immediately with a background worker and no loaded listing yet.
         app.apply(Cmd::Browse);
@@ -4240,9 +4228,12 @@ mod async_picker_tests {
         tx.send(PickerUpdate::Done(FolderBrowse {
             dir: first,
             listing: Ok(Vec::new()),
+            repositories: std::collections::HashMap::new(),
+            places: Vec::new(),
         }))
         .unwrap();
         app.picker_wait = Some(PickerWait {
+            started_at: std::time::Instant::now(),
             generation: stale_gen,
             title: "Loading folder",
             detail: "Reading folders…".to_owned(),
@@ -4300,6 +4291,9 @@ mod async_picker_tests {
         let nav_cancel = Arc::new(AtomicBool::new(false));
         app.picker_generation = app.picker_generation.saturating_add(1);
         app.picker_wait = Some(PickerWait {
+            started_at: std::time::Instant::now()
+                .checked_sub(super::PROGRESS_SHOW_DELAY)
+                .expect("progress delay fits"),
             generation: app.picker_generation,
             title: "Loading folder",
             detail: "Reading folders…".to_owned(),
@@ -4311,7 +4305,8 @@ mod async_picker_tests {
         let _ = run_frame(&mut app, &ctx, 0.15);
         let during_load = run_frame(&mut app, &ctx, 0.2);
         assert!(
-            during_load.iter().any(|text| text == "Cancel"),
+            during_load.iter().any(|text| text == "Cancel")
+                && during_load.iter().any(|text| text == "Loading folder"),
             "picker should paint Cancel while loading, got {during_load:?}"
         );
 
@@ -4334,8 +4329,11 @@ mod async_picker_tests {
 
         let after_cancel = run_frame(&mut app, &ctx, 0.3);
         assert!(
-            !after_cancel.iter().any(|text| text == "Cancel"),
-            "progress Cancel button must not paint after cancellation"
+            !after_cancel.iter().any(|text| text == "Loading folder")
+                && after_cancel
+                    .iter()
+                    .any(|text| text.contains("Open project")),
+            "cancelling navigation should restore the picker footer"
         );
     }
 }
@@ -4857,33 +4855,40 @@ mod worker_progress_and_repaint_tests {
         for (button, count) in [(Primary, 1), (Middle, 2)] {
             let mut app = ReviewApp::new(None);
             let ctx = egui::Context::default();
-            let (items, _) = run_frame_with_events(&mut app, &ctx, 0., vec![]);
-            let pos = items
-                .iter()
-                .find(|(label, _)| label == "CLI")
-                .expect("CLI button")
-                .1
-                .center();
-            for (time, pressed) in [(0.1, true), (0.2, false)] {
-                run_frame_with_events(
-                    &mut app,
-                    &ctx,
-                    time,
-                    vec![
-                        egui::Event::PointerMoved(pos),
-                        egui::Event::PointerButton {
-                            pos,
-                            button,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                );
+            let mut time = 0.;
+            for (title, click) in [("Project ▾", Primary), ("Manage CLI", button)] {
+                run_frame_with_events(&mut app, &ctx, time, vec![]);
+                time += 0.1;
+                let (items, _) = run_frame_with_events(&mut app, &ctx, time, vec![]);
+                let pos = items
+                    .iter()
+                    .find(|(text, _)| text.ends_with(title))
+                    .unwrap_or_else(|| panic!("missing {title}: {items:?}"))
+                    .1
+                    .center();
+                for pressed in [true, false] {
+                    time += 0.1;
+                    run_frame_with_events(
+                        &mut app,
+                        &ctx,
+                        time,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: click,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+                time += 0.1;
             }
             assert_eq!(app.tabs.tabs().len(), count);
             assert_eq!(app.internal_page(), Some(crate::shell::InternalPage::Cli));
             assert_eq!(app.tabs.can_back(), button == Primary);
-            let (texts, _) = run_frame_with_output(&mut app, &ctx, 0.3);
+            let (texts, _) = run_frame_with_output(&mut app, &ctx, time);
             assert!(
                 texts
                     .iter()
