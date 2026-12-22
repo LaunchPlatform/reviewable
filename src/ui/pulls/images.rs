@@ -250,10 +250,11 @@ fn play(
     cancel: &AtomicBool,
     mut display: impl FnMut(egui::ColorImage, Duration) -> Option<()>,
 ) -> Option<()> {
-    use image::{
-        AnimationDecoder as _, ImageDecoder as _, codecs::gif::GifDecoder, metadata::LoopCount,
-    };
-    let mut loops = 0_u64;
+    use image::{AnimationDecoder as _, ImageDecoder as _, codecs::gif::GifDecoder};
+    // image 0.25 maps missing loop metadata to Infinite. Read the GIF header
+    // directly to distinguish one pass from an explicit forever loop.
+    let repeat = gif::Decoder::new(bytes).ok()?.repeat();
+    let mut passes = 0_u64;
     loop {
         let mut decoder = GifDecoder::new(Cursor::new(bytes)).ok()?;
         let mut limits = raster_limits();
@@ -263,7 +264,6 @@ fn play(
         if matches!(decoder.dimensions(), (0, _) | (_, 0)) {
             return None;
         }
-        let repeat = decoder.loop_count();
         let mut count = 0;
         let mut frames = decoder.into_frames();
         while !cancel.load(Ordering::Relaxed) {
@@ -273,10 +273,10 @@ fn play(
             display(color_image(frame.into_buffer().into()), delay)?;
             count += 1;
         }
-        loops += 1;
+        passes += 1;
         if count <= 1
             || cancel.load(Ordering::Relaxed)
-            || matches!(repeat, LoopCount::Finite(n) if loops >= u64::from(n.get()))
+            || matches!(repeat, gif::Repeat::Finite(n) if passes > u64::from(n))
         {
             return Some(());
         }
@@ -651,16 +651,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn animated_gif_preserves_delays_and_loops_on_demand() {
-        use image::{
-            Delay, Frame, Rgba, RgbaImage,
-            codecs::gif::{GifEncoder, Repeat},
-        };
+    fn two_frame_gif(repeat: Option<image::codecs::gif::Repeat>) -> Vec<u8> {
+        use image::{Delay, Frame, Rgba, RgbaImage, codecs::gif::GifEncoder};
         let mut bytes = Vec::new();
         {
             let mut encoder = GifEncoder::new(&mut bytes);
-            encoder.set_repeat(Repeat::Infinite).unwrap();
+            if let Some(repeat) = repeat {
+                encoder.set_repeat(repeat).unwrap();
+            }
             for (pixel, delay) in [([255, 0, 0, 255], 100), ([0, 0, 255, 255], 150)] {
                 encoder
                     .encode_frame(Frame::from_parts(
@@ -672,6 +670,30 @@ mod tests {
                     .unwrap();
             }
         }
+        bytes
+    }
+
+    #[test]
+    fn gif_repeat_counts_are_additional_passes() {
+        use image::codecs::gif::Repeat;
+        for (repeat, expected) in [
+            (None, 2),
+            (Some(Repeat::Finite(1)), 4),
+            (Some(Repeat::Infinite), 6),
+        ] {
+            let mut seen = 0;
+            // Stop even a broken decoder from looping forever.
+            play(&two_frame_gif(repeat), &AtomicBool::new(false), |_, _| {
+                seen += 1;
+                (seen < 6).then_some(())
+            });
+            assert_eq!(seen, expected);
+        }
+    }
+
+    #[test]
+    fn animated_gif_preserves_delays_and_loops_on_demand() {
+        let bytes = two_frame_gif(Some(image::codecs::gif::Repeat::Infinite));
         let ctx = egui::Context::default();
         // A tiny compressed input can still request a huge logical screen.
         let mut oversized = bytes.clone();

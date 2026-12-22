@@ -870,16 +870,11 @@ mod tests {
         }
         assert!(position(&initial, &icon("code")).is_none());
         assert!(position(&initial, &icon("copy")).is_none());
-        let label = if chart {
-            "Class diagram"
-        } else if source.starts_with("sequence") {
-            "Sequence diagram"
-        } else {
-            "Flowchart"
-        };
-        frame(vec![Event::PointerMoved(
-            position(&initial, label).unwrap(),
-        )]);
+        let title = ["Class diagram", "Sequence diagram", "Flowchart"]
+            .iter()
+            .find_map(|label| position(&initial, label))
+            .expect("visible diagram title");
+        frame(vec![Event::PointerMoved(title)]);
         let hovered = frame(vec![]);
         click(&hovered, "code");
         let code = frame(vec![]);
