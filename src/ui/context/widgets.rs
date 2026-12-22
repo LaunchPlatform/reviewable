@@ -335,18 +335,34 @@ pub(in crate::ui) fn agent_actions(
     dismissed: &mut bool,
     label: &str,
 ) -> bool {
-    if ui.available_size_before_wrap().x < 205. {
+    let buttons = |ui: &mut Ui, collapsed: &mut bool| {
+        let reply = ui.button(label);
+        collapse_button(ui, collapsed);
+        (reply, actions.dismiss(ui))
+    };
+
+    // Measure without registering focusable controls. A right-to-left layout
+    // would put Dismiss first in the Tab order.
+    let layout = Layout::left_to_right(Align::Center);
+    let mut measure = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(ui.max_rect())
+            .layout(layout)
+            .sizing_pass()
+            .invisible(),
+    );
+    let mut measuring_collapsed = *collapsed;
+    buttons(&mut measure, &mut measuring_collapsed);
+    let width = measure.min_size().x;
+    if ui.available_size_before_wrap().x < width {
         ui.end_row();
     }
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        if actions.dismiss(ui) {
-            *dismissed = true;
-        }
-        collapse_button(ui, collapsed);
-        let reply = ui.button(label);
-        reply.clicked()
-            || reply.has_focus()
-                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
-    })
-    .inner
+    ui.add_space((ui.available_size_before_wrap().x - width).max(0.));
+    let (reply, dismiss) = ui.with_layout(layout, |ui| buttons(ui, collapsed)).inner;
+    *dismissed |= dismiss;
+    reply.clicked()
+        || ui.memory(|m| m.had_focus_last_frame(reply.id))
+            && ui.input_mut(|i| {
+                i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
+            })
 }

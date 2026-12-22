@@ -390,23 +390,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                 ui.spacing_mut().item_spacing.y = 10.;
                 let actions = thread::HoverActions::for_card(ui);
                 ui.horizontal_wrapped(|ui| {
-                    note_header(ui, n, state, &turns, &mut s.jump, &mut open);
-                    let label = if n.editing && turns.is_empty() {
-                        "Close draft"
-                    } else if n.editing {
-                        "Close reply"
-                    } else if n.input.draft.is_empty() {
-                        "Reply"
-                    } else {
-                        "Resume draft"
-                    };
-                    if widgets::agent_actions(
-                        ui,
-                        actions,
-                        &mut n.collapsed,
-                        &mut n.dismissed,
-                        label,
-                    ) {
+                    if note_header(ui, n, state, &turns, &mut s.jump, &mut open, actions) {
                         n.editing = !n.editing;
                         n.collapsed = false;
                         if n.editing {
@@ -499,7 +483,8 @@ fn note_header(
     turns: &[(usize, &Message)],
     jump: &mut Option<Location>,
     open: &mut Option<(usize, u64)>,
-) {
+    actions: thread::HoverActions,
+) -> bool {
     let width = ui.available_width();
     if width < 405. && !turns.is_empty() {
         ui.label(thread::icon_label(
@@ -543,4 +528,14 @@ fn note_header(
             thread::accent(ui),
         ));
     }
+    let label = if n.editing && turns.is_empty() {
+        "Close draft"
+    } else if n.editing {
+        "Close reply"
+    } else if n.input.draft.is_empty() {
+        "Reply"
+    } else {
+        "Resume draft"
+    };
+    widgets::agent_actions(ui, actions, &mut n.collapsed, &mut n.dismissed, label)
 }
