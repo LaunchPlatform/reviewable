@@ -6,7 +6,7 @@ use super::review::thread::{accent, icon_label};
 use super::shortcut::CommandKey;
 use crate::settings::ThemeChoice;
 use crate::shell::InternalPage;
-use egui::{Align, Button, Layout, RichText, Ui};
+use egui::{Align, AtomExt, Button, Layout, RichText, Ui};
 
 pub(super) struct Header<'a> {
     pub root: Option<&'a Path>,
@@ -184,29 +184,34 @@ fn menu(ui: &mut Ui, props: &Header<'_>) -> Option<Event> {
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy();
             let parent = path.parent().unwrap_or(Path::new(""));
-            let mut job = egui::text::LayoutJob::default();
-            job.append(
-                &name,
-                0.,
-                egui::TextFormat::simple(
-                    egui::FontId::proportional(14.),
-                    ui.visuals().strong_text_color(),
-                ),
-            );
-            job.append(
-                &format!("\n{}", parent.display()),
-                0.,
-                egui::TextFormat::simple(
-                    egui::FontId::proportional(12.),
-                    ui.visuals().text_color(),
-                ),
-            );
-            let button = Button::new((icon_label(ui, "git-branch", "", accent(ui)), job))
-                .truncate()
-                .min_size(egui::vec2(0., 44.));
-            if ui
-                .add(button)
-                .on_hover_text(path.display().to_string())
+            // Reserve the icon first, then truncate each line independently.
+            let line = |text: &str, size, color| {
+                RichText::new(text)
+                    .size(size)
+                    .color(color)
+                    .atom_max_width(ui.available_width())
+                    .atom_align(egui::Align2::LEFT_CENTER)
+            };
+            let lines = egui::ContainerAtom::new((
+                line(&name, 14., ui.visuals().strong_text_color()),
+                line(&parent.to_string_lossy(), 12., ui.visuals().text_color()),
+            ))
+            .direction(egui::Direction::TopDown)
+            .gap(0.);
+            let icon = icon_label(ui, "git-branch", "", accent(ui));
+            let button = Button::new((icon, lines.atom_shrink(true))).min_size(egui::vec2(0., 44.));
+            let response = ui.add(button);
+            // Nested text atoms aren't included in egui's automatic button label.
+            ui.ctx().accesskit_node_builder(response.id, |node| {
+                node.set_label(name.as_ref());
+                node.set_description(path.to_string_lossy().as_ref());
+            });
+            let width = response.rect.width();
+            if response
+                .on_hover_ui(|ui| {
+                    ui.set_max_width(width);
+                    ui.add(egui::Label::new(path.display().to_string()).wrap());
+                })
                 .clicked()
             {
                 return Some(Event::Recent(path.clone()));
@@ -224,4 +229,60 @@ fn menu(ui: &mut Ui, props: &Header<'_>) -> Option<Event> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_recent_paths_keep_the_same_menu_size() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let measure = |path: PathBuf, long_name, long_parent| {
+            let mut size = egui::Vec2::ZERO;
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
+                    menu(
+                        ui,
+                        &Header {
+                            root: None,
+                            branch: None,
+                            recent: std::slice::from_ref(&path),
+                            theme: ThemeChoice::System,
+                            nav: crate::ui::NavMode::Off,
+                        },
+                    );
+                    size = ui.min_size();
+                });
+            });
+            let check_line = |label: &str, elided: bool| {
+                assert!(
+                    output.shapes.iter().any(|shape| matches!(
+                        &shape.shape, egui::Shape::Text(text)
+                        if text.galley.text() == label && text.galley.rows.len() == 1
+                            && text.galley.elided == elided
+                    )),
+                    "expected one line for {label} (elided={elided})"
+                );
+            };
+            check_line(
+                &path.file_name().expect("project").to_string_lossy(),
+                long_name,
+            );
+            check_line(
+                &path.parent().expect("parent").to_string_lossy(),
+                long_parent,
+            );
+            output.drop_without_applying_deltas();
+            size
+        };
+        let expected = measure("work/cli".into(), false, false);
+        let parent = Path::new(r"\\wsl.localhost\NixOS\home\ada\workspace\projects\beanhub");
+        assert_eq!(measure(parent.join("beanhub-cli"), false, true), expected);
+        assert_eq!(
+            measure(Path::new("work").join("project".repeat(12)), true, false),
+            expected
+        );
+    }
 }

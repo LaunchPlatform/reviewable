@@ -63,7 +63,10 @@ const PROJECTS: &[(&str, &str)] = &[
     ("/home/ada/workspace/gateway", "main"),
     (CURRENT, "master"),
     ("/home/ada/workspace/web", "develop"),
-    ("/home/ada/code/reviewable", "experiment"),
+    (
+        "/home/ada/code/clients/platform/shared/components/reviewable",
+        "experiment",
+    ),
 ];
 impl Fixture {
     fn new(surface: Surface) -> Self {
