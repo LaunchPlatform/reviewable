@@ -45,7 +45,7 @@ intro: true
 
 The viewer sees the pointer on the function name `row` in `fn row`. The hover toolbar shows the button Call path to here. The producer clicks that button.
 
-Explain then shows the heading How code reaches row, with a box diagram. `show` calls `header` and `body`. `body` calls `row` from two sites. `header` calls `row` as well, so both `show` and `header` reach `row`.
+Call paths then shows a box diagram for `row`. `show` calls `header` and `body`. `body` calls `row` from two sites. `header` calls `row` as well, so both `show` and `header` reach `row`.
 
 The feature is call path to here. No keys are pressed. The click target for the name is the center of `row` on that function. The button sits just above that name. The diagram stays up for about a second after the click.
 
