@@ -1741,8 +1741,9 @@ impl crate::ui::ReviewApp {
                 crate::ui::FileExtent::Full
             };
             session.center = Center::file(file.path, file.loaded.lines, extent);
-            if let Center::File { blob, .. } = &mut session.center {
+            if let Center::File { blob, markdown, .. } = &mut session.center {
                 *blob = Some(file.loaded.blob);
+                *markdown = file.loaded.markdown;
             }
             session.highlight_line = file.scroll_to.or(file.highlight_only);
             session.highlight_side = None;
@@ -2309,6 +2310,7 @@ mod tests {
             file: LoadedFileView {
                 path: "stale.rs".to_owned(),
                 loaded: crate::worktree::LoadedFile {
+                    markdown: None,
                     blob: crate::worktree::LoadedBlob::Unindexed,
                     lines: Arc::from(vec!["// stale".to_owned()]),
                     truncated: false,

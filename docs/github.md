@@ -106,7 +106,9 @@ Reviewable keeps the active PR and up to six recently viewed PRs in memory. Reop
 
 Choose **Preview** beside **Unified** and **Split** to read the complete revised document. For a deletion, the preview shows the previous version. Return to a diff mode to review individual lines. In the Files view, choose **Source** to return.
 
-For GitHub projects, relative images resolve from the document directory at the selected commit. A leading slash starts at the repository root. The Files view uses the selected review revision for images. Private and unpushed images may be unavailable because downloads never use GitHub credentials. Raw HTML stays inactive.
+Relative image paths start in the document directory. A leading slash starts at the repository root. Local files use images in the checkout and local diffs use Git objects from the displayed revision. GitHub previews resolve relative paths at the selected commit. Private images may be unavailable because downloads never use GitHub credentials. Markdown images and HTML `<img>` tags follow the same permission rules.
+
+Hover over a code block to copy its source. Fenced code uses the source viewer’s syntax colors when the language is recognized. Hover over a Mermaid diagram to see the source and copy buttons. You can also reach these controls with Tab.
 
 **Settings → Markdown resources** lists the HTTPS sites allowed to load images automatically across projects, including PR descriptions and discussions. The defaults cover GitHub media and the GitHub attachment path. Add or remove individual sites here. The `markdown_resources` array in `settings.json` accepts exact HTTPS origins such as `https://images.example.org`. An empty list disables automatic loading except for separately authorized PRs.
 
@@ -116,9 +118,9 @@ A warning lists blocked sites before the preview contacts them. **Allow once** a
 
 Descriptions and discussion comments support tables, task lists and strikethrough. Large tables fall back to plain text. Raw HTML stays inactive.
 
-Reviewable can fetch PNG and JPEG images over HTTPS from allowed sites. Other image hosts can see your IP address and when you read the PR. Reviewable lists them before connecting. **Allow for this PR** lasts until you leave the review. **Always allow** covers all PRs and commenters in that repository. Revoke it in **Settings → External PR images**. Author trust is separate.
+Reviewable can fetch PNG, JPEG, WebP and animated GIF images over HTTPS from allowed sites. Other image hosts can see your IP address and when you read the PR. Reviewable lists them before connecting. **Allow for this PR** lasts until you leave the review. **Always allow** covers all PRs and commenters in that repository. Revoke it in **Settings → External PR images**. Author trust is separate.
 
-The viewer considers the first 12 supported image URLs across the description and comments. Downloads use a separate client without GitHub credentials. Redirects require both sites to be allowlisted. Nonstandard ports, private addresses and IPv6 are unsupported. Each download is limited to 5 MiB and 4096 pixels per side.
+The viewer considers the first 12 supported image URLs across the description and comments. Downloads use a separate client without GitHub credentials. Redirects require both sites to be allowlisted. Nonstandard ports, private addresses and IPv6 are unsupported. Each download is limited to 10 MiB and 4096 pixels per side. GIF decoding has a 24 MiB allocation limit. Playback pauses off screen.
 
 ## PR author trust
 

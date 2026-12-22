@@ -1156,6 +1156,7 @@ enum Center {
         id: u64,
         path: String,
         lines: std::sync::Arc<[String]>,
+        markdown: Option<std::sync::Arc<str>>,
         blob: Option<crate::worktree::LoadedBlob>,
         truncated: bool,
         cache: std::sync::Arc<FileCache>,
@@ -1188,6 +1189,7 @@ impl Center {
             path,
             lines,
             blob: None,
+            markdown: None,
             truncated: extent == FileExtent::Truncated,
             cache,
         }

@@ -199,7 +199,7 @@ const MARKDOWN: &str = "# Review checklist\n\nCheck the **release build** before
 impl StoryState for Fixture {
     fn logic(&mut self, ctx: &egui::Context) {
         if self.markdown == Some(true) {
-            self.preview.sample(ctx, MARKDOWN);
+            self.preview.sample(ctx, "docs/review.md", MARKDOWN);
         }
     }
     fn ui(&mut self, ui: &mut Ui) {

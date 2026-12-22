@@ -1,25 +1,29 @@
 //! A preview belongs to one loaded document. Dropping it cancels both workers.
 use super::{
-    Center, Markdown, State, Worker, github,
-    images::{Images, MAX_IMAGES, Source},
+    Center, Markdown, State, Worker,
+    images::{Images, Local, MAX_IMAGES, Source},
 };
 use crate::ui::{Session, worker::Priority};
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
+    sync::Arc,
     sync::atomic::{AtomicBool, Ordering},
     time::Instant,
 };
 use url::Url;
 
 struct Repository {
-    slug: String,
-    revision: String,
+    project: Project,
+    revision: Option<String>,
     document: Url,
 }
 
 impl Repository {
-    fn new(slug: String, revision: String, path: &str) -> Option<Self> {
-        if revision.is_empty() || !revision.bytes().all(|b| b.is_ascii_hexdigit()) {
+    fn new(project: Project, revision: Option<String>, path: &str) -> Option<Self> {
+        if revision
+            .as_ref()
+            .is_some_and(|rev| rev.is_empty() || !rev.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
             return None;
         }
         // Resolve within a virtual repository root so .. and / never replace
@@ -27,13 +31,13 @@ impl Repository {
         let mut document = Url::parse("https://repo.invalid/").ok()?;
         document.path_segments_mut().ok()?.extend(path.split('/'));
         Some(Self {
-            slug,
+            project,
             revision,
             document,
         })
     }
 
-    fn resolve(&self, target: &str) -> Option<String> {
+    fn resolve(&self, target: &str) -> Option<Source> {
         if target.is_empty()
             || target.starts_with(['#', '?'])
             || target.starts_with("//")
@@ -49,17 +53,21 @@ impl Repository {
             return None;
         }
         joined.set_fragment(None);
-        Some(format!(
-            "https://raw.githubusercontent.com/{}/{}{}",
-            self.slug,
-            self.revision,
-            &joined[url::Position::BeforePath..]
-        ))
+        match &self.project {
+            Project::Local(root) => {
+                Local::new(root, self.revision.as_deref(), &joined).map(Source::Local)
+            }
+            Project::GitHub(slug) => Source::parse(&format!(
+                "https://raw.githubusercontent.com/{slug}/{}{}",
+                self.revision.as_deref()?,
+                &joined[url::Position::BeforePath..]
+            )),
+        }
     }
 }
 
 enum Project {
-    Local(PathBuf),
+    Local(Arc<Path>),
     GitHub(String),
 }
 
@@ -82,6 +90,11 @@ fn parse(
         }
         Center::File {
             path,
+            markdown: Some(source),
+            ..
+        } => (path, source.as_ref(), head),
+        Center::File {
+            path,
             lines: source,
             ..
         } => {
@@ -93,18 +106,31 @@ fn parse(
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    let slug = match project {
-        Project::Local(root) => github::repository(&root),
-        Project::GitHub(repo) => Some(repo),
-    };
-    let repo = slug.and_then(|s| Repository::new(s, revision, path));
-    let document = Markdown::resolve_images(
+    // The Files tab shows the working tree. Diffs and GitHub files
+    // always refer to a specific revision, even for deleted Markdown.
+    let worktree = matches!(project, Project::Local(_)) && matches!(center, Center::File { .. });
+    parse_document(project, (!worktree).then_some(revision), path, text, cancel)
+}
+
+fn parse_document(
+    project: Project,
+    revision: Option<String>,
+    path: &str,
+    text: &str,
+    cancel: &AtomicBool,
+) -> Option<Markdown> {
+    let repo = Repository::new(project, revision, path);
+    let mut document = Markdown::resolve_images(
         text,
         cancel,
         &mut crate::shell::markdown::DiagramBudget::default(),
-        |url| Source::parse(url).or_else(|| Source::parse(&repo.as_ref()?.resolve(url)?)),
+        |url| Source::parse(url).or_else(|| repo.as_ref()?.resolve(url)),
     );
-    document.fits_preview().then_some(document)
+    if !document.fits_preview() {
+        return None;
+    }
+    text.clone_into(&mut document.source);
+    Some(document)
 }
 
 pub(in crate::ui) enum Action {
@@ -120,6 +146,7 @@ pub(in crate::ui) struct Preview {
     ready: Option<Markdown>,
     images: Images,
     action: Option<Action>,
+    selection: super::markdown::menu::Selection,
 }
 
 impl Preview {
@@ -133,14 +160,7 @@ impl Preview {
             Center::Diff { path, parsed, .. } if !parsed.binary && parsed.sources.is_some() => path,
             _ => return false,
         };
-        Path::new(path)
-            .extension()
-            .and_then(|s| s.to_str())
-            .is_some_and(|ext| {
-                ["md", "markdown", "mdown", "mkd", "mkdn"]
-                    .iter()
-                    .any(|s| ext.eq_ignore_ascii_case(s))
-            })
+        crate::shell::markdown::supported(path)
     }
 
     pub(in crate::ui) fn active(&self, center: &Center) -> bool {
@@ -168,7 +188,7 @@ impl Preview {
         };
         self.poll(ctx, &s.center, rules, || {
             (
-                Project::Local(s.root.clone()),
+                Project::Local(Arc::from(s.root.as_path())),
                 s.before_oid().unwrap_or_default().into(),
                 s.review_oid.clone(),
             )
@@ -238,14 +258,17 @@ impl State {
 
 impl Preview {
     #[cfg(feature = "storybook")]
-    pub(in crate::ui) fn sample(&mut self, ctx: &egui::Context, source: &'static str) {
-        if self.ready.is_none() && self.pending.is_none() {
+    pub(in crate::ui) fn sample(
+        &mut self,
+        ctx: &egui::Context,
+        path: &'static str,
+        source: &'static str,
+    ) {
+        if self.started.is_none() {
+            self.started = Some(Instant::now());
             self.pending = Worker::queued(Priority::Visible, ctx.clone(), move |cancel| {
-                Some(Markdown::parse_cancelable(
-                    source,
-                    cancel,
-                    &mut crate::shell::markdown::DiagramBudget::default(),
-                ))
+                let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+                parse_document(Project::Local(Arc::from(root)), None, path, source, cancel)
             })
             .ok();
         }
@@ -254,6 +277,16 @@ impl Preview {
         }
         if let Some(Action::Trust(origin)) = self.action.take() {
             self.images.set_rules(&[origin]);
+        }
+        if let Some(doc) = &self.ready {
+            // Storybook exercises the real loader without issuing web requests.
+            self.images.poll(
+                ctx,
+                doc.sources
+                    .iter()
+                    .take(MAX_IMAGES)
+                    .filter(|src| matches!(src, Source::Local(_))),
+            );
         }
     }
 
@@ -271,7 +304,7 @@ impl Preview {
             }
             return;
         };
-        egui::ScrollArea::vertical()
+        let scroll = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .id_salt(("markdown", self.id))
             .show(ui, |ui| {
@@ -290,13 +323,14 @@ impl Preview {
                             warning(ui, &blocked, &mut self.images, &mut self.action);
                         }
                         if doc.sources.len() > MAX_IMAGES {
-                            ui.weak("Only the first 12 HTTPS images are eligible to load.");
+                            ui.weak("Only the first 12 images are eligible to load.");
                         }
-                        doc.show_preview(ui, &self.images, size);
+                        doc.show_preview(ui, &self.images, size, &self.selection);
                         ui.add_space(24.);
                     });
                 });
             });
+        self.selection.menu(ui, scroll.inner_rect, &doc.source);
     }
 }
 
@@ -333,6 +367,32 @@ fn warning(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worktree_images_do_not_require_a_github_remote_or_consent() {
+        let root = tempfile::tempdir().unwrap();
+        let center = Center::file(
+            "docs/guide.md".into(),
+            vec!["![demo](../a%20b.gif?raw=1) ![other](https://example.org/test.png)".into()],
+            crate::ui::FileExtent::Full,
+        );
+        let doc = parse(
+            &center,
+            Project::Local(Arc::from(root.path())),
+            String::new(),
+            String::new(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(doc.sources.len(), 2, "the relative image was discarded");
+        assert_eq!(
+            Images::default()
+                .blocked_origins(&doc.sources)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["https://example.org"]
+        );
+    }
 
     #[test]
     fn wide_previews_keep_readme_paragraphs_readable() {
@@ -416,7 +476,12 @@ mod tests {
 
     #[test]
     fn relative_images_stay_at_the_reviewed_revision() {
-        let repo = Repository::new("a/b".into(), "deadbeef".into(), "docs/v 1/guide.md").unwrap();
+        let repo = Repository::new(
+            Project::GitHub("a/b".into()),
+            Some("deadbeef".into()),
+            "docs/v 1/guide.md",
+        )
+        .unwrap();
         for (target, expected) in [
             ("./p%20x.png", "docs/v%201/p%20x.png"),
             ("../chart.png?raw=true#label", "docs/chart.png?raw=true"),
@@ -425,7 +490,10 @@ mod tests {
         ] {
             assert_eq!(
                 repo.resolve(target).unwrap(),
-                format!("https://raw.githubusercontent.com/a/b/deadbeef/{expected}")
+                Source::parse(&format!(
+                    "https://raw.githubusercontent.com/a/b/deadbeef/{expected}"
+                ))
+                .unwrap()
             );
         }
         for url in [

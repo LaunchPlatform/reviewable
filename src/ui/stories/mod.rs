@@ -463,7 +463,6 @@ mod tests {
 
         let mut browser = super::Browser::default();
         let mut frame = eframe::Frame::_new_kittest();
-        let code = crate::ui::kit::phosphor_icon("code").unwrap().0.to_string();
         for title in [
             "Sign in",
             "Cache hit or miss",
@@ -482,14 +481,14 @@ mod tests {
                 let visible = out
                     .shapes
                     .iter()
-                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == code));
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Sequence diagram"));
                 out.drop_without_applying_deltas();
                 if visible {
                     break;
                 }
                 assert!(
                     start.elapsed() < Duration::from_secs(5),
-                    "no diagram controls for {title}"
+                    "no sequence diagram for {title}"
                 );
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -527,12 +526,13 @@ mod tests {
                     .iter()
                     .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == code));
                 out.drop_without_applying_deltas();
-                if painted && toolbar {
+                if painted {
+                    assert!(!toolbar, "idle diagram shows controls");
                     break;
                 }
                 assert!(
                     start.elapsed() < Duration::from_secs(10),
-                    "{} did not draw a diagram and source controls",
+                    "{} did not draw a diagram",
                     story.name
                 );
                 std::thread::sleep(Duration::from_millis(5));

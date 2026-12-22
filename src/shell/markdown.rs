@@ -1,6 +1,8 @@
 //! Parsed GitHub text shared by pull requests and review comments.
+mod code;
 pub(crate) mod diagrams;
 mod flowchart;
+mod inline;
 mod mermaid;
 pub(crate) mod sequence;
 pub(crate) use diagrams::Budget as DiagramBudget;
@@ -18,13 +20,23 @@ pub(crate) enum Block {
     Diagram(Box<Diagram>),
     Table(Vec<Alignment>, Vec<Vec<Cell>>),
     Plain(String),
+    Rule,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Quote {
+    Plain,
+    Alert(pulldown_cmark::BlockQuoteKind),
 }
 
 #[derive(Default, Debug, PartialEq)]
 pub(crate) struct Cell {
     pub(crate) code_block: bool,
     pub(crate) spans: Vec<Span>,
-    pub(crate) images: Vec<usize>,
+    pub(crate) language: String,
+    pub(crate) highlight: Vec<crate::highlight::TokenSpan>,
+    pub(crate) indent: u8,
+    pub(crate) quote: Option<Quote>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -34,7 +46,7 @@ pub(crate) struct Span {
     pub(crate) link: Option<Arc<str>>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Style {
     Text {
         strong: bool,
@@ -44,8 +56,12 @@ pub(crate) enum Style {
     },
     Code,
     Marker,
+    Alert,
     Task(bool),
-    Image,
+    Image {
+        index: Option<usize>,
+        width: Option<u16>,
+    },
 }
 
 impl Cell {
@@ -62,6 +78,10 @@ impl Cell {
                 *self = Self::default();
                 return;
             }
+        }
+        if self.code_block && !self.spans.is_empty() {
+            let source: String = self.spans.drain(..).map(|s| s.text).collect();
+            self.push(source, Style::Code, None);
         }
         let cell = std::mem::take(self);
         if !cell.spans.is_empty() {
@@ -105,6 +125,17 @@ fn is_mermaid(kind: &CodeBlockKind<'_>) -> bool {
     matches!(kind, CodeBlockKind::Fenced(info) if info.split_whitespace().next().is_some_and(|s| s.eq_ignore_ascii_case("mermaid")))
 }
 
+pub(crate) fn supported(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| {
+            ["md", "markdown", "mdown", "mkd", "mkdn"]
+                .iter()
+                .any(|s| ext.eq_ignore_ascii_case(s))
+        })
+}
+
 impl Markdown {
     #[cfg(test)]
     pub(crate) fn parse(source: &str) -> Self {
@@ -124,6 +155,10 @@ impl Markdown {
         Self::with_images(source, |_| None, cancel, budget)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep paired Markdown start and end events together"
+    )]
     pub(crate) fn with_images(
         source: &str,
         mut image: impl FnMut(&str) -> Option<usize>,
@@ -138,11 +173,38 @@ impl Markdown {
         let mut charts = mermaid::Charts::new(budget);
         let (mut strong, mut emphasis, mut strike, mut heading) = (false, false, false, None);
         let mut destination: Option<Arc<str>> = None;
-        let options =
-            Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+        let mut quotes = Vec::new();
+        let mut html = String::new();
+        let mut alt: Option<(usize, String)> = None;
+        let options = Options::ENABLE_GFM
+            | Options::ENABLE_FOOTNOTES
+            | Options::ENABLE_TASKLISTS
+            | Options::ENABLE_TABLES
+            | Options::ENABLE_STRIKETHROUGH;
         for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
             if cancel.load(Ordering::Relaxed) {
                 return Self::default();
+            }
+            if let Some((depth, text)) = &mut alt {
+                match event {
+                    Event::Start(Tag::Image { .. }) => *depth += 1,
+                    Event::End(TagEnd::Image) if *depth == 1 => {
+                        if let Some(span) = cell.spans.last_mut() {
+                            span.text = std::mem::take(text);
+                        }
+                        alt = None;
+                    }
+                    Event::End(TagEnd::Image) => *depth -= 1,
+                    Event::Text(s) | Event::Code(s) => text.push_str(&s),
+                    Event::SoftBreak | Event::HardBreak => text.push(' '),
+                    _ => {}
+                }
+                continue;
+            }
+            if cell.spans.is_empty() {
+                cell.quote = quotes.last().copied();
+                cell.indent =
+                    u8::try_from(lists.len().saturating_sub(1).min(6)).unwrap_or_default();
             }
             let style = if cell.code_block {
                 Style::Code
@@ -155,6 +217,33 @@ impl Markdown {
                 }
             };
             match event {
+                Event::Rule => {
+                    cell.finish(&mut blocks, None, cancel);
+                    blocks.push(Block::Rule);
+                }
+                Event::Start(Tag::BlockQuote(kind)) => {
+                    cell.finish(&mut blocks, None, cancel);
+                    quotes.push(kind.map_or(Quote::Plain, Quote::Alert));
+                    if let Some(alert) = kind {
+                        cell.quote = Some(Quote::Alert(alert));
+                        cell.push(format!("{alert:?}\n"), Style::Alert, None);
+                    }
+                }
+                Event::End(TagEnd::BlockQuote(_)) => {
+                    quotes.pop();
+                }
+                Event::FootnoteReference(id) => cell.push(format!("[{id}]"), Style::Marker, None),
+                Event::Start(Tag::FootnoteDefinition(id)) => {
+                    cell.push(format!("[{id}] "), Style::Marker, None);
+                }
+                Event::Html(text) => html.push_str(&text),
+                Event::End(TagEnd::HtmlBlock) => {
+                    cell.html(&html, &mut image, &mut destination, &style);
+                    html.clear();
+                    destination = None;
+                    cell.finish(&mut blocks, None, cancel);
+                }
+                Event::InlineHtml(text) => cell.html(&text, &mut image, &mut destination, &style),
                 Event::Start(Tag::Table(columns)) => blocks.push(Block::Table(columns, Vec::new())),
                 // Sparse rows expand into many empty cells. Bound work per frame.
                 Event::Start(Tag::TableCell) => {
@@ -164,7 +253,10 @@ impl Markdown {
                     }
                 }
                 Event::Start(Tag::TableHead) => header = true,
-                Event::End(TagEnd::TableCell) => row.push(std::mem::take(&mut cell)),
+                Event::End(TagEnd::TableCell) => {
+                    destination = None;
+                    row.push(std::mem::take(&mut cell));
+                }
                 Event::End(TagEnd::TableHead | TagEnd::TableRow) => {
                     header = false;
                     if let Some(Block::Table(_, rows)) = blocks.last_mut() {
@@ -182,18 +274,24 @@ impl Markdown {
                     mermaid = charts.has_capacity() && is_mermaid(&kind);
                     cell.finish(&mut blocks, None, cancel);
                     cell.code_block = true;
+                    if let CodeBlockKind::Fenced(info) = kind {
+                        cell.language = info.split_whitespace().next().unwrap_or_default().into();
+                    }
                 }
                 Event::Start(Tag::Link { dest_url, .. }) => {
-                    destination = (dest_url.starts_with("https://")
-                        || dest_url.starts_with("http://"))
-                    .then(|| Arc::from(dest_url.as_ref()));
+                    destination = inline::link(&dest_url);
                 }
                 Event::End(TagEnd::Link) => destination = None,
                 Event::Start(Tag::Image { dest_url, .. }) => {
-                    if let Some(index) = image(&dest_url) {
-                        cell.images.push(index);
-                    }
-                    cell.push("Image ", Style::Image, None);
+                    cell.push(
+                        "",
+                        Style::Image {
+                            index: image(&dest_url),
+                            width: None,
+                        },
+                        destination.clone(),
+                    );
+                    alt = Some((1, String::new()));
                 }
                 Event::Start(Tag::List(start)) => {
                     cell.finish(&mut blocks, None, cancel);
@@ -210,9 +308,10 @@ impl Markdown {
                 Event::Code(text) => {
                     cell.push(text.into_string(), Style::Code, destination.clone());
                 }
-                Event::Text(text) if mermaid => {
+                Event::Text(text) if cell.code_block => {
                     cell.push(fence_text(source, range, text), style, None);
                 }
+                Event::Text(text) if destination.is_none() => cell.prose(&text, &style),
                 Event::Text(text) => cell.push(text.into_string(), style, destination.clone()),
                 Event::SoftBreak => cell.push(" ", style, destination.clone()),
                 Event::HardBreak
@@ -224,12 +323,16 @@ impl Markdown {
                         std::mem::take(&mut mermaid).then_some(&mut charts),
                         cancel,
                     );
-                    heading = None;
+                    if !matches!(event, Event::HardBreak) {
+                        heading = None;
+                        destination = None;
+                    }
                 }
                 _ => {}
             }
         }
         cell.finish(&mut blocks, None, cancel);
+        code::highlight_blocks(&mut blocks, cancel);
         Self(blocks)
     }
 }

@@ -1,7 +1,7 @@
 //! Shared Mermaid controls for rendered Markdown and annotation examples.
 use super::{
     kit,
-    review::thread::{accent, green, icon_label},
+    review::thread::{HoverActions, accent, green, icon_label},
 };
 use egui::{FontId, Ui};
 use std::fmt::Write as _;
@@ -21,6 +21,7 @@ impl Diagram {
         draw: impl FnOnce(&mut Ui),
     ) {
         ui.push_id((ui.next_auto_id(), title), |ui| {
+            let actions = HoverActions::for_card(ui);
             ui.horizontal(|ui| {
                 ui.strong(title);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -30,7 +31,10 @@ impl Diagram {
                     } else {
                         "copy"
                     };
-                    if kit::icon_button(ui, icon, "Copy Mermaid source").clicked() {
+                    if actions
+                        .show(ui, |ui| kit::icon_button(ui, icon, "Copy Mermaid source"))
+                        .clicked()
+                    {
                         ui.ctx().copy_text(code.to_owned());
                         self.copied_until = now + 1.5;
                         ui.ctx()
@@ -41,7 +45,10 @@ impl Diagram {
                     } else {
                         ("code", "Show Mermaid source")
                     };
-                    if kit::icon_button(ui, icon, tip).clicked() {
+                    if actions
+                        .show(ui, |ui| kit::icon_button(ui, icon, tip))
+                        .clicked()
+                    {
                         self.source = !self.source;
                     }
                 });

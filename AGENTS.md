@@ -21,6 +21,8 @@ For local logs, privacy rules and offline GitHub failure triage, see [docs/diagn
 
 ## UI work and Storybook
 
+- For every UI element, ask whether the user needs that information or action as soon as they see the view. Consider how much visual noise it adds, especially when repeated. Keep essential information and actions visible. Reveal secondary controls on hover, keyboard focus or interaction when that makes the view easier to read. Always animate both reveal and dismissal without shifting surrounding content. Reuse `HoverActions` for contextual buttons.
+
 - For each UI change, ask yourself “Will anything appear, disappear, or move suddenly on screen?” Include delayed results, loading states, and controls that become available later. If so, ask “Would a short animation help the user follow the change?”
 - Keep the surrounding layout and active click targets steady. Avoid sudden large layout shifts, including at the start and end of an animation. Check the transition visually when timing or movement matters. Replay it at relevant window sizes and inspect intermediate frames as well as the final state.
 - If it’s hard to find motion that helps, or animation creates new problems, explain the trade-offs to the user and discuss the options before adding more complexity.
