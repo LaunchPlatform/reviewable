@@ -1099,7 +1099,7 @@ impl crate::ui::ReviewApp {
         self.hover = None;
         self.edge_cursor = None;
         self.before_edge = None;
-        self.pulls = crate::ui::pulls::State::default();
+        self.pulls.reset_project();
         self.session = Some(session);
         let index_error = self.start_indexer(&root);
         if same_root && !self.global_search.query.is_empty() {

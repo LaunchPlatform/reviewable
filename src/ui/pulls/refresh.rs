@@ -64,6 +64,7 @@ impl State {
             Ok(Err(error)) => {
                 // Access or repository changes invalidate the entire snapshot.
                 *self = Self {
+                    merges: std::mem::take(&mut self.merges),
                     error: Some(error),
                     generation: self.generation,
                     repositories: self.repositories.clone(),
@@ -151,6 +152,7 @@ impl State {
         // The active tab restores changed or missing PRs through normal navigation.
         self.save_draft();
         *self = Self {
+            merges: std::mem::take(&mut self.merges),
             git_root: std::mem::take(&mut self.git_root),
             viewer: self.viewer.get_mut().for_refresh().into(),
             expanded: std::mem::take(&mut self.expanded),
