@@ -595,7 +595,18 @@ pub(super) mod tests {
         check_context_jump(with_main_diff(), Inspection::Paths);
     }
 
+    #[test]
+    fn call_path_survives_a_caller_with_no_displayable_diff() {
+        check_context_jump(with_main_patch(""), Inspection::Paths);
+    }
+
     fn with_main_diff() -> State {
+        with_main_patch(
+            "@@ -1 +1,3 @@\n mod helper;\n+fn main(){ helper::remote_only();\n+    helper::remote_only(); }",
+        )
+    }
+
+    fn with_main_patch(patch: &str) -> State {
         let mut state = ready_with_main(
             "mod helper;\nfn main(){ helper::remote_only();\n    helper::remote_only(); }\n",
         );
@@ -603,7 +614,7 @@ pub(super) mod tests {
         let mut file = changes.files[0].clone();
         file.path = "src/main.rs".into();
         changes.files.push(file);
-        changes.add_patch("@@ -1 +1,3 @@\n mod helper;\n+fn main(){ helper::remote_only();\n+    helper::remote_only(); }");
+        changes.add_patch(patch);
         state
     }
 
@@ -717,10 +728,12 @@ pub(super) mod tests {
             }
             state.review_document().expect("destination file");
             assert_eq!(state.viewer.get_mut().initial_line, Some((line, span)));
-            ctx.run_ui(egui::RawInput::default(), |ui| {
-                crate::ui::pulls::page(ui, &state);
-            })
-            .drop_without_applying_deltas();
+            for _ in 0..2 {
+                ctx.run_ui(egui::RawInput::default(), |ui| {
+                    crate::ui::pulls::page(ui, &state);
+                })
+                .drop_without_applying_deltas();
+            }
             assert!(state.viewer.get_mut().initial_line.is_none());
             assert!(
                 row(&state, usage).is_some(),

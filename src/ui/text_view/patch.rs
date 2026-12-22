@@ -400,7 +400,14 @@ impl PatchState {
         if let Some(start) = self.complete.take() {
             crate::timing::record("no-rows", start);
         }
-        self.clear_document();
+        if self.document.is_none() && self.has_project_inspection() {
+            // The jump already reset the old document. There are no rows to
+            // reveal, but the PR index can still navigate to other files.
+            self.initial_line = None;
+            self.initial_pane = None;
+        } else {
+            self.clear_document();
+        }
         if self.chrome != super::CenterChrome::Code {
             ui.horizontal(|ui| {
                 crate::ui::context::widgets::title(
@@ -725,12 +732,12 @@ impl PatchState {
         state: &mut panel::ContextUiState,
     ) {
         let (path, diff) = match center {
-            Some(Center::Diff { path, parsed, .. }) => (
+            Some(Center::Diff { path, parsed, .. }) if !parsed.lines.is_empty() => (
                 path.as_str(),
                 (self.chrome != CenterChrome::ReviewFile)
                     .then_some((path.as_str(), parsed.lines.as_slice())),
             ),
-            // During loading there is no local scroll target. Route all
+            // Loading and empty diffs have no local scroll target. Route all
             // clicks through the same cross-file navigation as the first.
             _ if self.has_project_inspection() => ("", None),
             _ => return,
