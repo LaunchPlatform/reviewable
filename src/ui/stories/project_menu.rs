@@ -185,6 +185,7 @@ enum Side {
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut Ui) {
         use egui::ThemePreference;
+        use project_menu::{Menu, View};
         let theme = match ui.ctx().options(|o| o.theme_preference) {
             ThemePreference::System => ThemeChoice::System,
             ThemePreference::Light => ThemeChoice::Light,
@@ -211,7 +212,7 @@ impl StoryState for Fixture {
             review: false,
             nav: self.nav,
         };
-        use project_menu::{Menu, View};
+
         let initial = match self.surface {
             Surface::Menu => Some(Menu::Project),
             Surface::Edit => Some(Menu::Edit),

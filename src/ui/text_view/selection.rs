@@ -377,29 +377,17 @@ impl crate::ui::CodeState {
         } else {
             0
         };
-        let (len, end) = match center {
+        let len = match center {
             Center::None => return,
-            Center::File { lines, .. } => (lines.len(), lines.last().map(String::as_str)),
-            Center::Diff { parsed, .. } if mode == DiffMode::Split => (
-                parsed.rows.len(),
-                parsed.rows.last().and_then(|r| {
-                    if side == 1 {
-                        r.right_text.as_deref()
-                    } else {
-                        r.left_text.as_deref()
-                    }
-                }),
-            ),
-            Center::Diff { cache, .. } => (
-                cache.unified.rows.len(),
-                cache.unified.rows.last().map(|r| r.text.as_str()),
-            ),
+            Center::File { lines, .. } => lines.len(),
+            Center::Diff { parsed, .. } if mode == DiffMode::Split => parsed.rows.len(),
+            Center::Diff { cache, .. } => cache.unified.rows.len(),
         };
         self.selection = len.checked_sub(1).map(|row| CodeSelection {
             anchor: TextLoc { row: 0, col: 0 },
             head: TextLoc {
                 row,
-                col: end.unwrap_or_default().chars().count(),
+                col: super::line_at(center, mode, row, side).chars().count(),
             },
             side,
             dragging: false,

@@ -33,16 +33,17 @@ pub(in crate::ui) struct DocumentFind {
 }
 
 impl DocumentFind {
-    pub(in crate::ui) fn menu_step(&mut self, backward: bool) {
-        if self.find.is_open()
-            && let Some(cache) = &self.find_cache
-        {
-            self.find.on_event(
-                &crate::ui::find::FindEvent::Step { backward },
-                cache.matches.hits.len(),
-            );
+    pub(in crate::ui) fn menu_step(&mut self, step: crate::ui::find::FindEvent) {
+        if !self.find.is_open() {
+            return;
+        }
+        if self.find_job.started.is_some() {
+            self.find_job.steps.push(step);
+        } else if let Some(cache) = &self.find_cache {
+            self.find.on_event(&step, cache.matches.hits.len());
         }
     }
+
     fn find_key(&self, center: Option<&Center>, mode: DiffMode) -> Option<FindCacheKey> {
         if !self.find.is_open() {
             return None;
@@ -339,7 +340,7 @@ impl DocumentFind {
     }
 }
 
-fn selection_query(
+pub(in crate::ui) fn selection_query(
     center: Option<&Center>,
     mode: DiffMode,
     code: &crate::ui::CodeState,
@@ -380,11 +381,19 @@ impl crate::ui::ReviewApp {
         self.zen_fullscreen = crate::ui::ZenFullscreen::Off;
         self.global_search.focus = crate::ui::global_search::FocusRequest::Query;
         self.code.focused = false;
-        if let Some(selection) = selection_query(
-            self.session.as_ref().map(|s| &s.center),
-            self.diff_mode,
-            &self.code,
-        ) && self.global_search.query != selection
+        let selection = if self.in_review() {
+            self.pulls.menu_selection()
+        } else if self.internal_page().is_none() {
+            selection_query(
+                self.session.as_ref().map(|s| &s.center),
+                self.painted_diff_mode(),
+                &self.code,
+            )
+        } else {
+            None
+        };
+        if let Some(selection) = selection
+            && self.global_search.query != selection
         {
             self.global_search.query = selection;
             self.start_global_search();
@@ -730,6 +739,29 @@ mod tests {
             assert!(start.elapsed() < std::time::Duration::from_secs(5));
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn menu_next_while_searching_reveals_the_second_hit() {
+        let mut app = crate::ui::ReviewApp::new(None);
+        app.session = Some(crate::ui::fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "lib.rs",
+            "alpha beta alpha",
+        ));
+        app.search.find.on_action(&FindAction::Open {
+            place: FindPlace::Single,
+            selection: Some("alpha".into()),
+        });
+        assert!(!ensure(&mut app));
+        app.project_event(
+            &egui::Context::default(),
+            crate::ui::project_menu::Event::Next,
+            &mut Vec::new(),
+        );
+        wait(&mut app);
+        assert_eq!(app.search.find.cursor_on(FindPlace::Single), 1);
     }
 
     #[test]

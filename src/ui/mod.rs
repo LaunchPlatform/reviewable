@@ -100,6 +100,7 @@ pub struct ReviewApp {
     preferences: app::Preferences,
     #[cfg(test)]
     zen_map_frames: u32,
+    pending_edit: Option<(project_menu::Edit, project_menu::Editor)>,
     sidebar_hidden: bool,
     sidebar_width: f32,
     git_split_ratio: f32,

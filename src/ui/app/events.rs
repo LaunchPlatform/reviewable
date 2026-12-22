@@ -824,12 +824,15 @@ impl crate::ui::ReviewApp {
             Event::Fullscreen => cmds.push(Cmd::ToggleZenFullscreen),
             Event::Recent(root) => cmds.push(Cmd::OpenPath(root)),
             Event::Commands => {
-                self.toggle_command_panel(ctx, crate::ui::command_panel::PanelMode::Commands)
+                self.toggle_command_panel(ctx, crate::ui::command_panel::PanelMode::Commands);
             }
             Event::Exit => cmds.push(Cmd::Palette(CommandId::Exit)),
             Event::Search => cmds.push(Cmd::Palette(CommandId::SearchProject)),
             Event::Find => cmds.push(Cmd::Palette(CommandId::FindInFile)),
-            Event::Edit(action, Some(id)) => action.send(ctx, id),
+            Event::Edit(action, Some(editor)) => {
+                self.pending_edit = Some((action, editor));
+                ctx.request_repaint();
+            }
             Event::View(View::Wrap) => cmds.push(Cmd::Palette(CommandId::WrapLines)),
             Event::View(View::Sidebar) => self.sidebar_hidden = !self.sidebar_hidden,
             Event::View(View::Context) => {
@@ -840,10 +843,12 @@ impl crate::ui::ReviewApp {
             Event::Next | Event::Previous | Event::View(View::Layout(_)) | Event::Edit(_, None)
                 if self.in_review() =>
             {
-                self.pulls.menu_action(ctx, &event)
+                self.pulls.menu_action(ctx, &event);
             }
             Event::Next | Event::Previous => {
-                self.search.menu_step(matches!(event, Event::Previous))
+                self.search.menu_step(crate::ui::find::FindEvent::Step {
+                    backward: matches!(event, Event::Previous),
+                });
             }
             Event::View(View::Layout(mode)) => {
                 if self
@@ -859,7 +864,8 @@ impl crate::ui::ReviewApp {
                     self.code.select_all(
                         &session.center,
                         self.painted_diff_mode(),
-                        self.search.find.focused().side(),
+                        self.nav_split_focus()
+                            .unwrap_or_else(|| self.search.find.focused().side()),
                     );
                 }
             }
@@ -986,25 +992,23 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn menu_shortcuts(&mut self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
-        use crate::ui::project_menu::{Edit, Event, View};
+        use crate::ui::project_menu::{Edit, Event, View, take_key};
         use egui::{Key, Modifiers};
         if self.picker.is_some()
             || self.command_panel.is_open()
-            || ctx.any_popup_open()
+            || egui::Popup::is_any_open(ctx)
             || self.context_ui.expanded
             || self.about != crate::ui::AboutState::Closed
         {
             return;
         }
-        let event = if ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F3)) {
+        let event = if take_key(ctx, Modifiers::SHIFT, Key::F3) {
             Event::Previous
-        } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F3)) {
+        } else if take_key(ctx, Modifiers::NONE, Key::F3) {
             Event::Next
         } else if ctx.text_edit_focused() {
             return;
-        } else if self.menu_document().is_some()
-            && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A))
-        {
+        } else if self.menu_document().is_some() && take_key(ctx, Modifiers::COMMAND, Key::A) {
             Event::Edit(Edit::SelectAll, None)
         } else if !self.is_zen_fullscreen()
             && let Some(action) = View::shortcut(ctx)

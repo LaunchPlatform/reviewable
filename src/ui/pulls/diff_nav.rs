@@ -36,6 +36,10 @@ impl State {
         })
     }
 
+    pub(in crate::ui) fn menu_selection(&self) -> Option<String> {
+        self.viewer.borrow().menu_selection(self.review_document()?)
+    }
+
     pub(in crate::ui) fn menu_document(&self) -> Option<crate::ui::project_menu::Document> {
         self.viewer.borrow().menu_document(self.review_document()?)
     }

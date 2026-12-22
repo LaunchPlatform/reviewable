@@ -145,6 +145,7 @@ impl super::ReviewApp {
             preferences: Preferences::new(std::sync::Arc::clone(&repaint_lock)),
             #[cfg(test)]
             zen_map_frames: 0,
+            pending_edit: None,
             sidebar_hidden: false,
             sidebar_width: 280.0,
             git_split_ratio: 0.5,
@@ -233,7 +234,13 @@ impl super::ReviewApp {
             review: self.in_review(),
             nav: self.nav_mode,
         };
-        if let Some(event) = super::project_menu::show(ui, &props, None) {
+        let initial = (self.picker.is_none()
+            && !self.command_panel.is_open()
+            && self.about == super::AboutState::Closed
+            && !egui::Popup::is_any_open(ui.ctx())
+            && super::project_menu::take_key(ui.ctx(), egui::Modifiers::NONE, egui::Key::F10))
+        .then_some(super::project_menu::Menu::Project);
+        if let Some(event) = super::project_menu::show(ui, &props, initial) {
             self.project_event(ui.ctx(), event, cmds);
         }
     }
@@ -1817,6 +1824,9 @@ impl super::ReviewApp {
         let mut cmds = self.apply_navigation_shortcuts(ui.ctx());
         self.project_shortcuts(ui.ctx(), &mut cmds);
         self.menu_shortcuts(ui.ctx(), &mut cmds);
+        if let Some((action, editor)) = self.pending_edit.take() {
+            action.send(ui.ctx(), editor);
+        }
         let (scroll, pulse) = self.prepare_frame_jump(ui.ctx());
         let zen_fullscreen = self.is_zen_fullscreen();
         if !zen_fullscreen && !self.context_ui.expanded {
@@ -4991,6 +5001,125 @@ mod worker_progress_and_repaint_tests {
     }
 
     #[test]
+    fn menu_keyboard_moves_between_headings_and_opens_the_palette_without_accepting() {
+        use egui::Key;
+        let mut app = ReviewApp::new(None);
+        let ctx = egui::Context::default();
+        let mut time = 0.;
+        let mut press = |app: &mut ReviewApp, key| {
+            let mut labels = Vec::new();
+            for pressed in [true, false] {
+                time += 0.1;
+                run_frame_with_events(
+                    app,
+                    &ctx,
+                    time,
+                    vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                        repeat: false,
+                    }],
+                );
+                time += 0.1;
+                labels = run_frame_with_output(app, &ctx, time).0;
+            }
+            labels
+        };
+        let _ = run_frame_with_output(&mut app, &ctx, 0.);
+        assert!(
+            press(&mut app, Key::F10)
+                .iter()
+                .any(|s| s.ends_with("Command palette…"))
+        );
+        assert!(
+            press(&mut app, Key::ArrowRight)
+                .iter()
+                .any(|s| s.ends_with("Select all"))
+        );
+        assert!(
+            press(&mut app, Key::ArrowLeft)
+                .iter()
+                .any(|s| s.ends_with("Command palette…"))
+        );
+        for _ in 0..3 {
+            press(&mut app, Key::ArrowDown);
+        }
+        press(&mut app, Key::Enter);
+        assert!(app.command_panel.is_open());
+        assert_eq!(
+            app.command_panel.mode(),
+            crate::ui::command_panel::PanelMode::Commands
+        );
+    }
+
+    fn click_menu(
+        app: &mut ReviewApp,
+        ctx: &egui::Context,
+        time: &mut f64,
+        title: &str,
+        click: egui::PointerButton,
+    ) {
+        run_frame_with_events(app, ctx, *time, vec![]);
+        *time += 0.1;
+        let (items, _) = run_frame_with_events(app, ctx, *time, vec![]);
+        let pos = items
+            .iter()
+            .find(|(text, _)| text.ends_with(title))
+            .unwrap_or_else(|| panic!("missing {title}: {items:?}"))
+            .1
+            .center();
+        for pressed in [true, false] {
+            *time += 0.1;
+            run_frame_with_events(
+                app,
+                ctx,
+                *time,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: click,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        *time += 0.1;
+    }
+
+    #[test]
+    fn edit_select_all_replaces_the_search_query_instead_of_selecting_source() {
+        let (_dir, mut app) = app_with_file_session("menu-editor");
+        let ctx = egui::Context::default();
+        app.open_project_search();
+        run_frame_with_events(&mut app, &ctx, 0., vec![]);
+        run_frame_with_events(&mut app, &ctx, 0.1, vec![egui::Event::Text("first".into())]);
+        assert_eq!(app.global_search.query, "first");
+        let mut time = 0.2;
+        for title in ["Edit", "Select all"] {
+            click_menu(
+                &mut app,
+                &ctx,
+                &mut time,
+                title,
+                egui::PointerButton::Primary,
+            );
+        }
+        run_frame_with_events(&mut app, &ctx, time, vec![]);
+        run_frame_with_events(
+            &mut app,
+            &ctx,
+            time + 0.1,
+            vec![egui::Event::Text("second".into())],
+        );
+        assert_eq!(app.global_search.query, "second");
+        assert!(app.code.selection.is_none());
+    }
+
+    #[test]
     fn cli_button_opens_a_page_in_the_current_or_a_new_tab() {
         use egui::PointerButton::{Middle, Primary};
         for (button, count) in [(Primary, 1), (Middle, 2)] {
@@ -4998,33 +5127,7 @@ mod worker_progress_and_repaint_tests {
             let ctx = egui::Context::default();
             let mut time = 0.;
             for (title, click) in [("Project", Primary), ("Manage CLI", button)] {
-                run_frame_with_events(&mut app, &ctx, time, vec![]);
-                time += 0.1;
-                let (items, _) = run_frame_with_events(&mut app, &ctx, time, vec![]);
-                let pos = items
-                    .iter()
-                    .find(|(text, _)| text.ends_with(title))
-                    .unwrap_or_else(|| panic!("missing {title}: {items:?}"))
-                    .1
-                    .center();
-                for pressed in [true, false] {
-                    time += 0.1;
-                    run_frame_with_events(
-                        &mut app,
-                        &ctx,
-                        time,
-                        vec![
-                            egui::Event::PointerMoved(pos),
-                            egui::Event::PointerButton {
-                                pos,
-                                button: click,
-                                pressed,
-                                modifiers: egui::Modifiers::NONE,
-                            },
-                        ],
-                    );
-                }
-                time += 0.1;
+                click_menu(&mut app, &ctx, &mut time, title, click);
             }
             assert_eq!(app.tabs.tabs().len(), count);
             assert_eq!(app.internal_page(), Some(crate::shell::InternalPage::Cli));
