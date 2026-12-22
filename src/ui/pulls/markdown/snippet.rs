@@ -36,7 +36,7 @@ pub(super) fn show(ui: &mut Ui, cell: &Cell, selection: Option<&super::menu::Sel
             job.wrap.break_anywhere = false;
             ui.set_min_height(22.);
             ui.allocate_ui_with_layout(egui::vec2(width, 0.), Layout::top_down(Align::Min), |ui| {
-                ui.add(egui::Label::new(job).wrap());
+                super::menu::label(ui, egui::Label::new(job).wrap());
             });
         })
         .response;

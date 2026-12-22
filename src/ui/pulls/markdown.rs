@@ -451,7 +451,7 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align) {
         ui.hyperlink_to(job, link)
             .context_menu(|ui| copy_link(ui, link));
     } else {
-        ui.add(egui::Label::new(job).wrap().halign(align));
+        menu::label(ui, egui::Label::new(job).wrap().halign(align));
     }
 }
 

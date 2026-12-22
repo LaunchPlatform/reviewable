@@ -1,7 +1,35 @@
-//! Retain the settled label selection across a secondary press. egui clears
-//! its selection when the popup takes focus. Only the open preview owns text.
+//! Retain the settled label selection across a secondary press. The menu
+//! also needs the text when a primary click picks Copy. Only the open preview owns text.
 use egui::{OutputCommand, Ui};
 use std::sync::{Arc, OnceLock, Weak};
+
+/// egui starts a new label selection on *any* button press. Keep hover
+/// for selection ownership, but suppress cursor placement and drag on a
+/// secondary click. The parent menu still sees the original pointer events.
+pub(super) fn label(ui: &mut Ui, label: egui::Label) {
+    use egui::{response::Flags, text_selection::LabelSelectionState};
+    if !ui.input(|i| i.pointer.secondary_down() || i.pointer.secondary_pressed()) {
+        ui.add(label);
+        return;
+    }
+    let (pos, galley, mut response) = label.layout_in_ui(ui);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), galley.text())
+    });
+    if ui.is_rect_visible(response.rect) {
+        response
+            .flags
+            .remove(Flags::CONTAINS_POINTER | Flags::IS_POINTER_BUTTON_DOWN_ON);
+        LabelSelectionState::label_text_selection(
+            ui,
+            &response,
+            pos,
+            galley,
+            ui.visuals().text_color(),
+            egui::Stroke::NONE,
+        );
+    }
+}
 
 #[derive(Default)]
 pub(in crate::ui::pulls) struct Selection(Arc<OnceLock<String>>);
@@ -91,7 +119,7 @@ mod tests {
                 },
                 |ui| {
                     let rect = ui.max_rect();
-                    ui.add(egui::Label::new("Selected words").selectable(true));
+                    label(ui, egui::Label::new("Selected words").selectable(true));
                     selection.menu(ui, rect, "**Selected words**");
                 },
             );
@@ -141,8 +169,18 @@ mod tests {
             ),
         ] {
             frame(vec![Event::PointerMoved(pos)]);
-            frame(click(pos, PointerButton::Secondary));
-            frame(vec![]);
+            let press = frame(vec![button(pos, PointerButton::Secondary, true)]);
+            let release = frame(vec![button(pos, PointerButton::Secondary, false)]);
+            let opened = frame(vec![]);
+            if action == "Copy" {
+                let color = ctx.global_style().visuals.selection.bg_fill;
+                for output in [press, release, opened] {
+                    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+                        Shape::Text(t) if t.galley.text() == "Selected words"
+                            && t.galley.rows[0].visuals.mesh.vertices.iter().any(|v| v.color == color)
+                    )), "lost the visible selection");
+                }
+            }
             let item = position(&frame(vec![]), action);
             let out = frame(click(item.center(), PointerButton::Primary));
             assert!(
