@@ -2842,7 +2842,7 @@ mod tests {
                 .drop_without_applying_deltas();
         };
         frame(&mut app);
-        app.apply(Cmd::NavKey(NavKey::CommentHunk));
+        app.apply(Cmd::NavKey(NavKey::Comment));
         frame(&mut app);
         let viewer = app.pulls.viewer.get_mut();
         let first = viewer.draft_for_path("src/nav.rs").unwrap();
@@ -2852,7 +2852,7 @@ mod tests {
         viewer.delivery(editor, Some(Delivery::Sending));
         app.apply(Cmd::NavKey(NavKey::J));
         assert_eq!(app.pulls.hunk, Some(1));
-        app.apply(Cmd::NavKey(NavKey::CommentHunk));
+        app.apply(Cmd::NavKey(NavKey::Comment));
         frame(&mut app);
         let viewer = app.pulls.viewer.get_mut();
         viewer.delivery(editor, None);
@@ -2862,11 +2862,26 @@ mod tests {
     }
 
     #[test]
+    fn zen_line_actions_keep_the_selected_pull_range() {
+        let mut state = State::sample();
+        state.select_file(0);
+        for key in [NavKey::L, NavKey::V, NavKey::J, NavKey::L, NavKey::Ask] {
+            state.zen(key);
+        }
+        let viewer = state.viewer.borrow();
+        assert_eq!(viewer.nav.visual_line_range(), Some((1, 2)));
+        assert_eq!(
+            viewer.compose_selection,
+            Some(crate::shell::ComposerMode::Ask)
+        );
+    }
+
+    #[test]
     fn zen_hunk_actions_compose_on_the_selected_pull_hunk() {
         let mut state = State::sample();
         state.select_file(0);
         state.hunk = Some(1);
-        state.zen(NavKey::AskHunk);
+        state.zen(NavKey::Ask);
         let viewer = state.viewer.borrow();
         assert_eq!(viewer.nav.visual_line_range(), Some((3, 3)));
         assert_eq!(

@@ -1,7 +1,7 @@
 //! Adapt a reviewed comparison to the same keyboard state machine used by local diffs.
 use super::{Center, Event, NavKey, State};
 use crate::ui::{
-    app::nav::{center_metrics, diff_side_for_view, hunk_selection, map_line_between_views},
+    app::nav::{center_metrics, composer_target, diff_side_for_view, map_line_between_views},
     nav::{FileItem, HunkItem, NavContext, NavEffect, NavLevel, NavMapModel, NavState},
     text_view::PatchState,
 };
@@ -97,7 +97,12 @@ impl State {
             active_file: Some(path),
             hunks: &hunks,
             active_hunk,
-            hunk_selection: hunk_selection(center, active_hunk, view, viewer.draft_for_path(path)),
+            composer_target: composer_target(
+                center,
+                active_hunk,
+                &viewer.nav,
+                viewer.draft_for_path(path),
+            ),
             line_count,
             active_line,
             line_window,

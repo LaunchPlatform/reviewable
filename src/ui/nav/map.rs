@@ -1983,7 +1983,7 @@ mod tests {
             active_file: Some("src/main.rs"),
             hunks: &hunks,
             active_hunk: Some(1),
-            hunk_selection: None,
+            composer_target: None,
             line_count: 180,
             active_line: 74,
             page_lines: super::super::DEFAULT_PAGE_LINES,

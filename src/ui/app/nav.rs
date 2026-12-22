@@ -74,7 +74,7 @@ struct OwnedNavSnapshot {
     active_file: Option<String>,
     hunks: Vec<(u32, String)>,
     active_hunk: Option<usize>,
-    hunk_selection: Option<(FileView, u32, u32)>,
+    composer_target: Option<(FileView, u32, u32)>,
     line_count: u32,
     active_line: u32,
     page_lines: u32,
@@ -106,8 +106,8 @@ impl OwnedNavSnapshot {
         let file_view = app.nav.file_view();
         let (hunks, active_hunk, line_count) =
             center_metrics(&session.center, app.hunk_at, app.hunk_index, file_view);
-        let hunk_selection =
-            hunk_selection(&session.center, active_hunk, file_view, app.draft.as_ref());
+        let composer_target =
+            composer_target(&session.center, active_hunk, &app.nav, app.draft.as_ref());
         let active_line = active_line_for_view(session, file_view, line_count, &hunks, active_hunk);
         let line_window = match &session.center {
             Center::Diff { parsed, .. } if line_count > 0 => {
@@ -185,7 +185,7 @@ impl OwnedNavSnapshot {
             active_file,
             hunks,
             active_hunk,
-            hunk_selection,
+            composer_target,
             line_count,
             active_line,
             page_lines,
@@ -239,7 +239,7 @@ impl OwnedNavSnapshot {
             active_file: self.active_file.as_deref(),
             hunks: &hunk_items,
             active_hunk: self.active_hunk,
-            hunk_selection: self.hunk_selection,
+            composer_target: self.composer_target,
             line_count: self.line_count,
             active_line: self.active_line,
             page_lines: self.page_lines,
@@ -323,28 +323,38 @@ fn split_pane_oids(source: &SplitPaneSource<'_>) -> (String, String) {
     (left.to_owned(), source.review_oid.to_owned())
 }
 
-/// Prefer the active source side. Empty panes show adjacent context, which
-/// must never become the target of a comment on an insertion or deletion.
-pub(in crate::ui) fn hunk_selection(
+pub(in crate::ui) fn composer_target(
     center: &Center,
     index: Option<usize>,
-    view: FileView,
+    nav: &crate::ui::nav::NavState,
     draft: Option<&crate::shell::ReviewDraft>,
 ) -> Option<(FileView, u32, u32)> {
-    let Center::Diff { cache, path, .. } = center else {
-        return None;
+    let view = nav.file_view();
+    let path = match center {
+        Center::Diff { path, .. } | Center::File { path, .. } => path,
+        Center::None => return None,
     };
-    let mark = cache.hunk_marks.get(index?)?;
-    let (target, (start, end)) = match (view, mark.removed, mark.added) {
-        (FileView::SplitLeft, Some(lines), _) | (_, Some(lines), None) => {
-            (FileView::SplitLeft, lines)
-        }
-        (FileView::Unified, _, Some(lines)) => (FileView::Unified, lines),
-        (_, _, Some(lines)) => (FileView::SplitRight, lines),
-        (_, None, None) => return None,
+    let (target, start, end) = if nav.level() == NavLevel::Hunk {
+        let Center::Diff { cache, .. } = center else {
+            return None;
+        };
+        let mark = cache.hunk_marks.get(index?)?;
+        // Empty panes show adjacent context. Only whole-hunk shortcuts
+        // switch to the side that contains the change.
+        let (side, (start, end)) = match (view, mark.removed, mark.added) {
+            (FileView::SplitLeft, Some(lines), _) | (_, Some(lines), None) => {
+                (FileView::SplitLeft, lines)
+            }
+            (FileView::Unified, _, Some(lines)) => (FileView::Unified, lines),
+            (_, _, Some(lines)) => (FileView::SplitRight, lines),
+            (_, None, None) => return None,
+        };
+        (side, start, end)
+    } else {
+        nav.line_target()?
     };
     // A composer with unsent text owns its range. Never redirect its input
-    // or repurpose a failed submission as a draft on another hunk.
+    // or repurpose a failed submission as a draft on another range.
     if let Some(draft) = draft
         && draft.path == *path
         && (draft.reply_to.is_some()
@@ -531,8 +541,7 @@ fn hunk_header_context(label: &str) -> String {
 struct ZenShortcutContext {
     hud_active: bool,
     in_list: bool,
-    in_hunks: bool,
-    in_selection: bool,
+    level: NavLevel,
     has_visual: bool,
     find_open: bool,
     is_split: bool,
@@ -571,7 +580,7 @@ fn capture_zen_keys(input: &mut egui::InputState, ctx: &ZenShortcutContext) -> (
             return false;
         }
         if let Some(cmd) = map_zen_shortcut(*key, *modifiers, ctx) {
-            composing = matches!(cmd, Cmd::NavKey(NavKey::CommentHunk | NavKey::AskHunk));
+            composing = matches!(cmd, Cmd::NavKey(NavKey::Comment | NavKey::Ask));
             captured_key = Some(*key);
             found.push(cmd);
             return false;
@@ -591,23 +600,25 @@ fn map_zen_shortcut(
     let shift_only = no_ctrl_alt && modifiers.shift;
     let ctrl_only = modifiers.ctrl && !modifiers.alt && !modifiers.shift && !modifiers.mac_cmd;
 
+    let compose = plain
+        && !ctx.find_open
+        && matches!(
+            ctx.level,
+            NavLevel::Hunk | NavLevel::Line | NavLevel::Selection
+        );
     match key {
         egui::Key::H if plain => Some(Cmd::NavKey(NavKey::H)),
         egui::Key::J if plain => Some(Cmd::NavKey(NavKey::J)),
         egui::Key::K if plain => Some(Cmd::NavKey(NavKey::K)),
         egui::Key::L if plain => Some(Cmd::NavKey(NavKey::L)),
-        egui::Key::C if plain && ctx.in_hunks && !ctx.find_open => {
-            Some(Cmd::NavKey(NavKey::CommentHunk))
-        }
-        egui::Key::A if plain && ctx.in_hunks && !ctx.find_open => {
-            Some(Cmd::NavKey(NavKey::AskHunk))
-        }
+        egui::Key::C if compose => Some(Cmd::NavKey(NavKey::Comment)),
+        egui::Key::A if compose => Some(Cmd::NavKey(NavKey::Ask)),
         egui::Key::V if plain => Some(Cmd::NavKey(NavKey::V)),
         egui::Key::F if plain => Some(Cmd::ToggleZenFullscreen),
-        egui::Key::F if ctrl_only && ctx.in_hunks && !ctx.find_open => {
+        egui::Key::F if ctrl_only && ctx.level == NavLevel::Hunk && !ctx.find_open => {
             Some(Cmd::NavKey(NavKey::NextFile))
         }
-        egui::Key::B if ctrl_only && ctx.in_hunks && !ctx.find_open => {
+        egui::Key::B if ctrl_only && ctx.level == NavLevel::Hunk && !ctx.find_open => {
             Some(Cmd::NavKey(NavKey::PrevFile))
         }
         egui::Key::F if ctrl_only && ctx.in_list && !ctx.find_open => {
@@ -633,13 +644,15 @@ fn map_zen_shortcut(
         egui::Key::Equals if plain && ctx.is_split && !ctx.find_open => {
             Some(Cmd::SetSplitRatio(0.5))
         }
-        egui::Key::Enter if plain && (ctx.in_selection || ctx.has_visual || ctx.hud_active) => {
+        egui::Key::Enter
+            if plain && (ctx.level == NavLevel::Selection || ctx.has_visual || ctx.hud_active) =>
+        {
             Some(Cmd::NavKey(NavKey::Enter))
         }
         egui::Key::Escape
             if plain
                 && !ctx.find_open
-                && (ctx.in_selection || ctx.has_visual || ctx.hud_active) =>
+                && (ctx.level == NavLevel::Selection || ctx.has_visual || ctx.hud_active) =>
         {
             Some(Cmd::NavKey(NavKey::Escape))
         }
@@ -1125,8 +1138,7 @@ impl crate::ui::ReviewApp {
         let shortcut_ctx = ZenShortcutContext {
             hud_active: self.pull_navigation() || self.nav.opacity(now) > 0.01,
             in_list: level != NavLevel::Project && (!self.in_review() || patch.is_some()),
-            in_hunks: level == NavLevel::Hunk,
-            in_selection: level == NavLevel::Selection,
+            level,
             has_visual: patch.map_or_else(
                 || {
                     self.nav.visual_line_range().is_some()
@@ -2190,6 +2202,52 @@ mod tests {
     }
 
     #[test]
+    fn zen_line_actions_focus_the_cursor_or_selection_without_typing_the_key() {
+        use crate::shell::{ComposerMode, LineOrigin};
+        use egui::Key;
+        let patch =
+            "@@ -10,5 +20,6 @@\n before\n-old\n-older\n+new\n+newer\n+newest\n after\n last\n";
+        for (keys, mode, range) in [
+            (&[Key::C][..], ComposerMode::Review, (12, 12)),
+            (&[Key::V, Key::K, Key::A], ComposerMode::Ask, (11, 12)),
+            (
+                &[Key::V, Key::J, Key::L, Key::C],
+                ComposerMode::Review,
+                (12, 13),
+            ),
+        ] {
+            let mut app = diff_test_app(patch);
+            for key in [NavKey::ShiftTab, NavKey::L, NavKey::L, NavKey::J] {
+                app.apply_nav_key(key, 1.);
+            }
+            assert_eq!(app.nav.line_cursor(), 12);
+            let mut input = egui::RawInput::default();
+            for &key in keys {
+                input.events.push(key_event(key, egui::Modifiers::NONE));
+                input
+                    .events
+                    .push(egui::Event::Text(key.symbol_or_name().to_lowercase()));
+            }
+            input.events.push(egui::Event::Text("Hello".into()));
+            egui::Context::default()
+                .run_ui(input, |ui| {
+                    app.apply_navigation_shortcuts(ui.ctx());
+                    ui.input(|i| {
+                        assert!(
+                            matches!(i.events.as_slice(), [egui::Event::Text(s)] if s == "Hello")
+                        )
+                    });
+                })
+                .drop_without_applying_deltas();
+            let draft = app.draft.unwrap();
+            assert_eq!(draft.mode, mode);
+            assert_eq!(draft.lines, LineOrigin::Base);
+            assert_eq!((draft.start_line, draft.end_line), range);
+            assert!(app.review_flags.draft_focus);
+        }
+    }
+
+    #[test]
     fn zen_hunk_actions_focus_only_changed_lines_without_typing_the_shortcut() {
         use crate::shell::{ComposerMode, LineOrigin};
         let patch =
@@ -2281,7 +2339,7 @@ mod tests {
         draft.source = crate::shell::DraftSource::Pointer;
         draft.body = "unfinished".into();
         app.review_flags.draft_focus = false;
-        app.apply_nav_key(NavKey::AskHunk, 1.1);
+        app.apply_nav_key(NavKey::Ask, 1.1);
         app.sync_zen_composer();
         assert!(!app.review_flags.draft_focus);
         assert_eq!(app.nav.level(), NavLevel::Hunk);
@@ -2293,7 +2351,7 @@ mod tests {
         let mut app = diff_test_app("@@ -1,5 +1,4 @@\n a\n+added\n b\n-old\n-older\n end\n");
         app.apply_nav_key(NavKey::L, 1.);
         app.apply_nav_key(NavKey::J, 1.1);
-        app.apply_nav_key(NavKey::CommentHunk, 1.2);
+        app.apply_nav_key(NavKey::Comment, 1.2);
         app.sync_zen_composer();
         let draft = app.draft.as_ref().unwrap();
         assert_eq!(app.diff_mode, DiffMode::Split);

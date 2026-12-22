@@ -156,8 +156,8 @@ impl SelectionAction {
     pub(in crate::ui) const fn subtitle(self) -> &'static str {
         match self {
             Self::Idle => "Tab to annotate",
-            Self::Ask => "coming soon",
-            Self::Review => "Enter to write",
+            Self::Ask => "A to ask",
+            Self::Review => "C to comment",
         }
     }
 
@@ -187,8 +187,8 @@ pub(in crate::ui) enum NavKey {
     Tab,
     ShiftTab,
     V,
-    CommentHunk,
-    AskHunk,
+    Comment,
+    Ask,
     Enter,
     Escape,
     NextFile,
@@ -212,8 +212,8 @@ impl NavKey {
             Self::Tab => "TAB",
             Self::ShiftTab => "S-TAB",
             Self::V => "V",
-            Self::CommentHunk => "C",
-            Self::AskHunk => "A",
+            Self::Comment => "C",
+            Self::Ask => "A",
             Self::Enter => "ENTER",
             Self::Escape => "ESC",
             Self::NextFile => "C-F",
@@ -314,7 +314,7 @@ pub(in crate::ui) struct NavContext<'a> {
     pub(in crate::ui) active_file: Option<&'a str>,
     pub(in crate::ui) hunks: &'a [HunkItem<'a>],
     pub(in crate::ui) active_hunk: Option<usize>,
-    pub(in crate::ui) hunk_selection: Option<(FileView, u32, u32)>,
+    pub(in crate::ui) composer_target: Option<(FileView, u32, u32)>,
     pub(in crate::ui) line_count: u32,
     pub(in crate::ui) active_line: u32,
     /// Visible line count of the active code viewport (used to size page and half-page jumps).
@@ -617,6 +617,17 @@ impl NavState {
         Some((anchor.min(head), anchor.max(head)))
     }
 
+    /// A line shortcut uses the visual range or just the current cursor.
+    pub(in crate::ui) fn line_target(&self) -> Option<(FileView, u32, u32)> {
+        if !matches!(self.level, NavLevel::Line | NavLevel::Selection) || self.line_cursor == 0 {
+            return None;
+        }
+        let (start, end) = self
+            .visual_line_range()
+            .unwrap_or((self.line_cursor, self.line_cursor));
+        Some((self.file_view, start, end))
+    }
+
     /// Resets transient selection and chord state when switching repositories or files.
     pub(in crate::ui) fn reset_file_cursor(&mut self, line: u32) {
         self.line_cursor = line.max(1);
@@ -860,16 +871,18 @@ impl NavState {
             NavKey::Tab => self.cycle_view(ViewStep::Next, ctx, now),
             NavKey::ShiftTab => self.cycle_view(ViewStep::Prev, ctx, now),
             NavKey::V => self.toggle_visual(ctx),
-            NavKey::CommentHunk | NavKey::AskHunk => {
-                if self.level != NavLevel::Hunk || self.crossed_to_pending_file(ctx) {
+            NavKey::Comment | NavKey::Ask => {
+                if self.crossed_to_pending_file(ctx) {
                     return None;
                 }
-                let (view, start, end) = ctx.hunk_selection?;
-                self.file_view = view;
-                // Share the composer's range without drilling into Lines.
-                self.visual_anchor = Some(start);
-                self.line_cursor = end;
-                self.selection_action = if key == NavKey::CommentHunk {
+                let (view, start, end) = ctx.composer_target?;
+                // Keep the anchor and head of a backwards selection intact.
+                if self.visual_anchor.is_none() {
+                    self.file_view = view;
+                    self.visual_anchor = Some(start);
+                    self.line_cursor = end;
+                }
+                self.selection_action = if key == NavKey::Comment {
                     SelectionAction::Review
                 } else {
                     SelectionAction::Ask
@@ -2558,7 +2571,7 @@ mod tests {
             active_file: Some("src/main.rs"),
             hunks: &SAMPLE_HUNKS,
             active_hunk: Some(0),
-            hunk_selection: None,
+            composer_target: None,
             line_count: 120,
             active_line: 10,
             page_lines: DEFAULT_PAGE_LINES,
@@ -3002,7 +3015,7 @@ mod tests {
             active_file: Some("src/ui/nav/main.rs"),
             hunks: &hunks,
             active_hunk: Some(0),
-            hunk_selection: None,
+            composer_target: None,
             line_count: 100,
             active_line: 12,
             page_lines: DEFAULT_PAGE_LINES,
@@ -3331,7 +3344,7 @@ mod tests {
             active_file: Some("src/2.rs"),
             hunks: &SAMPLE_HUNKS,
             active_hunk: Some(0),
-            hunk_selection: None,
+            composer_target: None,
             line_count: 100,
             active_line: 20,
             page_lines: DEFAULT_PAGE_LINES,
@@ -3457,7 +3470,7 @@ mod tests {
             active_file: Some("src/main.rs"),
             hunks: &hunks,
             active_hunk: Some(1),
-            hunk_selection: None,
+            composer_target: None,
             line_count: 100,
             active_line: 20,
             page_lines: DEFAULT_PAGE_LINES,
@@ -3636,7 +3649,7 @@ mod tests {
             active_file: Some("src/main.rs"),
             hunks: &[],
             active_hunk: None,
-            hunk_selection: None,
+            composer_target: None,
             line_count: 200,
             active_line: 1,
             page_lines: 30,
@@ -3747,7 +3760,7 @@ mod tests {
             active_file: Some("src/f2.rs"),
             hunks: &SAMPLE_HUNKS,
             active_hunk: Some(0),
-            hunk_selection: None,
+            composer_target: None,
             line_count: 100,
             active_line: 1,
             page_lines: DEFAULT_PAGE_LINES,

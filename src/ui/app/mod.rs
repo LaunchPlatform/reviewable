@@ -1745,11 +1745,11 @@ impl super::ReviewApp {
         self.take_nav_shortcuts(ctx, &mut cmds);
         if self.internal_page().is_some() {
             // Open the PR editor before paint so it receives the first typed
-            // character. Apply any preceding hunk motions in order.
+            // character. Apply any preceding motions in order.
             if matches!(
                 cmds.last(),
                 Some(Cmd::NavKey(
-                    crate::ui::nav::NavKey::CommentHunk | crate::ui::nav::NavKey::AskHunk
+                    crate::ui::nav::NavKey::Comment | crate::ui::nav::NavKey::Ask
                 ))
             ) {
                 for cmd in cmds {
