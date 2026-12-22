@@ -124,7 +124,7 @@ fn parse_document(
     if !document.fits_preview() {
         return None;
     }
-    document.source = text.to_owned();
+    text.clone_into(&mut document.source);
     Some(document)
 }
 

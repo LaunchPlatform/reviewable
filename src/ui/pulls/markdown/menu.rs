@@ -136,6 +136,7 @@ mod tests {
                 "**Selected words**",
             ),
         ] {
+            frame(vec![Event::PointerMoved(pos)]);
             frame(click(pos, PointerButton::Secondary));
             frame(vec![]);
             let item = position(&frame(vec![]), action);

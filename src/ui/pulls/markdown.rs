@@ -543,7 +543,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let idle = frame(vec![]);
-        assert!(buttons(&idle).is_empty());
+        assert_eq!(buttons(&idle), Vec::<egui::Pos2>::new());
         let code = idle
             .shapes
             .iter()
@@ -782,8 +782,17 @@ mod tests {
         check_toolbar(input);
     }
 
+    fn position(out: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+        out.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    }
+
     fn check_toolbar(source: &str) {
-        use egui::{Event, OutputCommand, PointerButton, Shape};
+        use egui::{Event, OutputCommand, PointerButton};
         let displayed = source.trim_end().replace("\r\n", "\n");
         let doc = Markdown::parse(&format!(
             "```mermaid\n{source}```\n\n```mermaid\ngraph TD\nC[Other] --> D\n```"
@@ -812,14 +821,6 @@ mod tests {
             );
             out.textures_delta.clear();
             out
-        };
-        let position = |out: &egui::FullOutput, label: &str| {
-            out.shapes.iter().find_map(|shape| match &shape.shape {
-                Shape::Text(t) if t.galley.text() == label => {
-                    Some(t.pos + t.galley.rect.center().to_vec2())
-                }
-                _ => None,
-            })
         };
         let icon = |name| crate::ui::kit::phosphor_icon(name).unwrap().0.to_string();
         let click = |out: &egui::FullOutput, name| {

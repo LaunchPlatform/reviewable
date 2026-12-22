@@ -224,7 +224,7 @@ impl Markdown {
                 }
                 Event::FootnoteReference(id) => cell.push(format!("[{id}]"), Style::Marker, None),
                 Event::Start(Tag::FootnoteDefinition(id)) => {
-                    cell.push(format!("[{id}] "), Style::Marker, None)
+                    cell.push(format!("[{id}] "), Style::Marker, None);
                 }
                 Event::Html(text) => html.push_str(&text),
                 Event::End(TagEnd::HtmlBlock) => {

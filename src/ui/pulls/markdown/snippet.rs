@@ -34,10 +34,9 @@ pub(super) fn show(ui: &mut Ui, cell: &Cell) {
                 Shade::current(ui),
             );
             ui.set_min_height(22.);
-            ui.add_sized(
-                egui::vec2(width, 0.),
-                egui::Label::new(job).wrap().halign(Align::Min),
-            );
+            ui.allocate_ui_with_layout(egui::vec2(width, 0.), Layout::top_down(Align::Min), |ui| {
+                ui.add(egui::Label::new(job).wrap());
+            });
         })
         .response;
     frame.container_context_menu(|ui| {
