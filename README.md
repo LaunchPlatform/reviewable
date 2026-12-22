@@ -8,13 +8,17 @@ Makes code review so enjoyable, you'll beg for more.
 
 ## Features
 
-- **Review unfamiliar code safely.** Open a fresh clone without running the project’s code. Local reviews work offline without a GitHub account.
-- **Review a pull request without switching branches.** Compare individual commits or the entire PR while keeping your own work in place.
-- **See changes in context.** Read the full file around a diff, trace calls across files, and find where a symbol is used.
-- **Keep your place in large reviews.** Jump from change to change across files. Explore related code in another tab and return to the exact spot you left.
-- **Collaborate on GitHub.** Check CI results, discuss specific lines, approve changes, or request revisions directly from Reviewable.
-
-## Reviewing a pull request
+- **Secure by default.** You shouldn’t have to trust a project to review it. Opening a fresh clone in Reviewable won’t run its code on your machine.
+- **Call path to here.** A diagram of how the code reached this function, from the names in the tree.
+- **Jump to the call.** Click a path and land on the line that called it.
+- **Zen mode.** Vim-like keys and a nav map. H, J, K, and L move through the changes.
+- **Zen fullscreen.** F fills the screen and keeps the explain column. Tab opens the two panes, and they stay until you switch back.
+- **Back and forward.** Each tab keeps its own history.
+- **Highlight a name.** Hover lights one binding. Pin a color and it stays on that symbol while you scroll.
+- **Minimap.** On a long file the change is a small mark. Click it to jump there.
+- **User Settings.** Choose a theme, adjust interface and code fonts, and show or hide the Zen navigation map. Open Settings from the toolbar or press Ctrl+, (Cmd+, on macOS). Ctrl/Cmd-click or middle-click Settings to open it in a new tab.
+- **GitHub.** [Connect your GitHub account](docs/github.md) and see which repositories you have granted access to. Local review works without signing in.
+- **PRs.** Review GitHub pull requests, commits, changed files, checks and discussion. Use **Prev hunk** and **Next hunk** to cross file boundaries in either PRs or Git.
 
 **PRs** opens by default. Choose **Connect GitHub** in **PRs** and follow the [GitHub App sign-in steps](docs/github.md). If the repository is missing, choose **Manage repository selection**. Reviewable checks the GitHub.com remote (preferring `origin`) against the connected repositories and lists up to 100 open PRs. Select **Git** for local review without signing in.
 
