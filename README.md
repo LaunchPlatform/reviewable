@@ -38,7 +38,9 @@ The badge beside the PR state summarizes submitted reviews. Hover over a dot bes
 
 The PR list shows your pending comment count. Select it to open **Review**. Choose **Comment**, **Approve**, or **Request changes**, add a summary if required, then choose **Submit review** to publish. If GitHub declines a submission, the text stays available to edit and retry.
 
-In Zen, selecting lines leaves the code in focus. Press Tab for **Ask AI**, then Tab for **Review comment**. Press Enter to focus the editor if needed.
+In Zen, press **C** on a hunk to write a review comment or **A** to ask about it. Both focus the editor with all changed lines on the active side selected. For an addition or deletion, Zen switches to the side with the change if needed.
+
+To select a smaller range, press **L** to enter lines, then **V** and move with **J/K**. Selecting lines leaves the code in focus. Press Tab for **Ask AI**, then Tab for **Review comment**. Press Enter to focus the editor if needed.
 
 The diff loads up to 100 threads with up to 100 comments each and displays current line threads. Reviewable fetches every page of pending comments, including outdated ones. Unsent text stays in memory. After a PR merges or closes, you can still comment, reply, edit, delete, and resolve or reopen threads in the full diff when GitHub permits it. Individual commit comparisons and local files remain read-only for line reviews.
 

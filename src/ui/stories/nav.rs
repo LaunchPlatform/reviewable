@@ -158,6 +158,11 @@ struct Fixture {
 }
 
 impl Fixture {
+    fn hunk_selection(&self) -> Option<(FileView, u32, u32)> {
+        let start = STORY_HUNKS.get(self.active_hunk)?.line;
+        Some((self.nav.file_view(), start, start + 3))
+    }
+
     fn new(
         level: NavLevel,
         target_view: TargetView,
@@ -279,6 +284,7 @@ impl Fixture {
             active_file: self.files.get(self.active_file).map(|f| f.path),
             hunks: &STORY_HUNKS,
             active_hunk: Some(self.active_hunk),
+            hunk_selection: self.hunk_selection(),
             line_count: 140,
             active_line: self.active_line,
             page_lines: DEFAULT_PAGE_LINES,
@@ -350,7 +356,7 @@ impl StoryState for Fixture {
             self.nav.reveal_at(now);
             self.initialized = true;
         }
-        ui.label("Press H / J / K / L / gg / G / Ctrl+B / Ctrl+F / Ctrl+U / Ctrl+D / Tab / V / Enter / Esc or click buttons below.");
+        ui.label("Press H / J / K / L / gg / G / Ctrl+B / Ctrl+F / Ctrl+U / Ctrl+D / Tab / V / Enter / Esc or click buttons below. On hunks, C comments and A asks about the change.");
         ui.horizontal_wrapped(|ui| {
             for key in [
                 NavKey::H,
@@ -366,6 +372,8 @@ impl StoryState for Fixture {
                 NavKey::ShiftTab,
                 NavKey::Tab,
                 NavKey::V,
+                NavKey::CommentHunk,
+                NavKey::AskHunk,
                 NavKey::Enter,
                 NavKey::Escape,
             ] {
@@ -411,6 +419,7 @@ impl StoryState for Fixture {
             active_file: self.files.get(self.active_file).map(|f| f.path),
             hunks: &STORY_HUNKS,
             active_hunk: Some(self.active_hunk),
+            hunk_selection: self.hunk_selection(),
             line_count: 140,
             active_line: self.active_line,
             page_lines: DEFAULT_PAGE_LINES,
@@ -465,6 +474,10 @@ fn read_story_input(ctx: &egui::Context) -> Option<StoryNavInput> {
             } else {
                 NavKey::Tab
             }))
+        } else if input.modifiers.is_none() && input.key_pressed(egui::Key::C) {
+            Some(StoryNavInput::Key(NavKey::CommentHunk))
+        } else if input.modifiers.is_none() && input.key_pressed(egui::Key::A) {
+            Some(StoryNavInput::Key(NavKey::AskHunk))
         } else if input.key_pressed(egui::Key::V) {
             Some(StoryNavInput::Key(NavKey::V))
         } else if input.key_pressed(egui::Key::G) {

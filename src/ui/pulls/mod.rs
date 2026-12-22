@@ -2818,6 +2818,20 @@ mod tests {
     }
 
     #[test]
+    fn zen_hunk_actions_compose_on_the_selected_pull_hunk() {
+        let mut state = State::sample();
+        state.select_file(0);
+        state.hunk = Some(1);
+        state.zen(NavKey::AskHunk);
+        let viewer = state.viewer.borrow();
+        assert_eq!(viewer.nav.visual_line_range(), Some((3, 3)));
+        assert_eq!(
+            viewer.compose_selection,
+            Some(crate::shell::ComposerMode::Ask)
+        );
+    }
+
+    #[test]
     fn zen_diff_pages_and_drills_into_lines_on_a_pull() {
         use crate::ui::nav::NavLevel;
         let mut state = State::sample();
