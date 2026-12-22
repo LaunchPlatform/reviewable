@@ -59,8 +59,13 @@ impl StoryState for Colors {
                 "Diff",
                 &[
                     ("Added row", add),
+                    ("Added span", text_view::edit_color(LineKind::Added, shade)),
                     ("Added text", added),
                     ("Deleted row", del),
+                    (
+                        "Deleted span",
+                        text_view::edit_color(LineKind::Removed, shade),
+                    ),
                     ("Deleted text", deleted),
                     ("Hunk", hunk),
                     ("Hunk text", header),

@@ -298,6 +298,9 @@ fn paint_span_visuals(
     if bg != egui::Color32::TRANSPARENT {
         painter.rect_filled(ctx.span_rect, 0.0, bg);
     }
+    if let (Some(edits), Some(kind), Some(no)) = (env.edits, span.kind, span.no) {
+        paint_edits(painter, galley, ctx.text_pos, edits, kind, no, shade);
+    }
     if env.nav_hunk.is_none()
         && let LineHighlight::Active { pulse } = span_line_highlight(ctx, span, env)
     {
@@ -1465,6 +1468,42 @@ pub(super) fn token_rect(
         .into_iter()
         .next()
         .unwrap_or(egui::Rect::from_min_size(origin, egui::Vec2::ZERO))
+}
+
+pub(super) fn paint_edits(
+    painter: &egui::Painter,
+    galley: &egui::Galley,
+    origin: egui::Pos2,
+    edits: &crate::diff::Intraline,
+    kind: LineKind,
+    line: u32,
+    shade: crate::ui::appearance::Shade,
+) {
+    for range in edits.ranges(kind, line) {
+        paint_token_wash(
+            painter,
+            galley,
+            origin,
+            range.start,
+            range.end,
+            edit_color(kind, shade),
+            None,
+        );
+    }
+}
+
+pub(in crate::ui) fn edit_color(
+    kind: LineKind,
+    shade: crate::ui::appearance::Shade,
+) -> egui::Color32 {
+    use crate::ui::appearance::Shade;
+    match (kind, shade) {
+        (LineKind::Added, Shade::Light) => egui::Color32::from_rgb(169, 233, 183),
+        (LineKind::Removed, Shade::Light) => egui::Color32::from_rgb(255, 191, 187),
+        (LineKind::Added, Shade::Dark) => egui::Color32::from_rgb(28, 106, 64),
+        (LineKind::Removed, Shade::Dark) => egui::Color32::from_rgb(141, 49, 58),
+        _ => egui::Color32::TRANSPARENT,
+    }
 }
 
 pub(in crate::ui) fn line_colors(

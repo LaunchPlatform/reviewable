@@ -2244,6 +2244,7 @@ fn paint_marked_row(
     let mut open_deletion = None;
     let mut deletion_popup = None;
     let mut env = super::PaintEnv {
+        edits: None,
         code: &mut code,
         pointer: super::pointer::pointer_frame(ui.ctx()),
         line: None,
@@ -2743,6 +2744,7 @@ fn with_paint_env(ui: &mut egui::Ui, paint: impl FnOnce(&mut egui::Ui, &mut supe
     let mut open_deletion = None;
     let mut deletion_popup = None;
     let mut env = super::PaintEnv {
+        edits: None,
         code: &mut code,
         pointer: super::pointer::pointer_frame(ui.ctx()),
         line: None,
@@ -3976,7 +3978,7 @@ fn deletion_frame_keeps_a_narrow_gutter_aligned_and_skips_offscreen_lines() {
                     &mark,
                     0,
                     "lib.rs",
-                    None,
+                    Default::default(),
                     &mut super::CodeState::default(),
                 );
             },

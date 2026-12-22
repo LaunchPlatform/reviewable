@@ -3,6 +3,9 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+mod intraline;
+pub(crate) use intraline::Intraline;
+
 const CANCEL_STRIDE: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -264,6 +267,7 @@ pub(crate) struct RevisionText {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParsedDiff {
+    pub(crate) intraline: Intraline,
     pub(crate) sources: Option<RevisionText>,
     pub(crate) lines: Vec<DiffLine>,
     pub(crate) rows: Vec<SplitRow>,
@@ -391,6 +395,7 @@ pub(crate) fn parse_unified(diff: &str) -> ParsedDiff {
     flush(&mut pending_del, &mut pending_add, &mut rows);
 
     ParsedDiff {
+        intraline: Intraline::new(&rows),
         sources: None,
         lines,
         rows,

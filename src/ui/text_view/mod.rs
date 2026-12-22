@@ -72,9 +72,9 @@ pub(super) use pointer::jump_modifiers;
 #[cfg(test)]
 pub(super) use pointer::pointer_wants_jump;
 pub(in crate::ui) use row::code_job;
-#[cfg(feature = "storybook")]
-pub(in crate::ui) use row::line_colors;
 pub(in crate::ui) use row::token_color;
+#[cfg(feature = "storybook")]
+pub(in crate::ui) use row::{edit_color, line_colors};
 #[cfg(test)]
 pub(super) use selection::range_text;
 #[cfg(test)]
@@ -138,6 +138,7 @@ fn source_rows_in_view(layout: &super::viewer::ViewerLayout, scroll_y: f32, heig
 }
 
 pub(super) struct PaintEnv<'a> {
+    edits: Option<&'a crate::diff::Intraline>,
     code: &'a mut CodeState,
     pointer: PointerFrame,
     line: Option<u32>,
@@ -543,6 +544,10 @@ fn paint_document(
     let (active_hunk_line, hunk_flash) = code.prepare_minimap(ui, center, highlights, paint_mode);
     let scroll = view.scroll.or_else(|| code.layout_land(center, paint_mode));
     let mut env = PaintEnv {
+        edits: match center {
+            Center::Diff { parsed, .. } => Some(&parsed.intraline),
+            _ => None,
+        },
         nav_hunk,
         code,
         pointer: pointer_frame(ui.ctx()),
@@ -1298,8 +1303,18 @@ fn show_open_deletion_popup(
         .iter()
         .find(|mark| mark.index == index)?;
     let mark = model.marks.get(index)?;
-    let (rect, deleted) =
-        show_deletion_frame(ui, &anchor, mark, env.tab_id, path, old_side, env.code);
+    let (rect, deleted) = show_deletion_frame(
+        ui,
+        &anchor,
+        mark,
+        env.tab_id,
+        path,
+        deletions::DeletedHighlights {
+            old_side,
+            edits: env.edits,
+        },
+        env.code,
+    );
     if let Some((start, end)) = env.code.asked_deleted.take() {
         super::context::deleted(ui.ctx(), start, end);
         *env.open_deletion = None;
