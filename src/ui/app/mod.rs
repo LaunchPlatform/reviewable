@@ -1206,7 +1206,7 @@ impl super::ReviewApp {
         let reviewing_file = matches!(
             self.tabs.active().view.kind,
             crate::shell::ViewKind::PullDiff(n) if self.pulls.number() == Some(n)
-        ) && self.pulls.review_document().is_some();
+        ) && self.pulls.has_review_context();
         if reviewing_file && self.pulls.take_context_request() {
             self.context_ui.open = true;
         }
