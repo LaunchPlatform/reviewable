@@ -3191,7 +3191,7 @@ mod tests {
                 .expect("merged diff review header");
             frame(vec![egui::Event::PointerMoved(header)]);
             frame(vec![]).iter().any(
-                |shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == "Reply"),
+                |shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == crate::ui::kit::phosphor_icon("arrow-bend-up-left").unwrap().0.to_string()),
             )
         };
         assert!(reply_visible(&state));

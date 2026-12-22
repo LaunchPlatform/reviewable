@@ -21,16 +21,6 @@ pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
             group: GROUP,
-            name: "Ask AI",
-            make: || Box::new(Example::new(Format::Input(Intent::Ask))),
-        },
-        Story {
-            group: GROUP,
-            name: "Review comment",
-            make: || Box::new(Example::new(Format::Input(Intent::Comment))),
-        },
-        Story {
-            group: GROUP,
             name: "Agent and review",
             make: || Box::new(Example::new(Format::Combined)),
         },
@@ -119,14 +109,7 @@ pub(super) fn stories() -> Vec<Story> {
     ]
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Intent {
-    Ask,
-    Comment,
-}
-
 enum Format {
-    Input(Intent),
     Diff(&'static [Target]),
     Walkthrough,
     Brief,
@@ -278,24 +261,8 @@ impl Example {
 
     fn new(format: Format) -> Self {
         Self {
-            // Match the focused editor after releasing a gutter range.
-            focus_input: matches!(format, Format::Input(Intent::Comment)),
-            input: if let Format::Input(intent) = format {
-                let mut draft = crate::shell::ReviewDraft::from_lines(
-                    "src/cache.rs",
-                    42,
-                    REVIEW.line.into(),
-                    1,
-                    crate::shell::LineOrigin::Review,
-                );
-                draft.delivery = crate::shell::Delivery::Ready;
-                if intent == Intent::Ask {
-                    draft.mode = crate::shell::ComposerMode::Ask;
-                }
-                Some(draft)
-            } else {
-                None
-            },
+            focus_input: false,
+            input: None,
             format,
             view: View::default(),
             diagrams: diagrams::Views::default(),
@@ -346,29 +313,7 @@ impl StoryState for Example {
                 ui.style_mut()
                     .text_styles
                     .insert(egui::TextStyle::Body, FontId::proportional(14.));
-                ui.horizontal_wrapped(|ui| {
-                    ui.monospace("src/cache.rs");
-                    ui.separator();
-                    if ui
-                        .selectable_value(
-                            &mut self.view.split,
-                            false,
-                            DiffMode::Unified.button_label(ui),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        self.view.highlighted = None;
-                    }
-                    ui.selectable_value(
-                        &mut self.view.split,
-                        true,
-                        DiffMode::Split.button_label(ui),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    ui.label("Local preview");
-                });
-                ui.separator();
+                self.toolbar(ui);
                 let upstream = matches!(self.format, Format::Upstream);
                 if upstream {
                     self.review.toolbar(ui, &mut self.view);
@@ -438,6 +383,43 @@ impl StoryState for Example {
 }
 
 impl Example {
+    fn toolbar(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.monospace("src/cache.rs");
+            ui.separator();
+            if ui
+                .selectable_value(
+                    &mut self.view.split,
+                    false,
+                    DiffMode::Unified.button_label(ui),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                self.view.highlighted = None;
+            }
+            ui.selectable_value(&mut self.view.split, true, DiffMode::Split.button_label(ui))
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.label("Local preview");
+            if matches!(self.format, Format::Combined)
+                && self.input.is_none()
+                && ui.button("New annotation").clicked()
+            {
+                let mut draft = crate::shell::ReviewDraft::from_lines(
+                    "src/cache.rs",
+                    42,
+                    REVIEW.line.into(),
+                    1,
+                    crate::shell::LineOrigin::Review,
+                );
+                draft.delivery = crate::shell::Delivery::Ready;
+                self.input = Some(draft);
+                self.focus_input = true;
+            }
+        });
+        ui.separator();
+    }
+
     fn split_row(&mut self, ui: &mut Ui, number: u8, code: &str, jump: Option<Target>) {
         split_code_line(ui, number, code, |col, row, target| {
             if matches!(self.format, Format::Upstream) {
@@ -527,10 +509,6 @@ fn code_line(ui: &mut Ui, number: u8, code: &str, highlight: Option<Color32>) ->
 
 impl Example {
     fn annotation(&mut self, ui: &mut Ui, target: Target, start: u8) {
-        if !matches!(self.format, Format::Input(_)) {
-            self.existing_annotation(ui, target, start);
-            return;
-        }
         if let Some(draft) = &mut self.input {
             let action = annotation(ui, |ui| {
                 crate::ui::review::composer(
@@ -546,9 +524,6 @@ impl Example {
                 self.input = None;
             }
         }
-    }
-
-    fn existing_annotation(&mut self, ui: &mut Ui, target: Target, start: u8) {
         let conversation = self.conversations.entry(target).or_default();
         if conversation.dismissed {
             return;
@@ -612,11 +587,11 @@ impl Conversation {
             model(ui);
             thread::header_tools(ui, |ui| {
                 let label = if self.mode == Mode::Editing {
-                    "Close reply"
+                    thread::ReplyButton::Close
                 } else if self.draft.is_empty() {
-                    "Reply"
+                    thread::ReplyButton::Reply
                 } else {
-                    "Resume draft"
+                    thread::ReplyButton::Resume
                 };
                 let (button, activated) = crate::ui::context::widgets::agent_buttons(
                     ui,
@@ -702,7 +677,7 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
                 "The caller gets the original tree. The cache keeps the clone for later requests.",
             );
         }
-        Format::Input(_) | Format::Upstream => {}
+        Format::Upstream => {}
         Format::Brief | Format::Combined | Format::Diff(_) => {
             ui.colored_label(ui.visuals().strong_text_color(), "Cloning gives the caller its own tree while keeping the cached tree available for the next lookup.");
         }
@@ -737,9 +712,12 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
 mod tests {
     use super::{Example, Format, MODELS, REVIEW};
 
+    pub(super) fn icon(name: &str) -> String {
+        crate::ui::kit::phosphor_icon(name).unwrap().0.to_string()
+    }
+
     pub(super) fn click(story: &mut impl super::StoryState, text: &str) {
-        let discard = text == super::kit::phosphor_icon("trash").unwrap().0.to_string();
-        click_after_hover(story, if discard { "Ask AI" } else { text }, text);
+        click_after_hover(story, text, text);
     }
 
     pub(super) fn click_after_hover(story: &mut impl super::StoryState, hover: &str, text: &str) {
@@ -844,12 +822,12 @@ mod tests {
     #[test]
     fn reply_is_opt_in_and_close_keeps_the_draft() {
         let mut story = Example::new(Format::Brief);
-        click_after_hover(&mut story, MODELS[0], "Reply");
+        click_after_hover(&mut story, MODELS[0], &icon("arrow-bend-up-left"));
         let chat = story.conversations.get_mut(&REVIEW).unwrap();
         assert_eq!(chat.mode, super::Mode::Editing);
         chat.draft = "What changes?".into();
-        click_after_hover(&mut story, MODELS[0], "Close reply");
-        click_after_hover(&mut story, MODELS[0], "Resume draft");
+        click_after_hover(&mut story, MODELS[0], &icon("x-circle"));
+        click_after_hover(&mut story, MODELS[0], &icon("arrow-bend-up-left"));
         assert_eq!(story.conversations[&REVIEW].draft, "What changes?");
     }
 

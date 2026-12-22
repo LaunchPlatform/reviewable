@@ -76,6 +76,7 @@ struct Thread {
     body: &'static str,
     replies: &'static [(Author, &'static str)],
     draft: Option<String>,
+    paused: String,
     collapsed: bool,
     resolved: bool,
 }
@@ -89,6 +90,7 @@ impl Thread {
             body,
             replies: &[],
             draft: None,
+            paused: String::new(),
             collapsed: false,
             resolved: false,
         }
@@ -115,12 +117,14 @@ impl Thread {
                 self.author.identity(ui);
             }
             Part::Reply(actions) => {
-                if !self.resolved
-                    && self.draft.is_none()
-                    && actions.show(ui, |ui| ui.button("Reply")).clicked()
-                {
-                    self.draft = Some(String::new());
-                    focus_reply = true;
+                let button = thread::ReplyButton::for_thread(self.draft.as_deref(), &self.paused);
+                if !self.resolved && button.show(ui, actions).clicked() {
+                    if let Some(text) = self.draft.take() {
+                        self.paused = text;
+                    } else {
+                        self.draft = Some(std::mem::take(&mut self.paused));
+                        focus_reply = true;
+                    }
                 }
             }
             Part::Details(actions) => {
@@ -504,17 +508,18 @@ impl Review {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Example, Format, Side, Target, tests::click};
+    use super::super::{
+        Example, Format, Side, Target,
+        tests::{click, click_after_hover, icon},
+    };
     use super::{ORIGINAL, REVIEW, Status};
 
     #[test]
     fn switching_initial_input_keeps_drafts_separate() {
-        use super::super::Intent;
-        let trash = crate::ui::kit::phosphor_icon("trash")
-            .unwrap()
-            .0
-            .to_string();
-        let mut story = Example::new(Format::Input(Intent::Ask));
+        let close = |story: &mut Example| click_after_hover(story, "Ask AI", &icon("x"));
+        let mut story = Example::new(Format::Combined);
+        click(&mut story, "New annotation");
+        click(&mut story, "Ask AI");
         story.input.as_mut().unwrap().question = "Why clone?".into();
         click(&mut story, "Review comment");
         let draft = story.input.as_mut().unwrap();
@@ -526,14 +531,15 @@ mod tests {
         assert_eq!(draft.mode, crate::shell::ComposerMode::Ask);
         assert_eq!(draft.body, "Document the cost.");
         assert_eq!(draft.question, "Why clone?");
-        click(&mut story, &trash);
+        close(&mut story);
         click(&mut story, "Keep editing");
         assert_eq!(story.input.as_ref().unwrap().question, "Why clone?");
-        click(&mut story, &trash);
+        close(&mut story);
         click(&mut story, "Discard changes");
         assert!(story.input.is_none());
-        let mut blank = Example::new(Format::Input(Intent::Comment));
-        click(&mut blank, &trash);
+        let mut blank = Example::new(Format::Combined);
+        click(&mut blank, "New annotation");
+        close(&mut blank);
         assert!(blank.input.is_none());
     }
 
@@ -596,7 +602,7 @@ mod tests {
             .push_str("Document the ID.");
         click(&mut example, "Add to review");
         assert_eq!(example.review.pending(), 1);
-        super::super::tests::click_after_hover(&mut example, "@hubot", "Reply");
+        click_after_hover(&mut example, "@hubot", &icon("arrow-bend-up-left"));
         let root = example
             .review
             .threads
@@ -604,10 +610,20 @@ mod tests {
             .find(|t| t.target == ORIGINAL)
             .unwrap();
         root.draft.as_mut().unwrap().push_str("Good point.");
+        click_after_hover(&mut example, "@hubot", &icon("x-circle"));
+        assert!(
+            example
+                .review
+                .threads
+                .iter()
+                .all(|thread| thread.draft.is_none())
+        );
+        click_after_hover(&mut example, "@hubot", &icon("arrow-bend-up-left"));
         click(&mut example, "Add to review");
         assert_eq!(example.review.pending(), 2);
+        assert_eq!(example.review.posts[1].body, "Good point.");
         assert_eq!(example.review.posts[1].target, ORIGINAL);
-        super::super::tests::click_after_hover(&mut example, "@hubot", "Deleted line 42");
+        click_after_hover(&mut example, "@hubot", "Deleted line 42");
         assert_eq!(example.view.highlighted, Some(ORIGINAL));
         click(&mut example, "Unified");
         example.review.drafts.insert(line, "Unfinished".into());

@@ -456,13 +456,13 @@ fn annotation_dismiss_tracks_the_card_edge_across_reply_states() {
         (key, s.focus.take().unwrap())
     });
     let dismiss = crate::ui::kit::phosphor_icon("x").unwrap().0.to_string();
-    for (key, width, collapsed, editing, draft, label) in [
-        (thread, 1400., false, false, "", "Reply"),
-        (thread, 800., true, false, "", "Reply"),
-        (thread, 640., false, true, "draft", "Close reply"),
-        (thread, 420., false, false, "draft", "Resume draft"),
-        (thread, 280., false, true, "", "Close reply"),
-        (whole_file, 600., false, true, "question", "Close draft"),
+    for (key, width, collapsed, editing, draft, icon) in [
+        (thread, 1400., false, false, "", "arrow-bend-up-left"),
+        (thread, 800., true, false, "", "arrow-bend-up-left"),
+        (thread, 640., false, true, "draft", "x-circle"),
+        (thread, 420., false, false, "draft", "arrow-bend-up-left"),
+        (thread, 280., false, true, "", "x-circle"),
+        (whole_file, 600., false, true, "question", "x-circle"),
     ] {
         super::with(&ctx, |s| {
             let note = s.book.notes.iter_mut().find(|n| n.key == key).unwrap();
@@ -500,7 +500,7 @@ fn annotation_dismiss_tracks_the_card_edge_across_reply_states() {
             "caret-down"
         };
         let toggle = bounds(&crate::ui::kit::phosphor_icon(caret).unwrap().0.to_string());
-        let reply = bounds(label);
+        let reply = bounds(&crate::ui::kit::phosphor_icon(icon).unwrap().0.to_string());
         let close = bounds(&dismiss);
         assert!(
             reply.right() < toggle.left()
@@ -537,8 +537,13 @@ fn tab_focuses_reply_before_the_other_annotation_actions() {
             |ui| {
                 let actions = crate::ui::review::thread::HoverActions::for_card(ui);
                 ui.horizontal_wrapped(|ui| {
-                    reply =
-                        super::widgets::agent_actions(ui, actions, &mut false, &mut false, "Reply");
+                    reply = super::widgets::agent_actions(
+                        ui,
+                        actions,
+                        &mut false,
+                        &mut false,
+                        crate::ui::review::thread::ReplyButton::Reply,
+                    );
                 });
             },
         )

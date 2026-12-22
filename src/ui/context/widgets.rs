@@ -2,7 +2,7 @@ use crate::ui::{
     DiffMode,
     context::panel::ContextEvent,
     kit,
-    review::thread::{HoverActions, accent, collapse_button, green, icon_label},
+    review::thread::{HoverActions, ReplyButton, accent, collapse_button, green, icon_label},
 };
 use egui::{Align, Frame, Layout, RichText, ScrollArea, Stroke, Ui, vec2};
 #[derive(Clone, Copy, PartialEq, Debug, serde::Deserialize, serde::Serialize, Default)]
@@ -333,7 +333,7 @@ pub(in crate::ui) fn agent_actions(
     actions: HoverActions,
     collapsed: &mut bool,
     dismissed: &mut bool,
-    label: &str,
+    label: ReplyButton,
 ) -> bool {
     agent_buttons(ui, actions, collapsed, dismissed, label).1
 }
@@ -343,10 +343,10 @@ pub(in crate::ui) fn agent_buttons(
     actions: HoverActions,
     collapsed: &mut bool,
     dismissed: &mut bool,
-    label: &str,
+    label: ReplyButton,
 ) -> (egui::Response, bool) {
     let buttons = |ui: &mut Ui, collapsed: &mut bool| {
-        let reply = actions.show(ui, |ui| ui.button(label));
+        let reply = label.show(ui, actions);
         actions.show(ui, |ui| collapse_button(ui, collapsed));
         (reply, actions.dismiss(ui))
     };

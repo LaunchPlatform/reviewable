@@ -228,16 +228,23 @@ fn replies(
 fn reply_button(
     ui: &mut Ui,
     actions: thread::HoverActions,
-    index: usize,
     state: &ReviewUi<'_>,
+    index: usize,
+    button: thread::ReplyButton,
 ) -> bool {
-    let busy = state
-        .draft
-        .as_ref()
-        .is_some_and(|d| d.has_text() && d.delivery != super::Delivery::Sending)
-        || state.threads.writes.busy.contains(&index);
-    actions
-        .show(ui, |ui| ui.add_enabled(!busy, egui::Button::new("Reply")))
+    let busy = state.threads.writes.busy.contains(&index)
+        || state.draft.as_ref().is_some_and(|d| {
+            if matches!(button, thread::ReplyButton::Close) {
+                matches!(
+                    d.delivery,
+                    super::Delivery::Sending | super::Delivery::Queue | super::Delivery::Publish
+                )
+            } else {
+                d.has_text() && d.delivery != super::Delivery::Sending
+            }
+        });
+    ui.add_enabled_ui(!busy, |ui| button.show(ui, actions))
+        .inner
         .on_disabled_hover_text("Finish or discard your draft first")
         .clicked()
 }
@@ -271,7 +278,23 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) -> Reply
                 .iter()
                 .any(|r| r.reply_to == Some(index) && r.path == c.path),
     };
-    let mut start_reply = false;
+
+    // GitHub thread IDs survive a refresh. Local comments only have a session index.
+    let key = if c.thread_id.is_empty() {
+        egui::Id::unique((index, &c.address, &c.author, &c.body))
+    } else {
+        egui::Id::unique(&c.thread_id)
+    };
+    let reply = state.draft.as_ref().filter(|d| d.reply_to == Some(index));
+    let button = thread::ReplyButton::for_thread(
+        reply.map(|d| d.body.as_str()),
+        state
+            .threads
+            .paused_replies
+            .get(&key)
+            .map_or("", String::as_str),
+    );
+    let mut toggle_reply = false;
     let was_editing = state.threads.editors.contains_key(&index);
     let mut transition = ReplyTransition::Stable;
     let response = thread::show(ui, &mut controls, |ui, part| match part {
@@ -281,21 +304,31 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) -> Reply
         }
         thread::Part::Details(actions) => root_tools(ui, actions, index, c, state),
         thread::Part::Reply(actions) => {
-            if show_reply_controls(index, c, state)
-                && state
-                    .draft
-                    .as_ref()
-                    .is_none_or(|d| d.reply_to != Some(index))
-            {
-                start_reply = reply_button(ui, actions, index, state);
+            if show_reply_controls(index, c, state) {
+                toggle_reply = reply_button(ui, actions, state, index, button);
             }
         }
         thread::Part::Body => body(ui, index, c, state),
         thread::Part::Replies => transition = replies(ui, index, c, state),
     });
     // Mount the editor after the header click so it cannot lose focus to that click.
-    if start_reply {
+    if toggle_reply && matches!(button, thread::ReplyButton::Close) {
+        if let Some(draft) = state.draft.take().filter(ReviewDraft::has_text) {
+            state.threads.paused_replies.insert(key, draft.body);
+        }
+        *state.draft_focus = false;
+        *state.draft_scroll = false;
+        if let Some(id) = state.edit_id.take() {
+            ui.memory_mut(|m| m.surrender_focus(id));
+        }
+        ui.ctx().request_repaint();
+    } else if toggle_reply {
         let mut reply = ReviewDraft::reply(index, c);
+        reply.body = state
+            .threads
+            .paused_replies
+            .remove(&key)
+            .unwrap_or_default();
         reply.delivery = super::Delivery::Ready;
         state.threads.writes.park_sending(state.draft);
         *state.draft = Some(reply);

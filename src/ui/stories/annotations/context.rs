@@ -441,7 +441,11 @@ mod tests {
     fn switching_diff_modes_preserves_the_inline_draft() {
         use super::super::tests::click;
         let mut preview = Preview::new(Tab::References);
-        super::super::tests::click_after_hover(&mut preview, super::MODELS[0], "Close reply");
+        super::super::tests::click_after_hover(
+            &mut preview,
+            super::MODELS[0],
+            &super::super::tests::icon("x-circle"),
+        );
         click(&mut preview, "Split");
         assert!(preview.view.split);
         click(&mut preview, "Ask AI");

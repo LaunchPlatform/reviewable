@@ -175,6 +175,36 @@ impl Collapsed {
 }
 
 #[derive(Clone, Copy)]
+pub(in crate::ui) enum ReplyButton {
+    Reply,
+    Resume,
+    Close,
+    CloseDraft,
+}
+
+impl ReplyButton {
+    pub(in crate::ui) fn for_thread(open: Option<&str>, paused: &str) -> Self {
+        if open.is_some() {
+            Self::Close
+        } else if !paused.is_empty() {
+            Self::Resume
+        } else {
+            Self::Reply
+        }
+    }
+
+    pub(in crate::ui) fn show(self, ui: &mut Ui, actions: HoverActions) -> egui::Response {
+        let (icon, tip) = match self {
+            Self::Reply => ("arrow-bend-up-left", "Reply"),
+            Self::Resume => ("arrow-bend-up-left", "Resume draft"),
+            Self::Close => ("x-circle", "Close reply"),
+            Self::CloseDraft => ("x-circle", "Close draft"),
+        };
+        actions.show(ui, |ui| kit::icon_button(ui, icon, tip))
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(in crate::ui) struct HoverActions(f32);
 
 impl HoverActions {
@@ -200,8 +230,7 @@ impl HoverActions {
     }
 
     pub(in crate::ui) fn discard(self, ui: &mut Ui, tip: &str) -> bool {
-        self.show(ui, |ui| kit::icon_button(ui, "trash", tip))
-            .clicked()
+        self.show(ui, |ui| kit::icon_button(ui, "x", tip)).clicked()
     }
 
     pub(in crate::ui) fn dismiss(self, ui: &mut Ui) -> bool {
@@ -310,13 +339,18 @@ pub(in crate::ui) fn show(
                 .unwrap_or_default(),
         );
         let actions = HoverActions::for_rect(ui, rect);
+        // Keep the reply toggle reachable while hovering the editor or nested replies.
+        let reply_actions = HoverActions(ui.ctx().animate_bool(
+            ui.scope_id().with("reply-actions"),
+            ui.rect_contains_pointer(ui.response().rect),
+        ));
         ui.horizontal_wrapped(|ui| {
             ui.set_row_height(24.);
             content(ui, Part::Header);
             header_tools(ui, |ui| {
                 actions.show(ui, |ui| collapse_button(ui, &mut controls.collapsed));
                 if !controls.collapsed {
-                    content(ui, Part::Reply(actions));
+                    content(ui, Part::Reply(reply_actions));
                 }
                 toggle = actions.show(ui, |ui| controls.resolve_button(ui));
                 content(ui, Part::Details(actions));

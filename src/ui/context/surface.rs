@@ -503,13 +503,13 @@ fn note_header(
         }
         thread::header_tools(ui, |ui| {
             let label = if n.editing && turns.is_empty() {
-                "Close draft"
+                thread::ReplyButton::CloseDraft
             } else if n.editing {
-                "Close reply"
+                thread::ReplyButton::Close
             } else if n.input.draft.is_empty() {
-                "Reply"
+                thread::ReplyButton::Reply
             } else {
-                "Resume draft"
+                thread::ReplyButton::Resume
             };
             if widgets::agent_actions(ui, actions, &mut n.collapsed, &mut n.dismissed, label) {
                 n.editing = !n.editing;
