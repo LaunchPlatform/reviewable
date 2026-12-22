@@ -3,7 +3,7 @@ use super::{Story, StoryState};
 use crate::ui::pulls::{self, Event, State, Tab};
 use crate::ui::sidebar::SidebarEvent;
 
-fn list_story(name: &'static str, make: fn() -> Box<dyn StoryState>) -> Story {
+fn pull_story(name: &'static str, make: fn() -> Box<dyn StoryState>) -> Story {
     Story {
         group: "Pull requests",
         name,
@@ -18,13 +18,13 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Connect GitHub",
             make: || Box::new(Fixture(State::signed_out(), Layout::Workspace)),
         },
-        list_story("Search open PRs", || {
+        pull_story("Search open PRs", || {
             Box::new(Fixture(State::list_sample(), Layout::List))
         }),
-        list_story("Merging in the background", || {
+        pull_story("Merging in the background", || {
             Box::new(Fixture(State::merge_list_sample(), Layout::List))
         }),
-        list_story("Refreshing open PRs", || {
+        pull_story("Refreshing open PRs", || {
             Box::new(Fixture(State::refreshing_sample(), Layout::List))
         }),
         Story {
@@ -97,16 +97,10 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Author approval",
             make: || Box::new(Fixture(State::pending_sample(), Layout::Page)),
         },
-        Story {
-            group: "Pull requests",
-            name: "Changed file diff",
-            make: changed_file_fixture,
-        },
-        Story {
-            group: "Pull requests",
-            name: "Navigating while sending",
-            make: || Box::new(Fixture(State::sending_sample(), Layout::Workspace)),
-        },
+        pull_story("Changed file diff", changed_file_fixture),
+        pull_story("Navigating while sending", || {
+            Box::new(Fixture(State::sending_sample(), Layout::Workspace))
+        }),
         Story {
             group: "Pull requests",
             name: "Pull request page",
