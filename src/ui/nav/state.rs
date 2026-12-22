@@ -468,6 +468,7 @@ pub(in crate::ui) struct NavMapModel<'a> {
     pub(in crate::ui) view_stack: Option<ViewStack>,
     pub(in crate::ui) child: Option<NavNodeLabel>,
     pub(in crate::ui) overflow: MapOverflow,
+    pub(in crate::ui) show_composer_hints: bool,
     pub(in crate::ui) extra_hint: Option<(NavKey, String)>,
     pub(in crate::ui) visual_banner: Option<String>,
     pub(in crate::ui) notice: Option<&'a str>,
@@ -887,14 +888,7 @@ impl NavState {
             NavKey::ShiftTab => self.cycle_view(ViewStep::Prev, ctx, now),
             NavKey::V => self.toggle_visual(ctx),
             NavKey::Comment | NavKey::Ask => {
-                if self.crossed_to_pending_file(ctx) {
-                    return None;
-                }
-                let (view, start, end) = ctx.composer_target?;
-                // Switching to an empty split pane can leave the previous cursor unmapped.
-                if self.level != NavLevel::Hunk && end > ctx.line_count {
-                    return None;
-                }
+                let (view, start, end) = self.composer_target(ctx)?;
                 // Keep the anchor and head of a backwards selection intact.
                 if self.visual_anchor.is_none() {
                     self.file_view = view;
@@ -1033,6 +1027,7 @@ impl NavState {
                     EdgeOverflow::Exact
                 },
             },
+            show_composer_hints: self.composer_target(ctx).is_some(),
             extra_hint,
             visual_banner,
             notice,
@@ -2243,6 +2238,15 @@ impl NavState {
                 true,
             )
         }
+    }
+
+    fn composer_target(&self, ctx: &NavContext<'_>) -> Option<(FileView, u32, u32)> {
+        if self.crossed_to_pending_file(ctx) {
+            return None;
+        }
+        // Switching to an empty split pane can leave the previous cursor unmapped.
+        ctx.composer_target
+            .filter(|&(_, _, end)| self.level == NavLevel::Hunk || end <= ctx.line_count)
     }
 
     fn extra_hint(&self, ctx: &NavContext<'_>) -> Option<(NavKey, String)> {

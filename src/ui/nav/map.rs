@@ -358,6 +358,19 @@ fn paint_outside_k_j_keys(
         AxisAvailability::Available
     };
     let j_center = egui::pos2(cx, layout.animated_center.bottom() + 18.0);
+    if model.show_composer_hints && !ui.ctx().egui_wants_keyboard_input() {
+        // Share the existing J row so selection banners never move the wheel.
+        for (offset, key, label) in [
+            (-88., NavKey::Comment, "Comment"),
+            (88., NavKey::Ask, "Ask AI"),
+        ] {
+            let rect = egui::Rect::from_center_size(
+                j_center + egui::vec2(offset, 0.),
+                egui::vec2(102., 24.),
+            );
+            paint_extra_hint_chip(ui, rect, key, label, model.key_flash, &key_palette, events);
+        }
+    }
     if paint_floating_axis_key(
         ui,
         j_center,
@@ -1917,6 +1930,78 @@ mod tests {
     use crate::ui::nav::NavContext;
     use crate::ui::nav::NavKey;
     use crate::ui::nav::NavState;
+
+    #[test]
+    fn composer_hints_follow_the_diff_and_dispatch_their_shortcuts() {
+        use crate::ui::pulls::{Event, State};
+        let ctx = egui::Context::default();
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600., 600.));
+        let frame = |state: &State, events| {
+            let model = state.map(anchor, 1., 1.5).unwrap();
+            let mut report = super::NavMapReport::default();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(anchor),
+                    events,
+                    ..Default::default()
+                },
+                |ui| report = show(ui, &model),
+            );
+            output.textures_delta.clear();
+            let labels = output
+                .shapes
+                .into_iter()
+                .filter_map(|s| {
+                    if let egui::Shape::Text(t) = s.shape {
+                        Some((
+                            t.galley.text().to_owned(),
+                            t.visual_bounding_rect().center(),
+                        ))
+                    } else {
+                        None
+                    }
+                })
+                .collect::<std::collections::HashMap<_, _>>();
+            (labels, report.events)
+        };
+        let mut state = State::sample();
+        frame(&state, vec![]);
+        let (list, _) = frame(&state, vec![]);
+        assert!(!list.contains_key("Comment") && !list.contains_key("Ask AI"));
+        state.handle(Event::File(0), &ctx, std::path::Path::new("."));
+        for step in [None, Some(NavKey::L), Some(NavKey::V), Some(NavKey::L)] {
+            if let Some(key) = step {
+                state.zen(key);
+            }
+            frame(&state, vec![]);
+            let (labels, _) = frame(&state, vec![]);
+            for (badge, label, key) in [
+                ("C", "Comment", NavKey::Comment),
+                ("A", "Ask AI", NavKey::Ask),
+            ] {
+                assert!(labels.contains_key(badge), "missing {badge} after {step:?}");
+                assert!(labels.contains_key(label));
+                let pos = labels[badge];
+                assert!(anchor.contains(pos));
+                let click = |pressed| {
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]
+                };
+                frame(&state, click(true));
+                assert_eq!(
+                    frame(&state, click(false)).1,
+                    [super::NavMapEvent::Key(key)]
+                );
+            }
+        }
+    }
 
     #[test]
     fn floating_map_paints_near_bottom_center_of_anchor() {

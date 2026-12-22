@@ -46,6 +46,30 @@ impl State {
         self.viewer.get_mut().ratio = Some(ratio);
     }
 
+    // The PR hunk wheel uses global indices. Check the active file without
+    // building a second wheel of local hunks just to decide which hints to show.
+    pub(super) fn hunk_can_compose(&self) -> bool {
+        let (Some(changes), Some(file)) = (self.changes(), self.file) else {
+            return false;
+        };
+        let Some(center @ Center::Diff { path, cache, .. }) = changes.patches.get(file) else {
+            return false;
+        };
+        let local = self
+            .hunk
+            .and_then(|h| changes.hunks.get(h))
+            .map(|&(_, n)| n);
+        let viewer = self.viewer.borrow();
+        !viewer.search.find.is_open()
+            && composer_target(
+                center,
+                cache.active_hunk_index(local, 0),
+                &viewer.nav,
+                viewer.draft_for_path(path),
+            )
+            .is_some()
+    }
+
     fn with_diff<R>(
         &self,
         viewer: &mut PatchState,
@@ -97,12 +121,16 @@ impl State {
             active_file: Some(path),
             hunks: &hunks,
             active_hunk,
-            composer_target: composer_target(
-                center,
-                active_hunk,
-                &viewer.nav,
-                viewer.draft_for_path(path),
-            ),
+            composer_target: if viewer.search.find.is_open() {
+                None
+            } else {
+                composer_target(
+                    center,
+                    active_hunk,
+                    &viewer.nav,
+                    viewer.draft_for_path(path),
+                )
+            },
             line_count,
             active_line,
             line_window,

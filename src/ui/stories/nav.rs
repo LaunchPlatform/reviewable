@@ -363,7 +363,7 @@ impl StoryState for Fixture {
             self.nav.reveal_at(now);
             self.initialized = true;
         }
-        ui.label("Press H / J / K / L / gg / G / Ctrl+B / Ctrl+F / Ctrl+U / Ctrl+D / Tab / V / Enter / Esc or click buttons below. Try C to comment or A to ask AI on a hunk, line, or selection.");
+        ui.label("Press H / J / K / L / gg / G / Ctrl+B / Ctrl+F / Ctrl+U / Ctrl+D / Tab / V / Enter / Esc or click buttons below. On a hunk, line, or selection, click Comment or Ask AI beside J, or press C or A.");
         ui.horizontal_wrapped(|ui| {
             for key in [
                 NavKey::H,
