@@ -352,7 +352,7 @@ fn next() {}";
                 .name
                 .starts_with("pub(super) fn paint_diff_scopes(")
         );
-        assert!(pins("fn next").is_empty());
+        assert_eq!(pins("fn next"), []);
     }
 
     #[test]
