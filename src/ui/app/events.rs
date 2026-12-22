@@ -815,13 +815,73 @@ impl crate::ui::ReviewApp {
         event: crate::ui::project_menu::Event,
         cmds: &mut Vec<Cmd>,
     ) {
-        use crate::ui::project_menu::Event;
+        use crate::ui::command_panel::CommandId;
+        use crate::ui::project_menu::{Edit, Event, View};
         match event {
             Event::Browse => cmds.push(Cmd::Browse),
             Event::Reload => cmds.push(Cmd::Refresh),
             Event::Zen => cmds.push(Cmd::ToggleZen),
             Event::Fullscreen => cmds.push(Cmd::ToggleZenFullscreen),
             Event::Recent(root) => cmds.push(Cmd::OpenPath(root)),
+            Event::Commands => {
+                self.toggle_command_panel(ctx, crate::ui::command_panel::PanelMode::Commands);
+            }
+            Event::Exit => cmds.push(Cmd::Palette(CommandId::Exit)),
+            Event::Search => cmds.push(Cmd::Palette(CommandId::SearchProject)),
+            Event::Comment => cmds.push(Cmd::NavKey(crate::ui::nav::NavKey::Comment)),
+            Event::Ask => cmds.push(Cmd::NavKey(crate::ui::nav::NavKey::Ask)),
+            Event::Find => cmds.push(Cmd::Palette(CommandId::FindInFile)),
+            Event::Edit(action, Some(editor)) => {
+                self.pending_edit = Some((action, editor));
+                ctx.request_repaint();
+            }
+            Event::View(View::Wrap) => cmds.push(Cmd::Palette(CommandId::WrapLines)),
+            Event::View(View::Sidebar) => self.sidebar_hidden = !self.sidebar_hidden,
+            Event::View(View::Context) => {
+                if let Some(open) = self.menu_context() {
+                    self.context_ui.open = !open;
+                }
+            }
+            Event::Next
+            | Event::Previous
+            | Event::View(View::Layout(_) | View::Preview)
+            | Event::Edit(_, None)
+                if self.in_review() =>
+            {
+                self.pulls.menu_action(ctx, &event);
+            }
+            Event::Next | Event::Previous => {
+                self.search.menu_step(crate::ui::find::FindEvent::Step {
+                    backward: matches!(event, Event::Previous),
+                });
+            }
+            Event::View(View::Preview) => {
+                if self.menu_document().is_some_and(|d| d.preview.is_some())
+                    && let Some(session) = &self.session
+                {
+                    self.code.preview.toggle(&session.center);
+                }
+            }
+            Event::View(View::Layout(mode)) => {
+                if let Some(old) = self.menu_document().and_then(|d| d.mode) {
+                    self.code.preview = crate::ui::pulls::file_preview::Preview::default();
+                    if old != mode {
+                        self.preserve_position_after_mode_button(mode);
+                    }
+                }
+            }
+            Event::Edit(Edit::Copy, None) => self.code.copy_menu = true,
+            Event::Edit(Edit::SelectAll, None) => {
+                if let Some(session) = &self.session {
+                    self.code.select_all(
+                        &session.center,
+                        self.painted_diff_mode(),
+                        self.nav_split_focus()
+                            .unwrap_or_else(|| self.search.find.focused().side()),
+                    );
+                }
+            }
+            Event::Edit(_, None) => {}
             Event::GoTo => {
                 self.toggle_command_panel(ctx, crate::ui::command_panel::PanelMode::Files);
             }
@@ -919,5 +979,76 @@ pub(super) fn preview(ctx: &egui::Context, action: crate::ui::pulls::file_previe
             crate::ui::settings::reveal_resources(ctx);
             Cmd::OpenSettings
         }
+    }
+}
+
+impl crate::ui::ReviewApp {
+    pub(super) fn menu_context(&self) -> Option<bool> {
+        (self.internal_page().is_none() || self.in_review() && self.pulls.has_review_context())
+            .then_some(self.context_ui.open)
+    }
+
+    pub(super) fn menu_document(&self) -> Option<crate::ui::project_menu::Document> {
+        if self.in_review() {
+            return self.pulls.menu_document();
+        }
+        if self.internal_page().is_some() {
+            return None;
+        }
+        let center = &self.session.as_ref()?.center;
+        let mut doc = crate::ui::project_menu::Document::capture(
+            center,
+            self.diff_mode,
+            &self.code,
+            &self.search,
+        )?;
+        if self.nav_mode == crate::ui::NavMode::Zen
+            && !self.pull_navigation()
+            && !self.search.find.is_open()
+        {
+            let index = match center {
+                Center::Diff { cache, .. } => {
+                    cache.active_hunk_index(self.hunk_index, self.hunk_at)
+                }
+                _ => None,
+            };
+            doc.compose =
+                super::nav::composer_target(center, index, &self.nav, self.draft.as_ref())
+                    .is_some();
+        }
+        Some(doc)
+    }
+
+    pub(super) fn menu_shortcuts(&mut self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
+        use crate::ui::project_menu::{Edit, Event, View, take_key};
+        use egui::{Key, Modifiers};
+        if self.picker.is_some()
+            || self.command_panel.is_open()
+            || egui::Popup::is_any_open(ctx)
+            || self.context_ui.expanded
+            || self.about != crate::ui::AboutState::Closed
+        {
+            return;
+        }
+        let document = self.menu_document();
+        let preview = document.is_some_and(|doc| doc.preview == Some(true));
+        let event = if !preview && take_key(ctx, Modifiers::SHIFT, Key::F3) {
+            Event::Previous
+        } else if !preview && take_key(ctx, Modifiers::NONE, Key::F3) {
+            Event::Next
+        } else if ctx.text_edit_focused() {
+            return;
+        } else if !preview && document.is_some() && take_key(ctx, Modifiers::COMMAND, Key::A) {
+            Event::Edit(Edit::SelectAll, None)
+        } else if !self.is_zen_fullscreen()
+            && let Some(action) = View::shortcut(ctx)
+            && !(preview && action == View::Wrap)
+        {
+            Event::View(action)
+        } else {
+            return;
+        };
+        self.project_event(ctx, event, cmds);
+        ctx.request_repaint();
     }
 }

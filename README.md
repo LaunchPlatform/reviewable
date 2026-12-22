@@ -104,7 +104,13 @@ cargo fast C:\path\to\your\repo
 
 For an optimized build, use `cargo run --release --bin reviewable -- C:\path\to\your\repo`. Choose **Project → Open project** (Ctrl/Cmd+O) to browse folders, filter by name or enter a path with the pencil button. Select a repository and click **Open project**. Double-click a repository to browse inside it.
 
-The Project menu also lists recent checkouts, **Reload project** (Ctrl/Cmd+R), **Go to** (Ctrl/Cmd+P) and **Settings** (Ctrl/Cmd+,). Recent paths stay in local settings. Use the monitor, sun or moon button in the upper right to choose **Match system**, **Light** or **Dark**.
+The Project menu also lists recent checkouts, **Reload project** (Ctrl/Cmd+R), **Go to file** (Ctrl/Cmd+P), **Command palette** (Ctrl/Cmd+Shift+P) and **Settings** (Ctrl/Cmd+,). Recent paths stay in local settings. Use the monitor, sun or moon button in the upper right to choose **Match system**, **Light** or **Dark**.
+
+Press F10 to open **Project**. **Edit** offers clipboard actions, **Find in file** (Ctrl/Cmd+F outside Zen), **Search in project** (Ctrl/Cmd+Shift+F) and next/previous match (F3/Shift+F3). Select all (Ctrl/Cmd+A) targets the focused text field or code pane. Source files remain read-only.
+
+In **View**, use Alt+1 for unified and Alt+2 for split diffs. Toggle word wrap with Alt+W, the sidebar with Alt+S and Context with Alt+C. These shortcuts leave focused text inputs alone. Opening project search restores the sidebar. Alt+Z toggles Zen mode and F toggles fullscreen within Zen. In Zen, **Edit → Comment** (C) and **Edit → Ask AI** (A) use the current hunk, line or selected range.
+
+Use **View → Preview** (Alt+3) to switch between source and rendered content. Preview currently supports Markdown files and diffs. Choosing either diff layout or opening Find returns to source.
 
 The viewer title shows the file type and, for files in the current comparison, the change status and available line counts. When space is tight, the title stays on one line. Hover the filename for the full path and change details. Hover the status to see its meaning and the previous path for a rename. Toggle **Zen** in the upper right beside the theme control, then choose **Full screen** or press F.
 

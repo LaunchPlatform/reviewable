@@ -145,6 +145,8 @@ impl super::ReviewApp {
             preferences: Preferences::new(std::sync::Arc::clone(&repaint_lock)),
             #[cfg(test)]
             zen_map_frames: 0,
+            pending_edit: None,
+            sidebar_hidden: false,
             sidebar_width: 280.0,
             git_split_ratio: 0.5,
             context_width: 360.0,
@@ -225,9 +227,20 @@ impl super::ReviewApp {
                 .and_then(|s| s.checked_out_branch.as_deref()),
             recent: &self.preferences.settings().recent_projects,
             theme: self.preferences.settings().theme,
+            document: self.menu_document(),
+            wrap: self.line_wrap == super::text_view::LineWrap::Wrap,
+            sidebar: !self.sidebar_hidden,
+            context: self.menu_context(),
+            review: self.in_review(),
             nav: self.nav_mode,
         };
-        if let Some(event) = super::project_menu::show(ui, &props, None) {
+        let initial = (self.picker.is_none()
+            && !self.command_panel.is_open()
+            && self.about == super::AboutState::Closed
+            && !egui::Popup::is_any_open(ui.ctx())
+            && super::project_menu::take_key(ui.ctx(), egui::Modifiers::NONE, egui::Key::F10))
+        .then_some(super::project_menu::Menu::Project);
+        if let Some(event) = super::project_menu::show(ui, &props, initial) {
             self.project_event(ui.ctx(), event, cmds);
         }
     }
@@ -1199,8 +1212,8 @@ impl super::ReviewApp {
         } else {
             self.context_column()
         };
-        let zen_fullscreen = self.is_zen_fullscreen();
-        let widths = if zen_fullscreen {
+        let hide_sidebar = self.is_zen_fullscreen() || self.sidebar_hidden;
+        let widths = if hide_sidebar {
             layout::zen_fullscreen_widths(area.width(), self.context_width, context_column)
         } else {
             column_widths(
@@ -1211,7 +1224,7 @@ impl super::ReviewApp {
             )
         };
         let rects = column_rects(area, &widths);
-        self.left_handle_x = if zen_fullscreen {
+        self.left_handle_x = if hide_sidebar {
             area.left()
         } else {
             rects.left.right()
@@ -1222,7 +1235,7 @@ impl super::ReviewApp {
             None
         };
         self.global_search.input_focused = false;
-        if !zen_fullscreen {
+        if !hide_sidebar {
             column_ui(ui, rects.left, "col-files", |ui| {
                 let focus = events::sidebar(ui, self, cmds);
                 if focus.took_search_focus {
@@ -1236,7 +1249,7 @@ impl super::ReviewApp {
             if !reviewing_file {
                 self.context_handle_x = None;
                 content.set_right(area.right());
-                if !zen_fullscreen {
+                if !hide_sidebar {
                     ui.painter().vline(
                         rects.left.right(),
                         area.y_range(),
@@ -1419,16 +1432,16 @@ impl super::ReviewApp {
         rects: &layout::ColumnRects,
     ) {
         let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-        let zen_fullscreen = self.is_zen_fullscreen();
+        let hide_sidebar = self.is_zen_fullscreen() || self.sidebar_hidden;
         if !self.context_ui.expanded {
-            if !zen_fullscreen {
+            if !hide_sidebar {
                 ui.painter()
                     .vline(rects.left.right(), area.y_range(), stroke);
             }
             ui.painter()
                 .vline(rects.right.left(), area.y_range(), stroke);
         }
-        if !zen_fullscreen
+        if !hide_sidebar
             && !self.context_ui.expanded
             && let Some(x) = column_drag(ui, "handle-left", handle_rect(rects.left.right(), area))
         {
@@ -1439,7 +1452,7 @@ impl super::ReviewApp {
             && let Some(x) =
                 column_drag(ui, "handle-context", handle_rect(rects.right.left(), area))
         {
-            let side = if zen_fullscreen { 0.0 } else { LEFT_MIN };
+            let side = if hide_sidebar { 0.0 } else { LEFT_MIN };
             let max_context = (area.width() - side - CENTER_MIN).max(CONTEXT_MIN);
             self.context_width = clamp_width(area.right() - x, CONTEXT_MIN, max_context);
         }
@@ -1810,6 +1823,10 @@ impl super::ReviewApp {
         self.sync_local_reviews();
         let mut cmds = self.apply_navigation_shortcuts(ui.ctx());
         self.project_shortcuts(ui.ctx(), &mut cmds);
+        self.menu_shortcuts(ui.ctx(), &mut cmds);
+        if let Some((action, editor)) = self.pending_edit.take() {
+            action.send(ui.ctx(), editor);
+        }
         let (scroll, pulse) = self.prepare_frame_jump(ui.ctx());
         let zen_fullscreen = self.is_zen_fullscreen();
         if !zen_fullscreen && !self.context_ui.expanded {
@@ -3638,6 +3655,13 @@ mod global_search_tests {
         let ctx = egui::Context::default();
         let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
         app.side_tab = SideTab::Git;
+        let _ = run_frame(
+            &mut app,
+            &ctx,
+            0.,
+            vec![key_event(egui::Key::S, egui::Modifiers::ALT)],
+        );
+        assert!(app.sidebar_hidden);
         app.context_ui.expanded = true;
 
         let ctrl_shift = egui::Modifiers {
@@ -3652,6 +3676,7 @@ mod global_search_tests {
             vec![key_event(egui::Key::F, ctrl_shift)],
         );
         assert_eq!(app.side_tab, SideTab::Search);
+        assert!(!app.sidebar_hidden);
         assert!(
             !app.context_ui.expanded,
             "Ctrl+Shift+F must restore the sidebar if Context was expanded"
@@ -4976,40 +5001,248 @@ mod worker_progress_and_repaint_tests {
     }
 
     #[test]
+    fn menu_keyboard_moves_between_headings_and_opens_the_palette_without_accepting() {
+        use egui::Key;
+        let mut app = ReviewApp::new(None);
+        let ctx = egui::Context::default();
+        let mut time = 0.;
+        let mut press = |app: &mut ReviewApp, key| {
+            let mut labels = Vec::new();
+            for pressed in [true, false] {
+                time += 0.1;
+                run_frame_with_events(
+                    app,
+                    &ctx,
+                    time,
+                    vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                        repeat: false,
+                    }],
+                );
+                time += 0.1;
+                labels = run_frame_with_output(app, &ctx, time).0;
+            }
+            labels
+        };
+        let _ = run_frame_with_output(&mut app, &ctx, 0.);
+        assert!(
+            press(&mut app, Key::F10)
+                .iter()
+                .any(|s| s.ends_with("Command palette…"))
+        );
+        assert!(
+            press(&mut app, Key::ArrowRight)
+                .iter()
+                .any(|s| s.ends_with("Select all"))
+        );
+        assert!(
+            press(&mut app, Key::ArrowLeft)
+                .iter()
+                .any(|s| s.ends_with("Command palette…"))
+        );
+        for _ in 0..3 {
+            press(&mut app, Key::ArrowDown);
+        }
+        press(&mut app, Key::Enter);
+        assert!(app.command_panel.is_open());
+        assert_eq!(
+            app.command_panel.mode(),
+            crate::ui::command_panel::PanelMode::Commands
+        );
+    }
+
+    fn click_menu(
+        app: &mut ReviewApp,
+        ctx: &egui::Context,
+        time: &mut f64,
+        title: &str,
+        click: egui::PointerButton,
+    ) {
+        run_frame_with_events(app, ctx, *time, vec![]);
+        *time += 0.1;
+        let (items, _) = run_frame_with_events(app, ctx, *time, vec![]);
+        let pos = items
+            .iter()
+            .find(|(text, _)| text.ends_with(title))
+            .unwrap_or_else(|| panic!("missing {title}: {items:?}"))
+            .1
+            .center();
+        for pressed in [true, false] {
+            *time += 0.1;
+            run_frame_with_events(
+                app,
+                ctx,
+                *time,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: click,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        *time += 0.1;
+    }
+
+    #[test]
+    fn menu_preview_shortcut_and_find_follow_the_current_file() {
+        let (_dir, mut app) = app_with_file_session("preview-shortcut");
+        let ctx = egui::Context::default();
+        let shortcut = |pressed| egui::Event::Key {
+            key: egui::Key::Num3,
+            physical_key: None,
+            modifiers: egui::Modifiers::ALT,
+            pressed,
+            repeat: false,
+        };
+        run_frame_with_events(&mut app, &ctx, 0., vec![shortcut(true), shortcut(false)]);
+        assert!(
+            !app.code
+                .preview
+                .active(&app.session.as_ref().unwrap().center)
+        );
+        app.session.as_mut().unwrap().center = Center::file(
+            "README.md".into(),
+            vec!["# Title".into()],
+            crate::ui::FileExtent::Full,
+        );
+        run_frame_with_events(&mut app, &ctx, 0.1, vec![shortcut(true), shortcut(false)]);
+        assert!(
+            app.code
+                .preview
+                .active(&app.session.as_ref().unwrap().center)
+        );
+        let mut time = 0.2;
+        for title in ["Edit", "Find in file…"] {
+            click_menu(
+                &mut app,
+                &ctx,
+                &mut time,
+                title,
+                egui::PointerButton::Primary,
+            );
+        }
+        assert!(
+            !app.code
+                .preview
+                .active(&app.session.as_ref().unwrap().center)
+        );
+        assert!(app.search.find.is_open());
+    }
+
+    #[test]
+    fn zen_menu_composes_on_the_original_line() {
+        use crate::shell::{ComposerMode, LineOrigin};
+        use crate::ui::nav::NavKey;
+        for (title, mode) in [
+            ("Comment…", ComposerMode::Review),
+            ("Ask AI…", ComposerMode::Ask),
+        ] {
+            let (_dir, mut app) = app_with_file_session("menu-zen");
+            let ctx = egui::Context::default();
+            app.nav_mode = NavMode::Zen;
+            app.session.as_mut().unwrap().center = Center::diff(
+                "src/lib.rs".into(),
+                crate::diff::parse_unified("@@ -10,3 +20,3 @@\n before\n-old\n+new\n after\n"),
+                crate::ui::DiffOrigin::Gitoxide,
+            );
+            for key in [NavKey::ShiftTab, NavKey::L, NavKey::L] {
+                app.apply_nav_key(key, 1.);
+            }
+            let mut time = 1.1;
+            for label in ["Edit", title] {
+                click_menu(
+                    &mut app,
+                    &ctx,
+                    &mut time,
+                    label,
+                    egui::PointerButton::Primary,
+                );
+            }
+            let draft = app.draft.expect("opened a draft");
+            assert_eq!(draft.mode, mode);
+            assert_eq!(draft.lines, LineOrigin::Base);
+            assert_eq!((draft.start_line, draft.end_line), (11, 11));
+        }
+    }
+
+    #[test]
+    fn unified_menu_returns_from_markdown_preview_even_when_layout_is_unchanged() {
+        let (_dir, mut app) = app_with_file_session("menu-markdown");
+        let ctx = egui::Context::default();
+        let session = app.session.as_mut().unwrap();
+        let mut parsed = crate::diff::parse_unified("@@ -1 +0,0 @@\n-# Title\n");
+        parsed.sources = Some(crate::diff::RevisionText {
+            old: Some(crate::highlight::Blob::new(
+                "docs/a.md",
+                "# Title".into(),
+                crate::git::review::Retention::Session,
+            )),
+            new: None,
+        });
+        session.center = Center::diff("docs/a.md".into(), parsed, crate::ui::DiffOrigin::Gitoxide);
+        app.code.preview.toggle(&session.center);
+        let mut time = 0.;
+        for title in ["View", "Unified diff"] {
+            click_menu(
+                &mut app,
+                &ctx,
+                &mut time,
+                title,
+                egui::PointerButton::Primary,
+            );
+        }
+        assert!(
+            !app.code
+                .preview
+                .active(&app.session.as_ref().unwrap().center)
+        );
+    }
+
+    #[test]
+    fn edit_select_all_replaces_the_search_query_instead_of_selecting_source() {
+        let (_dir, mut app) = app_with_file_session("menu-editor");
+        let ctx = egui::Context::default();
+        app.open_project_search();
+        run_frame_with_events(&mut app, &ctx, 0., vec![]);
+        run_frame_with_events(&mut app, &ctx, 0.1, vec![egui::Event::Text("first".into())]);
+        assert_eq!(app.global_search.query, "first");
+        let mut time = 0.2;
+        for title in ["Edit", "Select all"] {
+            click_menu(
+                &mut app,
+                &ctx,
+                &mut time,
+                title,
+                egui::PointerButton::Primary,
+            );
+        }
+        run_frame_with_events(&mut app, &ctx, time, vec![]);
+        run_frame_with_events(
+            &mut app,
+            &ctx,
+            time + 0.1,
+            vec![egui::Event::Text("second".into())],
+        );
+        assert_eq!(app.global_search.query, "second");
+        assert!(app.code.selection.is_none());
+    }
+
+    #[test]
     fn cli_button_opens_a_page_in_the_current_or_a_new_tab() {
         use egui::PointerButton::{Middle, Primary};
         for (button, count) in [(Primary, 1), (Middle, 2)] {
             let mut app = ReviewApp::new(None);
             let ctx = egui::Context::default();
             let mut time = 0.;
-            for (title, click) in [("Project ▾", Primary), ("Manage CLI", button)] {
-                run_frame_with_events(&mut app, &ctx, time, vec![]);
-                time += 0.1;
-                let (items, _) = run_frame_with_events(&mut app, &ctx, time, vec![]);
-                let pos = items
-                    .iter()
-                    .find(|(text, _)| text.ends_with(title))
-                    .unwrap_or_else(|| panic!("missing {title}: {items:?}"))
-                    .1
-                    .center();
-                for pressed in [true, false] {
-                    time += 0.1;
-                    run_frame_with_events(
-                        &mut app,
-                        &ctx,
-                        time,
-                        vec![
-                            egui::Event::PointerMoved(pos),
-                            egui::Event::PointerButton {
-                                pos,
-                                button: click,
-                                pressed,
-                                modifiers: egui::Modifiers::NONE,
-                            },
-                        ],
-                    );
-                }
-                time += 0.1;
+            for (title, click) in [("Project", Primary), ("Manage CLI", button)] {
+                click_menu(&mut app, &ctx, &mut time, title, click);
             }
             assert_eq!(app.tabs.tabs().len(), count);
             assert_eq!(app.internal_page(), Some(crate::shell::InternalPage::Cli));

@@ -23,6 +23,25 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: GROUP,
+            name: "Edit menu",
+            make: || Box::new(Fixture::new(Surface::Edit)),
+        },
+        Story {
+            group: GROUP,
+            name: "View menu",
+            make: || Box::new(Fixture::new(Surface::View)),
+        },
+        Story {
+            group: GROUP,
+            name: "Markdown view menu",
+            make: || {
+                let mut fixture = Fixture::new(Surface::View);
+                fixture.markdown = Some(true);
+                Box::new(fixture)
+            },
+        },
+        Story {
+            group: GROUP,
             name: "Zen toolbar",
             make: || {
                 let mut fixture = Fixture::new(Surface::Review);
@@ -43,6 +62,8 @@ pub(super) fn stories() -> Vec<Story> {
 enum Surface {
     Review,
     Menu,
+    Edit,
+    View,
     Picker,
 }
 
@@ -50,6 +71,11 @@ struct Fixture {
     surface: Surface,
     project: PathBuf,
     mode: DiffMode,
+    markdown: Option<bool>,
+    preview: crate::ui::pulls::file_preview::Preview,
+    wrap: bool,
+    sidebar: bool,
+    context: bool,
     nav: NavMode,
     dir: PathBuf,
     input: folder_picker::Input,
@@ -74,6 +100,11 @@ impl Fixture {
             surface,
             project: CURRENT.into(),
             mode: DiffMode::Unified,
+            markdown: None,
+            preview: crate::ui::pulls::file_preview::Preview::default(),
+            wrap: false,
+            sidebar: true,
+            context: true,
             nav: NavMode::Off,
             dir: WORK.into(),
             input: folder_picker::Input {
@@ -164,9 +195,16 @@ enum Side {
     New,
 }
 
+const MARKDOWN: &str = "# Review checklist\n\nCheck the **release build** before merging.";
 impl StoryState for Fixture {
+    fn logic(&mut self, ctx: &egui::Context) {
+        if self.markdown == Some(true) {
+            self.preview.sample(ctx, MARKDOWN);
+        }
+    }
     fn ui(&mut self, ui: &mut Ui) {
         use egui::ThemePreference;
+        use project_menu::{Menu, View};
         let theme = match ui.ctx().options(|o| o.theme_preference) {
             ThemePreference::System => ThemeChoice::System,
             ThemePreference::Light => ThemeChoice::Light,
@@ -182,15 +220,40 @@ impl StoryState for Fixture {
                 .map(|p| p.1),
             recent: &recent,
             theme,
+            document: Some(project_menu::Document {
+                mode: Some(self.mode),
+                preview: self.markdown,
+                compose: self.nav == NavMode::Zen,
+                selection: self.markdown != Some(true),
+                matches: false,
+            }),
+            wrap: self.wrap,
+            sidebar: self.sidebar,
+            context: Some(self.context),
+            review: false,
             nav: self.nav,
         };
-        let initial = if self.surface == Surface::Menu {
-            self.surface = Surface::Review;
-            Some(egui::SetOpenCommand::Bool(true))
-        } else {
-            None
+
+        let initial = match self.surface {
+            Surface::Menu => Some(Menu::Project),
+            Surface::Edit => Some(Menu::Edit),
+            Surface::View => Some(Menu::View),
+            _ => None,
         };
+        if initial.is_some() {
+            self.surface = Surface::Review;
+        }
         match project_menu::show(ui, &props, initial) {
+            Some(project_menu::Event::View(view)) => match view {
+                View::Layout(mode) => {
+                    self.mode = mode;
+                    self.markdown = self.markdown.map(|_| false);
+                }
+                View::Preview => self.markdown = self.markdown.map(|active| !active),
+                View::Wrap => self.wrap = !self.wrap,
+                View::Sidebar => self.sidebar = !self.sidebar,
+                View::Context => self.context = !self.context,
+            },
             Some(project_menu::Event::Zen) => {
                 self.nav = if self.nav == NavMode::Zen {
                     NavMode::Off
@@ -207,11 +270,25 @@ impl StoryState for Fixture {
             }),
             _ => {}
         }
+        self.document(ui);
+        if self.surface == Surface::Picker {
+            self.picker(ui);
+        }
+    }
+}
+
+impl Fixture {
+    fn document(&mut self, ui: &mut Ui) {
         ui.separator();
         ui.scope(|ui| {
             widgets::style(ui);
             let change = ChangedFile {
-                path: "src/cache.rs".into(),
+                path: if self.markdown.is_some() {
+                    "docs/review.md"
+                } else {
+                    "src/cache.rs"
+                }
+                .into(),
                 status: "M".into(),
                 old_path: None,
                 hunk_count: 1,
@@ -225,19 +302,20 @@ impl StoryState for Fixture {
                 notice: "",
                 change: Some(&change),
             };
-            widgets::toolbar(ui, &props, Some(&mut self.mode));
+            widgets::document_toolbar(ui, &props, Some(&mut self.mode), self.markdown.as_mut());
         });
         ui.separator();
-        if self.mode == DiffMode::Split {
+        if self.markdown == Some(true) {
+            self.preview.show(ui);
+        } else if self.markdown.is_some() {
+            ui.monospace(MARKDOWN);
+        } else if self.mode == DiffMode::Split {
             ui.columns(2, |cols| {
                 code(&mut cols[0], Side::Old);
                 code(&mut cols[1], Side::New);
             });
         } else {
             code(ui, Side::Unified);
-        }
-        if self.surface == Surface::Picker {
-            self.picker(ui);
         }
     }
 }
@@ -253,6 +331,8 @@ fn review_toolbar_starts_with_project_and_keeps_the_repository_name() {
         egui::Shape::Text(text) => Some(text.galley.text()),
         _ => None,
     });
-    assert_eq!(labels.next(), Some("Project ▾"));
+    assert_eq!(labels.next(), Some("Project"));
+    assert_eq!(labels.next(), Some("Edit"));
+    assert_eq!(labels.next(), Some("View"));
     assert!(labels.any(|label| label.ends_with("reviewable")));
 }

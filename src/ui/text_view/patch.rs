@@ -626,6 +626,65 @@ impl PatchState {
         self.chrome = CenterChrome::Patch;
     }
 
+    pub(in crate::ui) fn menu_selection(&self, center: &Center) -> Option<String> {
+        crate::ui::app::find_bar::selection_query(Some(center), self.painted_mode(), &self.code)
+    }
+
+    pub(in crate::ui) fn menu_document(
+        &self,
+        center: &Center,
+    ) -> Option<crate::ui::project_menu::Document> {
+        let mut doc = crate::ui::project_menu::Document::capture(
+            center,
+            self.mode(),
+            &self.code,
+            &self.search,
+        )?;
+        if self.chrome == CenterChrome::ReviewFile {
+            doc.mode = None;
+        }
+        Some(doc)
+    }
+    pub(in crate::ui) fn menu_action(
+        &mut self,
+        ctx: &egui::Context,
+        center: &Center,
+        event: &crate::ui::project_menu::Event,
+    ) {
+        use crate::ui::project_menu::{Edit, Event, View};
+        match event {
+            Event::Edit(Edit::Copy, None) => self.code.copy_menu = true,
+            Event::Edit(Edit::SelectAll, None) => self.code.select_all(
+                center,
+                self.painted_mode(),
+                if self.zen == crate::ui::NavMode::Zen {
+                    self.nav.file_view().pulse_side().unwrap_or(0)
+                } else {
+                    self.search.find.focused().side()
+                },
+            ),
+            Event::Next | Event::Previous => {
+                self.search.menu_step(crate::ui::find::FindEvent::Step {
+                    backward: matches!(event, Event::Previous),
+                });
+            }
+            Event::View(View::Preview)
+                if crate::ui::pulls::file_preview::Preview::supported(center) =>
+            {
+                self.code.preview.toggle(center);
+            }
+            Event::View(View::Layout(mode)) if self.chrome != CenterChrome::ReviewFile => {
+                if let Center::Diff { parsed, .. } = center {
+                    self.code.preview = crate::ui::pulls::file_preview::Preview::default();
+                    if *mode != self.mode() {
+                        self.switch_header(ctx, parsed, *mode);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn switch_header(
         &mut self,
         ctx: &egui::Context,
@@ -2327,4 +2386,27 @@ fn rust_viewports_route_unified_and_split_source_lines() {
         (120, 120)
     );
     assert_eq!(viewer.viewports[1].as_ref().unwrap().requested().1, 0);
+}
+
+#[test]
+fn menu_select_all_tracks_the_zen_review_pane_without_a_pointer_click() {
+    use crate::ui::project_menu::{Edit, Event};
+    let parsed = crate::diff::parse_unified("@@ -1 +1 @@\n-before\n+after");
+    let center = Center::diff("lib.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let mut viewer = PatchState {
+        split: true,
+        zen: crate::ui::NavMode::Zen,
+        ..Default::default()
+    };
+    viewer
+        .nav
+        .sync_diff_layout_for_side(DiffMode::Split, Some(1));
+    viewer.menu_action(
+        &egui::Context::default(),
+        &center,
+        &Event::Edit(Edit::SelectAll, None),
+    );
+    let selection = viewer.code.selection.expect("selected the review side");
+    assert_eq!(selection.side, 1);
+    assert_eq!(selection.head.col, 5);
 }

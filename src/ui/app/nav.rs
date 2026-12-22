@@ -1124,7 +1124,7 @@ impl crate::ui::ReviewApp {
         if self.session.is_none()
             || self.picker.is_some()
             || self.command_panel.is_open()
-            || ctx.any_popup_open()
+            || egui::Popup::is_any_open(ctx)
             || ctx.egui_wants_keyboard_input()
             || self.find_has_focus(ctx)
         {
