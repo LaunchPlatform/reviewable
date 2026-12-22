@@ -1679,6 +1679,14 @@ impl State {
         }
     }
 
+    #[cfg(feature = "storybook")]
+    pub(super) fn sending_sample() -> Self {
+        let mut state = Self::sample();
+        state.select_file(0);
+        state.viewer.get_mut().preview_send();
+        state
+    }
+
     pub(super) fn merging_sample() -> Self {
         let mut state = Self::sample();
         state.mock_merge(248);
@@ -2872,12 +2880,21 @@ mod tests {
             TabTarget::Current,
         ));
         app.pulls.set_zen(NavMode::Zen);
-        let frame = |app: &mut crate::ui::ReviewApp| {
-            ctx.run_ui(egui::RawInput::default(), |ui| app.paint_ui(ui))
-                .drop_without_applying_deltas();
+        let frame = |app: &mut crate::ui::ReviewApp, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.paint_ui(ui),
+            );
+            out.textures_delta.clear();
+            out.shapes.iter().filter(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == "Pending feedback")
+            }).count()
         };
         app.apply(Cmd::NavKey(NavKey::L));
-        frame(&mut app);
+        frame(&mut app, vec![]);
         for key in [
             NavKey::L,
             NavKey::J,
@@ -2888,25 +2905,29 @@ mod tests {
         ] {
             app.apply(Cmd::NavKey(key));
         }
-        frame(&mut app);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![egui::Event::Text("Pending feedback".into())]);
         let viewer = app.pulls.viewer.get_mut();
         let draft = viewer.draft_for_path("src/nav.rs").unwrap();
         assert_eq!((draft.start_line, draft.end_line), (1, 2));
         let editor = draft.editor;
         viewer.delivery(editor, Some(crate::shell::Delivery::Sending));
         assert_eq!(viewer.nav.line_cursor(), 1);
+        assert_eq!(frame(&mut app, vec![]), 1, "sending");
         app.apply(Cmd::NavKey(NavKey::J));
         let viewer = app.pulls.viewer.get_mut();
         assert_eq!(viewer.nav.line_cursor(), 2);
         assert_eq!(viewer.nav.level(), crate::ui::nav::NavLevel::Line);
         assert_eq!(viewer.nav.visual_line_range(), None);
+        assert_eq!(frame(&mut app, vec![]), 1, "after moving");
         app.apply(Cmd::NavKey(NavKey::Comment));
-        frame(&mut app);
+        assert_eq!(frame(&mut app, vec![]), 1, "while composing again");
         let viewer = app.pulls.viewer.get_mut();
         viewer.delivery(editor, None);
         let next = viewer.draft_for_path("src/nav.rs").unwrap();
         assert_ne!(next.editor, editor);
         assert_eq!((next.start_line, next.end_line), (2, 2));
+        assert_eq!(frame(&mut app, vec![]), 0, "after confirmation");
     }
 
     #[test]

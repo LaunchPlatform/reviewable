@@ -104,6 +104,11 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: "Pull requests",
+            name: "Navigating while sending",
+            make: || Box::new(Fixture(State::sending_sample(), Layout::Workspace)),
+        },
+        Story {
+            group: "Pull requests",
             name: "Pull request page",
             make: || Box::new(Fixture(State::sample(), Layout::Page)),
         },

@@ -546,6 +546,19 @@ impl PatchState {
         }
     }
 
+    #[cfg(feature = "storybook")]
+    pub(in crate::ui) fn preview_send(&mut self) {
+        let book = self
+            .books
+            .entry((248, String::new(), String::new()))
+            .or_default();
+        let mut draft = ReviewDraft::from_lines("src/nav.rs", 1, 1, 1, LineOrigin::Review);
+        draft.body = "Can we keep the previous shortcut as an alias?".into();
+        draft.delivery = crate::shell::Delivery::Sending;
+        book.draft = Some(draft);
+        book.shortcut(crate::ui::nav::NavKey::J);
+    }
+
     #[cfg(test)]
     pub(in crate::ui) fn open_zen_draft_for_test(&mut self) {
         let key = (248, "base".to_string(), "head".to_string());
