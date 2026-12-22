@@ -427,3 +427,127 @@ fn asking_on_original_lines_replaces_the_editor_without_losing_review_text() {
     assert_eq!(resumed.body, "separate review");
     assert_eq!(resumed.question, "");
 }
+
+#[test]
+fn annotation_dismiss_tracks_the_card_edge_across_reply_states() {
+    use crate::ui::review;
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let state = review::ReviewUi {
+        threads: &mut review::Threads::default(),
+        mapped: None,
+        avatar: &|_| None,
+        comments: &[],
+        draft: &mut None,
+        edit_id: &mut None,
+        draft_scroll: &mut false,
+        draft_focus: &mut false,
+    };
+    let (thread, whole_file) = super::with(&ctx, |s| {
+        s.document = Some(document());
+        s.compose(Some(Range {
+            base: false,
+            start: 103,
+            end: 114,
+        }));
+        let key = s.focus.take().unwrap();
+        s.book.submit(Some(key), question(0));
+        s.whole();
+        (key, s.focus.take().unwrap())
+    });
+    let dismiss = crate::ui::kit::phosphor_icon("x").unwrap().0.to_string();
+    for (key, width, collapsed, editing, draft, label) in [
+        (thread, 1400., false, false, "", "Reply"),
+        (thread, 800., true, false, "", "Reply"),
+        (thread, 640., false, true, "draft", "Close reply"),
+        (thread, 420., false, false, "draft", "Resume draft"),
+        (thread, 280., false, true, "", "Close reply"),
+        (whole_file, 600., false, true, "question", "Close draft"),
+    ] {
+        super::with(&ctx, |s| {
+            let note = s.book.notes.iter_mut().find(|n| n.key == key).unwrap();
+            note.collapsed = collapsed;
+            note.editing = editing;
+            note.input.draft = draft.into();
+        });
+        let mut shapes = Vec::new();
+        for _ in 0..4 {
+            let input = egui::RawInput {
+                events: vec![egui::Event::PointerMoved(egui::pos2(20., 20.))],
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.set_width(width);
+                super::inline(ui, key, &state);
+            });
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        let bounds = |text: &str| {
+            shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text => {
+                        Some(t.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {text} at {width}"))
+        };
+        let caret = if collapsed {
+            "caret-right"
+        } else {
+            "caret-down"
+        };
+        let toggle = bounds(&crate::ui::kit::phosphor_icon(caret).unwrap().0.to_string());
+        let reply = bounds(label);
+        let close = bounds(&dismiss);
+        assert!(
+            reply.right() < toggle.left()
+                && toggle.right() < close.left()
+                && reply.y_range().contains(close.center().y)
+                && toggle.y_range().contains(close.center().y),
+            "misaligned actions at {width}: {reply:?} {toggle:?} {close:?}"
+        );
+        let gap = width - close.right();
+        assert!(
+            (10.0..26.).contains(&gap),
+            "dismiss gap at {width} was {gap}"
+        );
+    }
+}
+
+#[test]
+fn tab_focuses_reply_before_the_other_annotation_actions() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let frame = |key| {
+        let mut reply = false;
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                let actions = crate::ui::review::thread::HoverActions::for_card(ui);
+                ui.horizontal_wrapped(|ui| {
+                    reply =
+                        super::widgets::agent_actions(ui, actions, &mut false, &mut false, "Reply");
+                });
+            },
+        )
+        .drop_without_applying_deltas();
+        reply
+    };
+    assert!(
+        !frame(egui::Key::Tab),
+        "arriving on Reply opened the editor"
+    );
+    assert!(frame(egui::Key::Enter), "first Tab did not focus Reply");
+}

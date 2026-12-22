@@ -2,7 +2,7 @@ use crate::ui::{
     DiffMode,
     context::panel::ContextEvent,
     kit,
-    review::thread::{accent, green, icon_label},
+    review::thread::{HoverActions, accent, collapse_button, green, icon_label},
 };
 use egui::{Align, Frame, Layout, RichText, ScrollArea, Stroke, Ui, vec2};
 #[derive(Clone, Copy, PartialEq, Debug, serde::Deserialize, serde::Serialize, Default)]
@@ -326,7 +326,43 @@ pub(in crate::ui) fn style(ui: &mut Ui) {
 pub(in crate::ui) fn agent_frame(ui: &Ui) -> Frame {
     crate::ui::review::thread::card(ui).stroke(Stroke::new(1., green(ui).gamma_multiply(0.5)))
 }
-pub(in crate::ui) fn align_actions(ui: &mut Ui, width: f32) {
-    let reserve = if width < 600. { 0. } else { 205. };
-    ui.add_space((ui.available_rect_before_wrap().width() - reserve).max(0.));
+
+/// Keep the controls together even when the model or line range wraps.
+pub(in crate::ui) fn agent_actions(
+    ui: &mut Ui,
+    actions: HoverActions,
+    collapsed: &mut bool,
+    dismissed: &mut bool,
+    label: &str,
+) -> bool {
+    let buttons = |ui: &mut Ui, collapsed: &mut bool| {
+        let reply = ui.button(label);
+        collapse_button(ui, collapsed);
+        (reply, actions.dismiss(ui))
+    };
+
+    // Measure without registering focusable controls. A right-to-left layout
+    // would put Dismiss first in the Tab order.
+    let layout = Layout::left_to_right(Align::Center);
+    let mut measure = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(ui.max_rect())
+            .layout(layout)
+            .sizing_pass()
+            .invisible(),
+    );
+    let mut measuring_collapsed = *collapsed;
+    buttons(&mut measure, &mut measuring_collapsed);
+    let width = measure.min_size().x;
+    if ui.available_size_before_wrap().x < width {
+        ui.end_row();
+    }
+    ui.add_space((ui.available_size_before_wrap().x - width).max(0.));
+    let (reply, dismiss) = ui.with_layout(layout, |ui| buttons(ui, collapsed)).inner;
+    *dismissed |= dismiss;
+    reply.clicked()
+        || ui.memory(|m| m.had_focus_last_frame(reply.id))
+            && ui.input_mut(|i| {
+                i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
+            })
 }

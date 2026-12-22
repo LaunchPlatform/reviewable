@@ -390,9 +390,12 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                 ui.spacing_mut().item_spacing.y = 10.;
                 let actions = thread::HoverActions::for_card(ui);
                 ui.horizontal_wrapped(|ui| {
-                    note_header(ui, n, state, &turns, &mut s.jump, &mut s.focus, &mut open);
-                    if actions.dismiss(ui) {
-                        n.dismissed = true;
+                    if note_header(ui, n, state, &turns, &mut s.jump, &mut open, actions) {
+                        n.editing = !n.editing;
+                        n.collapsed = false;
+                        if n.editing {
+                            s.focus = Some(n.key);
+                        }
                     }
                 });
                 thread::Collapsed(n.collapsed).show_body(ui, |ui| {
@@ -479,9 +482,9 @@ fn note_header(
     state: &review::ReviewUi<'_>,
     turns: &[(usize, &Message)],
     jump: &mut Option<Location>,
-    focus: &mut Option<u64>,
     open: &mut Option<(usize, u64)>,
-) {
+    actions: thread::HoverActions,
+) -> bool {
     let width = ui.available_width();
     if width < 405. && !turns.is_empty() {
         ui.label(thread::icon_label(
@@ -525,7 +528,6 @@ fn note_header(
             thread::accent(ui),
         ));
     }
-    widgets::align_actions(ui, width);
     let label = if n.editing && turns.is_empty() {
         "Close draft"
     } else if n.editing {
@@ -535,15 +537,5 @@ fn note_header(
     } else {
         "Resume draft"
     };
-    let reply = ui.button(label);
-    if reply.clicked()
-        || reply.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab))
-    {
-        n.editing = !n.editing;
-        n.collapsed = false;
-        if n.editing {
-            *focus = Some(n.key);
-        }
-    }
-    thread::collapse_button(ui, &mut n.collapsed);
+    widgets::agent_actions(ui, actions, &mut n.collapsed, &mut n.dismissed, label)
 }
