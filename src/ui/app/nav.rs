@@ -2393,6 +2393,27 @@ mod tests {
     }
 
     #[test]
+    fn free_form_retargets_an_empty_same_line_editor_after_moving() {
+        let mut app = diff_test_app("@@ -1 +1 @@\n-old\n+hello world\n");
+        for key in [
+            NavKey::L,
+            NavKey::L,
+            NavKey::Tab,
+            NavKey::Comment,
+            NavKey::Word,
+            NavKey::Ask,
+        ] {
+            app.apply_nav_key(key, 1.);
+        }
+        let draft = app.draft.unwrap();
+        assert_eq!(draft.mode, crate::shell::ComposerMode::Ask);
+        assert_eq!(
+            draft.excerpt,
+            Some(crate::shell::Excerpt { start: 6, end: 7 })
+        );
+    }
+
+    #[test]
     fn zen_free_form_keeps_combining_marks_and_backward_endpoints() {
         use NavKey::{Ask, BackWord, Escape, H, J, K, L, LineEnd, LineStart, Tab, V, Word};
         let patch = "@@ -1 +1,4 @@\n-old\n+a\te\u{301}x word\n+\n+x\n+0123456789\n";

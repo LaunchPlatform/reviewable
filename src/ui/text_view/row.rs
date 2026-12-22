@@ -744,22 +744,8 @@ fn layout_row_spans(
     (galleys, widths, total, gap)
 }
 
-pub(super) fn paint_row(
-    ui: &mut egui::Ui,
-    file: &str,
-    row: usize,
-    spans: &[Span<'_>],
-    height: f32,
-    env: &mut PaintEnv<'_>,
-) -> Option<IdentHit> {
-    let available = env.wrap.row_width(ui.available_width());
-    let split = spans.len() > 1;
-    let gutter_extra = env.gutter_extra;
-
-    let (galleys, widths, total, gap) = layout_row_spans(ui, spans, available, env);
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(total, height), egui::Sense::click_and_drag());
-    let row_owns = response_owns_pointer(&response);
+fn row_ownership(response: &egui::Response, env: &PaintEnv<'_>) -> PointerOwnership {
+    let row_owns = response_owns_pointer(response);
     // The viewport rect is stored after these rows paint, so it is empty here.
     // The row response is the press that began on this row. A scrollbar or a
     // nav button has its own response, and this one stays idle.
@@ -775,11 +761,29 @@ pub(super) fn paint_row(
             fallback,
             env.code.viewport,
         );
-    let ownership = PointerOwnership {
+    PointerOwnership {
         press_in_code,
         code_owns_pointer: row_owns,
         other_owns_pointer: env.pointer.pointer_in_use && !row_owns,
-    };
+    }
+}
+
+pub(super) fn paint_row(
+    ui: &mut egui::Ui,
+    file: &str,
+    row: usize,
+    spans: &[Span<'_>],
+    height: f32,
+    env: &mut PaintEnv<'_>,
+) -> Option<IdentHit> {
+    let available = env.wrap.row_width(ui.available_width());
+    let split = spans.len() > 1;
+    let gutter_extra = env.gutter_extra;
+
+    let (galleys, widths, total, gap) = layout_row_spans(ui, spans, available, env);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(total, height), egui::Sense::click_and_drag());
+    let ownership = row_ownership(&response, env);
     let pointer = response
         .hover_pos()
         .or_else(|| response.interact_pointer_pos());

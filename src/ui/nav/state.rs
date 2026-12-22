@@ -906,6 +906,25 @@ impl NavState {
         None
     }
 
+    // A motion outside the editor starts from the head of the draft.
+    fn release_editor_range(&mut self, key: NavKey) {
+        if (self.level == NavLevel::Hunk && self.visual_anchor.is_some())
+            || (self.free_form()
+                && self.selection_action != SelectionAction::Idle
+                && !matches!(
+                    key,
+                    NavKey::Comment
+                        | NavKey::Ask
+                        | NavKey::Enter
+                        | NavKey::Escape
+                        | NavKey::Tab
+                        | NavKey::ShiftTab
+                ))
+        {
+            self.finish_composing();
+        }
+    }
+
     /// Applies one navigation keystroke, updates animations and keystroke flash, and returns
     /// any host side effect to execute.
     pub(in crate::ui) fn on_key(
@@ -917,10 +936,7 @@ impl NavState {
         self.pending_g_at = None;
         self.touch_hud(now);
         self.motion.flash(key, now);
-        // A whole-hunk range belongs to the editor, never to the next motion.
-        if self.level == NavLevel::Hunk && self.visual_anchor.is_some() {
-            self.finish_composing();
-        }
+        self.release_editor_range(key);
         match key {
             NavKey::H
             | NavKey::L

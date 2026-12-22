@@ -2944,8 +2944,8 @@ mod tests {
     }
 
     fn check_sending_range(switch: &[NavKey]) {
-        let free = !switch.is_empty();
         use crate::ui::{Cmd, NavMode, tabs::TabTarget};
+        let free = !switch.is_empty();
         let mut app = wheel_app();
         let ctx = app.repaint_ctx.get().unwrap().clone();
         crate::ui::kit::install_fonts(&ctx);
@@ -3041,6 +3041,30 @@ mod tests {
         assert_eq!(
             viewer.compose_selection.map(|(mode, _)| mode),
             Some(crate::shell::ComposerMode::Ask)
+        );
+    }
+
+    #[test]
+    fn free_form_pr_motion_skips_missing_lines_in_both_directions() {
+        let mut state = State::sample();
+        let changes = std::sync::Arc::make_mut(&mut state.details.as_mut().unwrap().changes);
+        changes.patches[0] = crate::ui::Center::diff(
+            "src/nav.rs".into(),
+            crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+first\n@@ -35 +35 @@\n-last\n+next"),
+            crate::ui::DiffOrigin::GitHub,
+        );
+        state.select_file(0);
+        for key in [NavKey::L, NavKey::Tab, NavKey::L, NavKey::J] {
+            state.zen(key);
+        }
+        assert_eq!(state.viewer.borrow().nav.line_cursor(), 35);
+        state.zen(NavKey::K);
+        state.zen(NavKey::Ask);
+        let viewer = state.viewer.borrow();
+        assert_eq!(viewer.nav.line_cursor(), 1);
+        assert_eq!(
+            viewer.compose_selection.unwrap().1,
+            Some(crate::shell::Excerpt { start: 1, end: 2 })
         );
     }
 
