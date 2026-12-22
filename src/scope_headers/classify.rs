@@ -6,6 +6,7 @@ const LABEL_LIMIT: usize = 140;
 pub(super) const MAX_SCOPE_LINE: usize = 8192;
 const HEADER_WINDOW: usize = 240;
 const HEADER_WALK: usize = 12;
+const RUST_PARAMETER_WALK: usize = 64;
 /// Bytes of header text the backward walk may copy. A data line of `{ ... },`
 /// stops at this budget instead of re-joining every previous line.
 const HEADER_BYTE_BUDGET: usize = 2_048;
@@ -236,12 +237,19 @@ pub(super) fn extract_header(
     if !same_line_blocks_walk(raw, col) {
         let mut cursor = line_index;
         let mut steps = 0usize;
-        while cursor > 0 && steps < HEADER_WALK && budget > 0 {
+        while cursor > 0 && budget > 0 {
             let so_far = parts.join(" ");
             if !so_far.is_empty() && is_scope_header(&so_far, family) {
                 break;
             }
             let inside_header = !so_far.is_empty() && !parens_balanced(&so_far, family);
+            // Rustfmt puts each parameter on its own line in long signatures.
+            // Allow extra steps only while looking for the opening parenthesis.
+            if steps >= HEADER_WALK
+                && (family != Family::Rust || !inside_header || steps >= RUST_PARAMETER_WALK)
+            {
+                break;
+            }
             cursor -= 1;
             let prev = lines.get(cursor)?;
             if prev.is_empty() || prev.len() > MAX_SCOPE_LINE || prev.len() > budget {
