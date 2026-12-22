@@ -399,9 +399,9 @@ pub(in crate::ui) fn document_toolbar(
             if let Some(active) = preview.as_deref_mut() {
                 ui.separator();
                 let label = if *active && mode.is_none() {
-                    "Source"
+                    mode_label(ui, "code", "Source")
                 } else {
-                    "Preview"
+                    mode_label(ui, "eye", "Preview")
                 };
                 if ui
                     .add(
@@ -434,6 +434,28 @@ pub(in crate::ui) fn document_toolbar(
         .inner
     })
     .inner
+}
+
+pub(in crate::ui) fn mode_label(ui: &Ui, icon: &str, label: &'static str) -> egui::Atoms<'static> {
+    let mut atoms = egui::Atoms::new(label);
+    if let Some((glyph, font)) = kit::phosphor_icon(icon)
+        && ui.fonts(|fonts| fonts.definitions().families.contains_key(&font.family))
+    {
+        // Text atoms would include the private-use glyph in the accessible name.
+        atoms.push_left(egui::Atom::paint(
+            egui::Vec2::splat(font.size),
+            move |ui, args| {
+                ui.painter().text(
+                    args.rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    glyph,
+                    font.clone(),
+                    args.fallback_text_color,
+                );
+            },
+        ));
+    }
+    atoms
 }
 
 fn mode_buttons(ui: &mut Ui, current: &mut DiffMode, mut preview: Option<&mut bool>) {

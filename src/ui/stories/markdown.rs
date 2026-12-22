@@ -3,17 +3,23 @@ use super::{Story, StoryState};
 use crate::ui::{DiffMode, context::widgets, pulls::file_preview::Preview};
 
 pub(super) fn stories() -> Vec<Story> {
-    vec![Story {
-        group: "Markdown",
-        name: "File preview with blocked images",
-        make: || {
-            Box::new(Fixture {
-                active: true,
-                mode: DiffMode::Unified,
-                preview: Preview::default(),
-            })
+    vec![
+        Story {
+            group: "Markdown",
+            name: "File preview with blocked images",
+            make: || {
+                Box::new(Fixture {
+                    active: true,
+                    ..Fixture::default()
+                })
+            },
         },
-    }]
+        Story {
+            group: "Markdown",
+            name: "Source with Preview button",
+            make: || Box::new(Fixture::default()),
+        },
+    ]
 }
 
 struct Fixture {
@@ -24,9 +30,21 @@ struct Fixture {
 
 const SOURCE: &str = "# Review checklist\n\nCheck the **release build** before merging.\n\n- [x] Run tests\n- [ ] Inspect the diagram\n\n![Architecture](https://images.example.org/chart.png)";
 
+impl Default for Fixture {
+    fn default() -> Self {
+        Self {
+            active: false,
+            mode: DiffMode::Unified,
+            preview: Preview::default(),
+        }
+    }
+}
+
 impl StoryState for Fixture {
     fn logic(&mut self, ctx: &egui::Context) {
-        self.preview.sample(ctx, SOURCE);
+        if self.active {
+            self.preview.sample(ctx, SOURCE);
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
