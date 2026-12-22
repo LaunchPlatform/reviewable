@@ -19,12 +19,23 @@ use crate::ui::command_panel::WrapGate;
 use crate::ui::command_panel::ZenGate;
 use crate::ui::command_panel::commands_for;
 use crate::ui::command_panel::show_in;
+use crate::ui::command_panel::{ZenList, ZenRow, ZenTarget};
 use crate::ui::shortcut::CommandKey;
 
 const GROUP: &str = "Command panel";
 
 pub(super) fn stories() -> Vec<Story> {
     vec![
+        Story {
+            group: GROUP,
+            name: "Zen branch search",
+            make: || {
+                Box::new(Fixture {
+                    mode: PanelMode::Zen(ZenList::Branches),
+                    ..Fixture::files()
+                })
+            },
+        },
         Story {
             group: GROUP,
             name: "Files",
@@ -176,7 +187,21 @@ impl StoryState for Fixture {
             tabs: self.tabs,
         };
         let commands = commands_for(gates, CommandKey::current(ui.ctx()));
+        let zen: Vec<_> = [
+            "main",
+            "fix/navigation",
+            "feature/search",
+            "feature/shortcuts",
+        ]
+        .into_iter()
+        .filter(|name| name.contains(&query.to_lowercase()))
+        .map(|name| ZenRow {
+            label: name.into(),
+            target: ZenTarget::Branch(name.into()),
+        })
+        .collect();
         let props = CommandPanelProps {
+            zen: &zen,
             ranked_total: None,
             pending: None,
             queued: None,

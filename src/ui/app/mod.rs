@@ -31,6 +31,7 @@ pub(super) mod events;
 pub(super) mod find_bar;
 pub(super) mod github;
 mod jobs;
+mod zen_search;
 pub(in crate::ui) use jobs::format_analysis_progress;
 mod layout;
 mod local_reviews;

@@ -526,7 +526,6 @@ impl NavState {
         self.level
     }
 
-    #[cfg(test)]
     pub(in crate::ui) const fn target_view(&self) -> TargetView {
         self.target_view
     }

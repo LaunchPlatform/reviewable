@@ -11,6 +11,7 @@ use crate::ui::DiffMode;
 use crate::ui::NavMode;
 use crate::ui::OsFullscreenSync;
 use crate::ui::ZenFullscreen;
+use crate::ui::command_panel::ZenList;
 use crate::ui::commits::CommitClick;
 use crate::ui::commits::CommitSelection;
 use crate::ui::nav::BranchItem;
@@ -498,6 +499,43 @@ struct ZenShortcutContext {
     find_open: bool,
     is_split: bool,
     split_ratio: f32,
+}
+
+// Keep repeats before the slash. Everything after its text event belongs to the field.
+fn capture_zen_keys(
+    input: &mut egui::InputState,
+    ctx: &ZenShortcutContext,
+    list: Option<ZenList>,
+) -> (Vec<Cmd>, Option<ZenList>) {
+    let mut found = Vec::new();
+    let mut search = None;
+    let mut slash_text = false;
+    input.events.retain(|event| {
+        if search.is_some() {
+            return !(std::mem::take(&mut slash_text)
+                && matches!(event,egui::Event::Text(text) if text == "/"));
+        }
+        let egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } = event
+        else {
+            return true;
+        };
+        if *key == egui::Key::Slash && modifiers.is_none() && list.is_some() {
+            search = list;
+            slash_text = true;
+            return false;
+        }
+        if let Some(cmd) = map_zen_shortcut(*key, *modifiers, ctx) {
+            found.push(cmd);
+            return false;
+        }
+        true
+    });
+    (found, search)
 }
 
 fn map_zen_shortcut(
@@ -993,7 +1031,7 @@ impl crate::ui::ReviewApp {
     /// Captures Zen mode toggle (`Alt+Z` / `Ctrl+Shift+Z`) and, while Zen mode is active,
     /// captures Vim-inspired navigation shortcuts before any widgets paint so `Tab` never
     /// moves focus into inputs or toolbar buttons.
-    pub(super) fn take_nav_shortcuts(&self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
+    pub(super) fn take_nav_shortcuts(&mut self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
         if self.session.is_none()
             || self.picker.is_some()
             || self.command_panel.is_open()
@@ -1038,6 +1076,7 @@ impl crate::ui::ReviewApp {
         } else {
             self.nav.level()
         };
+        let list = self.zen_list();
         let shortcut_ctx = ZenShortcutContext {
             hud_active: self.pull_navigation() || self.nav.opacity(now) > 0.01,
             in_list: level != NavLevel::Project && (!self.in_review() || patch.is_some()),
@@ -1055,29 +1094,11 @@ impl crate::ui::ReviewApp {
             split_ratio: patch.map_or(self.split_ratio, |p| p.ratio),
         };
 
-        // Use each key press in this frame. A repeat is a key press.
-        // A press that stays in `events` is lost on the next frame.
-        let captured = ctx.input_mut(|input| {
-            let mut found = Vec::new();
-            input.events.retain(|event| {
-                let egui::Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } = event
-                else {
-                    return true;
-                };
-                if let Some(cmd) = map_zen_shortcut(*key, *modifiers, &shortcut_ctx) {
-                    found.push(cmd);
-                    false
-                } else {
-                    true
-                }
-            });
-            found
-        });
+        let (captured, search) =
+            ctx.input_mut(|input| capture_zen_keys(input, &shortcut_ctx, list));
+        if let Some(list) = search {
+            self.toggle_command_panel(ctx, crate::ui::command_panel::PanelMode::Zen(list));
+        }
         if self.pull_navigation() {
             cmds.extend(captured.into_iter().filter(|cmd| {
                 matches!(
@@ -1094,7 +1115,7 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    fn pull_navigation(&self) -> bool {
+    pub(super) fn pull_navigation(&self) -> bool {
         matches!(
             self.internal_page(),
             Some(crate::shell::InternalPage::PullRequest(_))
@@ -1394,7 +1415,7 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    fn apply_nav_effect(&mut self, effect: NavEffect, now: f64) {
+    pub(super) fn apply_nav_effect(&mut self, effect: NavEffect, now: f64) {
         self.frame_time = now;
         match effect {
             NavEffect::SelectBranch(branch) => {
@@ -2127,7 +2148,7 @@ mod tests {
     }
 
     #[test]
-    fn zen_hunk_shortcuts_leave_paging_and_find_available() {
+    fn zen_hunk_shortcuts_keep_paging_and_open_list_search() {
         let ctx = egui::Context::default();
         let mut app = test_app();
         app.nav_mode = NavMode::Off;
@@ -2151,9 +2172,83 @@ mod tests {
                 Cmd::NavKey(NavKey::NextFile),
                 Cmd::NavKey(NavKey::PrevFile),
                 Cmd::NavKey(NavKey::PageDown),
-                Cmd::Palette(crate::ui::command_panel::CommandId::FindInFile)
             ]
         ));
+        assert!(app.command_panel.is_open());
+    }
+
+    #[test]
+    fn zen_search_matches_both_sides_and_reveals_the_original_hunk() {
+        use crate::ui::command_panel::ZenList;
+        let mut app = diff_test_app("@@ -1,3 +1,3 @@\n-old\n+new\n same\n-removed\n+added\n");
+        app.nav.sync_to_hunk(app.diff_mode, None);
+        let source = app.zen_source(ZenList::Hunks).unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        for term in ["REMOVED", "added"] {
+            let (hits, total) = source.search(term, &cancel);
+            assert_eq!(total, 1);
+            assert!(hits[0].label.contains(&term.to_lowercase()));
+            app.apply(Cmd::ChooseZen(hits[0].target.clone()));
+            assert_eq!(app.hunk_index, Some(1));
+        }
+        assert_eq!(source.search("same", &cancel).1, 0);
+        app.session.as_mut().unwrap().center = Center::diff(
+            "other.rs".into(),
+            regions_diff(3),
+            crate::ui::DiffOrigin::Gitoxide,
+        );
+        app.hunk_index = None;
+        app.apply(Cmd::ChooseZen(
+            source.search("added", &cancel).0[0].target.clone(),
+        ));
+        assert_eq!(app.hunk_index, None);
+    }
+
+    #[test]
+    fn zen_branch_search_keeps_typed_navigation_keys_and_cancels_without_moving() {
+        use crate::ui::command_panel::{ZenList, ZenTarget};
+        let mut app = test_app();
+        app.nav.sync_to_branch();
+        app.session.as_mut().unwrap().branches = vec!["main".into(), "feature/jump".into()];
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let frame = |app: &mut ReviewApp, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(960., 640.),
+                )),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| app.paint_ui(ui))
+                .drop_without_applying_deltas();
+        };
+        let key = |k| key_event(k, egui::Modifiers::NONE);
+        frame(
+            &mut app,
+            vec![
+                key(egui::Key::Slash),
+                egui::Event::Text("/".into()),
+                key(egui::Key::J),
+                egui::Event::Text("j".into()),
+            ],
+        );
+        assert!(app.command_panel.is_open());
+        assert_eq!(app.command_panel.query(), "j");
+        frame(&mut app, vec![egui::Event::Text("ump".into())]);
+        assert_eq!(app.command_panel.query(), "jump");
+        let source = app.zen_source(ZenList::Branches).unwrap();
+        let (hits, total) = source.search(
+            app.command_panel.query(),
+            &std::sync::atomic::AtomicBool::new(false),
+        );
+        assert_eq!(total, 1);
+        assert_eq!(hits[0].target, ZenTarget::Branch("feature/jump".into()));
+        frame(&mut app, vec![key(egui::Key::Escape)]);
+        assert!(!app.command_panel.is_open());
+        assert_eq!(app.nav.level(), NavLevel::Target);
+        assert!(app.view_wait.is_none());
     }
 
     #[test]

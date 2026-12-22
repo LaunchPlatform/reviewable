@@ -96,6 +96,7 @@ impl crate::ui::ReviewApp {
             Cmd::ToggleZen => self.toggle_zen_without_ctx(),
             Cmd::ToggleZenFullscreen => self.toggle_zen_fullscreen(),
             Cmd::NavKey(key) => self.apply_nav_key(key, self.frame_time),
+            Cmd::ChooseZen(target) => self.choose_zen(target),
             Cmd::NavG => self.apply_nav_g(self.frame_time),
             Cmd::Palette(id) => self.apply_palette(id),
             Cmd::OpenSettings => self.navigate(

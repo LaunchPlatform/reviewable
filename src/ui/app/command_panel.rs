@@ -19,6 +19,7 @@ use crate::ui::command_panel::tab_gate;
 use crate::worktree::TreeNode;
 
 use super::Cmd;
+use super::zen_search::Source;
 
 impl crate::ui::ReviewApp {
     pub(super) fn take_command_panel_shortcut(&mut self, ctx: &egui::Context) {
@@ -43,6 +44,12 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn paint_command_panel(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
+        if self.command_panel.is_open()
+            && let PanelMode::Zen(list) = self.command_panel.mode()
+            && self.zen_list() != Some(list)
+        {
+            self.dismiss_command_panel(ui.ctx());
+        }
         let mut panel = std::mem::take(&mut self.command_panel);
         if panel.is_open() {
             let query = panel.query().to_owned();
@@ -109,6 +116,7 @@ impl crate::ui::ReviewApp {
                 recent: &[],
                 pending: self.ranking.started,
                 queued: panel.queued,
+                zen: &self.ranking.results.zen,
                 ranked_total: Some(self.ranking.results.total),
                 session,
                 tree,
@@ -127,6 +135,15 @@ impl crate::ui::ReviewApp {
         query: String,
         effective: PanelMode,
     ) -> Input {
+        if matches!(effective, PanelMode::Zen(_)) {
+            return Input {
+                paths: Arc::clone(&session.catalog),
+                changes: Arc::clone(&session.changes),
+                recent: vec![],
+                query,
+                mode: effective,
+            };
+        }
         let active = self.tabs.active_index();
         let recent = std::iter::once(self.tabs.active())
             .chain(
@@ -175,6 +192,10 @@ impl crate::ui::ReviewApp {
         self.search
             .find
             .on_event(&crate::ui::find::FindEvent::Close, 0);
+        self.ranking = Ranking::default();
+        if let PanelMode::Zen(list) = mode {
+            self.ranking.zen = self.zen_source(list).map(Arc::new);
+        }
         self.command_panel.open(mode);
     }
 
@@ -313,6 +334,7 @@ impl Input {
 
 #[derive(Default)]
 struct Results {
+    zen: Vec<crate::ui::command_panel::ZenRow>,
     files: Vec<(String, FileMark)>,
     diffs: Vec<crate::git::ChangedFile>,
     total: usize,
@@ -320,6 +342,7 @@ struct Results {
 
 #[derive(Default)]
 pub(in crate::ui) struct Ranking {
+    zen: Option<Arc<Source>>,
     started: Option<std::time::Instant>,
     generation: u64,
     input: Option<Input>,
@@ -377,10 +400,23 @@ impl Ranking {
             }
             self.due = None;
             let generation = self.generation;
+            let source = self.zen.clone();
             self.worker = Some(Worker::start(
                 "reviewable-panel",
                 ctx.clone(),
-                move |cancel| (generation, input.rank(cancel)),
+                move |cancel| {
+                    let results = if let Some(source) = source {
+                        let (zen, total) = source.search(&input.query, cancel);
+                        Results {
+                            zen,
+                            total,
+                            ..Results::default()
+                        }
+                    } else {
+                        input.rank(cancel)
+                    };
+                    (generation, results)
+                },
             )?);
         }
         Ok(())

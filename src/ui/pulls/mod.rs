@@ -2762,6 +2762,34 @@ mod tests {
     }
 
     #[test]
+    fn zen_search_follows_pr_numbers_and_converts_file_local_hunk_indices() {
+        use crate::ui::command_panel::{ZenList, ZenTarget};
+        let mut state = State::sample();
+        assert_eq!(state.zen_list(), Some(ZenList::Pulls));
+        let ZenTarget::Pull(number) = state.zen_rows()[0].target else {
+            panic!()
+        };
+        let mut other = state.list[0].clone();
+        other.number = 321;
+        state.list.insert(0, other);
+        state.selected = Some(1);
+        assert_eq!(state.zen_open(number), Some(Event::Open(1)));
+        state.filter = "#321".into();
+        assert_eq!(state.zen_open(number), None);
+        state.select_file(1);
+        let id = state.review_document().unwrap().id();
+        assert_eq!(
+            state.zen_hunk(id, 1),
+            Some(Event::Hunk {
+                from: Some(2),
+                to: 3
+            })
+        );
+        state.select_file(0);
+        assert_eq!(state.zen_hunk(id, 1), None);
+    }
+
+    #[test]
     fn zen_diff_pages_and_drills_into_lines_on_a_pull() {
         use crate::ui::nav::NavLevel;
         let mut state = State::sample();

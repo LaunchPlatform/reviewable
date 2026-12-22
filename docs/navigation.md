@@ -59,10 +59,12 @@ Project (current root)
 | `gg` / `G` (`Home` / `End`) | Jump to the first / last item in the current list (branches, commits, files, hunks, lines, or selection actions), extending visual range when active. |
 | `Ctrl+F` / `Ctrl+B` | At a hunk, jump to the first change in the next / previous file. At a line, page forward / backward with two lines of overlap. |
 | `PageDown` / `PageUp` | Page through the current list, including hunks within a file. |
-| `/` | Open Find in Zen mode. Outside Zen, use `Ctrl+F` or `Cmd+F`. |
+| `/` | Search the active PR, branch or hunk list. At the line level, open Find. Outside Zen, use `Ctrl+F` or `Cmd+F`. |
 | `Ctrl+D` / `Ctrl+U` | Jump half a page down / up in the current list (half the visible window lines at Line level), extending visual range when active. |
 | `Tab` / `Shift+Tab` | Cycle forward / backward through views at the current level, wrapping at both ends. While a line range is selected, Tab cycles composer modes instead of the file layout. |
 | `V` | Toggle visual range selection where supported (commit range in Commits view; line range at Line level). |
+
+Press `/` and type part of a branch name, PR title, `#number`, `@author` or PR branch. At the hunk level, search the current file’s hunk headers and added or removed text. Matching ignores case. Use ↑ and ↓ to select a result, Enter to jump, or Esc to keep your place. The search uses the PRs already shown by the sidebar filter.
 
 For example, with two changes in `a.rs` and one in `b.rs`, pressing `J` twice from the first change reaches `b.rs`. A single `Ctrl+F` gets there directly. From there, `K` returns to the last change in `a.rs` and `Ctrl+B` returns to its first change.
 
