@@ -230,6 +230,7 @@ struct Editor {
     original: Option<usize>,
     key: String,
     temporary: bool,
+    authorized: bool,
 }
 #[derive(Default)]
 pub(in crate::ui) struct Settings {
@@ -239,12 +240,42 @@ pub(in crate::ui) struct Settings {
     job: Option<Worker<Result<Target>>>,
     durable: bool,
     discovery: Option<Worker<Result<Vec<String>>>>,
+    sign_in: Option<Worker<Result<String>>>,
     choices: Vec<String>,
     notice: String,
 }
 
 impl Settings {
+    fn abandon(&mut self) {
+        if self.editor.take().is_some_and(|e| e.authorized) {
+            self.notice =
+                "Unsaved key discarded. Revoke the Reviewable key in your OpenRouter account."
+                    .into();
+        }
+    }
+    pub(super) fn leave(&mut self) {
+        self.sign_in = None;
+        self.discovery = None;
+        if self.job.is_none() {
+            self.abandon();
+        }
+    }
     pub(super) fn poll(&mut self, registry: &mut Registry) -> bool {
+        if let Some(result) = Worker::poll(&mut self.sign_in)
+            && let Some(editor) = &mut self.editor
+            && editor.draft.root == super::openrouter::ROOT
+        {
+            match result.unwrap_or(Err("Sign-in stopped.")) {
+                Ok(key) => {
+                    editor.authorized = true;
+                    editor.key = key;
+                    self.notice =
+                        "Connected. Choose a model and save. Revoke unused keys at OpenRouter."
+                            .into();
+                }
+                Err(reason) => self.notice = reason.into(),
+            }
+        }
         if let Some(result) = Worker::poll(&mut self.discovery) {
             match result.unwrap_or(Err("Discovery stopped.")) {
                 Ok(ids) => {
@@ -483,6 +514,11 @@ impl Settings {
             let old = editor.draft.root.clone();
             let save = form(ui, editor);
             if old != editor.draft.root {
+                if editor.authorized {
+                    self.notice = "Unsaved key discarded. Revoke it at OpenRouter.".into();
+                    editor.authorized = false;
+                    editor.key.clear();
+                }
                 self.choices.clear();
             }
             if !self.choices.is_empty() {
@@ -494,7 +530,26 @@ impl Settings {
                         }
                     });
             }
-            if save {
+            let can_connect = editor.draft.root == super::openrouter::ROOT
+                && editor.draft.protocol == Protocol::Compatible
+                && !editor.authorized
+                && !self.preview;
+            if can_connect
+                && ui
+                    .button("Connect with OpenRouter ↗")
+                    .on_hover_text(
+                        "Authorize a new API key. Usage is billed to your OpenRouter credits.",
+                    )
+                    .clicked()
+            {
+                self.notice.clear();
+                match Worker::start("openrouter-login", ui.ctx().clone(), |cancel| {
+                    super::provider::run(cancel, super::openrouter::connect())
+                }) {
+                    Ok(job) => self.sign_in = Some(job),
+                    Err(_) => self.notice = "Could not start browser sign-in.".into(),
+                }
+            } else if save {
                 if !self.durable {
                     editor.temporary = true;
                 }
@@ -509,7 +564,7 @@ impl Settings {
             {
                 self.discover(ui.ctx());
             } else if ui.button("Cancel").clicked() {
-                self.editor = None;
+                self.abandon();
             }
         }
     }
@@ -518,6 +573,15 @@ impl Settings {
         crate::ui::kit::internal_page(ui, crate::shell::InternalPage::Ai, |ui| {
             ui.label("Choose a model beside Submit. A loopback server can forward requests to other providers. Hosted APIs may charge for usage.");
             ui.add_space(12.);
+            if !self.preview
+                && (self.notice.contains("OpenRouter")
+                    || self.editor.as_ref().is_some_and(|e| e.authorized))
+            {
+                ui.hyperlink_to(
+                    "Manage or revoke OpenRouter keys ↗",
+                    "https://openrouter.ai/settings/keys",
+                );
+            }
             if !self.notice.is_empty() {
                 ui.label(&self.notice);
             }
@@ -527,6 +591,13 @@ impl Settings {
             }
             if !self.durable && !self.preview {
                 ui.label("History unavailable. Changes and credentials are session only.");
+            }
+            if self.sign_in.is_some() {
+                ui.label("Finish signing in with OpenRouter in your browser.");
+                if ui.button("Cancel sign-in").clicked() {
+                    self.sign_in = None;
+                }
+                return;
             }
             if self.discovery.is_some() {
                 if ui.button("Cancel model lookup").clicked() {
@@ -613,6 +684,28 @@ pub(in crate::ui) fn page(ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::{Registry, Target};
+    #[test]
+    fn closing_settings_ignores_an_already_queued_browser_key() {
+        use super::{Editor, Settings, Worker};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+        let flag = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok("fake-key".into())).unwrap();
+        let mut settings = Settings {
+            editor: Some(Editor::default()),
+            sign_in: Some(Worker::fixture(Arc::clone(&flag), rx)),
+            ..Settings::default()
+        };
+        settings.leave();
+        assert!(flag.load(Ordering::Relaxed));
+        settings.editor = Some(Editor::default());
+        settings.poll(&mut Registry::default());
+        assert_eq!(settings.editor.unwrap().key, "");
+    }
     #[test]
     fn edits_retire_the_old_destination_even_for_duplicate_names() {
         let mut r = Registry::default();
