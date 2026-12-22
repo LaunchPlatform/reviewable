@@ -100,6 +100,8 @@ name = "storybook"
 required-features = ["storybook"]
 
 [dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["json","rustls","stream"] }
+tokio = { version = "1", features = ["rt","time","macros","net","sync"] }
 uuid = { version = "1", features = ["v4"] }
 color = "0.3"
 egui_system_font_provider = "0.37"

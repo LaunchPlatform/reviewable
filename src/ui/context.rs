@@ -1,8 +1,10 @@
 //! Local conversations shared by the Context panel and document hosts.
 mod history;
+pub(super) mod live;
 pub(super) mod models;
 pub(super) mod motion;
 pub(super) mod panel;
+mod provider;
 mod surface;
 pub(super) mod widgets;
 use super::worker::Worker;
@@ -134,6 +136,12 @@ struct Message {
     question: String,
     #[serde(default)]
     label: String,
+    #[serde(default)]
+    repo: Option<String>,
+    #[serde(default)]
+    error: String,
+    #[serde(skip)]
+    partial: String,
     model: usize,
     status: Status,
     answer: String,
@@ -215,6 +223,9 @@ impl Book {
             id,
             thread,
             question: input.draft,
+            repo: None,
+            error: String::new(),
+            partial: String::new(),
             label: self.models.find(model).map_or_else(
                 || self.models.label(model).to_owned(),
                 |m| format!("{} · {} · {}", m.name, m.model, m.root),
@@ -269,6 +280,7 @@ type Reply = Option<(String, Arc<Markdown>)>;
 struct State {
     book: Book,
     settings: models::Settings,
+    live: live::Live,
     document: Option<Document>,
     jobs: Vec<(u64, Option<Worker<Reply>>)>,
     reveal_chat: Option<u64>,
@@ -283,17 +295,14 @@ struct State {
 }
 impl State {
     fn send(&mut self, ctx: &Context, thread: Option<u64>, input: Input) {
+        let model = input.model;
         let q = input.draft.clone();
         let id = self.book.submit(thread, input);
         self.open = true;
         self.dirty = true;
         self.reveal_chat = Some(id);
-        if self
-            .book
-            .message(id)
-            .is_some_and(|m| m.model >= MODELS.len())
-        {
-            self.complete(id, None);
+        if model >= MODELS.len() {
+            self.prepare_live(ctx, id, model, thread, q);
             return;
         }
         let job = Worker::start("simulated-answer", ctx.clone(), move |cancel| {
@@ -312,6 +321,7 @@ impl State {
         if let Some(m) = self.book.message(id)
             && m.status == Status::Pending
         {
+            m.partial.clear();
             if let Some((text, body)) = result {
                 m.answer = text;
                 m.rendered = Some(body);
@@ -323,10 +333,12 @@ impl State {
         }
     }
     fn cancel(&mut self, id: u64) {
+        self.live.cancel(id);
         self.jobs.retain(|(key, _)| *key != id);
         if let Some(m) = self.book.message(id)
             && m.status == Status::Pending
         {
+            m.partial.clear();
             m.status = Status::Cancelled;
             self.dirty = true;
         }
@@ -353,6 +365,7 @@ pub(super) fn poll(ctx: &Context) {
                 Arc::new(s.book.models.clone()),
             )
         });
+        s.poll_live();
         let mut done = vec![];
         s.jobs.retain_mut(|(id, job)| {
             if let Some(reply) = Worker::poll(job) {
@@ -422,9 +435,13 @@ impl super::ReviewApp {
                 }
             })
         };
-        with(ctx, |s| s.document = document);
+        with(ctx, |s| {
+            s.document = document;
+            s.live.source = None;
+        });
     }
     pub(super) fn finish_context(&mut self, ctx: &Context) {
+        live::confirm(ctx);
         let (open, jump) = with(ctx, |s| (std::mem::take(&mut s.open), s.jump.take()));
         if open {
             self.context_ui.open = true;
@@ -465,7 +482,13 @@ impl super::ReviewApp {
     }
 }
 
-pub(super) fn source_path(ctx: &Context, path: Option<&str>) {
+pub(super) fn source_path(ctx: &Context, path: Option<&str>, center: &super::Center) {
+    with(ctx, |s| {
+        s.live.source = s
+            .document
+            .as_ref()
+            .and_then(|doc| live::Source::capture(center, &doc.view.path));
+    });
     if let Some(path) = path.filter(|p| !p.is_empty()) {
         with(ctx, |s| {
             if let Some(doc) = &mut s.document {
