@@ -627,10 +627,12 @@ impl Conversation {
                 );
                 if activated {
                     self.collapsed = false;
-                    self.mode = if self.mode == Mode::Editing {
-                        Mode::Focus
-                    } else {
+                    self.mode = if self.mode != Mode::Editing {
                         Mode::Editing
+                    } else if button.clicked_by(egui::PointerButton::Primary) {
+                        Mode::Read
+                    } else {
+                        Mode::Focus
                     };
                 } else if self.mode != Mode::Editing && !self.collapsed {
                     reply = Some(button.on_hover_text("Ask a follow-up (Tab when focused)"));
@@ -765,7 +767,7 @@ mod tests {
             };
             let mut out = ctx.run_ui(input, |ui| story.ui(ui));
             out.textures_delta.clear();
-            if step == 1 && hover != text && hover != "Ask AI" && text != "Resume draft" {
+            if step == 1 && hover != text && hover != "Ask AI" {
                 assert!(
                     !out.shapes.iter().any(|s| matches!(&s.shape,
                         egui::Shape::Text(t) if t.galley.text().trim().ends_with(text))),
