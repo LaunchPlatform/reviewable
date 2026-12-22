@@ -81,7 +81,7 @@ fn control(ui: &mut Ui, action: Action, width: f32) -> bool {
 pub(super) fn show(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
     let allowed = |action| d.actions(p.status).any(|a| a == action);
     let available = s.worker.is_none() && !s.writing && s.current_merge().is_none();
-    if s.confirm_close && allowed(Action::Close) {
+    if s.confirm_close == Some(p.number) && allowed(Action::Close) {
         ui.separator();
         ui.strong(format!("Close #{} without merging?", p.number));
         ui.horizontal_wrapped(|ui| {
@@ -121,22 +121,17 @@ pub(super) fn show(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Op
         let compact = width < 230.;
         ui.spacing_mut().button_padding.x = if compact { 3. } else { 7. };
         let close_width = if compact { 80. } else { 94. };
-        if !draft {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if control(ui, Action::Close, close_width) {
-                    *event = Some(Event::ConfirmClose);
-                }
-            });
-            return;
-        }
         let draft_width = if compact || !close {
             width
         } else {
             width - close_width - ui.spacing().item_spacing.x
         };
         ui.horizontal_wrapped(|ui| {
-            if control(ui, Action::Draft, draft_width) {
+            if draft && control(ui, Action::Draft, draft_width) {
                 *event = Some(Event::ChangeStatus(Action::Draft));
+            }
+            if !draft {
+                ui.add_space((width - close_width).max(0.));
             }
             if close && control(ui, Action::Close, close_width) {
                 *event = Some(Event::ConfirmClose);

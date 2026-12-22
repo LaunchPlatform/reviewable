@@ -291,7 +291,7 @@ pub(super) struct State {
     writes: Vec<reviews::Job>,
     review_stage: reviews::Stage,
     confirm: bool,
-    confirm_close: bool,
+    confirm_close: Option<u64>,
     #[cfg(feature = "storybook")]
     preview_closed_status: PullStatus,
     file_comments: file_comment::Policy,
@@ -580,7 +580,7 @@ impl State {
     }
 
     fn start(&mut self, ctx: &egui::Context, request: Request) {
-        self.confirm_close = false;
+        self.confirm_close = None;
         if let Request::List(root) = &request {
             self.git_root.clone_from(root);
         }
@@ -1109,7 +1109,7 @@ impl State {
     }
 
     fn reset_page(&mut self) {
-        self.confirm_close = false;
+        self.confirm_close = None;
         self.preview = preview::Preview::default();
         self.browser = context::Browser::default();
         self.context.catalog = Arc::default();
@@ -1496,6 +1496,11 @@ impl State {
         self.start(ctx, self.details_request(i));
     }
 
+    fn cancel_confirmation(&mut self) {
+        self.confirm = false;
+        self.confirm_close = None;
+    }
+
     pub(super) fn handle(&mut self, event: Event, ctx: &egui::Context, root: &Path) {
         if event == Event::Close {
             // A write can outlive its tab. Image permission cannot.
@@ -1560,11 +1565,8 @@ impl State {
             }
             Event::Tab(tab) => self.switch_view(tab, ctx),
             Event::Confirm => self.confirm = true,
-            Event::ConfirmClose => self.confirm_close = true,
-            Event::Cancel => {
-                self.confirm = false;
-                self.confirm_close = false;
-            }
+            Event::ConfirmClose => self.confirm_close = self.number(),
+            Event::Cancel => self.cancel_confirmation(),
             Event::CancelMerge => self.cancel_merge(),
             Event::DeleteBranch => self.delete_branch(ctx, root),
             Event::SwitchAndRetry(n) => self.switch_and_retry(n, ctx, root),
@@ -1701,8 +1703,7 @@ impl State {
                         Action::Ready => PullStatus::Open,
                         Action::Draft => PullStatus::Draft,
                     };
-                    self.confirm = false;
-                    self.confirm_close = false;
+                    self.cancel_confirmation();
                     self.set_status(ctx, i, status);
                 }
             }

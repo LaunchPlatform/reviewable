@@ -89,9 +89,9 @@ fn status(pr: &Value) -> Option<PullStatus> {
 
 impl State {
     pub(super) fn change_status(&mut self, ctx: &egui::Context, action: Action) {
-        if (action != Action::Close || self.confirm_close)
-            && self.worker.is_none()
+        if self.worker.is_none()
             && let (Some(p), Some(d)) = (self.current(), &self.details)
+            && (action != Action::Close || self.confirm_close == Some(p.number))
             && let Some(change) = Change::new(p, d, action)
         {
             self.confirm = false;

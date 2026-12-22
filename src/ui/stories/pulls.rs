@@ -57,11 +57,7 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Checking before merge",
             make: || Box::new(Fixture(State::merging_sample(), Layout::Page)),
         },
-        Story {
-            group: "Pull requests",
-            name: "Squash with branch cleanup",
-            make: cleanup_fixture,
-        },
+        pull_story("Squash with branch cleanup", cleanup_fixture),
         Story {
             group: "Pull requests",
             name: "Checked out branch cleanup",
@@ -87,11 +83,7 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Merged pull request",
             make: || Box::new(Fixture(State::merged_sample(), Layout::Workspace)),
         },
-        Story {
-            group: "Pull requests",
-            name: "Commit range",
-            make: commit_range_fixture,
-        },
+        pull_story("Commit range", commit_range_fixture),
         Story {
             group: "Pull requests",
             name: "Author approval",
