@@ -173,6 +173,7 @@ fn show_use(
         }
         let pos = egui::pos2(rect.left() + pad.x, rect.center().y - galley.size().y / 2.0);
         let mut code = rect.shrink2(egui::vec2(pad.x, 0.0));
+        code.max.x = code.right().min(ui.clip_rect().right() - pad.x);
         let painter = ui.painter().with_clip_rect(code);
         code.min.x += galley.size().x + ui.spacing().item_spacing.x;
         painter.galley(pos, galley, visuals.text_color());
@@ -210,13 +211,13 @@ fn location_job(ui: &egui::Ui, site: &ReferenceSite) -> egui::text::LayoutJob {
 }
 
 fn paint_preview(ui: &egui::Ui, mut rect: egui::Rect, site: &ReferenceSite) {
-    let size = egui::TextStyle::Body.resolve(ui.style()).size;
+    let font_size = egui::TextStyle::Body.resolve(ui.style()).size;
     let color = ui.visuals().text_color();
     let mut job = egui::text::LayoutJob::default();
     append_preview(
         &mut job,
         site,
-        &egui::FontId::monospace(size),
+        &egui::FontId::monospace(font_size),
         color,
         crate::ui::appearance::Shade::current(ui),
     );
@@ -233,8 +234,8 @@ fn paint_preview(ui: &egui::Ui, mut rect: egui::Rect, site: &ReferenceSite) {
     // Leave the entire use visible before spending up to a third of the row on scope.
     let gap = ui.spacing().item_spacing.x;
     let budget = (rect.width() / 3.0).min(rect.width() - width - gap);
-    if !site.enclosing.is_empty() && budget >= size * 3.0 {
-        let scope = egui::WidgetText::RichText(egui::RichText::new(&site.enclosing).weak().into())
+    if !site.enclosing.is_empty() && budget >= font_size * 3.0 {
+        let scope = egui::WidgetText::from(egui::RichText::new(&site.enclosing).weak())
             .into_galley(
                 ui,
                 Some(egui::TextWrapMode::Truncate),
@@ -608,7 +609,10 @@ mod tests {
 
         let mut row = egui::Rect::NOTHING;
         let output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
-            ui.set_width(240.0);
+            ui.set_width(400.0);
+            let mut clip = ui.clip_rect();
+            clip.max.x = ui.cursor().left() + 240.0;
+            ui.shrink_clip_rect(clip);
             row = super::show_use(ui, &list, 1, site).rect;
         });
         let visible = output.shapes.iter().any(|item| {
@@ -630,6 +634,11 @@ mod tests {
                 && item.clip_rect.right() <= row.right()
                 && x(start) >= item.clip_rect.left()
                 && x(start + "target".len()) <= item.clip_rect.right()
+                && output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Rect(mark)
+                        if (mark.rect.left() - x(start)).abs() < 1.0
+                        && (mark.rect.right() - x(start + "target".len())).abs() < 1.0)
+                })
         });
         output.drop_without_applying_deltas();
         assert!(visible, "second call should fit inside the clipped row");

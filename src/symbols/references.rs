@@ -259,7 +259,7 @@ impl SymbolIndex {
                         site_id,
                         macro_call: site.ref_kind == REF_READ
                             && calls.get(&(file.path.as_str(), site.start)) == Some(&target),
-                        colors: site_colors(file, painted, site.start),
+                        colors: site_colors(file, painted, site),
                     });
                 }
                 type_sites[file_index].sort_unstable_by_key(|site| site.start);
@@ -378,7 +378,11 @@ impl SymbolIndex {
         let rel_start = site.start.saturating_sub(line_at);
         let rel_end = site.end.saturating_sub(line_at);
         let (start, end) = char_columns(source_line, rel_start, rel_end);
-        let body = preview_body(source_line, crate::idx(rel_start));
+        let body = preview_body(source_line, site, crate::idx(line_at));
+        let snippet = &source_line[body.range.clone()];
+        let at = floor_boundary(source_line, rel_start)
+            .min(body.range.end)
+            .saturating_sub(body.range.start);
         Some(ReferenceSite {
             path: file.path.clone(),
             line,
@@ -396,8 +400,8 @@ impl SymbolIndex {
                 ReferenceAccess::from_kind(site.ref_kind)
             },
             enclosing: self.enclosing_name(file_index, site.origin),
-            preview_start: body.start,
-            preview: body.text,
+            preview_start: body.prefix.chars().count() + snippet[..at].chars().count(),
+            preview: format!("{}{snippet}{}", body.prefix, body.suffix),
             colors: record.colors.clone(),
         })
     }
@@ -666,48 +670,38 @@ fn floor_boundary(line: &str, byte: u32) -> usize {
 }
 
 struct PreviewBody {
-    text: String,
-    start: usize,
     /// Original byte interval represented by the preview, excluding ellipses.
     range: std::ops::Range<usize>,
-    prefix_bytes: usize,
+    prefix: &'static str,
+    suffix: &'static str,
 }
 
 /// Use the same source window for syntax spans at index time and text at display time.
-fn preview_body(line: &str, at: usize) -> PreviewBody {
-    const LIMIT: usize = 120;
+/// Limit surrounding context, never the referenced identifier itself.
+fn preview_body(line: &str, site: &PackedSite, line_at: usize) -> PreviewBody {
+    const CONTEXT: usize = 60;
     let trimmed = line.trim();
     let indent = line.len() - line.trim_start().len();
-    let at = trimmed.floor_char_boundary(at.saturating_sub(indent));
-    let lead = if trimmed.chars().nth(LIMIT).is_some() {
-        trimmed[..at]
+    let mut lead = 0;
+    let mut end = trimmed.len();
+    if trimmed.chars().nth(2 * CONTEXT).is_some() {
+        let offset =
+            |byte| trimmed.floor_char_boundary(crate::idx(byte).saturating_sub(line_at + indent));
+        let start = offset(site.start);
+        let stop = offset(site.end).max(start);
+        lead = trimmed[..start]
             .char_indices()
             .rev()
-            .nth(LIMIT / 2 - 1)
-            .map_or(0, |(i, _)| i)
-    } else {
-        0
-    };
-    let tail = &trimmed[lead..];
-    let len = tail
-        .char_indices()
-        .nth(LIMIT)
-        .map_or(tail.len(), |(i, _)| i);
-    let mut text = String::new();
-    if lead > 0 {
-        text.push('…');
-    }
-    let prefix_bytes = text.len();
-    let start = usize::from(lead > 0) + trimmed[lead..at].chars().count();
-    text.push_str(&tail[..len]);
-    if len < tail.len() {
-        text.push('…');
+            .nth(CONTEXT - 1)
+            .map_or(0, |(i, _)| i);
+        if let Some((len, _)) = trimmed[stop..].char_indices().nth(CONTEXT) {
+            end = stop + len;
+        }
     }
     PreviewBody {
-        text,
-        start,
-        range: indent + lead..indent + lead + len,
-        prefix_bytes,
+        range: indent + lead..indent + end,
+        prefix: if lead > 0 { "…" } else { "" },
+        suffix: if end < trimmed.len() { "…" } else { "" },
     }
 }
 
@@ -715,12 +709,12 @@ fn preview_body(line: &str, at: usize) -> PreviewBody {
 fn site_colors(
     file: &super::index_files::IndexedSource,
     painted: Option<&Highlighted>,
-    byte: u32,
+    site: &PackedSite,
 ) -> Vec<TokenSpan> {
     let Some(painted) = painted else {
         return Vec::new();
     };
-    let line = line_of_byte(&file.model, byte);
+    let line = line_of_byte(&file.model, site.start);
     let line_at = usize::try_from(line_start(&file.model, line)).unwrap_or(0);
     let mut line_end =
         usize::try_from(super::packed::line_limit(&file.model, line)).unwrap_or(file.source.len());
@@ -732,7 +726,7 @@ fn site_colors(
         line_end -= 1;
     }
     let source_line = file.source[line_at..line_end].trim_end_matches(['\r', '\n']);
-    let body = preview_body(source_line, crate::idx(byte).saturating_sub(line_at));
+    let body = preview_body(source_line, site, line_at);
     let Some(tokens) = usize::try_from(line.saturating_sub(1))
         .ok()
         .and_then(|index| painted.lines.get(index))
@@ -748,8 +742,8 @@ fn site_colors(
         if end <= start {
             continue;
         }
-        let start = start - body.range.start + body.prefix_bytes;
-        let end = end - body.range.start + body.prefix_bytes;
+        let start = start - body.range.start + body.prefix.len();
+        let end = end - body.range.start + body.prefix.len();
         let Ok(start) = u32::try_from(start) else {
             continue;
         };
@@ -808,6 +802,31 @@ mod tests {
             Some(column),
             role,
         )
+    }
+
+    #[test]
+    fn long_reference_names_take_priority_over_context() {
+        let temp = TempDir::new("refs-long-name");
+        let name = "long_name_".repeat(7);
+        let source = format!(
+            "fn {name}() {{}}\nfn caller() {{ /* {} */ {name}(); }}",
+            "x".repeat(80)
+        );
+        fs::write(temp.join("lib.rs"), source).unwrap();
+        let index = index_repo(&temp);
+        let ReferenceLookup::Ready(list) = at(&index, "lib.rs", &name, NameRole::Value) else {
+            panic!("missing function");
+        };
+        let site = &list.sites[0];
+        assert!(site.preview.contains(&name), "{}", site.preview);
+        assert!(
+            site.colors.iter().any(|span| {
+                site.preview
+                    .get(crate::idx(span.start)..crate::idx(span.end))
+                    == Some(name.as_str())
+            }),
+            "the complete name should retain its syntax color"
+        );
     }
 
     #[test]
