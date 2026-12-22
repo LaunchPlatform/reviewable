@@ -548,6 +548,32 @@ struct ZenShortcutContext {
     split_ratio: f32,
 }
 
+// The pointer belongs to the window, including across keyboard-driven file changes.
+fn hover_pause_id() -> egui::Id {
+    egui::Id::unique("zen-stationary-pointer")
+}
+
+pub(in crate::ui) fn pause_symbol_hover(ctx: &egui::Context) {
+    if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
+        ctx.data_mut(|data| data.insert_temp(hover_pause_id(), pos));
+    }
+}
+
+pub(in crate::ui) fn symbol_hover_paused(ctx: &egui::Context) -> bool {
+    let (pos, pressed) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.any_pressed()));
+    ctx.data_mut(|data| {
+        let id = hover_pause_id();
+        let Some(saved) = data.get_temp::<egui::Pos2>(id) else {
+            return false;
+        };
+        if pressed || Some(saved) != pos {
+            data.remove::<egui::Pos2>(id);
+            return false;
+        }
+        true
+    })
+}
+
 // Keep motions before search or composition. Subsequent input belongs to the field.
 fn capture_zen_keys(input: &mut egui::InputState, ctx: &ZenShortcutContext) -> (Vec<Cmd>, bool) {
     let mut found = Vec::new();
@@ -803,6 +829,9 @@ impl crate::ui::ReviewApp {
             }
             NavMode::Zen => {
                 self.nav_mode = NavMode::Off;
+                if let Some(ctx) = self.repaint_ctx.get() {
+                    ctx.data_mut(|data| data.remove::<egui::Pos2>(hover_pause_id()));
+                }
                 self.zen_fullscreen = ZenFullscreen::Off;
                 self.nav.exit_zen();
                 self.nav_notice = None;
@@ -1152,6 +1181,9 @@ impl crate::ui::ReviewApp {
         };
 
         let (captured, search) = ctx.input_mut(|input| capture_zen_keys(input, &shortcut_ctx));
+        if search || !captured.is_empty() {
+            pause_symbol_hover(ctx);
+        }
         for cmd in captured {
             // Resolve the search scope after any earlier movement in this frame.
             if search && matches!(cmd, Cmd::NavKey(_) | Cmd::NavG) {
@@ -2316,6 +2348,31 @@ mod tests {
             assert_eq!((draft.start_line, draft.end_line), range);
             assert!(app.review_flags.draft_focus);
         }
+    }
+
+    #[test]
+    fn zen_after_asking_keeps_the_selected_lines_without_reopening_the_editor() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut app = test_app();
+        run_sized_frame(&ctx, &mut app, 800., vec![], 1.);
+        for key in [NavKey::L, NavKey::L, NavKey::V, NavKey::J, NavKey::Ask] {
+            app.apply_nav_key(key, 1.1);
+        }
+        let range = app.nav.visual_line_range().unwrap();
+        app.draft.as_mut().unwrap().question = "Why?".into();
+        run_sized_frame(&ctx, &mut app, 800., vec![], 1.2);
+        run_sized_frame(
+            &ctx,
+            &mut app,
+            800.,
+            vec![key_event(egui::Key::Enter, egui::Modifiers::COMMAND)],
+            1.3,
+        );
+        run_sized_frame(&ctx, &mut app, 800., vec![], 1.4);
+        assert!(app.draft.is_none());
+        assert_eq!(app.nav.level(), NavLevel::Line);
+        assert_eq!(app.nav.visual_line_range(), Some(range));
     }
 
     #[test]

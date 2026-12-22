@@ -202,7 +202,7 @@ impl Book {
                 draft.mode = action;
                 self.flags.draft_focus = action != crate::shell::ComposerMode::Idle;
             }
-            nav.clear_visual_lines();
+            nav.finish_composing();
         }
         visual
     }

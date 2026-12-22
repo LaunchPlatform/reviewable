@@ -498,6 +498,13 @@ pub(in crate::ui) struct NavMotion {
     rapid_sibling_at: Option<f64>,
 }
 
+/// Only ranges borrowed for a one-shot shortcut end with the editor.
+#[derive(Clone, Copy, Debug)]
+enum LineAnchor {
+    Selected(u32),
+    Composer(u32),
+}
+
 /// Persistent keyboard navigation state owned by the review window (or a story).
 #[derive(Clone, Debug, Default)]
 pub(in crate::ui) struct NavState {
@@ -506,7 +513,7 @@ pub(in crate::ui) struct NavState {
     file_view: FileView,
     selection_action: SelectionAction,
     line_cursor: u32,
-    visual_anchor: Option<u32>,
+    visual_anchor: Option<LineAnchor>,
     visual_commit_anchor: Option<String>,
     pending_g_at: Option<f64>,
     shown_at: Option<f64>,
@@ -583,10 +590,18 @@ impl NavState {
         self.selection_action = SelectionAction::Idle;
         let start = start.max(1);
         let end = end.max(1);
-        self.visual_anchor = Some(start.min(end));
+        self.visual_anchor = Some(LineAnchor::Selected(start.min(end)));
         self.line_cursor = start.max(end);
         if !matches!(self.level, NavLevel::Line | NavLevel::Selection) {
             self.level = NavLevel::Line;
+        }
+    }
+
+    /// Return control to the selection without reopening the editor on the next frame.
+    pub(in crate::ui) fn finish_composing(&mut self) {
+        self.selection_action = SelectionAction::Idle;
+        if matches!(self.visual_anchor, Some(LineAnchor::Composer(_))) {
+            self.clear_visual_lines();
         }
     }
 
@@ -612,7 +627,7 @@ impl NavState {
     /// Inclusive ordered 1-based line range when visual line selection (`V`) or
     /// the Selection node is active.
     pub(in crate::ui) fn visual_line_range(&self) -> Option<(u32, u32)> {
-        let anchor = self.visual_anchor?;
+        let (LineAnchor::Selected(anchor) | LineAnchor::Composer(anchor)) = self.visual_anchor?;
         let head = self.line_cursor.max(1);
         Some((anchor.min(head), anchor.max(head)))
     }
@@ -821,7 +836,7 @@ impl NavState {
     /// Sets a visual line range directly for storybook snapshots and tests.
     #[cfg(feature = "storybook")]
     pub(in crate::ui) fn set_visual_range_for_story(&mut self, anchor: u32, head: u32) {
-        self.visual_anchor = Some(anchor.max(1));
+        self.visual_anchor = Some(LineAnchor::Selected(anchor.max(1)));
         self.line_cursor = head.max(1);
     }
 
@@ -883,7 +898,7 @@ impl NavState {
                 // Keep the anchor and head of a backwards selection intact.
                 if self.visual_anchor.is_none() {
                     self.file_view = view;
-                    self.visual_anchor = Some(start);
+                    self.visual_anchor = Some(LineAnchor::Composer(start));
                     self.line_cursor = end;
                 }
                 self.selection_action = if key == NavKey::Comment {
@@ -958,7 +973,18 @@ impl NavState {
         anchor: egui::Rect,
         notice: Option<&'a str>,
     ) -> Option<NavMapModel<'a>> {
-        let opacity = self.opacity(now);
+        self.model_with_opacity(ctx, now, anchor, notice, self.opacity(now))
+    }
+
+    /// PR lines share the outer navigation map's visibility, including while typing.
+    pub(in crate::ui) fn model_with_opacity<'a>(
+        &self,
+        ctx: &NavContext<'_>,
+        now: f64,
+        anchor: egui::Rect,
+        notice: Option<&'a str>,
+        opacity: f32,
+    ) -> Option<NavMapModel<'a>> {
         if opacity <= 0.001 {
             return None;
         }
@@ -1422,7 +1448,7 @@ impl NavState {
                     None
                 } else {
                     let line = self.sync_line_cursor(ctx);
-                    self.visual_anchor = Some(line);
+                    self.visual_anchor = Some(LineAnchor::Selected(line));
                     self.selection_action = SelectionAction::Idle;
                     Some(NavEffect::FocusLine(line))
                 }

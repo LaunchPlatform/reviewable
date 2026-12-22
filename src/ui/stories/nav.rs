@@ -344,6 +344,7 @@ impl Fixture {
             NavEffect::FocusComposer => {
                 let range = self.nav.visual_line_range();
                 let mode = self.nav.selection_action().label();
+                self.nav.finish_composing();
                 self.notice = Some(match range {
                     Some((start_line, end_line)) => {
                         format!("{mode} ready on L{start_line}-L{end_line}")

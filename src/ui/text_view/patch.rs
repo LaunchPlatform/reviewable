@@ -1512,6 +1512,38 @@ fn pr_hover_offers_call_paths_references_and_definition() {
     let labels = frame(&mut viewer, vec![]);
     assert!(labels.contains_key("Call path to here"), "{labels:?}");
     assert!(labels.contains_key("References"));
+    // A Zen motion dismisses the toolbar even when a symbol stays under the mouse.
+    let mut app = crate::ui::ReviewApp::new(None);
+    app.session = Some(crate::ui::fixtures::file_session(
+        ".".into(),
+        crate::symbols::SymbolIndex::default(),
+        "lib.rs",
+        "fn helper() {}",
+    ));
+    app.nav_mode = crate::ui::NavMode::Zen;
+    ctx.run_ui(
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::J,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+        |ui| app.paint_ui(ui),
+    )
+    .drop_without_applying_deltas();
+    for _ in 0..2 {
+        assert!(!frame(&mut viewer, vec![]).contains_key("References"));
+    }
+    frame(
+        &mut viewer,
+        vec![egui::Event::PointerMoved(pos + egui::vec2(1., 0.))],
+    );
+    let labels = frame(&mut viewer, vec![]);
+    assert!(labels.contains_key("References"));
     let click = |viewer: &mut PatchState, pos, button| {
         for pressed in [true, false] {
             frame(

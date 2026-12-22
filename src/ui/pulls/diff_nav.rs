@@ -195,9 +195,7 @@ impl State {
             return None;
         }
         self.with_diff(&mut viewer, |nav, ctx| {
-            let mut model = nav.model(ctx, now, anchor, None)?;
-            model.opacity = opacity;
-            Some(model)
+            nav.model_with_opacity(ctx, now, anchor, None, opacity)
         })?
     }
 }

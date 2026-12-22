@@ -658,7 +658,11 @@ pub(super) fn update_hover_toolbar(
     } else {
         super::text_view::ScrollActivity::Steady
     };
-    *current = super::text_view::settle_hover(current.take(), pointer, hover_hit, drag, scroll);
+    *current = if nav::symbol_hover_paused(ui.ctx()) {
+        None
+    } else {
+        super::text_view::settle_hover(current.take(), pointer, hover_hit, drag, scroll)
+    };
     let ready = current
         .as_mut()
         .is_some_and(|hover| toolbar_ready(ui, hover));
@@ -1866,7 +1870,7 @@ impl super::ReviewApp {
                 .as_ref()
                 .is_none_or(|draft| draft.source != crate::shell::DraftSource::Zen)
         {
-            self.nav.clear_visual_lines();
+            self.nav.finish_composing();
         }
         self.paint_nav_map(ui, area, &mut cmds);
         self.paint_command_panel(ui, &mut cmds);
