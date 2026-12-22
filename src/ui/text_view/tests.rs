@@ -111,6 +111,7 @@ fn pointer_path_across_the_gap_keeps_the_toolbar() {
     let far_bar = egui::Rect::from_min_max(egui::pos2(390.0, 20.0), egui::pos2(560.0, 44.0));
     assert!(!super::hover::hover_region(symbol, toolbar).contains(far.center()));
     let opened = Some(crate::ui::Hover {
+        since: None,
         name: "greet".to_owned(),
         file: "src/near.rs".to_owned(),
         line: Some(3),
@@ -166,6 +167,7 @@ fn a_scroll_frame_keeps_the_toolbar_until_the_pane_settles() {
     let outside = egui::pos2(50.0, 200.0);
     assert!(!super::hover::hover_region(moved, toolbar).contains(outside));
     let open = Some(crate::ui::Hover {
+        since: None,
         name: "greet".to_owned(),
         file: "src/near.rs".to_owned(),
         line: Some(3),
@@ -1452,6 +1454,7 @@ fn wheel_delta(toolbar: WheelToolbar, pointer_target: WheelPointer) -> f32 {
         let painted =
             run_wheel_frame(&mut app, &ctx, 0.30, None, None, Some(props)).expect("toolbar");
         app.hover = Some(crate::ui::Hover {
+            since: None,
             name: "line".to_owned(),
             file: "src/demo.rs".to_owned(),
             line: Some(2),

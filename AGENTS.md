@@ -21,6 +21,10 @@ For local logs, privacy rules and offline GitHub failure triage, see [docs/diagn
 
 ## UI work and Storybook
 
+- For each UI change, ask yourself “Will anything appear, disappear, or move suddenly on screen?” Include delayed results, loading states, and controls that become available later. If so, ask “Would a short animation help the user follow the change?”
+- Keep the surrounding layout and active click targets steady. Avoid sudden large layout shifts, including at the start and end of an animation. Check the transition visually when timing or movement matters. Replay it at relevant window sizes and inspect intermediate frames as well as the final state.
+- If it’s hard to find motion that helps, or animation creates new problems, explain the trade-offs to the user and discuss the options before adding more complexity.
+
 - Start with [the component catalog](docs/ui-components.md) and run Storybook before changing UI. Inspect the relevant rendered stories and exercise their interactions. Reuse the existing widget unless the user asks for a new one.
 - Add or update the corresponding stories under `src/ui/stories/` alongside each UI change. Keep reusable widgets in production modules and let the app and stories consume the same implementation. When a layout, control or interaction keeps recurring, extract a shared component.
 - Iterate in Storybook first. Inspect the rendered result in light and dark themes and at relevant widths. Use what you see to decide whether to revise the component or proceed to integration. Text output and passing tests alone cannot verify visual design. Check the result again in the running app.

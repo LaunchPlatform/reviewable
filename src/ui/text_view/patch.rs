@@ -1358,10 +1358,23 @@ fn pr_definition_jump_flashes_only_the_definition_with_a_hunk_selected() {
     }
 }
 
+#[cfg(test)]
+fn immediate_hover_context() -> egui::Context {
+    let ctx = egui::Context::default();
+    crate::ui::appearance::install_code_metrics(
+        &ctx,
+        crate::ui::appearance::CodeMetrics {
+            hover_delay_ms: 0,
+            ..Default::default()
+        },
+    );
+    ctx
+}
+
 #[test]
 fn pr_file_binding_keeps_the_type_row_after_a_reply() {
     for response in ["let file: &String", ""] {
-        let ctx = egui::Context::default();
+        let ctx = immediate_hover_context();
         let path = "src/analysis.rs";
         let parsed = crate::diff::parse_unified(
             "@@ -0,0 +1,3 @@\n+fn open_documents(files: &[(String, String)]) {\n+    for (file, text) in files { drop(file); }\n+}",
@@ -1444,7 +1457,7 @@ fn pr_file_binding_keeps_the_type_row_after_a_reply() {
 
 #[test]
 fn pr_hover_offers_call_paths_references_and_definition() {
-    let ctx = egui::Context::default();
+    let ctx = immediate_hover_context();
     let parsed = crate::diff::parse_unified(
         "@@ -0,0 +1,2 @@\n+fn helper(value: i32) -> i32 { value }\n+fn caller() { helper(1); missing(); }",
     );

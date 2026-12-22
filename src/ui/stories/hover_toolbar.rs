@@ -117,7 +117,12 @@ impl Fixture {
         if let Placement::Updates(stage) = &mut self.placement {
             let now = ui.input(|i| i.time);
             ui.horizontal(|ui| {
-                for (index, label) in [(0, "Actions only"), (1, "Loading"), (2, "Signature")] {
+                for (index, label) in [
+                    (0, "Actions only"),
+                    (1, "Loading"),
+                    (2, "Signature"),
+                    (3, "Type definition"),
+                ] {
                     if ui.selectable_value(stage, index, label).clicked() {
                         self.replay = None;
                     }
@@ -132,9 +137,11 @@ impl Fixture {
                     0
                 } else if now - start < 0.6 {
                     1
+                } else if now - start < 1. {
+                    2
                 } else {
                     self.replay = None;
-                    2
+                    3
                 };
                 ui.ctx().request_repaint();
             }
@@ -209,13 +216,20 @@ impl StoryState for Fixture {
                     .into(),
                 ..Default::default()
             });
-        let signature = crate::analysis::hover::Info {
+        let mut signature = crate::analysis::hover::Info {
             text: "fn render(frame: &mut Frame, viewport: Rect, text_inset: f32, avoid: Option<Rect>, headers: &[StickyHeader])".into(),
             module: Some("app::view".into()),
             ..Default::default()
         };
+        if matches!(self.placement, Placement::Updates(3)) {
+            signature.targets.push(crate::analysis::hover::Target {
+                name: "Frame".into(),
+                primary: true,
+                ..Default::default()
+            });
+        }
         let status = match self.placement {
-            Placement::Updates(2) => Some(Header::Ready(&signature)),
+            Placement::Updates(2 | 3) => Some(Header::Ready(&signature)),
             Placement::Project(phase) => Some(Header::Project(phase)),
             Placement::Unavailable => Some(Header::Unavailable),
             Placement::Loading | Placement::Updates(1) => Some(Header::Loading),

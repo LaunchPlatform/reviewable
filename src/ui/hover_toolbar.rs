@@ -85,6 +85,19 @@ pub(in crate::ui) fn show(
         .data(|d| d.get_temp::<egui::Align2>(pivot_id))
         .unwrap_or(egui::Align2::LEFT_TOP);
     let reveal = id.with("reveal");
+    // A linked target can arrive after the preview has finished expanding.
+    // Sample once so local measurement and painting agree on its width.
+    let linked = matches!(
+        signature.and_then(Header::action),
+        Some(HoverToolbarEvent::TypeDefinition(_))
+    );
+    let duration = if linked && props.previous.is_some() && !props.offer.is_empty() {
+        ui.style().animation_time
+    } else {
+        0.
+    };
+    let progress = ctx.animate_value_with_time(id.with("type-action"), f32::from(linked), duration);
+    let progress = egui::emath::easing::quadratic_out(progress);
     // Measure just this popup before placing it. Asking egui to discard the
     // viewport on every change of animated size would rerun the entire app.
     let mut measure = egui::Ui::new(
@@ -92,7 +105,14 @@ pub(in crate::ui) fn show(
         id.with("measure"),
         egui::UiBuilder::new().max_rect(screen).invisible(),
     );
-    let _ = contents(&mut measure, reveal, props, signature, previous_pivot);
+    let _ = contents(
+        &mut measure,
+        reveal,
+        props,
+        signature,
+        previous_pivot,
+        progress,
+    );
     let size = measure.min_size();
     let (pos, pivot) = toolbar_pose(
         props.token,
@@ -105,11 +125,10 @@ pub(in crate::ui) fn show(
     ctx.data_mut(|d| d.insert_temp(pivot_id, pivot));
     // Use a top-left Area so neither the pivot nor the screen clamp depends
     // on the cached size from the previous animation frame.
-    let origin = pivot
-        .anchor_size(pos, size)
-        .min
-        .min(screen.max - size)
-        .max(screen.min);
+    // Round the outer limit inward before egui snaps the origin to pixels.
+    let scale = ctx.pixels_per_point();
+    let limit = ((screen.max - size) * scale).floor() / scale;
+    let origin = pivot.anchor_size(pos, size).min.min(limit).max(screen.min);
     let shown = egui::Area::new(id)
         .order(egui::Order::Foreground)
         .default_size(size)
@@ -124,7 +143,8 @@ pub(in crate::ui) fn show(
                 ctx.request_discard("initialize hover toolbar");
                 return None;
             }
-            contents(ui, reveal, props, signature, pivot)
+            ui.set_max_width(size.x);
+            contents(ui, reveal, props, signature, pivot, progress)
         });
     HoverToolbarReport {
         rect: shown.response.rect,
@@ -138,6 +158,7 @@ fn contents(
     props: &HoverToolbarProps,
     signature: Option<Header<'_>>,
     pivot: egui::Align2,
+    progress: f32,
 ) -> Option<HoverToolbarEvent> {
     let ctx = ui.ctx().clone();
     let pointer = ctx.input(|input| input.pointer.hover_pos());
@@ -148,6 +169,11 @@ fn contents(
     frame.show(ui, |ui| {
         let actions = type_action.is_some() || !props.offer.is_empty();
         let mut divider = None;
+        if progress > 0. && progress < 1. {
+            let mut clip = ui.clip_rect();
+            clip.max.x = clip.right().min(ui.max_rect().right());
+            ui.shrink_clip_rect(clip);
+        }
         // The previous frame's area width may have held only one action.
         // Size against the viewport, independently of that cached width.
         let width = (ctx.viewport_rect().width() - 32.).max(80.);
@@ -164,7 +190,7 @@ fn contents(
         }
         // Keep the buttons on the edge nearest the name.
         if below && actions {
-            event = action_row(ui, props.offer, type_action, width);
+            event = action_row(ui, props.offer, type_action, width, progress);
         }
         if let Some(top) = signature {
             let previous = props
@@ -179,7 +205,7 @@ fn contents(
             ui.data_mut(|d| d.remove::<Reveal>(id));
         }
         if !below && actions {
-            let row = action_row(ui, props.offer, type_action, width);
+            let row = action_row(ui, props.offer, type_action, width, progress);
             event = event.or(row);
         }
         if let Some(y) = divider {
@@ -321,6 +347,7 @@ fn action_row(
     offer: ToolbarOffer,
     ty: Option<HoverToolbarEvent>,
     width: f32,
+    progress: f32,
 ) -> Option<HoverToolbarEvent> {
     use HoverToolbarEvent::{CallPath, Definition, References, TypeDefinition};
     let actions = [
@@ -343,27 +370,36 @@ fn action_row(
     ];
     let font = egui::TextStyle::Button.resolve(ui.style());
     let spacing = ui.spacing();
-    let full_width = actions
+    let button_width = |label: &str| {
+        let text = ui
+            .painter()
+            .layout_no_wrap(label.into(), font.clone(), egui::Color32::WHITE);
+        text.size().x
+            + 16.
+            + spacing.icon_spacing
+            + 2. * spacing.button_padding.x
+            + spacing.item_spacing.x
+    };
+    let base_width = actions[..3]
         .iter()
         .filter(|(event, _, _)| event.is_some())
-        .map(|(_, _, label)| {
-            let text =
-                ui.painter()
-                    .layout_no_wrap((*label).into(), font.clone(), egui::Color32::WHITE);
-            text.size().x
-                + 16.
-                + spacing.icon_spacing
-                + 2. * spacing.button_padding.x
-                + spacing.item_spacing.x
-        })
+        .map(|(_, _, label)| button_width(label))
         .sum::<f32>();
-    let compact = full_width > width;
+    // Keep existing labels when only the late action needs an icon.
+    let compact = base_width > width;
+    let compact_type = base_width + button_width(actions[3].2) > width;
     ui.horizontal(|ui| {
         let mut clicked = None;
         for (event, icon, label) in actions {
             let Some(action) = event else {
                 continue;
             };
+            let is_type = matches!(action, TypeDefinition(_));
+            if is_type && progress <= 0. {
+                continue;
+            }
+            let compact =
+                compact || (compact_type && (is_type || action == HoverToolbarEvent::Retry));
             let glyph = super::kit::phosphor_icon(icon).filter(|(_, font)| {
                 ui.fonts_mut(|f| f.definitions().families.contains_key(&font.family))
             });
@@ -377,9 +413,19 @@ fn action_row(
             } else {
                 egui::Button::new(label)
             };
-            let response = ui
-                .add(button.wrap_mode(egui::TextWrapMode::Extend))
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let button = button.wrap_mode(egui::TextWrapMode::Extend);
+            let response = if is_type {
+                let mut child = ui.new_child(egui::UiBuilder::new().id_salt("type-action"));
+                child.multiply_opacity(progress);
+                let response = child.add(button);
+                let mut rect = response.rect;
+                rect.set_width(rect.width() * progress);
+                ui.advance_cursor_after_rect(rect);
+                response
+            } else {
+                ui.add(button)
+            }
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
             if response.clicked() {
                 clicked = Some(action);
             }
@@ -518,6 +564,57 @@ mod tests {
         });
         output.drop_without_applying_deltas();
         report.expect("painted")
+    }
+
+    #[test]
+    fn late_type_definition_grows_without_moving_the_existing_action() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut props = HoverToolbarProps {
+            token: egui::Rect::from_min_size(egui::pos2(80., 260.), egui::vec2(60., 18.)),
+            previous: None,
+            offer: super::ToolbarOffer {
+                references: true,
+                definition: true,
+                ..Default::default()
+            },
+        };
+        let mut info: crate::analysis::hover::Info = "let x: User".into();
+        let mut positions = Vec::new();
+        let mut widths = Vec::new();
+        for i in 0..22 {
+            if i == 3 {
+                info.targets.push(crate::analysis::hover::Target {
+                    name: "User".into(),
+                    primary: true,
+                    ..Default::default()
+                });
+            }
+            let input = egui::RawInput {
+                time: Some(f64::from(i) / 60.),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                props.previous =
+                    Some(super::show(ui, &props, Some(super::Header::Ready(&info))).rect);
+            });
+            widths.push(props.previous.expect("toolbar").width());
+            for s in &out.shapes {
+                if let egui::Shape::Text(t) = &s.shape
+                    && t.galley.text().contains("References")
+                {
+                    positions.push(t.pos);
+                }
+            }
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(positions.len(), widths.len());
+        assert!(positions.iter().all(|pos| *pos == positions[0]));
+        assert!(
+            widths[2] < widths[6] && widths[6] < widths[20],
+            "{widths:?}"
+        );
+        assert!(widths.windows(2).all(|w| w[0] <= w[1]), "{widths:?}");
     }
 
     #[test]
