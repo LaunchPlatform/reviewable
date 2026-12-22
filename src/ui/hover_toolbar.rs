@@ -123,40 +123,17 @@ pub(in crate::ui) fn show(
                     event = action_row(ui, props.offer, type_action, width);
                 }
                 if let Some(top) = signature {
-                    if below && actions {
-                        divider = Some(divider_space(ui));
-                    }
-                    match top {
-                        Header::Ready(info) => {
-                            event = header(ui, info).or(event);
-                            if let Some(module) = &info.module {
-                                ui.add(
-                                    egui::Label::new(egui::RichText::new(module).small().weak())
-                                        .truncate(),
-                                );
-                            }
-                        }
-                        Header::Unavailable => {
-                            ui.weak("Type unavailable").on_hover_text(UNAVAILABLE_HINT);
-                        }
-                        Header::Loading => status(ui, "Inferring type…"),
-                        Header::Project(phase) => {
-                            use super::type_hover::Phase;
-                            match phase {
-                                Phase::Preparing | Phase::Indexing | Phase::Analyzing(_) => {
-                                    status(ui, &format!("{}…", phase.title()));
-                                }
-                                Phase::SyntaxOnly => {
-                                    ui.weak("Syntax only").on_hover_text(
-                                        "Rust type inference is unavailable for this revision.",
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    if !below && actions {
-                        divider = Some(divider_space(ui));
-                    }
+                    let previous = props
+                        .previous
+                        .filter(|_| actions)
+                        .map(|bar| bar.width() - frame.total_margin().sum().x);
+                    let (link, separator_y) =
+                        reveal_header(ui, top, previous, actions.then_some(pivot));
+                    divider = separator_y;
+                    event = link.or(event);
+                } else {
+                    let id = ui.scope_id().with("reveal");
+                    ui.data_mut(|d| d.remove::<Reveal>(id));
                 }
                 if !below && actions {
                     let row = action_row(ui, props.offer, type_action, width);
@@ -183,11 +160,116 @@ pub(in crate::ui) fn show(
     }
 }
 
-fn divider_space(ui: &mut egui::Ui) -> f32 {
-    ui.add_space(2.);
-    let y = ui.cursor().top();
-    ui.add_space(5.);
-    y
+#[derive(Clone, Copy)]
+struct Reveal {
+    from: egui::Vec2,
+    target: egui::Vec2,
+    frame: u64,
+    progress: f32,
+}
+
+/// Lay out at the final wrap width. Only the visible portion contributes to
+/// the popup size, so the buttons stay next to the token throughout.
+fn reveal_header(
+    ui: &mut egui::Ui,
+    top: Header<'_>,
+    previous_width: Option<f32>,
+    pivot: Option<egui::Align2>,
+) -> (Option<HoverToolbarEvent>, Option<f32>) {
+    let id = ui.scope_id().with("reveal");
+    let frame = ui.ctx().cumulative_frame_nr();
+    let duration = ui.style().animation_time;
+    let mut motion = ui.data(|d| d.get_temp::<Reveal>(id));
+    let visible = previous_width.filter(|_| duration > 0.).map(|width| {
+        let Some(m) = &mut motion else {
+            return egui::vec2(width, 0.);
+        };
+        // An Area resize reruns layout. Both passes must use the same size.
+        if frame != m.frame {
+            m.progress = (m.progress + ui.input(|i| i.stable_dt) / duration).min(1.);
+            m.frame = frame;
+        }
+        let t = egui::emath::easing::quadratic_out(m.progress);
+        if m.progress >= 1. {
+            return egui::vec2(m.target.x.max(width), m.target.y);
+        }
+        let mut size = egui::lerp(m.from..=m.target, t);
+        size.x = size.x.max(width);
+        size.y = size.y.round().min(m.target.y);
+        size
+    });
+    // Include the separator in the reveal so it doesn't pop in ahead of the text.
+    let spacing = ui.spacing().item_spacing.y;
+    let gap = if pivot.is_some() { spacing + 7. } else { 0. };
+    let below = pivot == Some(egui::Align2::LEFT_TOP);
+    let mut bounds = ui.available_rect_before_wrap();
+    if below {
+        bounds.min.y += gap - spacing;
+    }
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt("signature").max_rect(bounds));
+    if let Some(mut clip) = visible {
+        clip.y = (clip.y - gap).max(0.);
+        child.shrink_clip_rect(egui::Rect::from_min_size(bounds.min, clip));
+    }
+    let event = signature_contents(&mut child, top);
+    let target = child.min_size() + egui::vec2(0., gap);
+    let size = visible.unwrap_or(target).min(target);
+    let next = motion
+        .filter(|m| m.target == target && visible.is_some())
+        .unwrap_or(Reveal {
+            from: size,
+            target,
+            frame,
+            progress: 0.,
+        });
+    ui.data_mut(|d| d.insert_temp(id, next));
+    if size != target {
+        ui.ctx().request_repaint();
+    }
+    if size.y <= gap {
+        if size.y > 0. {
+            ui.add_space(size.y);
+        }
+        return (event, None);
+    }
+    let divider = pivot.map(|_| {
+        if below {
+            bounds.top() - 5.
+        } else {
+            bounds.top() + size.y - 5.
+        }
+    });
+    ui.allocate_space(egui::vec2(size.x, size.y - gap.min(spacing)));
+    (event, divider)
+}
+
+fn signature_contents(ui: &mut egui::Ui, top: Header<'_>) -> Option<HoverToolbarEvent> {
+    match top {
+        Header::Ready(info) => {
+            let event = header(ui, info);
+            if let Some(module) = &info.module {
+                ui.add(egui::Label::new(egui::RichText::new(module).small().weak()).truncate());
+            }
+            return event;
+        }
+        Header::Unavailable => {
+            ui.weak("Type unavailable").on_hover_text(UNAVAILABLE_HINT);
+        }
+        Header::Loading => status(ui, "Inferring type…"),
+        Header::Project(phase) => {
+            use super::type_hover::Phase;
+            match phase {
+                Phase::Preparing | Phase::Indexing | Phase::Analyzing(_) => {
+                    status(ui, &format!("{}…", phase.title()));
+                }
+                Phase::SyntaxOnly => {
+                    ui.weak("Syntax only")
+                        .on_hover_text("Rust type inference is unavailable for this revision.");
+                }
+            }
+        }
+    }
+    None
 }
 
 fn status(ui: &mut egui::Ui, message: &str) {
@@ -398,6 +480,50 @@ mod tests {
         });
         output.drop_without_applying_deltas();
         report.expect("painted")
+    }
+
+    #[test]
+    fn signature_expands_gradually_from_the_action_row() {
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|s| s.animation_time = 0.15);
+        let token = egui::Rect::from_min_size(egui::pos2(100., 300.), egui::vec2(80., 18.));
+        let mut props = HoverToolbarProps {
+            token,
+            previous: None,
+            offer: super::ToolbarOffer {
+                references: true,
+                ..Default::default()
+            },
+        };
+        let info = "fn render(frame: &mut Frame, viewport: Rect, headers: &[StickyHeader])".into();
+        let mut draw = |time, header| {
+            let input = egui::RawInput {
+                time: Some(time),
+                events: vec![egui::Event::PointerMoved(token.center())],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                props.previous = Some(super::show(ui, &props, header).rect);
+            })
+            .drop_without_applying_deltas();
+            props.previous.expect("toolbar")
+        };
+        let bar = draw(0., None);
+        let ready = Some(super::Header::Ready(&info));
+        let start = draw(0.2, ready);
+        assert_eq!(bar, start);
+        let mid = draw(0.26, ready);
+        let end = draw(0.4, ready);
+        assert!(
+            bar.height() <= start.height()
+                && start.height() < mid.height()
+                && mid.height() < end.height(),
+            "{bar:?} -> {start:?} -> {mid:?} -> {end:?}"
+        );
+        assert!(bar.width() < mid.width() && mid.width() < end.width());
+        assert_eq!(bar.left_bottom(), mid.left_bottom());
+        assert_eq!(bar.left_bottom(), end.left_bottom());
+        assert_eq!(end, draw(0.6, ready));
     }
 
     #[test]

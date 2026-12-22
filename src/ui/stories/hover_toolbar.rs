@@ -90,6 +90,7 @@ struct Fixture {
     placement: Placement,
     offer: ToolbarOffer,
     previous: Option<egui::Rect>,
+    replay: Option<f64>,
     clicks: usize,
     reference_clicks: usize,
     definition_clicks: usize,
@@ -105,9 +106,40 @@ impl Fixture {
                 definition: true,
             },
             previous: None,
+            replay: None,
             clicks: 0,
             reference_clicks: 0,
             definition_clicks: 0,
+        }
+    }
+
+    fn update_controls(&mut self, ui: &mut egui::Ui) {
+        if let Placement::Updates(stage) = &mut self.placement {
+            let now = ui.input(|i| i.time);
+            ui.horizontal(|ui| {
+                for (index, label) in [(0, "Actions only"), (1, "Loading"), (2, "Signature")] {
+                    if ui.selectable_value(stage, index, label).clicked() {
+                        self.replay = None;
+                    }
+                }
+                if ui.button("Replay").clicked() {
+                    self.replay = Some(now);
+                }
+            });
+            if let Some(start) = self.replay {
+                *stage = if now - start < 0.2 {
+                    0
+                } else if now - start < 0.6 {
+                    1
+                } else {
+                    self.replay = None;
+                    2
+                };
+                ui.ctx().request_repaint();
+            }
+            ui.add_space(200.);
+        } else {
+            ui.add_space(64.);
         }
     }
 
@@ -128,16 +160,7 @@ impl StoryState for Fixture {
             "Call path clicks: {}. Reference clicks: {}. Definition clicks: {}.",
             self.clicks, self.reference_clicks, self.definition_clicks
         ));
-        if let Placement::Updates(stage) = &mut self.placement {
-            ui.horizontal(|ui| {
-                ui.selectable_value(stage, 0, "Actions only");
-                ui.selectable_value(stage, 1, "Loading");
-                ui.selectable_value(stage, 2, "Signature");
-            });
-            ui.add_space(200.);
-        } else {
-            ui.add_space(64.);
-        }
+        self.update_controls(ui);
         let font = egui::TextStyle::Monospace.resolve(ui.style());
         let color = ui.visuals().text_color();
         let token = if matches!(self.placement, Placement::TopEdge) {
