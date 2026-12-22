@@ -78,6 +78,28 @@ impl Language for Rust {
         }
     }
 
+    fn macro_expressions(&self, node: Node<'_>, src: &str) -> Option<String> {
+        let invocation = node.parent()?;
+        if invocation.kind() != "macro_invocation" {
+            return None;
+        }
+        let name = invocation
+            .child_by_field_name("macro")?
+            .utf8_text(src.as_bytes())
+            .ok()?;
+        // Arbitrary macros can quote code or take patterns instead of expressions.
+        match name.rsplit("::").next()? {
+            "assert" | "assert_eq" | "assert_ne" | "debug_assert" | "debug_assert_eq"
+            | "debug_assert_ne" | "dbg" | "vec" | "format" | "format_args" | "print"
+            | "println" | "eprint" | "eprintln" | "write" | "writeln" | "panic" | "unreachable"
+            | "trace" | "debug" | "info" | "warn" | "error" => {}
+            _ => return None,
+        }
+        let args = src.get(node.start_byte() + 1..node.end_byte().checked_sub(1)?)?;
+        // An array handles comma-separated expressions and vec![value; count].
+        args.contains('(').then(|| format!("[{args}];"))
+    }
+
     fn name_use(&self, node: Node<'_>) -> Option<NameUse> {
         if node.kind() == "field_identifier" {
             Some(syntax::dotted_name_use(node, "field_expression", "field"))

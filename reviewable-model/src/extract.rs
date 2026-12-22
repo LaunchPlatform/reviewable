@@ -95,6 +95,8 @@ struct Ctx<'a> {
     reuse_fn_at: Option<u32>,
     pending_recv: Vec<PendingRecv>,
     value_paths: Vec<ValueUse>,
+    macro_parser: Option<Parser>,
+    macro_depth: usize,
 }
 
 struct ValueUse {
@@ -128,6 +130,8 @@ pub fn extract_tree(tree: &tree_sitter::Tree, lang: &dyn Language, src: &str) ->
         reuse_fn_at: None,
         pending_recv: Vec::new(),
         value_paths: Vec::new(),
+        macro_parser: None,
+        macro_depth: 0,
     };
     walk(tree.root_node(), &mut ctx);
     link_receivers(&mut ctx);
@@ -228,6 +232,28 @@ fn walk(node: Node<'_>, ctx: &mut Ctx<'_>) {
     }
     let kind = node.kind();
     let lang = ctx.lang;
+    // Bound repeated parsing of deeply nested macro arguments.
+    if kind == "token_tree"
+        && ctx.macro_depth < 16
+        && let Some(args) = lang.macro_expressions(node, ctx.src)
+        && let Some(mut tree) = parse_arguments(ctx, &args)
+    {
+        // Shift the tree itself so parent() also sees original file offsets.
+        // root_node_with_offset only shifts downward traversal.
+        tree.edit(&tree_sitter::InputEdit {
+            start_byte: 0,
+            old_end_byte: 0,
+            new_end_byte: node.start_byte(),
+            start_position: tree_sitter::Point::default(),
+            old_end_position: tree_sitter::Point::default(),
+            new_end_position: node.start_position(),
+        });
+        let root = tree.root_node();
+        ctx.macro_depth += 1;
+        walk_children(root, ctx);
+        ctx.macro_depth -= 1;
+        return;
+    }
     if lang.is_block(kind) {
         let saved = ctx.scope_end;
         ctx.scope_end = end_byte(node);
@@ -264,6 +290,16 @@ fn walk(node: Node<'_>, ctx: &mut Ctx<'_>) {
         *ctx.unhandled.entry(kind.to_owned()).or_default() += 1;
     }
     walk_children(node, ctx);
+}
+
+fn parse_arguments(ctx: &mut Ctx<'_>, args: &str) -> Option<tree_sitter::Tree> {
+    if ctx.macro_parser.is_none() {
+        let mut parser = Parser::new();
+        parser.set_language(&ctx.lang.grammar()).ok()?;
+        ctx.macro_parser = Some(parser);
+    }
+    let tree = ctx.macro_parser.as_mut()?.parse(args, None)?;
+    (!tree.root_node().has_error()).then_some(tree)
 }
 
 fn scope_of<'a>(ctx: &'a Ctx<'_>) -> Scope<'a> {
@@ -1407,6 +1443,38 @@ fn check(n: Option<u8>) {
         let src_param = named(&file, "src");
         assert_eq!(src_param.len(), 1);
         assert_eq!(src_param[0].kind, KIND_VAR);
+    }
+
+    #[test]
+    fn rust_macro_calls_keep_the_caller_and_source_location() {
+        let src = r#"
+fn click() -> bool { true }
+#[test]
+fn menu() {
+    assert_eq!(click(), true);
+    assert!(dbg!(click()));
+    println!("✓ {}", click());
+    let _ = vec![click(); 2];
+    stringify!(click());
+    dbg!(click);
+}
+"#;
+        let file = crate::model::publish(parse("rust", src));
+        let menu = symbol_id(&file, named(&file, "menu")[0]);
+        let click = symbol_id(&file, named(&file, "click")[0]);
+        let calls: Vec<_> = file
+            .sites
+            .iter()
+            .filter(|site| site.ref_kind == REF_CALL && site.target == click)
+            .map(|site| (site.origin, site.start))
+            .collect();
+        let expected: Vec<_> = src
+            .match_indices("click()")
+            .skip(1)
+            .take(4)
+            .map(|(at, _)| (menu, u32::try_from(at).unwrap()))
+            .collect();
+        assert_eq!(calls, expected);
     }
 
     #[test]
