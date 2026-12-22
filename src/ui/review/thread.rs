@@ -108,19 +108,78 @@ pub(in crate::ui) fn collapse_button(ui: &mut Ui, collapsed: &mut bool) {
     }
 }
 
-/// The caller owns the open state. egui remembers the measured body height.
+#[derive(Clone, Copy)]
+struct BodyMotion {
+    frame: u64,
+    progress: f32,
+    height: f32,
+}
+
+#[derive(Clone, Copy)]
 pub(in crate::ui) struct Collapsed(pub bool);
 
 impl Collapsed {
-    /// Returns whether the document should reuse this intermediate height.
+    /// Clip the whole discussion, including the gap under the header. Report
+    /// intermediate measurements to the document without starting a second resize.
     pub(in crate::ui) fn show_body(self, ui: &mut Ui, body: impl FnOnce(&mut Ui)) -> bool {
         let id = ui.scope_id().with("annotation-body");
-        let mut state =
-            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, !self.0);
-        state.set_open(!self.0);
-        let progress = state.openness(ui.ctx());
-        state.show_body_unindented(ui, body);
-        progress > 0. && progress < 1.
+        let frame = ui.ctx().cumulative_frame_nr();
+        let target = if self.0 { 0. } else { 1. };
+        let duration = ui.style().animation_time;
+        // A pane that wasn't painted may have changed state in another view.
+        let previous = ui
+            .data(|d| d.get_temp::<BodyMotion>(id))
+            .filter(|m| frame <= m.frame + 1 && duration > 0.);
+        let progress = previous.map_or(target, |m| {
+            if m.frame == frame {
+                return m.progress;
+            }
+            let step = ui.input(|i| i.stable_dt) / duration;
+            m.progress + (target - m.progress).clamp(-step, step)
+        });
+        let moving = (progress - target).abs() > f32::EPSILON;
+        if moving {
+            ui.ctx().request_repaint();
+        }
+        let mut height = previous.map_or(0., |m| m.height);
+        if progress > 0. {
+            let gap = ui.spacing().item_spacing.y;
+            let fraction = egui::emath::easing::quadratic_in_out(progress);
+            let visible = |height: f32| (height + gap) * fraction - gap;
+            let mut child = ui.new_child(egui::UiBuilder::new().id_salt("annotation-body"));
+            if progress < 1. {
+                let mut clip = child.clip_rect();
+                clip.max.y = clip
+                    .bottom()
+                    .min(child.max_rect().top() + visible(height).max(0.));
+                child.set_clip_rect(clip);
+            }
+            if self.0 {
+                let opacity = child.opacity();
+                child.disable();
+                child.set_opacity(opacity);
+            }
+            body(&mut child);
+            let mut rect = child.min_rect();
+            height = rect.height();
+            if visible(height) < 0. {
+                ui.add_space(visible(height));
+            } else {
+                rect.set_height(visible(height));
+                ui.advance_cursor_after_rect(rect);
+            }
+        }
+        ui.data_mut(|d| {
+            d.insert_temp(
+                id,
+                BodyMotion {
+                    frame,
+                    progress,
+                    height,
+                },
+            )
+        });
+        moving || previous.is_some_and(|m| (m.progress - progress).abs() > f32::EPSILON)
     }
 }
 
@@ -147,6 +206,11 @@ impl HoverActions {
         let result = button(ui);
         ui.set_opacity(previous);
         result
+    }
+
+    pub(in crate::ui) fn discard(self, ui: &mut Ui, tip: &str) -> bool {
+        self.show(ui, |ui| kit::icon_button(ui, "trash", tip))
+            .clicked()
     }
 
     pub(in crate::ui) fn dismiss(self, ui: &mut Ui) -> bool {
@@ -452,4 +516,81 @@ impl Anchor {
         let (label, hint) = self.label(ui, start, end);
         ui.link(label).on_hover_text(hint).clicked()
     }
+}
+
+#[test]
+fn reversing_a_thread_midway_keeps_the_current_height() {
+    let ctx = egui::Context::default();
+    let frame = |state: Collapsed| {
+        let mut height = 0.;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.label("Header");
+            state.show_body(ui, |ui| ui.add_space(300.));
+            height = ui.min_rect().height();
+        })
+        .drop_without_applying_deltas();
+        height
+    };
+    let open = frame(Collapsed(false));
+    frame(Collapsed(false));
+    let mut closing = open;
+    let start = ctx.input(|i| i.time);
+    while ctx.input(|i| i.time) - start < f64::from(ctx.global_style().animation_time) / 2. {
+        closing = frame(Collapsed(true));
+    }
+    let reversed = frame(Collapsed(false));
+    assert!(closing < reversed && reversed < open);
+    assert!(
+        reversed - closing < open / 4.,
+        "jumped from {closing} to {reversed}"
+    );
+}
+
+#[test]
+fn returning_to_an_inactive_pane_uses_the_current_thread_state() {
+    let ctx = egui::Context::default();
+    let render = |pane: &str, state: Collapsed| {
+        let mut shown = false;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.push_id(pane, |ui| {
+                state.show_body(ui, |_| shown = true);
+            });
+        })
+        .drop_without_applying_deltas();
+        shown
+    };
+    assert!(render("unified", Collapsed(false)));
+    assert!(!render("split", Collapsed(true)));
+    assert!(!render("unified", Collapsed(true)));
+}
+
+#[test]
+fn pressing_a_hidden_dismiss_button_only_reveals_it() {
+    let ctx = egui::Context::default();
+    let frame = |events| {
+        let mut clicked = false;
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                clicked = HoverActions::for_card(ui).dismiss(ui);
+            },
+        )
+        .drop_without_applying_deltas();
+        clicked
+    };
+    frame(vec![]);
+    let pos = egui::pos2(8., 8.);
+    let press = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(vec![egui::Event::PointerMoved(pos), press(true)]);
+    assert!(!frame(vec![press(false)]));
+    frame(vec![press(true)]);
+    assert!(frame(vec![press(false)]));
 }

@@ -1121,56 +1121,62 @@ fn pending_comments(
                 for (index, comment) in review.comments.iter().enumerate() {
                     let body = &comment.body;
                     ui.separator();
-                    ui.horizontal_wrapped(|ui| {
-                        if let Some(location) = s
-                            .details
-                            .as_ref()
-                            .and_then(|d| d.comment_index.pending.get(&comment.id))
-                        {
-                            comment_link(ui, s, &comment.label, location, event);
-                        } else {
-                            ui.monospace(&comment.label);
+                    ui.push_id(&comment.id, |ui| {
+                        ui.set_width(ui.available_width());
+                        let actions = crate::ui::review::thread::HoverActions::for_card(ui);
+                        ui.horizontal_wrapped(|ui| {
+                            if let Some(location) = s
+                                .details
+                                .as_ref()
+                                .and_then(|d| d.comment_index.pending.get(&comment.id))
+                            {
+                                comment_link(ui, s, &comment.label, location, event);
+                            } else {
+                                ui.monospace(&comment.label);
+                            }
+                            if s.pending_busy(&comment.id) {
+                                ui.spinner();
+                                ui.label("Updating…");
+                            } else if !editing.contains_key(&comment.id)
+                                && !review.stale
+                                && s.current().is_some_and(|p| p.status.is_open())
+                            {
+                                if let Some(id) = review.edit_id(index)
+                                    && let Some(editor) =
+                                        CommentEditor::start(ui, actions, id, body)
+                                {
+                                    editing.insert(comment.id.clone(), editor);
+                                }
+                                if let Some(id) = review.delete_id(index)
+                                    && crate::ui::review::confirm_delete(ui, actions, id)
+                                {
+                                    *event = Some(Event::DeletePending(index));
+                                }
+                            }
+                        });
+                        if let Some(message) = review.errors.get(&comment.id) {
+                            ui.colored_label(ui.visuals().error_fg_color, message);
                         }
-                        if s.pending_busy(&comment.id) {
-                            ui.spinner();
-                            ui.label("Updating…");
-                        } else if !editing.contains_key(&comment.id)
-                            && !review.stale
-                            && s.current().is_some_and(|p| p.status.is_open())
-                        {
-                            if let Some(id) = review.edit_id(index)
-                                && let Some(editor) = CommentEditor::start(ui, id, body)
-                            {
-                                editing.insert(comment.id.clone(), editor);
+                        if let Some(editor) = editing.get_mut(&comment.id) {
+                            let action = ui
+                                .add_enabled_ui(
+                                    !s.pending_busy(&comment.id) && !review.stale,
+                                    |ui| editor.show(ui),
+                                )
+                                .inner;
+                            match action {
+                                Some(EditAction::Save) => {
+                                    *event = Some(Event::EditPending(index, editor.text.clone()));
+                                }
+                                Some(EditAction::Cancel) => {
+                                    editing.remove(&comment.id);
+                                }
+                                None => {}
                             }
-                            if let Some(id) = review.delete_id(index)
-                                && crate::ui::review::confirm_delete(ui, id)
-                            {
-                                *event = Some(Event::DeletePending(index));
-                            }
+                        } else {
+                            ui.label(body);
                         }
                     });
-                    if let Some(message) = review.errors.get(&comment.id) {
-                        ui.colored_label(ui.visuals().error_fg_color, message);
-                    }
-                    if let Some(editor) = editing.get_mut(&comment.id) {
-                        let action = ui
-                            .add_enabled_ui(!s.pending_busy(&comment.id) && !review.stale, |ui| {
-                                editor.show(ui)
-                            })
-                            .inner;
-                        match action {
-                            Some(EditAction::Save) => {
-                                *event = Some(Event::EditPending(index, editor.text.clone()));
-                            }
-                            Some(EditAction::Cancel) => {
-                                editing.remove(&comment.id);
-                            }
-                            None => {}
-                        }
-                    } else {
-                        ui.label(body);
-                    }
                 }
             });
     }
@@ -2984,7 +2990,10 @@ mod tests {
             out.drop_without_applying_deltas();
             (position, event)
         };
-        let pos = frame(vec![]).0.unwrap();
+        assert!(frame(vec![]).0.is_none());
+        let pos = frame(vec![egui::Event::PointerMoved(egui::pos2(20., 17.))])
+            .0
+            .unwrap();
         let click = |pressed| egui::Event::PointerButton {
             pos,
             pressed,

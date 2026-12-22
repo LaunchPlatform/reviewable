@@ -41,25 +41,15 @@ fn author(
         && (comment.edit_id.is_some() || comment.delete_id.is_some())
     {
         ui.push_id(("comment-actions", index), |ui| {
-            // Keep the header layout stable and the confirmation reachable
-            // when the pointer leaves the comment for the popup.
-            let confirming = comment.delete_id.as_deref().is_some_and(|id| {
-                egui::Popup::is_id_open(ui.ctx(), super::delete_popup_id(ui, id))
-            });
             let actions = thread::HoverActions::for_rect(ui, rect);
             if let Some(id) = &comment.edit_id
-                && let Some(editor) =
-                    actions.show(ui, |ui| CommentEditor::start(ui, id, &comment.body))
+                && let Some(editor) = CommentEditor::start(ui, actions, id, &comment.body)
             {
                 state.threads.editors.insert(root, editor);
                 ui.ctx().request_repaint();
             }
             if let Some(id) = &comment.delete_id
-                && if confirming {
-                    super::confirm_delete(ui, id)
-                } else {
-                    actions.show(ui, |ui| super::confirm_delete(ui, id))
-                }
+                && super::confirm_delete(ui, actions, id)
             {
                 state.threads.delete = Some(index);
             }

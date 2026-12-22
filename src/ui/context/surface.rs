@@ -348,6 +348,17 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
         }
     })
 }
+fn paint_highlight(ui: &Ui, highlight: Option<(u64, f64)>, key: u64) {
+    if let Some((target, until)) = highlight
+        && target == key
+        && ui.input(|i| i.time) < until
+    {
+        ui.painter()
+            .rect_filled(ui.max_rect(), 5., thread::accent(ui));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
+    }
+}
 pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>) -> bool {
     with(&ui.ctx().clone(), |s| {
         let Some(n) = s.book.notes.iter_mut().find(|n| n.key == key) else {
@@ -372,15 +383,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
         let mut open = None;
         let mut submit = None;
         widgets::style(ui);
-        if let Some((target, until)) = s.highlight
-            && target == key
-            && ui.input(|i| i.time) < until
-        {
-            ui.painter()
-                .rect_filled(ui.max_rect(), 5., thread::accent(ui));
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(100));
-        }
+        paint_highlight(ui, s.highlight, key);
         let animating = widgets::agent_frame(ui)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());

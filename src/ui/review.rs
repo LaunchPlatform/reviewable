@@ -68,8 +68,16 @@ pub(super) enum EditAction {
 }
 
 impl CommentEditor {
-    pub(super) fn start(ui: &mut Ui, id: &str, body: &str) -> Option<Self> {
-        super::kit::icon_button(ui, "pencil-simple", "Edit comment")
+    pub(super) fn start(
+        ui: &mut Ui,
+        actions: thread::HoverActions,
+        id: &str,
+        body: &str,
+    ) -> Option<Self> {
+        actions
+            .show(ui, |ui| {
+                super::kit::icon_button(ui, "pencil-simple", "Edit comment")
+            })
             .clicked()
             .then(|| Self {
                 id: id.into(),
@@ -125,28 +133,31 @@ fn delete_popup_id(ui: &Ui, id: &str) -> egui::Id {
     ui.make_persistent_id(("delete-comment", id))
 }
 
-pub(super) fn confirm_delete(ui: &mut Ui, id: &str) -> bool {
-    let button = super::kit::icon_button(ui, "trash", "Delete comment");
+pub(super) fn confirm_delete(ui: &mut Ui, actions: thread::HoverActions, id: &str) -> bool {
+    let popup = delete_popup_id(ui, id);
+    let trash = |ui: &mut Ui| super::kit::icon_button(ui, "trash", "Delete comment");
+    // Moving into the confirmation must keep its anchor visible.
+    let button = if egui::Popup::is_id_open(ui.ctx(), popup) {
+        trash(ui)
+    } else {
+        actions.show(ui, trash)
+    };
     let mut confirmed = false;
-    egui::Popup::menu(&button)
-        .id(delete_popup_id(ui, id))
-        .show(|ui| {
-            ui.label("Delete this comment from GitHub? This cannot be undone.");
-            ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
-                    ui.close();
-                }
-                if ui
-                    .button(
-                        egui::RichText::new("Delete comment").color(ui.visuals().error_fg_color),
-                    )
-                    .clicked()
-                {
-                    confirmed = true;
-                    ui.close();
-                }
-            });
+    egui::Popup::menu(&button).id(popup).show(|ui| {
+        ui.label("Delete this comment from GitHub? This cannot be undone.");
+        ui.horizontal(|ui| {
+            if ui.button("Cancel").clicked() {
+                ui.close();
+            }
+            if ui
+                .button(egui::RichText::new("Delete comment").color(ui.visuals().error_fg_color))
+                .clicked()
+            {
+                confirmed = true;
+                ui.close();
+            }
         });
+    });
     confirmed
 }
 
@@ -341,11 +352,7 @@ pub(super) fn composer(
     let actions = thread::HoverActions::for_card(ui);
     let (selected, discard) = ui
         .with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-            let discard = actions
-                .show(ui, |ui| {
-                    super::kit::icon_button(ui, "trash", "Discard draft")
-                })
-                .clicked();
+            let discard = actions.discard(ui, "Discard draft");
             let selected = ui.vertical(|ui| mode_header(ui, draft)).inner;
             (selected, discard)
         })
