@@ -49,6 +49,16 @@ pub(in crate::ui) enum Header<'a> {
 }
 
 impl<'a> Header<'a> {
+    fn action(self) -> Option<HoverToolbarEvent> {
+        match self {
+            Self::Unavailable => Some(HoverToolbarEvent::Retry),
+            Self::Ready(info) if info.targets.first().is_some_and(|t| t.primary) => {
+                Some(HoverToolbarEvent::TypeDefinition(0))
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn info(self) -> Option<&'a crate::analysis::hover::Info> {
         if let Self::Ready(info) = self {
             Some(info)
@@ -78,16 +88,13 @@ pub(in crate::ui) fn show(
         state,
     );
     let below = pivot == egui::Align2::LEFT_TOP;
-    let type_action = match signature {
-        Some(Header::Unavailable) => Some(HoverToolbarEvent::Retry),
-        Some(Header::Ready(info)) if info.targets.first().is_some_and(|t| t.primary) => {
-            Some(HoverToolbarEvent::TypeDefinition(0))
-        }
-        _ => None,
-    };
+    let type_action = signature.and_then(Header::action);
     let mut event = None;
     let shown = egui::Area::new(id)
         .order(egui::Order::Foreground)
+        // A guessed initial height can clamp the sizing pass over the token.
+        // The next pass would then treat it as a toolbar under the pointer.
+        .default_size(egui::Vec2::ZERO)
         .fixed_pos(pos)
         .pivot(pivot)
         .movable(false)
@@ -163,10 +170,11 @@ pub(in crate::ui) fn show(
                     );
                 }
             });
+            ui.min_size()
         });
     // Area positioned this pass using its cached size. Its response already
     // reports the new size, but the painted widgets still use the old origin.
-    if state.size != Some(shown.response.rect.size()) {
+    if state.size != Some(shown.inner) {
         ctx.request_discard("hover toolbar changed size");
     }
     HoverToolbarReport {
@@ -394,11 +402,13 @@ mod tests {
 
     #[test]
     fn actions_stay_put_on_the_first_frame_of_each_signature_update() {
-        check_signature_updates(300., false);
-        check_signature_updates(12., true);
+        check_signature_updates(300.);
+        // The default egui area height would put the first popup over this token.
+        check_signature_updates(380.);
+        check_signature_updates(12.);
     }
 
-    fn check_signature_updates(y: f32, below: bool) {
+    fn check_signature_updates(y: f32) {
         use super::Header;
         let ctx = egui::Context::default();
         let token = egui::Rect::from_min_size(egui::pos2(110., y), egui::vec2(100., 18.));
@@ -416,9 +426,8 @@ mod tests {
             module: Some("reviewable::ui::text_view::sticky".into()),
             ..Default::default()
         };
-        // Warm up the area once. Inspect the actual painted label, since the
-        // reported area rect can already reflect the next frame's position.
-        props.previous = Some(frame(&ctx, 0., vec![], &props).rect);
+        // Inspect the painted label. The reported area rect can already
+        // reflect the next frame's position.
         let mut position = None;
         for header in [
             None,
@@ -448,7 +457,7 @@ mod tests {
             output.drop_without_applying_deltas();
             let bar = props.previous.expect("toolbar");
             assert!(bar.contains(at), "{at:?} outside {bar:?}");
-            if below {
+            if token.top() < token.height() {
                 assert!(bar.top() > token.bottom(), "{bar:?}");
             } else {
                 assert!(bar.bottom() < token.top(), "{bar:?}");
