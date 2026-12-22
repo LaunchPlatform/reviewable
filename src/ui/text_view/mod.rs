@@ -417,13 +417,17 @@ fn clear_row_geometry(code: &mut CodeState) {
 }
 
 impl CenterPaint<'_> {
-    fn focused_cursor(&self) -> Option<super::nav::Cursor> {
-        self.zen_cursor.filter(|_| {
+    fn line_focus(&self) -> (Option<super::nav::Cursor>, Option<u32>) {
+        let cursor = self.zen_cursor.filter(|_| {
             matches!(
                 self.zen_level,
                 Some(super::nav::NavLevel::Line | super::nav::NavLevel::Selection)
             )
-        })
+        });
+        let line = cursor
+            .map(|c| c.line)
+            .or_else(|| self.session.and_then(|s| s.highlight_line));
+        (cursor, line)
     }
 
     fn focused_hunk<'a>(&self, center: &'a Center) -> Option<&'a crate::diff::HunkMark> {
@@ -503,7 +507,7 @@ fn paint_document(
     view: CenterPaint<'_>,
 ) -> Option<IdentHit> {
     let nav_hunk = view.focused_hunk(center);
-    let zen_cursor = view.focused_cursor();
+    let (zen_cursor, line) = view.line_focus();
     let CenterPaint {
         session,
         code,
@@ -553,9 +557,7 @@ fn paint_document(
         code,
         pointer: pointer_frame(ui.ctx()),
         zen_cursor,
-        line: zen_cursor
-            .map(|c| c.line)
-            .or_else(|| session.and_then(|s| s.highlight_line)),
+        line,
         line_side: session.map_or(view.nav_split_focus, |s| s.highlight_side),
         index: session
             .and_then(|s| s.index_for(super::context::panel::ContextPane::Current))
