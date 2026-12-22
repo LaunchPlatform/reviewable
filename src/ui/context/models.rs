@@ -12,10 +12,15 @@ pub(super) enum Protocol {
     #[default]
     Compatible,
     Messages,
+    Bedrock,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Target {
+    #[serde(default)]
+    pub(super) region: String,
+    #[serde(default)]
+    pub(super) profile: String,
     pub(super) id: usize,
     pub(super) name: String,
     pub(super) root: String,
@@ -30,6 +35,18 @@ pub(super) struct Target {
 }
 
 impl Target {
+    pub(super) fn available(&self) -> bool {
+        !self.disabled && (self.protocol != Protocol::Bedrock || cfg!(feature = "bedrock"))
+    }
+    pub(super) fn description(&self) -> String {
+        let mut label = format!("{} · {} · {}", self.name, self.model, self.root);
+        if self.protocol == Protocol::Bedrock {
+            label.push_str(" · ");
+            label.push_str(&self.profile);
+        }
+        label
+    }
+
     pub(super) fn key(&self, session: Option<String>) -> Result<Option<String>> {
         if session.is_some() {
             return Ok(session);
@@ -58,6 +75,40 @@ impl Target {
                 .any(char::is_control)
         {
             return Err("Enter a display name and provider model ID.");
+        }
+        if self.protocol == Protocol::Bedrock {
+            if self.credential.is_some()
+                || self.region.len() > 40
+                || self.region.contains("-iso")
+                || ![
+                    "af-", "ap-", "ca-", "cn-", "eu-", "il-", "me-", "mx-", "sa-", "us-",
+                ]
+                .iter()
+                .any(|prefix| self.region.starts_with(prefix))
+                || self.region.split('-').count() < 3
+                || !self
+                    .region
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                || !self.region.ends_with(|c: char| c.is_ascii_digit())
+                || self.profile.is_empty()
+                || self.profile.len() > 128
+                || !self
+                    .profile
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            {
+                return Err(
+                    "Check AWS profile and region. API keys are not supported for Bedrock.",
+                );
+            }
+            let domain = if self.region.starts_with("cn-") {
+                "amazonaws.com.cn"
+            } else {
+                "amazonaws.com"
+            };
+            self.root = format!("https://bedrock-runtime.{}.{domain}", self.region);
+            return Ok(());
         }
         let url = url::Url::parse(&self.root).map_err(|_| "Invalid API root.")?;
         let local = matches!(url.host(),Some(url::Host::Ipv4(ip)) if ip.is_loopback())
@@ -111,7 +162,7 @@ impl Registry {
         Ok(())
     }
     pub(super) fn find(&self, id: usize) -> Option<&Target> {
-        self.items.iter().find(|m| m.id == id && !m.disabled)
+        self.items.iter().find(|m| m.id == id && m.available())
     }
     pub(super) fn label(&self, id: usize) -> &str {
         MODELS.get(id).copied().unwrap_or_else(|| {
@@ -168,6 +219,8 @@ const PRESETS: &[Preset] = &[
         "claude-sonnet-4-5",
         Some("https://platform.claude.com/settings/keys"),
     ),
+    #[cfg(feature = "bedrock")]
+    Preset("Bedrock", "", "", None),
     Preset("Custom", "", "", None),
 ];
 
@@ -297,32 +350,7 @@ impl Settings {
     }
 }
 
-fn form(ui: &mut Ui, e: &mut Editor) -> bool {
-    ui.heading(if e.original.is_some() {
-        "Edit model"
-    } else {
-        "Add model"
-    });
-    ui.horizontal_wrapped(|ui| {
-        for Preset(name, root, model, _) in PRESETS {
-            if ui.button(*name).clicked() {
-                e.draft = Target {
-                    name: (*name).into(),
-                    root: (*root).into(),
-                    protocol: if *name == "Anthropic" {
-                        Protocol::Messages
-                    } else {
-                        Protocol::Compatible
-                    },
-                    model: (*model).into(),
-                    ..Target::default()
-                };
-                e.key.clear();
-            }
-        }
-    });
-    ui.label("Display name");
-    ui.text_edit_singleline(&mut e.draft.name);
+fn http_fields(ui: &mut Ui, e: &mut Editor) {
     ui.label("API root");
     if ui.text_edit_singleline(&mut e.draft.root).changed() {
         e.draft.credential = None;
@@ -340,9 +368,6 @@ fn form(ui: &mut Ui, e: &mut Editor) -> bool {
             "Anthropic Messages",
         );
     });
-    ui.checkbox(&mut e.draft.stream, "Stream the answer");
-    ui.label("Provider model ID");
-    ui.text_edit_singleline(&mut e.draft.model);
     ui.horizontal_wrapped(|ui| {
         ui.label(if e.draft.credential.is_some() {
             "Replace saved API key"
@@ -364,6 +389,56 @@ fn form(ui: &mut Ui, e: &mut Editor) -> bool {
     key.state.clear_undoer();
     key.state.store(ui.ctx(), key.response.id);
     ui.checkbox(&mut e.temporary, "Keep new key only until exit");
+}
+fn form(ui: &mut Ui, e: &mut Editor) -> bool {
+    ui.heading(if e.original.is_some() {
+        "Edit model"
+    } else {
+        "Add model"
+    });
+    ui.horizontal_wrapped(|ui| {
+        for Preset(name, root, model, _) in PRESETS {
+            if ui.button(*name).clicked() {
+                e.draft = Target {
+                    name: (*name).into(),
+                    root: (*root).into(),
+                    profile: "default".into(),
+                    region: "us-east-1".into(),
+                    protocol: if *name == "Bedrock" {
+                        Protocol::Bedrock
+                    } else if *name == "Anthropic" {
+                        Protocol::Messages
+                    } else {
+                        Protocol::Compatible
+                    },
+                    model: (*model).into(),
+                    ..Target::default()
+                };
+                e.key.clear();
+            }
+        }
+    });
+    ui.label("Display name");
+    ui.text_edit_singleline(&mut e.draft.name);
+    if e.draft.protocol == Protocol::Bedrock {
+        ui.label("AWS profile");
+        ui.text_edit_singleline(&mut e.draft.profile);
+        ui.label("AWS region");
+        ui.text_edit_singleline(&mut e.draft.region);
+        ui.hyperlink_to(
+            "Set up IAM Identity Center ↗",
+            "https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html",
+        );
+        ui.label("Use an existing profile. For SSO, sign in with aws sso login --profile NAME. Inference profiles can route across regions.");
+        if !cfg!(feature = "bedrock") {
+            ui.label("Requires a build with the bedrock feature.");
+        }
+    } else {
+        http_fields(ui, e);
+    }
+    ui.checkbox(&mut e.draft.stream, "Stream the answer");
+    ui.label("Provider model ID");
+    ui.text_edit_singleline(&mut e.draft.model);
     ui.collapsing("Generation options", |ui| {
         if ui
             .checkbox(&mut e.draft.limit.is_some(), "Set output token limit")
@@ -424,12 +499,13 @@ impl Settings {
                     editor.temporary = true;
                 }
                 self.save(ui.ctx());
-            } else if ui
-                .button("Test connection and list models")
-                .on_hover_text(
-                    "Send only credentials to GET /models. Inference permissions may differ.",
-                )
-                .clicked()
+            } else if editor.draft.protocol != Protocol::Bedrock
+                && ui
+                    .button("Test connection and list models")
+                    .on_hover_text(
+                        "Send only credentials to GET /models. Inference permissions may differ.",
+                    )
+                    .clicked()
             {
                 self.discover(ui.ctx());
             } else if ui.button("Cancel").clicked() {
@@ -474,9 +550,9 @@ impl Settings {
                 let m = r.items[i].clone();
                 ui.separator();
                 ui.strong(&m.name);
-                ui.label(format!("{} · {}", m.model, m.root));
+                ui.label(m.description());
                 ui.horizontal_wrapped(|ui| {
-                    if !m.disabled {
+                    if m.available() {
                         dirty |= ui.radio_value(&mut r.default, m.id, "Default").changed();
                     }
                     if ui.button("Edit").clicked() {

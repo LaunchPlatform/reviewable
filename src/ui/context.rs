@@ -1,4 +1,6 @@
 //! Local conversations shared by the Context panel and document hosts.
+#[cfg(feature = "bedrock")]
+mod bedrock;
 mod history;
 pub(super) mod live;
 pub(super) mod models;
@@ -228,7 +230,7 @@ impl Book {
             partial: String::new(),
             label: self.models.find(model).map_or_else(
                 || self.models.label(model).to_owned(),
-                |m| format!("{} · {} · {}", m.name, m.model, m.root),
+                models::Target::description,
             ),
             model,
             status: Status::Pending,

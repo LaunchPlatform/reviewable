@@ -159,6 +159,9 @@ impl Preview {
             let prompt=self.prompt();
             egui::ScrollArea::vertical().id_salt((self.id,self.side==Some(DiffSide::Left),self.include)).max_height(ctx.content_rect().height()*0.50).show(ui,|ui|{
                 ui.label(&self.target.root);
+                if self.target.protocol==super::models::Protocol::Bedrock{
+                    ui.label(format!("AWS profile {} · inference may cross regions",self.target.profile));
+                }
                 ui.strong(&self.target.model);
                 ui.label("Providers may retain or forward content and charge for usage. Questions and answers stay in local history.");
                 if self.side==Some(DiffSide::Left){ui.label(&self.old_path);}else if !self.scope.is_empty(){ui.label(&self.scope);}

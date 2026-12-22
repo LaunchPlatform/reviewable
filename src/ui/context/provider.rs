@@ -234,6 +234,12 @@ pub(super) async fn send(
     prompt: &str,
     mut update: impl FnMut(&str),
 ) -> Result<String> {
+    if m.protocol == Protocol::Bedrock {
+        #[cfg(feature = "bedrock")]
+        return super::bedrock::send(m, prompt, update).await;
+        #[cfg(not(feature = "bedrock"))]
+        return Err("This build does not include Bedrock support.");
+    }
     let route = if m.protocol == Protocol::Messages {
         "messages"
     } else {
