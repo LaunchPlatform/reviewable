@@ -77,10 +77,12 @@ pub(super) fn paint_file_scopes(
     let scroll = scroll_y(offset);
     let metrics = frame_metrics(ui);
     let origin = pin_document_y(scroll, viewport, avoid, metrics.row_h);
-    let line = file_line_at(layout, origin)?;
-    let headers = off_screen_headers(
-        sticky_headers(scopes, line),
-        &lines_on_screen(layout, scroll, viewport.height(), None),
+    let headers = file_headers(
+        layout,
+        origin,
+        scroll + viewport.height(),
+        metrics.row_h,
+        scopes,
     );
     let painted = paint_headers(
         ui,
@@ -138,13 +140,16 @@ pub(super) fn paint_diff_scopes(
     let scroll = scroll_y(offset);
     let metrics = frame_metrics(ui);
     let origin = pin_document_y(scroll, viewport, avoid, metrics.row_h);
-    let Some((old_line, new_line)) = first_diff_lines(layout, origin, body) else {
-        return no_pins();
-    };
-    let headers = off_screen_headers(
-        diff_sticky_headers(old_scopes, new_scopes, old_line, new_line),
-        &lines_on_screen(layout, scroll, viewport.height(), Some(body)),
-    );
+    let bottom = scroll + viewport.height();
+    let headers = stack_headers(origin, bottom, metrics.row_h, |top| {
+        let Some((old_line, new_line)) = first_diff_lines(layout, top, body) else {
+            return Vec::new();
+        };
+        off_screen_headers(
+            diff_sticky_headers(old_scopes, new_scopes, old_line, new_line),
+            &lines_on_screen(layout, top, bottom - top, Some(body)),
+        )
+    });
     let painted = paint_headers(
         ui,
         viewport,
@@ -184,7 +189,6 @@ fn paint_split_panes(
     let columns = super::split_columns(viewport.width(), split.ratio, split.reveal);
     let frame = super::PaneFrame::split_gap(viewport, columns.left, columns.gap);
     let scroll = scroll_y(offset);
-    let screen = lines_on_screen(layout, scroll, viewport.height(), Some(body));
     let left = paint_pane(
         ui,
         &PanePin {
@@ -197,7 +201,6 @@ fn paint_split_panes(
             side: HeaderSide::Old,
             colored: colors.old,
             avoid,
-            screen: &screen,
             edge: StickyEdge::Pane,
             salt: 0,
             inset: metrics.gutter_w,
@@ -216,7 +219,6 @@ fn paint_split_panes(
             side: HeaderSide::New,
             colored: colors.new,
             avoid,
-            screen: &screen,
             edge: StickyEdge::Scrollbar,
             salt: 1,
             inset: metrics.gutter_w + split.review_inset,
@@ -237,7 +239,6 @@ struct PanePin<'a> {
     side: HeaderSide,
     colored: Option<&'a Highlighted>,
     avoid: Option<egui::Rect>,
-    screen: &'a OnScreen,
     edge: StickyEdge,
     salt: u8,
     inset: f32,
@@ -254,9 +255,12 @@ fn paint_pane(ui: &mut egui::Ui, pin: &PanePin<'_>, cmds: &mut Vec<Cmd>) -> Opti
         crate::ui::sticky_scope::stack_screen_top(pane, pin.avoid, row_h, pin.viewport.left());
     let origin = document_y_at(pin.scroll, pin.viewport.top(), pin_top);
     let bottom = document_y_at(pin.scroll, pin.viewport.top(), pane.bottom());
-    let headers = headers_for_side(
-        pin.layout, origin, bottom, pin.body, pin.scopes, pin.side, pin.screen,
-    );
+    let headers = stack_headers(origin, bottom, row_h, |top| {
+        let screen = lines_on_screen(pin.layout, top, bottom - top, Some(pin.body));
+        headers_for_side(
+            pin.layout, top, bottom, pin.body, pin.scopes, pin.side, &screen,
+        )
+    });
     let (new_side, old_side) = match pin.side {
         HeaderSide::Old => (None, pin.colored),
         HeaderSide::New | HeaderSide::File => (pin.colored, None),
@@ -475,6 +479,52 @@ fn pin_document_y(
 
 fn document_y_at(scroll_y: f32, code_top: f32, screen_y: f32) -> f32 {
     scroll_y + (screen_y - code_top).max(0.0)
+}
+
+/// Each pin can hide another declaration. Recheck both the anchor and the
+/// visible signature lines below the stack while it grows (at most three pins).
+fn stack_headers(
+    origin: f32,
+    bottom: f32,
+    row_h: f32,
+    headers_at: impl Fn(f32) -> Vec<StickyHeader>,
+) -> Vec<StickyHeader> {
+    let mut headers = headers_at(origin);
+    while !headers.is_empty() {
+        let top = origin + crate::count_f32(headers.len()) * row_h;
+        if top >= bottom {
+            break;
+        }
+        let next = headers_at(top);
+        if next.len() < headers.len() {
+            // A shorter stack would expose rows we just skipped.
+            break;
+        }
+        if next.len() == headers.len() {
+            // At the limit an inner scope replaces the outermost pin.
+            return next;
+        }
+        headers = next;
+    }
+    headers
+}
+
+fn file_headers(
+    layout: &ViewerLayout,
+    origin: f32,
+    bottom: f32,
+    row_h: f32,
+    scopes: &[Scope],
+) -> Vec<StickyHeader> {
+    stack_headers(origin, bottom, row_h, |top| {
+        let Some(line) = file_line_at(layout, top) else {
+            return Vec::new();
+        };
+        off_screen_headers(
+            sticky_headers(scopes, line),
+            &lines_on_screen(layout, top, bottom - top, None),
+        )
+    })
 }
 
 fn headers_for_side(
@@ -905,11 +955,7 @@ mod tests {
         height: f32,
         scopes: &[crate::scope_headers::Scope],
     ) -> Vec<crate::scope_headers::StickyHeader> {
-        let line = super::file_line_at(layout, scroll).expect("visible line");
-        super::off_screen_headers(
-            crate::scope_headers::sticky_headers(scopes, line),
-            &super::lines_on_screen(layout, scroll, height, None),
-        )
+        super::file_headers(layout, scroll, scroll + height, 18.0, scopes)
     }
 
     #[test]
@@ -920,9 +966,8 @@ mod tests {
             scope(1, 40, "mod fixtures"),
             scope(10, 30, "fn file_session()"),
         ];
-        // Line 10 is the top row. An outer scope used to pull the sample into
-        // the body, which pinned this function while its row was still visible.
-        let visible = file_pins(&layout, 9.0 * 18.0, 18.0 * 24.0, &scopes);
+        // Line 10 is immediately below the module pin.
+        let visible = file_pins(&layout, 8.0 * 18.0, 18.0 * 24.0, &scopes);
         assert_eq!(
             visible
                 .iter()
@@ -931,13 +976,100 @@ mod tests {
             vec![1]
         );
 
-        let above = file_pins(&layout, 10.0 * 18.0, 18.0 * 24.0, &scopes);
+        let above = file_pins(&layout, 9.0 * 18.0, 18.0 * 24.0, &scopes);
         assert_eq!(
             above
                 .iter()
                 .map(|header| header.target_line)
                 .collect::<Vec<_>>(),
             vec![1, 10]
+        );
+    }
+
+    #[test]
+    fn a_full_stack_makes_room_for_a_covered_method() {
+        let mapped = crate::ui::viewer::map_file(40);
+        let layout = crate::ui::viewer::layout_document(&mapped, &[], 18.0, |_| 0.0);
+        let scopes = [
+            scope(1, 40, "mod outer"),
+            scope(2, 39, "mod inner"),
+            scope(3, 38, "impl ReviewApp"),
+            scope(12, 30, "fn install_prepared()"),
+        ];
+        // The three existing pins cover lines 10–12.
+        let pins = file_pins(&layout, 9.0 * 18.0, 18.0 * 24.0, &scopes);
+        assert_eq!(
+            pins.iter().map(|pin| pin.target_line).collect::<Vec<_>>(),
+            [2, 3, 12]
+        );
+    }
+
+    #[test]
+    fn unified_diff_pins_a_method_covered_by_its_impl() {
+        let source = "impl crate::ui::ReviewApp {
+    // Session setup
+    pub(super) fn install_prepared(&mut self) {
+        self.cancel_index();
+        self.cancel_analysis();
+    }
+}";
+        let scopes = crate::scope_headers::scan_scopes(source, crate::scope_headers::Family::Rust);
+        let patch = format!("@@ -1,7 +1,7 @@\n {}\n", source.replace('\n', "\n "));
+        let parsed = crate::diff::parse_unified(&patch);
+        let model = crate::diff::unified_model(&parsed.lines);
+        let mapped = crate::ui::viewer::map_unified_model(&model);
+        let ctx = egui::Context::default();
+        let row_h = crate::ui::appearance::code_metrics(&ctx).row_h;
+        let layout = crate::ui::viewer::layout_document(&mapped, &[], row_h, |_| 0.0);
+        let body = DiffBody::Unified(&model);
+        let top = layout
+            .strips
+            .iter()
+            .find(|placed| {
+                matches!(placed.strip, crate::ui::viewer::Strip::Code { row, .. }
+                if content_pair(body, row).is_some_and(|(_, new)| new == Some(3)))
+            })
+            .expect("method declaration")
+            .y;
+        let frame = || {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                super::paint_diff_scopes(
+                    ui,
+                    &layout,
+                    Some(egui::vec2(0.0, top)),
+                    Some(ui.max_rect()),
+                    body,
+                    &[],
+                    &scopes,
+                    0.0,
+                    super::PinColors {
+                        old: None,
+                        new: None,
+                    },
+                    None,
+                    None,
+                    &mut Vec::new(),
+                );
+            })
+        };
+        // The first frame sizes the floating area.
+        frame().textures_delta.clear();
+        let mut output = frame();
+        output.textures_delta.clear();
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().trim()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "impl crate::ui::ReviewApp",
+                "pub(super) fn install_prepared(&mut self)"
+            ]
         );
     }
 

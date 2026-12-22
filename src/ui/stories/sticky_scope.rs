@@ -21,6 +21,11 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Split focus with review comment",
             make: || Box::new(SplitFocus(1)),
         },
+        Story {
+            group: GROUP,
+            name: "Method under a pinned impl",
+            make: || Box::new(NestedMethod::new()),
+        },
     ]
 }
 
@@ -138,5 +143,52 @@ impl StoryState for SplitFocus {
             egui::Rect::from_x_y_ranges(viewport.x_range(), card.bottom()..=viewport.bottom()),
         ];
         paint_split_focus(ui, viewport, focused, pane(1 - self.0), pin.rect, &segments);
+    }
+}
+
+struct NestedMethod {
+    viewer: crate::ui::text_view::PatchState,
+    center: crate::ui::Center,
+}
+
+impl NestedMethod {
+    fn new() -> Self {
+        let patch = "@@ -1,16 +1,16 @@
+ impl crate::ui::ReviewApp {
+     // Install the new session.
+     pub(super) fn install_prepared(&mut self) {
+         self.cancel_index();
+         self.cancel_analysis();
+         self.cancel_document_jobs();
+         self.cancel_global_search();
+         self.cancel_view_load();
+-        self.pulls.clear();
++        self.pulls.reset_project();
+         self.hover = None;
+         self.edge_cursor = None;
+         self.before_edge = None;
+         self.gutter = None;
+         self.occurrence = None;
+     }
+ }";
+        Self {
+            viewer: crate::ui::text_view::PatchState::default(),
+            center: crate::ui::Center::diff(
+                "src/session.rs".into(),
+                crate::diff::parse_unified(patch),
+                crate::ui::DiffOrigin::GitHub,
+            ),
+        }
+    }
+}
+
+impl StoryState for NestedMethod {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.label("Scroll until the impl covers the method, then click the method pin.");
+        self.viewer.poll(ui.ctx());
+        ui.allocate_ui(egui::vec2(ui.available_width(), 180.0), |ui| {
+            self.viewer
+                .show(ui, &self.center, None, None, ("base", "head"), &|_| None);
+        });
     }
 }
