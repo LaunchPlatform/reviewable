@@ -76,6 +76,19 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: GROUP,
+            name: "Call paths while loading a file",
+            make: || {
+                let mut panes = ContextPanes::default();
+                crate::ui::context::panel::place_call_path(
+                    &mut panes,
+                    ContextPane::Current,
+                    fixtures::shared_edge_view(),
+                );
+                Box::new(Fixture::new(panes, None))
+            },
+        },
+        Story {
+            group: GROUP,
             name: "With graph",
             make: || {
                 let mut panes = both_sides();

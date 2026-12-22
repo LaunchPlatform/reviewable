@@ -459,15 +459,16 @@ pub(super) mod tests {
     }
 
     pub(in crate::ui::pulls) fn ready() -> State {
+        ready_with_main("mod helper;\nfn main(){ helper::remote_only(); }\n")
+    }
+
+    fn ready_with_main(main: &str) -> State {
         use crate::test_support::{TempDir, git};
         let root = TempDir::with_files(
             "review-context",
             &[
                 ("src/helper.rs", "pub fn remote_only() {}\n"),
-                (
-                    "src/main.rs",
-                    "mod helper;\nfn main(){ helper::remote_only(); }\n",
-                ),
+                ("src/main.rs", main),
             ],
         );
         git(&root, &["init"]);
@@ -580,33 +581,71 @@ pub(super) mod tests {
 
     #[test]
     fn references_survive_a_jump_to_another_review_file() {
-        check_reference_jump(ready());
+        check_context_jump(ready(), Inspection::References);
     }
 
     #[test]
     fn references_survive_a_jump_to_a_diff_and_back_to_the_definition() {
-        let mut state = ready();
+        check_context_jump(with_main_diff(), Inspection::References);
+    }
+
+    #[test]
+    fn call_path_survives_a_call_site_jump_and_return_to_the_definition() {
+        check_context_jump(ready(), Inspection::Paths);
+        check_context_jump(with_main_diff(), Inspection::Paths);
+    }
+
+    fn with_main_diff() -> State {
+        let mut state = ready_with_main(
+            "mod helper;\nfn main(){ helper::remote_only();\n    helper::remote_only(); }\n",
+        );
         let changes = Arc::make_mut(&mut state.details.as_mut().unwrap().changes);
         let mut file = changes.files[0].clone();
         file.path = "src/main.rs".into();
         changes.files.push(file);
-        changes.add_patch("@@ -1 +1,2 @@\n mod helper;\n+fn main(){ helper::remote_only(); }");
-        check_reference_jump(state);
+        changes.add_patch("@@ -1 +1,3 @@\n mod helper;\n+fn main(){ helper::remote_only();\n+    helper::remote_only(); }");
+        state
     }
 
-    fn check_reference_jump(mut state: State) {
-        use crate::ui::context::panel::{ContextPane, ContextUiState, place_references};
+    #[derive(Clone, Copy)]
+    enum Inspection {
+        References,
+        Paths,
+    }
+
+    fn place_inspection(
+        state: &mut State,
+        inspection: Inspection,
+    ) -> (&'static str, &'static str, (usize, usize)) {
+        use crate::ui::call_path::CallPathView;
+        use crate::ui::context::panel::{ContextPane, place_call_path, place_references};
+        let index = state.project_index().unwrap();
+        let symbol = index.symbol_at("src/helper.rs", 1, "remote_only").unwrap();
+        let panes = state.viewer.get_mut().inspection_mut();
+        let list = index.references_for_address(&symbol.address).unwrap();
+        place_references(panes, ContextPane::Current, list);
+        match inspection {
+            Inspection::References => ("helper::remote_only", "src/helper.rs:1", (19, 30)),
+            Inspection::Paths => {
+                // A path click should retain the graph even with references for the same symbol.
+                let view = CallPathView::new(index.call_path_for(&symbol.address), &index);
+                place_call_path(panes, ContextPane::Current, view);
+                // Call sites select the qualified call, references select just the name.
+                ("→", "remote_only", (11, 31))
+            }
+        }
+    }
+
+    fn check_context_jump(mut state: State, inspection: Inspection) {
+        use crate::ui::context::panel::ContextUiState;
         let ctx = egui::Context::default();
         state.remember(3);
         state.select_file(0);
-        let index = state.project_index().unwrap();
-        let symbol = index.symbol_at("src/helper.rs", 1, "remote_only").unwrap();
-        let list = index.references_for_address(&symbol.address).unwrap();
-        place_references(
-            state.viewer.get_mut().inspection_mut(),
-            ContextPane::Current,
-            list,
-        );
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::ui::pulls::page(ui, &state);
+        })
+        .drop_without_applying_deltas();
+        let (usage, definition, site) = place_inspection(&mut state, inspection);
 
         let frame = |state: &State, events| {
             ctx.run_ui(
@@ -632,12 +671,16 @@ pub(super) mod tests {
             output.drop_without_applying_deltas();
             pos
         };
-        let usage = "helper::remote_only";
-        for (label, path, line, span) in [
-            (usage, "src/main.rs", 2, Some((19, 30))),
-            ("src/helper.rs:1", "src/helper.rs", 1, None),
-        ] {
-            let pos = row(&state, label).expect("reference link");
+        let mut jumps = vec![
+            (usage, "src/main.rs", 2, Some(site)),
+            (definition, "src/helper.rs", 1, None),
+        ];
+        if matches!(inspection, Inspection::Paths) && state.change_index("src/main.rs").is_some() {
+            // After returning to the definition, the same arrow advances to the second call.
+            jumps.push((usage, "src/main.rs", 3, Some((4, 24))));
+        }
+        for (label, path, line, span) in jumps {
+            let pos = row(&state, label).expect("Context link");
             for pressed in [true, false] {
                 frame(
                     &state,
@@ -653,7 +696,7 @@ pub(super) mod tests {
                 )
                 .drop_without_applying_deltas();
             }
-            let dest = state.take_destination().expect("cross-file reference jump");
+            let dest = state.take_destination().expect("cross-file Context jump");
             assert_eq!((dest.path.as_str(), dest.line), (path, line));
             state.detach();
             state.restore(3, 248, &dest, &ctx, std::path::Path::new("."));
@@ -663,7 +706,7 @@ pub(super) mod tests {
             );
             assert!(
                 row(&state, usage).is_some(),
-                "list missing while opening {path}"
+                "Context result missing while opening {path}"
             );
             for _ in 0..200 {
                 state.poll_browser(&ctx);
@@ -681,13 +724,13 @@ pub(super) mod tests {
             assert!(state.viewer.get_mut().initial_line.is_none());
             assert!(
                 row(&state, usage).is_some(),
-                "list missing after opening {path}"
+                "Context result missing after opening {path}"
             );
         }
         state.select_file(0);
         assert!(
             row(&state, usage).is_none(),
-            "unrelated file inherited references"
+            "unrelated file inherited Context"
         );
     }
 

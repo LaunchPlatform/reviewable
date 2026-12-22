@@ -178,6 +178,7 @@ pub(in crate::ui) enum ContextEvent {
 
 #[derive(Default)]
 pub(in crate::ui) struct ContextReport {
+    pub tab: Tab,
     pub events: Vec<ContextEvent>,
     /// Graph node under the pointer, so the code view can mark its occurrences.
     pub node_hover: Option<String>,
@@ -1045,7 +1046,7 @@ pub(in crate::ui) fn show(
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(CONTEXT_PAD, 7))
         .show(ui, |ui| {
-            report.node_hover = show_frame(ui, state, props, &mut report.events);
+            report.node_hover = show_frame(ui, state, props, &mut report);
         });
     report
 }
@@ -1054,8 +1055,9 @@ fn show_frame(
     ui: &mut egui::Ui,
     state: ContextUiState,
     props: &ContextProps<'_>,
-    events: &mut Vec<ContextEvent>,
+    report: &mut ContextReport,
 ) -> Option<String> {
+    let events = &mut report.events;
     ui.set_width(ui.available_width());
     ui.spacing_mut().button_padding = egui::vec2(8., 5.);
     ui.spacing_mut().item_spacing.y = 5.;
@@ -1070,6 +1072,7 @@ fn show_frame(
         request,
         events,
     );
+    report.tab = tab;
     if matches!(tab, Tab::Chat(_)) {
         return None;
     }
