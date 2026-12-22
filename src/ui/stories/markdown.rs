@@ -16,6 +16,18 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: "Markdown",
+            name: "README reading width",
+            make: || {
+                Box::new(Fixture {
+                    active: true,
+                    path: "README.md",
+                    source: include_str!("../../../README.md"),
+                    ..Fixture::default()
+                })
+            },
+        },
+        Story {
+            group: "Markdown",
             name: "Source with Preview button",
             make: || Box::new(Fixture::default()),
         },
@@ -23,6 +35,8 @@ pub(super) fn stories() -> Vec<Story> {
 }
 
 struct Fixture {
+    path: &'static str,
+    source: &'static str,
     active: bool,
     mode: DiffMode,
     preview: Preview,
@@ -33,6 +47,8 @@ const SOURCE: &str = "# Review checklist\n\nCheck the **release build** before m
 impl Default for Fixture {
     fn default() -> Self {
         Self {
+            path: "docs/release.md",
+            source: SOURCE,
             active: false,
             mode: DiffMode::Unified,
             preview: Preview::default(),
@@ -43,7 +59,7 @@ impl Default for Fixture {
 impl StoryState for Fixture {
     fn logic(&mut self, ctx: &egui::Context) {
         if self.active {
-            self.preview.sample(ctx, SOURCE);
+            self.preview.sample(ctx, self.source);
         }
     }
 
@@ -52,7 +68,7 @@ impl StoryState for Fixture {
         widgets::document_toolbar(
             ui,
             &widgets::Title {
-                path: "docs/release.md",
+                path: self.path,
                 notice: "",
                 change: None,
             },
@@ -64,7 +80,7 @@ impl StoryState for Fixture {
             self.preview.show(ui);
         } else {
             self.preview = Preview::default();
-            ui.monospace(SOURCE);
+            ui.monospace(self.source);
         }
     }
 }

@@ -22,6 +22,7 @@ pub(crate) enum Block {
 
 #[derive(Default, Debug, PartialEq)]
 pub(crate) struct Cell {
+    pub(crate) code_block: bool,
     pub(crate) spans: Vec<Span>,
     pub(crate) images: Vec<usize>,
 }
@@ -42,6 +43,7 @@ pub(crate) enum Style {
         strike: bool,
     },
     Code,
+    Marker,
     Task(bool),
     Image,
 }
@@ -61,8 +63,9 @@ impl Cell {
                 return;
             }
         }
-        if !self.spans.is_empty() {
-            blocks.push(Block::Line(std::mem::take(self)));
+        let cell = std::mem::take(self);
+        if !cell.spans.is_empty() {
+            blocks.push(Block::Line(cell));
         }
     }
 
@@ -73,6 +76,15 @@ impl Cell {
             link,
         });
     }
+}
+
+fn list_marker(lists: &mut [Option<u64>]) -> String {
+    let Some(Some(n)) = lists.last_mut() else {
+        return "• ".into();
+    };
+    let marker = format!("{n}. ");
+    *n = n.saturating_add(1);
+    marker
 }
 
 // pulldown-cmark starts a new text span at the LF of each CRLF.
@@ -118,15 +130,13 @@ impl Markdown {
         cancel: &AtomicBool,
         budget: &mut DiagramBudget,
     ) -> Self {
-        let mut blocks = Vec::new();
+        let (mut blocks, mut lists, mut row) = (Vec::new(), Vec::new(), Vec::new());
         let mut cells = 0;
-        let mut row = Vec::new();
         let mut header = false;
         let mut cell = Cell::default();
         let mut mermaid = false;
         let mut charts = mermaid::Charts::new(budget);
-        let mut strike = false;
-        let (mut strong, mut emphasis, mut heading, mut code) = (false, false, None, false);
+        let (mut strong, mut emphasis, mut strike, mut heading) = (false, false, false, None);
         let mut destination: Option<Arc<str>> = None;
         let options =
             Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
@@ -134,7 +144,7 @@ impl Markdown {
             if cancel.load(Ordering::Relaxed) {
                 return Self::default();
             }
-            let style = if code {
+            let style = if cell.code_block {
                 Style::Code
             } else {
                 Style::Text {
@@ -169,11 +179,9 @@ impl Markdown {
                 Event::Start(Tag::Emphasis) => emphasis = true,
                 Event::End(TagEnd::Emphasis) => emphasis = false,
                 Event::Start(Tag::CodeBlock(kind)) => {
-                    code = true;
                     mermaid = charts.has_capacity() && is_mermaid(&kind);
-                    if mermaid {
-                        cell.finish(&mut blocks, None, cancel);
-                    }
+                    cell.finish(&mut blocks, None, cancel);
+                    cell.code_block = true;
                 }
                 Event::Start(Tag::Link { dest_url, .. }) => {
                     destination = (dest_url.starts_with("https://")
@@ -187,7 +195,14 @@ impl Markdown {
                     }
                     cell.push("Image ", Style::Image, None);
                 }
-                Event::Start(Tag::Item) => cell.push("• ", style, None),
+                Event::Start(Tag::List(start)) => {
+                    cell.finish(&mut blocks, None, cancel);
+                    lists.push(start);
+                }
+                Event::End(TagEnd::List(_)) => {
+                    lists.pop();
+                }
+                Event::Start(Tag::Item) => cell.push(list_marker(&mut lists), Style::Marker, None),
                 Event::TaskListMarker(done) => {
                     cell.spans.pop();
                     cell.push(if done { "[x] " } else { "[ ] " }, Style::Task(done), None);
@@ -210,7 +225,6 @@ impl Markdown {
                         cancel,
                     );
                     heading = None;
-                    code = false;
                 }
                 _ => {}
             }
@@ -223,6 +237,20 @@ impl Markdown {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordered_steps_resume_after_a_nested_list() {
+        let doc = Markdown::parse("3. first\n   - detail\n4. second");
+        let markers: Vec<_> = doc
+            .0
+            .iter()
+            .filter_map(|block| match block {
+                Block::Line(cell) => Some(cell.spans[0].text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(markers, ["3. ", "• ", "4. "]);
+    }
 
     #[test]
     fn tight_list_fences_keep_bullets_out_of_the_diagram_source() {

@@ -272,19 +272,29 @@ impl Preview {
             return;
         };
         egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
             .id_salt(("markdown", self.id))
             .show(ui, |ui| {
-                egui::Frame::NONE.inner_margin(16).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 9.;
-                    let blocked = self.images.blocked_origins(&doc.sources);
-                    if !blocked.is_empty() {
-                        warning(ui, &blocked, &mut self.images, &mut self.action);
-                    }
-                    if doc.sources.len() > MAX_IMAGES {
-                        ui.weak("Only the first 12 HTTPS images are eligible to load.");
-                    }
-                    doc.show(ui, &self.images);
+                let size = egui::TextStyle::Body.resolve(ui.style()).size.max(16.);
+                let width = (ui.available_width() - 32.).clamp(0., size * 46.);
+                let gutter = (ui.available_width() - width) * 0.5;
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.;
+                    ui.add_space(gutter);
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        ui.add_space(18.);
+                        ui.spacing_mut().item_spacing = egui::vec2(8., 12.);
+                        let blocked = self.images.blocked_origins(&doc.sources);
+                        if !blocked.is_empty() {
+                            warning(ui, &blocked, &mut self.images, &mut self.action);
+                        }
+                        if doc.sources.len() > MAX_IMAGES {
+                            ui.weak("Only the first 12 HTTPS images are eligible to load.");
+                        }
+                        doc.show_preview(ui, &self.images, size);
+                        ui.add_space(24.);
+                    });
                 });
             });
     }
@@ -323,6 +333,44 @@ fn warning(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wide_previews_keep_readme_paragraphs_readable() {
+        let ctx = egui::Context::default();
+        let source =
+            "Opening a changed file loads the full source at the reviewed revisions. ".repeat(5);
+        let mut preview = Preview {
+            ready: Some(Markdown::parse(&source)),
+            ..Preview::default()
+        };
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1800., 900.),
+                )),
+                ..Default::default()
+            },
+            |ui| preview.show(ui),
+        );
+        output.textures_delta.clear();
+        let text = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("Opening a changed") => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            text.galley.size().x < 950.,
+            "paragraph spans the entire monitor"
+        );
+        assert!(
+            text.galley.job.sections[0].format.font_id.size >= 16.,
+            "body text shrank to the toolbar font"
+        );
+    }
 
     #[test]
     fn closing_during_a_write_ends_file_consent() {
