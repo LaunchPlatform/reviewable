@@ -25,6 +25,30 @@ fn story(name: &'static str, make: fn() -> Box<dyn StoryState>) -> Story {
 pub(super) fn stories() -> Vec<Story> {
     vec![
         story("Diagnostics", || Box::new(Diagnostics::default())),
+        story("Permission lists", || {
+            let mut settings = UserSettings::default();
+            for (name, handle) in [
+                ("atlas/web", "maya"),
+                ("atlas/desktop-client", "release-bot"),
+            ] {
+                settings.image_repos.push(crate::settings::ImageRepo {
+                    name: name.into(),
+                    id: name.into(),
+                });
+                settings.trusted_pr_authors.push(crate::settings::PrAuthor {
+                    platform: "github.com".into(),
+                    repository: name.into(),
+                    repository_id: name.into(),
+                    handle: handle.into(),
+                    account_id: handle.into(),
+                });
+            }
+            Box::new(SettingsFixture {
+                settings,
+                notice: None,
+                last: "none".to_owned(),
+            })
+        }),
         story("Defaults", || {
             Box::new(SettingsFixture {
                 settings: UserSettings::default(),

@@ -107,25 +107,7 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
     );
     ui.separator();
     pull_settings(ui, props.settings, events);
-    section(
-        ui,
-        "git-pull-request",
-        "Trusted PR authors",
-        "Trust applies only to the listed repository. If you also trust the local project, Reviewable runs language servers for these PRs. Revoke to ask again on the next review.",
-    );
-    if props.settings.trusted_pr_authors.is_empty() {
-        ui.weak("No trusted PR authors.");
-    }
-    for (index, author) in props.settings.trusted_pr_authors.iter().enumerate() {
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(format!("@{}", author.handle));
-            ui.label(format!("{}/{}", author.platform, author.repository));
-            if ui.button("Revoke").clicked() {
-                events.push(SettingsEvent::RevokeAuthor(index));
-            }
-        });
-    }
-    ui.separator();
+    author_settings(ui, props.settings, events);
     diagnostics(ui, events, props.pending_action, props.diagnostic_status);
     image_settings(ui, props.settings, events);
     ui.separator();
@@ -202,6 +184,79 @@ pub(in crate::ui) fn diagnostics(
     }
 }
 
+fn author_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<SettingsEvent>) {
+    section(
+        ui,
+        "git-pull-request",
+        "Trusted PR authors",
+        "Trust applies only to the listed repository. If you also trust the local project, Reviewable runs language servers for these PRs. Revoke to ask again on the next review.",
+    );
+    if settings.trusted_pr_authors.is_empty() {
+        ui.weak("No trusted PR authors.");
+    }
+    for (index, author) in settings.trusted_pr_authors.iter().enumerate() {
+        let key = (&author.platform, &author.repository_id, &author.account_id);
+        if permission_row(ui, key, "Revoke", |ui| {
+            ui.strong(format!("@{}", author.handle));
+            ui.label(format!("{}/{}", author.platform, author.repository));
+        })
+        .clicked()
+        {
+            events.push(SettingsEvent::RevokeAuthor(index));
+        }
+    }
+    ui.separator();
+}
+
+// Reserve the action column first so even long URLs wrap beside it.
+// Key focus to the permission, since removing one row shifts all later rows.
+fn permission_row(
+    ui: &mut egui::Ui,
+    key: impl std::hash::Hash + std::fmt::Debug,
+    action: &str,
+    label: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
+    let id = ui.make_persistent_id((action, key));
+    ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
+        let mut row = egui::Frame::NONE
+            .inner_margin(egui::Margin::symmetric(6, 2))
+            .corner_radius(5)
+            .begin(ui);
+        let content = &mut row.content_ui;
+        let size = egui::vec2(
+            content.available_width().min(600.),
+            content.spacing().interact_size.y,
+        );
+        let button = content
+            .allocate_ui_with_layout(
+                size,
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    let button = ui
+                        .add(egui::Button::new(action).min_size(egui::vec2(80., 0.)))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if button.hovered() || button.has_focus() {
+                        ui.visuals_mut().override_text_color =
+                            Some(ui.visuals().strong_text_color());
+                    }
+                    ui.spacing_mut().item_spacing.y = 2.;
+                    ui.with_layout(
+                        egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+                        label,
+                    );
+                    button
+                },
+            )
+            .inner;
+        if button.hovered() || button.has_focus() {
+            row.frame.fill = ui.visuals().selection.bg_fill.gamma_multiply(0.55);
+        }
+        row.end(ui);
+        button
+    })
+    .inner
+}
+
 fn resources_anchor() -> egui::Id {
     egui::Id::unique("settings-markdown-resources")
 }
@@ -247,12 +302,13 @@ fn image_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<S
     }
     ui.data_mut(|d| d.insert_temp(id, input));
     for origin in &settings.markdown_resources {
-        ui.horizontal_wrapped(|ui| {
+        if permission_row(ui, origin, "Remove", |ui| {
             ui.monospace(origin);
-            if ui.button("Remove").clicked() {
-                events.push(SettingsEvent::RevokeResource(origin.clone()));
-            }
-        });
+        })
+        .clicked()
+        {
+            events.push(SettingsEvent::RevokeResource(origin.clone()));
+        }
     }
     ui.separator();
     section(
@@ -265,12 +321,13 @@ fn image_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<S
         ui.weak("No repositories allowed.");
     }
     for (index, repo) in settings.image_repos.iter().enumerate() {
-        ui.horizontal_wrapped(|ui| {
+        if permission_row(ui, &repo.id, "Revoke", |ui| {
             ui.label(format!("github.com/{}", repo.name));
-            if ui.button("Revoke").clicked() {
-                events.push(SettingsEvent::RevokeImages(index));
-            }
-        });
+        })
+        .clicked()
+        {
+            events.push(SettingsEvent::RevokeImages(index));
+        }
     }
 }
 
@@ -494,5 +551,34 @@ fn hud_button(
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.clicked() && current != choice {
         events.push(SettingsEvent::ZenHud(choice));
+    }
+}
+
+#[test]
+fn permission_actions_stay_aligned_beside_wrapped_sites() {
+    let ctx = egui::Context::default();
+    for width in [260., 1100.] {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(width);
+            let right = ui.max_rect().right();
+            let mut actions = Vec::new();
+            for site in [
+                "https://example.org",
+                "https://github-production-user-asset-6210df.s3.amazonaws.com",
+            ] {
+                let mut label = egui::Rect::NOTHING;
+                let button = permission_row(ui, site, "Remove", |ui| {
+                    label = ui.monospace(site).rect;
+                });
+                assert!(
+                    label.right() <= button.rect.left(),
+                    "URL overlaps its action"
+                );
+                assert!(button.rect.right() <= right, "action clipped");
+                actions.push(button.rect);
+            }
+            assert_eq!(actions[0].right(), actions[1].right());
+        });
+        output.textures_delta.clear();
     }
 }
