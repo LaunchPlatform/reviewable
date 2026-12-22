@@ -98,12 +98,13 @@ fn parse(
         Project::GitHub(repo) => Some(repo),
     };
     let repo = slug.and_then(|s| Repository::new(s, revision, path));
-    Some(Markdown::resolve_images(
+    let document = Markdown::resolve_images(
         text,
         cancel,
         &mut crate::shell::markdown::DiagramBudget::default(),
         |url| Source::parse(url).or_else(|| Source::parse(&repo.as_ref()?.resolve(url)?)),
-    ))
+    );
+    document.fits_preview().then_some(document)
 }
 
 pub(in crate::ui) enum Action {
@@ -270,36 +271,53 @@ impl Preview {
             }
             return;
         };
-        egui::ScrollArea::vertical().id_salt(("markdown",self.id)).show(ui, |ui| {
-            egui::Frame::NONE.inner_margin(16).show(ui,|ui|{
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 9.;
-                let blocked = self.images.blocked_origins(&doc.sources);
-                if !blocked.is_empty() {
-                    egui::Frame::group(ui.style()).show(ui, |ui|{
-                        ui.colored_label(ui.visuals().warn_fg_color, "External images blocked");
-                        ui.label("Loading images shares your IP address with these sites. Adding a site allows it across projects.");
-                        for origin in blocked {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.monospace(&origin);
-                                if ui.button("Add to allowlist").clicked() {
-                                    self.action = Some(Action::Trust(origin));
-                                }
-                            });
-                        }
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.button("Allow once").on_hover_text("Load all listed sites for this preview only").clicked() {
-                                self.images.once = true;
-                            }
-                            if ui.button("Open settings").clicked() {self.action = Some(Action::Settings);}
-                        });
-                    });
-                }
-                if doc.sources.len() > MAX_IMAGES {ui.weak("Only the first 12 HTTPS images are eligible to load.");}
-                doc.show(ui,&self.images);
+        egui::ScrollArea::vertical()
+            .id_salt(("markdown", self.id))
+            .show(ui, |ui| {
+                egui::Frame::NONE.inner_margin(16).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 9.;
+                    let blocked = self.images.blocked_origins(&doc.sources);
+                    if !blocked.is_empty() {
+                        warning(ui, &blocked, &mut self.images, &mut self.action);
+                    }
+                    if doc.sources.len() > MAX_IMAGES {
+                        ui.weak("Only the first 12 HTTPS images are eligible to load.");
+                    }
+                    doc.show(ui, &self.images);
+                });
             });
-        });
     }
+}
+
+fn warning(
+    ui: &mut egui::Ui,
+    blocked: &std::collections::BTreeSet<String>,
+    images: &mut Images,
+    action: &mut Option<Action>,
+) {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.colored_label(ui.visuals().warn_fg_color, "External images blocked");
+        ui.label("Loading images shares your IP address with these sites. Adding a site allows it across projects.");
+        for origin in blocked {
+            ui.horizontal_wrapped(|ui| {
+                ui.monospace(origin);
+                if ui.button("Add to allowlist").clicked() {
+                    *action = Some(Action::Trust(origin.clone()));
+                }
+            });
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Allow once")
+                .on_hover_text("Load all listed sites for this preview only")
+                .clicked() {
+                images.once = true;
+            }
+            if ui.button("Open settings").clicked() {
+                *action = Some(Action::Settings);
+            }
+        });
+    });
 }
 
 #[cfg(test)]
@@ -317,6 +335,35 @@ mod tests {
             Path::new("."),
         );
         assert!(!state.viewer.get_mut().preview().images.once);
+    }
+
+    #[test]
+    fn deleted_markdown_resolves_images_from_the_old_revision() {
+        let mut parsed = crate::diff::parse_unified("@@ -1 +0,0 @@\n-![old](../image.png)\n");
+        parsed.sources = Some(crate::diff::RevisionText {
+            old: Some(crate::highlight::Blob::new(
+                "docs/a.md",
+                "![old](../image.png)".into(),
+                crate::git::review::Retention::Session,
+            )),
+            new: None,
+        });
+        let center = Center::diff("docs/a.md".into(), parsed, super::super::DiffOrigin::GitHub);
+        let doc = parse(
+            &center,
+            Project::GitHub("org/project".into()),
+            "abc123".into(),
+            "def456".into(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(
+            doc.sources,
+            [
+                Source::parse("https://raw.githubusercontent.com/org/project/abc123/image.png")
+                    .unwrap()
+            ]
+        );
     }
 
     #[test]

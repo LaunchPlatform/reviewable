@@ -1692,7 +1692,7 @@ impl super::ReviewApp {
             }
         }
         if let Some(event) = action {
-            self.apply(events::preview(event));
+            self.apply(events::preview(ctx, event));
             ctx.request_repaint();
         }
         if let Some(checkout) = self.pulls.checkout.take()

@@ -38,7 +38,7 @@ pub(crate) enum Style {
     Text {
         strong: bool,
         emphasis: bool,
-        heading: bool,
+        heading: Option<pulldown_cmark::HeadingLevel>,
         strike: bool,
     },
     Code,
@@ -126,7 +126,7 @@ impl Markdown {
         let mut mermaid = false;
         let mut charts = mermaid::Charts::new(budget);
         let mut strike = false;
-        let (mut strong, mut emphasis, mut heading, mut code) = (false, false, false, false);
+        let (mut strong, mut emphasis, mut heading, mut code) = (false, false, None, false);
         let mut destination: Option<Arc<str>> = None;
         let options =
             Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
@@ -163,7 +163,7 @@ impl Markdown {
                 }
                 Event::Start(Tag::Strikethrough) => strike = true,
                 Event::End(TagEnd::Strikethrough) => strike = false,
-                Event::Start(Tag::Heading { .. }) => heading = true,
+                Event::Start(Tag::Heading { level, .. }) => heading = Some(level),
                 Event::Start(Tag::Strong) => strong = true,
                 Event::End(TagEnd::Strong) => strong = false,
                 Event::Start(Tag::Emphasis) => emphasis = true,
@@ -209,7 +209,7 @@ impl Markdown {
                         std::mem::take(&mut mermaid).then_some(&mut charts),
                         cancel,
                     );
-                    heading = false;
+                    heading = None;
                     code = false;
                 }
                 _ => {}

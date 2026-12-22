@@ -202,7 +202,21 @@ pub(in crate::ui) fn diagnostics(
     }
 }
 
+fn resources_anchor() -> egui::Id {
+    egui::Id::unique("settings-markdown-resources")
+}
+
+pub(in crate::ui) fn reveal_resources(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.insert_temp(resources_anchor(), ()));
+}
+
 fn image_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<SettingsEvent>) {
+    if ui
+        .data_mut(|data| data.remove_temp::<()>(resources_anchor()))
+        .is_some()
+    {
+        ui.scroll_to_cursor(Some(egui::Align::Min));
+    }
     ui.separator();
     section(
         ui,

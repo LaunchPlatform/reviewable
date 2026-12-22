@@ -531,6 +531,33 @@ mod tests {
     }
 
     #[test]
+    fn preview_site_consent_round_trips_and_can_be_revoked() {
+        use crate::ui::pulls::file_preview::Action;
+        use crate::ui::settings::SettingsEvent;
+        let mut app = ReviewApp::new(None);
+        let ctx = egui::Context::default();
+        let site = "https://assets.example.org";
+        for _ in 0..2 {
+            app.apply(crate::ui::app::events::preview(
+                &ctx,
+                Action::Trust(site.into()),
+            ));
+        }
+        let count = |app: &ReviewApp| {
+            let json = serde_json::to_string(app.preferences.settings()).unwrap();
+            crate::settings::parse_settings(&json)
+                .unwrap()
+                .markdown_resources
+                .iter()
+                .filter(|s| *s == site)
+                .count()
+        };
+        assert_eq!(count(&app), 1);
+        app.apply_settings_event(SettingsEvent::RevokeResource(site.into()));
+        assert_eq!(count(&app), 0);
+    }
+
+    #[test]
     fn remembered_image_repos_persist_until_revoked() {
         let mut app = ReviewApp::new(None);
         app.pulls = crate::ui::pulls::State::markdown_sample();

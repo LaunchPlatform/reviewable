@@ -56,6 +56,25 @@ impl Markdown {
         Self { document, sources }
     }
 
+    // The immediate-mode viewer lays out even off-screen paragraphs. Keep
+    // pathological files on the virtualized source viewer instead.
+    pub(super) fn fits_preview(&self) -> bool {
+        self.document.0.len() <= 4096
+            && self
+                .document
+                .0
+                .iter()
+                .map(|block| match block {
+                    Block::Line(cell) => cell.spans.len(),
+                    Block::Table(_, rows) => {
+                        rows.iter().flatten().map(|cell| cell.spans.len()).sum()
+                    }
+                    _ => 1,
+                })
+                .sum::<usize>()
+                <= 16384
+    }
+
     pub(super) fn show(&self, ui: &mut Ui, images: &Images) {
         if self.document.0.is_empty() {
             ui.weak("No description provided.");
@@ -255,8 +274,15 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align) {
                 if strike {
                     text = text.strikethrough();
                 }
-                if heading {
-                    text = text.strong().size(15.);
+                if let Some(level) = heading {
+                    let scale = match level {
+                        pulldown_cmark::HeadingLevel::H1 => 1.7,
+                        pulldown_cmark::HeadingLevel::H2 => 1.4,
+                        _ => 1.15,
+                    };
+                    text = text
+                        .strong()
+                        .size(ui.text_style_height(&egui::TextStyle::Body) * scale);
                 }
                 if strong {
                     text = text.strong();
