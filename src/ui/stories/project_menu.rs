@@ -59,14 +59,14 @@ const WORK: &str = "/home/ada/workspace";
 const CURRENT: &str = "/home/ada/workspace/reviewable";
 const PROJECTS: &[(&str, &str)] = &[
     ("/home/ada/workspace/atlas", "main"),
-    (
-        "/home/ada/workspace/clients/platform/shared/components/design-system",
-        "next",
-    ),
+    ("/home/ada/workspace/design-system", "next"),
     ("/home/ada/workspace/gateway", "main"),
     (CURRENT, "master"),
     ("/home/ada/workspace/web", "develop"),
-    ("/home/ada/code/reviewable", "experiment"),
+    (
+        "/home/ada/code/clients/platform/shared/components/reviewable",
+        "experiment",
+    ),
 ];
 impl Fixture {
     fn new(surface: Surface) -> Self {
