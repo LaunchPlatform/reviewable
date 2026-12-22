@@ -59,7 +59,6 @@ pub(in crate::ui) enum ReviewAccess {
 
 #[derive(Default)]
 pub(in crate::ui) struct PatchState {
-    pub(in crate::ui) header_command: Option<Box<Cmd>>,
     pub(in crate::ui) initial_comment: Option<String>,
     pub(in crate::ui) initial_line: Option<(u32, Option<(usize, usize)>)>,
     pub(in crate::ui) initial_pane: Option<ContextPane>,
@@ -409,7 +408,6 @@ impl PatchState {
                         path,
                         notice: "",
                         change,
-                        nav: self.zen,
                     },
                 );
             });
@@ -495,9 +493,6 @@ impl PatchState {
         use crate::ui::PendingMinimapScroll;
         for cmd in cmds {
             match cmd {
-                Cmd::ToggleZen | Cmd::ToggleZenFullscreen => {
-                    self.header_command = Some(Box::new(cmd));
-                }
                 Cmd::RevealHunk {
                     index: Some(target),
                     ..

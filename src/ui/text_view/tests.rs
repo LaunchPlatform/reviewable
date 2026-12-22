@@ -4391,14 +4391,7 @@ fn diff_filename_is_centered_with_mode_controls() {
     for mut mode in [super::DiffMode::Unified, super::DiffMode::Split] {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_width(780.);
-            super::paint_center_header(
-                ui,
-                &center,
-                &mut mode,
-                super::CenterChrome::Full,
-                None,
-                None,
-            );
+            super::paint_center_header(ui, &center, &mut mode, super::CenterChrome::Full, None);
         });
         out.textures_delta.clear();
         let center_y = |label: &str| {
@@ -4436,17 +4429,44 @@ fn viewer_title_switches_counts_and_non_text_markers_with_the_file() {
         "Ccopied",
         "Mbinary",
     ]) {
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            ui.set_width(460.);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(560.);
             let props = crate::ui::context::widgets::Title {
                 path: &file.path,
                 change: Some(file),
                 notice: "",
-                nav: crate::ui::NavMode::Off,
             };
             crate::ui::context::widgets::toolbar(ui, &props, Some(&mut super::DiffMode::Unified));
         });
-        assert!(output.shapes.iter().any(|item|matches!(&item.shape,egui::Shape::Text(text) if text.galley.text()==expected && text.galley.rect.translate(text.pos.to_vec2()).right()<=460.)),"missing or clipped {expected}");
-        output.drop_without_applying_deltas();
+        output.textures_delta.clear();
+        assert!(output.shapes.iter().any(|item|matches!(&item.shape,egui::Shape::Text(text) if text.galley.text()==expected && text.galley.rect.translate(text.pos.to_vec2()).right()<=560.)),"missing or clipped {expected}");
+    }
+}
+
+#[test]
+fn narrow_diff_toolbar_keeps_the_filename_and_actions_on_one_row() {
+    use crate::ui::context::widgets;
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let mut file = crate::ui::fixtures::changes().remove(0);
+    file.path = "a/very/long/folder/path/to/cache.rs".into();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        ui.set_width(365.);
+        widgets::style(ui);
+        let before = ui.cursor().top();
+        widgets::toolbar(
+            ui,
+            &widgets::Title {
+                path: &file.path,
+                change: Some(&file),
+                notice: "Read only",
+            },
+            Some(&mut super::DiffMode::Unified),
+        );
+        assert!(ui.cursor().top() - before < 45.);
+    });
+    output.textures_delta.clear();
+    for label in ["cache.rs", "M", "Unified", "Split"] {
+        assert!(output.shapes.iter().any(|item| matches!(&item.shape, egui::Shape::Text(t) if t.galley.text() == label && t.pos.x + t.galley.size().x <= 365.)), "missing or clipped {label}");
     }
 }

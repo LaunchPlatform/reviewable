@@ -70,7 +70,7 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | Inline annotation (`review::paint_inline_block`) | `ReviewUi` | Updates the draft and requests direct or pending delivery | Agent and review → New annotation |
 | Review thread (`review::thread::show`) | `Controls`, body and replies | Collapse, expand, resolve, reopen | Upstream comments, Pending review |
 | PR review (`pulls::view::review_panel`) | `State`, `Details` | `Summary`, `SetVerdict`, `SubmitReview` | Pending GitHub review |
-| Project menu (`project_menu::show`) | `Header` | Browse, reload, open recent, go to, open page, change theme | Review toolbar, Commands and recent projects, Zen toolbar, Open project |
+| Project menu (`project_menu::show`) | `Header` | Browse, reload, open recent, go to, open page, toggle Zen and full screen, change theme | Review toolbar, Commands and recent projects, Zen toolbar, Open project |
 | Folder picker (`folder_picker::show`) | `FolderPickerProps { folder, pending_label, loading }` | `FolderPickerEvent::{Up, Enter, Choose, Cancel, Close}` | Home folder; Empty folder; Unreadable folder; Long listing; Loading folder |
 | Drop overlay (`drop_overlay::show`) | `DropOverlayProps { rect, preview }` | none (overlay only) | Folder; Unknown path; Not a folder; Multiple items |
 | Progress (`progress::show_status`, `progress::show_overlay`, `progress::show`) | `ProgressProps { title, detail, fraction, cancel_label }` | `ProgressEvent::Cancel` | Status bar (with cancel); Status bar (quiet, no cancel); Floating overlay (Zen mode); Modal banner (determinate); Modal banner (indeterminate) |

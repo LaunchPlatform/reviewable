@@ -13,6 +13,7 @@ pub(super) struct Header<'a> {
     pub branch: Option<&'a str>,
     pub recent: &'a [PathBuf],
     pub theme: ThemeChoice,
+    pub nav: super::NavMode,
 }
 
 pub(super) enum Event {
@@ -20,6 +21,8 @@ pub(super) enum Event {
     Reload,
     Recent(PathBuf),
     GoTo,
+    Zen,
+    Fullscreen,
     Page(InternalPage, TabPlacement),
     Theme(ThemeChoice),
 }
@@ -48,7 +51,7 @@ pub(super) fn show(
             }
         });
         if let Some(root) = props.root {
-            let room = ui.available_width() - 56.;
+            let room = ui.available_width() - 136.;
             if room > 60. {
                 ui.separator();
                 let name = root
@@ -71,8 +74,33 @@ pub(super) fn show(
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.visuals_mut().interact_cursor = Some(egui::CursorIcon::PointingHand);
             if let Some(choice) = theme_menu(ui, props.theme) {
                 event = Some(Event::Theme(choice));
+            }
+            let zen = props.nav == super::NavMode::Zen;
+            if ui
+                .add_enabled_ui(zen, |ui| {
+                    super::kit::icon_button(ui, "corners-out", "Zen full screen (F)")
+                        .on_disabled_hover_text("Enter Zen mode first")
+                })
+                .inner
+                .clicked()
+            {
+                event = Some(Event::Fullscreen);
+            }
+            let key = CommandKey::current(ui.ctx()).zen_toggle();
+            let color = if zen {
+                accent(ui)
+            } else {
+                ui.visuals().strong_text_color()
+            };
+            if ui
+                .add(Button::new(icon_label(ui, "frame-corners", "", color)).selected(zen))
+                .on_hover_text(format!("Zen mode ({key})"))
+                .clicked()
+            {
+                event = Some(Event::Zen);
             }
         });
     });

@@ -16,7 +16,7 @@ Makes code review so enjoyable, you'll beg for more.
 - **Back and forward.** Each tab keeps its own history.
 - **Highlight a name.** Hover lights one binding. Pin a color and it stays on that symbol while you scroll.
 - **Minimap.** On a long file the change is a small mark. Click it to jump there.
-- **User Settings.** Choose a theme, adjust interface and code fonts, and show or hide the Zen navigation map. Open Settings from the toolbar or press Ctrl+, (Cmd+, on macOS). Ctrl/Cmd-click or middle-click Settings to open it in a new tab.
+- **User Settings.** Choose a theme, adjust interface and code fonts, and show or hide the Zen navigation map. Open Settings from the Project menu or press Ctrl+, (Cmd+, on macOS). Ctrl/Cmd-click or middle-click Settings to open it in a new tab.
 - **GitHub.** [Connect your GitHub account](docs/github.md) and see which repositories you have granted access to. Local review works without signing in.
 - **PRs.** Review GitHub pull requests, commits, changed files, checks and discussion. Use **Prev hunk** and **Next hunk** to cross file boundaries in either PRs or Git.
 
@@ -98,7 +98,7 @@ For an optimized build, use `cargo run --release --bin reviewable -- C:\path\to\
 
 The Project menu also lists recent checkouts, **Reload project** (Ctrl/Cmd+R), **Go to** (Ctrl/Cmd+P) and **Settings** (Ctrl/Cmd+,). Recent paths stay in local settings. Use the monitor, sun or moon button in the upper right to choose **Match system**, **Light** or **Dark**.
 
-The viewer title shows the file type and, for files in the current comparison, the change status and available line counts. Hover the status to see its meaning and the previous path for a rename. Toggle **Zen** beside Unified and Split, then choose **Full screen** or press F.
+The viewer title shows the file type and, for files in the current comparison, the change status and available line counts. When space is tight, the title stays on one line. Hover the filename for the full path and change details. Hover the status to see its meaning and the previous path for a rename. Toggle **Zen** in the upper right beside the theme control, then choose **Full screen** or press F.
 
 This prototype was built and tested on Linux (`cargo build` with the pinned toolchain). It was not run on Windows.
 

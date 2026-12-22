@@ -363,13 +363,6 @@ impl Pictures {
 }
 
 impl State {
-    pub(super) fn take_header_command(&self) -> Option<super::Cmd> {
-        self.viewer
-            .borrow_mut()
-            .header_command
-            .take()
-            .map(|cmd| *cmd)
-    }
     pub(super) fn set_view(&mut self, wrap: super::text_view::LineWrap, nav: super::NavMode) {
         self.set_zen(nav);
         self.viewer.get_mut().wrap = wrap;

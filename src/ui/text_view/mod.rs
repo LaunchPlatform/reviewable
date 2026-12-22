@@ -284,13 +284,7 @@ fn paint_center_header(
     mode: &mut DiffMode,
     chrome: CenterChrome,
     change: Option<&crate::git::ChangedFile>,
-    zen: Option<super::nav::NavLevel>,
 ) -> Option<super::context::widgets::ToolbarEvent> {
-    let nav = if zen.is_some() {
-        super::NavMode::Zen
-    } else {
-        super::NavMode::Off
-    };
     let (path, diff, notice) = match center {
         Center::None => {
             ui.label("No file selected");
@@ -334,7 +328,6 @@ fn paint_center_header(
                         path,
                         notice,
                         change,
-                        nav,
                     },
                     diff.then_some(mode),
                 )
@@ -525,10 +518,10 @@ fn paint_document(
     let paint_mode = code.begin_layout(ui.ctx(), *view.mode);
     let reveal = code.split_reveal.shown();
     if chrome != CenterChrome::Code
-        && let Some(event) =
-            paint_center_header(ui, center, view.mode, chrome, change, view.zen_level)
+        && let Some(super::context::widgets::ToolbarEvent::Ask) =
+            paint_center_header(ui, center, view.mode, chrome, change)
     {
-        super::app::events::viewer_action(ui.ctx(), event, cmds);
+        super::context::whole(ui.ctx());
     }
     reset_code_for_view(code, document_key(center, paint_mode), open_deletion);
     if let Center::File { path, .. } | Center::Diff { path, .. } = center {

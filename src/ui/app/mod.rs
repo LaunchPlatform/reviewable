@@ -224,6 +224,7 @@ impl super::ReviewApp {
                 .and_then(|s| s.checked_out_branch.as_deref()),
             recent: &self.preferences.settings().recent_projects,
             theme: self.preferences.settings().theme,
+            nav: self.nav_mode,
         };
         if let Some(event) = super::project_menu::show(ui, &props, None) {
             self.project_event(ui.ctx(), event, cmds);

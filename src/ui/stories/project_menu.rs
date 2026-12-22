@@ -179,6 +179,7 @@ impl StoryState for Fixture {
                 .map(|p| p.1),
             recent: &recent,
             theme,
+            nav: self.nav,
         };
         let initial = if self.surface == Surface::Menu {
             self.surface = Surface::Review;
@@ -187,6 +188,13 @@ impl StoryState for Fixture {
             None
         };
         match project_menu::show(ui, &props, initial) {
+            Some(project_menu::Event::Zen) => {
+                self.nav = if self.nav == NavMode::Zen {
+                    NavMode::Off
+                } else {
+                    NavMode::Zen
+                };
+            }
             Some(project_menu::Event::Browse) => self.surface = Surface::Picker,
             Some(project_menu::Event::Recent(root)) => self.project = root,
             Some(project_menu::Event::Theme(choice)) => ui.ctx().set_theme(match choice {
@@ -213,17 +221,8 @@ impl StoryState for Fixture {
                 path: &change.path,
                 notice: "",
                 change: Some(&change),
-                nav: self.nav,
             };
-            if widgets::toolbar(ui, &props, Some(&mut self.mode))
-                == Some(widgets::ToolbarEvent::Zen)
-            {
-                self.nav = if self.nav == NavMode::Zen {
-                    NavMode::Off
-                } else {
-                    NavMode::Zen
-                };
-            }
+            widgets::toolbar(ui, &props, Some(&mut self.mode));
         });
         ui.separator();
         if self.mode == DiffMode::Split {

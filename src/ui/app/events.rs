@@ -383,26 +383,12 @@ pub(super) fn pull_status(
     crate::ui::pulls::status(ui, state, n).map(Cmd::PullRequest)
 }
 
-pub(in crate::ui) fn viewer_action(
-    ctx: &egui::Context,
-    event: crate::ui::context::widgets::ToolbarEvent,
-    cmds: &mut Vec<Cmd>,
-) {
-    use crate::ui::context::widgets::ToolbarEvent;
-    match event {
-        ToolbarEvent::Zen => cmds.push(Cmd::ToggleZen),
-        ToolbarEvent::Fullscreen => cmds.push(Cmd::ToggleZenFullscreen),
-        ToolbarEvent::Ask => crate::ui::context::whole(ctx),
-    }
-}
-
 pub(super) fn pull_page(ui: &mut egui::Ui, state: &crate::ui::pulls::State, cmds: &mut Vec<Cmd>) {
     match crate::ui::pulls::page(ui, state) {
         Some(crate::ui::pulls::Event::Settings) => cmds.push(Cmd::OpenSettings),
         Some(event) => cmds.push(Cmd::PullRequest(event)),
         None => {}
     }
-    cmds.extend(state.take_header_command());
 }
 
 fn sidebar_event_to_cmd(event: SidebarEvent) -> Cmd {
@@ -830,6 +816,8 @@ impl crate::ui::ReviewApp {
         match event {
             Event::Browse => cmds.push(Cmd::Browse),
             Event::Reload => cmds.push(Cmd::Refresh),
+            Event::Zen => cmds.push(Cmd::ToggleZen),
+            Event::Fullscreen => cmds.push(Cmd::ToggleZenFullscreen),
             Event::Recent(root) => cmds.push(Cmd::OpenPath(root)),
             Event::GoTo => {
                 self.toggle_command_panel(ctx, crate::ui::command_panel::PanelMode::Files);

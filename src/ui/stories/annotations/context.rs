@@ -292,7 +292,6 @@ impl Preview {
                 path: "src/cache.rs",
                 notice: "",
                 change: None,
-                nav: crate::ui::NavMode::Off,
             },
             Some(&mut mode),
         ) == Some(crate::ui::context::widgets::ToolbarEvent::Ask)
