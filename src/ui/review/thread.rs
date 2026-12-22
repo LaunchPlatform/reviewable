@@ -197,8 +197,8 @@ impl ReplyButton {
         let (icon, tip) = match self {
             Self::Reply => ("arrow-bend-up-left", "Reply"),
             Self::Resume => ("arrow-bend-up-left", "Resume draft"),
-            Self::Close => ("x-circle", "Close reply"),
-            Self::CloseDraft => ("x-circle", "Close draft"),
+            Self::Close => ("x-circle", "Close reply and keep draft"),
+            Self::CloseDraft => ("x-circle", "Close and keep draft"),
         };
         actions.show(ui, |ui| kit::icon_button(ui, icon, tip))
     }
@@ -298,21 +298,11 @@ impl Controls {
             }
             Action::Available => {
                 let (icon, label) = if self.resolved {
-                    ("arrow-counter-clockwise", "Reopen")
+                    ("arrow-counter-clockwise", "Reopen thread")
                 } else {
-                    ("check-circle", "Resolve")
+                    ("check-circle", "Resolve thread")
                 };
-                return if ui.available_rect_before_wrap().width() < 204. {
-                    kit::icon_button(ui, icon, label).clicked()
-                } else {
-                    ui.button(icon_label(
-                        ui,
-                        icon,
-                        label,
-                        ui.visuals().strong_text_color(),
-                    ))
-                    .clicked()
-                };
+                return kit::icon_button(ui, icon, label).clicked();
             }
             Action::Hidden if self.resolved => {
                 ui.weak("Resolved");
@@ -331,17 +321,17 @@ pub(in crate::ui) fn show(
 ) -> ThreadResponse {
     let mut toggle = false;
     let animating = annotation(ui, |ui| {
-        // Limit the root hover area to the header and its own body.
+        // Edit and delete belong to the root comment, not its replies.
         let height_id = ui.scope_id().with("root-height");
         let mut rect = ui.available_rect_before_wrap();
         rect.set_height(
             ui.data(|data| data.get_temp::<f32>(height_id))
                 .unwrap_or_default(),
         );
-        let actions = HoverActions::for_rect(ui, rect);
-        // Keep the reply toggle reachable while hovering the editor or nested replies.
-        let reply_actions = HoverActions(ui.ctx().animate_bool(
-            ui.scope_id().with("reply-actions"),
+        let comment_actions = HoverActions::for_rect(ui, rect);
+        // Thread controls share one hover area, including the open editor.
+        let actions = HoverActions(ui.ctx().animate_bool(
+            ui.scope_id().with("thread-actions"),
             ui.rect_contains_pointer(ui.response().rect),
         ));
         ui.horizontal_wrapped(|ui| {
@@ -350,10 +340,10 @@ pub(in crate::ui) fn show(
             header_tools(ui, |ui| {
                 actions.show(ui, |ui| collapse_button(ui, &mut controls.collapsed));
                 if !controls.collapsed {
-                    content(ui, Part::Reply(reply_actions));
+                    content(ui, Part::Reply(actions));
                 }
                 toggle = actions.show(ui, |ui| controls.resolve_button(ui));
-                content(ui, Part::Details(actions));
+                content(ui, Part::Details(comment_actions));
             });
         });
         let mut bottom = ui.min_rect().bottom();

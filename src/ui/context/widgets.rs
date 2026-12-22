@@ -347,12 +347,13 @@ pub(in crate::ui) fn agent_buttons(
 ) -> (egui::Response, bool) {
     let buttons = |ui: &mut Ui, collapsed: &mut bool| {
         let reply = label.show(ui, actions);
+        let dismiss = actions.dismiss(ui);
         actions.show(ui, |ui| collapse_button(ui, collapsed));
-        (reply, actions.dismiss(ui))
+        (reply, dismiss)
     };
 
     // Measure without registering focusable controls. A right-to-left layout
-    // would put Dismiss first in the Tab order.
+    // would put Collapse first in the Tab order.
     let layout = Layout::left_to_right(Align::Center);
     let mut measure = ui.new_child(
         egui::UiBuilder::new()

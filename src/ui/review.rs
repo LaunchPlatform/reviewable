@@ -1028,6 +1028,7 @@ mod tests {
         assert_eq!(count(&idle, &trash), 0);
         assert_eq!(count(&idle, &icon("x")), 1);
         assert_eq!(count(&idle, &icon("x-circle")), 1);
+        assert_eq!(count(&idle, &icon("caret-down")), 1);
         hover(&ctx, &mut state, "Original");
         click(&ctx, &mut state, &icon("x-circle"));
         assert!(state.draft.is_none());
@@ -1056,7 +1057,11 @@ mod tests {
 
     fn assert_github_thread_header(ctx: &egui::Context, state: &mut ReviewUi<'_>) {
         let idle = frame(ctx, state, vec![]);
-        for label in ["Lines 120–129", "Resolve", &icon("arrow-bend-up-left")] {
+        for label in [
+            "Lines 120–129",
+            &icon("check-circle"),
+            &icon("arrow-bend-up-left"),
+        ] {
             assert!(
                 !idle.shapes.iter().any(|s| matches!(&s.shape,
                 egui::Shape::Text(t) if t.galley.text().contains(label))),
@@ -1078,10 +1083,16 @@ mod tests {
                 })
                 .unwrap_or_else(|| panic!("missing {label}"))
         };
-        let resolve = position("Resolve");
+        assert!(!out.shapes.iter().any(
+            |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("Resolve"))
+        ));
+        let resolve = position(&icon("check-circle"));
+        let collapse = position(&icon("caret-down"));
         let reply = position(&icon("arrow-bend-up-left"));
         assert!(
-            resolve.right() < reply.left() && resolve.y_range().contains(reply.center().y),
+            resolve.right() < reply.left()
+                && reply.right() < collapse.left()
+                && resolve.y_range().contains(reply.center().y),
             "Resolve should precede Reply on the same row"
         );
         for label in [
@@ -1092,7 +1103,7 @@ mod tests {
             "test",
             "Pending",
             "follow up",
-            "Resolve",
+            &icon("check-circle"),
             &icon("arrow-bend-up-left"),
         ] {
             assert!(
@@ -1177,7 +1188,7 @@ mod tests {
         click(&ctx, &mut state, "Lines 120–129");
         assert_eq!(state.threads.jump, Some(0));
         hover(&ctx, &mut state, "@fangpenlin");
-        click(&ctx, &mut state, "Resolve");
+        click(&ctx, &mut state, &icon("check-circle"));
         assert_eq!(state.threads.toggle, Some(0));
         hover(&ctx, &mut state, "@fangpenlin");
         check_thread_animation(&ctx, &mut state);

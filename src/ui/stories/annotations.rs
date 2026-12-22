@@ -229,6 +229,7 @@ impl View {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
     Read,
+    PointerFocus,
     Focus,
     Editing,
 }
@@ -553,7 +554,14 @@ impl Example {
         {
             let clicked =
                 block.response.contains_pointer() && ui.input(|i| i.pointer.primary_clicked());
-            if conversation.mode == Mode::Focus || clicked {
+            if clicked {
+                button.request_focus();
+                conversation.mode = Mode::PointerFocus;
+            } else if conversation.mode == Mode::PointerFocus && !block.response.contains_pointer()
+            {
+                button.surrender_focus();
+                conversation.mode = Mode::Read;
+            } else if conversation.mode == Mode::Focus {
                 button.request_focus();
                 conversation.mode = Mode::Read;
             }
@@ -610,7 +618,7 @@ impl Conversation {
                         Mode::Focus
                     };
                 } else if self.mode != Mode::Editing && !self.collapsed {
-                    reply = Some(button.on_hover_text("Ask a follow-up (Tab when focused)"));
+                    reply = Some(button);
                 }
                 actions.show(ui, |ui| view.line_label(ui, target, start));
             });
@@ -870,17 +878,28 @@ mod tests {
             })
             .unwrap();
         frame(&mut story, vec![Event::PointerMoved(pos)]);
-        for pressed in [true, false] {
-            frame(
-                &mut story,
-                vec![Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                }],
-            );
+        let click_card = |story: &mut Example| {
+            for pressed in [true, false] {
+                frame(
+                    story,
+                    vec![Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        click_card(&mut story);
+        frame(&mut story, vec![Event::PointerGone]);
+        for _ in 0..15 {
+            frame(&mut story, vec![]);
         }
+        let idle = frame(&mut story, vec![]);
+        assert!(!idle.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == icon("arrow-bend-up-left"))), "a pointer click must not pin Reply after leaving");
+        frame(&mut story, vec![Event::PointerMoved(pos)]);
+        click_card(&mut story);
         let focused = frame(&mut story, vec![]);
         assert!(focused.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke.width >= 2. && r.rect.width() > 600.)));
         frame(&mut story, vec![key(Key::Tab)]);

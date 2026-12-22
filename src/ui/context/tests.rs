@@ -429,7 +429,7 @@ fn asking_on_original_lines_replaces_the_editor_without_losing_review_text() {
 }
 
 #[test]
-fn annotation_dismiss_tracks_the_card_edge_across_reply_states() {
+fn annotation_collapse_tracks_the_card_edge_across_reply_states() {
     use crate::ui::review;
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
@@ -503,16 +503,16 @@ fn annotation_dismiss_tracks_the_card_edge_across_reply_states() {
         let reply = bounds(&crate::ui::kit::phosphor_icon(icon).unwrap().0.to_string());
         let close = bounds(&dismiss);
         assert!(
-            reply.right() < toggle.left()
-                && toggle.right() < close.left()
+            reply.right() < close.left()
+                && close.right() < toggle.left()
                 && reply.y_range().contains(close.center().y)
                 && toggle.y_range().contains(close.center().y),
             "misaligned actions at {width}: {reply:?} {toggle:?} {close:?}"
         );
-        let gap = width - close.right();
+        let gap = width - toggle.right();
         assert!(
             (10.0..26.).contains(&gap),
-            "dismiss gap at {width} was {gap}"
+            "collapse gap at {width} was {gap}"
         );
     }
 }
