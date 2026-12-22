@@ -203,6 +203,10 @@ pub(super) struct Live {
     jobs: Vec<Job>,
 }
 impl Live {
+    #[cfg(test)]
+    pub(super) fn awaiting_confirmation(&self, id: u64) -> bool {
+        self.preview.as_ref().is_some_and(|p| p.id == id) && self.jobs.is_empty()
+    }
     pub(super) fn cancel(&mut self, id: u64) {
         if self.waiting == Some(id) {
             self.waiting = None;
@@ -214,6 +218,69 @@ impl Live {
 }
 
 impl State {
+    pub(super) fn retry(&mut self, ctx: &Context, id: u64) {
+        let Some((chat, message)) =
+            self.book
+                .sessions
+                .chats
+                .iter()
+                .enumerate()
+                .find_map(|(i, c)| {
+                    c.messages
+                        .iter()
+                        .find(|m| {
+                            m.id == id && matches!(m.status, Status::Failed | Status::Cancelled)
+                        })
+                        .map(|m| (i, m))
+                })
+        else {
+            return;
+        };
+        let thread = message.thread;
+        let input = super::Input {
+            draft: message.question.clone(),
+            model: message.model,
+        };
+        let unavailable = self.book.models.find(input.model).is_none();
+        let stale = thread.is_some_and(|key| {
+            !self.book.notes.iter().any(|n| {
+                n.key == key
+                    && self
+                        .document
+                        .as_ref()
+                        .is_some_and(|d| d.matches(&n.location.document))
+            })
+        });
+        let wrong_repo = message.repo.as_ref() != self.document.as_ref().map(|d| &d.repo);
+        let busy = self.live.waiting.is_some() || self.live.jobs.len() >= 2;
+        if busy
+            || unavailable
+            || stale
+            || wrong_repo
+            || (thread.is_some() && self.live.source.is_none())
+        {
+            if let Some(m) = self.book.message(id) {
+                m.retry_notice = Some(if busy {
+                    "Finish or cancel another request first."
+                } else if unavailable {
+                    TARGET
+                } else if wrong_repo {
+                    "Return to the original repository to retry."
+                } else {
+                    STALE
+                });
+            }
+            return;
+        }
+        if let Some(m) = self.book.message(id) {
+            m.retry_notice = None;
+        }
+        // Keep unsent work intact even when retrying from another tab.
+        let selected = self.book.sessions.chats[chat].input.model;
+        self.book.sessions.select(super::Tab::Chat(chat));
+        self.send(ctx, thread, input);
+        self.book.sessions.chats[chat].input.model = selected;
+    }
     fn fail_live(&mut self, id: u64, reason: &str) {
         if let Some(m) = self.book.message(id) {
             m.error = reason.into();

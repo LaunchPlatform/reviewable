@@ -566,3 +566,53 @@ fn tab_focuses_reply_before_the_other_annotation_actions() {
     );
     assert!(frame(egui::Key::Enter), "first Tab did not focus Reply");
 }
+
+#[test]
+fn retry_preserves_the_chat_draft_and_requires_fresh_consent() {
+    let mut state = State::default();
+    state.book.models.insert(
+        super::models::Target {
+            name: "Local".into(),
+            model: "fixture".into(),
+            root: "http://127.0.0.1:1/v1".into(),
+            ..super::models::Target::default()
+        },
+        None,
+    );
+    let model = state.book.models.items[0].id;
+    let first = state.book.submit(None, question(model));
+    state.cancel(first);
+    state.book.sessions.chats[0].input = Input {
+        draft: "unfinished".into(),
+        model: 2,
+    };
+    state.book.sessions.create();
+    let ctx = egui::Context::default();
+    state.document = Some(document());
+    state.retry(&ctx, first);
+    assert_eq!(state.book.sessions.active, Some(1));
+    let original = state.book.message(first).unwrap();
+    assert_eq!(original.status, Status::Cancelled);
+    assert!(original.retry_notice.is_some());
+    state.document = None;
+    state.retry(&ctx, first);
+    assert_eq!(state.book.sessions.active, Some(0));
+    let chat = &state.book.sessions.chats[0];
+    assert_eq!(chat.input.draft, "unfinished");
+    assert_eq!(chat.input.model, 2);
+    assert_eq!(chat.messages[0].status, Status::Cancelled);
+    assert_ne!(chat.messages[1].id, first);
+    assert_eq!(chat.messages[1].model, model);
+    assert_eq!(chat.messages[1].status, Status::Pending);
+    let attempt = chat.messages[1].id;
+    state.retry(&ctx, first);
+    assert_eq!(state.book.sessions.chats[0].messages.len(), 2);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !state.live.awaiting_confirmation(attempt) && std::time::Instant::now() < deadline {
+        state.poll_live();
+        std::thread::yield_now();
+    }
+    assert!(state.live.awaiting_confirmation(attempt));
+    state.cancel(attempt);
+    assert!(!state.live.awaiting_confirmation(attempt));
+}

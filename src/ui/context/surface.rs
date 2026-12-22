@@ -89,7 +89,12 @@ fn input(ui: &mut Ui, value: &mut Input, hint: &str, focus: Option<u64>) -> (boo
             && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
     (submit, escape, edit.changed() || old != value.model)
 }
-fn response(ui: &mut Ui, m: &Message, cancel: &mut Option<u64>) {
+#[derive(Clone, Copy)]
+enum TurnAction {
+    Cancel(u64),
+    Retry(u64),
+}
+fn response(ui: &mut Ui, m: &Message, action: &mut Option<TurnAction>) {
     match m.status {
         Status::Pending => {
             ui.horizontal(|ui| {
@@ -98,7 +103,7 @@ fn response(ui: &mut Ui, m: &Message, cancel: &mut Option<u64>) {
                     ui.weak("Thinking…");
                 }
                 if ui.button("Cancel").clicked() {
-                    *cancel = Some(m.id);
+                    *action = Some(TurnAction::Cancel(m.id));
                 }
                 if !m.partial.is_empty() {
                     let start = m
@@ -127,6 +132,23 @@ fn response(ui: &mut Ui, m: &Message, cancel: &mut Option<u64>) {
             if let Some(md) = &m.rendered {
                 md.show_body(ui);
             }
+        }
+    }
+    if m.model >= MODELS.len() && matches!(m.status, Status::Failed | Status::Cancelled) {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button("Review and retry")
+                .on_hover_text("Review a fresh preview for the same model and source.")
+                .clicked()
+            {
+                *action = Some(TurnAction::Retry(m.id));
+            }
+            if ui.button("Copy question").clicked() {
+                ui.ctx().copy_text(m.question.clone());
+            }
+        });
+        if let Some(reason) = m.retry_notice {
+            ui.weak(reason);
         }
     }
 }
@@ -176,6 +198,12 @@ pub(in crate::ui) fn header(
     })
 }
 impl State {
+    fn apply_turn(&mut self, ctx: &Context, action: TurnAction) {
+        match action {
+            TurnAction::Cancel(id) => self.cancel(id),
+            TurnAction::Retry(id) => self.retry(ctx, id),
+        }
+    }
     fn chat(&mut self, ui: &mut Ui, i: usize) {
         let mut submit = None;
         egui::Panel::bottom("message")
@@ -190,7 +218,7 @@ impl State {
                     submit = Some(std::mem::take(value));
                 }
             });
-        let mut cancel = None;
+        let mut action = None;
         ScrollArea::vertical()
             .id_salt("messages")
             .stick_to_bottom(true)
@@ -238,7 +266,7 @@ impl State {
                                             }
                                         });
                                         ui.weak(model(m));
-                                        response(ui, m, &mut cancel);
+                                        response(ui, m, &mut action);
                                         if restore(ui, note, self.document.as_ref()) {
                                             self.entry =
                                                 Some((key, super::motion::Entry::Restored));
@@ -251,7 +279,7 @@ impl State {
                                     });
                             } else {
                                 ui.strong(model(m));
-                                response(ui, m, &mut cancel);
+                                response(ui, m, &mut action);
                             }
                         })
                         .response;
@@ -261,8 +289,8 @@ impl State {
                     }
                 }
             });
-        if let Some(id) = cancel {
-            self.cancel(id);
+        if let Some(event) = action {
+            self.apply_turn(ui.ctx(), event);
         }
         if let Some(input) = submit {
             self.send(ui.ctx(), None, input);
@@ -427,7 +455,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
             })
             .collect();
         turns.sort_by_key(|(_, m)| m.id);
-        let mut cancel = None;
+        let mut action = None;
         let mut open = None;
         let mut submit = None;
         widgets::style(ui);
@@ -446,7 +474,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                         if idx > 0 && ui.link(RichText::new(model(m)).underline()).clicked() {
                             open = Some((*i, m.id));
                         }
-                        ui.push_id(m.id, |ui| response(ui, m, &mut cancel));
+                        ui.push_id(m.id, |ui| response(ui, m, &mut action));
                     }
                     reply_motion = thread::Collapsed(!n.editing).show_body(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 16.;
@@ -488,8 +516,8 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
             s.reveal_chat = Some(id);
             s.open = true;
         }
-        if let Some(id) = cancel {
-            s.cancel(id);
+        if let Some(event) = action {
+            s.apply_turn(ui.ctx(), event);
         }
         if let Some(input) = submit {
             s.send(ui.ctx(), Some(key), input);
