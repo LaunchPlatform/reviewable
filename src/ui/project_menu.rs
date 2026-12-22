@@ -664,13 +664,7 @@ fn view(ui: &mut Ui, props: &Header<'_>) -> Option<Event> {
             source && mode == Some(DiffMode::Split),
             mode.is_some(),
         ),
-        (
-            View::Preview,
-            "eye",
-            "Markdown preview",
-            !source,
-            preview.is_some(),
-        ),
+        (View::Preview, "eye", "Preview", !source, preview.is_some()),
         (
             View::Wrap,
             "arrow-bend-down-left",
