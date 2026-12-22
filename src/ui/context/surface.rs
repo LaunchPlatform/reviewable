@@ -46,13 +46,9 @@ fn model_picker(ui: &mut Ui, selected: &mut usize) {
         .width(ui.available_width().min(136.))
         .truncate()
         .show_ui(ui, |ui| {
-            for m in models.items.iter().filter(|m| !m.disabled) {
-                ui.selectable_value(
-                    selected,
-                    m.id,
-                    format!("{} · {} · {}", m.name, m.model, m.root),
-                )
-                .on_hover_text(&m.root);
+            for m in models.items.iter().filter(|m| m.available()) {
+                ui.selectable_value(selected, m.id, m.description())
+                    .on_hover_text(&m.root);
             }
             let manage = ui.button("Manage AI models…");
             if manage.clicked() || manage.middle_clicked() {
