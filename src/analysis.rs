@@ -1310,6 +1310,32 @@ stack backtrace:
     }
 
     #[test]
+    fn macro_hierarchy_requires_one_matching_callable_and_uses_its_name_line() {
+        let root = crate::test_support::TempDir::new("hierarchy");
+        let query = super::AnalysisQuery {
+            file: "src/lib.rs".into(),
+            start: 0,
+            end: 5,
+            name: "click".into(),
+            macro_call: true,
+        };
+        let mut method = json!({
+            "uri": super::file_uri(&root.join("src/ui.rs")).unwrap(),
+            "name": "click", "kind": 6,
+            "range": {"start": {"line": 1}},
+            "selectionRange": {"start": {"line": 3}}
+        });
+        let target = |items| super::query_location(&query, Some(&items), &root);
+        assert_eq!(target(json!([method])), Some(("src/ui.rs".to_owned(), 4)));
+        assert_eq!(target(json!([method, method])), None);
+        method["kind"] = json!(13);
+        assert_eq!(target(json!([method])), None);
+        method["kind"] = json!(12);
+        method["name"] = json!("other");
+        assert_eq!(target(json!([method])), None);
+    }
+
+    #[test]
     #[ignore = "requires rust-analyzer, Cargo and rust-src"]
     fn real_analyzer_distinguishes_expanded_and_quoted_calls() {
         let src = "macro_rules! verify { ($e:expr) => { assert!($e) } }

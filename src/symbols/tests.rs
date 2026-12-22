@@ -4377,3 +4377,20 @@ fn value() { let _ = click; }
     index.clear_semantic();
     assert!(index.call_path_for(&click.address).chains.is_empty());
 }
+
+#[test]
+fn macro_queries_keep_generic_calls_and_skip_callback_values() {
+    let src = "fn check<T>() -> bool { true }
+fn run() { custom!(check::<Vec<u8>>(), check::<bool>, other::check::<u32>()); }
+";
+    let temp = TempDir::with_files("macro-generics", &[("src/lib.rs", src)]);
+    let index = index_repo_cached(&temp, None);
+    let offsets: Vec<_> = index
+        .semantic_queries()
+        .iter()
+        .filter(|q| q.macro_call)
+        .map(|q| q.start)
+        .collect();
+    let at = |needle| u32::try_from(src.find(needle).unwrap()).unwrap();
+    assert_eq!(offsets, [at("check::<Vec"), at("check::<u32")]);
+}

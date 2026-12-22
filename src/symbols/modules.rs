@@ -603,7 +603,7 @@ struct FileInfo {
     paths: Vec<RawPath>,
     uses: Vec<AnalysisQuery>,
     methods: Vec<AnalysisQuery>,
-    macro_calls: Vec<AnalysisQuery>,
+    macro_calls: Vec<u32>,
     tests: Vec<u32>,
 }
 
@@ -780,15 +780,34 @@ fn queue_macro_calls(
         let Some(model) = index.packed(file) else {
             continue;
         };
-        let reads: HashSet<_> = model
-            .sites
-            .iter()
-            .filter(|s| s.ref_kind == REF_READ && s.origin != NONE)
-            .map(|s| s.start)
-            .collect();
-        for query in &info.macro_calls {
-            if indexed_fn_names.contains(query.name.as_str()) && reads.contains(&query.start) {
-                push_query_capped(queries, seen, query.clone(), CALL_QUERY_CAP);
+        // The harvest visits identifiers in source order. Store just byte
+        // offsets until a candidate survives syntax resolution and the cap.
+        for site in &model.sites {
+            if queries.len() >= CALL_QUERY_CAP {
+                return;
+            }
+            if site.ref_kind != REF_READ
+                || site.origin == NONE
+                || info.macro_calls.binary_search(&site.start).is_err()
+            {
+                continue;
+            }
+            let Some(name) = model.strings.get(crate::idx(site.name)) else {
+                continue;
+            };
+            if indexed_fn_names.contains(name.as_str()) {
+                push_query_capped(
+                    queries,
+                    seen,
+                    AnalysisQuery {
+                        macro_call: true,
+                        file: file.clone(),
+                        start: site.start,
+                        end: site.end,
+                        name: name.clone(),
+                    },
+                    CALL_QUERY_CAP,
+                );
             }
         }
     }
@@ -1715,13 +1734,7 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
         }
     }
     if node.kind() == "identifier" && macro_call_candidate(node) {
-        info.macro_calls.push(AnalysisQuery {
-            macro_call: true,
-            file: file.to_owned(),
-            start: node_start(node),
-            end: node_end(node),
-            name: node_text(src, node).to_owned(),
-        });
+        info.macro_calls.push(node_start(node));
     }
     if node.kind() == "field_identifier"
         && let Some(parent) = node.parent()
@@ -1755,13 +1768,10 @@ fn macro_call_candidate(node: Node<'_>) -> bool {
     let Some(mut parent) = node.parent().filter(|p| p.kind() == "token_tree") else {
         return false;
     };
-    let mut next = node.next_sibling();
-    while let Some(extra) = next.filter(Node::is_extra) {
-        next = extra.next_sibling();
-    }
-    if !next
-        .is_some_and(|n| n.kind() == "token_tree" && n.child(0).is_some_and(|c| c.kind() == "("))
-    {
+    let Some(group) = argument_group(node) else {
+        return false;
+    };
+    if group.kind() != "token_tree" || group.child(0).is_none_or(|c| c.kind() != "(") {
         return false;
     }
     while let Some(outer) = parent.parent() {
@@ -1771,6 +1781,41 @@ fn macro_call_candidate(node: Node<'_>) -> bool {
         parent = outer;
     }
     false
+}
+
+fn next_token(node: Node<'_>) -> Option<Node<'_>> {
+    let mut next = node.next_sibling()?;
+    while next.is_extra() {
+        next = next.next_sibling()?;
+    }
+    Some(next)
+}
+
+// Skip a turbofish, including nested types such as check::<Vec<u8>>().
+// Limit speculative lookahead on malformed or non-Rust macro input.
+fn argument_group(node: Node<'_>) -> Option<Node<'_>> {
+    let mut token = next_token(node)?;
+    if token.kind() != "::" {
+        return Some(token);
+    }
+    token = next_token(token)?;
+    if token.kind() != "<" {
+        return None;
+    }
+    let mut depth = 1u32;
+    for _ in 0..64 {
+        token = next_token(token)?;
+        match token.kind() {
+            "<" => depth += 1,
+            ">" => depth -= 1,
+            ">>" => depth = depth.checked_sub(2)?,
+            _ => {}
+        }
+        if depth == 0 {
+            return next_token(token);
+        }
+    }
+    None
 }
 
 fn has_in_token(node: Node<'_>) -> bool {
