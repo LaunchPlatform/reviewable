@@ -48,7 +48,7 @@ pub(super) fn show(
             }
         });
         if let Some(root) = props.root {
-            let room = ui.available_width() - 215.;
+            let room = ui.available_width() - 56.;
             if room > 60. {
                 ui.separator();
                 let name = root
@@ -71,28 +71,46 @@ pub(super) fn show(
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            for (choice, title) in [
-                (ThemeChoice::Dark, "Dark"),
-                (ThemeChoice::Light, "Light"),
-                (ThemeChoice::System, "System"),
-            ] {
-                if ui
-                    .selectable_label(props.theme == choice, title)
-                    .on_hover_text(if choice == ThemeChoice::System {
-                        "Match system theme"
-                    } else {
-                        title
-                    })
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                    && props.theme != choice
-                {
-                    event = Some(Event::Theme(choice));
-                }
+            if let Some(choice) = theme_menu(ui, props.theme) {
+                event = Some(Event::Theme(choice));
             }
         });
     });
     event
+}
+
+fn theme_menu(ui: &mut Ui, current: ThemeChoice) -> Option<ThemeChoice> {
+    use ThemeChoice::{Dark, Light, System};
+    let appearance = |choice| match choice {
+        System => ("monitor", "Match system"),
+        Light => ("sun", "Light"),
+        Dark => ("moon", "Dark"),
+    };
+    let (icon, title) = appearance(current);
+    let trigger = super::kit::icon_button(ui, icon, &format!("Theme · {title}"))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let mut change = None;
+    egui::Popup::menu(&trigger)
+        .align(egui::RectAlign::BOTTOM_END)
+        .show(|ui| {
+            ui.set_min_width(162.);
+            ui.visuals_mut().interact_cursor = Some(egui::CursorIcon::PointingHand);
+            ui.spacing_mut().interact_size.y = 30.;
+            for choice in [System, Light, Dark] {
+                let (icon, title) = appearance(choice);
+                let active = current == choice;
+                let label = icon_label(ui, icon, title, ui.visuals().strong_text_color());
+                let mut button = Button::new(label).selected(active);
+                if active {
+                    button = button.shortcut_text("✓");
+                }
+                if ui.add(button).clicked() {
+                    change = (!active).then_some(choice);
+                    ui.close();
+                }
+            }
+        });
+    change
 }
 
 fn menu(ui: &mut Ui, props: &Header<'_>) -> Option<Event> {
