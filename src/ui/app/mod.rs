@@ -1654,20 +1654,12 @@ impl super::ReviewApp {
         let _ = self.repaint_ctx.set(ctx.clone());
         self.poll_deferred_nav_load(ctx);
         self.poll_open(ctx);
-        let page = self.internal_page();
+        let local = self
+            .session
+            .as_ref()
+            .filter(|_| self.internal_page().is_none() && !self.is_zen_fullscreen());
         let rules = &self.preferences.settings().markdown_resources;
-        let local = self.session.as_ref().filter(|_| page.is_none());
-        let action = self.code.preview.local(ctx, local, rules).or_else(|| {
-            if matches!(page, Some(crate::shell::InternalPage::PullRequest(_))) {
-                self.pulls.poll_file_preview(ctx, rules)
-            } else {
-                None
-            }
-        });
-        if let Some(event) = action {
-            self.apply(events::preview(event));
-            ctx.request_repaint();
-        }
+        let mut action = self.code.preview.local(ctx, local, rules);
         if let Some(session) = &self.session {
             let page = self.internal_page();
             let active = self.side_tab == SideTab::Pulls
@@ -1689,6 +1681,7 @@ impl super::ReviewApp {
                 let tab = self.tabs.active_mut();
                 self.pulls.restore(tab.id, n, &tab.view, ctx, &session.root);
                 self.pulls.update_visit(tab.id, &mut tab.view);
+                action = self.pulls.poll_file_preview(ctx, tab.id, n, rules);
                 self.pulls
                     .poll_images(ctx, n, &self.preferences.settings().image_repos);
                 self.pulls.poll_context(ctx, &session.root, session.trust);
@@ -1697,6 +1690,10 @@ impl super::ReviewApp {
                 self.pulls
                     .handle(super::pulls::Event::Close, ctx, &session.root);
             }
+        }
+        if let Some(event) = action {
+            self.apply(events::preview(event));
+            ctx.request_repaint();
         }
         if let Some(checkout) = self.pulls.checkout.take()
             && let Some(session) = &mut self.session

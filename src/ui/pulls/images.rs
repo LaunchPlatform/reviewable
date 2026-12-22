@@ -172,6 +172,13 @@ impl Images {
         })
     }
 
+    pub(super) fn end_visit(&mut self) {
+        self.once = false;
+        self.allowed = false;
+        self.pending = None;
+        self.loaded.clear();
+    }
+
     pub(super) fn set_rules(&mut self, rules: &[String]) {
         if self.rules.0 != rules {
             self.pending = None;
@@ -257,7 +264,7 @@ impl State {
         repos: &[crate::settings::ImageRepo],
     ) {
         if self.number() != Some(number) {
-            self.images = Images::default();
+            self.images.end_visit();
             return;
         }
         if self.pending_review.is_some()
@@ -288,6 +295,22 @@ impl State {
 mod tests {
     use super::*;
     use crate::ui::pulls::{Event, Markdown};
+
+    #[test]
+    fn ending_a_visit_clears_temporary_consent_without_restoring_removed_sites() {
+        let mut state = State::sample();
+        state.sync_pull_settings(&crate::settings::UserSettings {
+            markdown_resources: vec![],
+            ..Default::default()
+        });
+        state.images.once = true;
+        state.end_visit();
+        let doc = Markdown::parse("![image](https://raw.githubusercontent.com/a)");
+        assert!(
+            state.images.next(doc.sources.iter()).is_none(),
+            "removed GitHub site became eligible again"
+        );
+    }
 
     #[test]
     fn external_comments_require_consent_even_for_trusted_authors() {

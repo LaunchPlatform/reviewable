@@ -114,7 +114,7 @@ fn apply(settings: &mut UserSettings, event: &SettingsEvent) {
             }
         }
         SettingsEvent::RevokeResource(origin) => {
-            settings.markdown_resources.retain(|s| s != origin)
+            settings.markdown_resources.retain(|s| s != origin);
         }
         SettingsEvent::RevokeImages(i) => {
             settings.image_repos.remove(*i);

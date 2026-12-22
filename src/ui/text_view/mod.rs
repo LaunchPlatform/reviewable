@@ -479,6 +479,36 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
     )
 }
 
+fn preview_header(
+    ui: &mut egui::Ui,
+    center: &Center,
+    mode: &mut DiffMode,
+    chrome: CenterChrome,
+    change: Option<&crate::git::ChangedFile>,
+    code: &mut CodeState,
+) -> bool {
+    let mut active = code.preview.active(center);
+    let toggle = super::pulls::file_preview::Preview::supported(center).then_some(&mut active);
+    if chrome != CenterChrome::Code
+        && let Some(super::context::widgets::ToolbarEvent::Ask) =
+            paint_center_header(ui, center, mode, chrome, toggle, change)
+    {
+        super::context::whole(ui.ctx());
+    }
+    if active != code.preview.active(center) {
+        code.preview.toggle(center);
+        ui.ctx().request_repaint();
+    }
+    if active && chrome != CenterChrome::Code {
+        code.viewport = None;
+        code.selection = None;
+        code.focused = false;
+        code.preview.show(ui);
+        return true;
+    }
+    false
+}
+
 // Both local and remote documents use the same editor and review controls.
 fn paint_document(
     ui: &mut egui::Ui,
@@ -519,24 +549,9 @@ fn paint_document(
     // left pane, or close it, while the scroll lands on the same row.
     let paint_mode = code.begin_layout(ui.ctx(), *view.mode);
     let reveal = code.split_reveal.shown();
-    let mut active = code.preview.active(center);
-    let toggle = super::pulls::file_preview::Preview::supported(center).then_some(&mut active);
-    if chrome != CenterChrome::Code
-        && let Some(super::context::widgets::ToolbarEvent::Ask) =
-            paint_center_header(ui, center, view.mode, chrome, toggle, change)
-    {
-        super::context::whole(ui.ctx());
-    }
-    if active != code.preview.active(center) {
-        code.preview.toggle(center, active);
-        ui.ctx().request_repaint();
-    }
-    if active && chrome != CenterChrome::Code {
-        code.viewport = None;
-        code.selection = None;
-        code.focused = false;
+    if preview_header(ui, center, view.mode, chrome, change, code) {
         *open_deletion = None;
-        code.preview.show(ui);
+        *search = super::app::find_bar::DocumentFind::default();
         return None;
     }
     reset_code_for_view(code, document_key(center, paint_mode), open_deletion);

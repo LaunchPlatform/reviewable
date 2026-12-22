@@ -146,9 +146,9 @@ impl Preview {
         self.id == Some(center.id())
     }
 
-    pub(in crate::ui) fn toggle(&mut self, center: &Center, active: bool) {
+    pub(in crate::ui) fn toggle(&mut self, center: &Center) {
         *self = Self {
-            id: active.then(|| center.id()),
+            id: (!self.active(center)).then(|| center.id()),
             ..Self::default()
         };
     }
@@ -206,9 +206,15 @@ impl State {
     pub(in crate::ui) fn poll_file_preview(
         &self,
         ctx: &egui::Context,
+        tab: u64,
+        number: u64,
         rules: &[String],
     ) -> Option<Action> {
         let mut viewer = self.viewer.borrow_mut();
+        if self.visit.tab != Some(tab) || self.number() != Some(number) {
+            *viewer.preview() = Preview::default();
+            return None;
+        }
         let preview = viewer.preview();
         let Some(center) = self.review_document().filter(|c| preview.active(c)) else {
             if preview.id.is_some() {
@@ -299,6 +305,19 @@ impl Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_during_a_write_ends_file_consent() {
+        let mut state = State::sample();
+        state.writing = true;
+        state.viewer.get_mut().preview().images.once = true;
+        state.handle(
+            super::super::Event::Close,
+            &egui::Context::default(),
+            Path::new("."),
+        );
+        assert!(!state.viewer.get_mut().preview().images.once);
+    }
 
     #[test]
     fn relative_images_stay_at_the_reviewed_revision() {

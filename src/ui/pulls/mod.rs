@@ -562,7 +562,7 @@ impl State {
             if !self.writing {
                 self.worker = None;
             }
-            self.images = images::Images::default();
+            self.end_image_access();
             self.details = None;
             self.pictures.stop();
             self.reset_page();
@@ -1003,8 +1003,13 @@ impl State {
         )
     }
 
+    fn end_image_access(&mut self) {
+        self.images.end_visit();
+        *self.viewer.get_mut().preview() = file_preview::Preview::default();
+    }
+
     fn end_visit(&mut self) {
-        self.images = images::Images::default();
+        self.end_image_access();
         if self.approved_once {
             self.context = context::Context::default();
             if let Some(n) = self.number() {
@@ -1469,7 +1474,7 @@ impl State {
     pub(super) fn handle(&mut self, event: Event, ctx: &egui::Context, root: &Path) {
         if event == Event::Close {
             // A write can outlive its tab. Image permission cannot.
-            self.images = images::Images::default();
+            self.end_image_access();
         }
         if self.write_blocks(&event) || self.blocked(&event) {
             return;

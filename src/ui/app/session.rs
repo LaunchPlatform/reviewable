@@ -327,7 +327,7 @@ where
             &req.base,
             &req.review,
             req.paths(),
-            None,
+            req.changes.iter().find(|file| file.path == req.path),
             crate::git::review::Retention::Persistent,
             cancel,
         )
@@ -2372,6 +2372,27 @@ mod tests {
         assert!(request("old.rs").matches_target(&target, Some(0)));
         assert!(!request("other.rs").matches_target(&target, Some(0)));
         assert!(!request("old.rs").matches_target(&target, Some(1)));
+    }
+
+    #[test]
+    fn selecting_an_added_markdown_file_keeps_the_reviewed_blob() {
+        let dir = repo_with_branches_and_commits();
+        dir.write("notes.md", "# Notes\n");
+        git(&dir, &["add", "notes.md"]);
+        git(&dir, &["commit", "-m", "document"]);
+        let mut app = ReviewApp::open_sync_for_test(dir.display().to_string());
+        dir.write("notes.md", "uncommitted\n");
+        app.show_diff("notes.md");
+        wait_for_view(&mut app, &egui::Context::default());
+        let center = &app.session.as_ref().unwrap().center;
+        assert!(crate::ui::pulls::file_preview::Preview::supported(center));
+        let Center::Diff { parsed, .. } = center else {
+            panic!("expected diff")
+        };
+        assert_eq!(
+            parsed.sources.as_ref().unwrap().new.as_ref().unwrap().text,
+            "# Notes\n"
+        );
     }
 
     #[test]

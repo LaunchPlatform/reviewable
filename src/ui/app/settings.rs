@@ -134,7 +134,7 @@ impl Preferences {
                 }
             }
             SettingsEvent::RevokeResource(origin) => {
-                self.settings.markdown_resources.retain(|s| s != &origin)
+                self.settings.markdown_resources.retain(|s| s != &origin);
             }
             SettingsEvent::RevokeImages(index) => {
                 self.settings.image_repos.remove(index);
