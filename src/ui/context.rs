@@ -134,6 +134,8 @@ enum Status {
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct Message {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    excerpt: Option<crate::shell::Excerpt>,
     id: u64,
     thread: Option<u64>,
     question: String,
@@ -225,6 +227,7 @@ impl Book {
         self.next += 1;
         let model = input.model;
         self.sessions.submit(Message {
+            excerpt: None,
             id,
             thread,
             question: input.draft,
@@ -315,6 +318,9 @@ impl State {
         let model = input.model;
         let q = input.draft.clone();
         let id = self.book.submit(thread, input);
+        if let Some(message) = self.book.message(id) {
+            message.excerpt = excerpt;
+        }
         self.open = true;
         self.dirty = true;
         self.reveal_chat = Some(id);

@@ -309,6 +309,7 @@ impl State {
             return;
         };
         let thread = message.thread;
+        let excerpt = message.excerpt;
         let input = super::Input {
             draft: message.question.clone(),
             model: message.model,
@@ -350,7 +351,7 @@ impl State {
         // Keep unsent work intact even when retrying from another tab.
         let selected = self.book.sessions.chats[chat].input.model;
         self.book.sessions.select(super::Tab::Chat(chat));
-        self.send(ctx, thread, input, Intent::Submit);
+        self.send_with_excerpt(ctx, thread, input, Intent::Submit, excerpt);
         self.book.sessions.chats[chat].input.model = selected;
     }
     fn fail_live(&mut self, id: u64, reason: &str) {

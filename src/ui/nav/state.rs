@@ -1534,7 +1534,12 @@ impl NavState {
 
     fn confirm(&mut self, ctx: &NavContext<'_>, now: f64) -> Option<NavEffect> {
         match self.level {
-            NavLevel::Line if self.visual_anchor.is_some() => Some(NavEffect::FocusComposer),
+            NavLevel::Line
+                if self.visual_anchor.is_some()
+                    && self.selection_action != SelectionAction::Idle =>
+            {
+                Some(NavEffect::FocusComposer)
+            }
             NavLevel::Selection => Some(NavEffect::FocusComposer),
             _ => self.step_right(ctx, now),
         }
@@ -2273,6 +2278,20 @@ impl NavState {
                 )
             }
             NavLevel::Line if self.free_form() => (None, false),
+            NavLevel::Line
+                if self.visual_anchor.is_some()
+                    && self.selection_action == SelectionAction::Idle =>
+            {
+                (
+                    Some(NavNodeLabel {
+                        title: "Actions".into(),
+                        detail: None,
+                        stat: None,
+                        key_hint: Some(NavKey::L),
+                    }),
+                    false,
+                )
+            }
             NavLevel::Line => {
                 if self.visual_anchor.is_some() {
                     (
@@ -2956,11 +2975,8 @@ mod tests {
             .view_stack
             .unwrap();
         assert_eq!(line_stack.current, "Lines · Split left - Original 1111111");
-        assert_eq!(line_stack.behind[0].label, "Lines · Unified");
-        assert_eq!(
-            line_stack.behind[1].label,
-            "Lines · Split right - Review 2222222"
-        );
+        assert_eq!(line_stack.behind[0].label, "Free-form");
+        assert_eq!(line_stack.behind[1].label, "Unified");
     }
 
     #[test]
@@ -3032,6 +3048,7 @@ mod tests {
         let mut nav = NavState::new();
         nav.adopt_line_selection(3, 3);
         nav.finish_composing();
+        nav.on_key(NavKey::ShiftTab, &ctx, 0.9);
         nav.on_key(NavKey::ShiftTab, &ctx, 1.);
         assert_eq!(nav.file_view(), FileView::SplitLeft);
         ctx.line_count = 0;
@@ -4028,10 +4045,8 @@ mod tests {
             .view_stack
             .unwrap();
         assert_eq!(line_stack.current, "Lines · Unified");
-        assert_eq!(
-            line_stack.behind[0].label,
-            "Lines · Split right - Review 2222222"
-        );
+        assert_eq!(line_stack.behind[0].label, "Free-form");
+        assert_eq!(line_stack.behind[1].label, "Split right - Review 2222222");
         assert_eq!(
             line_stack.context.as_deref(),
             Some("nav/state.rs · feature/hunk-center")

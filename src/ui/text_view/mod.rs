@@ -1222,7 +1222,6 @@ fn paint_hunk_frame(
             origin + first.y..=origin + last.y + last.height,
         );
         cursor::hunk(
-            ui,
             &ui.painter_at(viewport),
             rect,
             env.pulse.max(env.hunk_flash),

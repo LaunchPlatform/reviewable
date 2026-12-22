@@ -10,13 +10,8 @@ fn accent(ui: &Ui) -> Color32 {
     }
 }
 
-pub(in crate::ui) fn hunk(ui: &Ui, painter: &Painter, rect: Rect, emphasis: f32) {
-    painter.rect_stroke(
-        rect,
-        6.,
-        (2. + emphasis * 1.5, accent(ui)),
-        egui::StrokeKind::Inside,
-    );
+pub(in crate::ui) fn hunk(painter: &Painter, rect: Rect, emphasis: f32) {
+    super::row::paint_focus_border(painter, rect, emphasis, 6);
 }
 
 pub(in crate::ui) struct Row<'a> {
@@ -24,6 +19,48 @@ pub(in crate::ui) struct Row<'a> {
     pub(in crate::ui) rect: Rect,
     pub(in crate::ui) origin: Pos2,
     pub(in crate::ui) galley: &'a egui::Galley,
+}
+
+// Split columns have a fixed width and share the vertical scroller. Pan
+// only the active pane's text, keeping gutter labels and hit targets fixed.
+pub(super) fn split_offset(
+    ui: &Ui,
+    env: &super::PaintEnv<'_>,
+    span: &super::Span<'_>,
+    galley: &egui::Galley,
+    width: f32,
+) -> f32 {
+    let Some(cursor) = env.zen_cursor.filter(|c| c.mode != LineMode::Lines) else {
+        return 0.;
+    };
+    let id = ui.make_persistent_id(("zen-pan", env.tab_id, env.nav_split_focus));
+    let previous = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or_default();
+    if span.no != Some(cursor.line) {
+        return previous;
+    }
+    let Some(range) = cursor.block(span.text) else {
+        return 0.;
+    };
+    let row = Row {
+        line: cursor.line,
+        rect: Rect::ZERO,
+        origin: Pos2::ZERO,
+        galley,
+    };
+    let block = row.block(range);
+    let offset = pan(previous, width, block);
+    if (offset - previous).abs() > 0.01 {
+        ui.data_mut(|d| d.insert_temp(id, offset));
+        ui.ctx().request_repaint();
+    }
+    offset
+}
+
+fn pan(previous: f32, width: f32, block: Rect) -> f32 {
+    previous
+        .max(block.right() + 4. - width)
+        .min(block.left() - 4.)
+        .max(0.)
 }
 
 impl Row<'_> {
@@ -42,12 +79,33 @@ impl Row<'_> {
         let color = accent(ui);
         let active = self.line == cursor.line;
         let visible = self.rect.intersect(ui.clip_rect());
+        let arrival = if active {
+            let now = ui.input(|i| i.time);
+            let start = ui.data_mut(|d| {
+                let last = d.get_temp_mut_or_insert_with(id.with("arrival"), || (self.line, now));
+                if last.0 != self.line {
+                    *last = (self.line, now);
+                }
+                last.1
+            });
+            let t = crate::ui::kit::narrow_f32((now - start) / 0.16);
+            if t < 1. {
+                ui.ctx().request_repaint();
+            }
+            (1. - t).clamp(0., 1.)
+        } else {
+            0.
+        };
         if cursor.mode == LineMode::Lines {
             if active {
                 let t = ui
                     .ctx()
                     .animate_bool_with_time(id.with("block"), false, 0.12);
-                painter.rect_filled(self.rect, 0., color.gamma_multiply(0.14 * (1. - t)));
+                painter.rect_filled(
+                    self.rect,
+                    0.,
+                    color.gamma_multiply(0.14 * (1. - t) + 0.12 * arrival),
+                );
                 let mut edge = self.rect;
                 edge.set_left(visible.left());
                 edge.set_width(4.);
@@ -94,7 +152,11 @@ impl Row<'_> {
             .ctx()
             .animate_value_with_time(id.with("y"), target.top() - self.origin.y, 0.08);
         let rect = Rect::from_min_size(self.origin + egui::vec2(x, y), target.size());
-        painter.rect_filled(rect, 1., color.gamma_multiply(0.20 + 0.16 * t));
+        painter.rect_filled(
+            rect,
+            1.,
+            color.gamma_multiply(0.20 + 0.16 * t + 0.12 * arrival),
+        );
         painter.rect_stroke(rect, 1., (1.4, color), egui::StrokeKind::Inside);
         painter.hline(rect.x_range(), rect.bottom() - 1., (2., color));
     }
@@ -103,6 +165,15 @@ impl Row<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn split_pan_reveals_both_ends_and_preserves_a_visible_cell() {
+        let far = Rect::from_min_size(egui::pos2(800., 0.), egui::vec2(32., 18.));
+        let offset = pan(0., 200., far);
+        assert!(far.right() - offset <= 200. && far.left() - offset >= 0.);
+        assert!((pan(offset, 200., far.translate(egui::vec2(-20., 0.))) - offset).abs() < 0.1);
+        assert!(pan(offset, 200., Rect::from_min_size(Pos2::ZERO, far.size())) < 0.1);
+    }
+
     #[test]
     fn block_at_soft_break_starts_on_the_next_visual_row() {
         let ctx = egui::Context::default();

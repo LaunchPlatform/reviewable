@@ -2935,15 +2935,16 @@ mod tests {
 
     #[test]
     fn zen_after_comment_navigates_from_the_selection_head_while_sending() {
-        check_sending_range(false);
+        check_sending_range(&[]);
     }
 
     #[test]
     fn zen_free_form_sending_keeps_the_column_and_allows_a_second_comment() {
-        check_sending_range(true);
+        check_sending_range(&[NavKey::Tab]);
     }
 
-    fn check_sending_range(free: bool) {
+    fn check_sending_range(switch: &[NavKey]) {
+        let free = !switch.is_empty();
         use crate::ui::{Cmd, NavMode, tabs::TabTarget};
         let mut app = wheel_app();
         let ctx = app.repaint_ctx.get().unwrap().clone();
@@ -2968,15 +2969,11 @@ mod tests {
         };
         app.apply(Cmd::NavKey(NavKey::L));
         frame(&mut app, vec![]);
-        for key in [
-            NavKey::L,
-            NavKey::J,
-            if free { NavKey::Tab } else { NavKey::LineStart },
-            NavKey::V,
-            NavKey::K,
-            NavKey::L,
-            NavKey::Comment,
-        ] {
+        for key in [NavKey::L, NavKey::J]
+            .into_iter()
+            .chain(switch.iter().copied())
+            .chain([NavKey::V, NavKey::K, NavKey::L, NavKey::Comment])
+        {
             app.apply(Cmd::NavKey(key));
         }
         frame(&mut app, vec![]);
@@ -3028,7 +3025,7 @@ mod tests {
         let viewer = state.viewer.borrow();
         assert_eq!(viewer.nav.visual_line_range(), Some((1, 2)));
         assert_eq!(
-            viewer.compose_selection,
+            viewer.compose_selection.map(|(mode, _)| mode),
             Some(crate::shell::ComposerMode::Ask)
         );
     }
@@ -3042,7 +3039,7 @@ mod tests {
         let viewer = state.viewer.borrow();
         assert_eq!(viewer.nav.visual_line_range(), Some((3, 3)));
         assert_eq!(
-            viewer.compose_selection,
+            viewer.compose_selection.map(|(mode, _)| mode),
             Some(crate::shell::ComposerMode::Ask)
         );
     }

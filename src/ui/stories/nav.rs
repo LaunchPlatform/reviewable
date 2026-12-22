@@ -447,7 +447,6 @@ fn paint_sample(ui: &egui::Ui, rect: egui::Rect, nav: &NavState, hunk: usize) {
             .paint(ui, &painter, c, ui.make_persistent_id("sample"));
         } else if nav.level() == NavLevel::Hunk && i == 0 {
             cursor::hunk(
-                ui,
                 &painter,
                 egui::Rect::from_min_size(row.min, egui::vec2(row.width(), 92.)),
                 0.,

@@ -2395,7 +2395,7 @@ mod tests {
     #[test]
     fn zen_free_form_keeps_combining_marks_and_backward_endpoints() {
         use NavKey::{Ask, BackWord, Escape, H, J, K, L, LineEnd, LineStart, Tab, V, Word};
-        let patch = "@@ -1 +1,4 @@\n-old\n+a\téx word\n+\n+x\n+0123456789\n";
+        let patch = "@@ -1 +1,4 @@\n-old\n+a\te\u{301}x word\n+\n+x\n+0123456789\n";
         let mut app = diff_test_app(patch);
         for key in [L, L, Tab, Word, V, J, J, J] {
             app.apply_nav_key(key, 1.);
@@ -3797,29 +3797,29 @@ mod tests {
         assert!(pending.motion.instant());
     }
 
-    /// Split panes share one scroller. Tabbing from a deleted line to the other
+    /// Split panes share one scroller. Shift+Tab from an added line to the other
     /// pane must not slide that scroller onto the neighbor line.
     #[test]
     fn split_pane_switch_stays_on_the_shared_row() {
         use std::fmt::Write as _;
 
-        let mut diff = String::from("@@ -1,45 +1,5 @@\n");
+        let mut diff = String::from("@@ -1,5 +1,45 @@\n");
         for i in 1..=40 {
-            let _ = writeln!(diff, "-old_{i}");
+            let _ = writeln!(diff, "+new_{i}");
         }
         for i in 1..=5 {
             let _ = writeln!(diff, " keep_{i}");
         }
         let parsed = crate::diff::parse_unified(&diff);
         let unified = crate::diff::unified_model(&parsed.lines);
-        let deleted_row = crate::ui::text_view::diff_row_for_side_line(
+        let added_row = crate::ui::text_view::diff_row_for_side_line(
             &parsed,
             &unified,
             1,
             DiffMode::Split,
-            Some(0),
+            Some(1),
         )
-        .expect("old line 1 has a split row");
+        .expect("new line 1 has a split row");
 
         let ctx = egui::Context::default();
         let mut app = diff_test_app(&diff);
@@ -3837,8 +3837,8 @@ mod tests {
         };
 
         paint(&mut app, 0.4);
-        app.apply_nav_key(NavKey::ShiftTab, 0.5);
-        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        app.apply_nav_key(NavKey::Tab, 0.5);
+        assert_eq!(app.nav.file_view(), FileView::SplitRight);
         app.apply_nav_key(NavKey::L, 0.6);
         app.apply_nav_key(NavKey::L, 0.7);
         assert_eq!(app.nav.level(), NavLevel::Line);
@@ -3849,7 +3849,7 @@ mod tests {
         let before = app.code.scroll_offset.expect("split scroll").y;
 
         app.apply_nav_key(NavKey::ShiftTab, 2.0);
-        assert_eq!(app.nav.file_view(), FileView::SplitRight);
+        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
         let neighbor = app
             .session
             .as_ref()
@@ -3860,16 +3860,16 @@ mod tests {
             &unified,
             neighbor,
             DiffMode::Split,
-            Some(1),
+            Some(0),
         )
         .expect("neighbor has a row");
         assert_ne!(
-            deleted_row, neighbor_row,
+            added_row, neighbor_row,
             "the neighbor must sit on a different row or this does not catch a jump"
         );
         assert_eq!(
             app.session.as_ref().and_then(|session| session.scroll_row),
-            Some((deleted_row, deleted_row)),
+            Some((added_row, added_row)),
             "the shared scroller stays on the row already on screen"
         );
         paint(&mut app, 2.0);
@@ -5079,7 +5079,7 @@ mod tests {
                     && (rect.rect.height() - crate::ui::text_view::ROW_H).abs() < 1.5
                     && rect.fill.b() > rect.fill.r() =>
             {
-                out.push(rect.rect)
+                out.push(rect.rect);
             }
             egui::Shape::Rect(rect)
                 if rect.stroke.width >= 1.5

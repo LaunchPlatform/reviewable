@@ -85,7 +85,7 @@ pub(crate) enum Delivery {
 }
 
 /// Half-open scalar offsets on the draft's first and last source lines.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Excerpt {
     pub(crate) start: usize,
     pub(crate) end: usize,

@@ -64,6 +64,7 @@ struct SpanContext<'a> {
     side: u8,
     split: bool,
     span_rect: egui::Rect,
+    text_left: f32,
     text_pos: egui::Pos2,
     galley: &'a egui::Galley,
 }
@@ -77,11 +78,11 @@ fn handle_span_pointer(
     let over_text = env
         .pointer
         .pos
-        .is_some_and(|pos| ctx.span_rect.contains(pos) && pos.x >= ctx.text_pos.x);
+        .is_some_and(|pos| ctx.span_rect.contains(pos) && pos.x >= ctx.text_left);
     let over_gutter = env
         .pointer
         .pos
-        .is_some_and(|pos| ctx.span_rect.contains(pos) && pos.x < ctx.text_pos.x);
+        .is_some_and(|pos| ctx.span_rect.contains(pos) && pos.x < ctx.text_left);
     let target = if over_text {
         PointerTarget::Text
     } else if over_gutter {
@@ -197,11 +198,16 @@ fn paint_active_line_border(painter: &egui::Painter, rect: egui::Rect, emphasis:
             egui::Color32::from_rgba_unmultiplied(150, 205, 255, wash),
         );
     }
-    paint_focus_border(painter, rect, emphasis);
+    paint_focus_border(painter, rect, emphasis, 0);
 }
 
 /// Hunk arrivals use only this stroke so the diff colors remain steady.
-pub(super) fn paint_focus_border(painter: &egui::Painter, rect: egui::Rect, emphasis: f32) {
+pub(super) fn paint_focus_border(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    emphasis: f32,
+    radius: u8,
+) {
     let emphasis = emphasis.clamp(0.0, 1.0);
     let alpha = super::super::kit::clamped_u8(176.0 + emphasis * 79.0);
     let red = super::super::kit::clamped_u8(72.0 + emphasis * 58.0);
@@ -209,7 +215,7 @@ pub(super) fn paint_focus_border(painter: &egui::Painter, rect: egui::Rect, emph
     let blue = super::super::kit::clamped_u8(232.0 + emphasis * 23.0);
     painter.rect_stroke(
         rect,
-        0.0,
+        radius,
         egui::Stroke::new(
             2.0 + emphasis * 1.5,
             egui::Color32::from_rgba_unmultiplied(red, green, blue, alpha),
@@ -298,8 +304,13 @@ fn paint_span_visuals(
     if bg != egui::Color32::TRANSPARENT {
         painter.rect_filled(ctx.span_rect, 0.0, bg);
     }
+    let mut clip = painter.clip_rect();
+    if ctx.text_pos.x < ctx.text_left {
+        clip.set_left(ctx.text_left);
+    }
+    let code = painter.with_clip_rect(clip);
     if let (Some(edits), Some(kind), Some(no)) = (env.edits, span.kind, span.no) {
-        paint_edits(painter, galley, ctx.text_pos, edits, kind, no, shade);
+        paint_edits(&code, galley, ctx.text_pos, edits, kind, no, shade);
     }
     if let Some(cursor) = env.zen_cursor {
         if let Some(line) = span.no
@@ -313,7 +324,7 @@ fn paint_span_visuals(
             }
             .paint(
                 ui,
-                painter,
+                &code,
                 cursor,
                 ui.make_persistent_id(("zen-cursor", env.tab_id, ctx.side)),
             );
@@ -337,7 +348,7 @@ fn paint_span_visuals(
         && (start..=end).contains(&line_no)
     {
         painter.rect_filled(
-            review_line_band(ctx.span_rect, ctx.text_pos.x),
+            review_line_band(ctx.span_rect, ctx.text_left),
             0.0,
             egui::Color32::from_rgba_unmultiplied(120, 160, 255, 80),
         );
@@ -354,6 +365,7 @@ fn paint_span_visuals(
         &env.metrics.font,
         gutter_color(shade),
     );
+    let painter = &code;
     if let Some(name) = env.occurrence {
         paint_occurrences(painter, ctx.galley, ctx.text_pos, span.text, name);
     }
@@ -475,7 +487,7 @@ fn inspect_span_ident(
     saw_secondary_ident: &mut bool,
 ) -> Option<IdentHit> {
     let pos = pointer?;
-    if !ctx.span_rect.contains(pos) || pos.x < ctx.text_pos.x {
+    if !ctx.span_rect.contains(pos) || pos.x < ctx.text_left {
         return None;
     }
     let context_pane = span_pane(ctx, span);
@@ -794,9 +806,15 @@ pub(super) fn paint_row(
         } else {
             span_rect.top() + 1.0
         };
-        let text_pos = egui::pos2(span_rect.left() + env.metrics.gutter_w + span_extra, text_y);
+        let text_left = span_rect.left() + env.metrics.gutter_w + span_extra;
+        let offset = if split && !env.wrap.is_wrap() && env.nav_split_focus == Some(side) {
+            super::cursor::split_offset(ui, env, span, &galley, span_rect.right() - text_left)
+        } else {
+            0.
+        };
+        let text_pos = egui::pos2(text_left - offset, text_y);
         if let Some(pos) = pointer {
-            hover_code_cursor(ui, pos, span_rect, text_pos.x, span.no);
+            hover_code_cursor(ui, pos, span_rect, text_left, span.no);
         }
         let ctx = SpanContext {
             file,
@@ -804,6 +822,7 @@ pub(super) fn paint_row(
             side,
             split,
             span_rect,
+            text_left,
             text_pos,
             galley: &galley,
         };
@@ -820,6 +839,7 @@ pub(super) fn paint_row(
             id: response.id,
             row,
             side,
+            text_left,
             origin: text_pos,
             rect: span_rect,
             galley: Arc::clone(&galley),

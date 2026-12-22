@@ -75,7 +75,8 @@ pub(in crate::ui) struct PatchState {
     pub(in crate::ui) nav: crate::ui::nav::NavState,
     pub(in crate::ui) access: ReviewAccess,
     pub(in crate::ui) zen: crate::ui::NavMode,
-    pub(in crate::ui) compose_selection: Option<crate::shell::ComposerMode>,
+    pub(in crate::ui) compose_selection:
+        Option<(crate::shell::ComposerMode, Option<crate::shell::Excerpt>)>,
     nav_line: Option<u32>,
     last_reveal: Option<f64>,
     hunk_policy: Option<ScrollPolicy>,
@@ -238,6 +239,24 @@ impl PatchState {
         self.reset_navigation();
     }
 
+    fn annotation_source<'a>(
+        &self,
+        path: &'a str,
+        change: Option<&'a crate::git::ChangedFile>,
+        base: &'a str,
+        head: &'a str,
+    ) -> composer::Source<'a> {
+        composer::Source {
+            path,
+            before: change
+                .filter(|_| self.chrome != CenterChrome::ReviewFile)
+                .and_then(|file| file.old_path.as_deref())
+                .unwrap_or(path),
+            base,
+            head,
+        }
+    }
+
     pub(in crate::ui) fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -260,15 +279,7 @@ impl PatchState {
         if !self.has_rows(ui, parsed, path, change) {
             return None;
         }
-        let source = composer::Source {
-            path,
-            before: change
-                .filter(|_| self.chrome != CenterChrome::ReviewFile)
-                .and_then(|file| file.old_path.as_deref())
-                .unwrap_or(path),
-            base,
-            head,
-        };
+        let source = self.annotation_source(path, change, base, head);
         let layout = self.complete.map(|_| std::time::Instant::now());
         let jump = self.prepare_document(ui, center, &source);
         let target = self.mode();
@@ -283,9 +294,6 @@ impl PatchState {
         self.active_book = Some(key.clone());
         let book = self.books.entry(key).or_default();
         book.reveal_comment(path, self.initial_comment.take().as_deref());
-        let excerpt = self
-            .compose_selection
-            .and_then(|_| self.nav.excerpt(center));
         let visual = book.select_navigation(
             &mut self.nav,
             &mut self.compose_selection,
@@ -294,11 +302,6 @@ impl PatchState {
             mode,
             self.zen,
         );
-        if let Some(excerpt) = excerpt
-            && let Some(draft) = &mut book.draft
-        {
-            draft.excerpt = Some(excerpt);
-        }
         book.set_delivery(self.access);
         let marks = self.interactions.marks(&self.reviewed);
         let hover = self.interactions.hover.as_ref();
@@ -345,6 +348,7 @@ impl PatchState {
             },
         );
 
+        book.finish_selection(&mut self.nav);
         if let Some(jump) = book.annotation_jump() {
             self.jump = Some(jump);
             ui.ctx().request_repaint();

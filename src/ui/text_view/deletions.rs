@@ -629,6 +629,7 @@ impl DeletedRows<'_> {
         let origin = rect.min + egui::vec2(text_x, 1.0);
         super::row::paint_gutter_label(ui.painter(), rect, self.inset, &span, &metrics.font, color);
         self.visible.push(RowGeom {
+            text_left: origin.x,
             id: response.id,
             row,
             side: 0,

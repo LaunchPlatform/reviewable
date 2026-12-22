@@ -431,6 +431,7 @@ fn hover_geom(
     galley: std::sync::Arc<egui::Galley>,
 ) -> crate::ui::RowGeom {
     crate::ui::RowGeom {
+        text_left: origin.x,
         id: egui::Id::NULL,
         row: 0,
         side,

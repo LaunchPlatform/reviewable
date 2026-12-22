@@ -187,6 +187,7 @@ impl State {
                 _ => {}
             }
         }
+        let previous = viewer.nav.line_cursor();
         let effect = self.with_diff(&mut viewer, |nav, ctx| match key {
             Some(k) => nav.on_key(k, ctx, now),
             None => nav.on_g_press(ctx, now),
@@ -220,19 +221,44 @@ impl State {
                 viewer.reveal = viewer.nav.level() == NavLevel::Hunk;
                 if !viewer.reveal
                     && let Center::Diff { parsed, .. } = center
-                    && let Some(line) = map_line_between_views(parsed, from_view, view, anchor_line)
                 {
-                    viewer.focus_line(line);
+                    if let Some(line) = map_line_between_views(parsed, from_view, view, anchor_line)
+                    {
+                        viewer.focus_line(line);
+                    } else {
+                        viewer.nav.clear_file_cursor();
+                    }
                 }
                 None
             }
             NavEffect::FocusLine(line) => {
-                viewer.focus_line(line);
+                let target = if let Center::Diff { parsed, .. } = center {
+                    use crate::diff::LineStepDir;
+                    let dir = match line.cmp(&previous) {
+                        std::cmp::Ordering::Greater => LineStepDir::Forward,
+                        std::cmp::Ordering::Less => LineStepDir::Backward,
+                        std::cmp::Ordering::Equal => LineStepDir::Nearest,
+                    };
+                    crate::diff::diff_side_snap_line(
+                        parsed,
+                        line,
+                        diff_side_for_view(viewer.nav.file_view()),
+                        dir,
+                    )
+                } else {
+                    Some(line)
+                };
+                if let Some(line) = target {
+                    viewer.focus_line(line);
+                } else {
+                    viewer.nav.clear_file_cursor();
+                }
                 None
             }
             NavEffect::FocusComposer => {
                 viewer.split = viewer.nav.file_view().is_split();
-                viewer.compose_selection = Some(viewer.nav.selection_action());
+                viewer.compose_selection =
+                    Some((viewer.nav.selection_action(), viewer.nav.excerpt(center)));
                 None
             }
             _ => None,
