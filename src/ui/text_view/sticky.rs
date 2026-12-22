@@ -141,7 +141,7 @@ pub(super) fn paint_diff_scopes(
     let metrics = frame_metrics(ui);
     let origin = pin_document_y(scroll, viewport, avoid, metrics.row_h);
     let bottom = scroll + viewport.height();
-    let headers = stack_headers(origin, bottom, metrics.row_h, |top| {
+    let headers = stack_headers(layout, Some(body), origin, bottom, metrics.row_h, |top| {
         let Some((old_line, new_line)) = first_diff_lines(layout, top, body) else {
             return Vec::new();
         };
@@ -255,7 +255,7 @@ fn paint_pane(ui: &mut egui::Ui, pin: &PanePin<'_>, cmds: &mut Vec<Cmd>) -> Opti
         crate::ui::sticky_scope::stack_screen_top(pane, pin.avoid, row_h, pin.viewport.left());
     let origin = document_y_at(pin.scroll, pin.viewport.top(), pin_top);
     let bottom = document_y_at(pin.scroll, pin.viewport.top(), pane.bottom());
-    let headers = stack_headers(origin, bottom, row_h, |top| {
+    let headers = stack_headers(pin.layout, Some(pin.body), origin, bottom, row_h, |top| {
         let screen = lines_on_screen(pin.layout, top, bottom - top, Some(pin.body));
         headers_for_side(
             pin.layout, top, bottom, pin.body, pin.scopes, pin.side, &screen,
@@ -481,25 +481,45 @@ fn document_y_at(scroll_y: f32, code_top: f32, screen_y: f32) -> f32 {
     scroll_y + (screen_y - code_top).max(0.0)
 }
 
-/// Each pin can hide another declaration. Recheck both the anchor and the
-/// visible signature lines below the stack while it grows (at most three pins).
+/// Each pin can hide another declaration, or cover the end of a scope.
+/// Recheck the anchor and visible signature lines below the proposed stack.
 fn stack_headers(
+    layout: &ViewerLayout,
+    body: Option<DiffBody<'_>>,
     origin: f32,
     bottom: f32,
     row_h: f32,
     headers_at: impl Fn(f32) -> Vec<StickyHeader>,
 ) -> Vec<StickyHeader> {
     let mut headers = headers_at(origin);
+    let mut limit = crate::scope_headers::MAX_STICKY_SCOPES;
     while !headers.is_empty() {
-        let top = origin + crate::count_f32(headers.len()) * row_h;
+        // A clipped row with less than half a line left is no longer readable.
+        let top = origin + (crate::count_f32(headers.len()) + 0.5) * row_h;
         if top >= bottom {
             break;
         }
-        let next = headers_at(top);
-        if next.len() < headers.len() {
-            // A shorter stack would expose rows we just skipped.
-            break;
+        // A pin over the last row (including a blank split cell) must not
+        // borrow a scope from the following hunk.
+        if let Some(body) = body {
+            let start = strip_at(layout, origin);
+            let end = strip_at(layout, top);
+            let crossed_hunk = layout.strips.iter().skip(start + 1).take(end - start).any(
+                |placed| matches!(placed.strip, Strip::Code { row, .. } if is_hunk_row(body, row)),
+            );
+            if crossed_hunk {
+                break;
+            }
         }
+        let mut next = headers_at(top);
+        if next.len() < headers.len() {
+            // Retry one row higher. Don't grow back into a scope that would
+            // disappear beneath its own pin.
+            limit = headers.len() - 1;
+            headers.truncate(limit);
+            continue;
+        }
+        next.truncate(limit);
         if next.len() == headers.len() {
             // At the limit an inner scope replaces the outermost pin.
             return next;
@@ -516,7 +536,7 @@ fn file_headers(
     row_h: f32,
     scopes: &[Scope],
 ) -> Vec<StickyHeader> {
-    stack_headers(origin, bottom, row_h, |top| {
+    stack_headers(layout, None, origin, bottom, row_h, |top| {
         let Some(line) = file_line_at(layout, top) else {
             return Vec::new();
         };
@@ -987,6 +1007,39 @@ mod tests {
     }
 
     #[test]
+    fn a_sliver_below_a_pin_does_not_keep_a_method_hidden() {
+        let mapped = crate::ui::viewer::map_file(40);
+        let layout = crate::ui::viewer::layout_document(&mapped, &[], 18.0, |_| 0.0);
+        let scopes = [
+            scope(1, 40, "impl ReviewApp"),
+            scope(10, 30, "fn install_prepared()"),
+        ];
+        let pins = file_pins(&layout, 9.0 * 18.0 - 1.0, 18.0 * 24.0, &scopes);
+        assert_eq!(
+            pins.iter().map(|pin| pin.target_line).collect::<Vec<_>>(),
+            [1, 10]
+        );
+    }
+
+    #[test]
+    fn ending_scopes_leave_the_next_method_readable() {
+        let mapped = crate::ui::viewer::map_file(40);
+        let layout = crate::ui::viewer::layout_document(&mapped, &[], 18.0, |_| 0.0);
+        let scopes = [
+            scope(1, 40, "impl ReviewApp"),
+            scope(3, 11, "fn previous()"),
+            scope(5, 10, "fn inner()"),
+            scope(12, 30, "fn install_prepared()"),
+        ];
+        // Lines 10 and 11 close the previous scopes. Three pins would hide line 12.
+        let pins = file_pins(&layout, 9.0 * 18.0, 18.0 * 24.0, &scopes);
+        assert_eq!(
+            pins.iter().map(|pin| pin.target_line).collect::<Vec<_>>(),
+            [1]
+        );
+    }
+
+    #[test]
     fn a_full_stack_makes_room_for_a_covered_method() {
         let mapped = crate::ui::viewer::map_file(40);
         let layout = crate::ui::viewer::layout_document(&mapped, &[], 18.0, |_| 0.0);
@@ -1345,13 +1398,28 @@ pub(in crate::ui) fn file_session(
         let body = DiffBody::Split(&rows);
         let top = 18.0;
         let bottom = 18.0 * 4.0;
-        let screen = super::lines_on_screen(&layout, top, bottom - top, Some(body));
         let names = |scopes: &[crate::scope_headers::Scope]| {
-            super::headers_for_side(&layout, top, bottom, body, scopes, HeaderSide::Old, &screen)
-                .into_iter()
-                .map(|header| header.name)
-                .collect::<Vec<_>>()
+            super::stack_headers(&layout, Some(body), top, bottom, 18.0, |anchor| {
+                let screen = super::lines_on_screen(&layout, anchor, bottom - anchor, Some(body));
+                super::headers_for_side(
+                    &layout,
+                    anchor,
+                    bottom,
+                    body,
+                    scopes,
+                    HeaderSide::Old,
+                    &screen,
+                )
+            })
+            .into_iter()
+            .map(|header| header.name)
+            .collect::<Vec<_>>()
         };
+        assert_eq!(
+            names(&[scope(1, 30, "fn alpha()"), scope(70, 90, "fn beta()")]),
+            ["fn alpha()"],
+            "covering the gap must not pull a pin from the next hunk"
+        );
         assert_eq!(names(&[scope(1, 30, "fn alpha()")]), vec!["fn alpha()"]);
         assert_eq!(
             names(&[scope(70, 90, "fn beta()")]),
