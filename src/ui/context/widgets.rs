@@ -2,7 +2,7 @@ use crate::ui::{
     DiffMode,
     context::panel::ContextEvent,
     kit,
-    review::thread::{accent, green, icon_label},
+    review::thread::{HoverActions, accent, collapse_button, green, icon_label},
 };
 use egui::{Align, Frame, Layout, RichText, ScrollArea, Stroke, Ui, vec2};
 #[derive(Clone, Copy, PartialEq, Debug, serde::Deserialize, serde::Serialize, Default)]
@@ -326,7 +326,27 @@ pub(in crate::ui) fn style(ui: &mut Ui) {
 pub(in crate::ui) fn agent_frame(ui: &Ui) -> Frame {
     crate::ui::review::thread::card(ui).stroke(Stroke::new(1., green(ui).gamma_multiply(0.5)))
 }
-pub(in crate::ui) fn align_actions(ui: &mut Ui, width: f32) {
-    let reserve = if width < 600. { 0. } else { 205. };
-    ui.add_space((ui.available_rect_before_wrap().width() - reserve).max(0.));
+
+/// Keep the controls together even when the model or line range wraps.
+pub(in crate::ui) fn agent_actions(
+    ui: &mut Ui,
+    actions: HoverActions,
+    collapsed: &mut bool,
+    dismissed: &mut bool,
+    label: &str,
+) -> bool {
+    if ui.available_size_before_wrap().x < 205. {
+        ui.end_row();
+    }
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if actions.dismiss(ui) {
+            *dismissed = true;
+        }
+        collapse_button(ui, collapsed);
+        let reply = ui.button(label);
+        reply.clicked()
+            || reply.has_focus()
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
+    })
+    .inner
 }

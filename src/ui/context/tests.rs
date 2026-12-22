@@ -427,3 +427,71 @@ fn asking_on_original_lines_replaces_the_editor_without_losing_review_text() {
     assert_eq!(resumed.body, "separate review");
     assert_eq!(resumed.question, "");
 }
+
+#[test]
+fn annotation_dismiss_tracks_the_card_edge_across_reply_states() {
+    use crate::ui::review;
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let state = review::ReviewUi {
+        threads: &mut review::Threads::default(),
+        mapped: None,
+        avatar: &|_| None,
+        comments: &[],
+        draft: &mut None,
+        edit_id: &mut None,
+        draft_scroll: &mut false,
+        draft_focus: &mut false,
+    };
+    let (thread, whole_file) = super::with(&ctx, |s| {
+        s.document = Some(document());
+        s.compose(Some(Range {
+            base: false,
+            start: 103,
+            end: 114,
+        }));
+        let key = s.focus.take().unwrap();
+        s.book.submit(Some(key), question(0));
+        s.whole();
+        (key, s.focus.take().unwrap())
+    });
+    let dismiss = crate::ui::kit::phosphor_icon("x").unwrap().0.to_string();
+    for (key, width, collapsed, editing, draft) in [
+        (thread, 1400., false, false, ""),
+        (thread, 800., true, false, ""),
+        (thread, 640., false, true, "draft"),
+        (thread, 420., false, false, "draft"),
+        (thread, 280., false, true, ""),
+        (whole_file, 600., false, true, "question"),
+    ] {
+        super::with(&ctx, |s| {
+            let note = s.book.notes.iter_mut().find(|n| n.key == key).unwrap();
+            note.collapsed = collapsed;
+            note.editing = editing;
+            note.input.draft = draft.into();
+        });
+        let mut icon = None;
+        for _ in 0..4 {
+            let input = egui::RawInput {
+                events: vec![egui::Event::PointerMoved(egui::pos2(20., 20.))],
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.set_width(width);
+                super::inline(ui, key, &state);
+            });
+            out.textures_delta.clear();
+            icon = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == dismiss => {
+                    Some(t.visual_bounding_rect())
+                }
+                _ => None,
+            });
+        }
+        let gap = width - icon.expect("visible dismiss icon").right();
+        assert!(
+            (10.0..26.).contains(&gap),
+            "dismiss gap at {width} was {gap}"
+        );
+    }
+}

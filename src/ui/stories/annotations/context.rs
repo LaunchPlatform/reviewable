@@ -1,7 +1,7 @@
 //! Context is a local interaction study. The story owns all chats and navigation.
 use super::{
     Collapsed, Conversation, DiffMode, HoverActions, MODELS, Mode, REVIEW, SOURCE, Source, Story,
-    StoryState, View, accent, card, code_line, collapse_button, green,
+    StoryState, View, accent, card, code_line, green,
 };
 use crate::ui::{call_path::CallPathView, fixtures};
 use egui::{Align, Color32, Frame, Layout, RichText, ScrollArea, Ui, vec2};
@@ -383,19 +383,26 @@ impl Preview {
                     self.layout = Pane::Docked;
                     self.reveal_chat = true;
                 }
-                crate::ui::context::widgets::align_actions(ui, width);
-                if !self.inline.collapsed {
-                    if prev == Mode::Editing {
-                        if ui.button("Close reply").clicked() {
-                            self.inline.mode = Mode::Read;
-                        }
-                    } else if self.inline.reply_button(ui).clicked() {
-                        self.inline.mode = Mode::Editing;
-                    }
-                }
-                collapse_button(ui, &mut self.inline.collapsed);
-                if actions.dismiss(ui) {
-                    self.inline.dismissed = true;
+                let label = if prev == Mode::Editing {
+                    "Close reply"
+                } else if self.inline.draft.is_empty() {
+                    "Reply"
+                } else {
+                    "Resume draft"
+                };
+                if crate::ui::context::widgets::agent_actions(
+                    ui,
+                    actions,
+                    &mut self.inline.collapsed,
+                    &mut self.inline.dismissed,
+                    label,
+                ) {
+                    self.inline.collapsed = false;
+                    self.inline.mode = if prev == Mode::Editing {
+                        Mode::Read
+                    } else {
+                        Mode::Editing
+                    };
                 }
             });
             Collapsed(self.inline.collapsed).show_body(ui, |ui| {

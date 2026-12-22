@@ -390,9 +390,28 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                 ui.spacing_mut().item_spacing.y = 10.;
                 let actions = thread::HoverActions::for_card(ui);
                 ui.horizontal_wrapped(|ui| {
-                    note_header(ui, n, state, &turns, &mut s.jump, &mut s.focus, &mut open);
-                    if actions.dismiss(ui) {
-                        n.dismissed = true;
+                    note_header(ui, n, state, &turns, &mut s.jump, &mut open);
+                    let label = if n.editing && turns.is_empty() {
+                        "Close draft"
+                    } else if n.editing {
+                        "Close reply"
+                    } else if n.input.draft.is_empty() {
+                        "Reply"
+                    } else {
+                        "Resume draft"
+                    };
+                    if widgets::agent_actions(
+                        ui,
+                        actions,
+                        &mut n.collapsed,
+                        &mut n.dismissed,
+                        label,
+                    ) {
+                        n.editing = !n.editing;
+                        n.collapsed = false;
+                        if n.editing {
+                            s.focus = Some(n.key);
+                        }
                     }
                 });
                 thread::Collapsed(n.collapsed).show_body(ui, |ui| {
@@ -479,7 +498,6 @@ fn note_header(
     state: &review::ReviewUi<'_>,
     turns: &[(usize, &Message)],
     jump: &mut Option<Location>,
-    focus: &mut Option<u64>,
     open: &mut Option<(usize, u64)>,
 ) {
     let width = ui.available_width();
@@ -525,25 +543,4 @@ fn note_header(
             thread::accent(ui),
         ));
     }
-    widgets::align_actions(ui, width);
-    let label = if n.editing && turns.is_empty() {
-        "Close draft"
-    } else if n.editing {
-        "Close reply"
-    } else if n.input.draft.is_empty() {
-        "Reply"
-    } else {
-        "Resume draft"
-    };
-    let reply = ui.button(label);
-    if reply.clicked()
-        || reply.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab))
-    {
-        n.editing = !n.editing;
-        n.collapsed = false;
-        if n.editing {
-            *focus = Some(n.key);
-        }
-    }
-    thread::collapse_button(ui, &mut n.collapsed);
 }
