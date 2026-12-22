@@ -50,6 +50,7 @@ pub(super) type SharedFiles = BTreeMap<String, Arc<IndexedSource>>;
 
 pub(super) struct SnapshotIndex {
     pub(super) files: Vec<Arc<IndexedSource>>,
+    pub(super) lockfile: Option<String>,
     pub(super) manifests: BTreeMap<String, String>,
     pub(super) tree: TreeModel,
     pub(super) files_skipped: usize,
@@ -187,6 +188,7 @@ pub(super) fn single_file(
     Some(SnapshotIndex {
         files,
         tree,
+        lockfile: None,
         manifests: BTreeMap::new(),
         files_skipped: 0,
         truncated: false,
@@ -257,6 +259,13 @@ fn index_files(
 ) -> Option<SnapshotIndex> {
     let mut manifests = BTreeMap::new();
     let mut files_skipped = 0;
+    let mut paths = paths;
+    let lockfile = paths
+        .iter()
+        .any(|p| p == "Cargo.lock")
+        .then(|| read("Cargo.lock"))
+        .flatten();
+    paths.retain(|p| !p.ends_with("/Cargo.lock") && p != "Cargo.lock");
     let total = paths.len();
     report(super::IndexProgress {
         stage: super::IndexStage::Indexing,
@@ -340,6 +349,7 @@ fn index_files(
         return None;
     }
     Some(SnapshotIndex {
+        lockfile,
         manifests,
         files,
         tree,
@@ -503,7 +513,9 @@ fn repo_hash(root: &Path) -> ObjectHash {
 }
 
 fn indexable(path: &Path) -> bool {
-    path.file_name().is_some_and(|name| name == "Cargo.toml") || for_path(path).is_some()
+    path.file_name()
+        .is_some_and(|name| name == "Cargo.toml" || name == "Cargo.lock")
+        || for_path(path).is_some()
 }
 
 fn collect(

@@ -174,7 +174,14 @@ cargo run -- /path/to/repo
 ## Rust type hover
 
 Trust a project only if you are comfortable running its language server. Reviewable
-uses rust-analyzer offline with build scripts and procedural macros disabled. In a
+uses rust-analyzer offline with build scripts and procedural macros disabled.
+
+**Podman / Docker** uses the reviewed Cargo workspace. A separate build stage
+downloads locked crates.io packages and caches them in the local image. The
+offline server stays available for type hovers and dependency source navigation.
+See [container setup and limits](docs/isolated-analysis.md) for supported inputs.
+
+**Host** requires the reviewed PR revision to be checked out. In a
 trusted checkout that uses rustup and has a lockfile, prepare the toolchain and
 Cargo cache before opening the review.
 
@@ -183,10 +190,9 @@ rustup component add rust-analyzer rust-src
 cargo fetch --locked
 ```
 
-For local reviews run those commands in the project. PR snapshots omit repository
-toolchain overrides. Check `rustup show active-toolchain` outside the checkout and
-install the components for that toolchain too if it differs. Fetch dependencies
-from a trusted checkout matching the reviewed revision.
+Run these commands in the trusted checkout matching the reviewed revision.
+For PRs, Reviewable prefers its pinned rustup toolchain when both components
+are already installed.
 
 If `let mut event = None` shows **Type unavailable** while other variables work,
 check that the analyzer can see the standard library sources for `Option`. If only

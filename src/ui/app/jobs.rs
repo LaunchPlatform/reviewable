@@ -422,19 +422,30 @@ pub(in crate::ui) fn run_selected_analysis(
         let _ = tx.send(AnalysisUpdate::Progress(progress));
         wake_ui(notify);
     };
+    let ready = |client| {
+        let _ = tx.send(AnalysisUpdate::Interactive(client));
+        wake_ui(notify);
+    };
+    let log = |line: &str| {
+        let _ = tx.send(AnalysisUpdate::Log(line.to_owned()));
+        wake_ui(notify);
+    };
+    let started = std::time::Instant::now();
     let (outcome, hover) = if choice.isolated() {
-        (
-            provider.run_isolated(cancel, &|line| {
-                let _ = tx.send(AnalysisUpdate::Log(line.to_owned()));
-                wake_ui(notify);
-            }),
-            None,
-        )
+        provider.run_isolated(&index.cargo_files, cancel, &log, report, ready)
     } else {
-        provider.run_interactive(workspace, cancel, report, |client| {
-            let _ = tx.send(AnalysisUpdate::Interactive(client));
-            wake_ui(notify);
-        })
+        let result = provider.run_interactive(workspace, cancel, report, ready);
+        if kind == crate::analysis::AnalyzerKind::Rust
+            && let AnalysisOutcome::Ready(links) = &result.0
+        {
+            log(&format!(
+                "Host Rust workspace: {} queries, {} resolved links, {:.1}s total.",
+                index.semantic_queries().len(),
+                links.len(),
+                started.elapsed().as_secs_f32()
+            ));
+        }
+        result
     };
     if cancel.load(Ordering::Relaxed) {
         return String::new();
@@ -1351,6 +1362,7 @@ impl crate::ui::ReviewApp {
             }) {
             Ok(_) => {
                 self.analysis_wait = Some(crate::ui::AnalysisWait {
+                    interactive: None,
                     analyzer: first,
                     generation,
                     started_at: std::time::Instant::now(),
@@ -1405,7 +1417,11 @@ impl crate::ui::ReviewApp {
 
         for update in updates {
             match update {
-                crate::ui::AnalysisUpdate::Interactive(_) => {}
+                crate::ui::AnalysisUpdate::Interactive(client) => {
+                    if let Some(wait) = &mut self.analysis_wait {
+                        wait.interactive = Some(client);
+                    }
+                }
                 crate::ui::AnalysisUpdate::Log(line) => {
                     if let Some(wait) = &mut self.analysis_wait {
                         wait.detail.clone_from(&line);
@@ -2195,6 +2211,7 @@ mod tests {
         app.analysis_generation = 4;
         let (tx, rx) = mpsc::channel();
         app.analysis_wait = Some(AnalysisWait {
+            interactive: None,
             analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: 3,
             started_at: std::time::Instant::now(),
@@ -2216,6 +2233,7 @@ mod tests {
         let (_tx2, rx2) = mpsc::channel();
         let cancel_flag = Arc::new(AtomicBool::new(false));
         app.analysis_wait = Some(AnalysisWait {
+            interactive: None,
             analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: app.analysis_generation,
             started_at: std::time::Instant::now(),
@@ -2325,6 +2343,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         app.analysis_wait = Some(AnalysisWait {
+            interactive: None,
             analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: app.analysis_generation,
             started_at: std::time::Instant::now(),

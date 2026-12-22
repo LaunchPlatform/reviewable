@@ -105,7 +105,7 @@ pub(crate) fn edit(kind: AnalyzerKind) -> io::Result<String> {
     ))
 }
 
-fn stage(dir: &Path, recipe: &[u8], runtime: &Runtime) -> io::Result<String> {
+fn stage(dir: &Path, recipe: &[u8], runtime: &Runtime, crates: &str) -> io::Result<String> {
     let mut hash = Sha256::new();
     hash.update(match runtime.engine {
         super::Engine::Podman => b"podman",
@@ -119,6 +119,13 @@ fn stage(dir: &Path, recipe: &[u8], runtime: &Runtime) -> io::Result<String> {
         }
     }
     fs::create_dir_all(dir.join("src"))?;
+    if !crates.is_empty() {
+        let script = include_str!("../../../packaging/analysis/vendor.sh").replace("\r\n", "\n");
+        fs::write(dir.join("prepare.sh"), &script)?;
+        fs::write(dir.join("crates"), crates)?;
+        hash.update(script);
+        hash.update(crates);
+    }
     for (name, bytes) in SOURCES.iter().copied().chain([("Containerfile", recipe)]) {
         hash.update(name);
         hash.update(bytes.len().to_le_bytes());
@@ -146,7 +153,17 @@ pub(super) fn ensure(
     log: &dyn Fn(&str),
 ) -> Result<String, &'static str> {
     let dir = config().map_err(|_| "Cannot open user config directory.")?;
-    ensure_in(engine, kind, cancel, log, &dir)
+    ensure_in(engine, kind, cancel, log, &dir, "")
+}
+
+pub(super) fn workspace(
+    engine: &Runtime,
+    cancel: &AtomicBool,
+    log: &dyn Fn(&str),
+    crates: &str,
+) -> Result<String, &'static str> {
+    let dir = config().map_err(|_| "Cannot open user config directory.")?;
+    ensure_in(engine, AnalyzerKind::Rust, cancel, log, &dir, crates)
 }
 
 pub(super) fn ensure_in(
@@ -155,6 +172,7 @@ pub(super) fn ensure_in(
     cancel: &AtomicBool,
     log: &dyn Fn(&str),
     dir: &Path,
+    crates: &str,
 ) -> Result<String, &'static str> {
     let (name, default) = recipe(kind);
     let recipe = match read(dir, name) {
@@ -167,7 +185,9 @@ pub(super) fn ensure_in(
     };
     let temp = tempfile::tempdir().map_err(|_| "Cannot create private build directory.")?;
     let context = temp.path().join("context");
-    let key = stage(&context, &recipe, engine).map_err(|_| "Cannot stage worker build files.")?;
+    let recipe = super::registry::recipe(recipe, crates);
+    let key =
+        stage(&context, &recipe, engine, crates).map_err(|_| "Cannot stage worker build files.")?;
     if let Some(id) = read(dir, &key).ok().and_then(|b| image_id(&b))
         && exchange(
             engine
@@ -185,6 +205,12 @@ pub(super) fn ensure_in(
     {
         log("Using cached worker image.");
         return Ok(id);
+    }
+    if !crates.is_empty() {
+        log(&format!(
+            "Preparing {} checksum-verified crates.io packages in a separate build stage.",
+            crates.lines().count()
+        ));
     }
     log(&format!(
         "Building the {kind:?} worker locally. Downloading pinned tools and dependencies may take several minutes."
@@ -245,15 +271,21 @@ mod tests {
             #[cfg(windows)]
             _executable: None,
         };
-        let first = stage(&dir, RECIPE, &runtime).unwrap();
+        let first = stage(&dir, RECIPE, &runtime, "").unwrap();
         runtime.machine.as_mut().unwrap().name = "another".into();
-        assert_ne!(first, stage(&dir, RECIPE, &runtime).unwrap());
+        assert_ne!(first, stage(&dir, RECIPE, &runtime, "").unwrap());
         runtime.machine = None;
-        let local = stage(&dir, RECIPE, &runtime).unwrap();
+        let local = stage(&dir, RECIPE, &runtime, "").unwrap();
         runtime.engine = super::super::Engine::Docker;
-        let docker = stage(&dir, RECIPE, &runtime).unwrap();
+        let docker = stage(&dir, RECIPE, &runtime, "").unwrap();
         assert_ne!(local, docker);
-        assert_ne!(docker, stage(&dir, &custom, &runtime).unwrap());
+        let locked = stage(&dir, RECIPE, &runtime, "demo 1.0.0 hash\n").unwrap();
+        assert_ne!(locked, docker);
+        assert_ne!(
+            locked,
+            stage(&dir, RECIPE, &runtime, "demo 2.0.0 hash\n").unwrap()
+        );
+        assert_ne!(docker, stage(&dir, &custom, &runtime, "").unwrap());
         assert_eq!(
             fs::read(dir.join("Containerfile")).unwrap(),
             b"FROM scratch"

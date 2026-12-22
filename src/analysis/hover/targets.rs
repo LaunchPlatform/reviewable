@@ -173,7 +173,11 @@ impl Sources {
             return Some(Arc::clone(source));
         }
         let (label, src) = dependency(path)?;
-        let syntax = crate::highlight::highlight_source(&label, &src);
+        Some(self.cache(path, label, &src))
+    }
+
+    fn cache(&mut self, path: &Path, label: String, src: &str) -> Arc<Source> {
+        let syntax = crate::highlight::highlight_source(&label, src);
         let lines = src.lines().map(str::to_owned).collect();
         let source = Arc::new(Source {
             label,
@@ -183,7 +187,49 @@ impl Sources {
         self.dependencies.truncate(7);
         self.dependencies
             .push_front((path.into(), Arc::clone(&source)));
-        Some(source)
+        source
+    }
+
+    // Never interpret a server path as a request to read a host file.
+    pub(super) fn load_isolated(
+        &mut self,
+        result: &Value,
+        mut read: impl FnMut(&str) -> Option<String>,
+    ) {
+        let locations = result
+            .as_array()
+            .map_or_else(|| std::slice::from_ref(result), Vec::as_slice);
+        if locations.len() > 8 {
+            return;
+        }
+        for loc in locations {
+            let Some(uri) = loc.get("targetUri").unwrap_or(&loc["uri"]).as_str() else {
+                continue;
+            };
+            let Some(path) = super::super::uri_path(uri) else {
+                continue;
+            };
+            let Some(rel) = path
+                .strip_prefix("/opt/reviewable-vendor")
+                .or_else(|_| path.strip_prefix("/opt/rust/lib/rustlib/src/rust/library"))
+                .ok()
+            else {
+                continue;
+            };
+            if !rel
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+                || rel.extension().is_none_or(|ext| ext != "rs")
+                || self.dependencies.iter().any(|(p, _)| p == &path)
+            {
+                continue;
+            }
+            if let Some(text) = read(uri)
+                && u64::try_from(text.len()).is_ok_and(|n| n <= reviewable_model::MAX_FILE_BYTES)
+            {
+                self.cache(&path, rel.to_string_lossy().replace('\\', "/"), &text);
+            }
+        }
     }
     pub(super) fn new(files: Vec<(String, String)>) -> Self {
         Self {
@@ -217,7 +263,11 @@ fn target(root: &Path, sources: &mut Sources, loc: &Value, ordinal: usize) -> Op
         let src = sources.files.get(&rel)?;
         (rel, extract(src.lines().nth(index)?)?, None)
     } else {
-        let source = sources.dependency(&path)?;
+        let source = if root == Path::new(super::super::isolated::ROOT) {
+            Arc::clone(&sources.dependencies.iter().find(|(p, _)| p == &path)?.1)
+        } else {
+            sources.dependency(&path)?
+        };
         let name = extract(source.lines.get(index)?)?;
         (source.label.clone(), name, Some(source))
     };
@@ -354,5 +404,32 @@ struct Data { field: missing::Field }";
             &AtomicBool::default(),
         );
         assert!(ambiguous.is_empty());
+    }
+
+    #[test]
+    fn isolated_type_sources_only_come_from_the_server_and_allowed_roots() {
+        let mut sources = Sources::default();
+        let result = serde_json::json!([
+            {"uri":"file:///home/user/.cargo/registry/src/secret.rs"},
+            {"uri":"file:///opt/reviewable-vendor/../secret.rs"},
+            {"uri":"file:///opt/reviewable-vendor/itoa-1/src/lib.rs",
+             "range":{"start":{"line":0,"character":11},"end":{"line":0,"character":17}}}
+        ]);
+        sources.load_isolated(&result, |uri| {
+            assert_eq!(uri, "file:///opt/reviewable-vendor/itoa-1/src/lib.rs");
+            Some("pub struct Buffer;".into())
+        });
+        let hits = resolve(
+            Path::new(super::super::super::isolated::ROOT),
+            &mut sources,
+            &result,
+            "let b: Buffer",
+            &AtomicBool::default(),
+        );
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            hits[0].external.as_ref().unwrap().label,
+            "itoa-1/src/lib.rs"
+        );
     }
 }

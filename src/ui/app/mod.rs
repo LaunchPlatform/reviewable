@@ -1548,7 +1548,8 @@ impl super::ReviewApp {
                 self.session
                     .as_ref()
                     .and_then(|s| s.index_for(super::context::panel::ContextPane::Current))
-                    .and_then(|idx| idx.rust_hover.as_ref()),
+                    .and_then(|idx| idx.rust_hover.as_ref())
+                    .or_else(|| self.analysis_wait.as_ref()?.interactive.as_ref()),
             )
         {
             if hit.jump || hit.new_tab {
@@ -1589,7 +1590,10 @@ impl super::ReviewApp {
             &mut self.code,
             &mut self.hover,
             super::type_hover::Source {
-                interactive: None,
+                interactive: self
+                    .analysis_wait
+                    .as_ref()
+                    .and_then(|w| w.interactive.as_ref()),
                 index: self
                     .session
                     .as_ref()
@@ -4947,6 +4951,7 @@ mod worker_progress_and_repaint_tests {
         let (_tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         app.analysis_wait = Some(AnalysisWait {
+            interactive: None,
             analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: 1,
             started_at: Instant::now(),
@@ -5199,6 +5204,7 @@ mod worker_progress_and_repaint_tests {
 
         let (_ra_tx, ra_rx) = mpsc::channel();
         app.analysis_wait = Some(AnalysisWait {
+            interactive: None,
             analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: 1,
             started_at: Instant::now(),
@@ -5233,6 +5239,7 @@ mod worker_progress_and_repaint_tests {
 
         let (_ra_tx2, ra_rx2) = mpsc::channel();
         app.analysis_wait = Some(AnalysisWait {
+            interactive: None,
             analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: 2,
             started_at: Instant::now(),
@@ -5276,6 +5283,7 @@ mod worker_progress_and_repaint_tests {
         let (_ra_tx, ra_rx) = mpsc::channel();
         let cancel_flag = Arc::new(AtomicBool::new(false));
         app.analysis_wait = Some(AnalysisWait {
+            interactive: None,
             analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: 1,
             started_at: Instant::now(),
@@ -5387,6 +5395,7 @@ mod worker_progress_and_repaint_tests {
         let (_slow_tx, slow_rx) = mpsc::channel();
         app.session.as_mut().expect("session").trust = TrustChoice::HostRust;
         app.analysis_wait = Some(AnalysisWait {
+            interactive: None,
             analyzer: crate::analysis::AnalyzerKind::Rust,
             generation: app.analysis_generation,
             started_at: Instant::now()

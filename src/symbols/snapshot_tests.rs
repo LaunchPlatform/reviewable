@@ -251,3 +251,35 @@ fn open_kind_on_original_review_commit() {
         }
     }
 }
+
+#[test]
+fn cargo_inputs_stay_with_reviewed_sources_after_checkout_changes() {
+    let repo = TempDir::with_files(
+        "cargo-revision",
+        &[
+            ("src/lib.rs", "pub fn f(){}"),
+            ("Cargo.lock", "version = 3"),
+            ("child/Cargo.toml", "[package]\nname='child'"),
+            (".cargo/config.toml", "[build]\nrustc='never'"),
+            ("rust-toolchain.toml", "[toolchain]\nchannel='nightly'"),
+        ],
+    );
+    git(&repo, &["init", "-q"]);
+    let oid = commit(&repo, "src/lib");
+    repo.write("Cargo.lock", "version = 4");
+    repo.write("Cargo.toml", "[workspace]");
+    let IndexOutcome::Ready(index) =
+        index_cached(&repo, Some(&oid), None, &AtomicBool::new(false), |_| {}).unwrap()
+    else {
+        panic!("missing index")
+    };
+    let files: std::collections::BTreeMap<_, _> = index
+        .cargo_files
+        .iter()
+        .map(|(p, s)| (p.as_str(), s.trim()))
+        .collect();
+    assert_eq!(files.len(), 3);
+    assert_eq!(files["Cargo.toml"], "[lib]\npath = \"src/lib.rs\"");
+    assert_eq!(files["child/Cargo.toml"], "[package]\nname='child'");
+    assert_eq!(files["Cargo.lock"], "version = 3");
+}

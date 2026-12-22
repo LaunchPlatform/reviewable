@@ -71,7 +71,7 @@ pub(in crate::ui) fn show_status(ui: &mut egui::Ui, choice: crate::analysis::Tru
         TrustChoice::IsolatedRust => (
             "shield",
             "Rust · Container",
-            "Linux Rust snapshot. No checkout mount or network. Only syntax is available if the container fails.",
+            "Offline Linux workspace. Rust dependencies come from a read-only image. Switch to syntax only to stop the server.",
         ),
         crate::analysis::TrustChoice::Syntax | crate::analysis::TrustChoice::Ask => (
             "shield",
@@ -138,7 +138,7 @@ pub(in crate::ui) fn show(
                     } else {
                         ui.colored_label(
                             ui.visuals().strong_text_color(),
-                            "Analysis runs offline. First use downloads tools and builds a local image.",
+                            "Builds download tools and request locked crates by name and version. Analysis runs offline.",
                         );
                     }
                 });

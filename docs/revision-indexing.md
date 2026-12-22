@@ -126,12 +126,10 @@ requests its type or signature from the same rust-analyzer process.
 The toolbar displays a compact line of plain text, even for a local with
 no navigation actions. A missing response leaves the regular actions intact.
 The worker uses indexed source text and keeps the connection until the
-last copy of that analyzed index is dropped. A PR server can reload Cargo metadata
-even after indexing. Its temporary Rust sources and Cargo manifests stay on
-disk until the worker stops the server and removes that snapshot. After closing
-the window, Reviewable allows up to half a second for pending PR cleanup.
-A crash, slow cleanup or a busy analyzer can leave a `reviewable-pr-*` directory
-in the system temporary folder. Hovering never starts a server or changes trust.
+last client is dropped or the server stops. Host PR analysis requires a checkout
+of the reviewed commit. Container analysis keeps its copy in the offline
+worker's temporary filesystem and removes the container on shutdown.
+Hovering never starts a server or changes trust.
 Only the current pane supports Rust type information.
 
 Opening dependency source keeps the local diff's revision index alive.

@@ -4,7 +4,7 @@ use super::{Runtime, exchange};
 use serde_json::Value;
 use std::sync::atomic::AtomicBool;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Machine {
     pub name: String,
     pub user: String,

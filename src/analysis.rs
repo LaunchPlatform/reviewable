@@ -620,7 +620,7 @@ where
         quiescent: false,
         stderr: stderr_log,
     };
-    let mut server = Server(child);
+    let mut server = Server(child, None);
     let result = server.during_indexing(cancel, Arc::clone(&conn.writing), || {
         drive_conn(&mut conn, root, files, queries, cancel, report)
     });
@@ -650,12 +650,13 @@ struct Conn {
     stderr: Arc<Mutex<String>>,
 }
 
-struct Server(std::process::Child);
+struct Server(std::process::Child, Option<isolated::Container>);
 
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+        drop(self.1.take());
     }
 }
 
@@ -713,7 +714,11 @@ fn drive_conn<F>(
 where
     F: FnMut(AnalysisProgress),
 {
-    let threads = crate::parallel::workers("REVIEWABLE_RA_THREADS");
+    let threads = if root == Path::new(isolated::ROOT) {
+        2
+    } else {
+        crate::parallel::workers("REVIEWABLE_RA_THREADS")
+    };
     let loading = crate::timing::Stage::worker("rust-load");
     let started = Instant::now();
     initialize_server(conn, root, cancel, threads, queries.len())?;
@@ -773,7 +778,7 @@ fn initialize_server(
     conn.request(
         "initialize",
         &json!({
-            "processId": std::process::id(),
+            "processId": (root != Path::new(isolated::ROOT)).then(std::process::id),
             "rootUri": root_uri,
             "workspaceFolders": [{ "uri": root_uri, "name": folder_name }],
             "capabilities": {
@@ -1169,9 +1174,13 @@ fn stderr_text(log: &Mutex<String>) -> String {
 }
 
 fn read_messages(stdout: std::process::ChildStdout, tx: &mpsc::Sender<Value>) {
+    read_frames(stdout, |value| tx.send(value).is_ok(), 64 * 1024 * 1024);
+}
+
+fn read_frames(stdout: impl std::io::Read, send: impl Fn(Value) -> bool, limit: usize) {
     let mut reader = BufReader::new(stdout);
     loop {
-        let Some(len) = read_length(&mut reader) else {
+        let Some(len) = read_length(&mut reader).filter(|n| *n <= limit) else {
             return;
         };
         let mut buf = vec![0u8; len];
@@ -1181,13 +1190,15 @@ fn read_messages(stdout: std::process::ChildStdout, tx: &mpsc::Sender<Value>) {
         let Ok(value) = serde_json::from_slice(&buf) else {
             continue;
         };
-        if tx.send(value).is_err() {
+        if !send(value) {
             return;
         }
     }
 }
 
-fn read_length(reader: &mut BufReader<std::process::ChildStdout>) -> Option<usize> {
+fn read_length(reader: &mut impl BufRead) -> Option<usize> {
+    use std::io::Read;
+    let mut reader = reader.take(8192);
     let mut len = None;
     loop {
         let mut line = String::new();
@@ -1278,6 +1289,10 @@ pub(crate) fn first_location(result: Option<&Value>, root: &Path) -> Option<(Str
 
 fn rel_under(root: &Path, uri: &str) -> Option<String> {
     let path = uri_path(uri)?;
+    if root == Path::new(isolated::ROOT) {
+        // Worker URIs are virtual. Never resolve them on the host.
+        return relative_to(root, &path);
+    }
     relative_to(root, &path).or_else(|| {
         let canon = root.canonicalize().ok()?;
         relative_to(&canon, &path).or_else(|| {

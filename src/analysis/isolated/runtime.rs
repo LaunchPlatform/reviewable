@@ -494,7 +494,7 @@ esac
         )
         .unwrap();
         let kind = AnalyzerKind::Rust;
-        let ensure = || image::ensure_in(&runtime, kind, &cancel, &log, dir.path()).unwrap();
+        let ensure = || image::ensure_in(&runtime, kind, &cancel, &log, dir.path(), "").unwrap();
         let id = ensure();
         assert_eq!(ensure(), id);
         let result = profile::with_profile(&runtime, &log, |path| {

@@ -678,6 +678,7 @@ enum AnalysisUpdate {
 }
 
 struct AnalysisWait {
+    interactive: Option<std::sync::Arc<crate::analysis::hover::Client>>,
     analyzer: crate::analysis::AnalyzerKind,
     generation: u64,
     started_at: std::time::Instant,

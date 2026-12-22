@@ -20,7 +20,11 @@ use super::SemanticLink;
 mod image;
 mod machine;
 mod profile;
+mod registry;
 mod runtime;
+mod session;
+pub(super) use session::{Container, rust_session};
+pub(super) const ROOT: &str = "/tmp/reviewable-source";
 pub(crate) use image::edit;
 pub(crate) use runtime::installation_hint;
 
@@ -38,6 +42,14 @@ fn validated(
         return None;
     }
     let links: Vec<SemanticLink> = serde_json::from_slice(bytes).ok()?;
+    checked_links(links, files, queries)
+}
+
+fn checked_links(
+    links: Vec<SemanticLink>,
+    files: &TextFiles,
+    queries: &[AnalysisQuery],
+) -> Option<Vec<SemanticLink>> {
     if links.len() > queries.len() {
         return None;
     }
@@ -77,6 +89,7 @@ enum Engine {
     Docker,
 }
 
+#[derive(Clone)]
 struct Runtime {
     engine: Engine,
     binary: PathBuf,
@@ -140,6 +153,10 @@ impl Runtime {
     }
 
     fn create(&self, image: &str, profile: &std::path::Path) -> Command {
+        self.create_for(image, profile, "120")
+    }
+
+    fn create_for(&self, image: &str, profile: &std::path::Path, timeout: &str) -> Command {
         let mut cmd = self.command();
         cmd.arg("create");
         if self.engine == Engine::Podman {
@@ -169,7 +186,7 @@ impl Runtime {
             image,
             "-k",
             "5",
-            "120",
+            timeout,
             "/usr/local/bin/analysis-worker",
         ]);
         cmd
@@ -185,6 +202,11 @@ fn diagnostic(bytes: &[u8]) -> Option<&'static str> {
         .filter(|line| !line.trim_start().starts_with("warning:"))
         .collect::<Vec<_>>()
         .join("\n");
+    if text.contains("offline cargo metadata failed") {
+        return Some(
+            "Offline Cargo metadata failed. Check the root lockfile, path dependencies and matching workspace members.",
+        );
+    }
     if text.contains("opening seccomp profile") {
         return Some(
             if text.contains("defaultaction") || text.contains("file name too long") {

@@ -128,16 +128,31 @@ impl Provider {
 
     pub(crate) fn run_isolated(
         mut self,
+        cargo: &[(String, String)],
         cancel: &AtomicBool,
         log: &dyn Fn(&str),
-    ) -> AnalysisOutcome {
-        if self.kind == AnalyzerKind::Swift {
-            self.files
-                .retain(|(path, _)| super::isolated::swift_source(path));
-            self.queries
-                .retain(|q| super::isolated::swift_source(&q.file));
+        report: impl FnMut(AnalysisProgress),
+        ready: impl FnOnce(Arc<super::hover::Client>),
+    ) -> (AnalysisOutcome, Option<Arc<super::hover::Client>>) {
+        if self.kind == AnalyzerKind::Rust {
+            return super::isolated::rust_session(
+                &self.files,
+                cargo,
+                &self.queries,
+                cancel,
+                log,
+                report,
+                ready,
+            );
         }
-        super::isolated::run(&self.files, &self.queries, cancel, log)
+        self.files
+            .retain(|(path, _)| super::isolated::swift_source(path));
+        self.queries
+            .retain(|q| super::isolated::swift_source(&q.file));
+        (
+            super::isolated::run(&self.files, &self.queries, cancel, log),
+            None,
+        )
     }
 
     #[cfg(test)]

@@ -460,7 +460,7 @@ fn analysis_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Ve
             "Host tools can run project code with your permissions, change files, read secrets and use the network.",
         );
     } else {
-        ui.label("Rust or Swift. Prefers rootless Podman. First use downloads tools and builds a local image. Analysis runs offline.");
+        ui.label("Rust or Swift. Prefers rootless Podman. Builds download tools and request locked Rust package names and versions from crates.io. Analysis runs offline.");
         if ui
             .button(labeled_icon("note-pencil", "Edit Containerfile…"))
             .on_hover_text("Open the recipe in your config folder. Existing edits are preserved.")

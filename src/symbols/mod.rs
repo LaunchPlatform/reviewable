@@ -328,6 +328,7 @@ impl CallGraphIndex {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SymbolIndex {
+    pub(crate) cargo_files: Arc<[(String, String)]>,
     pub(crate) rust_hover: Option<Arc<crate::analysis::hover::Client>>,
     pub(crate) symbols: Vec<Symbol>,
     by_name: HashMap<String, Vec<usize>>,
@@ -586,6 +587,19 @@ impl SymbolIndex {
             return false;
         }
         self.attach_modules(&scanned.manifests, oid, cancel);
+        let mut cargo = Vec::new();
+        for (dir, text) in scanned.manifests {
+            let path = if dir.is_empty() {
+                "Cargo.toml".to_owned()
+            } else {
+                format!("{dir}/Cargo.toml")
+            };
+            cargo.push((path, text));
+        }
+        if let Some(lock) = scanned.lockfile {
+            cargo.push(("Cargo.lock".to_owned(), lock));
+        }
+        self.cargo_files = cargo.into();
         if cancel.load(Ordering::Relaxed) {
             return false;
         }
