@@ -35,8 +35,6 @@ pub(super) fn show(
     let mut event = None;
     ui.horizontal(|ui| {
         ui.set_min_height(32.);
-        ui.strong("Reviewable");
-        ui.separator();
         let trigger = ui
             .button("Project ▾")
             .on_hover_cursor(egui::CursorIcon::PointingHand);

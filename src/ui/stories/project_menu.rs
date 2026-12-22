@@ -238,3 +238,18 @@ impl StoryState for Fixture {
         }
     }
 }
+
+#[test]
+fn review_toolbar_starts_with_project_and_keeps_the_repository_name() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let mut fixture = Fixture::new(Surface::Review);
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| fixture.ui(ui));
+    out.textures_delta.clear();
+    let mut labels = out.shapes.iter().filter_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) => Some(text.galley.text()),
+        _ => None,
+    });
+    assert_eq!(labels.next(), Some("Project ▾"));
+    assert!(labels.any(|label| label.ends_with("reviewable")));
+}
