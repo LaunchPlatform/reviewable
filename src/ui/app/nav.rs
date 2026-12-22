@@ -1924,17 +1924,12 @@ impl crate::ui::ReviewApp {
         self.review_flags.draft_focus = true;
     }
 
-    /// Shows the composer for a Zen visual line range, in the mode the Zen card shows.
-    ///
-    /// The field stays unfocused until Enter, so J and K still extend the range.
-    /// A focused field still follows the card, and the text already typed stays.
+    /// Keep the composer in sync for both whole hunks and manual line ranges.
     pub(in crate::ui) fn sync_zen_composer(&mut self) {
         if self.nav_mode != NavMode::Zen {
             return;
         }
-        let on_lines = matches!(self.nav.level(), NavLevel::Line | NavLevel::Selection);
-        if on_lines
-            && self.nav.selection_action() != crate::shell::ComposerMode::Idle
+        if self.nav.selection_action() != crate::shell::ComposerMode::Idle
             && let Some((start, end)) = self.nav.visual_line_range()
         {
             self.ensure_zen_draft(start, end);
@@ -2247,6 +2242,33 @@ mod tests {
             assert_eq!(draft.lines, origin);
             assert_eq!((draft.start_line, draft.end_line), range);
             assert!(app.review_flags.draft_focus);
+        }
+    }
+
+    #[test]
+    fn zen_hunk_actions_resume_at_the_next_hunk_after_closing() {
+        for key in [egui::Key::C, egui::Key::A] {
+            let ctx = egui::Context::default();
+            crate::ui::kit::install_fonts(&ctx);
+            let mut app = test_app();
+            app.apply_nav_key(NavKey::L, 1.);
+            let press = |app: &mut ReviewApp, key, time| {
+                run_sized_frame(
+                    &ctx,
+                    app,
+                    800.,
+                    vec![key_event(key, egui::Modifiers::NONE)],
+                    time,
+                );
+            };
+            press(&mut app, key, 1.1);
+            assert!(app.draft.is_some());
+            press(&mut app, egui::Key::Escape, 1.2);
+            assert!(app.draft.is_none());
+            press(&mut app, egui::Key::J, 1.3);
+            assert_eq!(app.hunk_index, Some(1));
+            press(&mut app, egui::Key::K, 1.4);
+            assert_eq!(app.hunk_index, Some(0));
         }
     }
 

@@ -567,10 +567,19 @@ impl PatchState {
     }
 
     pub(in crate::ui) fn annotation_key(&mut self, key: crate::ui::nav::NavKey) -> bool {
-        self.active_book
+        use crate::ui::nav::{NavKey, NavLevel};
+        let Some(book) = self
+            .active_book
             .as_ref()
             .and_then(|id| self.books.get_mut(id))
-            .is_some_and(|book| book.shortcut(key))
+        else {
+            return false;
+        };
+        if self.nav.level() == NavLevel::Hunk && matches!(key, NavKey::J | NavKey::K) {
+            // Keep the pending result tied to its editor while freeing the next hunk.
+            book.threads.writes.park_sending(&mut book.draft);
+        }
+        book.shortcut(key)
     }
 
     pub(super) fn pointer(&mut self, ui: &egui::Ui) -> Option<GutterDrag> {

@@ -592,6 +592,9 @@ impl NavState {
 
     /// Drops a visual line range. A Selection node steps back to Line.
     pub(in crate::ui) fn clear_visual_lines(&mut self) {
+        if self.level == NavLevel::Hunk {
+            self.line_cursor = 0;
+        }
         self.visual_anchor = None;
         if self.level == NavLevel::Selection {
             self.level = NavLevel::Line;
@@ -845,6 +848,10 @@ impl NavState {
         self.pending_g_at = None;
         self.touch_hud(now);
         self.motion.flash(key, now);
+        // A whole-hunk range belongs to the editor, never to the next motion.
+        if self.level == NavLevel::Hunk && self.visual_anchor.is_some() {
+            self.clear_visual_lines();
+        }
         match key {
             NavKey::H => self.step_left(ctx, now),
             NavKey::L => self.step_right(ctx, now),
@@ -859,13 +866,14 @@ impl NavState {
                 }
                 let (view, start, end) = ctx.hunk_selection?;
                 self.file_view = view;
-                self.adopt_line_selection(start, end);
+                // Share the composer's range without drilling into Lines.
+                self.visual_anchor = Some(start);
+                self.line_cursor = end;
                 self.selection_action = if key == NavKey::CommentHunk {
                     SelectionAction::Review
                 } else {
                     SelectionAction::Ask
                 };
-                self.motion.start_transition(TransitionKind::LevelIn, now);
                 Some(NavEffect::FocusComposer)
             }
             NavKey::Enter => self.confirm(ctx, now),
@@ -1967,7 +1975,7 @@ impl NavState {
                     key: NavKey::Tab,
                 }],
             }),
-            NavLevel::Line if self.visual_anchor.is_some() => {
+            NavLevel::Hunk | NavLevel::Line if self.visual_anchor.is_some() => {
                 Some(Self::mode_stack(self.selection_action, context))
             }
             NavLevel::File | NavLevel::Hunk | NavLevel::Line => {

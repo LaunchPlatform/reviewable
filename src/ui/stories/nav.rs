@@ -333,7 +333,10 @@ impl Fixture {
                 }
                 self.active_line = anchor_line;
             }
-            NavEffect::RevealHunk(idx) => self.active_hunk = idx,
+            NavEffect::RevealHunk(idx) => {
+                self.notice = None;
+                self.active_hunk = idx;
+            }
             NavEffect::FocusLine(line) => self.active_line = line,
             NavEffect::FocusComposer => {
                 let range = self.nav.visual_line_range();
@@ -356,7 +359,7 @@ impl StoryState for Fixture {
             self.nav.reveal_at(now);
             self.initialized = true;
         }
-        ui.label("Press H / J / K / L / gg / G / Ctrl+B / Ctrl+F / Ctrl+U / Ctrl+D / Tab / V / Enter / Esc or click buttons below. On hunks, C comments and A asks about the change.");
+        ui.label("Press H / J / K / L / gg / G / Ctrl+B / Ctrl+F / Ctrl+U / Ctrl+D / Tab / V / Enter / Esc or click buttons below. On hunks, try C or A, then J for the next hunk.");
         ui.horizontal_wrapped(|ui| {
             for key in [
                 NavKey::H,

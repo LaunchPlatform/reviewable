@@ -2818,6 +2818,43 @@ mod tests {
     }
 
     #[test]
+    fn zen_hunk_actions_allow_j_then_c_while_the_previous_comment_is_sending() {
+        use crate::shell::{ComposerMode, Delivery};
+        use crate::ui::{Cmd, NavMode, tabs::TabTarget};
+        let mut app = wheel_app();
+        let ctx = app.repaint_ctx.get().unwrap().clone();
+        crate::ui::kit::install_fonts(&ctx);
+        app.apply(Cmd::OpenPage(
+            crate::shell::InternalPage::PullRequest(248),
+            TabTarget::Current,
+        ));
+        app.pulls.set_zen(NavMode::Zen);
+        app.apply(Cmd::NavKey(NavKey::L));
+        let frame = |app: &mut crate::ui::ReviewApp| {
+            ctx.run_ui(egui::RawInput::default(), |ui| app.paint_ui(ui))
+                .drop_without_applying_deltas();
+        };
+        frame(&mut app);
+        app.apply(Cmd::NavKey(NavKey::CommentHunk));
+        frame(&mut app);
+        let viewer = app.pulls.viewer.get_mut();
+        let first = viewer.draft_for_path("src/nav.rs").unwrap();
+        assert_eq!(first.mode, ComposerMode::Review);
+        assert_eq!(first.start_line, 1);
+        let editor = first.editor;
+        viewer.delivery(editor, Some(Delivery::Sending));
+        app.apply(Cmd::NavKey(NavKey::J));
+        assert_eq!(app.pulls.hunk, Some(1));
+        app.apply(Cmd::NavKey(NavKey::CommentHunk));
+        frame(&mut app);
+        let viewer = app.pulls.viewer.get_mut();
+        viewer.delivery(editor, None);
+        let second = viewer.draft_for_path("src/nav.rs").unwrap();
+        assert_eq!((second.start_line, second.end_line), (3, 3));
+        assert_ne!(second.editor, editor);
+    }
+
+    #[test]
     fn zen_hunk_actions_compose_on_the_selected_pull_hunk() {
         let mut state = State::sample();
         state.select_file(0);
