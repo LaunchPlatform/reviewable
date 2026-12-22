@@ -180,24 +180,28 @@ fn reveal_header(
     let frame = ui.ctx().cumulative_frame_nr();
     let duration = ui.style().animation_time;
     let mut motion = ui.data(|d| d.get_temp::<Reveal>(id));
-    let visible = previous_width.filter(|_| duration > 0.).map(|width| {
-        let Some(m) = &mut motion else {
-            return egui::vec2(width, 0.);
-        };
-        // An Area resize reruns layout. Both passes must use the same size.
-        if frame != m.frame {
-            m.progress = (m.progress + ui.input(|i| i.stable_dt) / duration).min(1.);
-            m.frame = frame;
-        }
-        let t = egui::emath::easing::quadratic_out(m.progress);
-        if m.progress >= 1. {
-            return egui::vec2(m.target.x.max(width), m.target.y);
-        }
-        let mut size = egui::lerp(m.from..=m.target, t);
-        size.x = size.x.max(width);
-        size.y = size.y.round().min(m.target.y);
-        size
-    });
+    // Status rows, including Retry, must be usable immediately. Animate
+    // only the extra space needed for a signature or its linked details.
+    let visible = previous_width
+        .filter(|_| duration > 0. && matches!(top, Header::Ready(_)))
+        .map(|width| {
+            let Some(m) = &mut motion else {
+                return egui::vec2(width, 0.);
+            };
+            // An Area resize reruns layout. Both passes must use the same size.
+            if frame != m.frame {
+                m.progress = (m.progress + ui.input(|i| i.stable_dt) / duration).min(1.);
+                m.frame = frame;
+            }
+            let t = egui::emath::easing::quadratic_out(m.progress);
+            if m.progress >= 1. {
+                return egui::vec2(m.target.x.max(width), m.target.y);
+            }
+            let mut size = egui::lerp(m.from..=m.target, t);
+            size.x = size.x.max(width);
+            size.y = size.y.round().min(m.target.y);
+            size
+        });
     // Include the separator in the reveal so it doesn't pop in ahead of the text.
     let spacing = ui.spacing().item_spacing.y;
     let gap = if pivot.is_some() { spacing + 7. } else { 0. };
