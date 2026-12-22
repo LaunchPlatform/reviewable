@@ -2862,7 +2862,7 @@ mod tests {
     }
 
     #[test]
-    fn zen_after_comment_keeps_the_selected_lines_and_the_line_map() {
+    fn zen_after_comment_navigates_from_the_selection_head_while_sending() {
         use crate::ui::{Cmd, NavMode, tabs::TabTarget};
         let mut app = wheel_app();
         let ctx = app.repaint_ctx.get().unwrap().clone();
@@ -2878,7 +2878,14 @@ mod tests {
         };
         app.apply(Cmd::NavKey(NavKey::L));
         frame(&mut app);
-        for key in [NavKey::L, NavKey::J, NavKey::V, NavKey::K, NavKey::Comment] {
+        for key in [
+            NavKey::L,
+            NavKey::J,
+            NavKey::V,
+            NavKey::K,
+            NavKey::L,
+            NavKey::Comment,
+        ] {
             app.apply(Cmd::NavKey(key));
         }
         frame(&mut app);
@@ -2887,12 +2894,19 @@ mod tests {
         assert_eq!((draft.start_line, draft.end_line), (1, 2));
         let editor = draft.editor;
         viewer.delivery(editor, Some(crate::shell::Delivery::Sending));
-        viewer.delivery(editor, None);
+        assert_eq!(viewer.nav.line_cursor(), 1);
+        app.apply(Cmd::NavKey(NavKey::J));
+        let viewer = app.pulls.viewer.get_mut();
+        assert_eq!(viewer.nav.line_cursor(), 2);
+        assert_eq!(viewer.nav.level(), crate::ui::nav::NavLevel::Line);
+        assert_eq!(viewer.nav.visual_line_range(), None);
+        app.apply(Cmd::NavKey(NavKey::Comment));
         frame(&mut app);
-        let nav = &app.pulls.viewer.borrow().nav;
-        assert_eq!(nav.level(), crate::ui::nav::NavLevel::Line);
-        assert_eq!(nav.line_cursor(), 1);
-        assert_eq!(nav.visual_line_range(), Some((1, 2)));
+        let viewer = app.pulls.viewer.get_mut();
+        viewer.delivery(editor, None);
+        let next = viewer.draft_for_path("src/nav.rs").unwrap();
+        assert_ne!(next.editor, editor);
+        assert_eq!((next.start_line, next.end_line), (2, 2));
     }
 
     #[test]

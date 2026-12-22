@@ -76,12 +76,11 @@ impl Book {
     fn shortcut(&mut self, key: crate::ui::nav::NavKey) -> bool {
         use crate::shell::{ComposerMode, DraftSource};
         use crate::ui::nav::{NavKey, ViewStep};
+        // Keep the pending result tied to its editor while freeing navigation.
+        self.threads.writes.park_sending(&mut self.draft);
         let Some(d) = self.draft.as_mut().filter(|d| d.source == DraftSource::Zen) else {
             return false;
         };
-        if d.delivery == crate::shell::Delivery::Sending {
-            return true;
-        }
         match key {
             NavKey::Tab | NavKey::ShiftTab => {
                 d.mode = d.mode.step(if key == NavKey::Tab {
@@ -144,6 +143,11 @@ impl Book {
                 c.end_line,
             ));
         };
+        if draft.delivery == crate::shell::Delivery::Sending
+            && draft.source == crate::shell::DraftSource::Zen
+        {
+            return None;
+        }
         if mode == DiffMode::Unified && draft.lines.is_base() {
             return None;
         }
@@ -567,23 +571,16 @@ impl PatchState {
 
     pub(in crate::ui) fn zen_composer_mode(&self) -> Option<crate::shell::ComposerMode> {
         let draft = self.books.get(self.active_book.as_ref()?)?.draft.as_ref()?;
-        (draft.source == crate::shell::DraftSource::Zen).then_some(draft.mode)
+        (draft.source == crate::shell::DraftSource::Zen
+            && draft.delivery != crate::shell::Delivery::Sending)
+            .then_some(draft.mode)
     }
 
     pub(in crate::ui) fn annotation_key(&mut self, key: crate::ui::nav::NavKey) -> bool {
-        use crate::ui::nav::{NavKey, NavLevel};
-        let Some(book) = self
-            .active_book
+        self.active_book
             .as_ref()
             .and_then(|id| self.books.get_mut(id))
-        else {
-            return false;
-        };
-        if self.nav.level() == NavLevel::Hunk && matches!(key, NavKey::J | NavKey::K) {
-            // Keep the pending result tied to its editor while freeing the next hunk.
-            book.threads.writes.park_sending(&mut book.draft);
-        }
-        book.shortcut(key)
+            .is_some_and(|book| book.shortcut(key))
     }
 
     pub(super) fn pointer(&mut self, ui: &egui::Ui) -> Option<GutterDrag> {

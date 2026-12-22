@@ -254,6 +254,7 @@ impl Fixture {
     }
 
     fn apply_key(&mut self, key: NavKey, now: f64) {
+        self.notice = None;
         let effect = self.with_ctx(|nav, ctx| nav.on_key(key, ctx, now));
         if let Some(effect) = effect {
             self.apply_effect(effect);
@@ -337,7 +338,6 @@ impl Fixture {
                 self.active_line = anchor_line;
             }
             NavEffect::RevealHunk(idx) => {
-                self.notice = None;
                 self.active_hunk = idx;
             }
             NavEffect::FocusLine(line) => self.active_line = line,
@@ -347,9 +347,9 @@ impl Fixture {
                 self.nav.finish_composing();
                 self.notice = Some(match range {
                     Some((start_line, end_line)) => {
-                        format!("{mode} ready on L{start_line}-L{end_line}")
+                        format!("{mode} finished on L{start_line}-L{end_line}")
                     }
-                    None => format!("{mode} ready"),
+                    None => format!("{mode} finished"),
                 });
             }
         }

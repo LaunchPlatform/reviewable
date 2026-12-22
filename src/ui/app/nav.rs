@@ -2352,7 +2352,7 @@ mod tests {
     }
 
     #[test]
-    fn zen_after_asking_keeps_the_selected_lines_without_reopening_the_editor() {
+    fn zen_after_asking_resumes_at_the_last_selected_line() {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let mut app = test_app();
@@ -2360,7 +2360,7 @@ mod tests {
         for key in [NavKey::L, NavKey::L, NavKey::V, NavKey::J, NavKey::Ask] {
             app.apply_nav_key(key, 1.1);
         }
-        let range = app.nav.visual_line_range().unwrap();
+        assert_eq!(app.nav.visual_line_range(), Some((2, 3)));
         app.draft.as_mut().unwrap().question = "Why?".into();
         run_sized_frame(&ctx, &mut app, 800., vec![], 1.2);
         run_sized_frame(
@@ -2373,7 +2373,8 @@ mod tests {
         run_sized_frame(&ctx, &mut app, 800., vec![], 1.4);
         assert!(app.draft.is_none());
         assert_eq!(app.nav.level(), NavLevel::Line);
-        assert_eq!(app.nav.visual_line_range(), Some(range));
+        assert_eq!(app.nav.line_cursor(), 3);
+        assert_eq!(app.nav.visual_line_range(), None);
     }
 
     #[test]

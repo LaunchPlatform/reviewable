@@ -137,6 +137,26 @@ impl Palette {
     }
 }
 
+// A new appearance starts after a frame away. Changing the line or range
+// while the same hint is visible must not restart its animation.
+fn entrance(ui: &egui::Ui, id: egui::Id) -> f32 {
+    let frame = ui.ctx().cumulative_frame_nr();
+    let now = ui.input(|input| input.time);
+    let start = ui.data_mut(|data| {
+        let state = data.get_temp_mut_or_insert_with(id, || (frame, now));
+        if frame.saturating_sub(state.0) > 1 {
+            state.1 = now;
+        }
+        state.0 = frame;
+        state.1
+    });
+    let progress = crate::ui::kit::narrow_f32((now - start) / 0.18).clamp(0.0, 1.0);
+    if progress < 1.0 {
+        ui.ctx().request_repaint();
+    }
+    ease_out_quart(progress)
+}
+
 /// Paints only the visible floating HUD components near the bottom center of `model.anchor`,
 /// with no outer background fill or bounding box around them.
 pub(in crate::ui) fn show(ui: &mut egui::Ui, model: &NavMapModel<'_>) -> NavMapReport {
@@ -144,12 +164,13 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, model: &NavMapModel<'_>) -> NavMapR
     if model.opacity <= 0.001 {
         return report;
     }
-    let palette = Palette::new(ui, model.opacity);
     let area_id = ui.make_persistent_id("floating-nav-map");
+    let reveal = entrance(ui, area_id.with("entrance"));
+    let palette = Palette::new(ui, model.opacity.min(reveal));
     let hud_width = (model.anchor.width() - 24.0).clamp(MIN_HUD_WIDTH, MAX_HUD_WIDTH);
     let origin = egui::pos2(
         model.anchor.center().x,
-        model.anchor.bottom() - BOTTOM_MARGIN,
+        model.anchor.bottom() - BOTTOM_MARGIN + 12.0 * (1.0 - reveal),
     );
     let shown = egui::Area::new(area_id)
         .order(egui::Order::Foreground)
@@ -187,7 +208,12 @@ fn paint_hud(
     let has_banner = model.visual_banner.is_some() || model.notice.is_some();
     let k_clearance = 34.0;
     let j_clearance = 34.0;
-    let banner_h = if has_banner { 30.0 } else { 0.0 };
+    let banner_h = 30.0
+        * ease_out_quart(ui.ctx().animate_bool_with_time(
+            ui.make_persistent_id("nav-banner-space"),
+            has_banner,
+            0.18,
+        ));
     let total_height = k_clearance + stack_extra + CENTER_CARD_HEIGHT + j_clearance + banner_h;
 
     let (hud_rect, _) = ui.allocate_exact_size(
@@ -217,7 +243,15 @@ fn paint_hud(
     paint_outside_k_j_keys(ui, model, palette, &layout, events);
 
     if has_banner {
-        paint_bottom_banner(ui.painter(), hud_rect, model, palette);
+        let id = ui.make_persistent_id(("nav-banner", model.notice.is_some()));
+        let reveal = entrance(ui, id);
+        let banner = hud_rect.translate(egui::vec2(0.0, 30.0 - banner_h + 4.0 * (1.0 - reveal)));
+        paint_bottom_banner(
+            ui.painter(),
+            banner,
+            model,
+            &Palette::new(ui, palette.opacity * reveal),
+        );
     }
 }
 
@@ -1447,6 +1481,10 @@ fn paint_extra_hint_chip(
     palette: &Palette,
     events: &mut Vec<NavMapEvent>,
 ) {
+    let id = ui.make_persistent_id(("nav-extra-hint", label));
+    let reveal = entrance(ui, id.with("entrance"));
+    let rect = rect.translate(egui::vec2(0.0, 5.0 * (1.0 - reveal)));
+    let palette = &Palette::new(ui, palette.opacity * reveal);
     let flash = flash_strength(key_flash, key);
     let fill = lerp_color(palette.node_bg, palette.visual_bg, flash * 0.7);
     let border = lerp_color(palette.node_border, palette.visual_border, flash * 0.85);
@@ -1477,11 +1515,7 @@ fn paint_extra_hint_chip(
         egui::FontId::proportional(11.5),
         palette.text_strong,
     );
-    let response = ui.interact(
-        rect,
-        ui.make_persistent_id(("nav-extra-hint", label)),
-        egui::Sense::click(),
-    );
+    let response = ui.interact(rect, id, egui::Sense::click());
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -1930,6 +1964,34 @@ mod tests {
     use crate::ui::nav::NavContext;
     use crate::ui::nav::NavKey;
     use crate::ui::nav::NavState;
+
+    #[test]
+    fn entrance_replays_only_after_the_hint_disappears() {
+        let ctx = egui::Context::default();
+        let frame = |time, visible| {
+            let mut progress = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    if visible {
+                        progress = Some(super::entrance(ui, ui.scope_id()));
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            progress
+        };
+        assert_eq!(frame(0., true), Some(0.));
+        let moving = frame(0.06, true).unwrap();
+        assert!(moving > 0. && moving < 1.);
+        assert_eq!(frame(0.3, true), Some(1.));
+        assert_eq!(frame(2., true), Some(1.));
+        frame(2.1, false);
+        assert_eq!(frame(2.2, true), Some(0.));
+    }
 
     #[test]
     fn composer_hints_follow_the_diff_and_dispatch_their_shortcuts() {

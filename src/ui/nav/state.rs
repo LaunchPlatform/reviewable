@@ -499,13 +499,6 @@ pub(in crate::ui) struct NavMotion {
     rapid_sibling_at: Option<f64>,
 }
 
-/// Only ranges borrowed for a one-shot shortcut end with the editor.
-#[derive(Clone, Copy, Debug)]
-enum LineAnchor {
-    Selected(u32),
-    Composer(u32),
-}
-
 /// Persistent keyboard navigation state owned by the review window (or a story).
 #[derive(Clone, Debug, Default)]
 pub(in crate::ui) struct NavState {
@@ -514,7 +507,7 @@ pub(in crate::ui) struct NavState {
     file_view: FileView,
     selection_action: SelectionAction,
     line_cursor: u32,
-    visual_anchor: Option<LineAnchor>,
+    visual_anchor: Option<u32>,
     visual_commit_anchor: Option<String>,
     pending_g_at: Option<f64>,
     shown_at: Option<f64>,
@@ -591,23 +584,16 @@ impl NavState {
         self.selection_action = SelectionAction::Idle;
         let start = start.max(1);
         let end = end.max(1);
-        self.visual_anchor = Some(LineAnchor::Selected(start.min(end)));
+        self.visual_anchor = Some(start.min(end));
         self.line_cursor = start.max(end);
         if !matches!(self.level, NavLevel::Line | NavLevel::Selection) {
             self.level = NavLevel::Line;
         }
     }
 
-    /// Return control to the selection without reopening the editor on the next frame.
+    /// Leave visual mode at the moving end of the range, even for backwards selections.
     pub(in crate::ui) fn finish_composing(&mut self) {
         self.selection_action = SelectionAction::Idle;
-        if matches!(self.visual_anchor, Some(LineAnchor::Composer(_))) {
-            self.clear_visual_lines();
-        }
-    }
-
-    /// Drops a visual line range. A Selection node steps back to Line.
-    pub(in crate::ui) fn clear_visual_lines(&mut self) {
         if self.level == NavLevel::Hunk {
             self.line_cursor = 0;
         }
@@ -628,7 +614,7 @@ impl NavState {
     /// Inclusive ordered 1-based line range when visual line selection (`V`) or
     /// the Selection node is active.
     pub(in crate::ui) fn visual_line_range(&self) -> Option<(u32, u32)> {
-        let (LineAnchor::Selected(anchor) | LineAnchor::Composer(anchor)) = self.visual_anchor?;
+        let anchor = self.visual_anchor?;
         let head = self.line_cursor.max(1);
         Some((anchor.min(head), anchor.max(head)))
     }
@@ -837,7 +823,7 @@ impl NavState {
     /// Sets a visual line range directly for storybook snapshots and tests.
     #[cfg(feature = "storybook")]
     pub(in crate::ui) fn set_visual_range_for_story(&mut self, anchor: u32, head: u32) {
-        self.visual_anchor = Some(LineAnchor::Selected(anchor.max(1)));
+        self.visual_anchor = Some(anchor.max(1));
         self.line_cursor = head.max(1);
     }
 
@@ -877,7 +863,7 @@ impl NavState {
         self.motion.flash(key, now);
         // A whole-hunk range belongs to the editor, never to the next motion.
         if self.level == NavLevel::Hunk && self.visual_anchor.is_some() {
-            self.clear_visual_lines();
+            self.finish_composing();
         }
         match key {
             NavKey::H => self.step_left(ctx, now),
@@ -892,7 +878,7 @@ impl NavState {
                 // Keep the anchor and head of a backwards selection intact.
                 if self.visual_anchor.is_none() {
                     self.file_view = view;
-                    self.visual_anchor = Some(LineAnchor::Composer(start));
+                    self.visual_anchor = Some(start);
                     self.line_cursor = end;
                 }
                 self.selection_action = if key == NavKey::Comment {
@@ -1443,7 +1429,7 @@ impl NavState {
                     None
                 } else {
                     let line = self.sync_line_cursor(ctx);
-                    self.visual_anchor = Some(LineAnchor::Selected(line));
+                    self.visual_anchor = Some(line);
                     self.selection_action = SelectionAction::Idle;
                     Some(NavEffect::FocusLine(line))
                 }
@@ -2903,7 +2889,7 @@ mod tests {
         let mut ctx = sample_ctx(&[], &[], &[]);
         let mut nav = NavState::new();
         nav.adopt_line_selection(3, 3);
-        nav.clear_visual_lines();
+        nav.finish_composing();
         nav.on_key(NavKey::ShiftTab, &ctx, 1.);
         assert_eq!(nav.file_view(), FileView::SplitLeft);
         ctx.line_count = 0;
