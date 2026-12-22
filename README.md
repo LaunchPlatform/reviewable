@@ -34,11 +34,13 @@ In the full diff of a GitHub PR, click or drag line numbers to review a line or 
 
 For lines outside the GitHub diff, Reviewable posts a file comment with the selected code and a link to those lines. It displays that thread inline on the matching revision. Turn this off in **Settings → Pull requests** to require an in-diff selection. [How range correction and file comments work](docs/github.md#comments-outside-the-github-diff).
 
-The PR list shows your pending comment count. Open **Overview** to read all pending comments and replies. With no pending review, choose **Review** beside **Commits**. Choose **Comment**, **Approve**, or **Request changes**, add a summary if required, then choose **Submit review** to publish. If GitHub declines a submission, the text stays available to edit and retry.
+The badge beside the PR state summarizes submitted reviews. Hover over a dot beside **Review** to see who reviewed the PR and their decision. Open **Review** for the full list of loaded reviewers and your pending comments and replies.
+
+The PR list shows your pending comment count. Select it to open **Review**. Choose **Comment**, **Approve**, or **Request changes**, add a summary if required, then choose **Submit review** to publish. If GitHub declines a submission, the text stays available to edit and retry.
 
 In Zen, selecting lines leaves the code in focus. Press Tab for **Ask AI**, then Tab for **Review comment**. Press Enter to focus the editor if needed.
 
-The diff loads up to 100 threads with up to 100 comments each and displays current line threads. The overview fetches every page of pending comments, including outdated ones. Unsent text stays in memory. After a PR merges or closes, you can still comment, reply, edit, delete, and resolve or reopen threads in the full diff when GitHub permits it. Individual commit comparisons and local files remain read-only for line reviews.
+The diff loads up to 100 threads with up to 100 comments each and displays current line threads. Reviewable fetches every page of pending comments, including outdated ones. Unsent text stays in memory. After a PR merges or closes, you can still comment, reply, edit, delete, and resolve or reopen threads in the full diff when GitHub permits it. Individual commit comparisons and local files remain read-only for line reviews.
 
 Click a commit and Shift-click another to compare them. Ctrl/Cmd-click toggles a comparison endpoint. Reopening a PR shows its cached content while Reviewable checks GitHub for updates. Reviewable preloads nearby diffs and syntax colors and keeps recent files and commit comparisons in memory.
 
