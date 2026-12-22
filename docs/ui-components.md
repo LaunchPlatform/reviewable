@@ -18,7 +18,7 @@ src/ui/nav/                keyboard navigation: NavState reducer, floating navig
 src/ui/hover_toolbar.rs    the floating bar over a hovered name
 src/ui/sticky_scope.rs     pinned scope names over the code viewport
 src/ui/context/            shared tabs, toolbar, conversations and local history
-src/ui/explain.rs          Context inspections, ExplainUiState, the change classifiers
+src/ui/context/panel.rs    Context inspections, ContextUiState, the change classifiers
 src/ui/call_path.rs        call-path diagram and path rows, CallPathView
 src/ui/review.rs           line annotations and threaded replies
 src/ui/review/thread.rs    shared PR and Storybook thread, line links, avatars and reply controls
@@ -40,8 +40,8 @@ The code view (`src/ui/text_view/`) stays app code. It reads the session directl
 ## The pattern
 
 1. The host builds props that borrow its own state: `SidebarProps { tab, repo: Some(SidebarRepo { changes: &session.changes, .. }) }`. Anything expensive is computed before paint. The folder picker gets a listing read when the folder changed, and the call-path diagram gets a `CallPathView` laid out when the path was stored.
-2. `show(ui, &props)` paints and returns the component's own event type: `SidebarEvent`, `TabBarEvent`, and so on. A component with more than one output returns a report, such as `ExplainReport { events, node_hover }` or `HoverToolbarReport { rect, event }`.
-3. The host applies the events. In the review window, `app::events` maps them to `Cmd` in one function per component. A component that owns window state has a small reducer: `ExplainUiState::on_event` handles Hide, Expand, Restore, and the divider share, and `FindState::on_report` handles the find bar.
+2. `show(ui, &props)` paints and returns the component's own event type: `SidebarEvent`, `TabBarEvent`, and so on. A component with more than one output returns a report, such as `ContextReport { events, node_hover }` or `HoverToolbarReport { rect, event }`.
+3. The host applies the events. In the review window, `app::events` maps them to `Cmd` in one function per component. A component that owns window state has a small reducer: `ContextUiState::on_event` handles Hide, Expand, Restore, and the divider share, and `FindState::on_report` handles the find bar.
 4. A click that depends on Ctrl or Cmd reports the modifier (`command: bool`). The host decides what it means, for example a new tab.
 
 The find bar owns its keyboard scope. Enter and Escape go to the bar while its field has focus, or while the pointer is over the bar and no other widget had focus when the frame began. The host does not pass in the ids of other fields.
@@ -62,7 +62,7 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | Navigation map (`nav::show`) | `NavMapModel` from `NavState::model` | `NavMapReport` (`NavMapEvent::Key`, rect, hover) | Interactive sandbox; Hunk view; Visual line selection; Selection actions; Branches and commits |
 | Hover toolbar (`hover_toolbar::show`) | `HoverToolbarProps { token, previous, offer }` and an optional Rust signature | `HoverToolbarReport { rect, event: CallPath, References, or Definition }` | Rust type on hover, Above the name, Below the name at the top edge, References only |
 | Sticky scopes (`sticky_scope::show`) | `StickyScopeProps { viewport, lines, text_inset, row_height, avoid, edge, column_left }` | `StickyScopeReport { rect, event: Activate { index } }` | Three innermost scopes |
-| Context inspections (`explain::show`) | `ExplainUiState`, `ExplainProps`, `ExplainRepo` | `ExplainReport` (`ExplainEvent`s, node hover) | Empty; Single; Stacked; Expanded; With graph; Many definitions |
+| Context inspections (`context::panel::show`) | `ContextUiState`, `ContextProps`, `ContextRepo` | `ContextReport` (`ContextEvent`s, node hover) | Empty; Single; Stacked; Expanded; With graph; Many definitions |
 | Call path (`call_path::show`) | `CallPathProps { view: &CallPathView, editor_symbol }` | `CallPathReport` (`CallPathEvent::{Open, CycleEdge}`, node hover) | One caller; Several paths; Shared edge; Recursive visit; No callers; Scan stopped early |
 | References (`references::show`) | `ReferenceProps { list: &ReferenceList }` | `ReferenceReport` (`ReferenceEvent::{OpenDefinition, OpenSite}`) | Reads and writes; Calls and values |
 | Inline annotation (`review::paint_inline_block`) | `ReviewUi` | Updates the draft and requests direct or pending delivery | Review comment, Ask AI |
@@ -148,5 +148,5 @@ Stories are compiled only with the `storybook` feature.
 ## Not done yet
 
 - The inline annotation edits `ReviewUi` through mutable references instead of returning events.
-- `ExplainRepo` borrows the whole `SymbolIndex` for its status line.
+- `ContextRepo` borrows the whole `SymbolIndex` for its status line.
 - The code view, including the unified deletion frame, is app code with no stories.

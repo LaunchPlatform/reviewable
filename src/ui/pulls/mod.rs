@@ -458,13 +458,17 @@ impl State {
             .filter(|c| matches!(c, Center::Diff { .. }))
     }
 
-    pub(super) fn take_explain_request(&self) -> bool {
-        self.viewer.borrow_mut().take_explain_request()
+    pub(super) fn take_context_request(&self) -> bool {
+        self.viewer.borrow_mut().take_context_request()
     }
 
-    pub(super) fn explain(&self, ui: &mut egui::Ui, state: &mut super::explain::ExplainUiState) {
+    pub(super) fn show_context(
+        &self,
+        ui: &mut egui::Ui,
+        state: &mut super::context::panel::ContextUiState,
+    ) {
         if let Some(center) = self.review_document() {
-            self.viewer.borrow_mut().explain(ui, center, state);
+            self.viewer.borrow_mut().show_context(ui, center, state);
         }
     }
 
@@ -2496,7 +2500,7 @@ mod tests {
     }
 
     #[test]
-    fn pr_file_shows_explain_column() {
+    fn pr_file_shows_context_column() {
         use crate::ui::{Cmd, ReviewApp, fixtures};
         let ctx = egui::Context::default();
         let mut app = ReviewApp::new(None);
@@ -2522,7 +2526,7 @@ mod tests {
         )
         .textures_delta
         .clear();
-        assert!(app.explain_handle_x.is_some());
+        assert!(app.context_handle_x.is_some());
     }
 
     #[test]

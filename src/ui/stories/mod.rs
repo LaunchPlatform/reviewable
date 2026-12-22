@@ -11,8 +11,8 @@ mod cli_install;
 mod colors;
 mod command_panel;
 mod commits;
+mod context;
 mod drop_overlay;
-mod explain;
 mod find;
 mod folder_picker;
 mod github;
@@ -76,7 +76,7 @@ pub fn all() -> Vec<Story> {
         nav::stories(),
         hover_toolbar::stories(),
         sticky_scope::stories(),
-        explain::stories(),
+        context::stories(),
         call_path::stories(),
         references::stories(),
         annotations::stories(),

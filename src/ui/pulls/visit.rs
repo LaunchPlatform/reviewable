@@ -3,7 +3,7 @@
 use super::{CommitSelection, Event, State, Tab};
 use crate::git::CompareKind;
 use crate::shell::{InternalPage, PullVisit, ViewKind, ViewSnapshot};
-use crate::ui::explain::ExplainPane;
+use crate::ui::context::panel::ContextPane;
 use reviewable_model::address::encode_path;
 
 #[derive(Default)]
@@ -145,26 +145,26 @@ impl State {
 
     pub(in crate::ui) fn take_destination(&mut self) -> Option<ViewSnapshot> {
         let file = self.viewer.get_mut().destination.take()?;
-        self.jump_view(ExplainPane::Current, file)
+        self.jump_view(ContextPane::Current, file)
     }
 
     fn diff_at(
         &self,
         index: usize,
-        pane: ExplainPane,
+        pane: ContextPane,
         line: u32,
         span: Option<(usize, usize)>,
     ) -> Option<ViewSnapshot> {
         let mut view = self.snapshot_at(Some(index), None)?;
-        view.split |= pane == ExplainPane::Before;
-        view.highlight_side = Some(u8::from(pane == ExplainPane::Current));
+        view.split |= pane == ContextPane::Before;
+        view.highlight_side = Some(u8::from(pane == ContextPane::Current));
         view.line = line;
         view.pull.as_mut()?.diff_span = span;
         Some(view)
     }
 
-    fn jump_view(&self, pane: ExplainPane, file: crate::shell::PullFile) -> Option<ViewSnapshot> {
-        let before = pane == ExplainPane::Before;
+    fn jump_view(&self, pane: ContextPane, file: crate::shell::PullFile) -> Option<ViewSnapshot> {
+        let before = pane == ContextPane::Before;
         // Before symbols come from this file's old blob. Use its comparison
         // path even if the PR renamed it. Head symbols may be in another file.
         let changed = if before {
@@ -301,7 +301,7 @@ impl State {
             let Some(i) = self.change_index(&file.path) else {
                 return;
             };
-            let Some(view) = self.diff_at(i, ExplainPane::Current, file.line, file.span) else {
+            let Some(view) = self.diff_at(i, ContextPane::Current, file.line, file.span) else {
                 return;
             };
             (i, view)
@@ -327,9 +327,9 @@ impl State {
                 Some(side),
             );
             viewer.initial_pane = Some(if side == 0 {
-                ExplainPane::Before
+                ContextPane::Before
             } else {
-                ExplainPane::Current
+                ContextPane::Current
             });
         }
         self.visit.changed = true;
@@ -404,7 +404,7 @@ fn before_definition_restores_its_line_in_the_reviewed_diff() {
     assert_eq!(state.viewer.get_mut().initial_line, Some((2, None)));
     assert_eq!(
         state.viewer.get_mut().initial_pane,
-        Some(ExplainPane::Before)
+        Some(ContextPane::Before)
     );
 }
 
@@ -415,10 +415,10 @@ fn definition_tabs_keep_the_comparison_and_leave_the_original_untouched() {
     state.select_file(0);
     let original = state.snapshot().unwrap();
     for (pane, path) in [
-        (ExplainPane::Before, "renamed.rs"),
-        (ExplainPane::Current, "src/nav.rs"),
-        (ExplainPane::Current, "src/diff.rs"),
-        (ExplainPane::Current, "helper.rs"),
+        (ContextPane::Before, "renamed.rs"),
+        (ContextPane::Current, "src/nav.rs"),
+        (ContextPane::Current, "src/diff.rs"),
+        (ContextPane::Current, "helper.rs"),
     ] {
         state.viewer.get_mut().definition_tab = Some((
             pane,
@@ -435,7 +435,7 @@ fn definition_tabs_keep_the_comparison_and_leave_the_original_untouched() {
             assert_eq!(view.pull.unwrap().file.unwrap().path, path);
             assert!(view.address.ends_with("/tree/reviewed-head/helper.rs#L2"));
         } else {
-            let target = if pane == ExplainPane::Before {
+            let target = if pane == ContextPane::Before {
                 "src/nav.rs"
             } else {
                 path
@@ -447,7 +447,7 @@ fn definition_tabs_keep_the_comparison_and_leave_the_original_untouched() {
             );
             assert_eq!(
                 view.highlight_side,
-                Some(u8::from(pane == ExplainPane::Current))
+                Some(u8::from(pane == ContextPane::Current))
             );
             assert!(view.pull.unwrap().file.is_none());
         }
@@ -519,7 +519,7 @@ fn prefer_diff_after_unchanged_file_and_for_search() {
         "{}",
         dest.address
     );
-    s.viewer.get_mut().definition_tab = Some((ExplainPane::Current, hit.clone()));
+    s.viewer.get_mut().definition_tab = Some((ContextPane::Current, hit.clone()));
     assert_eq!(s.take_definition_tab().unwrap(), dest);
     s.handle(
         Event::Browse(hit, true),

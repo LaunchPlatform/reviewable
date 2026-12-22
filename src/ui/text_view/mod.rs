@@ -148,7 +148,7 @@ pub(super) struct PaintEnv<'a> {
     tab_id: u64,
     occurrence: Option<&'a str>,
     /// Resolved names of the hovered symbol, in the open file.
-    mark_pane: Option<super::explain::ExplainPane>,
+    mark_pane: Option<super::context::panel::ContextPane>,
     symbol_marks: &'a [crate::symbols::SymbolMark],
     /// Kept marks. A range that is also hovered keeps this color.
     pin_washes: &'a [super::PinWash],
@@ -218,7 +218,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) cmds: &'a mut Vec<Cmd>,
     pub(super) tab_id: u64,
     pub(super) occurrence: Option<&'a str>,
-    pub(super) mark_pane: Option<super::explain::ExplainPane>,
+    pub(super) mark_pane: Option<super::context::panel::ContextPane>,
     pub(super) symbol_marks: &'a [crate::symbols::SymbolMark],
     pub(super) pin_washes: &'a [super::PinWash],
     pub(super) pins: &'a [super::SymbolPin],
@@ -408,7 +408,7 @@ fn paint_center_body(
 fn before_path(session: &Session) -> Option<&str> {
     match &session.center {
         Center::Diff { path, .. } => {
-            Some(session.source_path(super::explain::ExplainPane::Before, path))
+            Some(session.source_path(super::context::panel::ContextPane::Before, path))
         }
         _ => None,
     }
@@ -507,10 +507,10 @@ fn paint_document(
         line: zen_line.or_else(|| session.and_then(|s| s.highlight_line)),
         line_side: session.map_or(view.nav_split_focus, |s| s.highlight_side),
         index: session
-            .and_then(|s| s.index_for(super::explain::ExplainPane::Current))
+            .and_then(|s| s.index_for(super::context::panel::ContextPane::Current))
             .or_else(|| reviewed.map(|r| r.current.as_ref())),
         before_index: session
-            .and_then(|s| s.index_for(super::explain::ExplainPane::Before))
+            .and_then(|s| s.index_for(super::context::panel::ContextPane::Before))
             .or_else(|| reviewed.map(|r| &r.before)),
         before_path: original,
         pulse: view.pulse,

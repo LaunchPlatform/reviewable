@@ -13,7 +13,7 @@ struct GotoTarget<'a> {
     source: JumpSource,
     target: TabTarget,
     role: crate::symbols::NameRole,
-    explain: Option<crate::ui::explain::ExplainPane>,
+    context_pane: Option<crate::ui::context::panel::ContextPane>,
 }
 
 impl crate::ui::ReviewApp {
@@ -152,7 +152,7 @@ impl crate::ui::ReviewApp {
                 target.line,
                 &target.name,
                 source,
-                crate::ui::explain::ExplainPane::Current,
+                crate::ui::context::panel::ContextPane::Current,
             );
             self.remember_visit(&view);
         }
@@ -165,8 +165,8 @@ impl crate::ui::ReviewApp {
                 line,
                 column,
                 role,
-                explain,
-            } => self.apply_focus(&name, &file, line, column, role, explain),
+                context_pane,
+            } => self.apply_focus(&name, &file, line, column, role, context_pane),
             Cmd::Goto {
                 name,
                 file,
@@ -175,7 +175,7 @@ impl crate::ui::ReviewApp {
                 from_diff,
                 new_tab,
                 role,
-                explain,
+                context_pane,
             } => {
                 self.apply_goto(&GotoTarget {
                     name: &name,
@@ -189,7 +189,7 @@ impl crate::ui::ReviewApp {
                     },
                     target: new_tab.into(),
                     role,
-                    explain,
+                    context_pane,
                 });
                 self.nav_sync_file(line);
             }
@@ -199,16 +199,16 @@ impl crate::ui::ReviewApp {
                 line,
                 column,
                 role,
-                explain,
-            } => self.store_call_path(&name, &file, line, column, role, explain),
+                context_pane,
+            } => self.store_call_path(&name, &file, line, column, role, context_pane),
             Cmd::References {
                 name,
                 file,
                 line,
                 column,
                 role,
-                explain,
-            } => self.store_references(&name, &file, line, column, role, explain),
+                context_pane,
+            } => self.store_references(&name, &file, line, column, role, context_pane),
             Cmd::OpenReference {
                 pane,
                 path,
@@ -440,11 +440,15 @@ impl crate::ui::ReviewApp {
         line: Option<u32>,
         column: Option<u32>,
         role: crate::symbols::NameRole,
-        explain: Option<crate::ui::explain::ExplainPane>,
+        context_pane: Option<crate::ui::context::panel::ContextPane>,
     ) {
-        let info = self.cursor_from(name, file, line, column, role, explain);
+        let info = self.cursor_from(name, file, line, column, role, context_pane);
         if let Some(session) = &mut self.session {
-            crate::ui::explain::place_explain_focus(&mut session.explain, explain, info);
+            crate::ui::context::panel::place_context_focus(
+                &mut session.context,
+                context_pane,
+                info,
+            );
         }
     }
 
@@ -549,19 +553,23 @@ impl crate::ui::ReviewApp {
             goto.line,
             goto.column,
             goto.role,
-            goto.explain,
+            goto.context_pane,
         );
         let found = info
             .best
             .as_ref()
             .map(|symbol| (symbol.address.clone(), symbol.name.clone()));
         if let Some(session) = &mut self.session {
-            crate::ui::explain::place_explain_focus(&mut session.explain, goto.explain, info);
+            crate::ui::context::panel::place_context_focus(
+                &mut session.context,
+                goto.context_pane,
+                info,
+            );
         }
         if let Some((address, name)) = found {
             let pane = goto
-                .explain
-                .unwrap_or(crate::ui::explain::ExplainPane::Current);
+                .context_pane
+                .unwrap_or(crate::ui::context::panel::ContextPane::Current);
             let Some(dest) = self.definition_view(&address, &name, pane) else {
                 self.error = Some("The definition is unavailable in this revision.".to_owned());
                 return;
@@ -585,7 +593,7 @@ impl crate::ui::ReviewApp {
         line: u32,
         name: &str,
         address: &str,
-        pane: crate::ui::explain::ExplainPane,
+        pane: crate::ui::context::panel::ContextPane,
     ) {
         self.jump_span = None;
         let Some(dest) = self.definition_view(address, name, pane).filter(|dest| {
@@ -600,18 +608,18 @@ impl crate::ui::ReviewApp {
         };
         let info = self.cursor_pinned(name, &dest.path, line, Some(pane));
         self.remember_visit(&dest);
-        let mut expanded = self.explain_ui.expanded;
+        let mut expanded = self.context_ui.expanded;
         if let Some(session) = &mut self.session {
-            crate::ui::explain::activate_explain_link(
+            crate::ui::context::panel::activate_context_link(
                 &mut expanded,
-                &mut session.explain,
+                &mut session.context,
                 pane,
                 info,
             );
         } else {
             expanded = false;
         }
-        self.explain_ui.expanded = expanded;
+        self.context_ui.expanded = expanded;
     }
 
     pub(super) fn apply_reveal_hunk(

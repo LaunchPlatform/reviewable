@@ -38,9 +38,9 @@ impl Book {
         let comment = self.comments.get(self.threads.jump.take()?)?;
         Some(super::Jump {
             pane: if comment.lines.is_base() {
-                super::ExplainPane::Before
+                super::ContextPane::Before
             } else {
-                super::ExplainPane::Current
+                super::ContextPane::Current
             },
             line: comment.start_line,
             span: None,

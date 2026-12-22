@@ -84,18 +84,18 @@ impl Preview {
     }
 
     fn panel(&mut self, ui: &mut Ui) {
-        use crate::ui::explain::ExplainEvent;
+        use crate::ui::context::panel::ContextEvent;
         match self.sessions.header(
             ui,
             if self.layout == Pane::Expanded {
-                crate::ui::explain::PanelExpansion::Expanded
+                crate::ui::context::panel::PanelExpansion::Expanded
             } else {
-                crate::ui::explain::PanelExpansion::Normal
+                crate::ui::context::panel::PanelExpansion::Normal
             },
         ) {
-            Some(ExplainEvent::Expand) => self.layout = Pane::Expanded,
-            Some(ExplainEvent::Restore) => self.layout = Pane::Docked,
-            Some(ExplainEvent::Hide) => self.layout = Pane::Hidden,
+            Some(ContextEvent::Expand) => self.layout = Pane::Expanded,
+            Some(ContextEvent::Restore) => self.layout = Pane::Docked,
+            Some(ContextEvent::Hide) => self.layout = Pane::Hidden,
             _ => {}
         }
         match self.sessions.selected {

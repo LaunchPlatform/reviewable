@@ -3,7 +3,7 @@ use super::{PatchState, Reviewed};
 use crate::symbols::{ReferenceLookup, SymbolIndex, SymbolMark};
 use crate::ui::{
     Center, Cmd, CursorInfo, EdgeCursor, Hover, IdentHit, SymbolPin, app, call_path,
-    explain::{self, ExplainEvent, ExplainPane, ExplainUiState},
+    context::panel::{self, ContextEvent, ContextPane, ContextUiState},
     text_view::DragState,
 };
 
@@ -20,12 +20,12 @@ pub(super) struct Interactions {
 impl Reviewed {
     pub(super) fn source<'a>(
         &'a self,
-        pane: ExplainPane,
+        pane: ContextPane,
         path: &'a str,
     ) -> (&'a SymbolIndex, &'a str) {
         match pane {
-            ExplainPane::Current => (&self.current, path),
-            ExplainPane::Before => (&self.before, &self.old_path),
+            ContextPane::Current => (&self.current, path),
+            ContextPane::Before => (&self.before, &self.old_path),
         }
     }
 }
@@ -38,7 +38,8 @@ impl Interactions {
         let (Some(line), Some(column)) = (h.line, h.column) else {
             return Vec::new();
         };
-        let (index, file) = reviewed.source(h.explain.unwrap_or(ExplainPane::Current), &h.file);
+        let (index, file) =
+            reviewed.source(h.context_pane.unwrap_or(ContextPane::Current), &h.file);
         index.occurrence_marks(file, line, column, &h.name)
     }
 }
@@ -47,7 +48,7 @@ impl PatchState {
     pub(super) fn definition(
         &mut self,
         current: &str,
-        pane: ExplainPane,
+        pane: ContextPane,
         path: &str,
         line: u32,
         target: crate::ui::tabs::TabTarget,
@@ -68,12 +69,12 @@ impl PatchState {
     pub(super) fn go_to(
         &mut self,
         current: &str,
-        pane: ExplainPane,
+        pane: ContextPane,
         path: &str,
         line: u32,
         span: Option<(usize, usize)>,
     ) {
-        if pane == ExplainPane::Current && current != path {
+        if pane == ContextPane::Current && current != path {
             self.destination = Some(crate::shell::PullFile {
                 path: path.into(),
                 line,
@@ -84,7 +85,7 @@ impl PatchState {
         }
     }
 
-    pub(in crate::ui) fn take_explain_request(&mut self) -> bool {
+    pub(in crate::ui) fn take_context_request(&mut self) -> bool {
         std::mem::take(&mut self.interactions.reveal_panel)
     }
 
@@ -106,13 +107,13 @@ impl PatchState {
         let hover_hit = hit.as_ref().map(|h| {
             let (index, file) = self
                 .reviewed
-                .source(h.explain.unwrap_or(ExplainPane::Current), path);
+                .source(h.context_pane.unwrap_or(ContextPane::Current), path);
             app::hover_hit(h, app::toolbar_offers(index, file, h))
         });
         actions.editor_symbol = hit.as_ref().and_then(|h| {
             let (index, file) = self
                 .reviewed
-                .source(h.explain.unwrap_or(ExplainPane::Current), path);
+                .source(h.context_pane.unwrap_or(ContextPane::Current), path);
             index.symbol_address(file, h.line?, h.column?, &h.name)
         });
         app::update_hover_toolbar(
@@ -145,14 +146,14 @@ impl PatchState {
             if let Some(view) = crate::shell::ViewSnapshot::dependency(target) {
                 self.dependency_tab = Some(Box::new(view));
             } else {
-                self.go_to(path, ExplainPane::Current, &target.path, target.line, None);
+                self.go_to(path, ContextPane::Current, &target.path, target.line, None);
             }
             return true;
         }
         let pane = match cmd {
-            Cmd::CallPath { explain, .. }
-            | Cmd::References { explain, .. }
-            | Cmd::Goto { explain, .. } => explain.unwrap_or(ExplainPane::Current),
+            Cmd::CallPath { context_pane, .. }
+            | Cmd::References { context_pane, .. }
+            | Cmd::Goto { context_pane, .. } => context_pane.unwrap_or(ContextPane::Current),
             _ => return false,
         };
         let (index, file) = self.reviewed.source(pane, path);
@@ -171,7 +172,7 @@ impl PatchState {
                 };
                 let view =
                     call_path::CallPathView::new(index.call_path_for(&symbol.address), index);
-                explain::place_call_path(&mut self.panes, pane, view);
+                panel::place_call_path(&mut self.panes, pane, view);
             }
             Cmd::References {
                 name,
@@ -185,7 +186,7 @@ impl PatchState {
                 else {
                     return false;
                 };
-                explain::place_references(&mut self.panes, pane, list);
+                panel::place_references(&mut self.panes, pane, list);
             }
             Cmd::Goto {
                 new_tab,
@@ -205,7 +206,7 @@ impl PatchState {
                         (*new_tab).into(),
                     );
                 }
-                explain::place_explain_click(&mut self.panes, pane, info);
+                panel::place_context_click(&mut self.panes, pane, info);
                 return true;
             }
             _ => return false,
@@ -216,12 +217,12 @@ impl PatchState {
 
     pub(super) fn follow_link(
         &mut self,
-        event: &ExplainEvent,
-        state: &mut ExplainUiState,
+        event: &ContextEvent,
+        state: &mut ContextUiState,
         current: &str,
     ) -> bool {
         let (pane, path, line, span) = match event {
-            ExplainEvent::OpenReference {
+            ContextEvent::OpenReference {
                 path,
                 pane,
                 line,
@@ -229,11 +230,11 @@ impl PatchState {
                 end,
                 ..
             } => (*pane, path.clone(), *line, (*start, *end)),
-            ExplainEvent::CycleEdge { pane, from, to } => {
+            ContextEvent::CycleEdge { pane, from, to } => {
                 let (index, _) = self.reviewed.source(*pane, "");
                 let sites = crate::symbols::sites_for_edge(index, from, to);
                 let cursor =
-                    &mut self.interactions.edges[usize::from(*pane == ExplainPane::Before)];
+                    &mut self.interactions.edges[usize::from(*pane == ContextPane::Before)];
                 let Some(site) = call_path::advance_edge(cursor, from, to, &sites) else {
                     return false;
                 };

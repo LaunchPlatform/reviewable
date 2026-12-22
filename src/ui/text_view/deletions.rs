@@ -518,7 +518,7 @@ pub(super) fn show_deletion_frame(
 }
 
 fn deleted_hit(file: &str, line: &DeletedLine, token: egui::Rect) -> Option<IdentHit> {
-    let name = crate::ui::explain::deleted_line_query(&line.text)?;
+    let name = crate::ui::context::panel::deleted_line_query(&line.text)?;
     let byte = line.text.find(&name);
     let start = byte.map_or(0, |byte| line.text[..byte].chars().count());
     Some(IdentHit {
@@ -534,7 +534,7 @@ fn deleted_hit(file: &str, line: &DeletedLine, token: egui::Rect) -> Option<Iden
         definition: crate::shell::LocalDefinition::Missing,
         jump: false,
         new_tab: false,
-        explain: crate::ui::explain::explain_pane_for_span(
+        context_pane: crate::ui::context::panel::context_pane_for_span(
             crate::diff::DiffLayout::Unified,
             0,
             Some(LineKind::Removed),

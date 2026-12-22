@@ -1,6 +1,6 @@
 //! One hover generation per code view. The ticket owns its reply slot, so
 //! a late response can never update a newer token or a replacement index.
-use super::{Hover, explain::ExplainPane, hover_toolbar::Header};
+use super::{Hover, context::panel::ContextPane, hover_toolbar::Header};
 use crate::analysis::hover::{Client, Ticket};
 use crate::symbols::SymbolIndex;
 use std::sync::{Arc, Weak};
@@ -56,7 +56,7 @@ pub(super) struct Source<'a> {
 }
 
 fn rust_name(hover: &Hover) -> bool {
-    hover.explain != Some(ExplainPane::Before)
+    hover.context_pane != Some(ContextPane::Before)
         && std::path::Path::new(&hover.file)
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
@@ -207,7 +207,7 @@ impl Pending {
     }
 }
 pub(super) fn shortcut(ui: &egui::Ui, hit: &super::IdentHit, index: Option<&SymbolIndex>) -> bool {
-    hit.explain != Some(ExplainPane::Before)
+    hit.context_pane != Some(ContextPane::Before)
         && std::path::Path::new(&hit.file)
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
@@ -307,7 +307,7 @@ mod tests {
             bar: None,
             offer: crate::ui::hover_toolbar::ToolbarOffer::default(),
             role: NameRole::Value,
-            explain: None,
+            context_pane: None,
         };
         let read = |pending: &mut Option<Pending>, index: &SymbolIndex, hover: &Hover| {
             update(pending, &ctx, Some(index), Some(hover))
@@ -336,10 +336,10 @@ mod tests {
         index.rust_hover = Some(fixture().0);
         assert_eq!(read(&mut pending, &index, &hover), None);
         assert!(pending.as_ref().unwrap().ticket.is_none());
-        hover.explain = Some(ExplainPane::Before);
+        hover.context_pane = Some(ContextPane::Before);
         assert_eq!(read(&mut pending, &index, &hover), None);
         assert!(pending.is_none());
-        hover.explain = None;
+        hover.context_pane = None;
         index.rust_hover = None;
         assert_eq!(read(&mut pending, &index, &hover), None);
         assert!(pending.is_none());
@@ -351,9 +351,9 @@ mod tests {
             source.header(Some(&hover)),
             Some(Header::Project(Phase::Indexing))
         ));
-        hover.explain = Some(ExplainPane::Before);
+        hover.context_pane = Some(ContextPane::Before);
         assert!(source.header(Some(&hover)).is_none());
-        hover.explain = None;
+        hover.context_pane = None;
         source.phase = None;
         assert!(source.header(Some(&hover)).is_none());
     }
@@ -379,7 +379,7 @@ mod tests {
             bar: None,
             offer: crate::ui::hover_toolbar::ToolbarOffer::default(),
             role: NameRole::Value,
-            explain: None,
+            context_pane: None,
         };
         let modifiers = egui::Modifiers::CTRL | egui::Modifiers::SHIFT;
         for pressed in [true, false] {
@@ -478,7 +478,7 @@ mod tests {
                 ..ToolbarOffer::default()
             },
             role: NameRole::Value,
-            explain: None,
+            context_pane: None,
         };
         let mut cmds = Vec::new();
         let mut paint = |hover: &mut Hover, pending: &mut Option<Pending>, events| {

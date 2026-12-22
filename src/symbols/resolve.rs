@@ -188,7 +188,7 @@ impl SymbolIndex {
         }
         if let Some(best) = self.linked_symbol(from_file, line, column) {
             // A typed receiver determines the jump. Keep other fields with
-            // this spelling available in Explain.
+            // this spelling available in Context.
             let alternatives = if role == NameRole::Field && best.is_field() {
                 self.by_name
                     .get(name)
@@ -349,7 +349,7 @@ impl SymbolIndex {
                 unique: true,
             });
         }
-        // An unresolved annotation can still offer type candidates in Explain.
+        // An unresolved annotation can still offer type candidates in Context.
         let mut candidates = self
             .by_name
             .get(name)?

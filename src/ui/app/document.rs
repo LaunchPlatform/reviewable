@@ -41,7 +41,7 @@ impl DocumentJob {
             base: session.before_oid().unwrap_or_default().to_owned(),
             review: session.review_oid.clone(),
             old_path: session
-                .source_path(crate::ui::explain::ExplainPane::Before, path)
+                .source_path(crate::ui::context::panel::ContextPane::Before, path)
                 .to_owned(),
             file_lines,
         })

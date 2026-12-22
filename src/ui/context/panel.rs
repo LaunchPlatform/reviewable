@@ -1,22 +1,22 @@
 //! Context panel. Independent source inspections for both sides of a comparison.
-use super::CursorInfo;
-use super::call_path::CallPathEvent;
-use super::call_path::CallPathProps;
-use super::call_path::CallPathView;
-use super::context::widgets::Tab;
-use super::references::ReferenceEvent;
-use super::references::ReferenceProps;
+use super::widgets::Tab;
 use crate::diff::DiffLine;
 use crate::diff::LineKind;
 use crate::symbols::ReferenceList;
 use crate::symbols::SymbolIndex;
+use crate::ui::CursorInfo;
+use crate::ui::call_path::CallPathEvent;
+use crate::ui::call_path::CallPathProps;
+use crate::ui::call_path::CallPathView;
+use crate::ui::references::ReferenceEvent;
+use crate::ui::references::ReferenceProps;
 
-/// Padding inside the explain frame, in points. Body text stays off the edge.
-pub(super) const EXPLAIN_PAD: i8 = 16;
+/// Padding inside the context frame, in points. Body text stays off the edge.
+pub(in crate::ui) const CONTEXT_PAD: i8 = 16;
 
 /// Which inspection a click or a link belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ExplainPane {
+pub(in crate::ui) enum ContextPane {
     /// Current commit. Upper pane, or the right column when expanded.
     Current,
     /// Structure before the commit. Lower pane, or the left column when expanded.
@@ -25,7 +25,7 @@ pub(super) enum ExplainPane {
 
 /// Where a pane is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ExplainRegion {
+pub(in crate::ui) enum ContextRegion {
     Upper,
     Lower,
     Left,
@@ -34,7 +34,7 @@ pub(super) enum ExplainRegion {
 
 /// Stacked panes, or the expanded before | current columns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ExplainLayout {
+pub(in crate::ui) enum ContextLayout {
     /// Current commit above the structure before the commit.
     Stacked,
     /// Structure before the commit on the left, current commit on the right.
@@ -43,7 +43,7 @@ pub(super) enum ExplainLayout {
 
 /// How a commit changed a symbol. The hue is applied to the symbol name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SymbolChange {
+pub(in crate::ui) enum SymbolChange {
     /// The commit introduced the symbol.
     Added,
     /// The commit removed the symbol.
@@ -56,7 +56,7 @@ pub(super) enum SymbolChange {
 
 /// Green, red, amber, or the normal text color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SymbolTone {
+pub(in crate::ui) enum SymbolTone {
     Green,
     Red,
     Amber,
@@ -64,34 +64,34 @@ pub(super) enum SymbolTone {
 }
 
 #[derive(Default)]
-pub(super) struct ExplainPanes {
-    pub(super) requested: std::cell::Cell<Option<Tab>>,
+pub(in crate::ui) struct ContextPanes {
+    pub(in crate::ui) requested: std::cell::Cell<Option<Tab>>,
     /// Current commit.
-    pub(super) current: Option<CursorInfo>,
+    pub(in crate::ui) current: Option<CursorInfo>,
     /// Structure before the commit.
-    pub(super) before: Option<CursorInfo>,
+    pub(in crate::ui) before: Option<CursorInfo>,
     /// Call path for the current commit. Independent of `before_path`.
-    pub(super) current_path: Option<CallPathView>,
+    pub(in crate::ui) current_path: Option<CallPathView>,
     /// Call path for the structure before the commit.
-    pub(super) before_path: Option<CallPathView>,
+    pub(in crate::ui) before_path: Option<CallPathView>,
     /// References for the current commit. Independent of call paths.
-    pub(super) current_refs: Option<ReferenceList>,
+    pub(in crate::ui) current_refs: Option<ReferenceList>,
     /// References for the structure before the commit.
-    pub(super) before_refs: Option<ReferenceList>,
+    pub(in crate::ui) before_refs: Option<ReferenceList>,
 }
 
 /// The symbol a link selected, after expanded mode has been left.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ExplainTarget {
-    pub(super) pane: ExplainPane,
-    pub(super) name: String,
-    pub(super) path: String,
-    pub(super) line: u32,
+pub(in crate::ui) struct ContextTarget {
+    pub(in crate::ui) pane: ContextPane,
+    pub(in crate::ui) name: String,
+    pub(in crate::ui) path: String,
+    pub(in crate::ui) line: u32,
 }
 
 /// Window state for the panel, kept by the host across frames.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(in crate::ui) struct ExplainUiState {
+pub(in crate::ui) struct ContextUiState {
     pub open: bool,
     /// Kept for the life of the window. Collapse returns to the side column.
     pub expanded: bool,
@@ -99,7 +99,7 @@ pub(in crate::ui) struct ExplainUiState {
     pub stack_ratio: f32,
 }
 
-impl Default for ExplainUiState {
+impl Default for ContextUiState {
     fn default() -> Self {
         Self {
             open: true,
@@ -109,34 +109,34 @@ impl Default for ExplainUiState {
     }
 }
 
-impl ExplainUiState {
+impl ContextUiState {
     /// Applies the panel's own events. Returns `false` for an event the host handles.
-    pub(in crate::ui) fn on_event(&mut self, event: &ExplainEvent) -> bool {
+    pub(in crate::ui) fn on_event(&mut self, event: &ContextEvent) -> bool {
         match event {
-            ExplainEvent::Hide => {
+            ContextEvent::Hide => {
                 self.open = false;
                 self.expanded = false;
             }
-            ExplainEvent::Expand => self.expanded = true,
-            ExplainEvent::Restore => self.expanded = false,
-            ExplainEvent::StackRatio(ratio) => self.stack_ratio = *ratio,
-            ExplainEvent::OpenSymbol { .. }
-            | ExplainEvent::CycleEdge { .. }
-            | ExplainEvent::OpenReference { .. } => return false,
+            ContextEvent::Expand => self.expanded = true,
+            ContextEvent::Restore => self.expanded = false,
+            ContextEvent::StackRatio(ratio) => self.stack_ratio = *ratio,
+            ContextEvent::OpenSymbol { .. }
+            | ContextEvent::CycleEdge { .. }
+            | ContextEvent::OpenReference { .. } => return false,
         }
         true
     }
 }
 
-pub(in crate::ui) struct ExplainProps<'a> {
+pub(in crate::ui) struct ContextProps<'a> {
     /// Absent until a repository is open.
-    pub repo: Option<ExplainRepo<'a>>,
+    pub repo: Option<ContextRepo<'a>>,
     /// Symbol address under the pointer in the code view. Its graph box is outlined.
     pub editor_symbol: Option<&'a str>,
 }
 
-pub(in crate::ui) struct ExplainRepo<'a> {
-    pub panes: &'a ExplainPanes,
+pub(in crate::ui) struct ContextRepo<'a> {
+    pub panes: &'a ContextPanes,
     pub index: &'a SymbolIndex,
     /// The index finished building. Until then the status line says so.
     pub index_ready: bool,
@@ -147,7 +147,7 @@ pub(in crate::ui) struct ExplainRepo<'a> {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(in crate::ui) enum ExplainEvent {
+pub(in crate::ui) enum ContextEvent {
     Hide,
     Expand,
     Restore,
@@ -158,16 +158,16 @@ pub(in crate::ui) enum ExplainEvent {
         line: u32,
         name: String,
         address: String,
-        pane: ExplainPane,
+        pane: ContextPane,
     },
     CycleEdge {
         from: String,
         to: String,
-        pane: ExplainPane,
+        pane: ContextPane,
     },
     /// A row in the references list. `start` and `end` are char columns.
     OpenReference {
-        pane: ExplainPane,
+        pane: ContextPane,
         path: String,
         line: u32,
         name: String,
@@ -177,8 +177,8 @@ pub(in crate::ui) enum ExplainEvent {
 }
 
 #[derive(Default)]
-pub(in crate::ui) struct ExplainReport {
-    pub events: Vec<ExplainEvent>,
+pub(in crate::ui) struct ContextReport {
+    pub events: Vec<ContextEvent>,
     /// Graph node under the pointer, so the code view can mark its occurrences.
     pub node_hover: Option<String>,
 }
@@ -190,92 +190,110 @@ struct SpanStats {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum PanelExpansion {
+pub(in crate::ui) enum PanelExpansion {
     Normal,
     Expanded,
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum ColorMode {
+pub(in crate::ui) enum ColorMode {
     Light,
     Dark,
 }
 
-pub(super) fn explain_layout(expansion: PanelExpansion) -> ExplainLayout {
+pub(in crate::ui) fn context_layout(expansion: PanelExpansion) -> ContextLayout {
     match expansion {
-        PanelExpansion::Expanded => ExplainLayout::Vertical,
-        PanelExpansion::Normal => ExplainLayout::Stacked,
+        PanelExpansion::Expanded => ContextLayout::Vertical,
+        PanelExpansion::Normal => ContextLayout::Stacked,
     }
 }
 
 /// Region that draws `pane` for this layout. The other axis is unused.
-pub(super) fn pane_in_region(layout: ExplainLayout, region: ExplainRegion) -> Option<ExplainPane> {
+pub(in crate::ui) fn pane_in_region(
+    layout: ContextLayout,
+    region: ContextRegion,
+) -> Option<ContextPane> {
     match (layout, region) {
-        (ExplainLayout::Stacked, ExplainRegion::Upper)
-        | (ExplainLayout::Vertical, ExplainRegion::Right) => Some(ExplainPane::Current),
-        (ExplainLayout::Stacked, ExplainRegion::Lower)
-        | (ExplainLayout::Vertical, ExplainRegion::Left) => Some(ExplainPane::Before),
-        (ExplainLayout::Stacked, ExplainRegion::Left | ExplainRegion::Right)
-        | (ExplainLayout::Vertical, ExplainRegion::Upper | ExplainRegion::Lower) => None,
+        (ContextLayout::Stacked, ContextRegion::Upper)
+        | (ContextLayout::Vertical, ContextRegion::Right) => Some(ContextPane::Current),
+        (ContextLayout::Stacked, ContextRegion::Lower)
+        | (ContextLayout::Vertical, ContextRegion::Left) => Some(ContextPane::Before),
+        (ContextLayout::Stacked, ContextRegion::Left | ContextRegion::Right)
+        | (ContextLayout::Vertical, ContextRegion::Upper | ContextRegion::Lower) => None,
     }
 }
 
 /// Pane a diff click should fill. `layout` distinguishes side-by-side from unified view.
 /// `side` 0 is the left pane. A context line updates the current commit only.
-pub(super) fn explain_pane_for_span(
+pub(in crate::ui) fn context_pane_for_span(
     layout: crate::diff::DiffLayout,
     side: u8,
     kind: Option<LineKind>,
-) -> Option<ExplainPane> {
+) -> Option<ContextPane> {
     if layout == crate::diff::DiffLayout::Split {
         return match side {
-            0 => Some(ExplainPane::Before),
-            1 => Some(ExplainPane::Current),
+            0 => Some(ContextPane::Before),
+            1 => Some(ContextPane::Current),
             _ => None,
         };
     }
     match kind {
-        Some(LineKind::Added | LineKind::Context) => Some(ExplainPane::Current),
-        Some(LineKind::Removed) => Some(ExplainPane::Before),
+        Some(LineKind::Added | LineKind::Context) => Some(ContextPane::Current),
+        Some(LineKind::Removed) => Some(ContextPane::Before),
         Some(LineKind::Hunk) | None => None,
     }
 }
 
 /// Write one pane. The other pane is left as it was.
-pub(super) fn place_explain_click(panes: &mut ExplainPanes, pane: ExplainPane, info: CursorInfo) {
+pub(in crate::ui) fn place_context_click(
+    panes: &mut ContextPanes,
+    pane: ContextPane,
+    info: CursorInfo,
+) {
     match pane {
-        ExplainPane::Current => panes.current = Some(info),
-        ExplainPane::Before => panes.before = Some(info),
+        ContextPane::Current => panes.current = Some(info),
+        ContextPane::Before => panes.before = Some(info),
     }
 }
 
-pub(super) fn place_explain_focus(
-    panes: &mut ExplainPanes,
-    pane: Option<ExplainPane>,
+pub(in crate::ui) fn place_context_focus(
+    panes: &mut ContextPanes,
+    pane: Option<ContextPane>,
     info: CursorInfo,
 ) {
-    place_explain_click(panes, pane.unwrap_or(ExplainPane::Current), info);
+    place_context_click(panes, pane.unwrap_or(ContextPane::Current), info);
 }
 
 /// Explicit inspections select a tab without replacing the other result.
-pub(super) fn place_call_path(panes: &mut ExplainPanes, pane: ExplainPane, path: CallPathView) {
+pub(in crate::ui) fn place_call_path(
+    panes: &mut ContextPanes,
+    pane: ContextPane,
+    path: CallPathView,
+) {
     panes.requested.set(Some(Tab::Paths));
     match pane {
-        ExplainPane::Current => panes.current_path = Some(path),
-        ExplainPane::Before => panes.before_path = Some(path),
+        ContextPane::Current => panes.current_path = Some(path),
+        ContextPane::Before => panes.before_path = Some(path),
     }
 }
-pub(super) fn place_references(panes: &mut ExplainPanes, pane: ExplainPane, list: ReferenceList) {
+pub(in crate::ui) fn place_references(
+    panes: &mut ContextPanes,
+    pane: ContextPane,
+    list: ReferenceList,
+) {
     panes.requested.set(Some(Tab::References));
     match pane {
-        ExplainPane::Current => panes.current_refs = Some(list),
-        ExplainPane::Before => panes.before_refs = Some(list),
+        ContextPane::Current => panes.current_refs = Some(list),
+        ContextPane::Before => panes.before_refs = Some(list),
     }
 }
 
 /// Checkout-backed providers only enrich the current index. Preserve the
 /// independent inspection of the original side.
-pub(super) fn refresh_current(panes: &mut ExplainPanes, index: &crate::symbols::SymbolIndex) {
+pub(in crate::ui) fn refresh_current(
+    panes: &mut ContextPanes,
+    index: &crate::symbols::SymbolIndex,
+) {
     // CursorInfo stores resolved declarations, but not the original query
     // coordinates needed to recompute them under different provider links.
     panes.current = None;
@@ -292,25 +310,28 @@ pub(super) fn refresh_current(panes: &mut ExplainPanes, index: &crate::symbols::
     }
 }
 
-pub(super) fn call_path_in(panes: &ExplainPanes, pane: ExplainPane) -> Option<&CallPathView> {
+pub(in crate::ui) fn call_path_in(
+    panes: &ContextPanes,
+    pane: ContextPane,
+) -> Option<&CallPathView> {
     match pane {
-        ExplainPane::Current => panes.current_path.as_ref(),
-        ExplainPane::Before => panes.before_path.as_ref(),
+        ContextPane::Current => panes.current_path.as_ref(),
+        ContextPane::Before => panes.before_path.as_ref(),
     }
 }
 
-pub(super) fn refs_in(panes: &ExplainPanes, pane: ExplainPane) -> Option<&ReferenceList> {
+pub(in crate::ui) fn refs_in(panes: &ContextPanes, pane: ContextPane) -> Option<&ReferenceList> {
     match pane {
-        ExplainPane::Current => panes.current_refs.as_ref(),
-        ExplainPane::Before => panes.before_refs.as_ref(),
+        ContextPane::Current => panes.current_refs.as_ref(),
+        ContextPane::Before => panes.before_refs.as_ref(),
     }
 }
 
 /// Salt for a pane's widgets, so two graphs of the same function can both be clicked.
-pub(super) fn pane_salt(pane: ExplainPane) -> &'static str {
+pub(in crate::ui) fn pane_salt(pane: ContextPane) -> &'static str {
     match pane {
-        ExplainPane::Current => "current",
-        ExplainPane::Before => "before",
+        ContextPane::Current => "current",
+        ContextPane::Before => "before",
     }
 }
 
@@ -318,7 +339,7 @@ pub(super) fn pane_salt(pane: ExplainPane) -> &'static str {
 const STACK_PANE_MIN: f32 = 96.0;
 /// Height of the draggable divider between the stacked panes.
 const STACK_GAP: f32 = 12.0;
-const STACK_DIVIDER_ID: &str = "explain-stack-divider";
+const STACK_DIVIDER_ID: &str = "context-stack-divider";
 
 /// Upper pane height for `ratio` of `total`, the height both panes share.
 ///
@@ -369,14 +390,14 @@ fn dragged_stack_ratio(area: egui::Rect, pointer_y: f32, current: f32) -> f32 {
 }
 
 /// Leave the vertical split and select `info` in the pane the link was drawn in.
-pub(super) fn activate_explain_link(
+pub(in crate::ui) fn activate_context_link(
     expanded: &mut bool,
-    panes: &mut ExplainPanes,
-    pane: ExplainPane,
+    panes: &mut ContextPanes,
+    pane: ContextPane,
     info: CursorInfo,
-) -> ExplainTarget {
+) -> ContextTarget {
     *expanded = false;
-    let target = ExplainTarget {
+    let target = ContextTarget {
         pane,
         name: info
             .best
@@ -388,11 +409,11 @@ pub(super) fn activate_explain_link(
             .map_or_else(|| info.from_file.clone(), |symbol| symbol.path.clone()),
         line: info.best.as_ref().map_or(0, |symbol| symbol.start_line),
     };
-    place_explain_click(panes, pane, info);
+    place_context_click(panes, pane, info);
     target
 }
 
-pub(super) fn symbol_tone(change: SymbolChange) -> SymbolTone {
+pub(in crate::ui) fn symbol_tone(change: SymbolChange) -> SymbolTone {
     match change {
         SymbolChange::Added => SymbolTone::Green,
         SymbolChange::Deleted => SymbolTone::Red,
@@ -402,7 +423,7 @@ pub(super) fn symbol_tone(change: SymbolChange) -> SymbolTone {
 }
 
 /// RGB for a tone. Amber stays orange: red leads, then green, then blue.
-pub(super) fn tone_rgb(tone: SymbolTone, mode: ColorMode) -> Option<(u8, u8, u8)> {
+pub(in crate::ui) fn tone_rgb(tone: SymbolTone, mode: ColorMode) -> Option<(u8, u8, u8)> {
     let dark = matches!(mode, ColorMode::Dark);
     match tone {
         SymbolTone::Normal => None,
@@ -412,7 +433,7 @@ pub(super) fn tone_rgb(tone: SymbolTone, mode: ColorMode) -> Option<(u8, u8, u8)
     }
 }
 
-pub(super) fn symbol_tone_color(ui: &egui::Ui, tone: SymbolTone) -> Option<egui::Color32> {
+pub(in crate::ui) fn symbol_tone_color(ui: &egui::Ui, tone: SymbolTone) -> Option<egui::Color32> {
     let mode = if ui.visuals().dark_mode {
         ColorMode::Dark
     } else {
@@ -427,7 +448,7 @@ pub(super) fn symbol_tone_color(ui: &egui::Ui, tone: SymbolTone) -> Option<egui:
 /// A symbol is added only when its span is new and the commit did not remove
 /// a definition of that same name immediately before the span. A name that
 /// merely sits on an added line is not enough.
-pub(super) fn classify_symbol(
+pub(in crate::ui) fn classify_symbol(
     lines: &[DiffLine],
     name: &str,
     start: u32,
@@ -450,7 +471,11 @@ pub(super) fn classify_symbol(
 }
 
 /// Color for the inspection in `cursor`, using the open file's hunks.
-pub(super) fn classify_cursor(cursor: &CursorInfo, file: &str, lines: &[DiffLine]) -> SymbolChange {
+pub(in crate::ui) fn classify_cursor(
+    cursor: &CursorInfo,
+    file: &str,
+    lines: &[DiffLine],
+) -> SymbolChange {
     if let Some(best) = &cursor.best {
         if best.path != file {
             return SymbolChange::Unchanged;
@@ -557,7 +582,7 @@ fn defines_fn(line: &str, name: &str) -> bool {
 /// removed line still counts when the base text of this diff defines that
 /// function once. A name the review index can resolve does not need the old
 /// line number, which is not a byte in the review file.
-pub(super) fn removed_line_offers_toolbar(
+pub(in crate::ui) fn removed_line_offers_toolbar(
     index: &crate::symbols::SymbolIndex,
     file: &str,
     name: &str,
@@ -610,8 +635,8 @@ fn preceded_by(line: &str, name: &str, keyword: impl Fn(&str) -> bool) -> bool {
     false
 }
 
-/// Name a deleted line should explain. A definition keyword wins over a call.
-pub(super) fn deleted_line_query(text: &str) -> Option<String> {
+/// Symbol name to inspect on a deleted line. A definition keyword wins over a call.
+pub(in crate::ui) fn deleted_line_query(text: &str) -> Option<String> {
     defined_ident(text).or_else(|| first_ident(text))
 }
 
@@ -711,8 +736,8 @@ fn is_def_keyword(word: &str) -> bool {
     )
 }
 
-impl ExplainEvent {
-    fn from_call_path(pane: ExplainPane, event: CallPathEvent) -> Self {
+impl ContextEvent {
+    fn from_call_path(pane: ContextPane, event: CallPathEvent) -> Self {
         match event {
             CallPathEvent::Open {
                 path,
@@ -730,7 +755,7 @@ impl ExplainEvent {
         }
     }
 
-    fn from_reference(pane: ExplainPane, event: ReferenceEvent) -> Self {
+    fn from_reference(pane: ContextPane, event: ReferenceEvent) -> Self {
         match event {
             ReferenceEvent::OpenDefinition {
                 path,
@@ -766,22 +791,22 @@ impl ExplainEvent {
 fn show_call_path(
     ui: &mut egui::Ui,
     view: &CallPathView,
-    pane: ExplainPane,
+    pane: ContextPane,
     editor_symbol: Option<&str>,
-    events: &mut Vec<ExplainEvent>,
+    events: &mut Vec<ContextEvent>,
 ) -> Option<String> {
     let props = CallPathProps {
         view,
         editor_symbol,
     };
     let report = ui
-        .push_id(pane_salt(pane), |ui| super::call_path::show(ui, &props))
+        .push_id(pane_salt(pane), |ui| crate::ui::call_path::show(ui, &props))
         .inner;
     events.extend(
         report
             .events
             .into_iter()
-            .map(|event| ExplainEvent::from_call_path(pane, event)),
+            .map(|event| ContextEvent::from_call_path(pane, event)),
     );
     report.node_hover
 }
@@ -789,44 +814,44 @@ fn show_call_path(
 fn show_references(
     ui: &mut egui::Ui,
     list: &ReferenceList,
-    pane: ExplainPane,
-    events: &mut Vec<ExplainEvent>,
+    pane: ContextPane,
+    events: &mut Vec<ContextEvent>,
 ) {
     let props = ReferenceProps { list };
     let report = ui
         .push_id(("references", pane_salt(pane)), |ui| {
-            super::references::show(ui, &props)
+            crate::ui::references::show(ui, &props)
         })
         .inner;
     events.extend(
         report
             .events
             .into_iter()
-            .map(|event| ExplainEvent::from_reference(pane, event)),
+            .map(|event| ContextEvent::from_reference(pane, event)),
     );
 }
 
-fn pane_title(pane: ExplainPane) -> &'static str {
+fn pane_title(pane: ContextPane) -> &'static str {
     match pane {
-        ExplainPane::Current => "Current commit",
-        ExplainPane::Before => "Before this commit",
+        ContextPane::Current => "Current commit",
+        ContextPane::Before => "Before this commit",
     }
 }
 
-fn cursor_in(panes: &ExplainPanes, pane: ExplainPane) -> Option<&CursorInfo> {
+fn cursor_in(panes: &ContextPanes, pane: ContextPane) -> Option<&CursorInfo> {
     match pane {
-        ExplainPane::Current => panes.current.as_ref(),
-        ExplainPane::Before => panes.before.as_ref(),
+        ContextPane::Current => panes.current.as_ref(),
+        ContextPane::Before => panes.before.as_ref(),
     }
 }
 
-pub(super) fn show_cursor(
+pub(in crate::ui) fn show_cursor(
     ui: &mut egui::Ui,
     cursor: &CursorInfo,
-    pane: ExplainPane,
+    pane: ContextPane,
     file: &str,
     lines: &[DiffLine],
-    events: &mut Vec<ExplainEvent>,
+    events: &mut Vec<ContextEvent>,
 ) {
     if cursor.pending_index {
         ui.weak("Indexing…");
@@ -853,7 +878,7 @@ pub(super) fn show_cursor(
             ui.label(format!("Inside {enclosing}"));
         }
         if ui.button("Open definition").clicked() {
-            events.push(ExplainEvent::OpenSymbol {
+            events.push(ContextEvent::OpenSymbol {
                 path: best.path.clone(),
                 line: best.start_line,
                 name: best.name.clone(),
@@ -875,7 +900,7 @@ pub(super) fn show_cursor(
                 enclosing.name, enclosing.path, enclosing.start_line
             ));
             if ui.button("Open enclosing function").clicked() {
-                events.push(ExplainEvent::OpenSymbol {
+                events.push(ContextEvent::OpenSymbol {
                     path: enclosing.path.clone(),
                     line: enclosing.start_line,
                     name: enclosing.name.clone(),
@@ -893,7 +918,7 @@ pub(super) fn show_cursor(
                 alt.kind, alt.name, alt.path, alt.start_line
             );
             if ui.button(label).clicked() {
-                events.push(ExplainEvent::OpenSymbol {
+                events.push(ContextEvent::OpenSymbol {
                     path: alt.path.clone(),
                     line: alt.start_line,
                     name: alt.name.clone(),
@@ -905,25 +930,25 @@ pub(super) fn show_cursor(
     }
 }
 
-struct ExplainPaint<'a> {
-    panes: &'a ExplainPanes,
+struct ContextPaint<'a> {
+    panes: &'a ContextPanes,
     tab: Tab,
     editor_symbol: Option<&'a str>,
 }
 fn paint_pane(
     ui: &mut egui::Ui,
-    pane: ExplainPane,
-    paint: &ExplainPaint<'_>,
-    events: &mut Vec<ExplainEvent>,
+    pane: ContextPane,
+    paint: &ContextPaint<'_>,
+    events: &mut Vec<ContextEvent>,
 ) -> Option<String> {
     ui.strong(pane_title(pane));
     paint_result(ui, pane, paint, events)
 }
 fn paint_result(
     ui: &mut egui::Ui,
-    pane: ExplainPane,
-    paint: &ExplainPaint<'_>,
-    events: &mut Vec<ExplainEvent>,
+    pane: ContextPane,
+    paint: &ContextPaint<'_>,
+    events: &mut Vec<ContextEvent>,
 ) -> Option<String> {
     if paint.tab == Tab::Paths {
         if let Some(path) = call_path_in(paint.panes, pane) {
@@ -938,18 +963,18 @@ fn paint_result(
 }
 fn paint_paired(
     ui: &mut egui::Ui,
-    layout: ExplainLayout,
-    paint: &ExplainPaint<'_>,
+    layout: ContextLayout,
+    paint: &ContextPaint<'_>,
     stack_ratio: f32,
-    events: &mut Vec<ExplainEvent>,
+    events: &mut Vec<ContextEvent>,
 ) -> Option<String> {
     let regions = match layout {
-        ExplainLayout::Vertical => [ExplainRegion::Left, ExplainRegion::Right],
-        ExplainLayout::Stacked => [ExplainRegion::Upper, ExplainRegion::Lower],
+        ContextLayout::Vertical => [ContextRegion::Left, ContextRegion::Right],
+        ContextLayout::Stacked => [ContextRegion::Upper, ContextRegion::Lower],
     };
     let gap = 12.0;
     let mut node_hover = None;
-    if layout == ExplainLayout::Vertical {
+    if layout == ContextLayout::Vertical {
         let height = ui.available_height().max(1.0);
         let width = ((ui.available_width() - gap) * 0.5).max(1.0);
         ui.horizontal(|ui| {
@@ -976,13 +1001,13 @@ fn paint_paired(
     let area = ui.available_rect_before_wrap();
     let [upper, divider, lower] = stacked_rects(area, stack_ratio);
     for (region, rect, salt) in [
-        (regions[0], upper, "explain-upper"),
-        (regions[1], lower, "explain-lower"),
+        (regions[0], upper, "context-upper"),
+        (regions[1], lower, "context-lower"),
     ] {
         let Some(pane) = pane_in_region(layout, region) else {
             continue;
         };
-        super::kit::column_ui(ui, rect, salt, |ui| {
+        crate::ui::kit::column_ui(ui, rect, salt, |ui| {
             if let Some(id) = paint_pane(ui, pane, paint, events) {
                 node_hover = Some(id);
             }
@@ -991,13 +1016,13 @@ fn paint_paired(
     let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
     ui.painter()
         .hline(divider.x_range(), divider.center().y, stroke);
-    if let Some(pos) = super::kit::drag_handle(
+    if let Some(pos) = crate::ui::kit::drag_handle(
         ui,
         STACK_DIVIDER_ID,
         divider,
         egui::CursorIcon::ResizeVertical,
     ) {
-        events.push(ExplainEvent::StackRatio(dragged_stack_ratio(
+        events.push(ContextEvent::StackRatio(dragged_stack_ratio(
             area,
             pos.y,
             stack_ratio,
@@ -1010,15 +1035,15 @@ fn paint_paired(
 /// The panel: header buttons, the index status, and one or two inspections.
 pub(in crate::ui) fn show(
     ui: &mut egui::Ui,
-    state: ExplainUiState,
-    props: &ExplainProps<'_>,
-) -> ExplainReport {
-    super::context::widgets::style(ui);
+    state: ContextUiState,
+    props: &ContextProps<'_>,
+) -> ContextReport {
+    super::widgets::style(ui);
     ui.painter()
         .rect_filled(ui.available_rect_before_wrap(), 0., ui.visuals().panel_fill);
-    let mut report = ExplainReport::default();
+    let mut report = ContextReport::default();
     egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(EXPLAIN_PAD, 7))
+        .inner_margin(egui::Margin::symmetric(CONTEXT_PAD, 7))
         .show(ui, |ui| {
             report.node_hover = show_frame(ui, state, props, &mut report.events);
         });
@@ -1027,15 +1052,15 @@ pub(in crate::ui) fn show(
 
 fn show_frame(
     ui: &mut egui::Ui,
-    state: ExplainUiState,
-    props: &ExplainProps<'_>,
-    events: &mut Vec<ExplainEvent>,
+    state: ContextUiState,
+    props: &ContextProps<'_>,
+    events: &mut Vec<ContextEvent>,
 ) -> Option<String> {
     ui.set_width(ui.available_width());
     ui.spacing_mut().button_padding = egui::vec2(8., 5.);
     ui.spacing_mut().item_spacing.y = 5.;
     let request = props.repo.as_ref().and_then(|r| r.panes.requested.take());
-    let tab = super::context::header(
+    let tab = super::header(
         ui,
         if state.expanded {
             PanelExpansion::Expanded
@@ -1053,7 +1078,7 @@ fn show_frame(
         return None;
     };
     let panes = repo.panes;
-    let paint = ExplainPaint {
+    let paint = ContextPaint {
         panes,
         tab,
         editor_symbol: props.editor_symbol,
@@ -1065,10 +1090,10 @@ fn show_frame(
             refs_in(panes, pane).is_some()
         }
     };
-    match (has(ExplainPane::Current), has(ExplainPane::Before)) {
+    match (has(ContextPane::Current), has(ContextPane::Before)) {
         (true, true) => paint_paired(
             ui,
-            explain_layout(if state.expanded {
+            context_layout(if state.expanded {
                 PanelExpansion::Expanded
             } else {
                 PanelExpansion::Normal
@@ -1077,8 +1102,8 @@ fn show_frame(
             state.stack_ratio,
             events,
         ),
-        (true, false) => paint_result(ui, ExplainPane::Current, &paint, events),
-        (false, true) => paint_pane(ui, ExplainPane::Before, &paint, events),
+        (true, false) => paint_result(ui, ContextPane::Current, &paint, events),
+        (false, true) => paint_pane(ui, ContextPane::Before, &paint, events),
         _ => {
             egui::ScrollArea::vertical()
                 .id_salt("symbol-details")
@@ -1089,9 +1114,11 @@ fn show_frame(
                     } else {
                         "Choose References on a symbol."
                     })
-                    .on_hover_text(super::shortcut::CommandKey::current(ui.ctx()).hold_to_jump());
+                    .on_hover_text(
+                        crate::ui::shortcut::CommandKey::current(ui.ctx()).hold_to_jump(),
+                    );
                     let (file, lines) = repo.diff.unwrap_or(("", &[]));
-                    for pane in [ExplainPane::Current, ExplainPane::Before] {
+                    for pane in [ContextPane::Current, ContextPane::Before] {
                         if let Some(cursor) = cursor_in(panes, pane) {
                             ui.separator();
                             show_cursor(ui, cursor, pane, file, lines, events);
@@ -1102,7 +1129,7 @@ fn show_frame(
         }
     }
 }
-fn paint_index_status(ui: &mut egui::Ui, repo: &ExplainRepo<'_>) -> bool {
+fn paint_index_status(ui: &mut egui::Ui, repo: &ContextRepo<'_>) -> bool {
     let partial = |index: &SymbolIndex| index.truncated || index.files_skipped > 0;
     let message = if !repo.index_ready {
         if repo.indexing {
@@ -1129,21 +1156,21 @@ fn paint_index_status(ui: &mut egui::Ui, repo: &ExplainRepo<'_>) -> bool {
 mod tests {
 
     use super::ColorMode;
-    use super::ExplainLayout;
-    use super::ExplainPane;
-    use super::ExplainRegion;
+    use super::ContextLayout;
+    use super::ContextPane;
+    use super::ContextRegion;
     use super::PanelExpansion;
     use super::SymbolChange;
     use super::SymbolTone;
-    use super::activate_explain_link;
+    use super::activate_context_link;
     use super::call_path_in;
     use super::classify_cursor;
     use super::classify_symbol;
-    use super::explain_layout;
-    use super::explain_pane_for_span;
+    use super::context_layout;
+    use super::context_pane_for_span;
     use super::pane_in_region;
     use super::place_call_path;
-    use super::place_explain_click;
+    use super::place_context_click;
     use super::symbol_tone;
     use super::tone_rgb;
     use crate::diff::DiffLayout;
@@ -1155,72 +1182,72 @@ mod tests {
 
     #[test]
     fn current_click_fills_the_upper_pane_and_before_click_fills_the_lower() {
-        let mut panes = super::ExplainPanes::default();
-        let right = explain_pane_for_span(DiffLayout::Split, 1, Some(LineKind::Context)).unwrap();
-        let left = explain_pane_for_span(DiffLayout::Split, 0, Some(LineKind::Removed)).unwrap();
-        place_explain_click(&mut panes, right, cursor_named("right_fn"));
-        place_explain_click(&mut panes, left, cursor_named("left_fn"));
+        let mut panes = super::ContextPanes::default();
+        let right = context_pane_for_span(DiffLayout::Split, 1, Some(LineKind::Context)).unwrap();
+        let left = context_pane_for_span(DiffLayout::Split, 0, Some(LineKind::Removed)).unwrap();
+        place_context_click(&mut panes, right, cursor_named("right_fn"));
+        place_context_click(&mut panes, left, cursor_named("left_fn"));
 
-        let stacked = explain_layout(PanelExpansion::Normal);
-        assert_eq!(stacked, ExplainLayout::Stacked);
+        let stacked = context_layout(PanelExpansion::Normal);
+        assert_eq!(stacked, ContextLayout::Stacked);
         assert_eq!(
-            pane_in_region(stacked, ExplainRegion::Upper),
-            Some(ExplainPane::Current)
+            pane_in_region(stacked, ContextRegion::Upper),
+            Some(ContextPane::Current)
         );
         assert_eq!(
-            pane_in_region(stacked, ExplainRegion::Lower),
-            Some(ExplainPane::Before)
+            pane_in_region(stacked, ContextRegion::Lower),
+            Some(ContextPane::Before)
         );
         assert_eq!(panes.current.as_ref().unwrap().query, "right_fn");
         assert_eq!(panes.before.as_ref().unwrap().query, "left_fn");
 
-        let added = explain_pane_for_span(DiffLayout::Unified, 0, Some(LineKind::Added)).unwrap();
-        place_explain_click(&mut panes, added, cursor_named("added_line"));
-        assert_eq!(added, ExplainPane::Current);
+        let added = context_pane_for_span(DiffLayout::Unified, 0, Some(LineKind::Added)).unwrap();
+        place_context_click(&mut panes, added, cursor_named("added_line"));
+        assert_eq!(added, ContextPane::Current);
         assert_eq!(panes.current.as_ref().unwrap().query, "added_line");
         assert_eq!(panes.before.as_ref().unwrap().query, "left_fn");
 
         let context =
-            explain_pane_for_span(DiffLayout::Unified, 0, Some(LineKind::Context)).unwrap();
-        place_explain_click(&mut panes, context, cursor_named("context_line"));
+            context_pane_for_span(DiffLayout::Unified, 0, Some(LineKind::Context)).unwrap();
+        place_context_click(&mut panes, context, cursor_named("context_line"));
         assert_eq!(panes.current.as_ref().unwrap().query, "context_line");
         assert_eq!(panes.before.as_ref().unwrap().query, "left_fn");
 
         let removed =
-            explain_pane_for_span(DiffLayout::Unified, 0, Some(LineKind::Removed)).unwrap();
-        place_explain_click(&mut panes, removed, cursor_named("deleted_line"));
-        assert_eq!(removed, ExplainPane::Before);
+            context_pane_for_span(DiffLayout::Unified, 0, Some(LineKind::Removed)).unwrap();
+        place_context_click(&mut panes, removed, cursor_named("deleted_line"));
+        assert_eq!(removed, ContextPane::Before);
         assert_eq!(panes.before.as_ref().unwrap().query, "deleted_line");
         assert_eq!(panes.current.as_ref().unwrap().query, "context_line");
     }
 
     #[test]
     fn expand_switches_to_a_vertical_before_current_layout() {
-        let stacked = explain_layout(PanelExpansion::Normal);
+        let stacked = context_layout(PanelExpansion::Normal);
         assert_eq!(
-            pane_in_region(stacked, ExplainRegion::Upper),
-            Some(ExplainPane::Current)
+            pane_in_region(stacked, ContextRegion::Upper),
+            Some(ContextPane::Current)
         );
         assert_eq!(
-            pane_in_region(stacked, ExplainRegion::Lower),
-            Some(ExplainPane::Before)
+            pane_in_region(stacked, ContextRegion::Lower),
+            Some(ContextPane::Before)
         );
-        assert!(pane_in_region(stacked, ExplainRegion::Left).is_none());
+        assert!(pane_in_region(stacked, ContextRegion::Left).is_none());
 
-        let expanded = explain_layout(PanelExpansion::Expanded);
-        assert_eq!(expanded, ExplainLayout::Vertical);
+        let expanded = context_layout(PanelExpansion::Expanded);
+        assert_eq!(expanded, ContextLayout::Vertical);
         assert_eq!(
-            pane_in_region(expanded, ExplainRegion::Left),
-            Some(ExplainPane::Before)
+            pane_in_region(expanded, ContextRegion::Left),
+            Some(ContextPane::Before)
         );
         assert_eq!(
-            pane_in_region(expanded, ExplainRegion::Right),
-            Some(ExplainPane::Current)
+            pane_in_region(expanded, ContextRegion::Right),
+            Some(ContextPane::Current)
         );
-        assert!(pane_in_region(expanded, ExplainRegion::Upper).is_none());
+        assert!(pane_in_region(expanded, ContextRegion::Upper).is_none());
         assert_ne!(
-            pane_in_region(expanded, ExplainRegion::Left),
-            pane_in_region(expanded, ExplainRegion::Right)
+            pane_in_region(expanded, ContextRegion::Left),
+            pane_in_region(expanded, ContextRegion::Right)
         );
     }
 
@@ -1308,28 +1335,28 @@ mod tests {
     #[test]
     fn a_link_while_expanded_leaves_the_split_and_selects_that_target() {
         let mut expanded = true;
-        let mut panes = super::ExplainPanes {
+        let mut panes = super::ContextPanes {
             current: Some(cursor_named("current_fn")),
             before: Some(cursor_named("before_fn")),
             ..Default::default()
         };
         let parse = symbol("parse", "src/lib.rs", 40, 48);
-        let selected = activate_explain_link(
+        let selected = activate_context_link(
             &mut expanded,
             &mut panes,
-            ExplainPane::Current,
+            ContextPane::Current,
             cursor_symbol(parse),
         );
         assert!(!expanded);
-        let layout = explain_layout(PanelExpansion::Normal);
-        assert_eq!(layout, ExplainLayout::Stacked);
+        let layout = context_layout(PanelExpansion::Normal);
+        assert_eq!(layout, ContextLayout::Stacked);
         assert_eq!(selected.name, "parse");
         assert_eq!(selected.path, "src/lib.rs");
         assert_eq!(selected.line, 40);
-        assert_eq!(selected.pane, ExplainPane::Current);
+        assert_eq!(selected.pane, ContextPane::Current);
         assert_eq!(
-            pane_in_region(layout, ExplainRegion::Upper),
-            Some(ExplainPane::Current)
+            pane_in_region(layout, ContextRegion::Upper),
+            Some(ContextPane::Current)
         );
         let current = panes.current.as_ref().unwrap();
         assert_eq!(current.best.as_ref().unwrap().name, "parse");
@@ -1339,18 +1366,18 @@ mod tests {
 
         expanded = true;
         let old = symbol("old_parse", "src/lib.rs", 10, 18);
-        let selected = activate_explain_link(
+        let selected = activate_context_link(
             &mut expanded,
             &mut panes,
-            ExplainPane::Before,
+            ContextPane::Before,
             cursor_symbol(old),
         );
         assert!(!expanded);
         assert_eq!(selected.name, "old_parse");
         assert_eq!(selected.line, 10);
         assert_eq!(
-            pane_in_region(explain_layout(PanelExpansion::Normal), ExplainRegion::Lower),
-            Some(ExplainPane::Before)
+            pane_in_region(context_layout(PanelExpansion::Normal), ContextRegion::Lower),
+            Some(ContextPane::Before)
         );
         assert_eq!(
             panes.before.as_ref().unwrap().best.as_ref().unwrap().name,
@@ -1372,15 +1399,15 @@ mod tests {
 
     #[test]
     fn call_path_from_each_side_keeps_its_own_graph() {
-        let mut panes = super::ExplainPanes::default();
-        let before = explain_pane_for_span(DiffLayout::Split, 0, Some(LineKind::Removed)).unwrap();
-        let current = explain_pane_for_span(DiffLayout::Split, 1, Some(LineKind::Context)).unwrap();
+        let mut panes = super::ContextPanes::default();
+        let before = context_pane_for_span(DiffLayout::Split, 0, Some(LineKind::Removed)).unwrap();
+        let current = context_pane_for_span(DiffLayout::Split, 1, Some(LineKind::Context)).unwrap();
         place_call_path(&mut panes, before, path_for("resolve_role", "from_left"));
         place_call_path(&mut panes, current, path_for("resolve_role", "from_right"));
 
-        let stacked = explain_layout(PanelExpansion::Normal);
-        let upper = pane_in_region(stacked, ExplainRegion::Upper).unwrap();
-        let lower = pane_in_region(stacked, ExplainRegion::Lower).unwrap();
+        let stacked = context_layout(PanelExpansion::Normal);
+        let upper = pane_in_region(stacked, ContextRegion::Upper).unwrap();
+        let lower = pane_in_region(stacked, ContextRegion::Lower).unwrap();
         let upper_path = call_path_in(&panes, upper).unwrap();
         let lower_path = call_path_in(&panes, lower).unwrap();
         assert_eq!(upper_path.path.target, "resolve_role");
@@ -1391,48 +1418,48 @@ mod tests {
 
         place_call_path(&mut panes, current, path_for("resolve_role", "later_right"));
         assert_eq!(
-            caller_name(call_path_in(&panes, ExplainPane::Current).unwrap()),
+            caller_name(call_path_in(&panes, ContextPane::Current).unwrap()),
             "later_right"
         );
         assert_eq!(
-            caller_name(call_path_in(&panes, ExplainPane::Before).unwrap()),
+            caller_name(call_path_in(&panes, ContextPane::Before).unwrap()),
             "from_left"
         );
 
-        let mut panes = super::ExplainPanes::default();
-        let added = explain_pane_for_span(DiffLayout::Unified, 0, Some(LineKind::Added)).unwrap();
+        let mut panes = super::ContextPanes::default();
+        let added = context_pane_for_span(DiffLayout::Unified, 0, Some(LineKind::Added)).unwrap();
         place_call_path(&mut panes, added, path_for("resolve_role", "from_added"));
         let removed =
-            explain_pane_for_span(DiffLayout::Unified, 0, Some(LineKind::Removed)).unwrap();
+            context_pane_for_span(DiffLayout::Unified, 0, Some(LineKind::Removed)).unwrap();
         place_call_path(
             &mut panes,
             removed,
             path_for("resolve_role", "from_deleted"),
         );
-        assert_eq!(added, ExplainPane::Current);
-        assert_eq!(removed, ExplainPane::Before);
+        assert_eq!(added, ContextPane::Current);
+        assert_eq!(removed, ContextPane::Before);
         assert_eq!(
-            caller_name(call_path_in(&panes, ExplainPane::Current).unwrap()),
+            caller_name(call_path_in(&panes, ContextPane::Current).unwrap()),
             "from_added"
         );
         assert_eq!(
-            caller_name(call_path_in(&panes, ExplainPane::Before).unwrap()),
+            caller_name(call_path_in(&panes, ContextPane::Before).unwrap()),
             "from_deleted"
         );
 
         place_call_path(&mut panes, before, path_for("resolve_role", "later_left"));
         assert_eq!(
-            caller_name(call_path_in(&panes, ExplainPane::Before).unwrap()),
+            caller_name(call_path_in(&panes, ContextPane::Before).unwrap()),
             "later_left"
         );
         assert_eq!(
-            caller_name(call_path_in(&panes, ExplainPane::Current).unwrap()),
+            caller_name(call_path_in(&panes, ContextPane::Current).unwrap()),
             "from_added"
         );
 
-        let expanded = explain_layout(PanelExpansion::Expanded);
-        let left = pane_in_region(expanded, ExplainRegion::Left).unwrap();
-        let right = pane_in_region(expanded, ExplainRegion::Right).unwrap();
+        let expanded = context_layout(PanelExpansion::Expanded);
+        let left = pane_in_region(expanded, ContextRegion::Left).unwrap();
+        let right = pane_in_region(expanded, ContextRegion::Right).unwrap();
         assert_eq!(
             caller_name(call_path_in(&panes, left).unwrap()),
             "later_left"
@@ -1534,19 +1561,19 @@ mod tests {
             events,
             ..Default::default()
         };
-        let panes = super::ExplainPanes::default();
+        let panes = super::ContextPanes::default();
         let mut area = egui::Rect::NOTHING;
         let output = ctx.run_ui(input, |ui| {
             area = ui.available_rect_before_wrap();
-            let paint = super::ExplainPaint {
+            let paint = super::ContextPaint {
                 panes: &panes,
                 tab: super::Tab::Paths,
                 editor_symbol: None,
             };
             let mut events = Vec::new();
-            let _ = super::paint_paired(ui, ExplainLayout::Stacked, &paint, *ratio, &mut events);
+            let _ = super::paint_paired(ui, ContextLayout::Stacked, &paint, *ratio, &mut events);
             for event in &events {
-                if let super::ExplainEvent::StackRatio(next) = event {
+                if let super::ContextEvent::StackRatio(next) = event {
                     *ratio = *next;
                 }
             }

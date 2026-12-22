@@ -12,7 +12,7 @@ use crate::ui::hover_toolbar::ToolbarOffer;
 use crate::ui::kit::column_ui;
 use crate::ui::type_hover::Phase;
 use layout::CENTER_MIN;
-use layout::EXPLAIN_MIN;
+use layout::CONTEXT_MIN;
 use layout::LEFT_MAX;
 use layout::LEFT_MIN;
 use layout::clamp_width;
@@ -114,7 +114,7 @@ impl super::ReviewApp {
             side_tab: SideTab::Pulls,
             pulls: super::pulls::State::default(),
             diff_mode: DiffMode::Unified,
-            explain_ui: super::explain::ExplainUiState::default(),
+            context_ui: super::context::panel::ContextUiState::default(),
             path_edit_id: None,
             jump: None,
             picker: None,
@@ -144,12 +144,12 @@ impl super::ReviewApp {
             zen_map_frames: 0,
             sidebar_width: 280.0,
             git_split_ratio: 0.5,
-            explain_width: 360.0,
+            context_width: 360.0,
             split_ratio: 0.5,
             deferred_layout_scroll: None,
             split_path: String::new(),
             left_handle_x: f32::NAN,
-            explain_handle_x: None,
+            context_handle_x: None,
             jump_span: None,
             edge_cursor: None,
             before_edge: None,
@@ -518,7 +518,9 @@ impl super::ReviewApp {
         let Some(session) = &self.session else {
             return ToolbarOffer::default();
         };
-        let pane = hit.explain.unwrap_or(super::explain::ExplainPane::Current);
+        let pane = hit
+            .context_pane
+            .unwrap_or(super::context::panel::ContextPane::Current);
         let Some(index) = session.index_for(pane) else {
             return ToolbarOffer::default();
         };
@@ -540,8 +542,8 @@ impl super::ReviewApp {
             return Vec::new();
         };
         let pane = hover
-            .explain
-            .unwrap_or(super::explain::ExplainPane::Current);
+            .context_pane
+            .unwrap_or(super::context::panel::ContextPane::Current);
         let Some(index) = session.index_for(pane) else {
             return Vec::new();
         };
@@ -630,7 +632,7 @@ pub(super) fn hover_hit(hit: &super::IdentHit, offer: ToolbarOffer) -> super::te
         offer,
         column: hit.column,
         role: hit.role,
-        explain: hit.explain,
+        context_pane: hit.context_pane,
     }
 }
 
@@ -726,11 +728,13 @@ pub(super) fn update_hover_toolbar(
 pub(super) fn pin_washes<'a>(
     pins: &[super::SymbolPin],
     path: &str,
-    source: impl Fn(super::explain::ExplainPane) -> Option<(&'a crate::symbols::SymbolIndex, &'a str)>,
+    source: impl Fn(
+        super::context::panel::ContextPane,
+    ) -> Option<(&'a crate::symbols::SymbolIndex, &'a str)>,
 ) -> Vec<super::PinWash> {
-    use super::explain::ExplainPane;
+    use super::context::panel::ContextPane;
     let mut washes = Vec::new();
-    for pane in [ExplainPane::Current, ExplainPane::Before] {
+    for pane in [ContextPane::Current, ContextPane::Before] {
         let Some((index, file)) = source(pane) else {
             continue;
         };
@@ -794,7 +798,7 @@ pub(super) fn apply_menu(
             line,
             column,
             role,
-            explain,
+            context_pane,
         } => {
             cmds.push(Cmd::CallPath {
                 name,
@@ -802,7 +806,7 @@ pub(super) fn apply_menu(
                 line,
                 column,
                 role,
-                explain,
+                context_pane,
             });
         }
         MenuPick::References {
@@ -811,7 +815,7 @@ pub(super) fn apply_menu(
             line,
             column,
             role,
-            explain,
+            context_pane,
         } => {
             cmds.push(Cmd::References {
                 name,
@@ -819,7 +823,7 @@ pub(super) fn apply_menu(
                 line,
                 column,
                 role,
-                explain,
+                context_pane,
             });
         }
         MenuPick::Open {
@@ -829,7 +833,7 @@ pub(super) fn apply_menu(
             column,
             new_tab,
             role,
-            explain,
+            context_pane,
         } => {
             let from_diff = matches!(center, Some(Center::Diff { .. }));
             cmds.push(Cmd::Goto {
@@ -840,7 +844,7 @@ pub(super) fn apply_menu(
                 from_diff,
                 new_tab,
                 role,
-                explain,
+                context_pane,
             });
         }
         MenuPick::Pin {
@@ -1155,28 +1159,28 @@ impl super::ReviewApp {
             })
     }
 
-    fn explain_column(&self) -> layout::ExplainColumn {
-        if self.explain_ui.open && self.explain_ui.expanded {
-            layout::ExplainColumn::Expanded
-        } else if self.explain_ui.open {
-            layout::ExplainColumn::Open
+    fn context_column(&self) -> layout::ContextColumn {
+        if self.context_ui.open && self.context_ui.expanded {
+            layout::ContextColumn::Expanded
+        } else if self.context_ui.open {
+            layout::ContextColumn::Open
         } else {
-            layout::ExplainColumn::Collapsed
+            layout::ContextColumn::Collapsed
         }
     }
 
     /// Code column while Zen Fullscreen is active. The exit chip anchors to its
     /// lower-right, and the progress pill sits just above that chip, so neither covers
-    /// Explain or the floating scope headers at the top of the code.
-    /// When Explain is expanded it covers the window, and the anchor is the whole area.
+    /// Context or the floating scope headers at the top of the code.
+    /// When Context is expanded it covers the window, and the anchor is the whole area.
     fn zen_fullscreen_anchor(&self, area: egui::Rect) -> egui::Rect {
-        if let Some(explain_x) = self.explain_handle_x
-            && explain_x - area.left() > 8.0
+        if let Some(context_x) = self.context_handle_x
+            && context_x - area.left() > 8.0
         {
-            return egui::Rect::from_min_max(area.left_top(), egui::pos2(explain_x, area.bottom()));
+            return egui::Rect::from_min_max(area.left_top(), egui::pos2(context_x, area.bottom()));
         }
         let widths =
-            layout::zen_fullscreen_widths(area.width(), self.explain_width, self.explain_column());
+            layout::zen_fullscreen_widths(area.width(), self.context_width, self.context_column());
         let center = column_rects(area, &widths).center;
         if center.width() > 8.0 { center } else { area }
     }
@@ -1195,23 +1199,23 @@ impl super::ReviewApp {
             self.tabs.active().view.kind,
             crate::shell::ViewKind::PullDiff(n) if self.pulls.number() == Some(n)
         ) && self.pulls.review_document().is_some();
-        if reviewing_file && self.pulls.take_explain_request() {
-            self.explain_ui.open = true;
+        if reviewing_file && self.pulls.take_context_request() {
+            self.context_ui.open = true;
         }
-        let explain = if page.is_some() && !reviewing_file {
-            layout::ExplainColumn::Collapsed
+        let context_column = if page.is_some() && !reviewing_file {
+            layout::ContextColumn::Collapsed
         } else {
-            self.explain_column()
+            self.context_column()
         };
         let zen_fullscreen = self.is_zen_fullscreen();
         let widths = if zen_fullscreen {
-            layout::zen_fullscreen_widths(area.width(), self.explain_width, explain)
+            layout::zen_fullscreen_widths(area.width(), self.context_width, context_column)
         } else {
             column_widths(
                 area.width(),
                 self.sidebar_width,
-                self.explain_width,
-                explain,
+                self.context_width,
+                context_column,
             )
         };
         let rects = column_rects(area, &widths);
@@ -1220,7 +1224,7 @@ impl super::ReviewApp {
         } else {
             rects.left.right()
         };
-        self.explain_handle_x = if self.explain_ui.open && !self.explain_ui.expanded {
+        self.context_handle_x = if self.context_ui.open && !self.context_ui.expanded {
             Some(rects.right.left())
         } else {
             None
@@ -1238,7 +1242,7 @@ impl super::ReviewApp {
         let (hit, editor_symbol) = if let Some(page) = page {
             let mut content = rects.center;
             if !reviewing_file {
-                self.explain_handle_x = None;
+                self.context_handle_x = None;
                 content.set_right(area.right());
                 if !zen_fullscreen {
                     ui.painter().vline(
@@ -1268,20 +1272,20 @@ impl super::ReviewApp {
             self.paint_center_column(ui, rects.center, scroll, pulse, open_path, cmds)
         };
         let mut node_hover = None;
-        column_ui(ui, rects.right, "col-explain", |ui| {
-            if self.explain_ui.open && reviewing_file {
-                self.pulls.explain(ui, &mut self.explain_ui);
-            } else if self.explain_ui.open {
-                node_hover = events::explain(
+        column_ui(ui, rects.right, "col-context", |ui| {
+            if self.context_ui.open && reviewing_file {
+                self.pulls.show_context(ui, &mut self.context_ui);
+            } else if self.context_ui.open {
+                node_hover = events::show_context(
                     ui,
-                    &mut self.explain_ui,
+                    &mut self.context_ui,
                     self.index_wait.as_ref(),
                     self.session.as_ref(),
                     editor_symbol.as_deref(),
                     cmds,
                 );
             } else if ui.button("›").on_hover_text("Show context").clicked() {
-                self.explain_ui.open = true;
+                self.context_ui.open = true;
             }
         });
         self.occurrence = node_hover
@@ -1348,7 +1352,7 @@ impl super::ReviewApp {
                     cmds,
                     tab_id,
                     occurrence: occurrence.as_deref(),
-                    mark_pane: self.hover.as_ref().and_then(|hover| hover.explain),
+                    mark_pane: self.hover.as_ref().and_then(|hover| hover.context_pane),
                     symbol_marks: &symbol_marks,
                     pin_washes: &pin_washes,
                     pins: &pins,
@@ -1398,8 +1402,10 @@ impl super::ReviewApp {
 
     fn editor_symbol(&self, hit: &super::IdentHit) -> Option<String> {
         let session = self.session.as_ref()?;
-        let pane = hit.explain.unwrap_or(super::explain::ExplainPane::Current);
-        super::explain::call_path_in(&session.explain, pane)?;
+        let pane = hit
+            .context_pane
+            .unwrap_or(super::context::panel::ContextPane::Current);
+        super::context::panel::call_path_in(&session.context, pane)?;
         let index = session.index_for(pane)?;
         let file = session.source_path(pane, &hit.file);
         index.symbol_address(file, hit.line?, hit.column?, &hit.name)
@@ -1422,7 +1428,7 @@ impl super::ReviewApp {
     ) {
         let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
         let zen_fullscreen = self.is_zen_fullscreen();
-        if !self.explain_ui.expanded {
+        if !self.context_ui.expanded {
             if !zen_fullscreen {
                 ui.painter()
                     .vline(rects.left.right(), area.y_range(), stroke);
@@ -1431,19 +1437,19 @@ impl super::ReviewApp {
                 .vline(rects.right.left(), area.y_range(), stroke);
         }
         if !zen_fullscreen
-            && !self.explain_ui.expanded
+            && !self.context_ui.expanded
             && let Some(x) = column_drag(ui, "handle-left", handle_rect(rects.left.right(), area))
         {
             self.sidebar_width = (x - area.left()).clamp(LEFT_MIN, LEFT_MAX);
         }
-        if self.explain_ui.open
-            && !self.explain_ui.expanded
+        if self.context_ui.open
+            && !self.context_ui.expanded
             && let Some(x) =
-                column_drag(ui, "handle-explain", handle_rect(rects.right.left(), area))
+                column_drag(ui, "handle-context", handle_rect(rects.right.left(), area))
         {
             let side = if zen_fullscreen { 0.0 } else { LEFT_MIN };
-            let max_explain = (area.width() - side - CENTER_MIN).max(EXPLAIN_MIN);
-            self.explain_width = clamp_width(area.right() - x, EXPLAIN_MIN, max_explain);
+            let max_context = (area.width() - side - CENTER_MIN).max(CONTEXT_MIN);
+            self.context_width = clamp_width(area.right() - x, CONTEXT_MIN, max_context);
         }
         ui.advance_cursor_after_rect(area);
     }
@@ -1512,7 +1518,7 @@ impl super::ReviewApp {
                 hit,
                 self.session
                     .as_ref()
-                    .and_then(|s| s.index_for(super::explain::ExplainPane::Current)),
+                    .and_then(|s| s.index_for(super::context::panel::ContextPane::Current)),
             )
         {
             if hit.jump || hit.new_tab {
@@ -1528,7 +1534,7 @@ impl super::ReviewApp {
                     from_diff,
                     new_tab: hit.new_tab,
                     role: hit.role,
-                    explain: hit.explain,
+                    context_pane: hit.context_pane,
                 });
             } else if ui.input(|i| i.pointer.primary_clicked()) {
                 cmds.push(Cmd::Focus {
@@ -1537,7 +1543,7 @@ impl super::ReviewApp {
                     line: hit.line,
                     column: hit.column,
                     role: hit.role,
-                    explain: hit.explain,
+                    context_pane: hit.context_pane,
                 });
             }
         }
@@ -1556,7 +1562,7 @@ impl super::ReviewApp {
                 index: self
                     .session
                     .as_ref()
-                    .and_then(|s| s.index_for(super::explain::ExplainPane::Current)),
+                    .and_then(|s| s.index_for(super::context::panel::ContextPane::Current)),
                 phase,
             },
             hover_hit,
@@ -1787,14 +1793,14 @@ impl super::ReviewApp {
         }
         let (scroll, pulse) = self.prepare_frame_jump(ui.ctx());
         let zen_fullscreen = self.is_zen_fullscreen();
-        if !zen_fullscreen && !self.explain_ui.expanded {
+        if !zen_fullscreen && !self.context_ui.expanded {
             egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &mut cmds));
         }
         let ask = self
             .session
             .as_ref()
             .is_some_and(|session| session.trust == crate::analysis::TrustChoice::Ask);
-        if ask && !zen_fullscreen && !self.explain_ui.expanded {
+        if ask && !zen_fullscreen && !self.context_ui.expanded {
             let package = self
                 .session
                 .as_ref()
@@ -1807,7 +1813,7 @@ impl super::ReviewApp {
                 super::trust::TrustBannerEvent::None => {}
             });
         }
-        if !zen_fullscreen && !self.explain_ui.expanded {
+        if !zen_fullscreen && !self.context_ui.expanded {
             self.paint_status_bar(ui, &mut cmds);
         }
         let area = ui.available_rect_before_wrap();
@@ -3472,7 +3478,7 @@ mod global_search_tests {
         let ctx = egui::Context::default();
         let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
         app.side_tab = SideTab::Git;
-        app.explain_ui.expanded = true;
+        app.context_ui.expanded = true;
 
         let ctrl_shift = egui::Modifiers {
             ctrl: true,
@@ -3487,8 +3493,8 @@ mod global_search_tests {
         );
         assert_eq!(app.side_tab, SideTab::Search);
         assert!(
-            !app.explain_ui.expanded,
-            "Ctrl+Shift+F must restore the sidebar if Explain was expanded"
+            !app.context_ui.expanded,
+            "Ctrl+Shift+F must restore the sidebar if Context was expanded"
         );
         assert!(
             !app.search.find.is_open(),

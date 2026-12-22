@@ -1,4 +1,4 @@
-//! References list stories. The rows are the uses Explain draws for one symbol.
+//! References list stories. The rows are the uses Context draws for one symbol.
 
 use super::Story;
 use super::StoryState;

@@ -2,11 +2,11 @@
 
 This is the source of truth for the demo video and the stills. The producer reads each timeline fence. It refuses to record when `timeline.json` does not match those fences. Edit a fence, then run `uv run python -m reviewable_demo --write-timeline` before a video run.
 
-The window is 1920 by 1080, undecorated, at the origin. Click targets in the fences were measured on that window after Syntax only closes the trust banner. The example is a Rust egui file row, the same shape as Reviewable's own row widget: a galley measured into a `rect`, a `response` from `ui.interact`, and a hint chip whose closure rebinds `ui` and `title`. The diff opens on `CentralPanel`, `ui.heading`, `ui.label`, and `ui.button`. The explain column starts at x = 1560.
+The window is 1920 by 1080, undecorated, at the origin. Click targets in the fences were measured on that window after Syntax only closes the trust banner. The example is a Rust egui file row, the same shape as Reviewable's own row widget: a galley measured into a `rect`, a `response` from `ui.interact`, and a hint chip whose closure rebinds `ui` and `title`. The diff opens on `CentralPanel`, `ui.heading`, `ui.label`, and `ui.button`. The Context column starts at x = 1560.
 
 Reviewable is a desktop app. There is no page to open. The producer starts the `reviewable` binary on the example repo it builds under `demo/work/repo`.
 
-The structural Explain panel is in the product. Call path fills it from the Tree-sitter index. It does not call a language model. Ask question, Comment, Wait what, and Custom skill are composer modes under a line selection. The field stores a note on this machine. It does not call a language model. This video does not open the composer. The last scene is a card the producer draws. It is not a control in the app.
+The structural Context panel is in the product. Call path fills it from the Tree-sitter index. It does not call a language model. Ask question, Comment, Wait what, and Custom skill are composer modes under a line selection. The field stores a note on this machine. It does not call a language model. This video does not open the composer. The last scene is a card the producer draws. It is not a control in the app.
 
 The example calls are plain function names in one file: `show` calls `header` and `body`, and `body` calls `row` from two sites. `header` also calls `row`, so `show` and `header` both reach `row`. Syntax only keeps the textual index, and that index draws this path. The video does not start rust-analyzer.
 
@@ -45,7 +45,7 @@ intro: true
 
 The viewer sees the pointer on the function name `row` in `fn row`. The hover toolbar shows the button Call path to here. The producer clicks that button.
 
-Explain then shows the heading How code reaches row, with a box diagram. `show` calls `header` and `body`. `body` calls `row` from two sites. `header` calls `row` as well, so both `show` and `header` reach `row`.
+Context then shows the heading How code reaches row, with a box diagram. `show` calls `header` and `body`. `body` calls `row` from two sites. `header` calls `row` as well, so both `show` and `header` reach `row`.
 
 The feature is call path to here. No keys are pressed. The click target for the name is the center of `row` on that function. The button sits just above that name. The diagram stays up for about a second after the click.
 
@@ -65,11 +65,11 @@ click: 1.1 461 553
 
 ## Scene call-sites
 
-The viewer sees the pointer move onto the edge under `body` in the call diagram, in the explain column on the right. The edge brightens, and so does every path that uses it. The producer clicks the edge. Reviewable jumps to `row(ui, "Files", hint)` inside `body`. The arrow on the `show → body → row` path then jumps to the other site, `row(ui, "Diff", hint)`.
+The viewer sees the pointer move onto the edge under `body` in the call diagram, in the Context column on the right. The edge brightens, and so does every path that uses it. The producer clicks the edge. Reviewable jumps to `row(ui, "Files", hint)` inside `body`. The arrow on the `show → body → row` path then jumps to the other site, `row(ui, "Diff", hint)`.
 
 The pointer then moves to the arrow on a path row. That arrow continues the same call-site cycle. The producer clicks it. Each landing stays highlighted for about two seconds before the next move.
 
-The feature is finding the call sites. No keys are pressed. The edge and the arrow coordinates sit in the explain column, which starts at x = 1560.
+The feature is finding the call sites. No keys are pressed. The edge and the arrow coordinates sit in the Context column, which starts at x = 1560.
 
 Caption: Want the exact line that called this? Click the path and land on that call.
 
@@ -189,7 +189,7 @@ move: 0.4 602 580
 
 ## Scene references
 
-The pointer is already on the parameter `title`. The producer clicks References on the toolbar above that name. Explain replaces the call diagram with the uses of that binding. The column is too narrow to read those lines, so the producer drags its left edge left until each use is a full line. The list is `src/main.rs` only. `header`'s `title` and the closure's `title` are other bindings, so they are not rows. The producer clicks the `ui.label(title)` row. The editor jumps to that use and selects the name. The list stays open. The edge is dragged back before the color scene, so later clicks keep their places. The next scene pins a color on that same binding.
+The pointer is already on the parameter `title`. The producer clicks References on the toolbar above that name. Context replaces the call diagram with the uses of that binding. The column is too narrow to read those lines, so the producer drags its left edge left until each use is a full line. The list is `src/main.rs` only. `header`'s `title` and the closure's `title` are other bindings, so they are not rows. The producer clicks the `ui.label(title)` row. The editor jumps to that use and selects the name. The list stays open. The edge is dragged back before the color scene, so later clicks keep their places. The next scene pins a color on that same binding.
 
 The feature is the references list. No keys are pressed. The still is the widened list after the jump.
 

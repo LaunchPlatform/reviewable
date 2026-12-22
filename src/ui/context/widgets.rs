@@ -1,6 +1,6 @@
 use crate::ui::{
     DiffMode,
-    explain::ExplainEvent,
+    context::panel::ContextEvent,
     kit,
     review::thread::{accent, green, icon_label},
 };
@@ -86,29 +86,34 @@ impl<I: Default, M> Sessions<I, M> {
     pub(in crate::ui) fn header(
         &mut self,
         ui: &mut Ui,
-        expansion: crate::ui::explain::PanelExpansion,
-    ) -> Option<ExplainEvent> {
+        expansion: crate::ui::context::panel::PanelExpansion,
+    ) -> Option<ContextEvent> {
         let mut event = None;
         ui.horizontal(|ui| {
             ui.set_height(31.);
             ui.label(RichText::new("Context").strong().size(16.));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if kit::icon_button(ui, "x", "Hide context").clicked() {
-                    event = Some(ExplainEvent::Hide);
+                    event = Some(ContextEvent::Hide);
                 }
 
-                let (icon, hint) =
-                    if matches!(expansion, crate::ui::explain::PanelExpansion::Expanded) {
-                        ("corners-in", "Restore split view")
-                    } else {
-                        ("corners-out", "Expand context")
-                    };
+                let (icon, hint) = if matches!(
+                    expansion,
+                    crate::ui::context::panel::PanelExpansion::Expanded
+                ) {
+                    ("corners-in", "Restore split view")
+                } else {
+                    ("corners-out", "Expand context")
+                };
                 if kit::icon_button(ui, icon, hint).clicked() {
                     event = Some(
-                        if matches!(expansion, crate::ui::explain::PanelExpansion::Expanded) {
-                            ExplainEvent::Restore
+                        if matches!(
+                            expansion,
+                            crate::ui::context::panel::PanelExpansion::Expanded
+                        ) {
+                            ContextEvent::Restore
                         } else {
-                            ExplainEvent::Expand
+                            ContextEvent::Expand
                         },
                     );
                 }

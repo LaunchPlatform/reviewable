@@ -1,6 +1,7 @@
 //! Local conversations shared by the Context panel and document hosts.
 mod history;
 pub(super) mod motion;
+pub(super) mod panel;
 mod surface;
 pub(super) mod widgets;
 use super::worker::Worker;
@@ -397,11 +398,11 @@ impl super::ReviewApp {
     pub(super) fn finish_context(&mut self, ctx: &Context) {
         let (open, jump) = with(ctx, |s| (std::mem::take(&mut s.open), s.jump.take()));
         if open {
-            self.explain_ui.open = true;
+            self.context_ui.open = true;
             ctx.request_repaint();
         }
         if let Some(location) = jump {
-            self.explain_ui.expanded = false;
+            self.context_ui.expanded = false;
             let mut dest = location.destination();
             if let Some(view) = with(ctx, |s| {
                 s.document

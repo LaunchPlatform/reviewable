@@ -162,7 +162,7 @@ fn a_dismissed_location_can_be_visited_without_reviving_it_or_crossing_revisions
                 |ui| {
                     super::header(
                         ui,
-                        crate::ui::explain::PanelExpansion::Normal,
+                        crate::ui::context::panel::PanelExpansion::Normal,
                         None,
                         &mut vec![],
                     );
@@ -340,7 +340,7 @@ fn permanent_tab_icons_remain_visible_in_a_narrow_context_panel() {
             ui.set_width(width);
             super::header(
                 ui,
-                crate::ui::explain::PanelExpansion::Normal,
+                crate::ui::context::panel::PanelExpansion::Normal,
                 None,
                 &mut Vec::new(),
             );

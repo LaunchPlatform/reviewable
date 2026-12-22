@@ -162,10 +162,10 @@ impl crate::ui::ReviewApp {
         if let Some(pos) = input.pos {
             let near_left =
                 self.left_handle_x.is_finite() && (pos.x - self.left_handle_x).abs() <= 4.0;
-            let near_explain = self
-                .explain_handle_x
+            let near_context = self
+                .context_handle_x
                 .is_some_and(|handle| (pos.x - handle).abs() <= 4.0);
-            self.code.frame.suppress_press |= near_left || near_explain;
+            self.code.frame.suppress_press |= near_left || near_context;
         }
     }
 

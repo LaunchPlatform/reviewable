@@ -88,9 +88,9 @@ fn response(ui: &mut Ui, m: &Message, cancel: &mut Option<u64>) {
 }
 pub(in crate::ui) fn header(
     ui: &mut Ui,
-    expanded: crate::ui::explain::PanelExpansion,
+    expanded: crate::ui::context::panel::PanelExpansion,
     request: Option<Tab>,
-    events: &mut Vec<crate::ui::explain::ExplainEvent>,
+    events: &mut Vec<crate::ui::context::panel::ContextEvent>,
 ) -> Tab {
     with(&ui.ctx().clone(), |s| {
         let sessions = &mut s.book.sessions;

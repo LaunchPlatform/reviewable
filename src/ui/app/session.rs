@@ -10,7 +10,7 @@ use crate::ui::IndexWait;
 use crate::ui::Session;
 use crate::ui::commits::CommitClick;
 use crate::ui::commits::CommitSelection;
-use crate::ui::explain::ExplainPane;
+use crate::ui::context::panel::ContextPane;
 
 /// Initial number of commits loaded for a branch in the Git sidebar tab.
 const INITIAL_COMMITS_LIMIT: usize = 200;
@@ -973,7 +973,7 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         swift_package,
         swift_build_description,
         center,
-        explain: crate::ui::explain::ExplainPanes::default(),
+        context: crate::ui::context::panel::ContextPanes::default(),
         highlights: None,
         scope_cache: None,
         highlight_line: None,
@@ -1609,7 +1609,7 @@ impl crate::ui::ReviewApp {
             session.syntax_index = None;
             session.index_ready = false;
             session.before_index = None;
-            session.explain = crate::ui::explain::ExplainPanes::default();
+            session.context = crate::ui::context::panel::ContextPanes::default();
             self.hover = None;
             self.occurrence = None;
             self.edge_cursor = None;
@@ -1778,12 +1778,12 @@ impl crate::ui::ReviewApp {
         line: Option<u32>,
         column: Option<u32>,
         role: NameRole,
-        pane: Option<ExplainPane>,
+        pane: Option<ContextPane>,
     ) -> CursorInfo {
         let Some(session) = &self.session else {
             return empty_cursor(name, file, IndexStatus::Ready);
         };
-        let pane = pane.unwrap_or(ExplainPane::Current);
+        let pane = pane.unwrap_or(ContextPane::Current);
         let Some(index) = session.index_for(pane) else {
             return empty_cursor(name, file, IndexStatus::Pending);
         };
@@ -1796,12 +1796,12 @@ impl crate::ui::ReviewApp {
         name: &str,
         path: &str,
         line: u32,
-        pane: Option<ExplainPane>,
+        pane: Option<ContextPane>,
     ) -> CursorInfo {
         let Some(session) = &self.session else {
             return empty_cursor(name, path, IndexStatus::Ready);
         };
-        let side = pane.unwrap_or(ExplainPane::Current);
+        let side = pane.unwrap_or(ContextPane::Current);
         let Some(index) = session.index_for(side) else {
             return empty_cursor(name, path, IndexStatus::Pending);
         };

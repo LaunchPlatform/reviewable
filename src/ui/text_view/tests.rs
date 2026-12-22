@@ -61,7 +61,7 @@ fn value_hit(
         },
         column: None,
         role: crate::symbols::NameRole::Value,
-        explain: None,
+        context_pane: None,
     }
 }
 
@@ -125,7 +125,7 @@ fn pointer_path_across_the_gap_keeps_the_toolbar() {
         },
         column: None,
         role: crate::symbols::NameRole::Value,
-        explain: None,
+        context_pane: None,
     });
     let switched = step_hover(
         opened,
@@ -180,7 +180,7 @@ fn a_scroll_frame_keeps_the_toolbar_until_the_pane_settles() {
         },
         column: None,
         role: crate::symbols::NameRole::Value,
-        explain: None,
+        context_pane: None,
     });
     let kept = super::hover::finish_hover(
         super::hover::settle_hover(
@@ -1029,7 +1029,7 @@ fn open_file_app() -> crate::ui::ReviewApp {
             lines,
             crate::ui::FileExtent::Full,
         ),
-        explain: crate::ui::explain::ExplainPanes::default(),
+        context: crate::ui::context::panel::ContextPanes::default(),
         highlights: None,
         scope_cache: None,
         highlight_line: None,
@@ -1433,7 +1433,7 @@ fn wheel_delta(toolbar: WheelToolbar, pointer_target: WheelPointer) -> f32 {
             },
             column: None,
             role: crate::symbols::NameRole::Value,
-            explain: None,
+            context_pane: None,
         });
         Some(painted)
     } else {
@@ -1826,7 +1826,7 @@ fn open(load: DeferredNavLoad) {
 const DOC_COMMENT_TEST_SOURCE: &str = "\
 /// Pane a diff click should fill. `split` is the side-by-side code view.
 /// `side` 0 is the left pane. A context line updates the current commit only.
-pub(super) fn explain_pane_for_span(split: bool, side: u8) -> u8 {
+pub(super) fn context_pane_for_span(split: bool, side: u8) -> u8 {
     if split {
         return side;
     }
@@ -1895,7 +1895,7 @@ fn doc_comment_mention_marks_that_parameter_and_not_another_split() {
     let index = crate::symbols::index_repo(&dir);
     let at = |line: &str, name: &str| marks_at_source_line(&index, source, line, name);
     let doc = "/// Pane a diff click should fill. `split` is the side-by-side code view.";
-    let signature = "pub(super) fn explain_pane_for_span(split: bool, side: u8) -> u8 {";
+    let signature = "pub(super) fn context_pane_for_span(split: bool, side: u8) -> u8 {";
     let use_split = "    if split {";
     let kept = "    let kept = split;";
     let string_line = "    let _ = \"split\";";

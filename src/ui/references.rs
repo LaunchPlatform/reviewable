@@ -1,4 +1,4 @@
-//! Uses of one symbol, listed in Explain.
+//! Uses of one symbol, listed in Context.
 //!
 //! Files are a tree. The uses sit under the file. A read or a write is an
 //! icon, and the source line is drawn in that file's syntax colors. Opening
@@ -9,7 +9,7 @@ use crate::symbols::ReferenceAccess;
 use crate::symbols::ReferenceList;
 use crate::symbols::ReferenceLookup;
 use crate::symbols::ReferenceSite;
-use crate::ui::explain::ExplainPane;
+use crate::ui::context::panel::ContextPane;
 use crate::ui::tabs::JumpSource;
 use crate::ui::tabs::TabTarget;
 
@@ -382,7 +382,7 @@ fn access_mark(ui: &mut egui::Ui, access: ReferenceAccess) {
 }
 
 impl super::ReviewApp {
-    /// Fill the explain pane for this name. The editor stays where it is.
+    /// Fill the context pane for this name. The editor stays where it is.
     pub(super) fn store_references(
         &mut self,
         name: &str,
@@ -390,9 +390,9 @@ impl super::ReviewApp {
         line: Option<u32>,
         column: Option<u32>,
         role: crate::symbols::NameRole,
-        explain: Option<super::explain::ExplainPane>,
+        context_pane: Option<super::context::panel::ContextPane>,
     ) {
-        let pane = explain.unwrap_or(ExplainPane::Current);
+        let pane = context_pane.unwrap_or(ContextPane::Current);
         let outcome = self.session.as_ref().map(|session| {
             let Some(index) = session.index_for(pane) else {
                 return Err(
@@ -419,9 +419,9 @@ impl super::ReviewApp {
         match outcome {
             Some(Ok(list)) => {
                 if let Some(session) = &mut self.session {
-                    super::explain::place_references(&mut session.explain, pane, list);
+                    super::context::panel::place_references(&mut session.context, pane, list);
                 }
-                self.explain_ui.open = true;
+                self.context_ui.open = true;
                 self.error = None;
             }
             Some(Err(message)) => self.error = Some(message),
@@ -437,12 +437,12 @@ impl super::ReviewApp {
         name: &str,
         start: usize,
         end: usize,
-        pane: ExplainPane,
+        pane: ContextPane,
     ) {
         let Some(session) = self.session.as_ref() else {
             return;
         };
-        let site = super::explain::refs_in(&session.explain, pane)
+        let site = super::context::panel::refs_in(&session.context, pane)
             .filter(|list| list.name == name)
             .and_then(|list| {
                 list.sites.iter().find(|site| {
@@ -468,7 +468,7 @@ impl super::ReviewApp {
 
 pub(super) fn reference_target(
     session: &super::Session,
-    pane: ExplainPane,
+    pane: ContextPane,
     path: &str,
     line: u32,
     span: (usize, usize),
@@ -489,14 +489,14 @@ pub(super) fn reference_target(
 /// A caret at column zero, guarded by the same source check as a token.
 pub(super) fn line_target(
     session: &super::Session,
-    pane: ExplainPane,
+    pane: ContextPane,
     path: &str,
 ) -> Option<crate::shell::ReferenceTarget> {
     let source = match session.center {
         super::Center::Diff { .. } => {
             let oid = match pane {
-                ExplainPane::Before => session.before_oid()?,
-                ExplainPane::Current => &session.review_oid,
+                ContextPane::Before => session.before_oid()?,
+                ContextPane::Current => &session.review_oid,
             };
             crate::shell::ReferenceSource::Commit(oid.to_owned())
         }
@@ -589,14 +589,14 @@ fn target() {}
             line: Some(field.start_line),
             column: Some(column),
             role: crate::symbols::NameRole::Field,
-            explain: None,
+            context_pane: None,
         });
         assert_eq!(app.tabs.active().view.path, view.path);
         assert_eq!(app.tabs.active().view.line, view.line);
         assert_eq!(app.tabs.active().view.name, view.name);
         assert_eq!(app.tabs.earlier().len(), earlier);
         let (path, line, name, start, end, saw_read) = {
-            let panes = &app.session.as_ref().unwrap().explain;
+            let panes = &app.session.as_ref().unwrap().context;
             let list = panes.current_refs.as_ref().expect("references");
             let site = &list.sites[0];
             (
@@ -611,11 +611,11 @@ fn target() {}
             )
         };
         assert!(saw_read);
-        assert!(app.session.as_ref().unwrap().explain.current_path.is_none());
+        assert!(app.session.as_ref().unwrap().context.current_path.is_none());
         assert!(app.error.is_none());
 
         app.apply(super::super::Cmd::OpenReference {
-            pane: super::ExplainPane::Current,
+            pane: super::ContextPane::Current,
             path: path.clone(),
             line,
             name: name.clone(),
@@ -633,9 +633,9 @@ fn target() {}
             line: Some(3),
             column: None,
             role: crate::symbols::NameRole::Value,
-            explain: None,
+            context_pane: None,
         });
-        let panes = &app.session.as_ref().unwrap().explain;
+        let panes = &app.session.as_ref().unwrap().context;
         assert!(panes.current_refs.is_some());
         assert!(panes.current_path.is_some());
     }

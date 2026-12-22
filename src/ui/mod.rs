@@ -15,7 +15,6 @@ mod command_panel;
 mod commit_graph;
 mod commits;
 mod drop_overlay;
-mod explain;
 mod file_icons;
 pub mod find;
 #[cfg(any(test, feature = "storybook"))]
@@ -70,7 +69,7 @@ pub struct ReviewApp {
     pulls: pulls::State,
     side_tab: SideTab,
     diff_mode: DiffMode,
-    explain_ui: explain::ExplainUiState,
+    context_ui: context::panel::ContextUiState,
     path_edit_id: Option<egui::Id>,
     jump: Option<JumpMotion>,
     picker: Option<PickerState>,
@@ -103,14 +102,14 @@ pub struct ReviewApp {
     zen_map_frames: u32,
     sidebar_width: f32,
     git_split_ratio: f32,
-    explain_width: f32,
+    context_width: f32,
     split_ratio: f32,
     /// Instant scroll kept until the painted rows match `diff_mode`.
     deferred_layout_scroll: Option<ScrollRequest>,
     split_path: String,
 
     left_handle_x: f32,
-    explain_handle_x: Option<f32>,
+    context_handle_x: Option<f32>,
     /// Character columns of a call expression the next jump should select.
     jump_span: Option<(usize, usize)>,
     /// Edge cycle for the current-commit graph.
@@ -982,7 +981,7 @@ struct Session {
     swift_package: trust::SwiftPackage,
     swift_build_description: trust::SwiftBuildDescription,
     center: Center,
-    explain: explain::ExplainPanes,
+    context: context::panel::ContextPanes,
     highlights: Option<FileHighlights>,
     scope_cache: Option<ScopeCache>,
     highlight_line: Option<u32>,
@@ -1224,7 +1223,7 @@ struct Hover {
     column: Option<u32>,
     role: NameRole,
     /// Diff side this toolbar belongs to. Absent on a plain file.
-    explain: Option<explain::ExplainPane>,
+    context_pane: Option<context::panel::ContextPane>,
 }
 
 struct IdentHit {
@@ -1243,7 +1242,7 @@ struct IdentHit {
     new_tab: bool,
     role: NameRole,
     /// Diff side this pointer belongs to. Absent on a plain file.
-    explain: Option<explain::ExplainPane>,
+    context_pane: Option<context::panel::ContextPane>,
     /// Text of a removed diff line. The review index does not contain this revision.
     removed_line: Option<String>,
 }
@@ -1301,7 +1300,7 @@ struct MenuIdent {
     line: Option<u32>,
     column: Option<u32>,
     role: NameRole,
-    explain: Option<explain::ExplainPane>,
+    context_pane: Option<context::panel::ContextPane>,
     /// The removed diff line, when the name sits on one.
     removed_line: Option<String>,
 }
@@ -1313,7 +1312,7 @@ enum MenuPick {
         line: Option<u32>,
         column: Option<u32>,
         role: NameRole,
-        explain: Option<explain::ExplainPane>,
+        context_pane: Option<context::panel::ContextPane>,
     },
     References {
         name: String,
@@ -1321,7 +1320,7 @@ enum MenuPick {
         line: Option<u32>,
         column: Option<u32>,
         role: NameRole,
-        explain: Option<explain::ExplainPane>,
+        context_pane: Option<context::panel::ContextPane>,
     },
     Open {
         name: String,
@@ -1330,7 +1329,7 @@ enum MenuPick {
         column: Option<u32>,
         new_tab: bool,
         role: NameRole,
-        explain: Option<explain::ExplainPane>,
+        context_pane: Option<context::panel::ContextPane>,
     },
     /// Keep every use of this symbol marked after the pointer leaves.
     Pin {
@@ -1354,7 +1353,7 @@ struct SymbolPin {
 
 /// Uses of one pinned symbol in the file that is open.
 struct PinWash {
-    pane: explain::ExplainPane,
+    pane: context::panel::ContextPane,
     color: PinColor,
     marks: Vec<crate::symbols::SymbolMark>,
 }
@@ -1474,7 +1473,7 @@ struct CodeState {
     geoms: Vec<RowGeom>,
     visible_tokens: usize,
     deletion_marks: Vec<DeletionGeom>,
-    /// Code pane this frame. Nav and explain sit outside it. A floating
+    /// Code pane this frame. Nav and context sit outside it. A floating
     /// scrollbar is inside it but claims the pointer itself. Hover hides when
     /// its line leaves this rect.
     viewport: Option<egui::Rect>,
@@ -1652,7 +1651,7 @@ enum Cmd {
         column: Option<u32>,
         role: NameRole,
         /// Diff side. Absent on a plain file, which updates the current pane.
-        explain: Option<explain::ExplainPane>,
+        context_pane: Option<context::panel::ContextPane>,
     },
     Goto {
         name: String,
@@ -1662,7 +1661,7 @@ enum Cmd {
         from_diff: bool,
         new_tab: bool,
         role: NameRole,
-        explain: Option<explain::ExplainPane>,
+        context_pane: Option<context::panel::ContextPane>,
     },
     CallPath {
         name: String,
@@ -1671,7 +1670,7 @@ enum Cmd {
         column: Option<u32>,
         role: NameRole,
         /// Diff side. Absent on a plain file, which fills the current pane.
-        explain: Option<explain::ExplainPane>,
+        context_pane: Option<context::panel::ContextPane>,
     },
     /// List uses of this name. Does not move the editor.
     References {
@@ -1680,11 +1679,11 @@ enum Cmd {
         line: Option<u32>,
         column: Option<u32>,
         role: NameRole,
-        explain: Option<explain::ExplainPane>,
+        context_pane: Option<context::panel::ContextPane>,
     },
     /// Jump to one use and select the name. `start` and `end` are char columns.
     OpenReference {
-        pane: explain::ExplainPane,
+        pane: context::panel::ContextPane,
         path: String,
         line: u32,
         name: String,
@@ -1698,7 +1697,7 @@ enum Cmd {
         address: String,
         /// Pane the link was drawn in. Expanded mode closes and this pane
         /// receives the target.
-        pane: explain::ExplainPane,
+        pane: context::panel::ContextPane,
     },
     Picker(PickerAction),
     ToggleAbout,
@@ -1709,7 +1708,7 @@ enum Cmd {
     CycleEdge {
         from: String,
         to: String,
-        pane: explain::ExplainPane,
+        pane: context::panel::ContextPane,
     },
     Change {
         path: String,
