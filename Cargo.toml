@@ -101,6 +101,7 @@ name = "storybook"
 required-features = ["storybook"]
 
 [dependencies]
+unicode-segmentation = "1.13"
 oauth2 = { version = "5", default-features = false }
 aws-runtime = { version = "1.12", optional = true }
 aws-config = { version = "1.15", optional = true, default-features = false, features = ["default-https-client", "rt-tokio", "sso"] }

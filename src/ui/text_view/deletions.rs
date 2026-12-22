@@ -424,6 +424,12 @@ fn paint_handle(
 
 const HANDLE_WIDTH: i8 = 16;
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct DeletedHighlights<'a> {
+    pub(super) old_side: Option<&'a Highlighted>,
+    pub(super) edits: Option<&'a crate::diff::Intraline>,
+}
+
 /// The floating frame of deleted lines. Its id is salted from `ui`, the diff that owns the mark.
 pub(super) fn show_deletion_frame(
     ui: &egui::Ui,
@@ -431,7 +437,7 @@ pub(super) fn show_deletion_frame(
     mark: &DeletionMark,
     tab_id: u64,
     file: &str,
-    old_side: Option<&Highlighted>,
+    highlights: DeletedHighlights<'_>,
     code: &mut super::CodeState,
 ) -> (egui::Rect, Option<IdentHit>) {
     let ctx = ui.ctx();
@@ -479,7 +485,7 @@ pub(super) fn show_deletion_frame(
                         let mut rows = DeletedRows {
                             metrics: &metrics,
                             visible: Vec::new(),
-                            old_side,
+                            old_side: highlights.old_side,
                             color: paint.frame_text,
                             inset,
                         };
@@ -496,7 +502,7 @@ pub(super) fn show_deletion_frame(
                             }
                         }
                         rows.select(ui, &mut code.deletion_selection);
-                        rows.paint(ui, mark, code.deletion_selection);
+                        rows.paint(ui, mark, code.deletion_selection, highlights.edits);
                     });
             });
             paint_handle(ui, id.with(Grip::Move), popup.response.rect, &paint, active);
@@ -593,7 +599,8 @@ impl DeletedRows<'_> {
             nav_line: None,
             tokens: super::line_tokens(self.old_side, line.old_no),
         };
-        let galley = ui.painter().layout_job(super::row::code_job(
+        let galley = ui.painter().layout_job(super::row::line_job(
+            span.kind,
             span.text,
             span.tokens,
             color,
@@ -663,8 +670,25 @@ impl DeletedRows<'_> {
         }
     }
 
-    fn paint(&self, ui: &egui::Ui, mark: &DeletionMark, selection: Option<CodeSelection>) {
+    fn paint(
+        &self,
+        ui: &egui::Ui,
+        mark: &DeletionMark,
+        selection: Option<CodeSelection>,
+        edits: Option<&crate::diff::Intraline>,
+    ) {
         for geom in &self.visible {
+            if let (Some(edits), Some(no)) = (edits, geom.line_no) {
+                super::row::paint_edits(
+                    ui.painter(),
+                    &geom.galley,
+                    geom.origin,
+                    edits,
+                    LineKind::Removed,
+                    no,
+                    crate::ui::appearance::Shade::current(ui),
+                );
+            }
             selection::paint_text_selection(
                 ui.painter(),
                 &selection::SelPaint {

@@ -2244,6 +2244,7 @@ fn paint_marked_row(
     let mut open_deletion = None;
     let mut deletion_popup = None;
     let mut env = super::PaintEnv {
+        edits: None,
         code: &mut code,
         pointer: super::pointer::pointer_frame(ui.ctx()),
         line: None,
@@ -2743,6 +2744,7 @@ fn with_paint_env(ui: &mut egui::Ui, paint: impl FnOnce(&mut egui::Ui, &mut supe
     let mut open_deletion = None;
     let mut deletion_popup = None;
     let mut env = super::PaintEnv {
+        edits: None,
         code: &mut code,
         pointer: super::pointer::pointer_frame(ui.ctx()),
         line: None,
@@ -3336,6 +3338,11 @@ fn wrapped_galley_row_count_matches_the_column_count() {
         );
         let rects = super::wrap::visual_char_rects(&galley, 18, 22);
         assert_eq!(rects.len(), 2, "a span across the break is two fragments");
+        assert_eq!(rects[0].right(), galley.rows[0].rect().right());
+        assert!(
+            (rects[1].width() - 2.0 * glyph).abs() < 1.0,
+            "only two glyphs continue"
+        );
         assert!(
             rects[1].left() < glyph,
             "the continuation starts at the left, at {}",
@@ -3976,7 +3983,7 @@ fn deletion_frame_keeps_a_narrow_gutter_aligned_and_skips_offscreen_lines() {
                     &mark,
                     0,
                     "lib.rs",
-                    None,
+                    super::deletions::DeletedHighlights::default(),
                     &mut super::CodeState::default(),
                 );
             },
@@ -4570,5 +4577,65 @@ fn narrow_diff_toolbar_keeps_the_filename_and_actions_on_one_row() {
     output.textures_delta.clear();
     for label in ["cache.rs", "M", "Unified", "Split"] {
         assert!(output.shapes.iter().any(|item| matches!(&item.shape, egui::Shape::Text(t) if t.galley.text() == label && t.pos.x + t.galley.size().x <= 365.)), "missing or clipped {label}");
+    }
+}
+
+#[test]
+fn intraline_fills_stand_out_without_obscuring_syntax() {
+    use crate::diff::LineKind;
+    use crate::highlight::{TokenKind, TokenSpan};
+    use crate::ui::appearance::Shade;
+
+    fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+        let luminance = |color| {
+            let c = egui::Rgba::from(color);
+            0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() + 0.05
+        };
+        let (a, b) = (luminance(a), luminance(b));
+        a.max(b) / a.min(b)
+    }
+
+    for shade in [Shade::Dark, Shade::Light] {
+        for kind in [LineKind::Added, LineKind::Removed] {
+            let (row, fallback) = super::row::line_colors(Some(kind), shade);
+            let fill = super::row::edit_color(kind, shade);
+            let separation = contrast(row, fill);
+            assert!(
+                separation >= 1.5,
+                "{shade:?} {kind:?} span blends into row at {separation:.2}:1"
+            );
+            assert!(contrast(fallback, fill) >= 4.5);
+            for token in [
+                TokenKind::Keyword,
+                TokenKind::Function,
+                TokenKind::Type,
+                TokenKind::String,
+                TokenKind::Number,
+                TokenKind::Constant,
+                TokenKind::Comment,
+                TokenKind::Property,
+                TokenKind::Punct,
+                TokenKind::Variable,
+            ] {
+                let job = super::row::line_job(
+                    Some(kind),
+                    "x",
+                    &[TokenSpan {
+                        start: 0,
+                        end: 1,
+                        kind: token,
+                    }],
+                    fallback,
+                    super::wrap::CodeWrap::Scroll,
+                    &egui::FontId::monospace(14.),
+                    shade,
+                );
+                let ratio = contrast(job.sections[0].format.color, fill);
+                assert!(
+                    ratio >= 4.5,
+                    "{shade:?} {kind:?} {token:?} contrast {ratio:.2}:1"
+                );
+            }
+        }
     }
 }

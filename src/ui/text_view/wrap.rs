@@ -429,7 +429,10 @@ pub(super) fn visual_char_rects(galley: &egui::Galley, from: usize, to: usize) -
         let lo = from.max(row_start);
         let hi = to.min(row_end);
         if lo < hi {
-            rects.push(span_on_row(galley, placed.rect(), lo, hi));
+            // Row-local offsets avoid rescanning the whole galley for every
+            // fragment and keep both ends on this side of a soft break.
+            let x = |col: usize| placed.pos.x + placed.x_offset((col - row_start).into());
+            rects.push(span_on_row(placed.rect(), x(lo), x(hi)));
         }
         cursor = row_end;
         if cursor >= to {
@@ -439,24 +442,7 @@ pub(super) fn visual_char_rects(galley: &egui::Galley, from: usize, to: usize) -
     rects
 }
 
-fn span_on_row(galley: &egui::Galley, row_rect: egui::Rect, lo: usize, hi: usize) -> egui::Rect {
-    // The index at a soft break is the end of one row and the start of the next.
-    // The inclusive start belongs on this row. The exclusive end stays on it.
-    let start = galley.pos_from_cursor(egui::text::CCursor {
-        index: lo.into(),
-        prefer_next_row: true,
-    });
-    let end = galley.pos_from_cursor(egui::text::CCursor {
-        index: hi.into(),
-        prefer_next_row: false,
-    });
-    let mut x0 = start.min.x;
-    let wrapped_away = (end.min.y - start.min.y).abs() > 0.5;
-    let mut x1 = if wrapped_away {
-        row_rect.right()
-    } else {
-        end.min.x
-    };
+fn span_on_row(row_rect: egui::Rect, mut x0: f32, mut x1: f32) -> egui::Rect {
     if x1 < x0 {
         std::mem::swap(&mut x0, &mut x1);
     }

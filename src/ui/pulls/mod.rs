@@ -1895,6 +1895,10 @@ impl State {
     }
 
     pub(super) fn sample() -> Self {
+        Self::sample_with_patch("@@ -1,2 +1,3 @@\n-old\n+new\n context\n+next")
+    }
+
+    pub(super) fn sample_with_patch(patch: &str) -> Self {
         let mut changes = Changes::default();
         for path in ["src/nav.rs", "src/diff.rs"] {
             changes.files.push(ChangedFile {
@@ -1907,7 +1911,7 @@ impl State {
                     removed: 1,
                 },
             });
-            changes.add_patch("@@ -1,2 +1,3 @@\n-old\n+new\n context\n+next");
+            changes.add_patch(patch);
         }
         Self {
             repo: "acme/reviewable".into(),

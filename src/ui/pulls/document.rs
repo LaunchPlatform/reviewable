@@ -332,7 +332,7 @@ pub(super) fn document(
     .map_err(|e| Failure::Message(e.to_string()))?
     .unwrap_or_else(|| {
         let mut diff = crate::diff::parse_unified("");
-        diff.note = Some("Binary, oversized or unavailable Git object.".into());
+        diff.note = Some("Binary, oversized or unavailable Git object.");
         diff
     });
     Ok((

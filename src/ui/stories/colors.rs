@@ -59,8 +59,13 @@ impl StoryState for Colors {
                 "Diff",
                 &[
                     ("Added row", add),
+                    ("Added span", text_view::edit_color(LineKind::Added, shade)),
                     ("Added text", added),
                     ("Deleted row", del),
+                    (
+                        "Deleted span",
+                        text_view::edit_color(LineKind::Removed, shade),
+                    ),
                     ("Deleted text", deleted),
                     ("Hunk", hunk),
                     ("Hunk text", header),
@@ -82,6 +87,11 @@ impl StoryState for Colors {
                 ui,
                 "Syntax",
                 &tokens.map(|(label, kind)| (label, text_view::token_color(kind, shade))),
+            );
+            group(
+                ui,
+                "Syntax on changed lines",
+                &tokens.map(|(label, kind)| (label, text_view::diff_token_color(kind, shade))),
             );
         });
     }

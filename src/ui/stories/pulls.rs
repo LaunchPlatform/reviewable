@@ -163,7 +163,9 @@ fn review_status(tab: Tab, reviewers: &[(&str, &str)]) -> Box<dyn StoryState> {
 }
 
 fn changed_file_fixture() -> Box<dyn StoryState> {
-    let mut state = State::sample();
+    let mut state = State::sample_with_patch(
+        "@@ -1,2 +1,3 @@\n-let jump = navigate(current, Direction::Back, 1);\n+let jump = navigate(current, Direction::Forward, 3);\n render(jump);\n+focus_editor();",
+    );
     state.handle(
         Event::File(0),
         &egui::Context::default(),

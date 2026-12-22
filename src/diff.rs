@@ -3,6 +3,9 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+mod intraline;
+pub(crate) use intraline::Intraline;
+
 const CANCEL_STRIDE: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -264,11 +267,12 @@ pub(crate) struct RevisionText {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParsedDiff {
+    pub(crate) intraline: std::sync::Arc<Intraline>,
     pub(crate) sources: Option<RevisionText>,
     pub(crate) lines: Vec<DiffLine>,
     pub(crate) rows: Vec<SplitRow>,
     pub(crate) binary: bool,
-    pub(crate) note: Option<String>,
+    pub(crate) note: Option<&'static str>,
 }
 
 /// Sentence shown when the center has nothing to draw. `None` when text lines exist.
@@ -277,8 +281,8 @@ pub(crate) fn empty_diff_message(parsed: &ParsedDiff) -> Option<String> {
         Some(
             parsed
                 .note
-                .clone()
-                .unwrap_or_else(|| "No text changes in this file.".to_owned()),
+                .unwrap_or("No text changes in this file.")
+                .to_owned(),
         )
     } else {
         None
@@ -297,13 +301,24 @@ fn git_binary_marker(line: &str) -> bool {
 
 /// Parse `git diff` unified output. Non-hunk headers are ignored.
 pub(crate) fn parse_unified(diff: &str) -> ParsedDiff {
+    parse_unified_cancellable(diff, &AtomicBool::new(false))
+}
+
+pub(crate) fn parse_unified_cancellable(diff: &str, cancel: &AtomicBool) -> ParsedDiff {
+    let mut parsed = parse_rows(diff);
+    parsed.intraline = Intraline::new(&parsed.rows, cancel).into();
+    parsed
+}
+
+/// Review range indexing needs only source coordinates, without text comparisons.
+pub(crate) fn parse_rows(diff: &str) -> ParsedDiff {
     let binary = diff.lines().any(git_binary_marker);
     let truncated = diff.contains("[diff truncated]");
     let mut note = None;
     if binary {
-        note = Some("Binary file. No text diff.".to_owned());
+        note = Some("Binary file. No text diff.");
     } else if truncated {
-        note = Some("This diff was shortened.".to_owned());
+        note = Some("This diff was shortened.");
     }
 
     let mut lines = Vec::new();
@@ -391,6 +406,7 @@ pub(crate) fn parse_unified(diff: &str) -> ParsedDiff {
     flush(&mut pending_del, &mut pending_add, &mut rows);
 
     ParsedDiff {
+        intraline: std::sync::Arc::default(),
         sources: None,
         lines,
         rows,

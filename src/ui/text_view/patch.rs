@@ -2410,3 +2410,53 @@ fn menu_select_all_tracks_the_zen_review_pane_without_a_pointer_click() {
     assert_eq!(selection.side, 1);
     assert_eq!(selection.head.col, 5);
 }
+
+#[test]
+fn intraline_washes_cover_only_replaced_columns_in_both_layouts() {
+    use crate::diff::LineKind;
+    use crate::ui::appearance::Shade;
+    let parsed = crate::diff::parse_unified("@@ -42 +57 @@\n-π = old;\n+π = new;");
+    let center = Center::diff("lib.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
+    for split in [false, true] {
+        let ctx = egui::Context::default();
+        let mut viewer = PatchState {
+            split,
+            document: Some(center.id()),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            viewer.show(ui, &center, Some(0), None, ("abc", "def"), &|_| None);
+        });
+        for (line, kind) in [(42, LineKind::Removed), (57, LineKind::Added)] {
+            let fill = super::row::edit_color(kind, Shade::Dark);
+            let washes: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(r) if r.fill == fill => Some(r.rect),
+                    _ => None,
+                })
+                .collect();
+            if !split && line == 42 {
+                assert!(washes.is_empty(), "the deletion is collapsed");
+                continue;
+            }
+            let row = viewer
+                .code
+                .geoms
+                .iter()
+                .find(|g| g.line_no == Some(line))
+                .unwrap();
+            let x = |col| {
+                row.origin.x
+                    + row
+                        .galley
+                        .pos_from_cursor(egui::text::CCursor::new(col))
+                        .left()
+            };
+            assert_eq!(washes.len(), 1, "{kind:?}, split={split}");
+            assert_eq!((washes[0].left(), washes[0].right()), (x(4), x(7)));
+        }
+        output.drop_without_applying_deltas();
+    }
+}

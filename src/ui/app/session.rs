@@ -355,7 +355,10 @@ where
             return Ok(None);
         }
         report("Parsing diff…", 0.85);
-        (crate::diff::parse_unified(&loaded.text), loaded.used_binary)
+        (
+            crate::diff::parse_unified_cancellable(&loaded.text, cancel),
+            loaded.used_binary,
+        )
     };
     if is_cancelled(cancel) {
         return Ok(None);
@@ -765,7 +768,7 @@ fn load_initial_diff(
     )
     .map(|loaded| crate::ui::InitialDiff {
         path: first.path.clone(),
-        parsed: crate::diff::parse_unified(&loaded.text),
+        parsed: crate::diff::parse_unified_cancellable(&loaded.text, cancel),
         fallback: loaded.used_binary,
     })
     .map_err(|err| err.to_string())
