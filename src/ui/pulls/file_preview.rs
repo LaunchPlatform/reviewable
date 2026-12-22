@@ -146,6 +146,7 @@ pub(in crate::ui) struct Preview {
     ready: Option<Markdown>,
     images: Images,
     action: Option<Action>,
+    layout: super::markdown::Layout,
     selection: super::markdown::menu::Selection,
 }
 
@@ -325,7 +326,7 @@ impl Preview {
                         if doc.sources.len() > MAX_IMAGES {
                             ui.weak("Only the first 12 images are eligible to load.");
                         }
-                        doc.show_preview(ui, &self.images, size, &self.selection);
+                        doc.show_preview(ui, &self.images, size, &self.selection, &mut self.layout);
                         ui.add_space(24.);
                     });
                 });
@@ -367,6 +368,49 @@ fn warning(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warm_preview_only_lays_out_visible_text() {
+        use std::fmt::Write as _;
+        let mut source = String::from("First paragraph\n\n");
+        for i in 0..500 {
+            writeln!(source, "Paragraph **{i}** with some text to wrap.\n").unwrap();
+        }
+        source.push_str("| Key | Value |\n| --- | --- |\n");
+        for i in 0..500 {
+            writeln!(source, "| Item {i} | Value {i} |").unwrap();
+        }
+        let mut preview = Preview {
+            ready: Some(Markdown::parse(&source)),
+            ..Preview::default()
+        };
+        let ctx = egui::Context::default();
+        let frame = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(480., 300.),
+            )),
+            ..Default::default()
+        };
+        let mut paint = || {
+            let mut output = ctx.run_ui(frame(), |ui| preview.show(ui));
+            output.textures_delta.clear();
+            output
+        };
+        for _ in 0..3 {
+            let _ = paint();
+        }
+        let output = paint();
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape,
+            egui::Shape::Text(t) if t.galley.text() == "First paragraph")));
+        // egui evicts unused text layouts between frames. Both paragraphs
+        // and table cells have unique text so repeated layout stays observable.
+        let layouts = ctx.fonts(egui::epaint::FontsView::num_galleys_in_cache);
+        assert!(
+            layouts < 50,
+            "retained {layouts} layouts for a small viewport"
+        );
+    }
 
     #[test]
     fn worktree_images_do_not_require_a_github_remote_or_consent() {
