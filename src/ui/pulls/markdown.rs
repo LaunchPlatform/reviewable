@@ -1,4 +1,4 @@
-//! Render worker-parsed Markdown. Only overview images enter the consent flow.
+//! Render worker-parsed Markdown. Overview and file previews share the image pipeline.
 mod flowchart;
 mod selection;
 mod sequence;
@@ -31,11 +31,20 @@ impl Markdown {
         cancel: &AtomicBool,
         budget: &mut DiagramBudget,
     ) -> Self {
+        Self::resolve_images(source, cancel, budget, Source::parse)
+    }
+
+    pub(super) fn resolve_images(
+        source: &str,
+        cancel: &AtomicBool,
+        budget: &mut DiagramBudget,
+        resolve: impl Fn(&str) -> Option<Source>,
+    ) -> Self {
         let mut sources = Vec::new();
         let document = Document::with_images(
             source,
             |url| {
-                sources.push(Source::parse(url)?);
+                sources.push(resolve(url)?);
                 Some(sources.len() - 1)
             },
             cancel,

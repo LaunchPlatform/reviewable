@@ -283,6 +283,7 @@ fn paint_center_header(
     center: &Center,
     mode: &mut DiffMode,
     chrome: CenterChrome,
+    preview: Option<&mut bool>,
     change: Option<&crate::git::ChangedFile>,
 ) -> Option<super::context::widgets::ToolbarEvent> {
     let (path, diff, notice) = match center {
@@ -322,7 +323,7 @@ fn paint_center_header(
             .inner_margin(egui::Margin::symmetric(8, 4))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                super::context::widgets::toolbar(
+                super::context::widgets::document_toolbar(
                     ui,
                     &super::context::widgets::Title {
                         path,
@@ -330,6 +331,7 @@ fn paint_center_header(
                         change,
                     },
                     diff.then_some(mode),
+                    preview,
                 )
             })
             .inner
@@ -517,11 +519,25 @@ fn paint_document(
     // left pane, or close it, while the scroll lands on the same row.
     let paint_mode = code.begin_layout(ui.ctx(), *view.mode);
     let reveal = code.split_reveal.shown();
+    let mut active = code.preview.active(center);
+    let toggle = super::pulls::file_preview::Preview::supported(center).then_some(&mut active);
     if chrome != CenterChrome::Code
         && let Some(super::context::widgets::ToolbarEvent::Ask) =
-            paint_center_header(ui, center, view.mode, chrome, change)
+            paint_center_header(ui, center, view.mode, chrome, toggle, change)
     {
         super::context::whole(ui.ctx());
+    }
+    if active != code.preview.active(center) {
+        code.preview.toggle(center, active);
+        ui.ctx().request_repaint();
+    }
+    if active && chrome != CenterChrome::Code {
+        code.viewport = None;
+        code.selection = None;
+        code.focused = false;
+        *open_deletion = None;
+        code.preview.show(ui);
+        return None;
     }
     reset_code_for_view(code, document_key(center, paint_mode), open_deletion);
     if let Center::File { path, .. } | Center::Diff { path, .. } = center {

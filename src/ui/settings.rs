@@ -32,6 +32,8 @@ pub(in crate::ui) enum SettingsEvent {
     OpenLogs,
     ClearLogs,
     RevokeImages(usize),
+    TrustResource(String),
+    RevokeResource(String),
     RestoreDefaults,
 }
 
@@ -201,6 +203,43 @@ pub(in crate::ui) fn diagnostics(
 }
 
 fn image_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<SettingsEvent>) {
+    ui.separator();
+    section(
+        ui,
+        "image",
+        "Markdown resources",
+        "Allow images from these HTTPS sites in Markdown previews and pull requests. Subdomains need separate entries.",
+    );
+    let id = ui.make_persistent_id("resource-origin");
+    let mut input = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
+    ui.horizontal_wrapped(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut input)
+                .hint_text("https://images.example.org")
+                .char_limit(265),
+        );
+        let rule = crate::settings::resource_rule(&input);
+        if ui
+            .add_enabled(rule.is_some(), egui::Button::new("Add site"))
+            .clicked()
+            && let Some(origin) = rule
+        {
+            events.push(SettingsEvent::TrustResource(origin));
+            input.clear();
+        }
+    });
+    if !input.is_empty() && crate::settings::resource_rule(&input).is_none() {
+        ui.weak("Enter an HTTPS origin without a path, port or wildcard.");
+    }
+    ui.data_mut(|d| d.insert_temp(id, input));
+    for origin in &settings.markdown_resources {
+        ui.horizontal_wrapped(|ui| {
+            ui.monospace(origin);
+            if ui.button("Remove").clicked() {
+                events.push(SettingsEvent::RevokeResource(origin.clone()));
+            }
+        });
+    }
     ui.separator();
     section(
         ui,

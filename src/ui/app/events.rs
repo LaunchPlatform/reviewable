@@ -908,3 +908,13 @@ pub(super) fn internal_page(
         }
     }
 }
+
+pub(super) fn preview(action: crate::ui::pulls::file_preview::Action) -> Cmd {
+    use crate::ui::pulls::file_preview::Action;
+    match action {
+        Action::Trust(origin) => {
+            Cmd::Settings(crate::ui::settings::SettingsEvent::TrustResource(origin))
+        }
+        Action::Settings => Cmd::OpenSettings,
+    }
+}

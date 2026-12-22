@@ -1463,6 +1463,7 @@ enum PendingMinimapScroll {
 
 #[derive(Default)]
 struct CodeState {
+    preview: pulls::file_preview::Preview,
     agent_blocks: Vec<viewer::LineAttachment>,
     annotation_motion: std::collections::HashMap<u64, context::motion::Motion>,
     asked_deleted: Option<(u32, u32)>,

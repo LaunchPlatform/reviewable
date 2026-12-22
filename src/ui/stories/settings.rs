@@ -108,6 +108,14 @@ fn apply(settings: &mut UserSettings, event: &SettingsEvent) {
         SettingsEvent::ZenHud(hud) => settings.zen_hud = *hud,
         SettingsEvent::DeleteLocalBranch(value) => settings.delete_local_branch = *value,
         SettingsEvent::DeleteBranchAfterMerge(value) => settings.delete_branch_after_merge = *value,
+        SettingsEvent::TrustResource(origin) => {
+            if !settings.markdown_resources.contains(origin) {
+                settings.markdown_resources.push(origin.clone());
+            }
+        }
+        SettingsEvent::RevokeResource(origin) => {
+            settings.markdown_resources.retain(|s| s != origin)
+        }
         SettingsEvent::RevokeImages(i) => {
             settings.image_repos.remove(*i);
         }

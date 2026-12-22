@@ -4,6 +4,7 @@ mod context;
 mod diff_nav;
 mod document;
 mod file_comment;
+pub(super) mod file_preview;
 mod github;
 mod images;
 mod markdown;
@@ -1291,6 +1292,7 @@ impl State {
     }
 
     pub(super) fn sync_pull_settings(&mut self, settings: &crate::settings::UserSettings) {
+        self.images.set_rules(&settings.markdown_resources);
         self.review_attribution = settings.review_attribution;
         self.file_comments = if settings.review_file_comments {
             file_comment::Policy::Quote

@@ -128,6 +128,14 @@ impl Preferences {
             SettingsEvent::DeleteBranchAfterMerge(value) => {
                 self.settings.delete_branch_after_merge = value;
             }
+            SettingsEvent::TrustResource(origin) => {
+                if !self.settings.markdown_resources.contains(&origin) {
+                    self.settings.markdown_resources.push(origin);
+                }
+            }
+            SettingsEvent::RevokeResource(origin) => {
+                self.settings.markdown_resources.retain(|s| s != &origin)
+            }
             SettingsEvent::RevokeImages(index) => {
                 self.settings.image_repos.remove(index);
             }

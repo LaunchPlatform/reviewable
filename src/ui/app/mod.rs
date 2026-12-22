@@ -1654,6 +1654,20 @@ impl super::ReviewApp {
         let _ = self.repaint_ctx.set(ctx.clone());
         self.poll_deferred_nav_load(ctx);
         self.poll_open(ctx);
+        let page = self.internal_page();
+        let rules = &self.preferences.settings().markdown_resources;
+        let local = self.session.as_ref().filter(|_| page.is_none());
+        let action = self.code.preview.local(ctx, local, rules).or_else(|| {
+            if matches!(page, Some(crate::shell::InternalPage::PullRequest(_))) {
+                self.pulls.poll_file_preview(ctx, rules)
+            } else {
+                None
+            }
+        });
+        if let Some(event) = action {
+            self.apply(events::preview(event));
+            ctx.request_repaint();
+        }
         if let Some(session) = &self.session {
             let page = self.internal_page();
             let active = self.side_tab == SideTab::Pulls

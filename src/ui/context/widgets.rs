@@ -366,10 +366,20 @@ pub(in crate::ui) fn title(ui: &mut Ui, props: &Title<'_>) {
     }
 }
 
+#[cfg(any(test, feature = "storybook"))]
 pub(in crate::ui) fn toolbar(
     ui: &mut Ui,
     props: &Title<'_>,
     mode: Option<&mut DiffMode>,
+) -> Option<ToolbarEvent> {
+    document_toolbar(ui, props, mode, None)
+}
+
+pub(in crate::ui) fn document_toolbar(
+    ui: &mut Ui,
+    props: &Title<'_>,
+    mode: Option<&mut DiffMode>,
+    mut preview: Option<&mut bool>,
 ) -> Option<ToolbarEvent> {
     ui.horizontal(|ui| {
         ui.set_min_height(30.);
@@ -386,9 +396,27 @@ pub(in crate::ui) fn toolbar(
                 .button(icon_label(ui, "sparkle", ask, accent(ui)))
                 .on_hover_text("Ask AI")
                 .clicked();
+            if let Some(active) = preview.as_deref_mut() {
+                ui.separator();
+                let label = if *active && mode.is_none() {
+                    "Source"
+                } else {
+                    "Preview"
+                };
+                if ui
+                    .add(
+                        egui::Button::new(label)
+                            .selected(*active)
+                            .min_size(vec2(0., 30.)),
+                    )
+                    .clicked()
+                {
+                    *active = !*active;
+                }
+            }
             if let Some(current) = mode {
                 ui.separator();
-                mode_buttons(ui, current);
+                mode_buttons(ui, current, preview);
             }
             let room = ui.available_width();
             if room > 10. {
@@ -408,11 +436,11 @@ pub(in crate::ui) fn toolbar(
     .inner
 }
 
-fn mode_buttons(ui: &mut Ui, current: &mut DiffMode) {
+fn mode_buttons(ui: &mut Ui, current: &mut DiffMode, mut preview: Option<&mut bool>) {
     let room = ui.available_width();
     for mode in [DiffMode::Split, DiffMode::Unified] {
         let split = mode == DiffMode::Split;
-        let selected = *current == mode;
+        let selected = *current == mode && !preview.as_deref().copied().unwrap_or_default();
         let label = if split { "Split" } else { "Unified" };
         let button = if room < 170. {
             let icon = if split { "columns" } else { "rectangle" };
@@ -428,6 +456,9 @@ fn mode_buttons(ui: &mut Ui, current: &mut DiffMode) {
         let response = ui.add(button).on_hover_text(label);
         if response.clicked() {
             *current = mode;
+            if let Some(active) = preview.as_deref_mut() {
+                *active = false;
+            }
         }
         if selected {
             ui.painter().hline(

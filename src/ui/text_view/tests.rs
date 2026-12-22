@@ -4486,7 +4486,14 @@ fn diff_filename_is_centered_with_mode_controls() {
     for mut mode in [super::DiffMode::Unified, super::DiffMode::Split] {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_width(780.);
-            super::paint_center_header(ui, &center, &mut mode, super::CenterChrome::Full, None);
+            super::paint_center_header(
+                ui,
+                &center,
+                &mut mode,
+                super::CenterChrome::Full,
+                None,
+                None,
+            );
         });
         out.textures_delta.clear();
         let center_y = |label: &str| {

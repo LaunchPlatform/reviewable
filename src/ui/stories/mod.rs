@@ -18,6 +18,7 @@ mod folder_picker;
 mod github;
 mod global_search;
 mod hover_toolbar;
+mod markdown;
 mod mermaid;
 mod minimap;
 mod nav;
@@ -67,6 +68,7 @@ pub fn all() -> Vec<Story> {
         sidebar::stories(),
         project_menu::stories(),
         pulls::stories(),
+        markdown::stories(),
         mermaid::sequences(),
         mermaid::diagrams(),
         commits::stories(),

@@ -4627,6 +4627,7 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-rust",
  "ureq",
+ "url",
  "webbrowser",
 ]
 
