@@ -22,7 +22,7 @@ pub(super) fn show(ui: &mut Ui, cell: &Cell, selection: Option<&super::menu::Sel
             let font = egui::TextStyle::Monospace.resolve(ui.style());
             // Leave room for the hover action without shifting the code.
             let width = (ui.available_width() - 28.).max(1.);
-            let job = code_job(
+            let mut job = code_job(
                 body,
                 &cell.highlight,
                 ui.visuals().text_color(),
@@ -33,6 +33,7 @@ pub(super) fn show(ui: &mut Ui, cell: &Cell, selection: Option<&super::menu::Sel
                 &font,
                 Shade::current(ui),
             );
+            job.wrap.break_anywhere = false;
             ui.set_min_height(22.);
             ui.allocate_ui_with_layout(egui::vec2(width, 0.), Layout::top_down(Align::Min), |ui| {
                 ui.add(egui::Label::new(job).wrap());

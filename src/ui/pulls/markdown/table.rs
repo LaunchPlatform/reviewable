@@ -20,11 +20,13 @@ fn widths(rows: &[Vec<Cell>], columns: usize, available: f32, em: f32) -> Vec<f3
         }
     }
     let total: f32 = weights.iter().sum();
-    let min = em * 4. + PAD * 2.;
-    let spare = (available - min * crate::count_f32(columns)).max(0.);
+    // Reserve each column's minimum before sharing the remainder. Clamping
+    // after distribution would push the last column just outside the pane.
+    let minimum = |weight: f32| (weight * 0.35).clamp(4., 9.) * em + PAD * 2.;
+    let required: f32 = weights.iter().copied().map(minimum).sum();
+    let spare = (available - required).max(0.);
     for width in &mut weights {
-        let readable = (em * *width * 0.37).min(10. * em) + PAD * 2.;
-        *width = (min + spare * *width / total).max(readable);
+        *width = minimum(*width) + spare * *width / total;
     }
     weights
 }
@@ -93,4 +95,25 @@ pub(super) fn show(
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::markdown::{Block, Markdown};
+
+    #[test]
+    fn narrow_table_keeps_the_count_visible_beside_wrapped_prose() {
+        let doc = Markdown::parse(
+            "| Check | What to verify | Passed |\n| --- | --- | ---: |\n| Build | Compile the library and the command-line tools on all platforms. | 12 |",
+        );
+        let [Block::Table(columns, rows)] = &doc.0[..] else {
+            panic!("expected a table")
+        };
+        let sizes = widths(rows, columns.len(), 346., 16.);
+        assert!(
+            sizes.iter().sum::<f32>() < 347.,
+            "unnecessary scrolling for {sizes:?}"
+        );
+    }
 }
