@@ -38,6 +38,8 @@ pub(crate) struct TreeNode {
 #[derive(Clone, Debug)]
 pub(crate) struct LoadedFile {
     pub(crate) blob: LoadedBlob,
+    // Display lines omit line endings. Keep the original Markdown for copying.
+    pub(crate) markdown: Option<Arc<str>>,
     pub(crate) lines: Arc<[String]>,
     pub(crate) truncated: bool,
 }
@@ -151,6 +153,8 @@ pub(crate) fn read_worktree_file_cancellable(
     let text = String::from_utf8_lossy(&bytes);
     Ok(ReadFileOutcome::Ready(LoadedFile {
         blob,
+        markdown: (!truncated && crate::shell::markdown::supported(rel))
+            .then(|| Arc::from(text.as_ref())),
         lines: Arc::from(split_lines(&text)),
         truncated,
     }))
@@ -367,6 +371,17 @@ mod tests {
         assert!(error.to_string().contains("outside"));
         let missing = read_worktree_file(&temp, "missing.txt").unwrap_err();
         assert!(missing.to_string().starts_with("Could not read"));
+    }
+
+    #[test]
+    fn markdown_source_keeps_line_endings_for_preview_copy() {
+        let source = "~~~rust\r\nfn main() {}\r\n~~~\n";
+        let temp = TempDir::with_files("markdown", &[("a.MD", source)]);
+        let ReadFileOutcome::Ready(loaded) = read_worktree_file(&temp, "a.MD").unwrap() else {
+            panic!("uncancelled read must return Ready");
+        };
+        assert_eq!(loaded.markdown.as_deref(), Some(source));
+        assert_eq!(loaded.lines.as_ref(), ["~~~rust", "fn main() {}", "~~~"]);
     }
 
     #[test]

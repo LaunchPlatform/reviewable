@@ -42,7 +42,7 @@ impl Cell {
                 Token::EndTag(tag) if tag.name.as_slice() == b"a" => *destination = None,
                 Token::String(text) => {
                     let text = String::from_utf8_lossy(&text);
-                    if !text.trim().is_empty() {
+                    if !text.trim().is_empty() || (!self.spans.is_empty() && !text.contains('\n')) {
                         self.push(text, style.clone(), destination.clone());
                     }
                 }

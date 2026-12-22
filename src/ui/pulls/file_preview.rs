@@ -90,6 +90,11 @@ fn parse(
         }
         Center::File {
             path,
+            markdown: Some(source),
+            ..
+        } => (path, source.as_ref(), head),
+        Center::File {
+            path,
             lines: source,
             ..
         } => {
@@ -155,14 +160,7 @@ impl Preview {
             Center::Diff { path, parsed, .. } if !parsed.binary && parsed.sources.is_some() => path,
             _ => return false,
         };
-        Path::new(path)
-            .extension()
-            .and_then(|s| s.to_str())
-            .is_some_and(|ext| {
-                ["md", "markdown", "mdown", "mkd", "mkdn"]
-                    .iter()
-                    .any(|s| ext.eq_ignore_ascii_case(s))
-            })
+        crate::shell::markdown::supported(path)
     }
 
     pub(in crate::ui) fn active(&self, center: &Center) -> bool {
@@ -327,7 +325,7 @@ impl Preview {
                         if doc.sources.len() > MAX_IMAGES {
                             ui.weak("Only the first 12 images are eligible to load.");
                         }
-                        doc.show_preview(ui, &self.images, size);
+                        doc.show_preview(ui, &self.images, size, &self.selection);
                         ui.add_space(24.);
                     });
                 });

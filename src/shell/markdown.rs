@@ -81,7 +81,6 @@ impl Cell {
         }
         if self.code_block && !self.spans.is_empty() {
             let source: String = self.spans.drain(..).map(|s| s.text).collect();
-            self.highlight = code::highlight(&self.language, &source, cancel);
             self.push(source, Style::Code, None);
         }
         let cell = std::mem::take(self);
@@ -124,6 +123,17 @@ fn fence_text(
 
 fn is_mermaid(kind: &CodeBlockKind<'_>) -> bool {
     matches!(kind, CodeBlockKind::Fenced(info) if info.split_whitespace().next().is_some_and(|s| s.eq_ignore_ascii_case("mermaid")))
+}
+
+pub(crate) fn supported(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| {
+            ["md", "markdown", "mdown", "mkd", "mkdn"]
+                .iter()
+                .any(|s| ext.eq_ignore_ascii_case(s))
+        })
 }
 
 impl Markdown {
@@ -230,6 +240,7 @@ impl Markdown {
                 Event::End(TagEnd::HtmlBlock) => {
                     cell.html(&html, &mut image, &mut destination, &style);
                     html.clear();
+                    destination = None;
                     cell.finish(&mut blocks, None, cancel);
                 }
                 Event::InlineHtml(text) => cell.html(&text, &mut image, &mut destination, &style),
@@ -242,7 +253,10 @@ impl Markdown {
                     }
                 }
                 Event::Start(Tag::TableHead) => header = true,
-                Event::End(TagEnd::TableCell) => row.push(std::mem::take(&mut cell)),
+                Event::End(TagEnd::TableCell) => {
+                    destination = None;
+                    row.push(std::mem::take(&mut cell));
+                }
                 Event::End(TagEnd::TableHead | TagEnd::TableRow) => {
                     header = false;
                     if let Some(Block::Table(_, rows)) = blocks.last_mut() {
@@ -309,12 +323,16 @@ impl Markdown {
                         std::mem::take(&mut mermaid).then_some(&mut charts),
                         cancel,
                     );
-                    heading = None;
+                    if !matches!(event, Event::HardBreak) {
+                        heading = None;
+                        destination = None;
+                    }
                 }
                 _ => {}
             }
         }
         cell.finish(&mut blocks, None, cancel);
+        code::highlight_blocks(&mut blocks, cancel);
         Self(blocks)
     }
 }

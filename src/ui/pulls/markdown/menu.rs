@@ -34,12 +34,24 @@ impl egui::Plugin for Capture {
 }
 
 impl Selection {
+    pub(super) fn copy_item(&self, ui: &mut Ui) {
+        let selected = self.0.get();
+        if ui
+            .add_enabled(selected.is_some(), egui::Button::new("Copy"))
+            .clicked()
+            && let Some(text) = selected
+        {
+            ui.ctx().copy_text(text.clone());
+            ui.close();
+        }
+    }
+
     pub(in crate::ui::pulls) fn menu(&mut self, ui: &mut Ui, rect: egui::Rect, source: &str) {
         let area = ui.interact(rect, ui.auto_id_with("document-menu"), egui::Sense::hover());
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             *self = Self::default();
         }
-        if ui.input(|i| i.pointer.primary_pressed()) && !area.context_menu_opened() {
+        if ui.input(|i| i.pointer.primary_pressed()) && !egui::Popup::is_any_open(ui.ctx()) {
             *self = Self::default();
             if area.container_contains_pointer() {
                 ui.ctx().plugin_or_default::<Capture>().lock().0 = Arc::downgrade(&self.0);
@@ -50,15 +62,7 @@ impl Selection {
             return;
         }
         area.container_context_menu(|ui| {
-            let selected = self.0.get();
-            if ui
-                .add_enabled(selected.is_some(), egui::Button::new("Copy"))
-                .clicked()
-                && let Some(text) = selected
-            {
-                ui.ctx().copy_text(text.clone());
-                ui.close();
-            }
+            self.copy_item(ui);
             if ui.button("Copy Markdown source").clicked() {
                 ui.ctx().copy_text(source.to_owned());
                 ui.close();

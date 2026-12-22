@@ -6,7 +6,7 @@ use crate::ui::{
 };
 use egui::{Align, Layout, Ui, UiBuilder};
 
-pub(super) fn show(ui: &mut Ui, cell: &Cell) {
+pub(super) fn show(ui: &mut Ui, cell: &Cell, selection: Option<&super::menu::Selection>) {
     let source = &cell.spans[0].text;
     let id = ui.auto_id_with("copy-code");
     let frame = egui::Frame::NONE
@@ -40,6 +40,9 @@ pub(super) fn show(ui: &mut Ui, cell: &Cell) {
         })
         .response;
     frame.container_context_menu(|ui| {
+        if let Some(selected) = selection {
+            selected.copy_item(ui);
+        }
         if ui.button("Copy code").clicked() {
             ui.ctx().copy_text(source.clone());
             ui.close();

@@ -23,7 +23,8 @@ fn widths(rows: &[Vec<Cell>], columns: usize, available: f32, em: f32) -> Vec<f3
     let min = em * 4. + PAD * 2.;
     let spare = (available - min * crate::count_f32(columns)).max(0.);
     for width in &mut weights {
-        *width = min + spare * *width / total;
+        let readable = (em * *width * 0.37).min(10. * em) + PAD * 2.;
+        *width = (min + spare * *width / total).max(readable);
     }
     weights
 }

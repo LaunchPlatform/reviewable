@@ -72,6 +72,9 @@ impl Markdown {
                 .0
                 .iter()
                 .map(|block| match block {
+                    Block::Line(cell) if cell.code_block => {
+                        cell.highlight.len() + cell.spans[0].text.lines().count()
+                    }
                     Block::Line(cell) => cell.spans.len(),
                     Block::Table(_, rows) => {
                         rows.iter().flatten().map(|cell| cell.spans.len()).sum()
@@ -82,7 +85,13 @@ impl Markdown {
                 <= 16384
     }
 
-    pub(super) fn show_preview(&self, ui: &mut Ui, images: &Images, size: f32) {
+    pub(super) fn show_preview(
+        &self,
+        ui: &mut Ui,
+        images: &Images,
+        size: f32,
+        selection: &menu::Selection,
+    ) {
         let style = ui.style_mut();
         let body = egui::TextStyle::Body;
         let mono = egui::TextStyle::Monospace;
@@ -112,7 +121,7 @@ impl Markdown {
         colors.code_bg_color = code;
         colors.hyperlink_color = link;
         self.document
-            .render(ui, Some((images, &self.sources)), Surface::Preview);
+            .render(ui, Some((images, &self.sources)), Some(selection));
     }
 
     pub(super) fn show(&self, ui: &mut Ui, images: &Images) {
@@ -120,7 +129,7 @@ impl Markdown {
             ui.weak("No description provided.");
         }
         self.document
-            .render(ui, Some((images, &self.sources)), Surface::Discussion);
+            .render(ui, Some((images, &self.sources)), None);
     }
 }
 
@@ -215,18 +224,17 @@ impl crate::shell::markdown::diagrams::Chart {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Surface {
-    Preview,
-    Discussion,
-}
-
 impl Document {
     pub(in crate::ui) fn show_body(&self, ui: &mut Ui) {
-        self.render(ui, None, Surface::Discussion);
+        self.render(ui, None, None);
     }
 
-    fn render(&self, ui: &mut Ui, images: Option<(&Images, &[Source])>, surface: Surface) {
+    fn render(
+        &self,
+        ui: &mut Ui,
+        images: Option<(&Images, &[Source])>,
+        selection: Option<&menu::Selection>,
+    ) {
         for block in &self.0 {
             match block {
                 Block::Plain(source) => {
@@ -247,8 +255,8 @@ impl Document {
                         })
                         .show(ui, |ui| {
                             if cell.code_block {
-                                snippet::show(ui, cell);
-                            } else if surface == Surface::Preview {
+                                snippet::show(ui, cell, selection);
+                            } else if selection.is_some() {
                                 preview_line(ui, cell, images);
                             } else {
                                 show_cell(ui, cell, images, egui::Align::Min);
@@ -450,6 +458,26 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn malformed_html_does_not_turn_following_blocks_into_links() {
+        let doc = Document::parse(
+            "<a href=\"https://example.org\">click\n\n# Heading\n\n<div><b>one</b> <i>two</i></div>",
+        );
+        let [Block::Line(first), Block::Line(heading), Block::Line(words)] = &doc.0[..] else {
+            panic!("expected three paragraphs");
+        };
+        assert_eq!(first.spans[0].link.as_deref(), Some("https://example.org"));
+        assert_eq!(heading.spans[0].link, None);
+        assert_eq!(
+            words
+                .spans
+                .iter()
+                .map(|span| span.text.as_str())
+                .collect::<String>(),
+            "one two"
+        );
+    }
+
     #[test]
     fn readme_html_images_reach_the_same_resolver_as_markdown() {
         let mut targets = Vec::new();
@@ -884,7 +912,7 @@ mod tests {
         if chart {
             assert_eq!(uploads.get(), 1);
             assert!(restored.shapes.iter().any(|s| matches!(&s.shape,
-                Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default())));
+                egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default())));
             ctx.set_theme(egui::Theme::Light);
             frame(vec![]);
             frame(vec![]);
