@@ -1064,7 +1064,7 @@ fn download_ranges(
                 return Err(message("Cancelled"));
             }
             if let (Some(path), Some(patch)) = (file["filename"].as_str(), file["patch"].as_str()) {
-                let parsed = crate::diff::parse_unified(patch);
+                let parsed = crate::diff::parse_rows(patch);
                 ranges.insert(
                     path.to_owned(),
                     super::ranges::Ranges::from_patch(&parsed.lines),

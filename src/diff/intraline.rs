@@ -13,7 +13,7 @@ pub(crate) struct Intraline {
 }
 
 impl Intraline {
-    pub(super) fn new(rows: &[SplitRow]) -> Self {
+    pub(super) fn new(rows: &[SplitRow], cancel: &super::AtomicBool) -> Self {
         let mut result = Self::default();
         for row in rows {
             if row.left_kind != Some(LineKind::Removed) || row.right_kind != Some(LineKind::Added) {
@@ -27,6 +27,9 @@ impl Intraline {
             ) else {
                 continue;
             };
+            if cancel.load(super::Ordering::Relaxed) {
+                return Self::default();
+            }
             let (removed, added) = changes(left, right);
             if !removed.is_empty() {
                 result.removed.insert(old, removed);
@@ -69,15 +72,26 @@ fn changes(left: &str, right: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
         record(old, new);
     } else {
         let mut input = InternedInput::default();
-        input.update_before(left.split_word_bounds());
-        input.update_after(right.split_word_bounds());
+        let mut before = vec![(0, 0)];
+        let mut after = vec![(0, 0)];
+        input.update_before(words(left, &mut before));
+        input.update_after(words(right, &mut after));
         let diff = Diff::compute(Algorithm::Myers, &input);
-        let before = offsets(left);
-        let after = offsets(right);
-        for (index, hunk) in diff.hunks().enumerate() {
+        let mut hunks = diff.hunks().peekable();
+        let mut index = 0;
+        while let Some(mut hunk) = hunks.next() {
+            // Don't break a phrase into individual highlights at every space.
+            while let Some(next) = hunks.next_if(|next| {
+                let gap = hunk.before.end..next.before.start;
+                slice(left, &before, gap).1.trim().is_empty()
+            }) {
+                hunk.before.end = next.before.end;
+                hunk.after.end = next.after.end;
+            }
             if index == MAX_EDITS {
                 return (Vec::new(), Vec::new());
             }
+            index += 1;
             let (a, old) = slice(left, &before, hunk.before);
             let (b, new) = slice(right, &after, hunk.after);
             let (del, add) = trim(old, new);
@@ -87,20 +101,19 @@ fn changes(left: &str, right: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
     (removed, added)
 }
 
-fn offsets(text: &str) -> Vec<(usize, usize)> {
+fn words<'a>(text: &'a str, offsets: &mut Vec<(usize, usize)>) -> impl Iterator<Item = &'a str> {
+    let mut byte = 0;
     let mut column = 0;
-    let mut offsets = Vec::new();
-    for (byte, word) in text.split_word_bound_indices() {
-        offsets.push((byte, column));
+    text.split_word_bounds().inspect(move |word| {
+        byte += word.len();
         column += word.chars().count();
-    }
-    offsets.push((text.len(), column));
-    offsets
+        offsets.push((byte, column));
+    })
 }
 
 fn slice<'a>(text: &'a str, offsets: &[(usize, usize)], range: Range<u32>) -> (usize, &'a str) {
-    let (start, column) = offsets[usize::try_from(range.start).expect("token index")];
-    let (end, _) = offsets[usize::try_from(range.end).expect("token index")];
+    let (start, column) = offsets[crate::idx(range.start)];
+    let (end, _) = offsets[crate::idx(range.end)];
     (column, &text[start..end])
 }
 
@@ -147,15 +160,22 @@ mod tests {
     #[test]
     fn insertions_and_deletions_only_mark_the_changed_side() {
         let (old, new) = changes("call(x)", "call(x, y)");
-        assert!(old.is_empty());
+        assert_eq!(old, Vec::<Range<usize>>::new());
         assert_eq!(new, vec![6..9]);
         assert_eq!(changes("call(x, y)", "call(x)"), (new, old));
     }
 
     #[test]
+    fn groups_replaced_phrases_around_unchanged_words() {
+        let (old, new) = changes("one two and cat", "red fox and dog");
+        assert_eq!(old, vec![0..7, 12..15]);
+        assert_eq!(new, old);
+    }
+
+    #[test]
     fn unpaired_lines_do_not_borrow_from_another_hunk() {
         let parsed = parse_unified("@@ -1 +1,0 @@\n-a cat\n@@ -5,0 +5 @@\n+a dog");
-        assert_eq!(parsed.intraline, Intraline::default());
+        assert_eq!(*parsed.intraline, Intraline::default());
     }
 
     #[test]

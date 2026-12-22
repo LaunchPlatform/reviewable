@@ -294,7 +294,7 @@ impl State {
                         return None;
                     }
                     let blob = crate::highlight::Blob::new(&path, text.clone(), retention);
-                    let mut parsed = crate::diff::parse_unified(&diff);
+                    let mut parsed = crate::diff::parse_unified_cancellable(&diff, &cancel);
                     parsed.sources = Some(crate::diff::RevisionText {
                         new: Some(Arc::clone(&blob)),
                         old: Some(blob),

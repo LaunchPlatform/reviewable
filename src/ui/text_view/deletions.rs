@@ -424,7 +424,7 @@ fn paint_handle(
 
 const HANDLE_WIDTH: i8 = 16;
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct DeletedHighlights<'a> {
     pub(super) old_side: Option<&'a Highlighted>,
     pub(super) edits: Option<&'a crate::diff::Intraline>,

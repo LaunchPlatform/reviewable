@@ -3338,6 +3338,11 @@ fn wrapped_galley_row_count_matches_the_column_count() {
         );
         let rects = super::wrap::visual_char_rects(&galley, 18, 22);
         assert_eq!(rects.len(), 2, "a span across the break is two fragments");
+        assert_eq!(rects[0].right(), galley.rows[0].rect().right());
+        assert!(
+            (rects[1].width() - 2.0 * glyph).abs() < 1.0,
+            "only two glyphs continue"
+        );
         assert!(
             rects[1].left() < glyph,
             "the continuation starts at the left, at {}",
@@ -3978,7 +3983,7 @@ fn deletion_frame_keeps_a_narrow_gutter_aligned_and_skips_offscreen_lines() {
                     &mark,
                     0,
                     "lib.rs",
-                    Default::default(),
+                    super::deletions::DeletedHighlights::default(),
                     &mut super::CodeState::default(),
                 );
             },

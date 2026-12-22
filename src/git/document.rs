@@ -1,7 +1,7 @@
 //! Both review surfaces consume the same immutable, full-context documents.
 //! Never alias missing objects with additions or deletions.
 use super::{ChangedFile, DiffPaths, GitError};
-use crate::diff::{ParsedDiff, RevisionText, parse_unified};
+use crate::diff::{ParsedDiff, RevisionText, parse_unified_cancellable};
 use crate::highlight::Blob;
 use std::{
     collections::VecDeque,
@@ -101,7 +101,7 @@ pub(crate) fn load(
     let text = diff_text(&sources, retention)?;
     drop(timer);
     let _parse = crate::timing::Stage::worker("diff-parse");
-    let mut parsed = parse_unified(&text);
+    let mut parsed = parse_unified_cancellable(&text, cancel);
     parsed.sources = Some(sources);
     Ok(Some(parsed))
 }

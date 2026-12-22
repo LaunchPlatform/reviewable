@@ -267,7 +267,7 @@ pub(crate) struct RevisionText {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParsedDiff {
-    pub(crate) intraline: Intraline,
+    pub(crate) intraline: std::sync::Arc<Intraline>,
     pub(crate) sources: Option<RevisionText>,
     pub(crate) lines: Vec<DiffLine>,
     pub(crate) rows: Vec<SplitRow>,
@@ -301,6 +301,17 @@ fn git_binary_marker(line: &str) -> bool {
 
 /// Parse `git diff` unified output. Non-hunk headers are ignored.
 pub(crate) fn parse_unified(diff: &str) -> ParsedDiff {
+    parse_unified_cancellable(diff, &AtomicBool::new(false))
+}
+
+pub(crate) fn parse_unified_cancellable(diff: &str, cancel: &AtomicBool) -> ParsedDiff {
+    let mut parsed = parse_rows(diff);
+    parsed.intraline = Intraline::new(&parsed.rows, cancel).into();
+    parsed
+}
+
+/// Review range indexing needs only source coordinates, without text comparisons.
+pub(crate) fn parse_rows(diff: &str) -> ParsedDiff {
     let binary = diff.lines().any(git_binary_marker);
     let truncated = diff.contains("[diff truncated]");
     let mut note = None;
@@ -395,7 +406,7 @@ pub(crate) fn parse_unified(diff: &str) -> ParsedDiff {
     flush(&mut pending_del, &mut pending_add, &mut rows);
 
     ParsedDiff {
-        intraline: Intraline::new(&rows),
+        intraline: std::sync::Arc::default(),
         sources: None,
         lines,
         rows,
