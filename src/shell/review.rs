@@ -85,7 +85,14 @@ pub(crate) enum Delivery {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Excerpt {
+    pub(crate) selected: String,
+    pub(crate) context: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReviewDraft {
+    pub(crate) excerpt: Option<Excerpt>,
     pub(crate) delivery: Delivery,
     /// Reopening a discarded range must never restore its editor undo stack.
     pub(crate) editor: u64,
@@ -115,6 +122,7 @@ impl ReviewDraft {
         static NEXT_EDITOR: AtomicU64 = AtomicU64::new(1);
         let (start_line, end_line) = ordered_lines(anchor, head);
         Self {
+            excerpt: None,
             delivery: Delivery::Unavailable,
             editor: NEXT_EDITOR.fetch_add(1, Ordering::Relaxed),
             path: path.to_owned(),

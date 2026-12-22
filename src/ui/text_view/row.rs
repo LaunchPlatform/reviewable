@@ -301,16 +301,37 @@ fn paint_span_visuals(
     if let (Some(edits), Some(kind), Some(no)) = (env.edits, span.kind, span.no) {
         paint_edits(painter, galley, ctx.text_pos, edits, kind, no, shade);
     }
-    if env.nav_hunk.is_none()
+    if let Some(cursor) = env.zen_cursor {
+        if let Some(line) = span.no
+            && (!ctx.split || env.nav_split_focus.unwrap_or(1) == ctx.side)
+        {
+            super::cursor::Row {
+                line,
+                rect: ctx.span_rect,
+                origin: ctx.text_pos,
+                galley,
+            }
+            .paint(
+                ui,
+                painter,
+                cursor,
+                ui.make_persistent_id(("zen-cursor", env.tab_id, ctx.side)),
+            );
+        }
+    } else if env.nav_hunk.is_none()
         && let LineHighlight::Active { pulse } = span_line_highlight(ctx, span, env)
     {
         paint_active_line_border(painter, ctx.span_rect, pulse);
     }
     // PR jumps keep the hunk selected while flashing the destination line.
-    if env.nav_hunk.is_none() || env.chrome == super::CenterChrome::Patch {
+    if env.zen_cursor.is_none()
+        && (env.nav_hunk.is_none() || env.chrome == super::CenterChrome::Patch)
+    {
         paint_nav_line_pulse(painter, ctx, span.no, env.nav_line_pulse);
     }
-    if let Some((marked_side, start, end)) = env.gutter_span
+    if !env.zen_cursor.is_some_and(|c| {
+        matches!(c.mode, crate::ui::nav::LineMode::Free { .. }) && c.anchor.is_some()
+    }) && let Some((marked_side, start, end)) = env.gutter_span
         && marked_side == ctx.side
         && let Some(line_no) = span.no
         && (start..=end).contains(&line_no)

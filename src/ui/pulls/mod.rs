@@ -2264,7 +2264,7 @@ mod tests {
         press(NavKey::K, TransitionKind::SiblingPrev);
         let lines = press(NavKey::L, TransitionKind::LevelIn);
         assert_ne!(press(NavKey::Tab, next), lines);
-        assert_eq!(press(NavKey::ShiftTab, prev), lines);
+        assert_eq!(press(NavKey::Tab, next), lines);
         press(NavKey::H, TransitionKind::LevelOut);
         assert_eq!(press(NavKey::H, TransitionKind::LevelOut), "PRs");
     }
@@ -2935,6 +2935,15 @@ mod tests {
 
     #[test]
     fn zen_after_comment_navigates_from_the_selection_head_while_sending() {
+        check_sending_range(false);
+    }
+
+    #[test]
+    fn zen_free_form_sending_keeps_the_column_and_allows_a_second_comment() {
+        check_sending_range(true);
+    }
+
+    fn check_sending_range(free: bool) {
         use crate::ui::{Cmd, NavMode, tabs::TabTarget};
         let mut app = wheel_app();
         let ctx = app.repaint_ctx.get().unwrap().clone();
@@ -2962,6 +2971,7 @@ mod tests {
         for key in [
             NavKey::L,
             NavKey::J,
+            if free { NavKey::Tab } else { NavKey::LineStart },
             NavKey::V,
             NavKey::K,
             NavKey::L,
@@ -2975,6 +2985,10 @@ mod tests {
         let draft = viewer.draft_for_path("src/nav.rs").unwrap();
         assert_eq!((draft.start_line, draft.end_line), (1, 2));
         let editor = draft.editor;
+        if free {
+            assert!(draft.excerpt.as_ref().unwrap().selected.contains('\n'));
+            assert_eq!(viewer.nav.cursor().unwrap().block("abc"), Some(1..2));
+        }
         viewer.delivery(editor, Some(crate::shell::Delivery::Sending));
         assert_eq!(viewer.nav.line_cursor(), 1);
         assert_eq!(frame(&mut app, vec![]), 1, "sending");
@@ -2983,6 +2997,7 @@ mod tests {
         assert_eq!(viewer.nav.line_cursor(), 2);
         assert_eq!(viewer.nav.level(), crate::ui::nav::NavLevel::Line);
         assert_eq!(viewer.nav.visual_line_range(), None);
+        assert_eq!(viewer.nav.free_form(), free);
         assert_eq!(frame(&mut app, vec![]), 1, "after moving");
         app.apply(Cmd::NavKey(NavKey::Comment));
         assert_eq!(frame(&mut app, vec![]), 1, "while composing again");

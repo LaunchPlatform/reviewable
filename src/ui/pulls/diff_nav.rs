@@ -155,6 +155,11 @@ impl State {
             .filter(|_| !viewer.search.find.is_open()),
             line_count,
             active_line,
+            line_text: if viewer.nav.free_form() {
+                crate::ui::nav::source_line(center, view, cursor).unwrap_or_default()
+            } else {
+                ""
+            },
             line_window,
             page_lines: viewer.page_lines(),
             split_left_oid: &changes.revisions.base,

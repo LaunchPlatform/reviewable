@@ -283,6 +283,9 @@ impl PatchState {
         self.active_book = Some(key.clone());
         let book = self.books.entry(key).or_default();
         book.reveal_comment(path, self.initial_comment.take().as_deref());
+        let excerpt = self
+            .compose_selection
+            .and_then(|_| self.nav.excerpt(center));
         let visual = book.select_navigation(
             &mut self.nav,
             &mut self.compose_selection,
@@ -291,6 +294,11 @@ impl PatchState {
             mode,
             self.zen,
         );
+        if let Some(excerpt) = excerpt
+            && let Some(draft) = &mut book.draft
+        {
+            draft.excerpt = Some(excerpt);
+        }
         book.set_delivery(self.access);
         let marks = self.interactions.marks(&self.reviewed);
         let hover = self.interactions.hover.as_ref();
@@ -313,7 +321,7 @@ impl PatchState {
                     .then(|| self.nav.file_view().pulse_side())
                     .flatten(),
                 zen_level: (self.zen == crate::ui::NavMode::Zen).then(|| self.nav.level()),
-                zen_line: Some(self.nav.line_cursor()).filter(|&line| line > 0),
+                zen_cursor: self.nav.cursor(),
                 code: &mut self.code,
                 split_ratio: self.ratio.unwrap_or(0.5),
                 cmds: &mut cmds,

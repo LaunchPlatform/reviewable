@@ -244,6 +244,7 @@ impl OwnedNavSnapshot {
             line_count: self.line_count,
             active_line: self.active_line,
             page_lines: self.page_lines,
+            line_text: "",
             line_window: self.line_window,
             split_left_oid: &self.split_left_oid,
             split_right_oid: &self.split_right_oid,
@@ -585,7 +586,8 @@ fn capture_zen_keys(input: &mut egui::InputState, ctx: &ZenShortcutContext) -> (
         // egui-winit pairs printable keys with Text. Consume each navigation
         // letter, including motions before a composer opens in this frame.
         if let (Some(key), egui::Event::Text(text)) = (captured_key.take(), event)
-            && text.eq_ignore_ascii_case(key.symbol_or_name())
+            && (text.eq_ignore_ascii_case(key.symbol_or_name())
+                || (key == egui::Key::Num4 && text == "$"))
         {
             return false;
         }
@@ -634,6 +636,14 @@ fn map_zen_shortcut(
             NavLevel::Hunk | NavLevel::Line | NavLevel::Selection
         );
     match key {
+        egui::Key::W if plain && ctx.level == NavLevel::Line => Some(Cmd::NavKey(NavKey::Word)),
+        egui::Key::B if plain && ctx.level == NavLevel::Line => Some(Cmd::NavKey(NavKey::BackWord)),
+        egui::Key::Num0 if plain && ctx.level == NavLevel::Line => {
+            Some(Cmd::NavKey(NavKey::LineStart))
+        }
+        egui::Key::Num4 if shift_only && ctx.level == NavLevel::Line => {
+            Some(Cmd::NavKey(NavKey::LineEnd))
+        }
         egui::Key::H if plain => Some(Cmd::NavKey(NavKey::H)),
         egui::Key::J if plain => Some(Cmd::NavKey(NavKey::J)),
         egui::Key::K if plain => Some(Cmd::NavKey(NavKey::K)),
@@ -1166,7 +1176,9 @@ impl crate::ui::ReviewApp {
             self.nav.level()
         };
         let shortcut_ctx = ZenShortcutContext {
-            hud_active: self.pull_navigation() || self.nav.opacity(now) > 0.01,
+            hud_active: self.pull_navigation()
+                || self.nav.free_form()
+                || self.nav.opacity(now) > 0.01,
             in_list: level != NavLevel::Project && (!self.in_review() || patch.is_some()),
             level,
             has_visual: patch.map_or_else(
@@ -1307,7 +1319,20 @@ impl crate::ui::ReviewApp {
         let Some(snap) = OwnedNavSnapshot::from_app(self) else {
             return;
         };
-        let effect = snap.with_ctx(|ctx| self.nav.on_key(key, ctx, now));
+        let effect = snap.with_ctx(|ctx| {
+            let mut step = *ctx;
+            if self.nav.free_form()
+                && let Some(session) = &self.session
+            {
+                step.line_text = crate::ui::nav::source_line(
+                    &session.center,
+                    self.nav.file_view(),
+                    self.nav.line_cursor(),
+                )
+                .unwrap_or_default();
+            }
+            self.nav.on_key(key, &step, now)
+        });
         if matches!(key, NavKey::Tab | NavKey::ShiftTab)
             && self.nav.visual_line_range().is_some()
             && self.nav.selection_action() == crate::shell::ComposerMode::Review
@@ -1476,6 +1501,9 @@ impl crate::ui::ReviewApp {
     /// Returns the `(side, start_line, end_line)` highlight band for active Vim visual line mode.
     pub(super) fn nav_visual_span(&self) -> Option<(u8, u32, u32)> {
         if self.nav_mode != NavMode::Zen {
+            return None;
+        }
+        if self.nav.free_form() {
             return None;
         }
         let (start, end) = self.nav.visual_line_range()?;
@@ -1963,6 +1991,10 @@ impl crate::ui::ReviewApp {
             crate::shell::ReviewDraft::from_lines(&path, start_line, end_line, side, origin);
         draft.source = crate::shell::DraftSource::Zen;
         draft.mode = self.nav.selection_action();
+        draft.excerpt = self
+            .session
+            .as_ref()
+            .and_then(|session| self.nav.excerpt(&session.center));
         self.pin_review_address(&mut draft);
         self.draft = Some(draft);
         self.review_flags.draft_scroll = true;
@@ -2278,12 +2310,12 @@ mod tests {
     #[test]
     fn zen_line_actions_focus_the_extended_range_over_an_empty_draft() {
         let mut app = test_app();
-        for key in [NavKey::L, NavKey::L, NavKey::V, NavKey::Tab] {
+        for key in [NavKey::L, NavKey::L, NavKey::V, NavKey::Ask] {
             app.apply_nav_key(key, 1.);
         }
         app.sync_zen_composer();
         let start = app.draft.as_ref().unwrap().start_line;
-        assert!(!app.review_flags.draft_focus);
+        app.review_flags.draft_focus = false;
 
         // Both keys arrive before the next paint.
         app.apply_nav_key(NavKey::J, 1.1);
@@ -2349,6 +2381,40 @@ mod tests {
             assert_eq!((draft.start_line, draft.end_line), range);
             assert!(app.review_flags.draft_focus);
         }
+    }
+
+    #[test]
+    fn zen_free_form_keeps_combining_marks_and_backward_endpoints() {
+        use NavKey::{Ask, BackWord, Escape, H, J, K, L, LineEnd, LineStart, Tab, V, Word};
+        let patch = "@@ -1 +1,4 @@\n-old\n+a\téx word\n+\n+x\n+0123456789\n";
+        let mut app = diff_test_app(patch);
+        for key in [L, L, Tab, Word, V, J, J, J] {
+            app.apply_nav_key(key, 1.);
+        }
+        let excerpt = |app: &ReviewApp| {
+            app.nav
+                .excerpt(&app.session.as_ref().unwrap().center)
+                .unwrap()
+        };
+        assert_eq!(excerpt(&app).selected, "éx word\n\nx\n012");
+        for key in [Escape, LineEnd, H, V, K, K, K, LineStart, L, L, Ask] {
+            app.apply_nav_key(key, 2.);
+        }
+        let draft = app.draft.as_ref().unwrap();
+        let source = draft.excerpt.as_ref().unwrap();
+        assert_eq!(source.selected, "éx word\n\nx\n012345678");
+        assert!(source.context.contains("a\téx word"));
+        assert_eq!((draft.start_line, draft.end_line), (1, 4));
+        app.nav.finish_composing();
+        assert!(app.nav.free_form());
+        assert_eq!(excerpt(&app).selected, "é");
+        for key in [LineEnd, BackWord] {
+            app.apply_nav_key(key, 3.);
+        }
+        assert_eq!(excerpt(&app).selected, "w");
+        app.apply_nav_key(Escape, 4.);
+        assert!(!app.nav.free_form());
+        assert_eq!(app.nav.line_cursor(), 1);
     }
 
     #[test]
@@ -2682,7 +2748,7 @@ mod tests {
     fn focused_composer_mode_changes_wake_and_animate_the_stack_once() {
         use crate::ui::nav::{TransitionKind, ViewStep};
         let mut app = test_app();
-        for key in [NavKey::L, NavKey::L, NavKey::V, NavKey::Tab] {
+        for key in [NavKey::L, NavKey::L, NavKey::V, NavKey::Ask] {
             app.apply_nav_key(key, 1.);
         }
         app.sync_zen_composer();
@@ -2728,26 +2794,28 @@ mod tests {
             app.draft.is_none(),
             "selection alone must not open a composer"
         );
-        app.apply_nav_key(NavKey::Tab, 1.35);
+        app.apply_nav_key(NavKey::Tab, 1.32);
+        app.sync_zen_composer();
+        assert!(app.nav.free_form() && app.draft.is_none());
+        app.apply_nav_key(NavKey::Tab, 1.33);
+        assert!(!app.nav.free_form());
+        app.apply_nav_key(NavKey::Ask, 1.35);
         app.sync_zen_composer();
         let draft = app.draft.as_ref().expect("composer follows the selection");
         assert_eq!(draft.mode, crate::shell::ComposerMode::Ask);
         assert_eq!(draft.source, crate::shell::DraftSource::Zen);
-        assert!(!app.review_flags.draft_focus);
+        assert!(app.review_flags.draft_focus);
         let range = app.nav.visual_line_range().expect("visual range");
         assert_eq!((draft.start_line, draft.end_line), range);
 
-        app.apply_nav_key(NavKey::Tab, 1.4);
+        app.apply_nav_key(NavKey::Comment, 1.4);
         app.sync_zen_composer();
         let draft = app.draft.as_ref().expect("composer stays open");
         assert_eq!(draft.mode, crate::shell::ComposerMode::Review);
         assert_eq!(app.nav.visual_line_range(), Some(range));
         assert_eq!(app.nav.level(), NavLevel::Line);
         assert_eq!(draft.body, "");
-        assert!(
-            app.review_flags.draft_focus,
-            "the second Tab focuses Review"
-        );
+        assert!(app.review_flags.draft_focus, "C focuses Review");
 
         app.apply_nav_key(NavKey::Enter, 1.5);
         assert!(app.review_flags.draft_focus);
@@ -3660,7 +3728,7 @@ mod tests {
         app.apply_nav_key(NavKey::L, 0.5);
         app.apply_nav_key(NavKey::L, 0.6);
         assert_eq!(app.nav.level(), NavLevel::Line);
-        app.apply_nav_key(NavKey::Tab, 0.7);
+        app.apply_nav_key(NavKey::ShiftTab, 0.7);
         assert_eq!(app.diff_mode, DiffMode::Split);
         paint(&mut app, 0.7);
         paint(&mut app, 0.7 + secs + 0.05);
@@ -3676,8 +3744,8 @@ mod tests {
             dragging: false,
         });
 
-        app.apply_nav_key(NavKey::Tab, 2.0);
-        app.apply_nav_key(NavKey::Tab, 2.1);
+        app.apply_nav_key(NavKey::ShiftTab, 2.0);
+        app.apply_nav_key(NavKey::ShiftTab, 2.1);
         assert_eq!(app.diff_mode, DiffMode::Unified);
         app.apply_nav_key(NavKey::J, 2.2);
         let stepped = app
@@ -3849,7 +3917,7 @@ mod tests {
         paint(&mut app, 1.06);
         let mid = app.code.scroll_offset.expect("easing scroll").y;
 
-        app.apply_nav_key(NavKey::Tab, 1.08);
+        app.apply_nav_key(NavKey::ShiftTab, 1.08);
         assert_eq!(app.nav.file_view(), FileView::SplitLeft);
         assert!(
             app.session
@@ -4999,6 +5067,13 @@ mod tests {
     fn collect_active_line_rects(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
         match shape {
             egui::Shape::Rect(rect)
+                if (rect.rect.width() - 4.).abs() < 0.1
+                    && (rect.rect.height() - crate::ui::text_view::ROW_H).abs() < 1.5
+                    && rect.fill.b() > rect.fill.r() =>
+            {
+                out.push(rect.rect)
+            }
+            egui::Shape::Rect(rect)
                 if rect.stroke.width >= 1.5
                     && (rect.rect.height() - crate::ui::text_view::ROW_H).abs() < 1.5
                     && rect.stroke.color.r() >= 60
@@ -5211,8 +5286,8 @@ mod tests {
             "Split right line J/K must highlight only the right pane, got {right_line_rects:?}"
         );
 
-        // Switch to Split left (Tab) and step with J/K: highlights only the left pane.
-        app.apply_nav_key(NavKey::Tab, 5.0);
+        // Switch to Split left (Shift+Tab) and step with J/K: highlights only the left pane.
+        app.apply_nav_key(NavKey::ShiftTab, 5.0);
         assert_eq!(app.nav.file_view(), FileView::SplitLeft);
         assert_eq!(app.nav_split_focus(), Some(0));
         app.apply_nav_key(NavKey::K, 5.1);
@@ -5868,7 +5943,17 @@ mod tests {
                 let mut washes = 0;
                 for shape in &out.shapes {
                     if let egui::Shape::Rect(rect) = &shape.shape {
-                        if rect.stroke.color == egui::Color32::from_rgb(130, 210, 255) {
+                        if match level {
+                            NavLevel::Hunk => {
+                                rect.stroke.width >= 2.
+                                    && rect.corner_radius.nw == 6
+                                    && rect.stroke.color.b() > rect.stroke.color.r()
+                            }
+                            _ => {
+                                (rect.rect.width() - 4.).abs() < 0.1
+                                    && rect.fill.b() > rect.fill.r()
+                            }
+                        } {
                             frames.push(rect.rect.height());
                         }
                         if rect.fill == egui::Color32::from_rgba_unmultiplied(150, 205, 255, 130) {
@@ -6040,8 +6125,8 @@ mod tests {
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(9));
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_side), Some(1));
 
-        // Tab -> SplitLeft: maps right line 9 to left line 6 and updates HUD total to 6 lines.
-        app.apply_nav_key(NavKey::Tab, 1.5);
+        // Shift+Tab -> SplitLeft: maps right line 9 to left line 6 and updates HUD total to 6 lines.
+        app.apply_nav_key(NavKey::ShiftTab, 1.5);
         assert_eq!(app.nav.file_view(), FileView::SplitLeft);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(6));
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_side), Some(0));
@@ -6092,8 +6177,8 @@ mod tests {
         assert_eq!(app.nav.level(), NavLevel::Line);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(1));
 
-        // Tab -> SplitLeft (empty side): clears highlight_line and shows "No lines".
-        app.apply_nav_key(NavKey::Tab, 1.3);
+        // Shift+Tab -> SplitLeft (empty side): clears highlight_line and shows "No lines".
+        app.apply_nav_key(NavKey::ShiftTab, 1.3);
         assert_eq!(app.nav.file_view(), FileView::SplitLeft);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), None);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_side), Some(0));
@@ -6149,8 +6234,8 @@ mod tests {
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(3));
         assert_eq!(app.nav.line_cursor(), 3);
 
-        // Tab -> SplitLeft: J from left line 3 snaps across gap to left line 30.
-        app.apply_nav_key(NavKey::Tab, 1.6);
+        // Shift+Tab -> SplitLeft: J from left line 3 snaps across gap to left line 30.
+        app.apply_nav_key(NavKey::ShiftTab, 1.6);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(3));
         app.apply_nav_key(NavKey::J, 1.7);
         assert_eq!(
@@ -6239,7 +6324,7 @@ mod tests {
         app.apply_nav_key(NavKey::Tab, 1.0);
         app.apply_nav_key(NavKey::L, 1.1);
         app.apply_nav_key(NavKey::L, 1.2);
-        app.apply_nav_key(NavKey::Tab, 1.3);
+        app.apply_nav_key(NavKey::ShiftTab, 1.3);
         let snap = super::OwnedNavSnapshot::from_app(&app).expect("snapshot");
         let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
         snap.with_ctx(|ctx| {

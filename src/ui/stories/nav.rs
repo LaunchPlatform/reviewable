@@ -60,6 +60,26 @@ const STORY_HUNKS: [HunkItem<'static>; 3] = [
     },
 ];
 
+const SAMPLE: [&str; 4] = [
+    "fn summary(name: &str) -> String {",
+    "    let label = name.trim();",
+    "    format!(\"Hello, {label} · 東京\")",
+    "}",
+];
+
+fn cursor_story(keys: &[NavKey]) -> Box<dyn StoryState> {
+    let mut fixture = Fixture::new(
+        NavLevel::Hunk,
+        TargetView::Branches,
+        FileView::Unified,
+        SelectionAction::Idle,
+    );
+    for &key in keys {
+        fixture.apply_key(key, -1.);
+    }
+    Box::new(fixture)
+}
+
 const GROUP: &str = "Navigation map";
 
 pub(super) fn stories() -> Vec<Story> {
@@ -74,6 +94,30 @@ pub(super) fn stories() -> Vec<Story> {
                     FileView::Unified,
                     SelectionAction::Review,
                 ))
+            },
+        },
+        Story {
+            group: GROUP,
+            name: "Line cursor",
+            make: || cursor_story(&[NavKey::L]),
+        },
+        Story {
+            group: GROUP,
+            name: "Free-form cursor",
+            make: || cursor_story(&[NavKey::L, NavKey::Tab, NavKey::Word]),
+        },
+        Story {
+            group: GROUP,
+            name: "Visual text selection",
+            make: || {
+                cursor_story(&[
+                    NavKey::L,
+                    NavKey::Tab,
+                    NavKey::Word,
+                    NavKey::V,
+                    NavKey::J,
+                    NavKey::Word,
+                ])
             },
         },
         Story {
@@ -108,7 +152,7 @@ pub(super) fn stories() -> Vec<Story> {
                     NavLevel::Line,
                     TargetView::Branches,
                     FileView::SplitLeft,
-                    SelectionAction::Ask,
+                    SelectionAction::Idle,
                 );
                 fixture.nav.set_visual_range_for_story(12, 18);
                 Box::new(fixture)
@@ -292,6 +336,7 @@ impl Fixture {
             line_count: 140,
             active_line: self.active_line,
             page_lines: DEFAULT_PAGE_LINES,
+            line_text: sample_line(self.nav.line_cursor()),
             line_window: None,
             split_left_oid: "d4e5f60718293",
             split_right_oid: "a1b2c3d4e5f60",
@@ -356,6 +401,69 @@ impl Fixture {
     }
 }
 
+fn sample_line(line: u32) -> &'static str {
+    SAMPLE[usize::try_from((line + 1) % 4).unwrap_or_default()]
+}
+
+fn paint_sample(ui: &egui::Ui, rect: egui::Rect, nav: &NavState, hunk: usize) {
+    use crate::ui::text_view::cursor;
+    let painter = ui.painter_at(rect);
+    let cursor = nav.cursor();
+    let first = cursor.map_or(STORY_HUNKS[hunk].line, |c| c.line.saturating_sub(2).max(1));
+    for i in 0..5_u16 {
+        let line = first + u32::from(i);
+        let row = egui::Rect::from_min_size(
+            rect.min + egui::vec2(16., 12. + f32::from(i) * 23.),
+            egui::vec2(rect.width() - 32., 23.),
+        );
+        let origin = row.min + egui::vec2(58., 2.);
+        let font = egui::FontId::monospace(15.);
+        let galley = painter.layout_no_wrap(
+            sample_line(line).into(),
+            font.clone(),
+            ui.visuals().text_color(),
+        );
+        if i < 4 {
+            painter.rect_filled(
+                row,
+                0.,
+                egui::Color32::from_rgba_unmultiplied(50, 180, 100, 24),
+            );
+        }
+        if let Some(c) = cursor {
+            if c.mode == crate::ui::nav::LineMode::Lines
+                && nav
+                    .visual_line_range()
+                    .is_some_and(|(a, b)| (a..=b).contains(&line))
+            {
+                painter.rect_filled(row, 0., ui.visuals().selection.bg_fill.gamma_multiply(0.4));
+            }
+            cursor::Row {
+                line,
+                rect: row,
+                origin,
+                galley: &galley,
+            }
+            .paint(ui, &painter, c, ui.make_persistent_id("sample"));
+        } else if nav.level() == NavLevel::Hunk && i == 0 {
+            cursor::hunk(
+                ui,
+                &painter,
+                egui::Rect::from_min_size(row.min, egui::vec2(row.width(), 92.)),
+                0.,
+            );
+        }
+        painter.text(
+            row.left_center() + egui::vec2(12., 0.),
+            egui::Align2::LEFT_CENTER,
+            line.to_string(),
+            font,
+            ui.visuals().weak_text_color(),
+        );
+        painter.galley(origin, galley, ui.visuals().text_color());
+    }
+}
+
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
         let now = ui.ctx().input(|input| input.time);
@@ -378,6 +486,10 @@ impl StoryState for Fixture {
                 NavKey::L,
                 NavKey::ShiftTab,
                 NavKey::Tab,
+                NavKey::Word,
+                NavKey::BackWord,
+                NavKey::LineStart,
+                NavKey::LineEnd,
                 NavKey::V,
                 NavKey::Comment,
                 NavKey::Ask,
@@ -395,9 +507,9 @@ impl StoryState for Fixture {
             None => {}
         }
 
-        let width = ui.available_width().max(620.0);
+        let width = ui.available_width().max(320.0);
         let (stage_rect, _) =
-            ui.allocate_exact_size(egui::vec2(width, 420.0), egui::Sense::hover());
+            ui.allocate_exact_size(egui::vec2(width, 480.0), egui::Sense::hover());
         ui.painter()
             .rect_filled(stage_rect, 6.0, ui.visuals().extreme_bg_color);
         ui.painter().rect_stroke(
@@ -407,6 +519,7 @@ impl StoryState for Fixture {
             egui::StrokeKind::Inside,
         );
 
+        paint_sample(ui, stage_rect, &self.nav, self.active_hunk);
         let commits: Vec<CommitItem<'_>> = self
             .commits
             .iter()
@@ -430,6 +543,7 @@ impl StoryState for Fixture {
             line_count: 140,
             active_line: self.active_line,
             page_lines: DEFAULT_PAGE_LINES,
+            line_text: sample_line(self.nav.line_cursor()),
             line_window: None,
             split_left_oid: "d4e5f60718293",
             split_right_oid: "a1b2c3d4e5f60",
@@ -467,7 +581,15 @@ enum StoryNavInput {
 
 fn read_story_input(ctx: &egui::Context) -> Option<StoryNavInput> {
     let captured = ctx.input(|input| {
-        if input.key_pressed(egui::Key::H) {
+        if input.key_pressed(egui::Key::W) {
+            Some(StoryNavInput::Key(NavKey::Word))
+        } else if input.modifiers.is_none() && input.key_pressed(egui::Key::B) {
+            Some(StoryNavInput::Key(NavKey::BackWord))
+        } else if input.key_pressed(egui::Key::Num0) {
+            Some(StoryNavInput::Key(NavKey::LineStart))
+        } else if input.modifiers.shift && input.key_pressed(egui::Key::Num4) {
+            Some(StoryNavInput::Key(NavKey::LineEnd))
+        } else if input.key_pressed(egui::Key::H) {
             Some(StoryNavInput::Key(NavKey::H))
         } else if input.key_pressed(egui::Key::J) {
             Some(StoryNavInput::Key(NavKey::J))
