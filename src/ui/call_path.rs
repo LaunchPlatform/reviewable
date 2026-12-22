@@ -163,13 +163,12 @@ pub(in crate::ui) struct CallPathReport {
     pub node_hover: Option<String>,
 }
 
-/// The heading, notes, diagram, and path rows. Widget ids are salted from `ui`,
+/// The notes, diagram, and path rows. Widget ids are salted from `ui`,
 /// so a host that shows two diagrams wraps each in its own `push_id`.
 pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CallPathProps<'_>) -> CallPathReport {
     let path = &props.view.path;
     let mut report = CallPathReport::default();
     let events = &mut report.events;
-    ui.label(egui::RichText::new(format!("How code reaches {}", path.target)).strong());
     let tests_id = ui.make_persistent_id("call-path-show-tests");
     let mut show_tests = remembered_show_tests(ui.data(|data| data.get_temp(tests_id)));
     if ui.checkbox(&mut show_tests, "Show tests").changed() {

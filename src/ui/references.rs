@@ -48,14 +48,14 @@ pub(in crate::ui) struct ReferenceReport {
     pub events: Vec<ReferenceEvent>,
 }
 
-/// The symbol, the read and write totals, and one row per use.
+/// The target symbol, its definition link, the read and write totals, and one row per use.
 pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &ReferenceProps<'_>) -> ReferenceReport {
     let list = props.list;
     let mut report = ReferenceReport::default();
-    ui.label(egui::RichText::new(format!("{} {}", list.kind, list.name)).strong());
-    ui.horizontal(|ui| {
-        ui.label(format!("{}:{}", list.path, list.line));
-        if ui.button("Open definition").clicked() {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(list.name.as_str()).monospace().strong());
+        ui.label("defined at");
+        if ui.link(format!("{}:{}", list.path, list.line)).clicked() {
             report.events.push(ReferenceEvent::OpenDefinition {
                 path: list.path.clone(),
                 line: list.line,
@@ -529,6 +529,30 @@ mod tests {
     use super::include_site;
     use super::usage_summary;
     use crate::symbols::ReferenceAccess;
+
+    #[test]
+    fn empty_list_still_identifies_the_target() {
+        let list = super::ReferenceList {
+            name: "previous".into(),
+            kind: "binding".into(),
+            path: "src/thread.rs".into(),
+            line: 130,
+            address: "reviewable://worktree/src/thread.rs#sym/binding:previous@42".into(),
+            sites: Vec::new(),
+            omitted: 0,
+        };
+        let output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+            let _ = super::show(ui, &super::ReferenceProps { list: &list });
+        });
+        let visible = |label: &str| {
+            output.shapes.iter().any(|item| {
+                matches!(&item.shape, egui::Shape::Text(text) if text.galley.text() == label)
+            })
+        };
+        assert!(visible("previous"));
+        assert!(visible("src/thread.rs:130"));
+        output.drop_without_applying_deltas();
+    }
 
     #[test]
     fn labeled_uses_can_hide_reads_or_writes() {
