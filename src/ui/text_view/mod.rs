@@ -356,7 +356,7 @@ fn paint_center_body(
                 return None;
             }
             if env.chrome != CenterChrome::Code
-                && let Some(note) = &parsed.note
+                && let Some(note) = parsed.note
             {
                 ui.label(note);
             }

@@ -272,7 +272,7 @@ pub(crate) struct ParsedDiff {
     pub(crate) lines: Vec<DiffLine>,
     pub(crate) rows: Vec<SplitRow>,
     pub(crate) binary: bool,
-    pub(crate) note: Option<String>,
+    pub(crate) note: Option<&'static str>,
 }
 
 /// Sentence shown when the center has nothing to draw. `None` when text lines exist.
@@ -281,8 +281,8 @@ pub(crate) fn empty_diff_message(parsed: &ParsedDiff) -> Option<String> {
         Some(
             parsed
                 .note
-                .clone()
-                .unwrap_or_else(|| "No text changes in this file.".to_owned()),
+                .unwrap_or("No text changes in this file.")
+                .to_owned(),
         )
     } else {
         None
@@ -316,9 +316,9 @@ pub(crate) fn parse_rows(diff: &str) -> ParsedDiff {
     let truncated = diff.contains("[diff truncated]");
     let mut note = None;
     if binary {
-        note = Some("Binary file. No text diff.".to_owned());
+        note = Some("Binary file. No text diff.");
     } else if truncated {
-        note = Some("This diff was shortened.".to_owned());
+        note = Some("This diff was shortened.");
     }
 
     let mut lines = Vec::new();
