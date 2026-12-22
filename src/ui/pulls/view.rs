@@ -1814,7 +1814,7 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
             ui,
             center,
             local,
-            changes.files[i].old_path.as_deref(),
+            Some(&changes.files[i]),
             (&changes.revisions.base, &changes.revisions.head),
             &|login| {
                 let url = s.details.as_ref()?.avatars.get(login)?;
@@ -1902,7 +1902,10 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
             viewer.pull = p.number;
             viewer.file_mode();
 
-            viewer.show(ui, center, None, None, (oid, oid), &|_| None);
+            let change = s
+                .changes()
+                .and_then(|changes| changes.files.iter().find(|file| file.path == target.path));
+            viewer.show(ui, center, None, change, (oid, oid), &|_| None);
         } else {
             ui.monospace(&target.path);
             if s.needs_changes()

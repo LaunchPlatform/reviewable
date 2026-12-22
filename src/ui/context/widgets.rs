@@ -236,53 +236,182 @@ impl<I: Default, M> Sessions<I, M> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum ToolbarEvent {
+    Ask,
+    Zen,
+    Fullscreen,
+}
+
+pub(in crate::ui) struct Title<'a> {
+    pub path: &'a str,
+    pub notice: &'a str,
+    pub change: Option<&'a crate::git::ChangedFile>,
+    pub nav: crate::ui::NavMode,
+}
+
+pub(in crate::ui) fn title(ui: &mut Ui, props: &Title<'_>) {
+    use crate::git::FileListMark;
+    use crate::ui::file_icons::{self, EntryKind};
+    use crate::ui::review::thread::red;
+    let path = props.path;
+    let icon = file_icons::file_icon(path, EntryKind::File);
+    let (glyph, color) = file_icons::icon_glyph_and_color(ui, icon);
+    let family = egui::FontFamily::Name(file_icons::SETI_FAMILY.into());
+    if ui.fonts(|f| f.definitions().families.contains_key(&family)) {
+        ui.label(
+            RichText::new(glyph.to_string())
+                .font(egui::FontId::new(19., family))
+                .color(color),
+        );
+    }
+    let mut suffix = egui::text::LayoutJob::default();
+    let mut detail = path.to_owned();
+    if let Some(file) = props.change {
+        let mark = file.status.chars().next().unwrap_or('?');
+        let (kind, tint) = match mark {
+            'A' => ("Added", green(ui)),
+            'D' => ("Deleted", red(ui)),
+            'R' => ("Renamed", accent(ui)),
+            'C' => ("Copied", accent(ui)),
+            'M' => ("Modified", ui.visuals().warn_fg_color),
+            'T' => ("Type changed", accent(ui)),
+            'U' => ("Unmerged", red(ui)),
+            _ => ("Changed", accent(ui)),
+        };
+        detail = format!("{kind} · {path}");
+        if let Some(old) = &file.old_path {
+            detail.push_str("\nFrom ");
+            detail.push_str(old);
+        }
+        let mut add = |text: &str, color| {
+            suffix.append(
+                text,
+                6.,
+                egui::TextFormat::simple(egui::FontId::monospace(13.), color),
+            );
+        };
+        add(&mark.to_string(), tint);
+        match file.stat.list_mark() {
+            Some(FileListMark::Counts { added, removed }) => {
+                add(&added, green(ui));
+                add(&removed, red(ui));
+            }
+            Some(FileListMark::Marker(label)) => add(label, ui.visuals().text_color()),
+            None => {}
+        }
+    }
+    let stats = ui.painter().layout_job(suffix);
+    let available = ui.available_width();
+    let width = (available - stats.size().x - ui.spacing().item_spacing.x).max(1.);
+    let name = RichText::new(path).size(16.);
+    let natural = ui
+        .painter()
+        .layout_no_wrap(
+            path.to_owned(),
+            egui::FontId::proportional(16.),
+            ui.visuals().text_color(),
+        )
+        .size()
+        .x;
+    ui.allocate_ui_with_layout(
+        vec2(width.min(natural + 2.), 24.),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.add(egui::Label::new(name).truncate())
+                .on_hover_text(&detail);
+        },
+    );
+    if props.change.is_some() {
+        let (rect, response) = ui.allocate_exact_size(stats.size(), egui::Sense::hover());
+        ui.painter()
+            .galley(rect.min, stats, ui.visuals().text_color());
+        response.on_hover_text(detail);
+    }
+}
+
 pub(in crate::ui) fn toolbar(
     ui: &mut Ui,
-    path: &str,
-    notice: &str,
+    props: &Title<'_>,
     mode: Option<&mut DiffMode>,
-) -> bool {
-    let narrow = ui.available_width() < 415.;
+) -> Option<ToolbarEvent> {
+    let reserved = if mode.is_some() { 438. } else { 260. };
+    let width = ui.available_width();
+    let stacked = width < reserved + 190.;
     let label = |ui: &mut Ui| {
-        ui.add(egui::Label::new(RichText::new(path).size(16.)).truncate())
-            .on_hover_text(path);
-        if !notice.is_empty() {
-            ui.weak(notice);
+        ui.horizontal(|ui| {
+            ui.set_min_height(30.);
+            title(ui, props);
+        });
+        if !props.notice.is_empty() {
+            ui.weak(props.notice);
         }
     };
-    if narrow {
+    if stacked {
         label(ui);
     }
     ui.horizontal(|ui| {
-        ui.set_height(30.);
-        if !narrow {
-            let reserved = if mode.is_some() { 270. } else { 104. };
-            let layout = if notice.is_empty() {
-                Layout::left_to_right(Align::Center)
-            } else {
-                Layout::top_down(Align::Min)
-            };
-            ui.allocate_ui_with_layout(vec2(ui.available_width() - reserved, 30.), layout, label);
+        ui.set_min_height(30.);
+        if !stacked {
+            ui.allocate_ui_with_layout(
+                vec2(width - reserved, 30.),
+                Layout::top_down(Align::Min),
+                label,
+            );
         }
-        buttons(ui, mode)
+        buttons(ui, mode, props.nav)
     })
     .inner
 }
 
-fn buttons(ui: &mut Ui, mut mode: Option<&mut DiffMode>) -> bool {
-    let mut ask = false;
+fn buttons(
+    ui: &mut Ui,
+    mut mode: Option<&mut DiffMode>,
+    nav: crate::ui::NavMode,
+) -> Option<ToolbarEvent> {
+    let mut event = None;
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 4.;
         ui.spacing_mut().button_padding.x = 6.;
+        ui.visuals_mut().interact_cursor = Some(egui::CursorIcon::PointingHand);
+        let compact = ui.available_width() < 405.;
+        let label = |name| if compact { "" } else { name };
         if ui
             .button(icon_label(ui, "sparkle", "Ask AI", accent(ui)))
+            .on_hover_text("Ask AI")
             .clicked()
         {
-            ask = true;
+            event = Some(ToolbarEvent::Ask);
+        }
+        let zen = nav == crate::ui::NavMode::Zen;
+        let ink = ui.visuals().strong_text_color();
+        if ui
+            .add_enabled(
+                zen,
+                egui::Button::new(icon_label(ui, "corners-out", label("Full screen"), ink)),
+            )
+            .on_disabled_hover_text("Enter Zen mode first")
+            .on_hover_text("Zen full screen (F)")
+            .clicked()
+        {
+            event = Some(ToolbarEvent::Fullscreen);
+        }
+        if ui
+            .add(
+                egui::Button::new(icon_label(ui, "frame-corners", label("Zen"), ink)).selected(zen),
+            )
+            .on_hover_text(format!(
+                "Zen mode ({})",
+                crate::ui::shortcut::CommandKey::current(ui.ctx()).zen_toggle()
+            ))
+            .clicked()
+        {
+            event = Some(ToolbarEvent::Zen);
         }
         let Some(current) = mode.take() else {
             return;
         };
+        ui.separator();
         for mode in [DiffMode::Split, DiffMode::Unified] {
             let split = mode == DiffMode::Split;
             let selected = *current == mode;
@@ -302,7 +431,7 @@ fn buttons(ui: &mut Ui, mut mode: Option<&mut DiffMode>) -> bool {
             }
         }
     });
-    ask
+    event
 }
 
 pub(in crate::ui) fn style(ui: &mut Ui) {

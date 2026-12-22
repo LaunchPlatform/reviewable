@@ -30,6 +30,20 @@ impl CommandKey {
         }
     }
 
+    pub(in crate::ui) fn open_project(self) -> &'static str {
+        match self {
+            Self::Ctrl => "Ctrl+O",
+            Self::Cmd => "Cmd+O",
+        }
+    }
+
+    pub(in crate::ui) fn reload_project(self) -> &'static str {
+        match self {
+            Self::Ctrl => "Ctrl+R",
+            Self::Cmd => "Cmd+R",
+        }
+    }
+
     /// Find in the open file.
     pub(in crate::ui) fn find(self) -> &'static str {
         match self {

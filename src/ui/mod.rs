@@ -29,6 +29,7 @@ mod minimap;
 mod nav;
 mod page_icon;
 mod progress;
+mod project_menu;
 mod pulls;
 mod references;
 mod review;
@@ -70,7 +71,6 @@ pub struct ReviewApp {
     side_tab: SideTab,
     diff_mode: DiffMode,
     context_ui: context::panel::ContextUiState,
-    path_edit_id: Option<egui::Id>,
     jump: Option<JumpMotion>,
     picker: Option<PickerState>,
     picker_wait: Option<PickerWait>,
@@ -189,6 +189,7 @@ pub struct ReviewApp {
 }
 
 struct PickerState {
+    input: folder_picker::Input,
     browse: Option<app::FolderBrowse>,
     pending_label: String,
 }
@@ -200,6 +201,7 @@ enum PickerUpdate {
 }
 
 struct PickerWait {
+    started_at: std::time::Instant,
     generation: u64,
     title: &'static str,
     detail: String,
@@ -1631,7 +1633,7 @@ struct MinimapHunkFlash {
 
 enum Cmd {
     TypeDefinition(crate::analysis::hover::Target),
-    OpenPath,
+    OpenPath(PathBuf),
     Drop(drop_overlay::DropOutcome),
     CancelOpen,
     CancelAnalysis,

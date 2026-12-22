@@ -1009,6 +1009,7 @@ impl crate::ui::ReviewApp {
             }) {
             Ok(_) => {
                 self.picker_wait = Some(crate::ui::PickerWait {
+                    started_at: std::time::Instant::now(),
                     generation,
                     title,
                     detail: initial_detail,
@@ -1064,6 +1065,7 @@ impl crate::ui::ReviewApp {
                     if generation == self.picker_generation
                         && let Some(state) = &mut self.picker
                     {
+                        state.input = crate::ui::folder_picker::Input::default();
                         state.browse = Some(browse);
                     }
                     ctx.request_repaint();

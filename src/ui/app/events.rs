@@ -139,8 +139,9 @@ pub(in crate::ui) fn hover_toolbar(
 /// Draws the open folder picker. Its listing is loaded on a background thread.
 pub(in crate::ui) fn folder_picker(
     ui: &egui::Ui,
-    picker: Option<&PickerState>,
+    picker: Option<&mut PickerState>,
     wait: Option<&PickerWait>,
+    delay: std::time::Duration,
     cmds: &mut Vec<Cmd>,
 ) {
     let Some(picker) = picker else {
@@ -149,15 +150,19 @@ pub(in crate::ui) fn folder_picker(
     let props = FolderPickerProps {
         folder: picker.browse.as_ref().map(|browse| FolderPickerFolder {
             current: &browse.dir,
+            repositories: &browse.repositories,
+            places: &browse.places,
             listing: &browse.listing,
         }),
         pending_label: &picker.pending_label,
-        loading: wait.map(|wait| FolderPickerLoading {
-            title: wait.title,
-            detail: &wait.detail,
-        }),
+        loading: wait
+            .filter(|wait| wait.started_at.elapsed() >= delay)
+            .map(|wait| FolderPickerLoading {
+                title: wait.title,
+                detail: &wait.detail,
+            }),
     };
-    let Some(event) = crate::ui::folder_picker::show(ui, &props) else {
+    let Some(event) = crate::ui::folder_picker::show(ui, &props, &mut picker.input) else {
         return;
     };
     cmds.push(Cmd::Picker(match event {
@@ -378,12 +383,26 @@ pub(super) fn pull_status(
     crate::ui::pulls::status(ui, state, n).map(Cmd::PullRequest)
 }
 
+pub(in crate::ui) fn viewer_action(
+    ctx: &egui::Context,
+    event: crate::ui::context::widgets::ToolbarEvent,
+    cmds: &mut Vec<Cmd>,
+) {
+    use crate::ui::context::widgets::ToolbarEvent;
+    match event {
+        ToolbarEvent::Zen => cmds.push(Cmd::ToggleZen),
+        ToolbarEvent::Fullscreen => cmds.push(Cmd::ToggleZenFullscreen),
+        ToolbarEvent::Ask => crate::ui::context::whole(ctx),
+    }
+}
+
 pub(super) fn pull_page(ui: &mut egui::Ui, state: &crate::ui::pulls::State, cmds: &mut Vec<Cmd>) {
     match crate::ui::pulls::page(ui, state) {
         Some(crate::ui::pulls::Event::Settings) => cmds.push(Cmd::OpenSettings),
         Some(event) => cmds.push(Cmd::PullRequest(event)),
         None => {}
     }
+    cmds.extend(state.take_header_command());
 }
 
 fn sidebar_event_to_cmd(event: SidebarEvent) -> Cmd {
@@ -800,21 +819,27 @@ pub(super) fn github_badge(ui: &mut egui::Ui, state: &crate::ui::github::View) -
     page_click(ui, &response, page)
 }
 
-pub(super) fn cli_button(ui: &mut egui::Ui) -> Option<Cmd> {
-    let page = crate::shell::InternalPage::Cli;
-    let response = ui.add(page_button(ui, page, "CLI")).on_hover_text(format!(
-        "Manage the '{}' shell command · Ctrl/Cmd-click or middle-click for a new tab",
-        crate::cli::COMMAND_NAME
-    ));
-    page_click(ui, &response, page)
-}
-
-pub(super) fn settings_button(ui: &mut egui::Ui) -> Option<Cmd> {
-    let page = crate::shell::InternalPage::Settings;
-    let response = ui
-        .add(page_button(ui, page, "Settings"))
-        .on_hover_text(crate::ui::shortcut::CommandKey::current(ui.ctx()).settings());
-    page_click(ui, &response, page)
+impl crate::ui::ReviewApp {
+    pub(super) fn project_event(
+        &mut self,
+        ctx: &egui::Context,
+        event: crate::ui::project_menu::Event,
+        cmds: &mut Vec<Cmd>,
+    ) {
+        use crate::ui::project_menu::Event;
+        match event {
+            Event::Browse => cmds.push(Cmd::Browse),
+            Event::Reload => cmds.push(Cmd::Refresh),
+            Event::Recent(root) => cmds.push(Cmd::OpenPath(root)),
+            Event::GoTo => {
+                self.toggle_command_panel(ctx, crate::ui::command_panel::PanelMode::Files);
+            }
+            Event::Page(page, target) => cmds.push(page_command(page, target)),
+            Event::Theme(choice) => cmds.push(Cmd::Settings(
+                crate::ui::settings::SettingsEvent::Theme(choice),
+            )),
+        }
+    }
 }
 
 fn page_button(

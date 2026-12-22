@@ -291,13 +291,9 @@ impl crate::ui::ReviewApp {
                 .iter()
                 .any(|event| matches!(event, egui::Event::Copy))
         });
-        let path_focused = self
-            .path_edit_id
-            .is_some_and(|id| ctx.memory(|mem| mem.has_focus(id)));
         if !from_menu
             && (!copy_keys
                 || ctx.text_edit_focused()
-                || path_focused
                 || self.global_search.input_focused
                 || self.find_has_focus(ctx))
         {

@@ -59,6 +59,7 @@ pub(in crate::ui) enum ReviewAccess {
 
 #[derive(Default)]
 pub(in crate::ui) struct PatchState {
+    pub(in crate::ui) header_command: Option<Box<Cmd>>,
     pub(in crate::ui) initial_comment: Option<String>,
     pub(in crate::ui) initial_line: Option<(u32, Option<(usize, usize)>)>,
     pub(in crate::ui) initial_pane: Option<ContextPane>,
@@ -238,7 +239,7 @@ impl PatchState {
         ui: &mut egui::Ui,
         center: &Center,
         index: Option<usize>,
-        old_path: Option<&str>,
+        change: Option<&crate::git::ChangedFile>,
         (base, head): (&str, &str),
         avatar: &dyn Fn(&str) -> Option<egui::TextureId>,
     ) -> Option<usize> {
@@ -252,12 +253,15 @@ impl PatchState {
         else {
             return None;
         };
-        if !self.has_rows(ui, parsed, path) {
+        if !self.has_rows(ui, parsed, path, change) {
             return None;
         }
         let source = composer::Source {
             path,
-            before: old_path.unwrap_or(path),
+            before: change
+                .filter(|_| self.chrome != CenterChrome::ReviewFile)
+                .and_then(|file| file.old_path.as_deref())
+                .unwrap_or(path),
             base,
             head,
         };
@@ -294,6 +298,7 @@ impl PatchState {
             center,
             self.colors.as_ref(),
             Some(&self.reviewed),
+            change,
             CenterPaint {
                 session: None,
                 mode: &mut next_mode,
@@ -332,11 +337,7 @@ impl PatchState {
             self.jump = Some(jump);
             ui.ctx().request_repaint();
         }
-        if let Some(start) = layout {
-            crate::timing::record("layout-paint", start);
-        }
-        self.request_visible(mode);
-        self.record_frames();
+        self.record_frames(mode, layout);
         self.interact(ui, center, path, hit, &mut cmds);
         self.finish(ui, center, mode);
         if target != next_mode {
@@ -366,7 +367,11 @@ impl PatchState {
         }
     }
 
-    fn record_frames(&mut self) {
+    fn record_frames(&mut self, mode: DiffMode, layout: Option<std::time::Instant>) {
+        if let Some(start) = layout {
+            crate::timing::record("layout-paint", start);
+        }
+        self.request_visible(mode);
         if let Some(start) = self.first_text.take() {
             crate::timing::record("first-text-frame", start);
         }
@@ -387,6 +392,7 @@ impl PatchState {
         ui: &mut egui::Ui,
         parsed: &crate::diff::ParsedDiff,
         path: &str,
+        change: Option<&crate::git::ChangedFile>,
     ) -> bool {
         if !parsed.lines.is_empty() {
             return true;
@@ -395,7 +401,19 @@ impl PatchState {
             crate::timing::record("no-rows", start);
         }
         self.clear_document();
-        ui.monospace(path);
+        if self.chrome != super::CenterChrome::Code {
+            ui.horizontal(|ui| {
+                crate::ui::context::widgets::title(
+                    ui,
+                    &crate::ui::context::widgets::Title {
+                        path,
+                        notice: "",
+                        change,
+                        nav: self.zen,
+                    },
+                );
+            });
+        }
         ui.weak(crate::diff::empty_diff_message(parsed).unwrap_or_default());
         false
     }
@@ -477,6 +495,9 @@ impl PatchState {
         use crate::ui::PendingMinimapScroll;
         for cmd in cmds {
             match cmd {
+                Cmd::ToggleZen | Cmd::ToggleZenFullscreen => {
+                    self.header_command = Some(Box::new(cmd));
+                }
                 Cmd::RevealHunk {
                     index: Some(target),
                     ..
@@ -1136,6 +1157,17 @@ fn remote_patch_colors_use_original_numbers_on_both_sides() {
     }
 }
 
+#[cfg(test)]
+fn renamed(before: &str, after: &str) -> crate::git::ChangedFile {
+    crate::git::ChangedFile {
+        status: "R".into(),
+        path: after.into(),
+        old_path: Some(before.into()),
+        hunk_count: 1,
+        stat: crate::git::FileStat::Renamed,
+    }
+}
+
 #[test]
 fn pr_context_inspects_both_sides_of_a_renamed_file() {
     let ctx = egui::Context::default();
@@ -1171,7 +1203,7 @@ fn pr_context_inspects_both_sides_of_a_renamed_file() {
                     ui,
                     &center,
                     Some(0),
-                    Some("original.rs"),
+                    Some(&renamed("original.rs", "current.rs")),
                     ("abc", "def"),
                     &|_| None,
                 );
@@ -1580,7 +1612,7 @@ fn check_pr_gutter(zen: crate::ui::NavMode, mode: DiffMode, side: u8) {
                     ui,
                     &center,
                     Some(0),
-                    Some("old.rs"),
+                    Some(&renamed("old.rs", "new.rs")),
                     (&base, &head),
                     &|_| None,
                 );
@@ -2178,7 +2210,7 @@ fn empty_document_finishes_without_cancellation() {
     viewer.start_timing(std::time::Instant::now());
     let parsed = crate::diff::parse_unified("");
     let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
-        assert!(!viewer.has_rows(ui, &parsed, "empty.rs"));
+        assert!(!viewer.has_rows(ui, &parsed, "empty.rs", None));
     });
     output.textures_delta.clear();
     assert!(viewer.complete.is_none());

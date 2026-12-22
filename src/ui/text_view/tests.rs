@@ -4391,7 +4391,14 @@ fn diff_filename_is_centered_with_mode_controls() {
     for mut mode in [super::DiffMode::Unified, super::DiffMode::Split] {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_width(780.);
-            super::paint_center_header(ui, &center, &mut mode, super::CenterChrome::Full);
+            super::paint_center_header(
+                ui,
+                &center,
+                &mut mode,
+                super::CenterChrome::Full,
+                None,
+                None,
+            );
         });
         out.textures_delta.clear();
         let center_y = |label: &str| {
@@ -4413,5 +4420,33 @@ fn diff_filename_is_centered_with_mode_controls() {
                 "filename center {path}, {label} center {control}"
             );
         }
+    }
+}
+
+#[test]
+fn viewer_title_switches_counts_and_non_text_markers_with_the_file() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let files = crate::ui::fixtures::changes();
+    for (file, expected) in files.iter().zip([
+        "M+84−31",
+        "A+212−0",
+        "D+0−147",
+        "Rrenamed",
+        "Ccopied",
+        "Mbinary",
+    ]) {
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(460.);
+            let props = crate::ui::context::widgets::Title {
+                path: &file.path,
+                change: Some(file),
+                notice: "",
+                nav: crate::ui::NavMode::Off,
+            };
+            crate::ui::context::widgets::toolbar(ui, &props, Some(&mut super::DiffMode::Unified));
+        });
+        assert!(output.shapes.iter().any(|item|matches!(&item.shape,egui::Shape::Text(text) if text.galley.text()==expected && text.galley.rect.translate(text.pos.to_vec2()).right()<=460.)),"missing or clipped {expected}");
+        output.drop_without_applying_deltas();
     }
 }

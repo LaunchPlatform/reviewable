@@ -20,7 +20,7 @@ impl crate::ui::ReviewApp {
     pub(in crate::ui) fn apply(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::TypeDefinition(target) => self.open_type(&target),
-            Cmd::OpenPath => self.open_input(),
+            Cmd::OpenPath(path) => self.start_open_repo(path, crate::ui::OpenKind::AnyPath),
             Cmd::Drop(outcome) => self.apply_drop(outcome),
             Cmd::CancelOpen => self.cancel_open_repo(),
             Cmd::CancelAnalysis => self.cancel_analysis(),
@@ -463,7 +463,14 @@ impl crate::ui::ReviewApp {
     }
 
     fn open_picker(&mut self) {
-        let input = self.path_input.trim().to_owned();
+        // Start alongside the open checkout so switching to a sibling takes one selection.
+        let input = self
+            .session
+            .as_ref()
+            .and_then(|s| s.root.parent())
+            .and_then(std::path::Path::to_str)
+            .unwrap_or(self.path_input.trim())
+            .to_owned();
         let pending_label = if input.is_empty() {
             "Locating home folder…".to_owned()
         } else {
@@ -473,6 +480,7 @@ impl crate::ui::ReviewApp {
             state.pending_label = pending_label;
         } else {
             self.picker = Some(crate::ui::PickerState {
+                input: crate::ui::folder_picker::Input::default(),
                 browse: None,
                 pending_label,
             });
@@ -497,9 +505,9 @@ impl crate::ui::ReviewApp {
     }
 
     fn refresh_if_open(&mut self) {
-        if self.session.is_some() {
+        if let Some(session) = &self.session {
             crate::diagnostics::event(crate::diagnostics::Level::Info, "repository", "refresh");
-            self.open_input();
+            self.start_open_repo(session.root.clone(), crate::ui::OpenKind::AnyPath);
         }
     }
 
@@ -519,6 +527,7 @@ impl crate::ui::ReviewApp {
     fn picker_enter(&mut self, path: std::path::PathBuf) {
         if self.picker.is_none() {
             self.picker = Some(crate::ui::PickerState {
+                input: crate::ui::folder_picker::Input::default(),
                 browse: None,
                 pending_label: path.display().to_string(),
             });
@@ -527,17 +536,18 @@ impl crate::ui::ReviewApp {
     }
 
     fn picker_choose(&mut self) {
-        let Some(dir) = self
-            .picker
-            .as_ref()
-            .and_then(|state| state.browse.as_ref())
-            .map(|browse| browse.dir.clone())
-        else {
+        let Some(state) = &self.picker else {
             return;
         };
-        self.close_picker();
-        self.path_input = dir.display().to_string();
-        self.open_input();
+        let Some(browse) = &state.browse else {
+            return;
+        };
+        let dir = state
+            .input
+            .selected
+            .clone()
+            .unwrap_or_else(|| browse.dir.clone());
+        self.start_open_repo(dir, crate::ui::OpenKind::AnyPath);
     }
 
     pub(super) fn open_nav_target(&mut self, path: &str, source: JumpSource, target: TabTarget) {

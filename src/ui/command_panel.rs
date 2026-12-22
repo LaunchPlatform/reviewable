@@ -355,7 +355,7 @@ pub(in crate::ui) fn commands_for(gates: CommandGates, key: CommandKey) -> Vec<C
         CommandId::OpenWorkspace,
         "Open workspace",
         "Choose a repository folder",
-        "",
+        key.open_project(),
     ));
     if gates.session == SessionGate::Open {
         push_repository_commands(&mut commands, gates, key);
@@ -399,7 +399,7 @@ fn push_repository_commands(commands: &mut Vec<CommandSpec>, gates: CommandGates
         CommandId::Refresh,
         "Refresh repository",
         "Reload branches, files, and the diff",
-        "",
+        key.reload_project(),
     ));
     commands.push(spec(
         CommandId::Pull,

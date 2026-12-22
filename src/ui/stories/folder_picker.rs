@@ -56,6 +56,7 @@ fn listing(dir: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 struct Fixture {
+    input: crate::ui::folder_picker::Input,
     dir: PathBuf,
     listing: Result<Vec<PathBuf>, String>,
     loading: Option<(&'static str, &'static str)>,
@@ -66,6 +67,7 @@ impl Fixture {
     fn at(dir: &str) -> Self {
         let dir = PathBuf::from(dir);
         Self {
+            input: crate::ui::folder_picker::Input::default(),
             listing: listing(&dir),
             dir,
             loading: None,
@@ -80,6 +82,7 @@ impl Fixture {
     }
 
     fn go(&mut self, dir: PathBuf) {
+        self.input = crate::ui::folder_picker::Input::default();
         self.listing = listing(&dir);
         self.dir = dir;
         self.loading = None;
@@ -92,6 +95,8 @@ impl StoryState for Fixture {
         let props = FolderPickerProps {
             folder: Some(FolderPickerFolder {
                 current: &self.dir,
+                repositories: &std::collections::HashMap::new(),
+                places: &[("Home".to_owned(), PathBuf::from("/home/ada"))],
                 listing: &self.listing,
             }),
             pending_label: "",
@@ -99,7 +104,7 @@ impl StoryState for Fixture {
                 .loading
                 .map(|(title, detail)| FolderPickerLoading { title, detail }),
         };
-        let Some(event) = crate::ui::folder_picker::show(ui, &props) else {
+        let Some(event) = crate::ui::folder_picker::show(ui, &props, &mut self.input) else {
             return;
         };
         self.last = format!("{event:?}");

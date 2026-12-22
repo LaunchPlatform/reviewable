@@ -286,7 +286,17 @@ impl Preview {
         } else {
             DiffMode::Unified
         };
-        if crate::ui::context::widgets::toolbar(ui, "src/cache.rs", "", Some(&mut mode)) {
+        if crate::ui::context::widgets::toolbar(
+            ui,
+            &crate::ui::context::widgets::Title {
+                path: "src/cache.rs",
+                notice: "",
+                change: None,
+                nav: crate::ui::NavMode::Off,
+            },
+            Some(&mut mode),
+        ) == Some(crate::ui::context::widgets::ToolbarEvent::Ask)
+        {
             self.inline.dismissed = false;
             self.inline.collapsed = false;
             self.inline.mode = Mode::Editing;
