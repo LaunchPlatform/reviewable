@@ -5519,9 +5519,6 @@ dependencies = [
 name = "reviewable"
 version = "0.2.0"
 dependencies = [
- "aws-config",
- "aws-runtime",
- "aws-sdk-bedrockruntime",
  "cap-std",
  "color",
  "directories",
@@ -5536,12 +5533,10 @@ dependencies = [
  "image",
  "jiff",
  "keyring",
- "oauth2",
  "oxmaid",
  "percent-encoding",
  "pulldown-cmark",
  "regex",
- "reqwest",
  "resvg",
  "reviewable-ai",
  "reviewable-model",
@@ -5550,7 +5545,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
- "tokio",
  "toml_edit",
  "tree-sitter",
  "tree-sitter-rust",
@@ -5564,6 +5558,21 @@ dependencies = [
 [[package]]
 name = "reviewable-ai"
 version = "0.2.0"
+dependencies = [
+ "aws-config",
+ "aws-runtime",
+ "aws-sdk-bedrockruntime",
+ "directories",
+ "keyring",
+ "oauth2",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+ "uuid",
+ "webbrowser",
+]
 
 [[package]]
 name = "reviewable-model"

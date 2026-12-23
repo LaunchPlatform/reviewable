@@ -61,7 +61,9 @@ Keep the direct request path and offline simulation available. Share saved
 model identities, the picker, prompt preview, progress and history. Agent
 sessions additionally need capability negotiation, account checks, tool
 decisions, cancellation and session teardown. Keep protocol details out of
-egui and evaluate extracting a UI-independent `reviewable-ai` crate.
+egui. The `reviewable-ai` crate owns direct provider protocols, destination
+validation, keyring access, model discovery and OpenRouter authorization.
+The app owns the registry, session secrets, worker lifecycle and UI.
 
 | Adapter | Proposed transport and verification |
 | --- | --- |
