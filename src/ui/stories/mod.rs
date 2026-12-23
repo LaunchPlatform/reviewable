@@ -548,11 +548,13 @@ impl Browser {
             self.query.clear();
             ui.memory_mut(|m| m.surrender_focus(id));
         }
+        let dark = ui.visuals().dark_mode;
         let search = egui::CompletionPopup::new(id)
             .align(egui::emath::RectAlign::BOTTOM_START)
             .show(
                 ui,
                 egui::TextEdit::singleline(&mut self.query)
+                    .layouter(&mut tags::layout_query)
                     .hint_text("Search stories, folders and tags")
                     .margin(egui::Margin::symmetric(8, 6))
                     .desired_width(f32::INFINITY),
@@ -572,7 +574,7 @@ impl Browser {
                         .filter(|tag| tag.starts_with(&prefix))
                         .map(|tag| {
                             egui::Suggestion::new(format!("#{tag}{suffix}"))
-                                .content(format!("#{tag}"))
+                                .content(tags::suggestion(tag, dark))
                         })
                         .collect()
                 },
@@ -996,6 +998,45 @@ mod tests {
             .select_story(Some("components/github/pr stack"), None)
             .unwrap();
         assert_eq!(browser.visible.len(), browser.stories.len());
+    }
+
+    #[test]
+    fn search_preserves_mixed_text_and_matches_each_badge_color() {
+        use eframe::App as _;
+        use egui::Shape;
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let ctx = egui::Context::default();
+            crate::ui::kit::install_fonts(&ctx);
+            let mut browser = super::Browser::default();
+            browser.select_story(Some("Branch picker"), None).unwrap();
+            browser.query = "café  #SEARCH #keyboard ".into();
+            browser.filter();
+            let mut frame = eframe::Frame::_new_kittest();
+            let input = egui::RawInput {
+                system_theme: Some(theme),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| browser.ui(ui, &mut frame));
+            let text = |label: &str| {
+                out.shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        Shape::Text(t) if t.galley.text() == label => Some(&t.galley.job.sections),
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let query = text(&browser.query);
+            let colors = |i: usize| (query[i].format.color, query[i].format.background);
+            assert_eq!(colors(0).1, egui::Color32::TRANSPARENT);
+            assert_eq!(colors(0), colors(2));
+            assert_ne!(colors(1), colors(3));
+            for (index, label) in [(1, "#search"), (3, "#keyboard")] {
+                assert_eq!(colors(index).0, text(label)[0].format.color);
+                assert_ne!(colors(index).1, egui::Color32::TRANSPARENT);
+            }
+            out.drop_without_applying_deltas();
+        }
     }
 
     #[test]

@@ -57,7 +57,9 @@ impl StoryState for Colors {
                 "Pull request actions",
                 &crate::ui::pulls::action_colors(ui),
             );
-            group(ui, "Storybook tag badges", &super::tags::COLORS);
+            let tags = super::tags::palette(ui.visuals().dark_mode);
+            group(ui, "Tag text", &tags.map(|t| (t.name, t.ink)));
+            group(ui, "Tag backgrounds", &tags.map(|t| (t.name, t.fill)));
             group(ui, "Minimap", &minimap::SWATCHES);
             let (add, added) = text_view::line_colors(Some(LineKind::Added), shade);
             let (del, deleted) = text_view::line_colors(Some(LineKind::Removed), shade);
