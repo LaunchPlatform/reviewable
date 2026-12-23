@@ -17,8 +17,20 @@ use crate::ui::review::thread::{
 use crate::ui::context::MODELS;
 const GROUP: &str = "Code annotations";
 
+struct Suggestion;
+impl StoryState for Suggestion {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        crate::ui::context::annotations::example(ui);
+    }
+}
+
 pub(super) fn stories() -> Vec<Story> {
     vec![
+        Story {
+            group: GROUP,
+            name: "Proposed agent note",
+            make: || Box::new(Suggestion),
+        },
         Story {
             group: GROUP,
             name: "Agent and review",

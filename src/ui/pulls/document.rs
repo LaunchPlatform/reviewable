@@ -684,3 +684,14 @@ fn disconnected_worker_is_not_successful_warming() {
     state.poll_warming(&egui::Context::default());
     assert!(!state.warming.finished.contains(&123));
 }
+
+#[test]
+fn original_annotation_path_is_available_before_symbol_indexing() {
+    let mut state = State::sample();
+    let changes = Arc::make_mut(&mut state.details.as_mut().unwrap().changes);
+    changes.files[0].old_path = Some("src/old.rs".into());
+    state.select_file(0);
+    assert_eq!(state.original_path(), Some("src/old.rs"));
+    state.select_file(1);
+    assert_eq!(state.original_path(), Some("src/diff.rs"));
+}

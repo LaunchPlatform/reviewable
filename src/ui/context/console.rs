@@ -271,7 +271,7 @@ pub(in crate::ui) fn page(ui: &mut Ui) {
                         target,
                         s.console.system.clone(),
                         s.console.prompt.clone(),
-                        |_, cancel| super::render("", cancel),
+                        |_, _| None,
                     );
                 }
             }
@@ -360,7 +360,7 @@ mod tests {
             target,
             String::new(),
             "only this".into(),
-            |_, cancel| super::super::render("", cancel),
+            |_, _| None,
         );
         let start = Instant::now();
         while s.console.pending(RAW).is_some() {

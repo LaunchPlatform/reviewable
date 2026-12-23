@@ -131,6 +131,7 @@ fn input(
     (submit, escape, edit.changed() || old != value.model)
 }
 enum TurnAction {
+    Pin(u64, usize),
     Cancel(u64),
     Retry(u64),
     Cite(u64, std::sync::Arc<crate::exploration::LineLink>),
@@ -174,6 +175,14 @@ fn response(ui: &mut Ui, m: &Message, action: &mut Option<TurnAction>) {
                 && let Some(link) = md.show_answer(ui)
             {
                 *action = Some(TurnAction::Cite(m.id, link));
+            }
+            for (index, p) in m.proposals.iter().enumerate() {
+                if ui.push_id(index, |ui| p.card(ui)).inner {
+                    *action = Some(TurnAction::Pin(m.id, index));
+                }
+            }
+            if let Some(reason) = m.annotation_notice {
+                ui.weak(reason);
             }
         }
     }
@@ -245,6 +254,7 @@ pub(in crate::ui) fn header(
 impl State {
     fn apply_turn(&mut self, ctx: &Context, action: TurnAction) {
         match action {
+            TurnAction::Pin(id, index) => self.pin(id, index),
             TurnAction::Cancel(id) => self.cancel(id),
             TurnAction::Retry(id) => self.retry(ctx, id),
             TurnAction::Cite(id, link) => {
@@ -394,6 +404,7 @@ impl State {
                 n.location.lines == location.lines
                     && n.location.document.matches(&location.document)
                     && !n.dismissed
+                    && n.annotation.is_none()
                     && !self.book.has_turns(n.key)
             })
             .map(|n| n.key);
@@ -416,7 +427,7 @@ impl State {
                 !n.dismissed
                     && doc.view.path == path
                     && n.location.document.matches(doc)
-                    && (n.editing || self.book.has_turns(n.key))
+                    && (n.editing || n.annotation.is_some() || self.book.has_turns(n.key))
             })
             .map(|n| {
                 let lines = n.location.lines.as_ref();
@@ -547,12 +558,17 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                 note_header(ui, n, state, &turns, &mut s.jump, &mut s.focus, &mut open);
 
                 thread::Collapsed(n.collapsed).show_body(ui, |ui| {
+                    if let Some(p) = &n.annotation {
+                        p.show(ui);
+                    }
                     for (idx, (i, m)) in turns.iter().enumerate() {
                         ui.separator();
-                        if idx > 0 || m.status == Status::Pending {
+                        if n.annotation.is_some() || idx > 0 || m.status == Status::Pending {
                             ui.colored_label(thread::accent(ui), format!("You   {}", m.question));
                         }
-                        if idx > 0 && ui.link(RichText::new(model(m)).underline()).clicked() {
+                        if (n.annotation.is_some() || idx > 0)
+                            && ui.link(RichText::new(model(m)).underline()).clicked()
+                        {
                             open = Some((*i, m.id));
                         }
                         ui.push_id(m.id, |ui| response(ui, m, &mut action));
@@ -587,7 +603,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                 })
             })
             .inner;
-        if turns.is_empty() && n.dismissed {
+        if n.annotation.is_none() && turns.is_empty() && n.dismissed {
             n.dismissed = false;
             n.editing = false;
             n.collapsed = false;
@@ -639,7 +655,9 @@ fn note_header(
     let actions = thread::HoverActions::for_card(ui);
     ui.horizontal_wrapped(|ui| {
         ui.set_row_height(24.);
-        if let Some((i, m)) = turns.first() {
+        if n.annotation.is_some() {
+            ui.strong("Agent note");
+        } else if let Some((i, m)) = turns.first() {
             thread::provider(ui, "sparkle", "Agent", "Annotation by");
             if ui
                 .link(
@@ -660,7 +678,7 @@ fn note_header(
             ));
         }
         thread::header_tools(ui, |ui| {
-            let label = if n.editing && turns.is_empty() {
+            let label = if n.editing && n.annotation.is_none() && turns.is_empty() {
                 thread::ReplyButton::CloseDraft
             } else if n.editing {
                 thread::ReplyButton::Close
