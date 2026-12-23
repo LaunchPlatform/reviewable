@@ -87,6 +87,9 @@ fn actions() -> Vec<Story> {
         pull_story(GROUP, "Background PR actions", || {
             Box::new(Fixture(State::status_workspace(), Layout::Workspace))
         }),
+        pull_story(GROUP, "Open pull request actions", || {
+            Box::new(Fixture(State::sample(), Layout::Actions(294.)))
+        }),
         pull_story(GROUP, "Closed pull request actions", || {
             Box::new(Fixture(State::closed_sample(), Layout::Page))
         }),
@@ -286,6 +289,7 @@ fn commit_range_fixture() -> Box<dyn StoryState> {
 }
 
 enum Layout {
+    Actions(f32),
     List,
     Workspace,
     Page,
@@ -322,6 +326,14 @@ impl StoryState for Fixture {
                     self.0.preview(action, ui.ctx());
                 }
             }
+            return;
+        }
+        if let Layout::Actions(width) = &mut self.1 {
+            ui.add(egui::Slider::new(width, 218. ..=400.).text("Card width"));
+            ui.vertical(|ui| {
+                ui.set_max_width(width.min(ui.available_width()));
+                self.0.preview_actions(ui);
+            });
             return;
         }
         if matches!(self.1, Layout::Page | Layout::PageWithAction(_)) {

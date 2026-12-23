@@ -880,6 +880,19 @@ fn branch_cleanup(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>
     }
 }
 
+#[cfg(feature = "storybook")]
+impl State {
+    pub(in crate::ui) fn preview_actions(&mut self, ui: &mut Ui) {
+        let mut event = None;
+        if let (Some(p), Some(d)) = (self.current(), &self.details) {
+            merge(ui, self, p, d, &mut event);
+        }
+        if let Some(event) = event {
+            self.preview(event, ui.ctx());
+        }
+    }
+}
+
 fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
     card(ui).inner_margin(14).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
