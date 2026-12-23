@@ -4,6 +4,49 @@ use reviewable_ai::explore::{MAX_SOURCE, Revision, Scope, Snapshot};
 use reviewable_model::{Address, Focus};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// Internal Markdown destination. Construct on the worker from the shared
+/// excerpt, never by accepting an address or revision from an answer.
+#[derive(Debug, PartialEq)]
+pub(crate) struct LineLink {
+    pub(crate) address: String,
+    pub(crate) line: u32,
+    pub(crate) side: reviewable_ai::explore::Side,
+}
+
+impl LineLink {
+    pub(crate) fn resolve(
+        relative: &str,
+        oid: &str,
+        path: &str,
+        side: reviewable_ai::explore::Side,
+        lines: std::ops::RangeInclusive<u32>,
+    ) -> Option<Self> {
+        if relative.len() > 1600 || !reviewable_model::address::is_oid(oid) {
+            return None;
+        }
+        let (file, number) = relative.rsplit_once("#L")?;
+        let line = number.parse::<u32>().ok()?;
+        if line == 0
+            || !lines.contains(&line)
+            || !number.bytes().all(|b| b.is_ascii_digit())
+            || percent_encoding::percent_decode_str(file)
+                .decode_utf8()
+                .ok()?
+                != path
+        {
+            return None;
+        }
+        let address = Address::commit(oid, path)
+            .with_focus(Focus::Line { line })
+            .to_string();
+        Some(Self {
+            address,
+            line,
+            side,
+        })
+    }
+}
+
 const MISSING: &str = "The exact review snapshot is unavailable. Use the selection only.";
 
 /// Materialize just the explicitly selected regular files at the displayed

@@ -126,6 +126,20 @@ expose private files. Tool activity notifications alone cannot prevent access.
 - Show requested files and decisions as the turn runs. Cancel on scope changes.
   Preserve the original response on retry and ask for fresh confirmation.
 
+## Following a citation
+
+A direct Ask AI answer can cite the selected lines of a local commit diff
+with a relative Markdown link such as `[caller](src/main.rs#L42)`. Use the
+repository-relative path on the side sent, including the original name for
+a rename. The reviewer can supply this format in the question. Reviewable
+does not add a path or revision to the outgoing prompt.
+
+On click, Reviewable checks the saved model, repository, file, and pinned
+comparison before navigating through the existing annotation history. Only
+lines in the requested range or chosen whole-file side are eligible. The
+model cannot choose a revision or supply a Reviewable URL. Worktree and
+remote PR answers, other files and reloaded history have no citation grants.
+
 ## Delivery and acceptance tests
 
 | PR | Deliverable | Evidence before enabling |

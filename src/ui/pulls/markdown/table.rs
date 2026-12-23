@@ -37,6 +37,7 @@ pub(super) fn show(
     rows: &[Vec<Cell>],
     images: Option<(&Images, &[Source])>,
     cache: Option<&mut layout::Table>,
+    clicked: &mut super::Clicked,
 ) {
     let em = egui::TextStyle::Body.resolve(ui.style()).size;
     let measure = || widths(rows, columns.len(), ui.available_width(), em);
@@ -90,7 +91,7 @@ pub(super) fn show(
                                                 .show(ui, |ui| {
                                                     ui.set_width(width - 2. * PAD);
                                                     ui.set_min_height(em * 1.45);
-                                                    show_cell(ui, cell, images, align);
+                                                    show_cell(ui, cell, images, align, clicked);
                                                 });
                                         },
                                     );

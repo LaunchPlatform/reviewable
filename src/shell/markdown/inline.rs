@@ -1,11 +1,11 @@
 //! Translate a small passive subset of HTML. All images use the Markdown
 //! resolver and all links share the same scheme restrictions.
-use super::{Cell, Style};
+use super::{Cell, Link, Style};
 use html5gum::{Token, Tokenizer};
 use std::sync::{Arc, LazyLock};
 
-pub(super) fn link(url: &str) -> Option<Arc<str>> {
-    (url.starts_with("https://") || url.starts_with("http://")).then(|| Arc::from(url))
+pub(super) fn link(url: &str) -> Option<Link> {
+    (url.starts_with("https://") || url.starts_with("http://")).then(|| Link::Web(Arc::from(url)))
 }
 
 impl Cell {
@@ -13,7 +13,7 @@ impl Cell {
         &mut self,
         html: &str,
         image: &mut impl FnMut(&str) -> Option<usize>,
-        destination: &mut Option<Arc<str>>,
+        destination: &mut Option<Link>,
         style: &Style,
     ) {
         let mut emitter = html5gum::DefaultEmitter::default();
