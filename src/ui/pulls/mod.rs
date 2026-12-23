@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 #[cfg(feature = "storybook")]
-pub(super) use view::{action_colors, branch_badge};
+pub(super) use view::{CopyLabels, action_colors};
 pub(super) use view::{
     cleanup_status, column, context_header, page, review_files, review_git, status,
 };

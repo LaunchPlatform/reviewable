@@ -1,8 +1,10 @@
+mod copy_labels;
 use super::{CommitSelection, Details, Event, Failure, Pull, PullStatus, State, Tab};
 use crate::github::MergeMethod;
 use crate::ui::sidebar::{self, SideTab, SidebarEvent};
 use crate::ui::text_view::ReviewAccess;
 use crate::ui::{commits, kit};
+pub(in crate::ui) use copy_labels::CopyLabels;
 use egui::{Color32, Frame, RichText, ScrollArea, Ui};
 
 fn loading(ui: &mut Ui, state: &State) {
@@ -1567,23 +1569,12 @@ fn pull_url(s: &State, p: &Pull) -> String {
     format!("https://github.com/{}/pull/{}", s.repo, p.number)
 }
 
-fn title_row(ui: &mut Ui, s: &State, p: &Pull) {
-    let mut title = egui::text::LayoutJob::default();
+fn title_row(ui: &mut Ui, s: &State, p: &Pull, copy: &mut CopyLabels) {
     let font = egui::FontId::proportional(if ui.available_width() > 500. {
         23.
     } else {
         20.
     });
-    title.append(
-        &p.title,
-        0.,
-        egui::TextFormat::simple(font.clone(), ui.visuals().strong_text_color()),
-    );
-    title.append(
-        &format!(" #{}", p.number),
-        0.,
-        egui::TextFormat::simple(font, ui.visuals().weak_text_color()),
-    );
     let link = |ui: &mut Ui| {
         ui.hyperlink_to(
             icon_label(ui, "arrow-square-out", "View on GitHub"),
@@ -1601,7 +1592,7 @@ fn title_row(ui: &mut Ui, s: &State, p: &Pull) {
         }
     };
     if ui.available_width() < 360. {
-        ui.add(egui::Label::new(title).wrap());
+        copy.title(ui, &p.title, p.number, font);
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), link);
         });
@@ -1610,58 +1601,9 @@ fn title_row(ui: &mut Ui, s: &State, p: &Pull) {
             link(ui);
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                ui.add(egui::Label::new(title).wrap());
+                copy.title(ui, &p.title, p.number, font);
             });
         });
-    }
-}
-
-pub(in crate::ui) fn branch_badge(ui: &mut Ui, name: &str) {
-    let color = ui.visuals().hyperlink_color;
-    let mut label = egui::text::LayoutJob::simple_singleline(
-        name.to_owned(),
-        egui::FontId::proportional(12.),
-        color,
-    );
-    let height = 24.;
-    let padding = 7.;
-    let available = ui.max_rect().width() - 2. * padding;
-    label.wrap = egui::text::TextWrapping::truncate_at_width(available.max(1.));
-    let mut galley = ui.painter().layout_job(label);
-    let size = egui::vec2(galley.size().x + 2. * padding, height);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
-    ui.painter()
-        .rect_filled(rect, 6., color.gamma_multiply(0.13));
-    let hovered = ui.rect_contains_pointer(rect);
-    let fade = ui.ctx().animate_bool_with_time(response.id, hovered, 0.12);
-    let (_, target) = rect.split_left_right_at_x((rect.right() - height).max(rect.left()));
-    if fade > 0. {
-        // Fade the glyphs themselves so the translucent pill stays uniform in either theme.
-        let edge = target.left() + 3. - rect.left() - padding;
-        for row in &mut std::sync::Arc::make_mut(&mut galley).rows {
-            let mesh = &mut std::sync::Arc::make_mut(&mut row.row).visuals.mesh;
-            for vertex in &mut mesh.vertices {
-                let weight =
-                    egui::remap_clamp(vertex.pos.x + row.pos.x, edge - 10. ..=edge, 0. ..=1.);
-                vertex.color = vertex.color.gamma_multiply(1. - weight * fade);
-            }
-        }
-    }
-    ui.place(rect, egui::Label::new(galley));
-    let mut overlay = ui.new_child(egui::UiBuilder::new().max_rect(target));
-    if fade > 0.
-        && let Some((glyph, font)) = kit::phosphor_icon("copy")
-    {
-        overlay.multiply_opacity(fade);
-        let copy = egui::Button::new(RichText::new(glyph.to_string()).font(font)).frame(false);
-        if overlay
-            .place(target, copy)
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Copy branch name")
-            .clicked()
-        {
-            ui.ctx().copy_text(name.to_owned());
-        }
     }
 }
 
@@ -1680,7 +1622,8 @@ fn status_badge(ui: &mut Ui, icon: &str, status: &str, color: Color32) {
 }
 
 fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
-    title_row(ui, s, p);
+    let mut copy = CopyLabels::new(ui, (&s.repo, p.number));
+    title_row(ui, s, p, &mut copy);
     ui.horizontal_wrapped(|ui| {
         let (icon, status, color) = pull_badge(ui, p.status);
         status_badge(ui, icon, status, color);
@@ -1703,11 +1646,12 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
         } else {
             format!("wants to merge {count} {commits} into")
         });
-        branch_badge(ui, &p.base);
+        copy.branch(ui, &p.base);
         ui.label("from");
-        branch_badge(ui, &p.branch);
+        copy.branch(ui, &p.branch);
     });
     ui.add_space(7.);
+    copy.feedback(ui);
     page_tabs(ui, s, p, event);
 }
 
@@ -2767,6 +2711,76 @@ mod tests {
         assert!(!texts.iter().any(|s| s.contains("All 4 checks passed")));
     }
 
+    #[test]
+    fn copying_the_number_in_a_wrapped_title_confirms_then_dismisses() {
+        use egui::{Event, OutputCommand, PointerButton, RawInput, Shape};
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let state = State::sample();
+        let frame = |state: &State, time, events| {
+            let mut out = ctx.run_ui(
+                RawInput {
+                    time: Some(time),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(330., 700.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    page(ui, state);
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let find = |out: &egui::FullOutput, suffix: &str| {
+            out.shapes.iter().find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text().ends_with(suffix) => {
+                    Some(t.galley.rows.last()?.rect().translate(t.pos.to_vec2()))
+                }
+                _ => None,
+            })
+        };
+        let idle = frame(&state, 0., vec![]);
+        let title = find(&idle, "#248").unwrap();
+        let pointer = title.right_center() - egui::vec2(10., 0.);
+        let hovered = frame(&state, 0.2, vec![Event::PointerMoved(pointer)]);
+        let icon = |name| crate::ui::kit::phosphor_icon(name).unwrap().0.to_string();
+        let pos = find(&hovered, &icon("copy"))
+            .expect("copy PR number")
+            .center();
+        let click = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let clicked = frame(
+            &state,
+            0.3,
+            vec![Event::PointerMoved(pos), click(true), click(false)],
+        );
+        assert!(
+            clicked
+                .platform_output
+                .commands
+                .iter()
+                .any(|c| matches!(c, OutputCommand::CopyText(value) if value == "248"))
+        );
+        let confirmed = frame(&state, 0.55, vec![]);
+        assert!(find(&confirmed, &icon("check")).is_some());
+        assert!(find(&confirmed, "Copied #248").unwrap().center().y > 600.);
+        assert_eq!(find(&confirmed, "#248").unwrap(), title);
+        let mut other = State::sample();
+        other.repo = "another/repo".into();
+        let switched = frame(&other, 0.65, vec![]);
+        assert!(find(&switched, "Copied #248").is_none());
+        let done = frame(&state, 4., vec![Event::PointerGone]);
+        assert!(find(&done, "Copied #248").is_none());
+    }
+
     fn branch_alpha(out: &egui::FullOutput, name: &str) -> Vec<u8> {
         let row = out
             .shapes
@@ -2865,6 +2879,8 @@ mod tests {
                     |command| matches!(command, OutputCommand::CopyText(text) if text == name)
                 )
             );
+            let confirmed = frame(vec![]);
+            assert!(text_rect(&confirmed, &format!("Copied {name}")).is_some());
             frame(vec![Event::PointerMoved(egui::Pos2::ZERO)]);
             for _ in 0..8 {
                 frame(vec![]);

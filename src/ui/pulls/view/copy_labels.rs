@@ -1,0 +1,187 @@
+//! Copy controls share one confirmation per PR header or Storybook example.
+use crate::ui::kit;
+use egui::{FontId, Rect, RichText, Ui, text::LayoutJob};
+use std::sync::Arc;
+
+#[derive(Clone)]
+struct Confirmation {
+    source: egui::Id,
+    start: f64,
+    message: String,
+}
+
+pub(in crate::ui) struct CopyLabels {
+    id: egui::Id,
+    now: f64,
+    last: Option<Confirmation>,
+}
+
+impl CopyLabels {
+    pub(in crate::ui) fn new(ui: &Ui, scope: impl std::hash::Hash + std::fmt::Debug) -> Self {
+        let id = ui.make_persistent_id(("copy-labels", scope));
+        let now = ui.input(|i| i.time);
+        let last = ui.data(|d| d.get_temp::<Confirmation>(id));
+        Self { id, now, last }
+    }
+
+    pub(in crate::ui) fn title(&mut self, ui: &mut Ui, title: &str, number: u64, font: FontId) {
+        let value = number.to_string();
+        let mut job = LayoutJob::default();
+        job.append(
+            title,
+            0.,
+            egui::TextFormat::simple(font.clone(), ui.visuals().strong_text_color()),
+        );
+        job.append(
+            &format!(" #{value}"),
+            0.,
+            egui::TextFormat::simple(font, ui.visuals().weak_text_color()),
+        );
+        job.wrap.max_width = ui.available_width().max(1.);
+        let galley = ui.painter().layout_job(job);
+        let (rect, response) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+        // Only the number at the end of the final line should respond to hover.
+        let Some(row) = galley.rows.last() else {
+            return;
+        };
+        let mut number_rect = row.rect().translate(rect.min.to_vec2());
+        if let Some(hash) = row.glyphs.iter().rfind(|g| g.chr == '#') {
+            number_rect.min.x += hash.pos.x;
+        }
+        self.show(
+            ui,
+            response.id,
+            galley,
+            rect,
+            number_rect,
+            CopyValue::Number(&value),
+        );
+    }
+
+    pub(in crate::ui) fn branch(&mut self, ui: &mut Ui, name: &str) {
+        let color = ui.visuals().hyperlink_color;
+        let mut label =
+            LayoutJob::simple_singleline(name.to_owned(), FontId::proportional(12.), color);
+        let padding = 7.;
+        let available = ui.max_rect().width() - 2. * padding;
+        label.wrap = egui::text::TextWrapping::truncate_at_width(available.max(1.));
+        let galley = ui.painter().layout_job(label);
+        let size = egui::vec2(galley.size().x + 2. * padding, 24.);
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+        ui.painter()
+            .rect_filled(rect, 6., color.gamma_multiply(0.13));
+        self.show(ui, response.id, galley, rect, rect, CopyValue::Branch(name));
+    }
+
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        id: egui::Id,
+        mut galley: Arc<egui::Galley>,
+        rect: Rect,
+        hover: Rect,
+        value: CopyValue<'_>,
+    ) {
+        let fade = ui
+            .ctx()
+            .animate_bool_with_time(id, ui.rect_contains_pointer(hover), 0.12);
+        let (_, target) = hover.split_left_right_at_x((hover.right() - 24.).max(hover.left()));
+        if fade > 0. {
+            let edge = target.left() + 3. - (rect.center().x - galley.size().x * 0.5);
+            if let Some(row) = Arc::make_mut(&mut galley).rows.last_mut() {
+                let mesh = &mut Arc::make_mut(&mut row.row).visuals.mesh;
+                for vertex in &mut mesh.vertices {
+                    let weight =
+                        egui::remap_clamp(vertex.pos.x + row.pos.x, edge - 10. ..=edge, 0. ..=1.);
+                    vertex.color = vertex.color.gamma_multiply(1. - weight * fade);
+                }
+            }
+        }
+        ui.place(rect, egui::Label::new(galley));
+        let mut overlay = ui.new_child(egui::UiBuilder::new().max_rect(target));
+        if fade <= 0. {
+            return;
+        }
+        let age = self
+            .last
+            .as_ref()
+            .filter(|c| c.source == id)
+            .map_or(f64::INFINITY, |c| self.now - c.start);
+        let checked = age < 1.2;
+        let Some((glyph, mut font)) = kit::phosphor_icon(if checked { "check" } else { "copy" })
+        else {
+            return;
+        };
+        if checked {
+            let t = kit::narrow_f32((age / 0.24).min(1.));
+            font.size *= 1. + 0.22 * (std::f32::consts::PI * t).sin();
+        }
+        overlay.multiply_opacity(fade);
+        let copy = egui::Button::new(RichText::new(glyph.to_string()).font(font)).frame(false);
+        if overlay
+            .place(target, copy)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(match value {
+                CopyValue::Branch(_) => "Copy branch name",
+                CopyValue::Number(_) => "Copy PR number",
+            })
+            .clicked()
+        {
+            let (text, message) = match value {
+                CopyValue::Branch(name) => (name, format!("Copied {name}")),
+                CopyValue::Number(n) => (n, format!("Copied #{n}")),
+            };
+            ui.ctx().copy_text(text.to_owned());
+            let confirmation = Confirmation {
+                source: id,
+                start: self.now,
+                message,
+            };
+            ui.data_mut(|d| d.insert_temp(self.id, confirmation.clone()));
+            self.last = Some(confirmation);
+        }
+    }
+
+    pub(in crate::ui) fn feedback(&self, ui: &Ui) {
+        let Some(last) = &self.last else { return };
+        let age = kit::narrow_f32(self.now - last.start);
+        if age >= 2. {
+            ui.data_mut(|d| d.remove::<Confirmation>(self.id));
+            return;
+        }
+        if (0.25..1.8).contains(&age) {
+            let next = if age < 1.2 { 1.2 } else { 1.8 };
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f32(next - age));
+        } else {
+            ui.ctx().request_repaint();
+        }
+        let opacity = (age / 0.16).min((2. - age) / 0.2).clamp(0., 1.);
+        let anchor = ui.clip_rect().intersect(ui.ctx().content_rect());
+        let mut painter = ui
+            .ctx()
+            .layer_painter(egui::LayerId::new(egui::Order::Foreground, self.id));
+        painter.set_opacity(opacity);
+        let color = ui.visuals().strong_text_color();
+        let mut job =
+            LayoutJob::simple_singleline(last.message.clone(), FontId::proportional(14.), color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((anchor.width() - 60.).max(1.));
+        let text = painter.layout_job(job);
+        let center = anchor.center_bottom() - egui::vec2(0., 42. - 16. * (1. - opacity));
+        let pill = Rect::from_center_size(center, text.size() + egui::vec2(32., 16.));
+        painter.rect_filled(pill, 18., ui.visuals().window_fill);
+        painter.rect_stroke(
+            pill,
+            18.,
+            ui.visuals().window_stroke,
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(center - text.size() * 0.5, text, color);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CopyValue<'a> {
+    Branch(&'a str),
+    Number(&'a str),
+}
