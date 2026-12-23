@@ -286,7 +286,7 @@ struct State {
     store: Option<history::Store>,
 }
 impl State {
-    fn send(&mut self, ctx: &Context, thread: Option<u64>, input: Input, intent: live::Intent) {
+    fn send(&mut self, ctx: &Context, thread: Option<u64>, input: Input) {
         let note = thread.and_then(|key| self.book.notes.iter_mut().find(|n| n.key == key));
         let excerpt = note
             .as_deref()
@@ -298,7 +298,7 @@ impl State {
                 && input.model >= MODELS.len())
             .then_some(n.versions.len())
         });
-        self.send_with_excerpt(ctx, thread, input, intent, excerpt, version);
+        self.send_with_excerpt(ctx, thread, input, excerpt, version);
     }
 
     fn send_with_excerpt(
@@ -306,7 +306,6 @@ impl State {
         ctx: &Context,
         thread: Option<u64>,
         input: Input,
-        intent: live::Intent,
         excerpt: Option<crate::shell::Excerpt>,
         version: Option<usize>,
     ) {
@@ -321,7 +320,7 @@ impl State {
         self.dirty = true;
         self.reveal_chat = Some(id);
         if model >= MODELS.len() {
-            self.prepare_live(ctx, id, model, thread, q, intent);
+            self.prepare_live(ctx, id, model, thread, q);
             return;
         }
         let selection = excerpt.and_then(|cols| {

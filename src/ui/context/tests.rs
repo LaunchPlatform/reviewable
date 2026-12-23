@@ -565,6 +565,50 @@ fn retry_preserves_the_chat_draft_and_original_model() {
 }
 
 #[test]
+fn configured_question_actions_show_send_without_preview() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let mut registry = super::models::Registry::default();
+    registry.insert(
+        super::models::Target {
+            name: "Local".into(),
+            model: "fixture".into(),
+            root: "http://127.0.0.1:1/v1".into(),
+            ..Default::default()
+        },
+        None,
+    );
+    let mut model = registry.items[0].id;
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            egui::Id::unique("ai-registry"),
+            std::sync::Arc::new(registry),
+        )
+    });
+    for width in [200., 400.] {
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(width);
+            ui.horizontal(|ui| {
+                super::actions(ui, &mut model, crate::ui::review::thread::Readiness::Ready)
+            });
+        });
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            labels.iter().any(|label| label.ends_with("Send")),
+            "{labels:?}"
+        );
+        assert!(!labels.contains(&"Preview"), "{labels:?}");
+    }
+}
+
+#[test]
 fn configured_model_sends_on_first_submit_without_a_second_click() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -579,7 +623,7 @@ fn configured_model_sends_on_first_submit_without_a_second_click() {
         };
         s.book.models.insert(target, None);
         let model = s.book.models.items[0].id;
-        s.send(&ctx, None, question(model), super::live::Intent::Submit);
+        s.send(&ctx, None, question(model));
     });
     expect_question(&ctx, &listener);
     super::with(&ctx, |s| {
@@ -623,48 +667,46 @@ fn expect_question(ctx: &egui::Context, listener: &std::net::TcpListener) {
 }
 
 #[test]
-fn explicit_preview_and_whole_diff_wait_for_input() {
-    use super::live::{Intent, Source};
-    for intent in [Intent::Preview, Intent::Submit] {
-        let ctx = egui::Context::default();
-        let id = super::with(&ctx, |s| {
-            s.book.models.insert(
-                super::models::Target {
-                    name: "Local".into(),
-                    model: "fixture".into(),
-                    root: "http://127.0.0.1:1/v1".into(),
-                    ..super::models::Target::default()
-                },
-                None,
-            );
-            let model = s.book.models.items[0].id;
-            if intent == Intent::Submit {
-                s.document = Some(document());
-                s.live.source = Some(Source::Diff(std::sync::Arc::new(
-                    crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new\n"),
-                )));
-                s.whole();
-            }
-            s.send(&ctx, s.focus, question(model), intent);
-            s.book.sessions.chats[0].messages[0].id
-        });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while !super::with(&ctx, |s| s.live.has_preview(id)) && std::time::Instant::now() < deadline
-        {
-            super::with(&ctx, State::poll_live);
-            std::thread::yield_now();
-        }
-        ctx.run_ui(egui::RawInput::default(), |_| {
-            super::live::finish_request(&ctx);
-        })
-        .textures_delta
-        .clear();
-        super::with(&ctx, |s| {
-            assert!(s.live.has_preview(id));
-            s.cancel(id);
-            assert!(!s.live.has_preview(id));
-        });
+fn whole_diff_waits_for_the_source_side() {
+    use super::live::Source;
+    let ctx = egui::Context::default();
+    let id = super::with(&ctx, |s| {
+        s.book.models.insert(
+            super::models::Target {
+                name: "Local".into(),
+                model: "fixture".into(),
+                root: "http://127.0.0.1:1/v1".into(),
+                ..super::models::Target::default()
+            },
+            None,
+        );
+        let model = s.book.models.items[0].id;
+
+        s.document = Some(document());
+        s.live.source = Some(Source::Diff(std::sync::Arc::new(
+            crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new\n"),
+        )));
+        s.whole();
+        s.send(&ctx, s.focus, question(model));
+        s.book.sessions.chats[0].messages[0].id
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !super::with(&ctx, |s| s.live.has_prepared_request(id))
+        && std::time::Instant::now() < deadline
+    {
+        super::with(&ctx, State::poll_live);
+        std::thread::yield_now();
     }
+    ctx.run_ui(egui::RawInput::default(), |_| {
+        super::live::finish_request(&ctx);
+    })
+    .textures_delta
+    .clear();
+    super::with(&ctx, |s| {
+        assert!(s.live.has_prepared_request(id));
+        s.cancel(id);
+        assert!(!s.live.has_prepared_request(id));
+    });
 }
 
 fn click(ctx: &egui::Context, label: &str) {
@@ -935,7 +977,6 @@ fn ask_selection(
                 model: s.book.models.items[0].id,
                 draft: question.into(),
             },
-            super::live::Intent::Submit,
             Some(crate::shell::Excerpt { start: 8, end: 14 }),
             None,
         );
@@ -992,15 +1033,7 @@ fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
         assert_eq!(s.reveal_code, Some(pinned.key));
         assert_eq!(s.book.sessions.chats[0].messages.len(), 1);
         let model = s.book.models.items[0].id;
-        let thread = s.book.message(id).unwrap().thread;
-        let history = s.previous_turn(model, thread).unwrap();
-        assert!(history.contains("Consumes one value.") && history.contains("take()"));
-        s.send(
-            &ctx,
-            Some(pinned.key),
-            question(model),
-            super::live::Intent::Preview,
-        );
+        s.send(&ctx, Some(pinned.key), question(model));
         let reply = &s.book.sessions.chats[0].messages[1];
         assert_eq!(
             reply.excerpt,
@@ -1060,7 +1093,7 @@ fn start_revision(ctx: &egui::Context, root: String) -> (u64, u64) {
         });
         s.book.notes[0].annotation = proposed.pop();
         s.book.notes[0].revision_target = Some(model);
-        s.send(ctx, Some(key), question(model), super::live::Intent::Submit);
+        s.send(ctx, Some(key), question(model));
         (key, s.book.sessions.chats[0].messages[0].id)
     })
 }
@@ -1072,7 +1105,7 @@ fn dismissing_a_note_before_dispatch_blocks_disclosure() {
     let start = std::time::Instant::now();
     while super::with(&ctx, |s| {
         s.poll_live();
-        !s.live.has_preview(id)
+        !s.live.has_prepared_request(id)
     }) {
         assert!(start.elapsed() < std::time::Duration::from_secs(4));
         std::thread::sleep(std::time::Duration::from_millis(5));

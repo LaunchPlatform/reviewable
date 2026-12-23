@@ -462,7 +462,7 @@ impl Settings {
     fn show(&mut self, ui: &mut Ui, r: &mut Registry) -> bool {
         let mut dirty = false;
         crate::ui::kit::internal_page(ui, crate::shell::InternalPage::Ai, |ui| {
-            ui.label("Send shares your question and attached code with the selected model. Use Preview to inspect a request first. A loopback server can forward requests to other providers. Hosted APIs may charge for usage.");
+            ui.label("Send shares your question and attached code with the selected model. Prior chat stays local. A loopback server can forward requests to other providers. Hosted APIs may charge for usage.");
             ui.add_space(12.);
             self.notices(ui);
             if self.job.is_some() {

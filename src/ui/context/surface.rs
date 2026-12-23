@@ -1,4 +1,3 @@
-use super::live::Intent;
 use super::{
     Context, Input, Location, MODELS, Message, Note, Range, State, Status, Tab, widgets, with,
 };
@@ -16,23 +15,14 @@ fn model(m: &Message) -> &str {
         &m.label
     }
 }
-pub(in crate::ui) fn actions(
-    ui: &mut Ui,
-    selected: &mut usize,
-    ready: thread::Readiness,
-) -> Option<Intent> {
+pub(in crate::ui) fn actions(ui: &mut Ui, selected: &mut usize, ready: thread::Readiness) -> bool {
     let models = ui
         .ctx()
         .data(|d| {
             d.get_temp::<std::sync::Arc<super::models::Registry>>(egui::Id::unique("ai-registry"))
         })
         .unwrap_or_default();
-    let width = if models.find(*selected).is_some() {
-        310.
-    } else {
-        238.
-    };
-    if ui.available_width() < width {
+    if ui.available_width() < 238. {
         return ui
             .vertical(|ui| {
                 model_picker(ui, selected, &models);
@@ -52,21 +42,9 @@ fn send_actions(
     ui: &mut Ui,
     target: Option<&super::models::Target>,
     ready: thread::Readiness,
-) -> Option<Intent> {
-    if target.is_some() {
-        if thread::primary(ui, "paper-plane-tilt", "Send", ready) {
-            return Some(Intent::Submit);
-        }
-        return ui
-            .add_enabled(
-                matches!(ready, thread::Readiness::Ready),
-                egui::Button::new("Preview"),
-            )
-            .on_hover_text("Review this request or include the previous turn")
-            .clicked()
-            .then_some(Intent::Preview);
-    }
-    thread::primary(ui, "paper-plane-tilt", "Submit", ready).then_some(Intent::Submit)
+) -> bool {
+    let label = if target.is_some() { "Send" } else { "Submit" };
+    thread::primary(ui, "paper-plane-tilt", label, ready)
 }
 
 pub(super) fn model_picker(ui: &mut Ui, selected: &mut usize, models: &super::models::Registry) {
@@ -106,12 +84,7 @@ pub(super) fn model_picker(ui: &mut Ui, selected: &mut usize, models: &super::mo
             super::models::Target::description,
         ));
 }
-fn input(
-    ui: &mut Ui,
-    value: &mut Input,
-    hint: &str,
-    focus: Option<u64>,
-) -> (Option<Intent>, bool, bool) {
+fn input(ui: &mut Ui, value: &mut Input, hint: &str, focus: Option<u64>) -> (bool, bool, bool) {
     let old = value.model;
     let (edit, clicked) = thread::composer(
         ui,
@@ -127,7 +100,7 @@ fn input(
     let shortcut = focused
         && !value.draft.trim().is_empty()
         && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
-    let submit = clicked.or_else(|| shortcut.then_some(Intent::Submit));
+    let submit = clicked || shortcut;
     (submit, escape, edit.changed() || old != value.model)
 }
 enum TurnAction {
@@ -315,8 +288,8 @@ impl State {
                 let value = &mut self.book.sessions.chats[i].input;
                 let (send, _, changed) = input(ui, value, "Ask a follow-up…", None);
                 self.dirty |= changed;
-                if let Some(intent) = send {
-                    submit = Some((std::mem::take(value), intent));
+                if send {
+                    submit = Some(std::mem::take(value));
                 }
             });
         let mut action = None;
@@ -393,8 +366,8 @@ impl State {
         if let Some(event) = action {
             self.apply_turn(ui.ctx(), event);
         }
-        if let Some((input, intent)) = submit {
-            self.send(ui.ctx(), None, input, intent);
+        if let Some(input) = submit {
+            self.send(ui.ctx(), None, input);
         }
     }
     pub(super) fn whole(&mut self) {
@@ -498,7 +471,7 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
         );
         ui.data_mut(|d| d.insert_temp(id, selected));
         if ready
-            && let Some(intent) = send.or_else(|| shortcut.map(|()| Intent::Submit))
+            && (send || shortcut.is_some())
             && let Some(document) = s.document.clone().filter(|d| d.view.path == draft.path)
         {
             let lines = (draft.end_line != 0).then_some(Range {
@@ -519,7 +492,6 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
                     draft: std::mem::take(&mut draft.question),
                     model: selected,
                 },
-                intent,
                 draft.excerpt.take(),
                 None,
             );
@@ -598,14 +570,11 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                             focus.then_some(key),
                         );
                         s.dirty |= changed;
-                        if let Some(intent) = send {
-                            submit = Some((
-                                Input {
-                                    draft: std::mem::take(&mut n.input.draft),
-                                    model: n.input.model,
-                                },
-                                intent,
-                            ));
+                        if send {
+                            submit = Some(Input {
+                                draft: std::mem::take(&mut n.input.draft),
+                                model: n.input.model,
+                            });
                         }
                         if escape {
                             n.revision_target = None;
@@ -634,8 +603,8 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
         if let Some(event) = action {
             s.apply_turn(ui.ctx(), event);
         }
-        if let Some((input, intent)) = submit {
-            s.send(ui.ctx(), Some(key), input, intent);
+        if let Some(input) = submit {
+            s.send(ui.ctx(), Some(key), input);
         }
         animating || reply_motion
     })
