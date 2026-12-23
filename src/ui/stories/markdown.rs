@@ -5,6 +5,8 @@ use crate::ui::{DiffMode, context::widgets, pulls::file_preview::Preview};
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
+            folder: "Integrations/Files",
+            tags: &["markdown", "preview"],
             group: "Markdown",
             name: "Tables, quotes and code",
             make: || {
@@ -42,6 +44,8 @@ fn main() {
             },
         },
         Story {
+            folder: "Integrations/Files",
+            tags: &["markdown", "preview"],
             group: "Markdown",
             name: "File preview with blocked images",
             make: || {
@@ -52,6 +56,8 @@ fn main() {
             },
         },
         Story {
+            folder: "Integrations/Files",
+            tags: &["markdown", "preview", "layout"],
             group: "Markdown",
             name: "README reading width",
             make: || {
@@ -64,6 +70,8 @@ fn main() {
             },
         },
         Story {
+            folder: "Integrations/Files",
+            tags: &["markdown", "preview"],
             group: "Markdown",
             name: "Source with Preview button",
             make: || Box::new(Fixture::default()),

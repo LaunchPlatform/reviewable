@@ -11,6 +11,8 @@ const GROUP: &str = "Progress";
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
+            folder: "Components/Feedback",
+            tags: &["loading"],
             group: GROUP,
             name: "Status bar (with cancel)",
             make: || {
@@ -25,6 +27,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Feedback",
+            tags: &["loading"],
             group: GROUP,
             name: "Status bar (quiet, no cancel)",
             make: || {
@@ -39,6 +43,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Feedback",
+            tags: &["loading"],
             group: GROUP,
             name: "Floating overlay (Zen mode)",
             make: || {
@@ -53,6 +59,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Feedback",
+            tags: &["loading"],
             group: GROUP,
             name: "Modal banner (determinate)",
             make: || {
@@ -67,6 +75,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Feedback",
+            tags: &["loading"],
             group: GROUP,
             name: "Modal banner (indeterminate)",
             make: || {

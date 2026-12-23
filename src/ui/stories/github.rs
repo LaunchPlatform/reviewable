@@ -13,11 +13,15 @@ impl StoryState for Fixture {
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
+            folder: "Integrations/Pages",
+            tags: &["authentication"],
             group: "GitHub",
             name: "Connect",
             make: || Box::new(Fixture(View::default())),
         },
         Story {
+            folder: "Integrations/Pages",
+            tags: &["authentication"],
             group: "GitHub",
             name: "Device code",
             make: || {
@@ -30,6 +34,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Integrations/Pages",
+            tags: &["authentication"],
             group: "GitHub",
             name: "Awaiting installation",
             make: || {
@@ -41,6 +47,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Integrations/Pages",
+            tags: &["authentication"],
             group: "GitHub",
             name: "Repository access",
             make: || {
@@ -56,6 +64,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Integrations/Pages",
+            tags: &["authentication"],
             group: "GitHub",
             name: "Reauthorize",
             make: || {
@@ -67,6 +77,8 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: "GitHub",
+            folder: "Integrations/Pages",
+            tags: &["authentication", "error"],
             name: "Retry saved connection",
             make: || {
                 Box::new(Fixture(View {

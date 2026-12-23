@@ -27,6 +27,8 @@ const GROUP: &str = "Command panel";
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
+            folder: "Components/Navigation",
+            tags: &["search", "keyboard"],
             group: GROUP,
             name: "Zen branch search",
             make: || {
@@ -37,26 +39,36 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["search", "keyboard"],
             group: GROUP,
             name: "Files",
             make: || Box::new(Fixture::files()),
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["search", "keyboard"],
             group: GROUP,
             name: "Diffs",
             make: || Box::new(Fixture::diffs()),
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["search", "keyboard"],
             group: GROUP,
             name: "Commands",
             make: || Box::new(Fixture::commands()),
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["search", "keyboard", "empty"],
             group: GROUP,
             name: "No workspace",
             make: || Box::new(Fixture::closed()),
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["search", "keyboard", "empty"],
             group: GROUP,
             name: "No matches",
             make: || Box::new(Fixture::no_matches()),

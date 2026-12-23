@@ -7,11 +7,11 @@ use std::process::ExitCode;
 const HELP: &str = r#"Usage: storybook [--component NAME] [--story NAME]
        storybook --list [--component NAME]
 
-Use sidebar labels, ignoring capitalization. A component opens its first story.
+Use group labels or full paths, ignoring capitalization. A component opens its first story.
 For a shared story name, specify both labels.
 
 Examples
-  storybook --component "PR stack"
+  storybook --component "Components/GitHub/PR stack"
   storybook --story "Two commits compared"
   storybook --component "Pull requests" --story "Overview and changed files""#;
 
@@ -77,7 +77,7 @@ fn run() -> Result<(), String> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Storybook")
-            .with_inner_size([960.0, 780.0]),
+            .with_inner_size([1120.0, 780.0]),
         ..Default::default()
     };
     eframe::run_native(

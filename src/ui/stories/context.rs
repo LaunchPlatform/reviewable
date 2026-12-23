@@ -30,13 +30,21 @@ const DIFF: &str = "\
 ";
 
 pub(super) fn stories() -> Vec<Story> {
+    [pane_layouts(), symbol_examples()].concat()
+}
+
+fn pane_layouts() -> Vec<Story> {
     vec![
         Story {
+            folder: "Components/Code",
+            tags: &["inspection", "empty"],
             group: GROUP,
             name: "Empty",
             make: || Box::new(Fixture::new(ContextPanes::default(), None)),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["inspection"],
             group: GROUP,
             name: "Single",
             make: || {
@@ -48,11 +56,15 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Code",
+            tags: &["inspection"],
             group: GROUP,
             name: "Stacked",
             make: || Box::new(Fixture::new(both_sides(), Some(DIFF))),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["inspection"],
             group: GROUP,
             name: "Expanded",
             make: || {
@@ -61,7 +73,14 @@ pub(super) fn stories() -> Vec<Story> {
                 Box::new(story)
             },
         },
+    ]
+}
+
+fn symbol_examples() -> Vec<Story> {
+    vec![
         Story {
+            folder: "Components/Code",
+            tags: &["inspection"],
             group: GROUP,
             name: "Cross-file references",
             make: || {
@@ -75,6 +94,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Code",
+            tags: &["inspection", "loading"],
             group: GROUP,
             name: "Call paths while loading a file",
             make: || {
@@ -88,6 +109,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Code",
+            tags: &["inspection"],
             group: GROUP,
             name: "With graph",
             make: || {
@@ -104,6 +127,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Code",
+            tags: &["inspection"],
             group: GROUP,
             name: "Many definitions",
             make: || {

@@ -15,6 +15,8 @@ const GROUP: &str = "CLI installer";
 
 fn story(name: &'static str, make: fn() -> Box<dyn StoryState>) -> Story {
     Story {
+        folder: "Integrations/Pages",
+        tags: &["installation"],
         group: GROUP,
         name,
         make,

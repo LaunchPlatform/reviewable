@@ -11,6 +11,8 @@ const GROUP: &str = "Call path";
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
+            folder: "Components/Code",
+            tags: &["navigation", "graph"],
             group: GROUP,
             name: "Same name in two modules",
             make: || {
@@ -34,6 +36,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Code",
+            tags: &["navigation", "graph"],
             group: GROUP,
             name: "One caller",
             make: || {
@@ -44,6 +48,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Code",
+            tags: &["navigation", "graph"],
             group: GROUP,
             name: "Several paths",
             make: || {
@@ -59,11 +65,15 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Code",
+            tags: &["navigation", "graph"],
             group: GROUP,
             name: "Shared edge",
             make: || Box::new(Fixture::new(fixtures::shared_edge_view())),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["navigation", "graph"],
             group: GROUP,
             name: "Recursive visit",
             make: || {
@@ -74,11 +84,15 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Code",
+            tags: &["navigation", "graph", "empty"],
             group: GROUP,
             name: "No callers",
             make: || Box::new(Fixture::new(fixtures::call_path_view("orphan", &[]))),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["navigation", "graph"],
             group: GROUP,
             name: "Scan stopped early",
             make: || {

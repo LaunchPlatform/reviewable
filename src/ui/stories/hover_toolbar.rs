@@ -13,41 +13,57 @@ const GROUP: &str = "Hover toolbar";
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
+            folder: "Components/Code",
+            tags: &["inspection", "hover"],
             group: GROUP,
             name: "Above the name",
             make: || Box::new(Fixture::new(Placement::Inline)),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["inspection", "hover"],
             group: GROUP,
             name: "Below the name at the top edge",
             make: || Box::new(Fixture::new(Placement::TopEdge)),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["inspection", "hover"],
             group: GROUP,
             name: "Zen keyboard navigation",
             make: || Box::new(Fixture::new(Placement::Zen)),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["inspection", "hover"],
             group: GROUP,
             name: "References only",
             make: || Box::new(Fixture::references()),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["inspection", "hover", "empty"],
             group: "Type hover",
             name: "Type unavailable",
             make: || Box::new(Fixture::new(Placement::Unavailable)),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["inspection", "hover", "loading"],
             group: "Type hover",
             name: "Preparing project",
             make: || Box::new(Fixture::new(Placement::Project(Phase::Preparing))),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["inspection", "hover", "loading"],
             group: "Type hover",
             name: "Indexing symbols",
             make: || Box::new(Fixture::new(Placement::Project(Phase::Indexing))),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["inspection", "hover", "loading"],
             group: "Type hover",
             name: "Analyzing Rust types",
             make: || {
@@ -57,21 +73,29 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Code",
+            tags: &["inspection", "hover"],
             group: "Type hover",
             name: "Syntax only",
             make: || Box::new(Fixture::new(Placement::Project(Phase::SyntaxOnly))),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["inspection", "hover", "loading"],
             group: "Type hover",
             name: "Inferring type",
             make: || Box::new(Fixture::new(Placement::Loading)),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["inspection", "hover"],
             group: "Type hover",
             name: "Rust type on hover",
             make: || Box::new(Fixture::new(Placement::Typed)),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["inspection", "hover"],
             group: "Type hover",
             name: "Signature updates",
             make: || Box::new(Fixture::new(Placement::Updates(0))),

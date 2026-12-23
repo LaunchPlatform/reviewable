@@ -23,11 +23,15 @@ pub(super) fn default_branch() -> Box<dyn StoryState> {
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
+            folder: "Integrations/Workspace",
+            tags: &["history", "git"],
             group: GROUP,
             name: "Default branch diff",
             make: default_branch,
         },
         Story {
+            folder: "Integrations/Workspace",
+            tags: &["history", "git"],
             group: GROUP,
             name: "Single commit selected",
             make: || {
@@ -41,6 +45,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Integrations/Workspace",
+            tags: &["history", "git"],
             group: GROUP,
             name: "Two commits compared",
             make: || {
@@ -57,11 +63,15 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Integrations/Workspace",
+            tags: &["history", "git"],
             group: GROUP,
             name: "Many searchable branches",
             make: || Box::new(Fixture::many_branches()),
         },
         Story {
+            folder: "Integrations/Workspace",
+            tags: &["history", "git", "layout"],
             group: GROUP,
             name: "Narrow sidebar",
             make: || {
@@ -78,6 +88,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Integrations/Workspace",
+            tags: &["history", "git"],
             group: GROUP,
             name: "More commits available",
             make: || {
@@ -89,6 +101,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Integrations/Workspace",
+            tags: &["history", "git", "loading"],
             group: GROUP,
             name: "Loading more commits",
             make: || {
@@ -100,6 +114,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Integrations/Workspace",
+            tags: &["history", "git", "empty"],
             group: GROUP,
             name: "Empty history",
             make: || Box::new(Fixture::empty()),

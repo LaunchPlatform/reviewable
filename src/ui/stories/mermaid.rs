@@ -8,6 +8,8 @@ use crate::ui::worker::{Priority, Worker};
 macro_rules! example {
     ($group:expr, $name:literal, $file:literal) => {
         Story {
+            folder: "Components/Markdown",
+            tags: &["diagrams", "markdown"],
             group: $group,
             name: $name,
             make: || {

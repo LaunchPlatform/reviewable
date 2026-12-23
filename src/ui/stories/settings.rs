@@ -16,6 +16,8 @@ const GROUP: &str = "Settings";
 
 fn story(name: &'static str, make: fn() -> Box<dyn StoryState>) -> Story {
     Story {
+        folder: "Integrations/Pages",
+        tags: &["configuration"],
         group: GROUP,
         name,
         make,
@@ -24,7 +26,13 @@ fn story(name: &'static str, make: fn() -> Box<dyn StoryState>) -> Story {
 
 pub(super) fn stories() -> Vec<Story> {
     vec![
-        story("Diagnostics", || Box::new(Diagnostics::default())),
+        Story {
+            folder: "Components/Preferences",
+            tags: &["configuration", "diagnostics"],
+            group: GROUP,
+            name: "Diagnostics",
+            make: || Box::new(Diagnostics::default()),
+        },
         story("Permission lists", || {
             let mut settings = UserSettings::default();
             for (name, handle) in [

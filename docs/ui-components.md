@@ -81,11 +81,17 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 
 ## Finding a story
 
-Open **PR stack** to inspect the diagram on its own. Adjust the width and click a sibling to see which PR would open. **PR stack pages** shows the same diagram in the full overview and merge confirmation. Other PR sections cover changes, actions, review, and review status.
+The sidebar groups independent controls under **Components**, combined views under **Integrations**, and shared design values under **Foundations**. Use the buttons beside **Catalog** to expand or collapse all folders in the current results. Right-click a folder to expand or collapse just that branch, including its subfolders. Ctrl-click (Cmd-click on macOS) expands a folder and all its descendants. Click normally to toggle only that level. Drag the sidebar divider to resize it. Badges beneath each story show its purpose tags.
+
+Try **Branch picker** to filter and select branches, **File icons** to check Seti glyphs in both themes, or **Chat bubble** to edit a question. **Comment composer** simulates posting locally. Hover over **Review thread** to resolve or collapse a discussion.
+
+Type `#` to see tag suggestions. Narrow them by typing, then click a suggestion or use the arrow keys and Enter or Tab. Type `#stack` in search or choose **#stack** from **All tags** to compare stack examples. Add `integrations` in search to narrow that list to pages. Filtering keeps the current preview open. Press Escape to clear the text and suggestions and select **All tags** to reveal the current story again.
+
+Open **PR stack** to inspect the diagram on its own. Adjust the width and click a sibling to see which PR would open. **PR stack pages** shows the same diagram in the full overview and merge confirmation. Search for `#status` to compare **Badge and reviewer decisions** with the review status pages. Other PR sections cover changes, actions and review.
 
 Mermaid examples are grouped by flows, models, planning, charts, maps, and sequences. The original category names, including `Mermaid diagrams` and `Pull requests`, still work in search and with `--component`.
 
-Each section has a distinct Phosphor icon. When adding a group, choose its icon in `group_icon` in `src/ui/stories/mod.rs`. Search the sidebar by component or story name. Each word matches letters in order, ignoring case. For example, `plrq mrgd` finds merged pull request stories. Press Escape in the search field to clear it and reveal the current story.
+Each section has a distinct Phosphor icon. When adding a group, choose its icon in `group_icon` in `src/ui/stories/mod.rs`. Search by folder, group, title or tag. Each word matches letters in order, ignoring case. For example, `plrq mrgd` finds merged pull request stories.
 
 ## Colors
 
@@ -141,10 +147,16 @@ Stories are compiled only with the `storybook` feature. Give new widgets a stand
 2. Register it in that component's `stories()` list in `src/ui/stories/<component>.rs`:
 
    ```rust
-   Story { group: "About", name: "Status bar version", make: || Box::new(Fixture { open: false }) }
+   Story {
+       folder: "Components/Application",
+       group: "About",
+       tags: &["info"],
+       name: "Status bar version",
+       make: || Box::new(Fixture { open: false }),
+   }
    ```
 
-   A new component also adds its `stories()` to `ui::stories::all()`. Keep a group's stories next to each other. The browser starts a new heading when the group changes, and the test fails if a group is split.
+   A new component also adds its `stories()` to `ui::stories::all()`. Separate parent folders with `/`. The group is the last folder. Keep group and story name pairs unique for CLI shortcuts. The tree collects stories by path and keeps registration order within each group. Reuse short tags for purposes or states such as `search`, `loading` and `layout`.
 
 3. Run it:
 
