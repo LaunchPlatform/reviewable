@@ -3703,7 +3703,6 @@ mod tests {
                     egui::vec2(760., 900.),
                 )),
                 events,
-                modifiers,
                 ..Default::default()
             };
             let output = ctx.run_ui(input, |ui| action = paint(ui));
@@ -3732,6 +3731,7 @@ mod tests {
             modifiers,
         };
         frame(vec![
+            egui::Event::ModifiersChanged(modifiers),
             egui::Event::PointerMoved(pos),
             click(true),
             click(false),
