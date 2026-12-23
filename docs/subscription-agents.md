@@ -11,6 +11,16 @@ searched, follow a citation to the caller, and stop the search at any time.
 A subscription may cover eligible agent usage. It does not grant general API
 access or guarantee access to every model in the consumer app.
 
+## Implementation status
+
+The `reviewable-ai` crate defines the worker interface shared by simulation,
+direct providers and subscription sessions. A subscription attempt checks
+the active provider, account, billing mode and model before passing the
+confirmed prompt to the session. Offline tests use a fake session.
+The app still offers only simulation and direct providers. Saved model IDs
+and the on-disk registry format are unchanged. CLI discovery, subprocess
+isolation, permission handling and account setup remain planned.
+
 ## Connecting an account
 
 1. In **AI models**, choose **Connect ChatGPT via Codex** or **Connect Grok

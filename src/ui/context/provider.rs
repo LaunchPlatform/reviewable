@@ -14,6 +14,24 @@ const TRUNCATED: &str =
     "Provider stopped at the output limit. Increase the limit or ask a shorter question.";
 const REFUSED: &str = "The provider declined this request.";
 
+pub(super) struct Direct<'a> {
+    pub(super) target: &'a Target,
+    pub(super) session_key: Option<String>,
+}
+
+impl reviewable_ai::Backend for Direct<'_> {
+    fn answer(self, prompt: &str, cancel: &AtomicBool, update: impl FnMut(&str)) -> Result<String> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled");
+        }
+        let key = self.target.key(self.session_key)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled");
+        }
+        run(cancel, send(self.target, key.as_deref(), prompt, update))
+    }
+}
+
 pub(super) fn run<T>(cancel: &AtomicBool, task: impl Future<Output = Result<T>>) -> Result<T> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -228,7 +246,7 @@ impl Stream {
     }
 }
 
-pub(super) async fn send(
+async fn send(
     m: &Target,
     key: Option<&str>,
     prompt: &str,
@@ -287,7 +305,8 @@ pub(super) async fn list(m: &Target, key: Option<&str>) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Protocol, Stream, Target, answer, json, run, send};
+    use super::{Direct, Protocol, Stream, answer, json, run};
+    use reviewable_ai::Backend;
     use std::{
         io::{Read, Write},
         net::TcpListener,
@@ -317,11 +336,18 @@ mod tests {
     #[test]
     fn compatible_request_preserves_prefix_and_sends_only_confirmed_text() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let target = Target {
-            root: format!("http://{}/team/v1", listener.local_addr().unwrap()),
-            model: "custom:3".into(),
-            ..Target::default()
-        };
+        // Existing registry entries predate streaming and AWS profile fields.
+        let mut registry: super::super::models::Registry = serde_json::from_value(json!({
+            "default": 7, "next": 7,
+            "items": [{
+                "id": 7, "name": "Local", "model": "custom:3", "protocol": "Compatible",
+                "root": format!("http://{}/team/v1", listener.local_addr().unwrap()),
+                "credential": null, "disabled": false
+            }]
+        }))
+        .unwrap();
+        registry.validate().unwrap();
+        let target = registry.find(registry.default).unwrap();
         let server = std::thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
             let mut bytes = Vec::new();
@@ -356,10 +382,11 @@ mod tests {
             )
             .unwrap();
         });
-        let result = run(
-            &AtomicBool::new(false),
-            send(&target, None, "only this", |_| {}),
-        );
+        let result = Direct {
+            target,
+            session_key: None,
+        }
+        .answer("only this", &AtomicBool::new(false), |_| {});
         assert_eq!(result.unwrap(), "ok");
         server.join().unwrap();
     }

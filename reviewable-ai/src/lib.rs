@@ -1,0 +1,214 @@
+//! Worker-side Ask AI interfaces. Callers own preview, consent and history.
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// One worker invocation. Only pass confirmed content to a live backend.
+pub trait Backend {
+    /// Run once, reporting incremental text and returning the complete answer.
+    /// Implementations must cooperate with cancellation during blocking work.
+    ///
+    /// # Errors
+    /// Return static, display-safe guidance on cancellation or failure.
+    fn answer(
+        self,
+        prompt: &str,
+        cancel: &AtomicBool,
+        update: impl FnMut(&str),
+    ) -> Result<String, &'static str>;
+}
+
+/// Subscription CLI selected during preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Agent {
+    /// Codex App Server.
+    Codex,
+    /// Grok Build over ACP.
+    GrokBuild,
+}
+
+/// Only a positively verified subscription can receive a prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Billing {
+    /// Eligible subscription with API fallback disabled.
+    Subscription,
+    /// Usage billed to an API key.
+    ApiKey,
+    /// The CLI could not establish how usage will be billed.
+    Unknown,
+}
+
+/// Identity shown during confirmation. Never store CLI credentials here.
+#[derive(PartialEq, Eq)]
+pub struct Choice {
+    /// Expected CLI provider.
+    pub agent: Agent,
+    /// Opaque account identity, independent of display name.
+    pub account: String,
+    /// Exact provider model ID.
+    pub model: String,
+}
+
+/// Fresh discovery result from the session that will perform the turn.
+pub struct Capabilities {
+    /// Active provider.
+    pub agent: Agent,
+    /// Signed-in identity.
+    pub account: String,
+    /// Verified billing mode.
+    pub billing: Billing,
+    /// Models currently available to this account.
+    pub models: Vec<String>,
+}
+
+/// A single request issued after session checks. Only the dispatcher can construct it.
+///
+/// ```compile_fail
+/// use reviewable_ai::VerifiedTurn;
+/// let turn = VerifiedTurn { model: "unchecked", prompt: "source" };
+/// ```
+pub struct VerifiedTurn<'a> {
+    model: &'a str,
+    prompt: &'a str,
+}
+
+impl VerifiedTurn<'_> {
+    /// Exact model approved for this session.
+    #[must_use]
+    pub fn model(&self) -> &str {
+        self.model
+    }
+
+    /// Confirmed input for this attempt.
+    #[must_use]
+    pub fn prompt(&self) -> &str {
+        self.prompt
+    }
+}
+
+impl std::fmt::Debug for VerifiedTurn<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VerifiedTurn").finish_non_exhaustive()
+    }
+}
+
+/// A single CLI session. Discovery has no access to the prompt.
+pub trait Session {
+    /// Recheck identity and access without sending repository content.
+    ///
+    /// # Errors
+    /// Fail closed on unsupported versions, routing or authentication errors.
+    fn discover(&mut self, cancel: &AtomicBool) -> Result<Capabilities, &'static str>;
+
+    /// Use the same session and exact model, without automatic fallback.
+    ///
+    /// # Errors
+    /// Return safe guidance if interrupted or unable to finish.
+    fn turn(
+        self,
+        request: VerifiedTurn<'_>,
+        cancel: &AtomicBool,
+        update: impl FnMut(&str),
+    ) -> Result<String, &'static str>;
+}
+
+/// Bind a freshly confirmed choice to one session for a single attempt.
+pub fn subscription(choice: &Choice, session: impl Session) -> impl Backend {
+    Subscription { choice, session }
+}
+
+struct Subscription<'a, S> {
+    choice: &'a Choice,
+    session: S,
+}
+
+impl<S: Session> Backend for Subscription<'_, S> {
+    fn answer(
+        mut self,
+        prompt: &str,
+        cancel: &AtomicBool,
+        update: impl FnMut(&str),
+    ) -> Result<String, &'static str> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled");
+        }
+        let current = self.session.discover(cancel)?;
+        if current.billing != Billing::Subscription {
+            return Err("Subscription billing could not be verified.");
+        }
+        if self.choice.account.trim().is_empty()
+            || current.agent != self.choice.agent
+            || current.account != self.choice.account
+        {
+            return Err("Agent or account changed. Reconnect and review the request.");
+        }
+        if self.choice.model.trim().is_empty() || !current.models.contains(&self.choice.model) {
+            return Err("Model unavailable. Select a model again.");
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled");
+        }
+        let request = VerifiedTurn {
+            model: &self.choice.model,
+            prompt,
+        };
+        let mut update = update;
+        let result = self.session.turn(request, cancel, |chunk| {
+            if !cancel.load(Ordering::Relaxed) {
+                update(chunk);
+            }
+        });
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled");
+        }
+        result
+    }
+}
+
+impl std::fmt::Debug for Choice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Choice")
+            .field("agent", &self.agent)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Capabilities {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Capabilities")
+            .field("agent", &self.agent)
+            .field("billing", &self.billing)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Offline default. No account, credentials or network required.
+#[derive(Debug)]
+pub struct Simulation;
+impl Backend for Simulation {
+    fn answer(
+        self,
+        question: &str,
+        cancel: &AtomicBool,
+        _update: impl FnMut(&str),
+    ) -> Result<String, &'static str> {
+        for _ in 0..24 {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        let q = question.to_lowercase();
+        if q.trim() == "/fail" {
+            return Err("Simulation failed.");
+        }
+        let answer = if q.contains("diagram") || q.contains("flow") {
+            "**Example lookup flow**\n\n```mermaid\nflowchart LR\n A[Lookup] --> B{Hit?}\n B -->|Yes| C[Return]\n B -->|No| D[Parse]\n D --> C\n```"
+        } else if q.contains("code") || q.contains("example") {
+            "**Example** · A cache hit can return early.\n\n```rust\nif let Some(tree) = cache.get(&id) {\n    return tree.clone();\n}\n```"
+        } else {
+            "**Simulated review** · Check what happens on a cache miss. A test with two lookups for the same key can verify that the second call reuses the first result."
+        };
+        Ok(answer.to_owned())
+    }
+}

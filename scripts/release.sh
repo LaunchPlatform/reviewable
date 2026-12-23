@@ -12,7 +12,7 @@ Arguments:
                    If omitted, prompts interactively.
 
 Options:
-  --bump           Update Cargo.toml, reviewable-model/Cargo.toml, and Cargo.lock
+  --bump           Update workspace manifests and Cargo.lock
                    to <version>, commit, and push before tagging.
   --no-bump        Skip updating Cargo.toml even if it differs from <version>.
   --allow-branch   Allow releasing from a branch other than master.
@@ -185,8 +185,10 @@ verify_signed_tag() {
   return "$rc"
 }
 
+release_manifests=(Cargo.toml reviewable-ai/Cargo.toml reviewable-model/Cargo.toml)
 check_cargo_lock_versions() {
-  python3 - <<'PY'
+  python3 - "${release_manifests[@]}" <<'PY'
+import sys
 import tomllib
 
 with open("Cargo.toml", "rb") as f:
@@ -202,7 +204,7 @@ lock_versions = {
     if "source" not in pkg
 }
 
-for manifest in ("Cargo.toml", "reviewable-model/Cargo.toml"):
+for manifest in sys.argv[1:]:
     with open(manifest, "rb") as f:
         data = tomllib.load(f)
     pkg = data["package"]
@@ -298,7 +300,7 @@ if [ "$cargo_version" != "$version" ]; then
     do_bump="false"
   elif [ -t 0 ]; then
     echo "Cargo.toml version is '${cargo_version}', requested tag is '${version}'."
-    read -r -p "Bump Cargo.toml, reviewable-model/Cargo.toml, and Cargo.lock to ${version} first? [y/N]: " ans
+    read -r -p "Bump workspace manifests and Cargo.lock to ${version} first? [y/N]: " ans
     if [[ "$ans" =~ ^[Yy]$ ]]; then
       do_bump="true"
     fi
@@ -385,17 +387,18 @@ if [ "$do_bump" = "true" ]; then
   bump_ok="false"
   rollback_bump() {
     if [ "$bump_ok" != "true" ]; then
-      git checkout -- Cargo.toml reviewable-model/Cargo.toml Cargo.lock >/dev/null 2>&1 || true
+      git checkout -- "${release_manifests[@]}" Cargo.lock >/dev/null 2>&1 || true
     fi
   }
   trap rollback_bump EXIT
-  bump_manifest_version Cargo.toml "$version"
-  bump_manifest_version reviewable-model/Cargo.toml "$version"
+  for manifest in "${release_manifests[@]}"; do
+    bump_manifest_version "$manifest" "$version"
+  done
   cargo update --workspace
   echo ""
-  git --no-pager diff -- Cargo.toml reviewable-model/Cargo.toml Cargo.lock
+  git --no-pager diff -- "${release_manifests[@]}" Cargo.lock
   echo ""
-  git add Cargo.toml reviewable-model/Cargo.toml Cargo.lock
+  git add "${release_manifests[@]}" Cargo.lock
   git commit -m "Bump version to ${version}"
   bump_ok="true"
   trap - EXIT
