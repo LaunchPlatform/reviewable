@@ -1,4 +1,5 @@
 //! Local conversations shared by the Context panel and document hosts.
+pub(super) mod annotations;
 pub(super) mod console;
 mod history;
 pub(super) mod live;
@@ -130,6 +131,10 @@ enum Status {
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct Message {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    proposals: Vec<annotations::Proposal>,
+    #[serde(skip)]
+    annotation_notice: Option<&'static str>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     excerpt: Option<crate::shell::Excerpt>,
     id: u64,
@@ -153,6 +158,8 @@ struct Message {
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct Note {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    annotation: Option<annotations::Proposal>,
     key: u64,
     location: Location,
     dismissed: bool,
@@ -188,6 +195,7 @@ impl Book {
         let key = self.next;
         self.next += 1;
         self.notes.push(Note {
+            annotation: None,
             key,
             location,
             dismissed: false,
@@ -223,6 +231,8 @@ impl Book {
         self.next += 1;
         let model = input.model;
         self.sessions.submit(Message {
+            proposals: vec![],
+            annotation_notice: None,
             excerpt: None,
             id,
             thread,

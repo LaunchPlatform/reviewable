@@ -41,6 +41,15 @@ impl Source {
         cols: crate::shell::Excerpt,
         cancel: &AtomicBool,
     ) -> Result<String> {
+        self.selection(r, cols, cancel).map(|(excerpt, _)| excerpt)
+    }
+
+    fn selection(
+        &self,
+        r: &Range,
+        cols: crate::shell::Excerpt,
+        cancel: &AtomicBool,
+    ) -> Result<(String, String)> {
         let side = if r.base {
             DiffSide::Left
         } else {
@@ -70,8 +79,9 @@ impl Source {
             end: r.end.saturating_add(2),
         };
         let context = self.extract(Some(&around), side, cancel).unwrap_or(source);
-        Ok(format!(
-            "Selected text\n{selected}\n\nSurrounding lines\n{context}"
+        Ok((
+            format!("Selected text\n{selected}\n\nSurrounding lines\n{context}"),
+            selected,
         ))
     }
 
@@ -153,6 +163,7 @@ pub(in crate::ui) enum Intent {
 }
 
 struct Preview {
+    selection: Option<(String, usize)>,
     intent: Intent,
     id: u64,
     target: Target,
@@ -259,7 +270,12 @@ impl Preview {
     }
 }
 
-type Answer = Result<(String, Arc<crate::shell::markdown::Markdown>)>;
+pub(super) struct Rendered {
+    body: Arc<crate::shell::markdown::Markdown>,
+    summary_len: usize,
+    proposals: Vec<super::annotations::Proposal>,
+}
+type Answer = Result<(String, Option<Rendered>)>;
 struct Job {
     id: u64,
     target: usize,
@@ -428,6 +444,7 @@ impl State {
                 return Err(LARGE);
             }
             let mut preview = Preview {
+                selection: None,
                 intent,
                 id,
                 target,
@@ -448,7 +465,10 @@ impl State {
                         return Err(STALE);
                     }
                     preview.after = if let Some(cols) = excerpt {
-                        source.excerpt(r, cols, cancel)
+                        source.selection(r, cols, cancel).map(|(body, selected)| {
+                            preview.selection = Some((selected, cols.start));
+                            body
+                        })
                     } else {
                         source.extract(
                             Some(r),
@@ -490,6 +510,7 @@ impl State {
 
     fn dispatch(&mut self, ctx: &Context, preview: Preview, prompt: String) {
         let Preview {
+            selection,
             id,
             target,
             side,
@@ -528,7 +549,37 @@ impl State {
                 } else {
                     after.ok()
                 };
-                render_answer(text, location.as_ref(), side, shared.as_deref(), cancel)
+                let parsed = location
+                    .as_ref()
+                    .zip(shared.as_deref())
+                    .and_then(|(loc, source)| {
+                        let whole = Range {
+                            base: side == Some(DiffSide::Left),
+                            start: 1,
+                            end: u32::MAX,
+                        };
+                        let (selected, col) = selection
+                            .as_ref()
+                            .map_or((source, 0), |(v, c)| (v.as_str(), *c));
+                        super::annotations::parse(
+                            text,
+                            selected,
+                            loc.lines.as_ref().unwrap_or(&whole),
+                            col,
+                        )
+                    });
+                let (summary, proposals) = parsed.unwrap_or((text, vec![]));
+                Some(Rendered {
+                    body: render_answer(
+                        summary,
+                        location.as_ref(),
+                        side,
+                        shared.as_deref(),
+                        cancel,
+                    ),
+                    summary_len: summary.len(),
+                    proposals,
+                })
             },
         );
     }
@@ -539,7 +590,7 @@ impl State {
         target: Target,
         system: String,
         prompt: String,
-        render: impl FnOnce(&str, &AtomicBool) -> Arc<crate::shell::markdown::Markdown> + Send + 'static,
+        render: impl FnOnce(&str, &AtomicBool) -> Option<Rendered> + Send + 'static,
     ) {
         let body = self.console.begin(id, &target, &system, &prompt);
         let session = target
@@ -597,9 +648,15 @@ impl State {
             }
             if let Some(result) = Worker::poll(&mut job.worker) {
                 match result.unwrap_or(Err("Request stopped.")) {
-                    Ok(reply) => {
-                        self.console.finish(job.id, Status::Complete, &reply.0);
-                        self.complete(job.id, Some(reply));
+                    Ok((mut text, rendered)) => {
+                        self.console.finish(job.id, Status::Complete, &text);
+                        if let Some(rendered) = rendered {
+                            text.truncate(rendered.summary_len);
+                            if let Some(m) = self.book.message(job.id) {
+                                m.proposals = rendered.proposals;
+                            }
+                            self.complete(job.id, Some((text, rendered.body)));
+                        }
                     }
                     Err(reason) => self.fail_live(job.id, reason),
                 }

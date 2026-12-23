@@ -844,3 +844,102 @@ fn whole_file_citations_preserve_a_selected_trailing_blank_line() {
         .collect();
     assert_eq!(links, ["blank"]);
 }
+
+#[test]
+fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let root = format!("http://{}/v1", listener.local_addr().unwrap());
+    let worker = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut bytes = vec![];
+        let mut part = [0; 4096];
+        while !bytes.ends_with(b"}") {
+            let n = socket.read(&mut part).unwrap();
+            assert_ne!(n, 0);
+            bytes.extend_from_slice(&part[..n]);
+        }
+        let body = String::from_utf8(bytes).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_str(body.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert!(
+            json["messages"][1]["content"]
+                .as_str()
+                .unwrap()
+                .contains("Selected text\ntake()\n")
+        );
+        let answer = "Check repeated calls.\n```reviewable\n{\"quote\":\"take()\",\"note\":\"Consumes one value.\"}\n```";
+        let data =
+            serde_json::json!({"choices":[{"message":{"role":"assistant","content":answer}}]})
+                .to_string();
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{data}",
+            data.len()
+        )
+        .unwrap();
+    });
+    let ctx = egui::Context::default();
+    let id = super::with(&ctx, |s| {
+        let doc = document();
+        s.document = Some(doc.clone());
+        s.live.source = Some(super::live::Source::Diff(std::sync::Arc::new(
+            crate::diff::parse_unified("@@ -5 +5 @@\n-take(); take();\n+other();\n"),
+        )));
+        s.book.models.insert(
+            super::models::Target {
+                name: "Local".into(),
+                model: "fixture".into(),
+                root,
+                ..super::models::Target::default()
+            },
+            None,
+        );
+        let key = s.book.note(Location {
+            document: doc,
+            lines: Some(Range {
+                base: true,
+                start: 5,
+                end: 5,
+            }),
+        });
+        s.send_with_excerpt(
+            &ctx,
+            Some(key),
+            Input {
+                model: s.book.models.items[0].id,
+                draft: "Annotate the selection".into(),
+            },
+            super::live::Intent::Submit,
+            Some(crate::shell::Excerpt { start: 8, end: 14 }),
+        );
+        s.book.sessions.chats[0].messages[0].id
+    });
+    let start = std::time::Instant::now();
+    while super::with(&ctx, |s| {
+        s.poll_live();
+        s.book.message(id).unwrap().status == Status::Pending
+    }) {
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        let _ = ctx.run_ui(egui::RawInput::default(), |_| {
+            super::live::finish_request(&ctx)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    worker.join().unwrap();
+    super::with(&ctx, |s| {
+        assert_eq!(s.book.message(id).unwrap().answer, "Check repeated calls.");
+        assert_eq!(s.book.notes.len(), 1);
+        s.document.as_mut().unwrap().view.path = "elsewhere".into();
+        s.pin(id, 0);
+        assert_eq!(s.book.notes.len(), 1);
+        s.document = Some(document());
+        s.pin(id, 0);
+        s.pin(id, 0);
+        assert_eq!(s.book.notes.len(), 2);
+        let pinned = s.attachments("cache.rs").pop().unwrap();
+        assert_eq!((pinned.side, pinned.end_line), (0, 5));
+        assert_eq!(s.reveal_code, Some(pinned.key));
+        assert_eq!(s.book.sessions.chats[0].messages.len(), 1);
+    });
+}
