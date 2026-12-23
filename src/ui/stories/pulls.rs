@@ -187,6 +187,7 @@ impl StoryState for CopyLabelsStory {
     fn ui(&mut self, ui: &mut egui::Ui) {
         let mut copy = pulls::CopyLabels::new(ui, "story");
         ui.label("Hover over the PR number or a branch and click the copy icon.");
+        ui.label("Double-click codex and right-click to copy just that word.");
         ui.add_space(12.);
         copy.title(
             ui,
@@ -199,7 +200,7 @@ impl StoryState for CopyLabelsStory {
             ui.label("into");
             copy.branch(ui, "master");
             ui.label("from");
-            copy.branch(ui, "codex/ai-worker");
+            copy.branch(ui, "codex/text-copy-menu");
         });
         ui.add_space(16.);
         ui.weak("Truncated branch name");

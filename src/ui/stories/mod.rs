@@ -34,6 +34,23 @@ mod sticky_scope;
 mod tab_bar;
 mod trust;
 
+const COPY_STORY: Story = Story {
+    group: "Foundations",
+    name: "Copy selected text",
+    make: || Box::new(CopyStory("Please review the updated summary.".into())),
+};
+
+struct CopyStory(String);
+
+impl StoryState for CopyStory {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.label("Select a few words and right-click to copy them.");
+        ui.label("Select different words in the same line and copy again, then try both lines.");
+        ui.add_space(12.);
+        ui.text_edit_multiline(&mut self.0);
+    }
+}
+
 /// What a story keeps between frames. `ui` draws the component and any story controls.
 pub trait StoryState {
     /// Starts or polls any background work for the selected preview.
@@ -114,7 +131,7 @@ pub fn all() -> Vec<Story> {
         settings::stories(),
         ai::stories(),
         trust::stories(),
-        vec![colors::STORY],
+        vec![colors::STORY, COPY_STORY],
     ]
     .concat()
 }
@@ -406,6 +423,7 @@ impl eframe::App for Browser {
         egui::CentralPanel::default_margins()
             .frame(egui::Frame::central_panel(ui.style()).inner_margin(16))
             .show(ui, |ui| stage(ui, &story, self.state.as_mut()));
+        super::copy_menu::show(ui.ctx());
     }
 }
 

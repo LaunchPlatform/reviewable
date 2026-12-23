@@ -14,6 +14,7 @@ mod cli_install;
 mod command_panel;
 mod commit_graph;
 mod commits;
+mod copy_menu;
 mod drop_overlay;
 mod file_icons;
 pub mod find;
