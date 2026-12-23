@@ -129,14 +129,15 @@ models and quotas separately. No ListFoundationModels permission required.
    question. Give chat, inline and review composers one request builder. Pin
    the displayed immutable buffer and document identity at composition, including
    repository, revision/blob, side, path and range. Use before_path and the
-   original buffer for deleted/renamed lines. For a whole file require an
-   explicit side. Extract only the inclusive selected source lines or requested
+   original buffer for deleted/renamed lines. For whole diffs use the reviewed
+   file or the original for a deleted file. Extract only the inclusive selected source lines or requested
    file on a worker. Reject missing, stale, binary, invalid or oversized
    snapshots. Never reopen the current worktree by path. Plain chat sends only
    the current question.
 5. **Send directly.** Send and Retry dispatch to the selected and original
-   model respectively. For whole diffs, let the user send the original or
-   reviewed version. Keep prior chat turns local.
+   model respectively. Send ordinary questions without code when the
+   source is missing or stale. The model can ask for specific context. A note
+   revision still requires a matching selection. Keep prior chat turns local.
    Send the question, delimited untrusted code and a short read-only system
    instruction. Omit absolute paths, hidden files, review comments and unrelated
    tabs.

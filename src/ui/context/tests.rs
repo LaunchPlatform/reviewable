@@ -646,6 +646,10 @@ fn configured_model_sends_on_first_submit_without_a_second_click() {
 }
 
 fn expect_question(ctx: &egui::Context, listener: &std::net::TcpListener) {
+    assert_eq!(receive_question(ctx, listener), "why?");
+}
+
+fn receive_question(ctx: &egui::Context, listener: &std::net::TcpListener) -> String {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     let socket = loop {
         super::with(ctx, State::poll_live);
@@ -669,50 +673,64 @@ fn expect_question(ctx: &egui::Context, listener: &std::net::TcpListener) {
     let json = read_chat_request(&socket);
     let messages = json["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 2);
-    assert_eq!(messages[1]["content"], "why?");
+    messages[1]["content"].as_str().unwrap().to_owned()
 }
 
-#[test]
-fn whole_diff_waits_for_the_source_side() {
-    use super::live::Source;
+fn ask_whole(source: Option<super::live::Source>) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
     let ctx = egui::Context::default();
-    let id = super::with(&ctx, |s| {
+    super::with(&ctx, |s| {
         s.book.models.insert(
             super::models::Target {
                 name: "Local".into(),
                 model: "fixture".into(),
-                root: "http://127.0.0.1:1/v1".into(),
-                ..super::models::Target::default()
+                root: format!("http://{}/v1", listener.local_addr().unwrap()),
+                ..Default::default()
             },
             None,
         );
         let model = s.book.models.items[0].id;
-
         s.document = Some(document());
-        s.live.source = Some(Source::Diff(std::sync::Arc::new(
-            crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new\n"),
-        )));
+        s.live.source = source;
         s.whole();
         s.send(&ctx, s.focus, question(model));
-        s.book.sessions.chats[0].messages[0].id
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while !super::with(&ctx, |s| s.live.has_prepared_request(id))
-        && std::time::Instant::now() < deadline
-    {
-        super::with(&ctx, State::poll_live);
-        std::thread::yield_now();
-    }
-    ctx.run_ui(egui::RawInput::default(), |_| {
-        super::live::finish_request(&ctx);
-    })
-    .textures_delta
-    .clear();
-    super::with(&ctx, |s| {
-        assert!(s.live.has_prepared_request(id));
-        s.cancel(id);
-        assert!(!s.live.has_prepared_request(id));
+    receive_question(&ctx, &listener)
+}
+
+#[test]
+fn whole_diff_sends_reviewed_text_or_the_deleted_original_directly() {
+    use crate::git::review::Retention::Session;
+    use crate::highlight::Blob;
+    let mut diff = crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new\n");
+    diff.sources = Some(crate::diff::RevisionText {
+        old: Some(Blob::new("cache.rs", "old".into(), Session)),
+        new: Some(Blob::new("cache.rs", "new".into(), Session)),
     });
+    assert_eq!(
+        ask_whole(Some(super::live::Source::Diff(diff.into()))),
+        "why?\n\nSource excerpt:\nnew"
+    );
+    let deleted = crate::diff::parse_unified("@@ -1 +0,0 @@\n-old\n");
+    assert_eq!(
+        ask_whole(Some(super::live::Source::Diff(deleted.into()))),
+        "why?\n\nSource excerpt:\nold"
+    );
+}
+
+#[test]
+fn missing_source_still_sends_the_question() {
+    assert_eq!(ask_whole(None), "why?");
+}
+
+#[test]
+fn literal_replacement_character_is_valid_source() {
+    let lines = vec!["let marker = '�';".to_owned()];
+    assert_eq!(
+        ask_whole(Some(super::live::Source::File(lines.into()))),
+        "why?\n\nSource excerpt:\nlet marker = '�';"
+    );
 }
 
 fn click(ctx: &egui::Context, label: &str) {

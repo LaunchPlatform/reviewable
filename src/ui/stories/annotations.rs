@@ -17,7 +17,6 @@ use crate::ui::review::thread::{
 use crate::ui::context::{MODELS, models::Registry};
 const GROUP: &str = "Code annotations";
 
-
 struct Question {
     models: Registry,
     selected: usize,
