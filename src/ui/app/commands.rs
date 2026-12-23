@@ -129,6 +129,7 @@ impl crate::ui::ReviewApp {
             CommandId::CloseOtherTabs => self.close_other_tabs(),
             CommandId::CloseTabsToTheRight => self.close_tabs_to_the_right(),
             CommandId::About => self.toggle_about(),
+            CommandId::ToggleAgentConsole => self.console_open = !self.console_open,
             CommandId::Page(page) => self.navigate(&page.snapshot(), TabTarget::Current),
             // The frame loop closes the window. This arm has no egui context.
             CommandId::Exit => {}
