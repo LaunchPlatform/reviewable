@@ -1961,6 +1961,7 @@ impl eframe::App for super::ReviewApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.paint_ui(ui);
+        super::copy_menu::show(ui.ctx());
     }
 
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
