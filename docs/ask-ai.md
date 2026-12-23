@@ -166,7 +166,10 @@ models and quotas separately. No ListFoundationModels permission required.
    two concurrent sends, 64 KiB of input text, 1 MiB of decoded reply data,
    10 s connect, 60 s idle and 5 min total. Check smaller known model limits,
    allow longer local deadlines and offer smaller selections instead of silent
-   truncation. Cap error bodies and stream frames before parsing. Distinguish
+   truncation. Cap error bodies before parsing. For OpenAI-compatible
+   and Messages streams, allow 64 MiB including metadata and bound each
+   line to 1 MiB before parsing. Only decoded text counts toward the reply
+   limit. Distinguish
    auth, access, missing model, context limit, safety refusal, throttling,
    timeout, truncation and malformed replies. Show safe guidance and Retry-After
    where available. No automatic inference retries, provider fallback or raw
