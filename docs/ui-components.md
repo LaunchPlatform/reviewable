@@ -85,7 +85,7 @@ The sidebar groups independent controls under **Components**, combined views und
 
 Try **Branch picker** to filter and select branches, **File icons** to check Seti glyphs in both themes, or **Chat bubble** to edit a question. **Comment composer** simulates posting locally. Hover over **Review thread** to resolve or collapse a discussion.
 
-Type `#` to see tag suggestions. Narrow them by typing, then click a suggestion or use the arrow keys and Enter or Tab. Type `#stack` in search or choose **#stack** from **All tags** to compare stack examples. Add `integrations` in search to narrow that list to pages. Filtering keeps the current preview open. Press Escape to clear the text and suggestions and select **All tags** to reveal the current story again.
+Type `#` to see tag suggestions. Narrow them by typing, then click a suggestion or use the arrow keys and Enter or Tab. Click a colored badge beneath a story or beside its preview title to toggle an exact tag such as `#stack`. Combine badges to require every selected tag. Add `integrations` in search to narrow that list to pages. Filtering keeps the current preview open. Click **×** or press Escape in the search field to clear all terms and reveal the current story again. **Foundations → Tag badges** shows the full palette of catalog tags.
 
 Open **PR stack** to inspect the diagram on its own. Adjust the width and click a sibling to see which PR would open. **PR stack pages** shows the same diagram in the full overview and merge confirmation. Search for `#status` to compare **Badge and reviewer decisions** with the review status pages. Other PR sections cover changes, actions and review.
 
