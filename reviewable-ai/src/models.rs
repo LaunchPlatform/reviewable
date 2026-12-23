@@ -15,6 +15,13 @@ pub enum Protocol {
     Bedrock,
 }
 
+impl Protocol {
+    /// Whether the linked provider was built with this protocol.
+    pub fn supported(self) -> bool {
+        self != Self::Bedrock || cfg!(feature = "bedrock")
+    }
+}
+
 /// Serializable destination for direct inference. Credentials stay outside this record.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Target {
@@ -58,7 +65,7 @@ impl std::fmt::Debug for Target {
 impl Target {
     /// Whether this build and the saved settings permit using the model.
     pub fn available(&self) -> bool {
-        !self.disabled && (self.protocol != Protocol::Bedrock || cfg!(feature = "bedrock"))
+        !self.disabled && self.protocol.supported()
     }
     /// Destination label for chat history.
     pub fn description(&self) -> String {
@@ -86,8 +93,16 @@ impl Target {
     /// Normalize the destination before saving a model or accessing credentials.
     ///
     /// # Errors
-    /// Reject invalid model identifiers, unsafe roots and unsupported AWS settings.
+    /// Reject invalid identifiers, generation options, unsafe roots and unsupported AWS settings.
     pub fn validate(&mut self) -> Result<()> {
+        if let Some(id) = &self.credential {
+            check_credential_id(id)?;
+        }
+        if self.limit.is_some_and(|n| !(1..=65536).contains(&n))
+            || self.temperature.is_some_and(|t| !(0.0..=1.0).contains(&t))
+        {
+            return Err("Check the output token limit and temperature.");
+        }
         self.root = self.root.trim().trim_end_matches('/').to_owned();
         self.name = self.name.trim().to_owned();
         self.model = self.model.trim().to_owned();
@@ -182,10 +197,73 @@ impl Target {
     }
 
     fn entry(&self, id: &str) -> Result<keyring::Entry> {
+        check_credential_id(id)?;
         keyring::Entry::new(
             "com.launchplatform.reviewable.ai",
             &format!("{id}:{}", self.root),
         )
         .map_err(|_| "Keyring unavailable. Try session only.")
+    }
+}
+
+// Keep the existing id:root keyring namespace unambiguous, including for
+// non-UUID identifiers in old records and for direct keyring operations.
+fn check_credential_id(id: &str) -> Result<()> {
+    if id.is_empty() || id.contains(':') || id.chars().any(char::is_control) {
+        return Err("Invalid credential identifier.");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Target;
+
+    fn target() -> Target {
+        Target {
+            name: "Local".into(),
+            model: "example".into(),
+            root: "https://two.test".into(),
+            credential: Some("legacy-id".into()),
+            ..Target::default()
+        }
+    }
+
+    #[test]
+    fn credential_scope_cannot_be_shifted_into_the_identifier() {
+        let mut original = target();
+        original.root = "https://one.test/:https://two.test".into();
+        original.validate().unwrap();
+
+        let mut alias = target();
+        alias.credential = Some("legacy-id:https://one.test/".into());
+        assert!(alias.validate().is_err(), "ambiguous keyring account");
+    }
+
+    #[test]
+    fn generation_options_are_checked_without_a_ui_registry() {
+        for limit in [0, 65537, u32::MAX] {
+            let mut model = Target {
+                limit: Some(limit),
+                ..target()
+            };
+            assert!(model.validate().is_err(), "accepted limit {limit}");
+        }
+        for temperature in [-0.1, 1.1, f32::NAN] {
+            let mut model = Target {
+                temperature: Some(temperature),
+                ..target()
+            };
+            assert!(
+                model.validate().is_err(),
+                "accepted temperature {temperature}"
+            );
+        }
+        let mut valid = Target {
+            limit: Some(65536),
+            temperature: Some(1.0),
+            ..target()
+        };
+        valid.validate().unwrap();
     }
 }
