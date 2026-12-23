@@ -236,3 +236,54 @@ fn partial_output_requires_a_matching_successful_terminal_event() {
         assert!(!result.unwrap_err().contains("private"));
     }
 }
+
+fn progress(session: Option<&str>) -> Value {
+    json!({"jsonrpc":"2.0","method":"_x.ai/session/setup",
+        "params":{"method":"session/new","phase":"auth","sessionId":session}})
+}
+
+fn switched(session: &str, model: &str) -> Value {
+    json!({"jsonrpc":"2.0","method":"_x.ai/session_notification",
+        "params":{"sessionId":session,"update":{"sessionUpdate":"model_changed","model_id":model}}})
+}
+
+#[test]
+fn setup_notices_can_interleave_without_becoming_answers() {
+    let mut sent = Vec::new();
+    let mut grok = fixture(&mut sent);
+    grok.io.frames.insert(1, progress(None));
+    grok.io.frames.insert(2, progress(Some("s")));
+    grok.io.frames.insert(4, switched("s", "requested"));
+    grok.io.frames.insert(5, json!({"jsonrpc":"2.0","method":"session/update",
+        "params":{"sessionId":"s","update":{"sessionUpdate":"available_commands_update","availableCommands":[]}}}));
+    let mut text = String::new();
+    let answer = subscription(&choice(), grok)
+        .answer("approved", &AtomicBool::new(false), |s| text.push_str(s))
+        .unwrap();
+    assert_eq!(answer, "answer λ");
+    assert_eq!(text, "answer λ");
+    assert_eq!(sent.len(), 4);
+}
+
+#[test]
+fn mismatched_or_excessive_setup_notices_block_prompts() {
+    for (index, event, count) in [
+        (1, progress(Some("other")), 1),
+        (1, progress(None), 65),
+        (2, switched("other", "requested"), 1),
+        (2, switched("s", "default"), 1),
+        (2, chunk("unconfirmed"), 1),
+    ] {
+        let mut sent = Vec::new();
+        let mut grok = fixture(&mut sent);
+        for _ in 0..count {
+            grok.io.frames.insert(index, event.clone());
+        }
+        let result =
+            subscription(&choice(), grok).answer("sensitive", &AtomicBool::new(false), |_| {
+                panic!("unexpected answer")
+            });
+        assert!(result.is_err());
+        assert!(!sent.iter().any(|v| v["method"] == "session/prompt"));
+    }
+}

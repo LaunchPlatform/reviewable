@@ -162,6 +162,68 @@ impl<T: Transport> Grok<T> {
         Ok(proof)
     }
 
+    // Grok reports session setup and model switches via ACP extension
+    // notifications before the corresponding JSON-RPC response. Only allow
+    // known, non-interactive updates, bound to the session being configured.
+    fn setup_response(
+        &mut self,
+        expected: Option<(&str, &str)>,
+        cancel: &AtomicBool,
+    ) -> Result<Value> {
+        let mut session = expected.map(|(id, _)| id.to_owned());
+        let request_id = if expected.is_some() { 3 } else { 2 };
+        for index in 0..=64 {
+            check(cancel)?;
+            let mut event = self.io.receive(cancel)?;
+            check(cancel)?;
+            if event.get("id").is_some() {
+                let result = response(&event, request_id)?;
+                if expected.is_none() && session.is_some_and(|id| result["sessionId"] != id) {
+                    return Err(INVALID);
+                }
+                return Ok(event["result"].take());
+            }
+            if index == 64 || event["jsonrpc"] != "2.0" {
+                return Err(INVALID);
+            }
+            let params = &event["params"];
+            let update = &params["update"];
+            match (event["method"].as_str(), update["sessionUpdate"].as_str()) {
+                (Some("_x.ai/session/setup"), None)
+                    if expected.is_none() && params["method"] == "session/new" =>
+                {
+                    if identifier(&params["phase"])? == "model_not_allowed" {
+                        return Err(MODEL);
+                    }
+                    if params["sessionId"].is_null() {
+                        continue;
+                    }
+                }
+                (
+                    Some("session/update"),
+                    Some("available_commands_update" | "session_info_update"),
+                ) => {}
+                (Some("_x.ai/session_notification"), Some("model_changed")) => {
+                    if expected.is_none_or(|(_, model)| update["model_id"] != model) {
+                        return Err(MODEL);
+                    }
+                }
+                (Some("session/update"), Some("config_option_update")) => {
+                    let (current, _) = models(update)?;
+                    if expected.is_none_or(|(_, model)| current != model) {
+                        return Err(MODEL);
+                    }
+                }
+                _ => return Err(INVALID),
+            }
+            let id = identifier(&params["sessionId"])?;
+            if session.get_or_insert_with(|| id.to_owned()) != id {
+                return Err(INVALID);
+            }
+        }
+        Err(INVALID)
+    }
+
     fn prompt(
         &mut self,
         session: &Ready,
@@ -177,8 +239,8 @@ impl<T: Transport> Grok<T> {
             &json!({"sessionId":id,"configId":"model","value":model}),
             cancel,
         )?;
-        let confirmation = self.io.receive(cancel)?;
-        if models(response(&confirmation, 3)?)?.0 != model {
+        let confirmation = self.setup_response(Some((id, model)), cancel)?;
+        if models(&confirmation)?.0 != model {
             return Err(MODEL);
         }
         let proof = self.verified(cancel)?;
@@ -251,10 +313,9 @@ impl<T: Transport> Session for Grok<T> {
             &json!({"cwd":cwd,"mcpServers":[]}),
             cancel,
         )?;
-        let created = self.io.receive(cancel)?;
-        let result = response(&created, 2)?;
+        let result = self.setup_response(None, cancel)?;
         let id = identifier(&result["sessionId"])?.to_owned();
-        let (_, mut models) = models(result)?;
+        let (_, mut models) = models(&result)?;
         models.retain(|id| proof.eligible_models.contains(id));
         if models.is_empty() {
             return Err(MODEL);
