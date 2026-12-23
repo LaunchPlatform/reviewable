@@ -95,6 +95,15 @@ is entirely new, show it and explain how to reach it. If capture fails,
 share any available images and explain what prevented the comparison.
 Only commit screenshots or publish them on GitHub if explicitly requested.
 
+Alongside the screenshots, give the user a copyable Storybook command for
+each affected component. Use the exact names from
+`cargo run --features storybook --bin storybook -- --list` to open the
+relevant story directly. For example:
+
+```sh
+cargo run --features storybook --bin storybook -- --component "Pull requests" --story "Overview and changed files"
+```
+
 After the briefing, mark each draft ready for review (`gh pr ready <url>`)
 only when its review and verification are complete and the user can review
 the final diff. Confirm the new status. If any blockers remain for that PR,
