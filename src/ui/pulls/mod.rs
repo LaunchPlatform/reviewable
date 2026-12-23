@@ -25,7 +25,7 @@ use super::nav::NavKey;
 use super::worker::Worker;
 use super::{Center, DiffOrigin};
 use crate::git::ChangedFile;
-use crate::github::MergeMethod;
+use crate::github::{MergeMethod, MergeRules};
 use github::{Details, Failure, Request, Response};
 use markdown::Markdown;
 use refresh::ListRefresh;
@@ -197,6 +197,7 @@ pub(super) enum Event {
     ChooseMethod(MergeMethod),
     AutoDelete(bool),
     Confirm,
+    SetMergeRules(MergeRules),
     Cancel,
     CancelOperation,
     Merge,
@@ -220,6 +221,7 @@ pub(super) enum Event {
 
 #[derive(Default)]
 struct MergeChoice {
+    merge_wait: Option<github::MergeWait>,
     operation_error: Option<(&'static str, String)>,
     finished_at: Option<f64>,
     method: Option<MergeMethod>,
@@ -290,7 +292,7 @@ pub(super) struct State {
     catalog_reload: Option<Worker<Option<crate::git::BranchCatalog>>>,
     writes: Vec<reviews::Job>,
     review_stage: reviews::Stage,
-    confirm: bool,
+    confirm: Option<MergeRules>,
     confirm_close: Option<u64>,
     #[cfg(feature = "storybook")]
     preview_closed_status: PullStatus,
@@ -890,7 +892,7 @@ impl State {
                         .into(),
                 ));
             }
-            Ok(Response::Merged(_) | Response::StatusChanged(..)) => {
+            Ok(Response::Merged(_) | Response::MergeWaiting(_) | Response::StatusChanged(..)) => {
                 unreachable!("background operation")
             }
             Ok(Response::Switched(checkout, report)) => {
@@ -948,6 +950,7 @@ impl State {
         if prior.number != pull.number {
             return;
         }
+        self.choices.entry(pull.number).or_default().merge_wait = None;
         if prior.status != pull.status
             || prior.title != pull.title
             || prior.author != pull.author
@@ -957,15 +960,21 @@ impl State {
             self.list_revision = self.list_revision.wrapping_add(1);
         }
         if prior.status != pull.status
+            || prior.head != pull.head
+            || prior.base != pull.base
+            || prior.title != pull.title
             || prior.branch != pull.branch
             || self.details.as_ref().is_some_and(|old| {
-                old.conflict != details.conflict
+                old.rules != details.rules
+                    || old.queue_enabled != details.queue_enabled
+                    || old.plan != details.plan
+                    || old.conflict != details.conflict
                     || old.methods != details.methods
                     || old.source != details.source
                     || old.deletable != details.deletable
             })
         {
-            self.confirm = false;
+            self.confirm = None;
         }
         if prior.head != pull.head
             || prior.base_oid != pull.base_oid
@@ -1121,7 +1130,7 @@ impl State {
         self.park_commit();
         self.file = None;
         self.hunk = None;
-        self.confirm = false;
+        self.confirm = None;
         self.viewer.get_mut().clear_document();
     }
 
@@ -1291,6 +1300,7 @@ impl State {
                     | Event::ChangeStatus(_)
                     | Event::Merge
                     | Event::Confirm
+                    | Event::SetMergeRules(_)
                     | Event::DeleteBranch
                     | Event::SwitchAndRetry(_)
                     | Event::SendLine
@@ -1334,7 +1344,7 @@ impl State {
             local: settings.delete_local_branch,
         };
         if self.defaults != defaults {
-            self.confirm = false;
+            self.confirm = None;
             self.defaults = defaults;
         }
     }
@@ -1378,7 +1388,7 @@ impl State {
         if self.cleanup_notice(n).is_some_and(|notice| notice.switch)
             && let Some(branch) = self.local_retry().cloned()
         {
-            self.confirm = false;
+            self.confirm = None;
             self.start(
                 ctx,
                 Request::RetryLocal(
@@ -1393,7 +1403,7 @@ impl State {
     }
 
     fn delete_branch(&mut self, ctx: &egui::Context, root: &Path) {
-        if std::mem::take(&mut self.confirm)
+        if self.confirm.take().is_some()
             && let Some(p) = self.current().filter(|p| p.status == PullStatus::Merged)
         {
             if let Some(branch) = self.local_retry() {
@@ -1496,8 +1506,14 @@ impl State {
         self.start(ctx, self.details_request(i));
     }
 
+    fn set_merge_rules(&mut self, rules: MergeRules) {
+        if self.confirm.is_some() && self.details.as_ref().is_some_and(|d| d.rules.can_bypass) {
+            self.confirm = Some(rules);
+        }
+    }
+
     fn cancel_confirmation(&mut self) {
-        self.confirm = false;
+        self.confirm = None;
         self.confirm_close = None;
     }
 
@@ -1564,7 +1580,8 @@ impl State {
                 }
             }
             Event::Tab(tab) => self.switch_view(tab, ctx),
-            Event::Confirm => self.confirm = true,
+            Event::Confirm => self.confirm = Some(MergeRules::Enforce),
+            Event::SetMergeRules(rules) => self.set_merge_rules(rules),
             Event::ConfirmClose => self.confirm_close = self.number(),
             Event::Cancel => self.cancel_confirmation(),
             Event::CancelOperation => self.cancel_operation(),
@@ -1572,13 +1589,13 @@ impl State {
             Event::SwitchAndRetry(n) => self.switch_and_retry(n, ctx, root),
             Event::ChooseMethod(method) => {
                 if let Some(n) = self.number() {
-                    self.confirm = false;
+                    self.confirm = None;
                     self.choices.entry(n).or_default().method = Some(method);
                 }
             }
             Event::AutoDelete(delete) => {
                 if let Some(n) = self.number() {
-                    self.confirm = false;
+                    self.confirm = None;
                     self.choices.entry(n).or_default().delete = Some(delete);
                 }
             }
@@ -1703,7 +1720,7 @@ impl State {
             | Event::DeleteInline(_)
             | Event::ToggleThread(_)
             | Event::SubmitReview => {
-                self.confirm = false;
+                self.confirm = None;
                 self.error = Some(Failure::Message(
                     "Preview only. No changes were sent to GitHub.".into(),
                 ));
@@ -1717,6 +1734,67 @@ impl State {
         let mut state = Self::sample();
         state.select_file(0);
         state.viewer.get_mut().preview_send();
+        state
+    }
+
+    #[cfg(feature = "storybook")]
+    pub(super) fn bypass_sample() -> Self {
+        let mut state = Self::stack_sample();
+        let d = state.details.as_mut().expect("fixture details");
+        d.reviews.clear();
+        d.merge_state = "BLOCKED".into();
+        d.rules = github::RuleStatus {
+            can_bypass: true,
+            review_required: true,
+        };
+        state.preview(Event::Confirm, &egui::Context::default());
+        state
+    }
+
+    pub(super) fn stack_sample() -> Self {
+        let mut state = Self::sample();
+        let member = |number, title: &str| github::StackPull {
+            number,
+            title: title.into(),
+            head: format!("head{number}"),
+            draft: false,
+        };
+        state.list[0].base = "nav-core".into();
+        state.details.as_mut().expect("fixture details").plan = github::MergePlan::Stack {
+            id: "fixture".into(),
+            base: "main".into(),
+            pulls: vec![
+                member(247, "Track the active hunk"),
+                member(248, &state.list[0].title),
+            ],
+            remaining: vec![member(249, "Document the shortcuts")],
+        };
+        state
+    }
+
+    #[cfg(feature = "storybook")]
+    pub(super) fn long_stack_sample() -> Self {
+        let mut state = Self::stack_sample();
+        if let github::MergePlan::Stack {
+            pulls, remaining, ..
+        } = &mut state.details.as_mut().expect("fixture details").plan
+        {
+            pulls.insert(
+                0,
+                github::StackPull {
+                    number: 246,
+                    head: "head246".into(),
+                    draft: false,
+                    title: "Index changes across split and unified diffs".into(),
+                },
+            );
+            remaining.push(github::StackPull {
+                number: 250,
+                head: "head250".into(),
+                draft: true,
+                title: "Remember keyboard preferences across workspaces".into(),
+            });
+        }
         state
     }
 
@@ -1985,6 +2063,7 @@ impl State {
             }],
             selected: Some(0),
             details: Some(Box::new(Details {
+                plan: github::MergePlan::Single,
                 methods: vec![MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase],
                 source: Some(github::Branch {
                     repository_id: "fixture".into(),
@@ -2794,7 +2873,7 @@ mod tests {
         assert!(state.current_operation().unwrap().worker.is_some());
         state.handle(Event::CancelOperation, &ctx, root);
         assert!(!gate.claim(), "worker cannot submit after cancellation");
-        assert!(!state.writing && !state.confirm);
+        assert!(!state.writing && state.confirm.is_none());
         assert!(state.worker.is_none() && state.current_operation().is_none());
         assert_eq!(state.draft, "Keep this");
         assert_eq!(state.number(), Some(248));
@@ -2847,7 +2926,7 @@ mod tests {
         assert!(state.current_operation().is_none());
         state.handle(Event::Confirm, &ctx, root);
         state.handle(Event::Tab(Tab::Commits), &ctx, root);
-        assert!(!state.confirm);
+        assert!(state.confirm.is_none());
         assert_eq!(state.selected, Some(0));
         assert_eq!(State::signed_out().zen(NavKey::Enter), Some(Event::Connect));
     }

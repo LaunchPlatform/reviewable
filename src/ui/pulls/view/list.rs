@@ -332,6 +332,18 @@ fn operation_status(line: &mut Ui, s: &State, p: &Pull, face: &FontId, color: Co
         );
         return true;
     }
+    if let Some(wait) = s
+        .choices
+        .get(&p.number)
+        .and_then(|choice| choice.merge_wait)
+    {
+        let label = match wait {
+            super::super::github::MergeWait::Queued => "Queued",
+            super::super::github::MergeWait::Unknown => "Check merge status",
+        };
+        metadata_label(line, &format!("#{} {label}", p.number), face, color);
+        return true;
+    }
     if let Some((title, message)) = s
         .choices
         .get(&p.number)

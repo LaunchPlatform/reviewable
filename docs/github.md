@@ -98,7 +98,13 @@ On [PR #122](https://github.com/LaunchPlatform/reviewable/pull/122) at `8b97399`
 
 ### Merge and cleanup
 
-The merge menu lists the methods enabled by the repository (merge commit, squash, or rebase). The confirmation shows the method and any requested cleanup. **Delete source branch after merge** applies to this merge in Reviewable. Use **Settings → Pull requests** to select it by default.
+The merge menu lists the methods enabled by the repository (merge commit, squash, or rebase). For a stacked PR, the Overview shows the stack with the base branch at the bottom. The double ring marks the current PR. The solid line connects the PRs included in the merge to the base branch. PRs above the current one stay open and have a dashed line. Select a PR number to review it. The confirmation shows the affected PRs, final target branch, method and any requested cleanup. Reviewable rechecks the stack before submission. If GitHub returns an incomplete stack or the stack changed, reload the PR and review the new list.
+
+Reviewable uses [GitHub’s asynchronous merge API](https://docs.github.com/rest/pulls/pulls#merge-a-pull-request-asynchronously). When a merge queue is enabled, confirm **Add to merge queue** and reload the PR later to check whether it merged. If Reviewable loses the result, check GitHub before retrying. Queued or unverified merges skip automatic branch cleanup.
+
+If a merge is blocked and GitHub reports that you can bypass rules, the confirmation offers **Bypass repository rules**. This starts unchecked each time. Selecting it requests a bypass for the entire merge, including any lower PRs listed in the confirmation. It may skip other checks as well as a required approval. Reviewable rechecks your permission before submission. GitHub decides which rules you can bypass. Reviewable never retries a failed merge with a bypass automatically.
+
+Only the selected PR’s branch is eligible for automatic cleanup. **Delete source branch after merge** applies to this merge in Reviewable. Use **Settings → Pull requests** to select it by default.
 
 After a merge, **Delete branch** also lets you request cleanup manually. Reviewable checks that the source branch belongs to this repository, is neither the base nor the default branch, and has no open PRs using it as a source or target. After confirmation it repeats these checks and asks GitHub to delete the branch only if it still points to the merged head SHA.
 

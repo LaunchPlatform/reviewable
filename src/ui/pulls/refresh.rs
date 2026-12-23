@@ -144,7 +144,7 @@ impl State {
                 .current()
                 .is_some_and(|old| old.status != list[index].status)
             {
-                self.confirm = false;
+                self.confirm = None;
             }
             self.selected = Some(index);
             self.cache.clear();
@@ -283,7 +283,7 @@ mod tests {
         let mut state = State::sample();
         state.approved_once = true;
         state.list[0].status = super::super::PullStatus::Draft;
-        state.confirm = true;
+        state.confirm = Some(crate::github::MergeRules::Enforce);
         state.handle(Event::Summary("Still typing".into()), &ctx, Path::new("."));
         state.apply_response(
             &ctx,
@@ -294,7 +294,7 @@ mod tests {
             state.details.as_ref().unwrap().review.summary,
             "Still typing"
         );
-        assert!(!state.confirm);
+        assert!(state.confirm.is_none());
     }
 
     #[test]

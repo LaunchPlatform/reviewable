@@ -7,7 +7,7 @@ mod installations;
 
 use auth::Tokens;
 use client::Transport;
-pub(crate) use client::{MergeMethod, Operation, Repositories};
+pub(crate) use client::{MergeMethod, MergeRules, Operation, Repositories};
 use credentials::Store;
 pub(crate) use installations::Access;
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,8 @@ type Result<T> = std::result::Result<T, Error>;
 pub(crate) enum Error {
     #[error("{0}")]
     Api(String),
+    #[error("Merge status unknown. Check GitHub before retrying.")]
+    MergeUnknown,
     #[error(
         "You have a pending review. Choose Add to review or submit it from the Review tab before posting directly."
     )]
