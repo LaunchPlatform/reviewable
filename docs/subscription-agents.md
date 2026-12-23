@@ -37,6 +37,12 @@ executing a binary. Storybook exercises the picker with synthetic accounts.
 Real processes report unverified billing until release testing establishes
 routing, tool confinement and fallback behavior. No account is persisted.
 
+The Grok Build adapter uses ACP v1 with flat model configuration options.
+The app can check local installation and Storybook shows model selection.
+ACP alone cannot attest to the account, subscription or API fallback settings.
+The adapter stops after initialization until a separate verifier is available.
+Tests inject eligibility evidence only through a private fake transport.
+
 ## Connecting an account
 
 1. In **AI models**, choose **Connect ChatGPT via Codex** or **Connect Grok

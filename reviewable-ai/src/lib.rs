@@ -6,6 +6,7 @@ mod models;
 pub mod openrouter;
 pub mod provider;
 
+pub mod grok;
 pub mod worker;
 use std::sync::atomic::{AtomicBool, Ordering};
 

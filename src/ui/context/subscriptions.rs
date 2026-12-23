@@ -23,6 +23,13 @@ struct Preset {
     binary: &'static str,
     guide: &'static str,
 }
+const GROK: Preset = Preset {
+    agent: Agent::GrokBuild,
+    title: "Grok Build",
+    binary: "grok",
+    guide: "https://x.ai/cli",
+};
+
 const CODEX: Preset = Preset {
     agent: Agent::Codex,
     title: "ChatGPT via Codex",
@@ -143,21 +150,26 @@ impl Setup {
 #[derive(Default)]
 pub(in crate::ui) struct Subscriptions {
     codex: Setup,
+    grok: Setup,
 }
 
 impl Subscriptions {
     #[cfg(feature = "storybook")]
     pub(super) fn use_fixtures(&mut self) {
         self.codex.fixture = true;
+        self.grok.fixture = true;
     }
 
     pub(super) fn poll(&mut self) {
         self.codex.poll();
+        self.grok.poll();
     }
     pub(super) fn show(&mut self, ui: &mut Ui) {
         ui.collapsing("Coding subscriptions", |ui| {
             ui.label("Installation checks run locally. Sign-in and sending are disabled until billing and tool access can be verified.");
             self.codex.show(ui, &CODEX);
+            ui.separator();
+            self.grok.show(ui, &GROK);
         });
     }
 
@@ -172,5 +184,13 @@ impl Subscriptions {
         });
         self.codex.used = Some(18);
         self.codex.show(ui, &CODEX);
+        ui.separator();
+        self.grok.account.get_or_insert_with(|| Capabilities {
+            agent: Agent::GrokBuild,
+            account: "fixture-grok".into(),
+            billing: Billing::Subscription,
+            models: vec!["example-fast".into(), "example-reasoning".into()],
+        });
+        self.grok.show(ui, &GROK);
     }
 }

@@ -1,0 +1,289 @@
+//! Synthetic ACP v1 frames. Fake proof is independent of all agent messages.
+use super::{Grok, Proof, Result, Transport};
+use crate::{Agent, Backend, Billing, Choice, subscription};
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+struct Fake<'a> {
+    frames: VecDeque<Value>,
+    proofs: VecDeque<Proof>,
+    sent: &'a mut Vec<Value>,
+}
+
+impl Transport for Fake<'_> {
+    fn directory(&self) -> &Path {
+        Path::new("/isolated")
+    }
+    fn send(&mut self, message: &Value, _: &AtomicBool) -> Result<()> {
+        self.sent.push(message.clone());
+        Ok(())
+    }
+    fn receive(&mut self, _: &AtomicBool) -> Result<Value> {
+        self.frames
+            .pop_front()
+            .ok_or("Unexpected end of test stream.")
+    }
+    fn interrupt(&mut self, message: &Value) {
+        self.sent.push(message.clone());
+    }
+    fn verify(&mut self, _: &AtomicBool) -> Result<Proof> {
+        self.proofs.pop_front().ok_or("Sign-in expired.")
+    }
+}
+
+fn choice() -> Choice {
+    Choice {
+        agent: Agent::GrokBuild,
+        account: "test".into(),
+        model: "requested".into(),
+    }
+}
+
+fn eligible() -> Proof {
+    Proof {
+        account: "test".into(),
+        billing: Billing::Subscription,
+        eligible_models: vec!["requested".into()],
+    }
+}
+
+fn chunk(text: &str) -> Value {
+    json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{
+        "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}
+    }}})
+}
+
+fn fixture(sent: &mut Vec<Value>) -> Grok<Fake<'_>> {
+    let config = |current: &str| json!([{"type":"select","id":"model","category":"model","currentValue":current,"options":[{"value":"default"},{"value":"requested"}]}]);
+    let mut private = chunk("private");
+    private["params"]["update"]["sessionUpdate"] = json!("agent_thought_chunk");
+    let frames = VecDeque::from([
+        json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{},"_meta":{"billing":"subscription"}}}),
+        json!({"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","configOptions":config("default")}}),
+        json!({"jsonrpc":"2.0","id":3,"result":{"configOptions":config("requested")}}),
+        private,
+        chunk("answer "),
+        chunk("λ"),
+        json!({"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}),
+    ]);
+    Grok {
+        io: Fake {
+            frames,
+            proofs: VecDeque::from([eligible(), eligible()]),
+            sent,
+        },
+        ready: None,
+    }
+}
+
+#[test]
+fn selects_verified_model_and_forwards_only_answer_text() {
+    let mut sent = Vec::new();
+    let mut chunks = Vec::new();
+    let answer = subscription(&choice(), fixture(&mut sent))
+        .answer("approved excerpt", &AtomicBool::new(false), |s| {
+            chunks.push(s.to_owned());
+        })
+        .unwrap();
+    assert_eq!(answer, "answer λ");
+    assert_eq!(chunks, ["answer ", "λ"]);
+    assert_eq!(sent.len(), 4);
+    assert_eq!(
+        sent[1]["params"],
+        json!({"cwd":"/isolated","mcpServers":[]})
+    );
+    assert_eq!(
+        sent[2]["params"],
+        json!({"sessionId":"s","configId":"model","value":"requested"})
+    );
+    assert_eq!(
+        sent[3]["params"],
+        json!({"sessionId":"s","prompt":[{"type":"text","text":"approved excerpt"}]})
+    );
+    assert!(
+        sent[..3]
+            .iter()
+            .all(|v| !v.to_string().contains("approved excerpt"))
+    );
+}
+
+#[test]
+fn refuses_unverified_billing_and_changed_account_before_prompt() {
+    for proof in [
+        None,
+        Some(Proof {
+            billing: Billing::ApiKey,
+            ..eligible()
+        }),
+        Some(Proof {
+            billing: Billing::Unknown,
+            ..eligible()
+        }),
+        Some(Proof {
+            account: "changed".into(),
+            ..eligible()
+        }),
+        Some(Proof {
+            eligible_models: vec!["default".into()],
+            ..eligible()
+        }),
+    ] {
+        let mut sent = Vec::new();
+        let mut grok = fixture(&mut sent);
+        grok.io.proofs.truncate(1);
+        grok.io.proofs.extend(proof);
+        assert!(
+            subscription(&choice(), grok)
+                .answer("sensitive", &AtomicBool::new(false), |_| panic!(
+                    "unexpected output"
+                ))
+                .is_err()
+        );
+        assert!(!sent.iter().any(|v| v["method"] == "session/prompt"));
+    }
+}
+
+#[test]
+fn missing_capabilities_or_model_fallback_block_disclosure() {
+    for (i, key, replacement) in [
+        (0, "protocolVersion", json!(2)),
+        (0, "agentCapabilities", Value::Null),
+        (1, "configOptions", json!([])),
+        (
+            2,
+            "configOptions",
+            json!([{"id":"model","category":"model","type":"select","currentValue":"default","options":[{"value":"default"},{"value":"requested"}]}]),
+        ),
+    ] {
+        let mut sent = Vec::new();
+        let mut grok = fixture(&mut sent);
+        grok.io.frames[i]["result"][key] = replacement;
+        assert!(
+            subscription(&choice(), grok)
+                .answer("sensitive", &AtomicBool::new(false), |_| panic!(
+                    "unexpected output"
+                ))
+                .is_err()
+        );
+        assert!(!sent.iter().any(|v| v["method"] == "session/prompt"));
+    }
+}
+
+#[test]
+fn stops_on_tools_and_wrong_session() {
+    for (pointer, replacement) in [
+        ("/params/sessionId", "old"),
+        ("/params/update/sessionUpdate", "tool_call"),
+    ] {
+        let mut sent = Vec::new();
+        let mut grok = fixture(&mut sent);
+        *grok.io.frames[4].pointer_mut(pointer).unwrap() = json!(replacement);
+        assert!(
+            subscription(&choice(), grok)
+                .answer("approved", &AtomicBool::new(false), |_| panic!(
+                    "untrusted event"
+                ))
+                .is_err()
+        );
+        assert_eq!(sent.last().unwrap()["method"], "session/cancel");
+    }
+}
+
+#[test]
+fn interrupt_has_no_request_id_or_prompt() {
+    let mut sent = Vec::new();
+    let cancel = AtomicBool::new(false);
+    let mut chunks = Vec::new();
+    let answer = subscription(&choice(), fixture(&mut sent)).answer("approved", &cancel, |s| {
+        chunks.push(s.to_owned());
+        cancel.store(true, Ordering::Relaxed);
+    });
+    assert_eq!(answer, Err("Cancelled"));
+    assert_eq!(chunks, ["answer "]);
+    assert_eq!(
+        sent.last().unwrap(),
+        &json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}})
+    );
+}
+
+#[test]
+fn acp_metadata_cannot_establish_subscription() {
+    let mut sent = Vec::new();
+    let mut grok = fixture(&mut sent);
+    grok.io.proofs.clear();
+    let answer = subscription(&choice(), grok).answer("sensitive", &AtomicBool::new(false), |_| {
+        panic!("unexpected answer")
+    });
+    assert_eq!(answer, Err("Sign-in expired."));
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["method"], "initialize");
+}
+
+#[test]
+fn partial_output_requires_a_matching_successful_terminal_event() {
+    for terminal in [
+        json!({"jsonrpc":"2.0","id":4,"result":{"stopReason":"max_tokens"}}),
+        json!({"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}),
+        json!({"jsonrpc":"2.0","id":4,"error":{"code":-1,"message":"private lower-level error"}}),
+    ] {
+        let mut sent = Vec::new();
+        let mut grok = fixture(&mut sent);
+        *grok.io.frames.back_mut().unwrap() = terminal;
+        let result =
+            subscription(&choice(), grok).answer("approved", &AtomicBool::new(false), |_| {});
+        assert!(!result.unwrap_err().contains("private"));
+    }
+}
+
+fn progress(session: Option<&str>) -> Value {
+    json!({"jsonrpc":"2.0","method":"_x.ai/session/setup",
+        "params":{"method":"session/new","phase":"auth","sessionId":session}})
+}
+
+fn switched(session: &str, model: &str) -> Value {
+    json!({"jsonrpc":"2.0","method":"_x.ai/session_notification",
+        "params":{"sessionId":session,"update":{"sessionUpdate":"model_changed","model_id":model}}})
+}
+
+#[test]
+fn setup_notices_can_interleave_without_becoming_answers() {
+    let mut sent = Vec::new();
+    let mut grok = fixture(&mut sent);
+    grok.io.frames.insert(1, progress(None));
+    grok.io.frames.insert(2, progress(Some("s")));
+    grok.io.frames.insert(4, switched("s", "requested"));
+    grok.io.frames.insert(5, json!({"jsonrpc":"2.0","method":"session/update",
+        "params":{"sessionId":"s","update":{"sessionUpdate":"available_commands_update","availableCommands":[]}}}));
+    let mut text = String::new();
+    let answer = subscription(&choice(), grok)
+        .answer("approved", &AtomicBool::new(false), |s| text.push_str(s))
+        .unwrap();
+    assert_eq!(answer, "answer λ");
+    assert_eq!(text, "answer λ");
+    assert_eq!(sent.len(), 4);
+}
+
+#[test]
+fn mismatched_or_excessive_setup_notices_block_prompts() {
+    for (index, event, count) in [
+        (1, progress(Some("other")), 1),
+        (1, progress(None), 65),
+        (2, switched("other", "requested"), 1),
+        (2, switched("s", "default"), 1),
+        (2, chunk("unconfirmed"), 1),
+    ] {
+        let mut sent = Vec::new();
+        let mut grok = fixture(&mut sent);
+        for _ in 0..count {
+            grok.io.frames.insert(index, event.clone());
+        }
+        let result =
+            subscription(&choice(), grok).answer("sensitive", &AtomicBool::new(false), |_| {
+                panic!("unexpected answer")
+            });
+        assert!(result.is_err());
+        assert!(!sent.iter().any(|v| v["method"] == "session/prompt"));
+    }
+}
