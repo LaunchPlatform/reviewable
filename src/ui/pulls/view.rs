@@ -890,11 +890,7 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
                 "Draft pull request"
             } else if d.conflict {
                 "Resolve conflicts"
-            } else if d.plan.ready()
-                && !d.plan.included().iter().any(|pr| pr.draft)
-                && s.choices
-                    .get(&p.number)
-                    .is_none_or(|c| c.merge_wait.is_none())
+            } else if merge_blocker(s, p, d).is_none()
                 && !d.review.stale
                 && d.mergeable
                 && d.merge_state == "CLEAN"
@@ -1034,19 +1030,32 @@ fn method_label(method: MergeMethod) -> &'static str {
     }
 }
 
-fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
+fn merge_blocker(s: &State, p: &Pull, d: &Details) -> Option<String> {
     use super::github::{MergePlan, MergeWait};
     let wait = s
         .choices
         .get(&p.number)
         .and_then(|choice| choice.merge_wait);
-    if !d.plan.ready() || wait.is_some() {
-        ui.label(match wait {
-            Some(MergeWait::Unknown) => "Merge status unknown. Check GitHub before retrying.",
-            Some(MergeWait::Queued) => "In GitHub’s merge queue.",
-            None if d.plan == MergePlan::Queued => "In GitHub’s merge queue.",
-            None => "Couldn’t verify which PRs would merge.",
-        });
+    match wait {
+        Some(MergeWait::Unknown) => {
+            Some("Merge status unknown. Check GitHub before retrying.".into())
+        }
+        Some(MergeWait::Queued) => Some("In GitHub’s merge queue.".into()),
+        None if d.plan == MergePlan::Queued => Some("In GitHub’s merge queue.".into()),
+        None if !d.plan.ready() => Some("Couldn’t verify which PRs would merge.".into()),
+        None => d
+            .plan
+            .included()
+            .iter()
+            .find(|pr| pr.draft)
+            .map(|pr| format!("Mark #{} ready for review before merging.", pr.number)),
+    }
+}
+
+fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
+    use super::github::MergePlan;
+    if let Some(reason) = merge_blocker(s, p, d) {
+        ui.label(reason);
         if ui.button("Reload PR").clicked() {
             *event = Some(Event::ReloadReview);
         }
@@ -1058,16 +1067,6 @@ fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Opt
         .any(|pr| s.operation(pr.number).is_some())
     {
         ui.weak("Waiting for another operation in this stack.");
-        return;
-    }
-    if let Some(pr) = d.plan.included().iter().find(|pr| pr.draft) {
-        ui.label(format!(
-            "Mark #{} ready for review before merging.",
-            pr.number
-        ));
-        if ui.button("Reload PR").clicked() {
-            *event = Some(Event::ReloadReview);
-        }
         return;
     }
     let Some(method) = s

@@ -58,7 +58,7 @@ impl MergePlan {
     fn stack(pr: &Value) -> Option<Self> {
         let stack = &pr["stack"];
         let entries = stack["entries"]["nodes"].as_array()?;
-        if stack["size"].as_u64()? != entries.len() as u64 {
+        if usize::try_from(stack["size"].as_u64()?).ok()? != entries.len() {
             return None;
         }
         let mut ordered = entries.iter().collect::<Vec<_>>();
@@ -67,7 +67,7 @@ impl MergePlan {
         let mut selected = None;
         let mut seen = std::collections::HashSet::new();
         for (index, entry) in ordered.into_iter().enumerate() {
-            if entry["position"].as_u64()? != index as u64 + 1 {
+            if usize::try_from(entry["position"].as_u64()?).ok()? != index + 1 {
                 return None;
             }
             let member = &entry["pullRequest"];

@@ -294,7 +294,7 @@ fn decode_page(
                         .as_str()
                         .is_some_and(|sha| !sha.is_empty()) =>
             {
-                diagnostic.merged()
+                diagnostic.merged();
             }
             Some("pending" | "enqueued") => diagnostic.submitted(),
             Some("failed") => {
