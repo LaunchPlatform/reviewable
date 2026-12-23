@@ -544,9 +544,6 @@ impl State {
             system.into(),
             prompt,
             move |text, cancel| {
-                if explain && tool_output(text) {
-                    return Response::InvalidExplanation;
-                }
                 let (summary, proposals, replacement) = if explain {
                     (text, vec![], None)
                 } else if let Some(current) = current_note {
@@ -577,8 +574,11 @@ impl State {
                     let (summary, proposals) = parsed.unwrap_or((text, vec![]));
                     (summary, proposals, None)
                 };
-                let summary = super::annotations::repeated_answer(summary)
+                let summary = super::annotations::annotation_answer(summary)
                     .unwrap_or_else(|| summary.to_owned());
+                if explain && tool_output(&summary) {
+                    return Response::InvalidExplanation;
+                }
                 Response::Review(Rendered {
                     replacement,
                     body: render_answer(

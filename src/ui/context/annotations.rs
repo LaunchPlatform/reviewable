@@ -9,10 +9,10 @@ struct Call {
     note: String,
 }
 
-/// Some models repeat their entire labeled answer as a JSON example.
-/// Only unwrap an exact echo, never promote it to an actionable proposal.
-pub(super) fn repeated_answer(text: &str) -> Option<String> {
-    let text = text.trim().strip_prefix("quote:")?.trim_start();
+/// Some models return only the annotation object or repeat it after labeled prose.
+/// Extract display text only. Proposals still require a validated reviewable block.
+pub(super) fn annotation_answer(text: &str) -> Option<String> {
+    let text = text.trim();
     let (labels, json) = if let Some(fenced) = text.strip_suffix("```") {
         let (labels, block) = fenced.rsplit_once("```")?;
         let (language, json) = block.split_once('\n')?;
@@ -20,6 +20,8 @@ pub(super) fn repeated_answer(text: &str) -> Option<String> {
             return None;
         }
         (labels, json)
+    } else if text.starts_with('{') {
+        ("", text)
     } else {
         text.split_at(text.rfind("\n{")?)
     };
@@ -28,12 +30,19 @@ pub(super) fn repeated_answer(text: &str) -> Option<String> {
         return None;
     }
     let Call { quote, note } = serde_json::from_str(json).ok()?;
-    let rest = labels
-        .strip_prefix(&quote)?
-        .trim_start()
-        .strip_prefix("note:")?;
-    if quote.trim().is_empty() || note.trim().is_empty() || rest.trim() != note {
+    if quote.trim().is_empty() || note.trim().is_empty() {
         return None;
+    }
+    if !labels.is_empty() {
+        let rest = labels
+            .strip_prefix("quote:")?
+            .trim_start()
+            .strip_prefix(&quote)?
+            .trim_start()
+            .strip_prefix("note:")?;
+        if rest.trim() != note {
+            return None;
+        }
     }
     Some(format!("{quote}\n\n{note}"))
 }
@@ -453,7 +462,7 @@ mod tests {
         for suffix in [data.to_owned(), format!("```JSON\r\n{data}\r\n```")] {
             let text = format!("{labels}\r\n{suffix}");
             assert_eq!(
-                super::repeated_answer(&text).as_deref(),
+                super::annotation_answer(&text).as_deref(),
                 Some("東京\n\nCalls `x()`.")
             );
         }
@@ -463,7 +472,8 @@ mod tests {
             format!("{data}\nMore details."),
             format!("{data}\n{data}"),
         ] {
-            assert!(super::repeated_answer(&format!("{labels}\n{suffix}")).is_none());
+            assert!(super::annotation_answer(&suffix).is_none());
+            assert!(super::annotation_answer(&format!("{labels}\n{suffix}")).is_none());
         }
     }
 
