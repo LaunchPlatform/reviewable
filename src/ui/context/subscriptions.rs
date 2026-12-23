@@ -163,7 +163,6 @@ impl Subscriptions {
 
     #[cfg(feature = "storybook")]
     pub(in crate::ui) fn example(&mut self, ui: &mut Ui) {
-        ui.heading("Coding subscriptions");
         ui.label("Offline example · No requests are sent.");
         self.codex.account.get_or_insert_with(|| Capabilities {
             agent: Agent::Codex,

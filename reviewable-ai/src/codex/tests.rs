@@ -13,6 +13,9 @@ struct Fixture {
     replies: VecDeque<Value>,
 }
 impl Wire for &mut Fixture {
+    fn cwd(&self) -> Result<&str> {
+        Ok("/isolated")
+    }
     fn verified(&self) -> bool {
         true
     }
@@ -37,10 +40,10 @@ fn transcript() -> Fixture {
         replies: VecDeque::from([
             json!({"id":1,"result":{}}),
             json!({"id":2,"result":{"account":{"type":"chatgpt","planType":"pro"},"userId":"user"}}),
-            json!({"id":3,"result":{"accountId":"team","ordinaryUsageAllowed":true,"rateLimits":{"planType":"pro","primary":{"usedPercent":10}}}}),
+            json!({"id":3,"result":{"accountId":"team","ordinaryUsageAllowed":true,"rateLimits":{"planType":"pro","primary":{"usedPercent":10},"secondary":null,"spendControlReached":false}}}),
             json!({"id":4,"result":{"data":[{"model":"hidden","hidden":true}],"nextCursor":"next"}}),
             json!({"id":5,"result":{"data":[{"model":"selected","hidden":false}]}}),
-            json!({"id":6,"result":{"thread":{"id":"thread","ephemeral":true,"modelProvider":"openai"},"model":"selected","modelProvider":"openai","sandbox":{"type":"readOnly","networkAccess":false},"approvalPolicy":"never"}}),
+            json!({"id":6,"result":{"cwd":"/isolated","instructionSources":[],"thread":{"id":"thread","model":"selected","cliVersion":"0.172.0-alpha.2","cwd":"/isolated","ephemeral":true,"modelProvider":"openai"},"model":"selected","modelProvider":"openai","sandbox":{"type":"readOnly","networkAccess":false},"approvalPolicy":"never"}}),
             json!({"id":7,"result":{"turn":{"id":"turn"}}}),
             json!({"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"turn","itemId":"assistant","delta":"λ"}}),
             json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn","status":"completed"}}}),
@@ -137,5 +140,51 @@ fn login_requires_the_official_origin_and_matching_completion() {
         });
         assert_eq!(opened, host == "auth.openai.com");
         assert_eq!(result.is_ok(), opened && id == "abc");
+    }
+}
+
+#[test]
+fn reject_startup_changes_before_disclosure() {
+    for (index, path, value) in [
+        (5, "/result/thread/cwd", json!("/checkout")),
+        (5, "/result/cwd", json!("/checkout")),
+        (5, "/result/thread/cliVersion", json!("0.0.1")),
+        (5, "/result/instructionSources", json!(["AGENTS.md"])),
+        (5, "/result/thread/model", json!("fallback")),
+        (2, "/result/rateLimits/spendControlReached", json!(true)),
+        (
+            2,
+            "/result/rateLimits/secondary",
+            json!({"usedPercent":"unknown"}),
+        ),
+    ] {
+        let mut f = transcript();
+        *f.replies[index].pointer_mut(path).unwrap() = value;
+        assert!(
+            subscription(&choice(), Client::new(&mut f))
+                .answer("private", &AtomicBool::new(false), |_| {})
+                .is_err(),
+            "accepted {path}"
+        );
+        assert!(!format!("{:?}", f.sent).contains("private"));
+    }
+}
+
+#[test]
+fn invalidate_discovery_on_changed_quota_or_models() {
+    for method in [
+        "account/rateLimits/updated",
+        "model/availabilityChanged",
+        "configWarning",
+    ] {
+        let mut f = transcript();
+        f.replies.insert(5, json!({"method":method,"params":{}}));
+        assert!(
+            subscription(&choice(), Client::new(&mut f))
+                .answer("private", &AtomicBool::new(false), |_| {})
+                .is_err(),
+            "accepted {method}"
+        );
+        assert!(!format!("{:?}", f.sent).contains("private"));
     }
 }
