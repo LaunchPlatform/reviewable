@@ -457,7 +457,8 @@ impl super::ReviewApp {
                         blob:
                             Some(
                                 crate::worktree::LoadedBlob::Source { sha256, .. }
-                                | crate::worktree::LoadedBlob::DisplayOnly(sha256),
+                                | crate::worktree::LoadedBlob::DisplayOnly(sha256)
+                                | crate::worktree::LoadedBlob::NonText(sha256),
                             ),
                         ..
                     } => Some(sha256.clone()),

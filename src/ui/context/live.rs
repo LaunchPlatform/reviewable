@@ -25,6 +25,10 @@ impl Source {
     pub(super) fn capture(center: &Center, path: &str) -> Option<Self> {
         match center {
             Center::File {
+                blob: Some(crate::worktree::LoadedBlob::NonText(_)),
+                ..
+            } => None,
+            Center::File {
                 lines,
                 path: p,
                 truncated: false,
@@ -102,6 +106,9 @@ impl Source {
                 {
                     return select(blob.text.lines(), range, cancel);
                 }
+                if range.is_none() && diff.note.is_some() {
+                    return Err(STALE);
+                }
                 // Without a blob, only use rows anchored at line one with no gaps.
                 // Never renumber a partial hunk as the start of a file.
                 let whole = Range {
@@ -121,6 +128,10 @@ impl Source {
                         return Err(STALE);
                     }
                     if n == Some(expected) {
+                        // Patch-only rows may have been decoded lossily by Git.
+                        if line.text.contains(char::REPLACEMENT_CHARACTER) {
+                            return Err(STALE);
+                        }
                         append(&mut out, &line.text, usize::from(expected != r.start))?;
                         if expected == r.end {
                             return Ok(out);
@@ -587,9 +598,9 @@ impl State {
             && let Some(side) = side
         {
             m.label.push_str(if side == DiffSide::Left {
-                " · Original file"
+                " · Original side"
             } else {
-                " · Reviewed file"
+                " · Reviewed side"
             });
         }
     }

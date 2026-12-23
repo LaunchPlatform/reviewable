@@ -720,15 +720,45 @@ fn whole_diff_sends_reviewed_text_or_the_deleted_original_directly() {
 }
 
 #[test]
+fn shortened_replacement_never_sends_the_original_as_a_deleted_file() {
+    let diff = crate::diff::parse_unified("@@ -1 +1 @@\n-private original\n[diff truncated]\n");
+    assert_eq!(
+        ask_whole(Some(super::live::Source::Diff(diff.into()))),
+        "why?"
+    );
+}
+
+#[test]
 fn missing_source_still_sends_the_question() {
     assert_eq!(ask_whole(None), "why?");
 }
 
+fn ask_worktree(bytes: &[u8]) -> String {
+    use crate::ui::{Center, FileExtent};
+    use crate::worktree::{ReadFileOutcome, read_worktree_file_cancellable};
+    let root = crate::test_support::TempDir::new("ask-worktree");
+    std::fs::write(root.join("cache.rs"), bytes).unwrap();
+    let ReadFileOutcome::Ready(file) =
+        read_worktree_file_cancellable(&root, "cache.rs", None, &AtomicBool::new(false)).unwrap()
+    else {
+        panic!("fixture read cancelled")
+    };
+    let mut center = Center::file("cache.rs".into(), file.lines, FileExtent::Full);
+    if let Center::File { blob, .. } = &mut center {
+        *blob = Some(file.blob);
+    }
+    ask_whole(super::live::Source::capture(&center, "cache.rs"))
+}
+
+#[test]
+fn lossy_worktree_text_stays_local() {
+    assert_eq!(ask_worktree(b"private \xff"), "why?");
+}
+
 #[test]
 fn literal_replacement_character_is_valid_source() {
-    let lines = vec!["let marker = '�';".to_owned()];
     assert_eq!(
-        ask_whole(Some(super::live::Source::File(lines.into()))),
+        ask_worktree("let marker = '�';".as_bytes()),
         "why?\n\nSource excerpt:\nlet marker = '�';"
     );
 }
