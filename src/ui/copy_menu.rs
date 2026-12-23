@@ -118,8 +118,13 @@ impl Selection {
             } else {
                 self.caret = Some(id);
             }
-        } else if self.caret.is_some() && ctx.input(selection_key) {
-            self.anchor = self.caret.take();
+        } else if let Some(selecting) = ctx.input(selection_key) {
+            if selecting {
+                self.anchor = self.anchor.or(self.caret.take());
+            } else {
+                self.caret = self.end.take().or(self.anchor.take());
+                self.text = None;
+            }
         }
     }
 
@@ -142,14 +147,34 @@ impl Selection {
         a.layer_id == hit.layer_id
             && b.layer_id == hit.layer_id
             && is_label(ctx, id)
-            && a.rect.union(b.rect).contains(hit.rect.center())
+            && a.rect.union(b.rect).intersects(hit.rect)
     }
 }
 
-fn selection_key(input: &egui::InputState) -> bool {
-    input.events.iter().any(|event| {
-        matches!(event, egui::Event::Key { pressed: true, modifiers, .. }
-            if modifiers.shift || modifiers.command)
+// Match egui's label cursor navigation. An ordinary movement collapses
+// the range even though LabelSelectionState still holds a caret.
+fn selection_key(input: &egui::InputState) -> Option<bool> {
+    use egui::Key;
+    input.events.iter().rev().find_map(|event| {
+        let egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        match key {
+            Key::A if modifiers.command => Some(true),
+            Key::ArrowUp
+            | Key::ArrowDown
+            | Key::ArrowLeft
+            | Key::ArrowRight
+            | Key::Home
+            | Key::End => Some(modifiers.shift),
+            _ => None,
+        }
     })
 }
 
@@ -264,7 +289,7 @@ mod tests {
                     ui.label("First résumé here");
                     ui.text_edit_singleline(&mut draft);
                     ui.label("First");
-                    ui.label("Second");
+                    ui.label("A wider middle label");
                     ui.label("Third");
                     ui.label("Custom").context_menu(|ui| {
                         ui.label("Existing menu");
@@ -336,7 +361,7 @@ mod tests {
             .expect("fixture label")
             .left_center()
             + egui::vec2(1., 0.);
-        let line = text_rect(&initial, "Second").expect("fixture label");
+        let line = text_rect(&initial, "A wider middle label").expect("fixture label");
         let end = line.right_center() - egui::vec2(1., 0.);
         frame(vec![
             Event::PointerMoved(start),
@@ -347,7 +372,7 @@ mod tests {
         frame(vec![]);
         click(&mut frame, line.center(), PointerButton::Secondary);
         let opened = frame(vec![]);
-        copy(&mut frame, &opened, "First\nSecond");
+        copy(&mut frame, &opened, "First\nA wider middle label");
     }
 
     #[test]
@@ -372,12 +397,12 @@ mod tests {
         let mask = egui::epaint::text::PASSWORD_REPLACEMENT_CHAR
             .to_string()
             .repeat(7);
-        for target in ["Second", mask.as_str()] {
+        for target in ["A wider middle label", mask.as_str()] {
             let ctx = Context::default();
             let mut frame = fixture(&ctx);
             let out = frame(vec![]);
             let pos = text_rect(&out, target).expect("fixture text").center();
-            let select = if target == "Second" {
+            let select = if target == "A wider middle label" {
                 text_rect(&out, "First").expect("first label").center()
             } else {
                 pos
@@ -417,7 +442,9 @@ mod tests {
             let mut frame = fixture(&ctx);
             let out = frame(vec![]);
             let first = text_rect(&out, "First").expect("first");
-            let second = text_rect(&out, "Second").expect("second").center();
+            let second = text_rect(&out, "A wider middle label")
+                .expect("second")
+                .center();
             let third = text_rect(&out, "Third").expect("third");
             let start = first.left_center() + egui::vec2(1., 0.);
             let end = third.right_center() - egui::vec2(1., 0.);
@@ -438,7 +465,7 @@ mod tests {
             if reverse {
                 assert!(text_rect(&opened, "Copy").is_none());
             } else {
-                copy(&mut frame, &opened, "First\nSecond\nThird");
+                copy(&mut frame, &opened, "First\nA wider middle label\nThird");
             }
         }
     }
@@ -493,6 +520,29 @@ mod tests {
         let mut frame = fixture(&ctx);
         let pos = text_rect(&frame(vec![]), "First").expect("label").center();
         click(&mut frame, pos, PointerButton::Primary);
+        frame(vec![]);
+        click(&mut frame, pos, PointerButton::Secondary);
+        assert!(text_rect(&frame(vec![]), "Copy").is_none());
+    }
+
+    #[test]
+    fn collapsing_a_word_with_an_arrow_clears_copy() {
+        let ctx = Context::default();
+        let mut frame = fixture(&ctx);
+        let pos = text_rect(&frame(vec![]), "First résumé here")
+            .expect("label")
+            .center();
+        for _ in 0..2 {
+            click(&mut frame, pos, PointerButton::Primary);
+        }
+        frame(vec![]);
+        frame(vec![Event::Key {
+            key: egui::Key::ArrowRight,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
         frame(vec![]);
         click(&mut frame, pos, PointerButton::Secondary);
         assert!(text_rect(&frame(vec![]), "Copy").is_none());
