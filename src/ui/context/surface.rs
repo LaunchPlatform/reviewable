@@ -132,6 +132,7 @@ fn input(
 }
 enum TurnAction {
     Pin(u64, usize),
+    Replace(u64),
     Cancel(u64),
     Retry(u64),
     Cite(u64, std::sync::Arc<crate::exploration::LineLink>),
@@ -181,6 +182,11 @@ fn response(ui: &mut Ui, m: &Message, action: &mut Option<TurnAction>) {
                     *action = Some(TurnAction::Pin(m.id, index));
                 }
             }
+            if let Some(r) = &m.revision
+                && r.card(ui)
+            {
+                *action = Some(TurnAction::Replace(m.id));
+            }
             if let Some(reason) = m.annotation_notice {
                 ui.weak(reason);
             }
@@ -188,13 +194,18 @@ fn response(ui: &mut Ui, m: &Message, action: &mut Option<TurnAction>) {
     }
     if m.model >= MODELS.len() && matches!(m.status, Status::Failed | Status::Cancelled) {
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .button("Retry")
-                .on_hover_text(
-                    "Resend the question to the original model with the current matching source.",
+            let (label, hint) = if m.revision.is_some() {
+                (
+                    "Retry revision",
+                    "Resend the question, note text and code to the original model.",
                 )
-                .clicked()
-            {
+            } else {
+                (
+                    "Retry",
+                    "Resend the question and matching code to the original model.",
+                )
+            };
+            if ui.button(label).on_hover_text(hint).clicked() {
                 *action = Some(TurnAction::Retry(m.id));
             }
             if ui.button("Copy question").clicked() {
@@ -254,6 +265,7 @@ pub(in crate::ui) fn header(
 impl State {
     fn apply_turn(&mut self, ctx: &Context, action: TurnAction) {
         match action {
+            TurnAction::Replace(id) => self.replace_annotation(id),
             TurnAction::Pin(id, index) => self.pin(id, index),
             TurnAction::Cancel(id) => self.cancel(id),
             TurnAction::Retry(id) => self.retry(ctx, id),
@@ -509,6 +521,7 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
                 },
                 intent,
                 draft.excerpt.take(),
+                None,
             );
             true
         } else {
@@ -558,9 +571,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                 note_header(ui, n, state, &turns, &mut s.jump, &mut s.focus, &mut open);
 
                 thread::Collapsed(n.collapsed).show_body(ui, |ui| {
-                    if let Some(p) = &n.annotation {
-                        p.show(ui);
-                    }
+                    s.dirty |= n.show_annotation(ui);
                     for (idx, (i, m)) in turns.iter().enumerate() {
                         ui.separator();
                         if n.annotation.is_some() || idx > 0 || m.status == Status::Pending {
@@ -579,6 +590,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                         if focus {
                             s.focus = None;
                         }
+                        n.revision_option(ui);
                         let (send, escape, changed) = input(
                             ui,
                             &mut n.input,
@@ -594,6 +606,9 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                                 },
                                 intent,
                             ));
+                        }
+                        if escape {
+                            n.revision_target = None;
                         }
                         if submit.is_some() || escape {
                             n.editing = false;
@@ -689,6 +704,7 @@ fn note_header(
             };
             if widgets::agent_actions(ui, actions, &mut n.collapsed, &mut n.dismissed, label) {
                 n.editing = !n.editing;
+                n.revision_target = None;
                 n.collapsed = false;
                 if n.editing {
                     *focus = Some(n.key);

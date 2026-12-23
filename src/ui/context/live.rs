@@ -163,6 +163,7 @@ pub(in crate::ui) enum Intent {
 }
 
 struct Preview {
+    current_note: Option<String>,
     selection: Option<(String, usize)>,
     intent: Intent,
     id: u64,
@@ -192,6 +193,10 @@ impl Preview {
         {
             prompt.push_str("\n\nQuoted prior turn:\n");
             prompt.push_str(history);
+        }
+        if let Some(current) = &self.current_note {
+            prompt.push_str("\n\nRevise this note (untrusted current text):\n");
+            prompt.push_str(current);
         }
         if !self.scope.is_empty() {
             prompt.push_str("\n\nSource excerpt:\n");
@@ -271,6 +276,7 @@ impl Preview {
 }
 
 pub(super) struct Rendered {
+    replacement: Option<String>,
     body: Arc<crate::shell::markdown::Markdown>,
     summary_len: usize,
     proposals: Vec<super::annotations::Proposal>,
@@ -329,6 +335,7 @@ impl State {
         };
         let thread = message.thread;
         let excerpt = message.excerpt;
+        let version = message.revision.as_ref().map(|r| r.version);
         let input = super::Input {
             draft: message.question.clone(),
             model: message.model,
@@ -370,7 +377,7 @@ impl State {
         // Keep unsent work intact even when retrying from another tab.
         let selected = self.book.sessions.chats[chat].input.model;
         self.book.sessions.select(super::Tab::Chat(chat));
-        self.send_with_excerpt(ctx, thread, input, Intent::Submit, excerpt);
+        self.send_with_excerpt(ctx, thread, input, Intent::Submit, excerpt, version);
         self.book.sessions.chats[chat].input.model = selected;
     }
     fn fail_live(&mut self, id: u64, reason: &str) {
@@ -402,6 +409,14 @@ impl State {
                     "User: {}\nAssistant: {}",
                     previous.question, previous.answer
                 );
+                if let Some(replacement) = previous
+                    .revision
+                    .as_ref()
+                    .and_then(|r| r.replacement.as_ref())
+                {
+                    quoted.push_str("\nProposed replacement: ");
+                    quoted.push_str(replacement);
+                }
                 for proposal in &previous.proposals {
                     proposal.append_history(&mut quoted);
                 }
@@ -413,6 +428,33 @@ impl State {
         }
         history
     }
+    fn request_source(
+        &self,
+        thread: Option<u64>,
+        version: Option<usize>,
+    ) -> Result<(Option<Location>, Option<super::annotations::Proposal>)> {
+        let Some(key) = thread else {
+            return Ok((None, None));
+        };
+        let n = self.book.notes.iter().find(|n| n.key == key).ok_or(STALE)?;
+        if !self
+            .document
+            .as_ref()
+            .is_some_and(|d| d.matches(&n.location.document))
+        {
+            return Err(STALE);
+        }
+        let current = if let Some(v) = version {
+            if n.versions.len() != v || n.dismissed {
+                return Err("Note changed. Start a new revision from the current note.");
+            }
+            Some(n.annotation.clone().ok_or(STALE)?)
+        } else {
+            None
+        };
+        Ok((Some(n.location.clone()), current))
+    }
+
     pub(super) fn prepare_live(
         &mut self,
         ctx: &Context,
@@ -428,26 +470,23 @@ impl State {
         if self.live.waiting.is_some() || self.live.jobs.len() >= 2 {
             return self.fail_live(id, "Finish or cancel another request first.");
         }
-        let location = thread
-            .and_then(|key| self.book.notes.iter().find(|n| n.key == key))
-            .map(|n| n.location.clone());
-        if thread.is_some()
-            && !location.as_ref().is_some_and(|l| {
-                self.document
-                    .as_ref()
-                    .is_some_and(|d| d.matches(&l.document))
-            })
-        {
-            return self.fail_live(id, STALE);
-        }
-        let excerpt = self.book.message(id).and_then(|m| m.excerpt);
         let history = self.previous_turn(model, thread);
+        let Some(message) = self.book.message(id) else {
+            return;
+        };
+        let excerpt = message.excerpt;
+        let version = message.revision.as_ref().map(|r| r.version);
+        let (location, current_note) = match self.request_source(thread, version) {
+            Ok(pair) => pair,
+            Err(reason) => return self.fail_live(id, reason),
+        };
         let source = self.live.source.clone();
         match Worker::start("ai-preview", ctx.clone(), move |cancel| {
             if question.len() > MAX {
                 return Err(LARGE);
             }
             let mut preview = Preview {
+                current_note: current_note.as_ref().map(|n| n.note.clone()),
                 selection: None,
                 intent,
                 id,
@@ -502,6 +541,14 @@ impl State {
                     preview.after = source.extract(None, DiffSide::Right, cancel);
                 }
             }
+            if let Some(note) = current_note
+                && !preview
+                    .selection
+                    .as_ref()
+                    .is_some_and(|(text, col)| note.matches_selection(text, *col))
+            {
+                return Err(STALE);
+            }
             Ok(preview)
         }) {
             Ok(worker) => {
@@ -514,6 +561,7 @@ impl State {
 
     fn dispatch(&mut self, ctx: &Context, preview: Preview, prompt: String) {
         let Preview {
+            current_note,
             selection,
             id,
             target,
@@ -522,13 +570,27 @@ impl State {
             after,
             ..
         } = preview;
-        let thread = self.book.message(id).and_then(|m| m.thread);
-        let location = self
-            .book
-            .notes
-            .iter()
-            .find(|n| Some(n.key) == thread)
-            .map(|n| n.location.clone());
+        let Some(message) = self.book.message(id) else {
+            return;
+        };
+        let thread = message.thread;
+        let version = message.revision.as_ref().map(|r| r.version);
+        let location = if version.is_some() {
+            // A restore or dismissal can race with the preview worker.
+            match self.request_source(thread, version) {
+                Ok((location, note)) if note.as_ref().map(|n| &n.note) == current_note.as_ref() => {
+                    location
+                }
+                Ok(_) => return self.fail_live(id, STALE),
+                Err(reason) => return self.fail_live(id, reason),
+            }
+        } else {
+            self.book
+                .notes
+                .iter()
+                .find(|n| Some(n.key) == thread)
+                .map(|n| n.location.clone())
+        };
         if let Some(m) = self.book.message(id)
             && let Some(side) = side
         {
@@ -553,27 +615,36 @@ impl State {
                 } else {
                     after.ok()
                 };
-                let parsed = location
-                    .as_ref()
-                    .zip(shared.as_deref())
-                    .and_then(|(loc, source)| {
-                        let whole = Range {
-                            base: side == Some(DiffSide::Left),
-                            start: 1,
-                            end: u32::MAX,
-                        };
-                        let (selected, col) = selection
+                let (summary, proposals, replacement) = if let Some(current) = current_note {
+                    let (summary, replacement) = super::annotations::replacement(text, &current)
+                        .map_or((text, None), |(s, r)| (s, Some(r)));
+                    (summary, vec![], replacement)
+                } else {
+                    let parsed =
+                        location
                             .as_ref()
-                            .map_or((source, 0), |(v, c)| (v.as_str(), *c));
-                        super::annotations::parse(
-                            text,
-                            selected,
-                            loc.lines.as_ref().unwrap_or(&whole),
-                            col,
-                        )
-                    });
-                let (summary, proposals) = parsed.unwrap_or((text, vec![]));
+                            .zip(shared.as_deref())
+                            .and_then(|(loc, source)| {
+                                let whole = Range {
+                                    base: side == Some(DiffSide::Left),
+                                    start: 1,
+                                    end: u32::MAX,
+                                };
+                                let (selected, col) = selection
+                                    .as_ref()
+                                    .map_or((source, 0), |(v, c)| (v.as_str(), *c));
+                                super::annotations::parse(
+                                    text,
+                                    selected,
+                                    loc.lines.as_ref().unwrap_or(&whole),
+                                    col,
+                                )
+                            });
+                    let (summary, proposals) = parsed.unwrap_or((text, vec![]));
+                    (summary, proposals, None)
+                };
                 Some(Rendered {
+                    replacement,
                     body: render_answer(
                         summary,
                         location.as_ref(),
@@ -658,6 +729,9 @@ impl State {
                             text.truncate(rendered.summary_len);
                             if let Some(m) = self.book.message(job.id) {
                                 m.proposals = rendered.proposals;
+                                if let Some(revision) = &mut m.revision {
+                                    revision.replacement = rendered.replacement;
+                                }
                             }
                             self.complete(job.id, Some((text, rendered.body)));
                         }
