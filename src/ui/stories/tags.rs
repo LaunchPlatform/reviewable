@@ -1,5 +1,6 @@
 //! Storybook tag badges and the exact search terms they toggle.
 use super::{Story, StoryState};
+use crate::ui::appearance::Shade;
 use egui::Color32;
 
 pub(super) const STORY: Story = Story {
@@ -53,14 +54,14 @@ pub(super) struct Tone {
     pub fill: Color32,
 }
 
-pub(super) fn palette(dark: bool) -> [Tone; 8] {
+pub(super) fn palette(shade: Shade) -> [Tone; 8] {
     // Pair each hue with a quiet surface and contrasting text in both themes.
     let rgb = |hex: u32| {
         let [_, r, g, b] = hex.to_be_bytes();
         Color32::from_rgb(r, g, b)
     };
     let tone = |name, light_ink, light_fill, dark_ink, dark_fill| {
-        let (ink, fill) = if dark {
+        let (ink, fill) = if shade == Shade::Dark {
             (dark_ink, dark_fill)
         } else {
             (light_ink, light_fill)
@@ -84,24 +85,24 @@ pub(super) fn palette(dark: bool) -> [Tone; 8] {
 }
 
 // Match the catalog's case-insensitive exact filters, independent of registration order.
-fn color(tag: &str, dark: bool) -> Tone {
+fn color(tag: &str, shade: Shade) -> Tone {
     let hash = tag.bytes().fold(0_usize, |h, b| {
         h.wrapping_mul(31)
             .wrapping_add(usize::from(b.to_ascii_lowercase()))
     });
-    let colors = palette(dark);
+    let colors = palette(shade);
     colors[hash % colors.len()]
 }
 
-pub(super) fn suggestion(tag: &str, dark: bool) -> egui::RichText {
-    let tone = color(tag, dark);
+pub(super) fn suggestion(tag: &str, shade: Shade) -> egui::RichText {
+    let tone = color(tag, shade);
     egui::RichText::new(format!("#{tag}"))
         .color(tone.ink)
         .background_color(tone.fill)
 }
 
 pub(super) fn badge(ui: &mut egui::Ui, tag: &str) -> egui::Response {
-    let tone = color(tag, ui.visuals().dark_mode);
+    let tone = color(tag, Shade::current(ui));
     let text = egui::RichText::new(format!("#{tag}"))
         .size(11.5)
         .color(tone.ink);
@@ -137,7 +138,7 @@ pub(super) fn layout_query(
     for part in text.as_str().split_inclusive(char::is_whitespace) {
         let word = part.trim_end();
         if let Some(tag) = word.strip_prefix('#').filter(|t| !t.is_empty()) {
-            let tone = color(tag, ui.visuals().dark_mode);
+            let tone = color(tag, Shade::current(ui));
             job.append(
                 word,
                 0.,

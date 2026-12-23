@@ -57,7 +57,7 @@ impl StoryState for Colors {
                 "Pull request actions",
                 &crate::ui::pulls::action_colors(ui),
             );
-            let tags = super::tags::palette(ui.visuals().dark_mode);
+            let tags = super::tags::palette(shade);
             group(ui, "Tag text", &tags.map(|t| (t.name, t.ink)));
             group(ui, "Tag backgrounds", &tags.map(|t| (t.name, t.fill)));
             group(ui, "Minimap", &minimap::SWATCHES);

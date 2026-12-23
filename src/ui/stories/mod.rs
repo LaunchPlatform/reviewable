@@ -548,7 +548,7 @@ impl Browser {
             self.query.clear();
             ui.memory_mut(|m| m.surrender_focus(id));
         }
-        let dark = ui.visuals().dark_mode;
+        let shade = super::appearance::Shade::current(ui);
         let search = egui::CompletionPopup::new(id)
             .align(egui::emath::RectAlign::BOTTOM_START)
             .show(
@@ -574,7 +574,7 @@ impl Browser {
                         .filter(|tag| tag.starts_with(&prefix))
                         .map(|tag| {
                             egui::Suggestion::new(format!("#{tag}{suffix}"))
-                                .content(tags::suggestion(tag, dark))
+                                .content(tags::suggestion(tag, shade))
                         })
                         .collect()
                 },
