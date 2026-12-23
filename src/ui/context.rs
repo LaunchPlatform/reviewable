@@ -4,6 +4,7 @@ pub(super) mod live;
 pub(super) mod models;
 pub(super) mod motion;
 pub(super) mod panel;
+pub(super) mod subscriptions;
 mod surface;
 pub(super) mod widgets;
 use super::worker::Worker;

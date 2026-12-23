@@ -1,0 +1,141 @@
+//! Synthetic transcripts from the App Server v2 schema. No CLI login or network.
+use super::{Client, Result, Wire};
+use crate::{Agent, Backend, Choice, subscription};
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+#[derive(Default)]
+struct Fixture {
+    sent: Vec<Value>,
+    replies: VecDeque<Value>,
+}
+impl Wire for &mut Fixture {
+    fn verified(&self) -> bool {
+        true
+    }
+    fn send(&mut self, v: &Value, _: &AtomicBool) -> Result<()> {
+        self.sent.push(v.clone());
+        Ok(())
+    }
+    fn read(&mut self, cancel: &AtomicBool) -> Result<Value> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled");
+        }
+        self.replies.pop_front().ok_or("EOF")
+    }
+    fn interrupt(&mut self, v: &Value) {
+        self.sent.push(v.clone());
+    }
+}
+
+fn transcript() -> Fixture {
+    Fixture {
+        sent: vec![],
+        replies: VecDeque::from([
+            json!({"id":1,"result":{}}),
+            json!({"id":2,"result":{"account":{"type":"chatgpt","planType":"pro"},"userId":"user"}}),
+            json!({"id":3,"result":{"accountId":"team","ordinaryUsageAllowed":true,"rateLimits":{"planType":"pro","primary":{"usedPercent":10}}}}),
+            json!({"id":4,"result":{"data":[{"model":"hidden","hidden":true}],"nextCursor":"next"}}),
+            json!({"id":5,"result":{"data":[{"model":"selected","hidden":false}]}}),
+            json!({"id":6,"result":{"thread":{"id":"thread","ephemeral":true,"modelProvider":"openai"},"model":"selected","modelProvider":"openai","sandbox":{"type":"readOnly","networkAccess":false},"approvalPolicy":"never"}}),
+            json!({"id":7,"result":{"turn":{"id":"turn"}}}),
+            json!({"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"turn","itemId":"assistant","delta":"λ"}}),
+            json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn","status":"completed"}}}),
+        ]),
+    }
+}
+fn choice() -> Choice {
+    Choice {
+        agent: Agent::Codex,
+        account: r#"["user","team"]"#.into(),
+        model: "selected".into(),
+    }
+}
+#[test]
+fn sends_only_to_selected_ephemeral_thread() {
+    let mut f = transcript();
+    let mut text = String::new();
+    let answer = subscription(&choice(), Client::new(&mut f)).answer(
+        "private",
+        &AtomicBool::new(false),
+        |s| text.push_str(s),
+    );
+    assert_eq!(answer.unwrap(), "λ");
+    assert_eq!(text, "λ");
+    let turn = f.sent.pop().unwrap();
+    assert_eq!(turn["method"], "turn/start");
+    assert_eq!(turn["params"]["input"][0]["text"], "private");
+    assert!(!format!("{:?}", f.sent).contains("private"));
+    assert_eq!(f.sent.last().unwrap()["params"]["sandbox"], "read-only");
+}
+
+#[test]
+fn stale_or_ineligible_destinations_never_receive_input() {
+    for (index, path, value) in [
+        (1, "/result/account/type", json!("apiKey")),
+        (1, "/result/userId", json!("other")),
+        (2, "/result/accountId", json!("other")),
+        (2, "/result/ordinaryUsageAllowed", Value::Null),
+        (2, "/result/rateLimits/primary/usedPercent", json!(100)),
+        (4, "/result/data/0/hidden", json!(true)),
+        (5, "/result/model", json!("fallback")),
+        (5, "/result/sandbox/networkAccess", json!(true)),
+    ] {
+        let mut f = transcript();
+        *f.replies[index].pointer_mut(path).unwrap() = value;
+        let answer = subscription(&choice(), Client::new(&mut f)).answer(
+            "private",
+            &AtomicBool::new(false),
+            |_| panic!("unexpected output"),
+        );
+        assert!(answer.is_err(), "accepted {path}");
+        assert!(
+            !format!("{:?}", f.sent).contains("private"),
+            "leaked via {path}"
+        );
+    }
+}
+
+#[test]
+fn cancellation_and_stale_deltas_interrupt_the_right_turn() {
+    for id in ["turn", "other"] {
+        let mut f = transcript();
+        f.replies[7]["params"]["turnId"] = json!(id);
+        let flag = AtomicBool::new(false);
+        let result = subscription(&choice(), Client::new(&mut f))
+            .answer("input", &flag, |_| flag.store(true, Ordering::Relaxed));
+        assert!(result.is_err());
+        assert_eq!(flag.load(Ordering::Relaxed), id == "turn");
+        let stop = f.sent.last().unwrap();
+        assert_eq!(stop["method"], "turn/interrupt");
+        assert_eq!(stop["params"]["turnId"], "turn");
+    }
+}
+
+#[test]
+fn login_requires_the_official_origin_and_matching_completion() {
+    for (host, id) in [
+        ("auth.openai.com", "abc"),
+        ("auth.openai.com.invalid", "abc"),
+        ("auth.openai.com", "stale"),
+    ] {
+        let mut f = Fixture {
+            sent: vec![],
+            replies: VecDeque::from([
+                json!({"id":1,"result":{}}),
+                json!({"id":2,"result":{"type":"chatgpt","loginId":"abc","authUrl":format!("https://{host}/oauth/authorize")}}),
+                json!({"method":"account/login/completed","params":{"loginId":id,"success":true}}),
+            ]),
+        };
+        let mut opened = false;
+        let result = Client::new(&mut f).login(&AtomicBool::new(false), |_| {
+            opened = true;
+            Ok(())
+        });
+        assert_eq!(opened, host == "auth.openai.com");
+        assert_eq!(result.is_ok(), opened && id == "abc");
+    }
+}

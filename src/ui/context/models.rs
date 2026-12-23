@@ -112,6 +112,7 @@ struct Editor {
 }
 #[derive(Default)]
 pub(in crate::ui) struct Settings {
+    subscriptions: super::subscriptions::Subscriptions,
     preview: bool,
     editor: Option<Editor>,
     pub(super) secrets: HashMap<String, String>,
@@ -132,6 +133,7 @@ impl Settings {
         }
     }
     pub(super) fn leave(&mut self) {
+        self.subscriptions = super::subscriptions::Subscriptions::default();
         self.sign_in = None;
         self.discovery = None;
         if self.job.is_none() {
@@ -139,6 +141,7 @@ impl Settings {
         }
     }
     pub(super) fn poll(&mut self, registry: &mut Registry) -> bool {
+        self.subscriptions.poll();
         if let Some(result) = Worker::poll(&mut self.sign_in)
             && let Some(editor) = &mut self.editor
             && editor.draft.root == openrouter::ROOT
@@ -378,6 +381,7 @@ impl Settings {
                 },
                 None,
             );
+            settings.subscriptions.use_fixtures();
             settings.preview = true;
         }
         settings.show(ui, registry);
@@ -483,6 +487,7 @@ impl Settings {
                 return;
             }
             self.choices.clear();
+            self.subscriptions.show(ui);
             if ui.button("Add model").clicked() {
                 self.editor = Some(Editor::default());
                 self.notice.clear();
