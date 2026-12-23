@@ -603,10 +603,14 @@ pub(super) fn render_answer(
     let (original, lines) = if let Some(range) = &location.lines {
         (range.base, range.start..=range.end)
     } else {
-        (
-            side == Some(DiffSide::Left),
-            1..=u32::try_from(shared.lines().count()).unwrap_or_default(),
-        )
+        // select() joins source lines with separators, so a final separator
+        // denotes a selected blank line. Empty excerpts confer no line access.
+        let count = if shared.is_empty() {
+            0
+        } else {
+            u32::try_from(shared.split('\n').count()).unwrap_or_default()
+        };
+        (side == Some(DiffSide::Left), 1..=count)
     };
     let (oid, path, side) = if original {
         (
