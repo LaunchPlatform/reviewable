@@ -147,6 +147,7 @@ impl super::ReviewApp {
             zen_map_frames: 0,
             pending_edit: None,
             sidebar_hidden: false,
+            console_open: false,
             sidebar_width: 280.0,
             git_split_ratio: 0.5,
             context_width: 360.0,
@@ -386,6 +387,28 @@ impl super::ReviewApp {
             .show(ui, |ui| self.status_bar(ui, cmds));
     }
 
+    fn status_buttons(&self, ui: &mut egui::Ui, right_cmds: &mut Vec<Cmd>) {
+        if let Some(cmd) = events::version_badge(ui, self.preview.as_deref()) {
+            right_cmds.push(cmd);
+        }
+        if let Some(cmd) = events::github_badge(ui, &self.github.view) {
+            right_cmds.push(cmd);
+        }
+        if ui
+            .add(
+                egui::Button::new("Agent console")
+                    .small()
+                    .selected(self.console_open),
+            )
+            .on_hover_text("Inspect Ask AI and send raw requests")
+            .clicked()
+        {
+            right_cmds.push(Cmd::Palette(
+                super::command_panel::CommandId::ToggleAgentConsole,
+            ));
+        }
+    }
+
     pub(super) fn status_bar(&self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
         let active_progress = self.active_background_progress();
         let analysis_running = self.analysis_wait.is_some();
@@ -471,12 +494,7 @@ impl super::ReviewApp {
                 cmd
             },
             |ui| {
-                if let Some(cmd) = events::version_badge(ui, self.preview.as_deref()) {
-                    right_cmds.push(cmd);
-                }
-                if let Some(cmd) = events::github_badge(ui, &self.github.view) {
-                    right_cmds.push(cmd);
-                }
+                self.status_buttons(ui, &mut right_cmds);
                 if let Some(progress) = &active_progress {
                     ui.separator();
                     events::status_progress(ui, progress, &mut right_cmds);
@@ -1861,6 +1879,7 @@ impl super::ReviewApp {
         if !zen_fullscreen && !self.context_ui.expanded {
             self.paint_status_bar(ui, &mut cmds);
         }
+        super::context::console::drawer(ui, &mut self.console_open);
         let area = ui.available_rect_before_wrap();
         super::appearance::paint_column_ground(ui, area);
         let open_path = self
@@ -2595,6 +2614,7 @@ mod status_bar_about_tests {
         let mut cmds = Vec::new();
         let output = ctx.run_ui(input, |ui| {
             egui::Panel::bottom("status").show(ui, |ui| app.status_bar(ui, &mut cmds));
+            crate::ui::context::console::drawer(ui, &mut app.console_open);
             if app.about == AboutState::Open {
                 super::events::about_window(ui, &mut cmds);
             }
@@ -2639,6 +2659,24 @@ mod status_bar_about_tests {
                 },
             ],
         );
+    }
+
+    #[test]
+    fn status_button_opens_console_above_it_and_close_hides_it() {
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        run_frame(&ctx, &mut app, 0., vec![]);
+        let texts = run_frame(&ctx, &mut app, 0.2, vec![]);
+        let button = texts.iter().find(|(t, _)| t == "Agent console").unwrap().1;
+        click_at(&ctx, &mut app, button.center(), 0.3);
+        assert!(app.console_open);
+        run_frame(&ctx, &mut app, 0.4, vec![]);
+        let texts = run_frame(&ctx, &mut app, 1., vec![]);
+        let close = texts.iter().find(|(t, _)| t == "Close").unwrap().1;
+        assert!(close.top() > 100. && close.bottom() < button.top());
+        assert!(texts.iter().any(|(t, _)| t == "Send raw request"));
+        click_at(&ctx, &mut app, close.center(), 1.1);
+        assert!(!app.console_open);
     }
 
     #[test]

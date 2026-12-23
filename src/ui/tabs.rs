@@ -1251,31 +1251,43 @@ mod tests {
     }
 
     #[test]
-    fn ai_pages_use_normal_history_and_tab_navigation() {
+    fn console_toggle_preserves_the_active_review() {
+        use crate::ui::{Cmd, command_panel::CommandId};
+        let mut app = crate::ui::ReviewApp::new(None);
+        open_tabs(&mut app, &["src/kept.rs"]);
+        let before = app.tabs.active().view.clone();
+        let count = app.tabs.tabs().len();
+        for open in [true, false] {
+            app.apply(Cmd::Palette(CommandId::ToggleAgentConsole));
+            assert_eq!(app.console_open, open);
+            assert_eq!(app.tabs.tabs().len(), count);
+            assert_eq!(app.tabs.active().view.path, before.path);
+            assert_eq!(app.tabs.active().view.address, before.address);
+        }
+    }
+
+    #[test]
+    fn ai_settings_use_normal_history_and_tab_navigation() {
         use super::TabTarget;
         use crate::shell::InternalPage;
         use crate::ui::Cmd;
-        for (page, address) in [
-            (InternalPage::Ai, "reviewable://settings/ai"),
-            (InternalPage::AgentConsole, "reviewable://agent-console"),
-        ] {
-            for checkout in [false, true] {
-                let mut app = crate::ui::ReviewApp::new(None);
-                if checkout {
-                    open_tabs(&mut app, &["src/kept.rs"]);
-                }
-                let before = app.tabs.active().view.clone();
-                app.apply(Cmd::OpenPage(page, TabTarget::Current));
-                assert_eq!(app.tabs.active().view.address, address);
-                app.apply(Cmd::Back);
-                assert_eq!(app.tabs.active().view.path, before.path);
-                app.apply(Cmd::Forward);
-                let count = app.tabs.tabs().len();
-                app.apply(Cmd::OpenPage(page, TabTarget::NewTab));
-                assert_eq!(app.tabs.tabs().len(), count + 1);
-                app.close_tab(app.tabs.active_index());
-                assert_eq!(app.internal_page(), Some(page));
+        let (page, address) = (InternalPage::Ai, "reviewable://settings/ai");
+        for checkout in [false, true] {
+            let mut app = crate::ui::ReviewApp::new(None);
+            if checkout {
+                open_tabs(&mut app, &["src/kept.rs"]);
             }
+            let before = app.tabs.active().view.clone();
+            app.apply(Cmd::OpenPage(page, TabTarget::Current));
+            assert_eq!(app.tabs.active().view.address, address);
+            app.apply(Cmd::Back);
+            assert_eq!(app.tabs.active().view.path, before.path);
+            app.apply(Cmd::Forward);
+            let count = app.tabs.tabs().len();
+            app.apply(Cmd::OpenPage(page, TabTarget::NewTab));
+            assert_eq!(app.tabs.tabs().len(), count + 1);
+            app.close_tab(app.tabs.active_index());
+            assert_eq!(app.internal_page(), Some(page));
         }
     }
     #[test]

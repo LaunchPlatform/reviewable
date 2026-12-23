@@ -6,7 +6,6 @@ pub(crate) enum InternalPage {
     Cli,
     Settings,
     Ai,
-    AgentConsole,
     GitHub,
     PullRequest(u64),
 }
@@ -16,7 +15,6 @@ impl InternalPage {
         match self {
             Self::RustSource(id) => format!("reviewable://rust-source/{id}"),
             Self::Cli => "reviewable://cli".into(),
-            Self::AgentConsole => "reviewable://agent-console".into(),
             Self::Ai => "reviewable://settings/ai".into(),
             Self::Settings => "reviewable://settings".into(),
             Self::GitHub => "reviewable://settings/github".into(),
@@ -28,7 +26,6 @@ impl InternalPage {
         match self {
             Self::RustSource(_) => "Rust source".into(),
             Self::Cli => "Shell command (revw)".into(),
-            Self::AgentConsole => "Agent console".into(),
             Self::Ai => "AI models".into(),
             Self::Settings => "User Settings".into(),
             Self::GitHub => "GitHub connection".into(),

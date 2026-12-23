@@ -70,6 +70,7 @@ pub(in crate::ui) enum TabPlacement {
 /// A command the panel can run. Availability depends on [`CommandGates`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum CommandId {
+    ToggleAgentConsole,
     OpenWorkspace,
     Refresh,
     Pull,
@@ -401,9 +402,9 @@ pub(in crate::ui) fn commands_for(gates: CommandGates, key: CommandKey) -> Vec<C
         "",
     ));
     commands.push(spec(
-        CommandId::Page(crate::shell::InternalPage::AgentConsole),
+        CommandId::ToggleAgentConsole,
         "Agent console",
-        "Debug Ask AI requests, prompts and replies",
+        "Toggle the bottom panel to inspect Ask AI or send raw requests",
         "",
     ));
     commands.push(spec(

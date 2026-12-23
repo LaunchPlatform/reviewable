@@ -14,6 +14,7 @@ const KEEP: usize = 16;
 #[derive(Default)]
 pub(in crate::ui) struct Console {
     traces: Vec<Trace>,
+    composing: bool,
     model: usize,
     system: String,
     prompt: String,
@@ -155,92 +156,111 @@ impl Console {
         action
     }
     fn show(&mut self, ui: &mut Ui, models: &Registry, live: &super::live::Live) -> Option<Action> {
-        let mut action = None;
-        crate::ui::kit::internal_page(ui, crate::shell::InternalPage::AgentConsole, |ui| {
-            ui.weak("Last 16 direct requests in this window. May contain private code. Traces stay in memory.");
-            ui.horizontal_wrapped(|ui| {
-                let count = |status| self.traces.iter().filter(|t| t.status == status).count();
-                ui.strong(format!("Requests · {}", self.traces.len()));
-                ui.label(format!(
-                    "{} completed · {} failed · {} cancelled",
-                    count(Status::Complete),
-                    count(Status::Failed),
-                    count(Status::Cancelled)
-                ));
-                if ui.button("Clear finished").clicked() {
-                    self.traces.retain(|t| t.status == Status::Pending);
-                }
-            });
-            ui.separator();
-            ui.collapsing("New raw request", |ui| {
-                action = self.composer(ui, models, live);
-            });
-            ui.separator();
-            if self.traces.is_empty() {
-                ui.weak("Send a question from Ask AI or start a raw request above.");
-            }
-            for t in self.traces.iter().rev() {
-                ui.push_id(t.serial, |ui| {
-                    let source = if t.id == RAW { "Raw" } else { "Ask AI" };
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong(format!("#{} · {source}", t.serial));
-                        ui.label(&t.model);
-                        ui.label(format!("{:?}", t.status));
-                        if t.status == Status::Pending && ui.button("Cancel").clicked() {
-                            action = Some(Action::Cancel(t.id));
-                        }
-                    });
-                    ui.weak(format!(
-                        "{:?} · {} bytes in · {} bytes out",
-                        t.protocol,
-                        t.prompt.len() + t.system.len(),
-                        t.answer.len()
-                    ));
-                    ui.collapsing("Dialogue", |ui| {
-                        section(ui, "System", &t.system);
-                        section(ui, "User", &t.prompt);
-                        section(ui, "Assistant", &t.answer);
-                    });
-                    if let Some(body) = t.body.get() {
-                        ui.collapsing("Request JSON", |ui| {
-                            if t.protocol == provider::Protocol::Bedrock {
-                                ui.weak("Converse input before SDK serialization");
-                            }
-                            section(ui, "Body", body);
-                        });
-                    }
-                    ui.collapsing("Event log", |ui| {
-                        ui.monospace(if t.stream {
-                            "0 ms  Started streaming request"
-                        } else {
-                            "0 ms  Started request"
-                        });
-                        if let Some(first) = t.first {
-                            ui.monospace(format!("{} ms  First text observed", first.as_millis()));
-                        }
-                        if let Some(d) = t.duration {
-                            ui.monospace(format!("{} ms  {:?}", d.as_millis(), t.status));
-                        }
-                        if !t.error.is_empty() {
-                            ui.colored_label(ui.visuals().error_fg_color, &t.error);
-                        }
-                    });
-                    ui.separator();
+        if ui.available_width() >= 800.0 {
+            return ui.columns(2, |cols| {
+                let compose = scroll(&mut cols[0], "compose", |ui| {
+                    ui.strong("Raw request");
+                    self.composer(ui, models, live)
                 });
+                let inspect = scroll(&mut cols[1], "requests", |ui| self.requests(ui));
+                compose.or(inspect)
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.composing, false, "Requests");
+            ui.selectable_value(&mut self.composing, true, "Raw request");
+        });
+        if self.composing {
+            let action = scroll(ui, "compose", |ui| self.composer(ui, models, live));
+            if action.is_some() {
+                self.composing = false;
+            }
+            action
+        } else {
+            scroll(ui, "requests", |ui| self.requests(ui))
+        }
+    }
+    fn requests(&mut self, ui: &mut Ui) -> Option<Action> {
+        let mut action = None;
+        ui.weak("Last 16 direct requests in this window. May contain private code. Traces stay in memory.");
+        ui.horizontal_wrapped(|ui| {
+            let count = |status| self.traces.iter().filter(|t| t.status == status).count();
+            ui.strong(format!("Requests · {}", self.traces.len()));
+            ui.label(format!(
+                "{} completed · {} failed · {} cancelled",
+                count(Status::Complete),
+                count(Status::Failed),
+                count(Status::Cancelled)
+            ));
+            if ui.button("Clear finished").clicked() {
+                self.traces.retain(|t| t.status == Status::Pending);
             }
         });
+        ui.separator();
+        if self.traces.is_empty() {
+            ui.weak("Send a question from Ask AI or send a raw request.");
+        }
+        for t in self.traces.iter().rev() {
+            ui.push_id(t.serial, |ui| {
+                let source = if t.id == RAW { "Raw" } else { "Ask AI" };
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(format!("#{} · {source}", t.serial));
+                    ui.label(&t.model);
+                    ui.label(format!("{:?}", t.status));
+                    if t.status == Status::Pending && ui.button("Cancel").clicked() {
+                        action = Some(Action::Cancel(t.id));
+                    }
+                });
+                ui.weak(format!(
+                    "{:?} · {} bytes in · {} bytes out",
+                    t.protocol,
+                    t.prompt.len() + t.system.len(),
+                    t.answer.len()
+                ));
+                ui.collapsing("Dialogue", |ui| {
+                    section(ui, "System", &t.system);
+                    section(ui, "User", &t.prompt);
+                    section(ui, "Assistant", &t.answer);
+                });
+                if let Some(body) = t.body.get() {
+                    ui.collapsing("Request JSON", |ui| {
+                        if t.protocol == provider::Protocol::Bedrock {
+                            ui.weak("Converse input before SDK serialization");
+                        }
+                        section(ui, "Body", body);
+                    });
+                }
+                ui.collapsing("Event log", |ui| {
+                    ui.monospace(if t.stream {
+                        "0 ms  Started streaming request"
+                    } else {
+                        "0 ms  Started request"
+                    });
+                    if let Some(first) = t.first {
+                        ui.monospace(format!("{} ms  First text observed", first.as_millis()));
+                    }
+                    if let Some(d) = t.duration {
+                        ui.monospace(format!("{} ms  {:?}", d.as_millis(), t.status));
+                    }
+                    if !t.error.is_empty() {
+                        ui.colored_label(ui.visuals().error_fg_color, &t.error);
+                    }
+                });
+                ui.separator();
+            });
+        }
         action
     }
 }
 fn editor(ui: &mut Ui, text: &mut String, hint: &str) {
     egui::ScrollArea::vertical()
         .id_salt(hint)
-        .max_height(158.)
+        .max_height(90.)
         .show(ui, |ui| {
             ui.add(
                 egui::TextEdit::multiline(text)
                     .desired_width(f32::INFINITY)
-                    .desired_rows(3)
+                    .desired_rows(2)
                     .char_limit(super::live::MAX)
                     .hint_text(hint),
             );
@@ -260,30 +280,71 @@ fn section(ui: &mut Ui, label: &str, text: &str) {
     }
 }
 
-pub(in crate::ui) fn page(ui: &mut Ui) {
-    super::with(&ui.ctx().clone(), |s| {
-        match s.console.show(ui, &s.book.models, &s.live) {
-            Some(Action::Send) => {
-                if let Some(target) = s.book.models.find(s.console.model).cloned() {
-                    s.launch(
-                        ui.ctx(),
-                        RAW,
-                        target,
-                        s.console.system.clone(),
-                        s.console.prompt.clone(),
-                        |_, _| None,
-                    );
+fn scroll(
+    ui: &mut Ui,
+    id: &str,
+    contents: impl FnOnce(&mut Ui) -> Option<Action>,
+) -> Option<Action> {
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .auto_shrink([false, false])
+        .show(ui, contents)
+        .inner
+}
+
+fn panel(ui: &mut Ui, open: &mut bool, contents: impl FnOnce(&mut Ui)) {
+    let limit = (ui.available_height() * 0.75).max(100.);
+    let mut close = false;
+    egui::Panel::bottom("agent-console")
+        .resizable(true)
+        .drag_to_open(false)
+        .default_size(360.)
+        .size_range(160_f32.min(limit)..=limit)
+        .show_collapsible(ui, open, |ui| {
+            egui::Sides::new().shrink_left().show(
+                ui,
+                |ui| {
+                    crate::ui::kit::icon(ui, "terminal", 16.);
+                    ui.strong("Agent console");
+                },
+                |ui| {
+                    close = ui.small_button("Close").clicked();
+                },
+            );
+            ui.separator();
+            contents(ui);
+        });
+    if close {
+        *open = false;
+    }
+}
+
+pub(in crate::ui) fn drawer(ui: &mut Ui, open: &mut bool) {
+    panel(ui, open, |ui| {
+        super::with(&ui.ctx().clone(), |s| {
+            match s.console.show(ui, &s.book.models, &s.live) {
+                Some(Action::Send) => {
+                    if let Some(target) = s.book.models.find(s.console.model).cloned() {
+                        s.launch(
+                            ui.ctx(),
+                            RAW,
+                            target,
+                            s.console.system.clone(),
+                            s.console.prompt.clone(),
+                            |_, _| None,
+                        );
+                    }
                 }
+                Some(Action::Cancel(id)) => s.cancel(id),
+                None => {}
             }
-            Some(Action::Cancel(id)) => s.cancel(id),
-            None => {}
-        }
+        });
     });
 }
 
 #[cfg(feature = "storybook")]
 impl Console {
-    pub(in crate::ui) fn example(&mut self, ui: &mut Ui) {
+    pub(in crate::ui) fn example(&mut self, ui: &mut Ui, open: &mut bool) {
         let mut models = Registry::default();
         models.insert(
             Target {
@@ -306,7 +367,9 @@ impl Console {
                 "It prevents an empty list from being indexed.",
             );
         }
-        self.show(ui, &models, &super::live::Live::default());
+        panel(ui, open, |ui| {
+            self.show(ui, &models, &super::live::Live::default());
+        });
     }
 }
 

@@ -15,9 +15,16 @@ impl StoryState for Subscriptions {
     }
 }
 use crate::ui::context::console::Console;
-impl StoryState for Console {
+struct ConsoleExample {
+    console: Console,
+    open: bool,
+}
+impl StoryState for ConsoleExample {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        self.example(ui);
+        if ui.button("Toggle agent console").clicked() {
+            self.open = !self.open;
+        }
+        self.console.example(ui, &mut self.open);
     }
 }
 pub(super) fn stories() -> Vec<Story> {
@@ -25,7 +32,12 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             group: "Settings",
             name: "Agent console",
-            make: || Box::new(Console::default()),
+            make: || {
+                Box::new(ConsoleExample {
+                    console: Console::default(),
+                    open: true,
+                })
+            },
         },
         Story {
             group: "Settings",

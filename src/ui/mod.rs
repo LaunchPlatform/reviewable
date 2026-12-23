@@ -102,6 +102,7 @@ pub struct ReviewApp {
     zen_map_frames: u32,
     pending_edit: Option<(project_menu::Edit, project_menu::Editor)>,
     sidebar_hidden: bool,
+    console_open: bool,
     sidebar_width: f32,
     git_split_ratio: f32,
     context_width: f32,
