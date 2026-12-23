@@ -395,6 +395,8 @@ impl State {
 
 #[cfg(feature = "storybook")]
 pub(in crate::ui) fn example(ui: &mut egui::Ui) {
+    use crate::ui::review::thread::{Annotation, Collapsed};
+
     let p=Proposal{lines:Range{base:false,start:8,end:8},column:10,quote:"cache.take()".into(),note:"Takes the current value and leaves the slot empty. Check what the next read should return.".into()};
     let id = ui.make_persistent_id("pinned");
     if p.card(ui) && ui.data(|d| d.get_temp::<super::Note>(id).is_none()) {
@@ -416,21 +418,24 @@ pub(in crate::ui) fn example(ui: &mut egui::Ui) {
     if let Some(mut note) = ui.data(|d| d.get_temp::<super::Note>(id)) {
         ui.separator();
         ui.monospace("let old = cache.take();");
-        super::super::review::thread::Annotation::Agent.show(ui, |ui| {
-            note.show_annotation(ui);
-            if note.versions.is_empty() {
-                note.revision_option(ui);
-                let mut revision = Revision::new(0);
-                revision.replacement = Some(
-                    "Moves the value out of the cache. The next read sees an empty slot.".into(),
-                );
-                if note.revision_target.is_some()
-                    && revision.card(ui)
-                    && let Some(text) = revision.replacement
-                {
-                    note.change_text(text);
+        Annotation::Agent.show(ui, |ui| {
+            Collapsed(false).show_agent_body(ui, |ui| {
+                note.show_annotation(ui);
+                if note.versions.is_empty() {
+                    note.revision_option(ui);
+                    let mut revision = Revision::new(0);
+                    revision.replacement = Some(
+                        "Moves the value out of the cache. The next read sees an empty slot."
+                            .into(),
+                    );
+                    if note.revision_target.is_some()
+                        && revision.card(ui)
+                        && let Some(text) = revision.replacement
+                    {
+                        note.change_text(text);
+                    }
                 }
-            }
+            });
         });
         ui.data_mut(|d| d.insert_temp(id, note));
     }

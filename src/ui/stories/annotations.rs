@@ -841,8 +841,39 @@ mod tests {
     }
 
     pub(super) fn click_after_hover(story: &mut impl super::StoryState, hover: &str, text: &str) {
+        click_in(&egui::Context::default(), story, hover, text);
+    }
+
+    #[test]
+    fn pinned_agent_note_uses_the_reading_column() {
+        use super::StoryState;
         let ctx = egui::Context::default();
-        crate::ui::kit::install_fonts(&ctx);
+        let mut story = super::Suggestion;
+        click_in(&ctx, &mut story, "Show inline", "Show inline");
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(1400.);
+            story.ui(ui);
+        });
+        out.textures_delta.clear();
+        for label in ["cache.take()", "Revise this note"] {
+            let x = out
+                .shapes
+                .iter()
+                .rev()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with(label) => Some(t.pos.x),
+                    _ => None,
+                })
+                .expect("pinned note and revision control");
+            assert!(
+                (300.0..460.0).contains(&x),
+                "{label} at {x} outside the reading column"
+            );
+        }
+    }
+
+    fn click_in(ctx: &egui::Context, story: &mut impl super::StoryState, hover: &str, text: &str) {
+        crate::ui::kit::install_fonts(ctx);
         let mut pos = egui::Pos2::ZERO;
         for step in 0..7 {
             let events = match step {
