@@ -157,9 +157,8 @@ impl History {
                                     .items
                                     .iter()
                                     .any(|m| m.credential.as_ref() == Some(id))
-                                && let Ok(entry) = prior.entry(id)
                             {
-                                let _ = entry.delete_credential();
+                                let _ = prior.delete_key();
                             }
                         }
                         committed = snapshot.models;

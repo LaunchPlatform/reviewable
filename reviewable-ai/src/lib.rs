@@ -1,4 +1,10 @@
 //! Worker-side Ask AI interfaces. Callers own preview, consent and history.
+#[cfg(feature = "bedrock")]
+mod bedrock;
+mod models;
+pub mod openrouter;
+pub mod provider;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// One worker invocation. Only pass confirmed content to a live backend.

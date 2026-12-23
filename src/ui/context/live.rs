@@ -1,11 +1,10 @@
 //! Freeze the displayed source and send it directly or show an optional preview.
-use super::{
-    Context, Location, Range, State, Status, Worker,
-    models::Target,
+use super::{Context, Location, Range, State, Status, Worker, models::Target};
+use crate::{diff::DiffSide, ui::Center};
+use reviewable_ai::{
+    Backend,
     provider::{self, Result},
 };
-use crate::{diff::DiffSide, ui::Center};
-use reviewable_ai::Backend;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -511,10 +510,7 @@ impl State {
         let wake = ctx.clone();
         let model = target.id;
         match Worker::start("ask-ai", ctx.clone(), move |cancel| {
-            let backend = provider::Direct {
-                target: &target,
-                session_key: session,
-            };
+            let backend = provider::direct(&target, session);
             let text = backend.answer(&prompt, cancel, |chunk| {
                 if let Ok(mut buffer) = sink.lock() {
                     buffer.push_str(chunk);
