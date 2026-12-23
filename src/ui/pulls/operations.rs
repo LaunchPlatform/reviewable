@@ -354,6 +354,26 @@ mod tests {
     }
 
     #[test]
+    fn dependency_merge_preserves_the_open_stack_but_invalidates_confirmation() {
+        let (mut job, tx) = pending();
+        job.operations[0].number = 247;
+        let mut state = State::stack_sample();
+        state.operations = job.operations;
+        state.confirm = Some(crate::github::MergeRules::Enforce);
+        assert!(tx.send(Ok(Response::Merged(None))).is_ok());
+        state.poll_operations(&egui::Context::default());
+        assert_eq!(state.current().unwrap().status, PullStatus::Open);
+        assert!(state.confirm.is_none());
+        let plan = &state.details.as_ref().unwrap().plan;
+        assert!(!plan.ready());
+        let github::MergePlan::History { members, .. } = plan else {
+            panic!("Expected read-only stack while the base is stale");
+        };
+        assert_eq!(members[0].status, PullStatus::Merged);
+        assert_eq!(members[1].status, PullStatus::Open);
+    }
+
+    #[test]
     fn stack_completion_updates_only_included_rows() {
         let (mut state, tx) = pending();
         state.details = State::stack_sample().details;

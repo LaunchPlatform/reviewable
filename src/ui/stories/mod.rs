@@ -575,6 +575,12 @@ mod tests {
     #[test]
     fn startup_accepts_groups_and_unique_stories_and_reports_ambiguity() {
         let mut browser = super::Browser::default();
+        browser.select_story(Some("Hover toolbar"), None).unwrap();
+        assert_eq!(browser.stories[browser.selected].group, "Hover toolbar");
+        browser
+            .select_story(Some("Hover toolbar"), Some("Type unavailable"))
+            .unwrap();
+        assert_eq!(browser.stories[browser.selected].group, "Type hover");
         browser.select_story(Some("pull requests"), None).unwrap();
         assert_eq!(browser.stories[browser.selected].name, "Connect GitHub");
         browser

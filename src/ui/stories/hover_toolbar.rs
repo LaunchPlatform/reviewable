@@ -13,6 +13,26 @@ const GROUP: &str = "Hover toolbar";
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
+            group: GROUP,
+            name: "Above the name",
+            make: || Box::new(Fixture::new(Placement::Inline)),
+        },
+        Story {
+            group: GROUP,
+            name: "Below the name at the top edge",
+            make: || Box::new(Fixture::new(Placement::TopEdge)),
+        },
+        Story {
+            group: GROUP,
+            name: "Zen keyboard navigation",
+            make: || Box::new(Fixture::new(Placement::Zen)),
+        },
+        Story {
+            group: GROUP,
+            name: "References only",
+            make: || Box::new(Fixture::references()),
+        },
+        Story {
             group: "Type hover",
             name: "Type unavailable",
             make: || Box::new(Fixture::new(Placement::Unavailable)),
@@ -55,26 +75,6 @@ pub(super) fn stories() -> Vec<Story> {
             group: "Type hover",
             name: "Signature updates",
             make: || Box::new(Fixture::new(Placement::Updates(0))),
-        },
-        Story {
-            group: GROUP,
-            name: "Above the name",
-            make: || Box::new(Fixture::new(Placement::Inline)),
-        },
-        Story {
-            group: GROUP,
-            name: "Below the name at the top edge",
-            make: || Box::new(Fixture::new(Placement::TopEdge)),
-        },
-        Story {
-            group: GROUP,
-            name: "Zen keyboard navigation",
-            make: || Box::new(Fixture::new(Placement::Zen)),
-        },
-        Story {
-            group: GROUP,
-            name: "References only",
-            make: || Box::new(Fixture::references()),
         },
     ]
 }
