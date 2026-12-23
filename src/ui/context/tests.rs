@@ -1640,13 +1640,112 @@ fn hovering_an_inline_question_links_back_to_its_original_columns() {
             s.reveal_code.is_none(),
             "scroll to the source, not the reply"
         );
-        s.document = Some(document());
+        let mut other = document();
+        other.view.path = "other.rs".into();
+        s.document = Some(other);
     });
     let mut code = crate::ui::CodeState::default();
-    super::blocks(&ctx, "cache.rs", &mut code);
-    let flash = code.source_flash.unwrap();
+    let mut paint = |time, path| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                ..egui::RawInput::default()
+            },
+            |_| {
+                super::blocks(&ctx, path, &mut code);
+            },
+        );
+        output.textures_delta.clear();
+        code.source_flash.take()
+    };
+    assert!(paint(3., "other.rs").is_none());
+    super::with(&ctx, |s| s.document = Some(document()));
+    let flash = paint(4., "cache.rs").expect("flash starts when the destination loads");
+    assert!(paint(7., "cache.rs").is_none());
     assert_eq!(flash.columns(9, 0, 8), Some(4..8));
     assert_eq!(flash.columns(10, 0, 8), Some(0..2));
     assert_eq!(flash.columns(9, 1, 8), None);
     assert_eq!(flash.columns(11, 0, 8), None);
+}
+
+#[test]
+fn blank_line_selections_do_not_link_to_column_zero() {
+    let mut location = Location {
+        document: document(),
+        lines: Some(Range {
+            base: false,
+            start: 9,
+            end: 9,
+        }),
+    };
+    let blank = Some(crate::shell::Excerpt { start: 0, end: 0 });
+    assert_eq!(location.source_label(blank), "cache.rs:9");
+    location.lines.as_mut().unwrap().end = 10;
+    assert_eq!(location.source_label(blank), "cache.rs:9–10");
+}
+
+#[test]
+fn a_source_link_reveals_distant_columns_in_a_split_pane() {
+    let ctx = egui::Context::default();
+    let mut app = crate::ui::ReviewApp::new(None);
+    let long = "a".repeat(210);
+    let mut session = fixtures::file_session(
+        "/tmp/source-link".into(),
+        crate::symbols::SymbolIndex::default(),
+        "cache.rs",
+        &long,
+    );
+    session.center = crate::ui::Center::diff(
+        "cache.rs".into(),
+        crate::diff::parse_unified(&format!("@@ -1 +1 @@\n-{long}\n+new\n")),
+        crate::ui::DiffOrigin::Gitoxide,
+    );
+    app.session = Some(session);
+    app.diff_mode = crate::ui::DiffMode::Split;
+    for frame in 0..5 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1100., 720.),
+            )),
+            time: Some(f64::from(frame) * 0.2),
+            ..egui::RawInput::default()
+        };
+        ctx.run_ui(input, |ui| app.paint_ui(ui))
+            .drop_without_applying_deltas();
+        if frame == 1 {
+            super::with(&ctx, |s| {
+                s.source_flash = Some((
+                    s.document.clone().unwrap(),
+                    super::SourceFlash {
+                        lines: Range {
+                            base: true,
+                            start: 1,
+                            end: 1,
+                        },
+                        excerpt: Some(crate::shell::Excerpt {
+                            start: 180,
+                            end: 185,
+                        }),
+                        until: None,
+                    },
+                ));
+            });
+        }
+    }
+    let geom = app
+        .code
+        .geoms
+        .iter()
+        .find(|g| g.line_no == Some(1) && g.side == 0)
+        .unwrap();
+    let x = geom.origin.x
+        + geom
+            .galley
+            .pos_from_cursor(egui::text::CCursor::new(180))
+            .left();
+    assert!(
+        (geom.text_left..geom.rect.right()).contains(&x),
+        "column 181 is clipped at {x}"
+    );
 }

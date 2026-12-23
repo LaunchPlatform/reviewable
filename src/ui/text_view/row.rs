@@ -406,18 +406,24 @@ fn paint_source_flash(
     span: &Span<'_>,
     env: &PaintEnv<'_>,
 ) {
+    let side = if ctx.split {
+        ctx.side
+    } else {
+        u8::from(span.kind != Some(LineKind::Removed))
+    };
     if let Some(flash) = &env.code.source_flash
         && let Some(line) = span.no
-        && let Some(cols) = flash.columns(
-            line,
-            if ctx.split {
-                ctx.side
-            } else {
-                u8::from(span.kind != Some(LineKind::Removed))
-            },
-            ctx.galley.end().index.0,
-        )
+        && let Some(cols) = flash.columns(line, side, ctx.galley.end().index.0)
     {
+        if (!ctx.split || env.wrap.is_wrap()) && flash.start(side) == Some((line, cols.start)) {
+            let cell = ctx
+                .galley
+                .pos_from_cursor(egui::text::CCursor::new(cols.start))
+                .translate(ctx.text_pos.to_vec2());
+            if !ui.clip_rect().contains_rect(cell) {
+                ui.scroll_to_rect(cell.expand(8.), None);
+            }
+        }
         paint_token_wash(
             painter,
             ctx.galley,
@@ -843,8 +849,8 @@ pub(super) fn paint_row(
             span_rect.top() + 1.0
         };
         let text_left = span_rect.left() + env.metrics.gutter_w + span_extra;
-        let offset = if split && !env.wrap.is_wrap() && env.nav_split_focus == Some(side) {
-            super::cursor::split_offset(ui, env, span, &galley, span_rect.right() - text_left)
+        let offset = if split && !env.wrap.is_wrap() {
+            super::cursor::split_offset(ui, env, span, &galley, span_rect.right() - text_left, side)
         } else {
             0.
         };

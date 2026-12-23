@@ -81,7 +81,7 @@ impl Location {
             &self.document.view.path
         };
         let (start, end) = (lines.start, lines.end);
-        match excerpt {
+        match excerpt.filter(|c| c.end > 0) {
             // Scalar offsets are half-open. Show one-based inclusive columns.
             Some(cols) if start == end => format!(
                 "{path}:{start}:{}–{}",
@@ -292,10 +292,15 @@ type Reply = Option<(String, Arc<Markdown>)>;
 pub(super) struct SourceFlash {
     lines: Range,
     excerpt: Option<crate::shell::Excerpt>,
-    until: f64,
+    until: Option<f64>,
 }
 
 impl SourceFlash {
+    pub(super) fn start(&self, side: u8) -> Option<(u32, usize)> {
+        let column = self.excerpt?.start;
+        (side == u8::from(!self.lines.base)).then_some((self.lines.start, column))
+    }
+
     pub(super) fn columns(
         &self,
         line: u32,

@@ -244,7 +244,7 @@ impl State {
                     let flash = super::SourceFlash {
                         lines,
                         excerpt,
-                        until: ctx.input(|i| i.time) + 2.,
+                        until: None,
                     };
                     (note.location.document.clone(), flash)
                 });
@@ -458,11 +458,16 @@ pub(in crate::ui) fn blocks(ctx: &Context, path: &str, code: &mut crate::ui::Cod
     with(ctx, |s| {
         code.agent_blocks = s.attachments(path);
         code.source_flash = None;
-        if let Some((doc, flash)) = &s.source_flash {
-            let remaining = flash.until - ctx.input(|i| i.time);
+        if let Some((doc, flash)) = &mut s.source_flash
+            && doc.view.path == path
+            && s.document.as_ref().is_some_and(|d| doc.matches(d))
+        {
+            // Opening another file or revision may take longer than the flash.
+            let now = ctx.input(|i| i.time);
+            let remaining = *flash.until.get_or_insert(now + 2.) - now;
             if remaining <= 0. {
                 s.source_flash = None;
-            } else if doc.view.path == path && s.document.as_ref().is_some_and(|d| doc.matches(d)) {
+            } else {
                 code.source_flash = Some(flash.clone());
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining));
             }

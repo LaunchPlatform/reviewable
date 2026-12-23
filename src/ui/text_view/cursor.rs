@@ -29,20 +29,40 @@ pub(super) fn split_offset(
     span: &super::Span<'_>,
     galley: &egui::Galley,
     width: f32,
+    side: u8,
 ) -> f32 {
-    let Some(cursor) = env.zen_cursor.filter(|c| c.mode != LineMode::Lines) else {
+    let target = env
+        .code
+        .source_flash
+        .as_ref()
+        .and_then(|flash| flash.start(side));
+    let (line, range, id) = if let Some((line, col)) = target {
+        (
+            line,
+            Some(col..col.saturating_add(1)),
+            ui.make_persistent_id(("source-pan", env.tab_id, side, line, col)),
+        )
+    } else if let Some(cursor) = env
+        .zen_cursor
+        .filter(|c| c.mode != LineMode::Lines && env.nav_split_focus == Some(side))
+    {
+        (
+            cursor.line,
+            None,
+            ui.make_persistent_id(("zen-pan", env.tab_id, env.nav_split_focus)),
+        )
+    } else {
         return 0.;
     };
-    let id = ui.make_persistent_id(("zen-pan", env.tab_id, env.nav_split_focus));
     let previous = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or_default();
-    if span.no != Some(cursor.line) {
+    if span.no != Some(line) {
         return previous;
     }
-    let Some(range) = cursor.block(span.text) else {
+    let Some(range) = range.or_else(|| env.zen_cursor?.block(span.text)) else {
         return 0.;
     };
     let row = Row {
-        line: cursor.line,
+        line,
         rect: Rect::ZERO,
         origin: Pos2::ZERO,
         galley,
