@@ -1748,6 +1748,32 @@ impl State {
         state
     }
 
+    #[cfg(feature = "storybook")]
+    pub(super) fn long_stack_sample() -> Self {
+        let mut state = Self::stack_sample();
+        if let github::MergePlan::Stack {
+            pulls, remaining, ..
+        } = &mut state.details.as_mut().expect("fixture details").plan
+        {
+            pulls.insert(
+                0,
+                github::StackPull {
+                    number: 246,
+                    head: "head246".into(),
+                    draft: false,
+                    title: "Index changes across split and unified diffs".into(),
+                },
+            );
+            remaining.push(github::StackPull {
+                number: 250,
+                head: "head250".into(),
+                draft: true,
+                title: "Remember keyboard preferences across workspaces".into(),
+            });
+        }
+        state
+    }
+
     pub(super) fn merging_sample() -> Self {
         let mut state = Self::sample();
         state.mock_merge(248);

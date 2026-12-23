@@ -227,6 +227,7 @@ mod actions;
 pub(in crate::ui) use actions::action_colors;
 mod list;
 mod review_status;
+mod stack;
 use list::list;
 
 fn changes_rect(lower: egui::Rect) -> egui::Rect {
@@ -953,67 +954,11 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
             });
         });
         if p.status.is_open() {
-            stack_overview(ui, s, p, d, event);
+            stack::show(ui, s, p, d, event);
         }
         actions::show(ui, s, p, d, event);
     });
     labels(ui, d);
-}
-
-fn stack_overview(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
-    let super::github::MergePlan::Stack {
-        base,
-        pulls,
-        remaining,
-        ..
-    } = &d.plan
-    else {
-        return;
-    };
-    ui.separator();
-    ui.strong(format!("Stack into {base}"));
-    ui.weak(if s.confirm {
-        "Included in this merge"
-    } else {
-        "Through this PR"
-    });
-    for (index, member) in pulls.iter().chain(remaining).enumerate() {
-        if index == pulls.len() {
-            ui.weak("Stays open");
-        }
-        let current = member.number == p.number;
-        let suffix = if member.draft {
-            " · Draft"
-        } else if current {
-            " · Current"
-        } else {
-            ""
-        };
-        ui.horizontal_top(|ui| {
-            let label = format!("#{}", member.number);
-            if current {
-                ui.strong(label);
-            } else if let Some(i) = s.list.iter().position(|pr| pr.number == member.number) {
-                let link = ui.link(label);
-                if link.clicked() || link.middle_clicked() {
-                    *event = Some(
-                        if link.middle_clicked() || ui.input(|i| i.modifiers.command) {
-                            Event::OpenTab(i)
-                        } else {
-                            Event::Open(i)
-                        },
-                    );
-                }
-            } else {
-                ui.hyperlink_to(
-                    label,
-                    format!("https://github.com/{}/pull/{}", s.repo, member.number),
-                );
-            }
-            ui.add(egui::Label::new(format!("{}{suffix}", member.title)).wrap());
-        });
-    }
-    ui.separator();
 }
 
 fn local_notice(ui: &mut Ui, s: &State) {
@@ -3354,18 +3299,23 @@ mod tests {
             page(ui, &state);
         })
         .join(" ");
-        let (included, rest) = text.split_once("Stays open").expect("remaining PR group");
+        // The upper PR must sit above the current PR, with its dependency below it.
+        let diagram = text.split_once("2 of 3 included").expect("stack summary").1;
+        let (above, through_current) = diagram.split_once("#248").expect("selected PR");
+        let (current, below) = through_current.split_once("#247").expect("dependency");
         assert!(
-            included.contains("#247")
-                && included.contains("Track the active hunk")
-                && included.contains("#248")
-                && !included.contains("#249"),
+            above.contains("#249") && above.contains("Stays open"),
             "{text}"
         );
         assert!(
-            rest.contains("#249")
-                && rest.contains("2 PRs into acme/reviewable/main")
-                && rest.contains("Confirm merge"),
+            current.contains("Current") && current.contains("Add keyboard shortcuts"),
+            "{text}"
+        );
+        assert!(
+            below.contains("Included")
+                && below.contains("Track the active hunk")
+                && below.contains("2 PRs into acme/reviewable/main")
+                && below.contains("Confirm merge"),
             "{text}"
         );
     }

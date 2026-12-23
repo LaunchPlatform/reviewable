@@ -98,7 +98,7 @@ On [PR #122](https://github.com/LaunchPlatform/reviewable/pull/122) at `8b97399`
 
 ### Merge and cleanup
 
-The merge menu lists the methods enabled by the repository (merge commit, squash, or rebase). For a stacked PR, the Overview groups the open PRs through the selected one separately from those that will stay open. Select a PR number to review it. The confirmation shows the affected PRs, final target branch, method and any requested cleanup. Reviewable rechecks the stack before submission. If GitHub returns an incomplete stack or the stack changed, reload the PR and review the new list.
+The merge menu lists the methods enabled by the repository (merge commit, squash, or rebase). For a stacked PR, the Overview shows the stack with the base branch at the bottom. The double ring marks the current PR. The solid line connects the PRs included in the merge to the base branch. PRs above the current one stay open and have a dashed line. Select a PR number to review it. The confirmation shows the affected PRs, final target branch, method and any requested cleanup. Reviewable rechecks the stack before submission. If GitHub returns an incomplete stack or the stack changed, reload the PR and review the new list.
 
 Reviewable uses [GitHub’s asynchronous merge API](https://docs.github.com/rest/pulls/pulls#merge-a-pull-request-asynchronously). When a merge queue is enabled, confirm **Add to merge queue** and reload the PR later to check whether it merged. If Reviewable loses the result, check GitHub before retrying. Queued or unverified merges skip automatic branch cleanup.
 

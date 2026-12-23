@@ -13,11 +13,9 @@ fn pull_story(name: &'static str, make: fn() -> Box<dyn StoryState>) -> Story {
 
 pub(super) fn stories() -> Vec<Story> {
     let mut stories = vec![
-        Story {
-            group: "Pull requests",
-            name: "Connect GitHub",
-            make: || Box::new(Fixture(State::signed_out(), Layout::Workspace)),
-        },
+        pull_story("Connect GitHub", || {
+            Box::new(Fixture(State::signed_out(), Layout::Workspace))
+        }),
         pull_story("Search open PRs", || {
             Box::new(Fixture(State::list_sample(), Layout::List))
         }),
@@ -56,6 +54,7 @@ pub(super) fn stories() -> Vec<Story> {
             Box::new(Fixture(State::stack_sample(), Layout::Page))
         }),
         pull_story("Confirm stacked merge", stack_confirmation),
+        pull_story("Long PR stack", long_stack),
         pull_story("Checking before merge", || {
             Box::new(Fixture(State::merging_sample(), Layout::Page))
         }),
@@ -272,6 +271,10 @@ impl StoryState for Fixture {
             _ => {}
         }
     }
+}
+
+fn long_stack() -> Box<dyn StoryState> {
+    Box::new(Fixture(State::long_stack_sample(), Layout::Page))
 }
 
 fn stack_confirmation() -> Box<dyn StoryState> {
