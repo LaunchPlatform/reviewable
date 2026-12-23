@@ -1,5 +1,5 @@
 ---
-name: pr-adversarial-review
+name: pr-adv
 description: >-
   Use when the user asks to implement a change and open a pull request, or to
   put a PR through an adversarial subagent review before human review. Skip
@@ -15,6 +15,18 @@ and the intended base branch. Preserve unrelated work. Implement the request
 on a topic branch and run the relevant checks. Stage only the intended files
 and inspect `git diff --cached`. Commit, then inspect `git diff <base>...HEAD`
 for the complete PR scope before pushing.
+
+Default to one PR. For a large diff that's hard to review as a whole, consider
+GitHub's stacked PRs only when the change has natural steps that reviewers can
+understand and verify in order. Size alone never justifies a split. If the
+change is self-contained and splitting it would send reviewers back and forth
+to reconstruct the context, keep it together. For a large single PR, add a
+short guide to the description explaining where to start and what to read next.
+
+If you use a stack, keep each step with its tests and explain its purpose and
+dependencies in its PR description. Apply the publication and verification
+steps to each PR. Give the reviewer the PRs in order and ask them to check
+both each step and the combined change. Link them in that order in the briefing.
 
 Open a draft PR with the change summary and actual check results. Reuse the
 matching PR if one exists, preserving its status unless the user requests a
