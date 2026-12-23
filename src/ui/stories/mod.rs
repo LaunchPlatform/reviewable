@@ -391,6 +391,14 @@ impl Browser {
 
     fn search(&mut self, ui: &mut egui::Ui) -> bool {
         let id = ui.make_persistent_id("catalog-search");
+        // Keep Escape as a one-step reset. Letting the popup consume it
+        // suppresses that same prefix on the next search.
+        let escape = ui.memory(|m| m.had_focus_last_frame(id))
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if escape {
+            self.query.clear();
+            ui.memory_mut(|m| m.surrender_focus(id));
+        }
         let search = egui::CompletionPopup::new(id)
             .align(egui::emath::RectAlign::BOTTOM_START)
             .show(
@@ -430,20 +438,16 @@ impl Browser {
                     horizontal_arrows: true,
                     vertical_arrows: search.is_open,
                 },
-            )
+            );
         });
         let response = search.text_edit.response;
-        let escape = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
         let edited = response.changed() || escape || search.accepted.is_some();
-        if escape {
-            self.query.clear();
-        }
         // Preview shortcuts also read raw key presses while editing.
         if response.has_focus() || response.lost_focus() {
             ui.input_mut(|input| {
                 input.events.retain(|event| {
                     !matches!(event, egui::Event::Key { .. } | egui::Event::Text(_))
-                })
+                });
             });
         }
         edited
@@ -592,6 +596,7 @@ mod tests {
                         pressed: step == 4,
                         modifiers,
                     },
+                    egui::Event::ModifiersChanged(egui::Modifiers::NONE),
                 ],
                 _ => vec![],
             };
@@ -627,6 +632,7 @@ mod tests {
     fn folder_actions_are_recursive_and_keep_the_preview() {
         use eframe::App as _;
         let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         ctx.all_styles_mut(|style| style.animation_time = 0.);
         crate::ui::kit::install_fonts(&ctx);
         let mut browser = super::Browser {
@@ -644,6 +650,13 @@ mod tests {
                         if t.galley.text() == name && t.pos.x < 340.)
                 })
             });
+            let nodes = &out.platform_output.accesskit_update.as_ref().unwrap().nodes;
+            for (label, shown) in ["PR stack", "PR stack pages"].into_iter().zip(labels) {
+                if let Some((_, node)) = nodes.iter().find(|(_, node)| node.label() == Some(label))
+                {
+                    assert_eq!(node.is_expanded(), Some(shown));
+                }
+            }
             out.drop_without_applying_deltas();
             labels
         };
@@ -737,6 +750,22 @@ mod tests {
     }
 
     #[test]
+    fn escape_clears_tag_search_without_suppressing_future_suggestions() {
+        let ctx = egui::Context::default();
+        let mut browser = super::Browser::default();
+        crate::ui::kit::install_fonts(&ctx);
+        click(&ctx, &mut browser, "Search stories, folders and tags");
+        send(&ctx, &mut browser, egui::Key::A, "#");
+        send(&ctx, &mut browser, egui::Key::Escape, "");
+        assert_eq!(browser.query, "");
+        click(&ctx, &mut browser, "Search stories, folders and tags");
+        send(&ctx, &mut browser, egui::Key::A, "#");
+        send(&ctx, &mut browser, egui::Key::ArrowDown, "");
+        send(&ctx, &mut browser, egui::Key::Tab, "");
+        assert_eq!(browser.query, format!("#{} ", browser.tags[1]));
+    }
+
+    #[test]
     fn complete_tags_by_keyboard_and_pointer() {
         for accept in [Some(egui::Key::Tab), Some(egui::Key::Enter), None] {
             let ctx = egui::Context::default();
@@ -750,7 +779,7 @@ mod tests {
                 click(&ctx, &mut browser, "#stack");
             }
             assert_eq!(browser.query, "merged #stack ", "{accept:?}");
-            assert!(!browser.visible.is_empty());
+            assert_ne!(browser.visible, Vec::<usize>::new());
             send(&ctx, &mut browser, egui::Key::P, "pr");
             assert_eq!(browser.query, "merged #stack pr", "{accept:?}");
         }

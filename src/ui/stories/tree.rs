@@ -123,13 +123,32 @@ impl Folder {
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, true, label));
         if response.clicked() {
-            if ui.input(|i| i.modifiers.ctrl || i.modifiers.command) {
+            // Ctrl can be released after the click in the same frame.
+            let modifiers = ui.input(|input| {
+                input
+                    .events
+                    .iter()
+                    .rev()
+                    .find_map(|event| match event {
+                        egui::Event::PointerButton {
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers,
+                            ..
+                        } => Some(*modifiers),
+                        _ => None,
+                    })
+                    .unwrap_or(input.modifiers)
+            });
+            if modifiers.ctrl || modifiers.command {
                 self.apply(Action::Expand);
             } else {
                 self.open = !self.open;
             }
         }
         response.context_menu(|ui| self.menu(ui));
+        ui.ctx()
+            .accesskit_node_builder(id, |node| node.set_expanded(self.open));
         if response.hovered() || response.has_focus() {
             ui.painter()
                 .rect_filled(rect, 4., ui.style().interact(&response).weak_bg_fill);
