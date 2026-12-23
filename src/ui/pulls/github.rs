@@ -29,6 +29,10 @@ pub(super) enum MergePlan {
     Unavailable,
     Queued,
     Single,
+    History {
+        base: String,
+        members: Vec<StackPull>,
+    },
     Stack {
         id: String,
         base: String,
@@ -42,11 +46,14 @@ pub(super) struct StackPull {
     pub number: u64,
     pub title: String,
     pub head: String,
-    pub draft: bool,
+    pub status: PullStatus,
 }
 
 impl MergePlan {
     fn read(pr: &Value) -> Self {
+        if pr["state"] == "MERGED" {
+            return Self::stack(pr).unwrap_or_default();
+        }
         match pr["isInMergeQueue"].as_bool() {
             Some(true) => Self::Queued,
             Some(false) if pr.get("stack").is_some_and(Value::is_null) => Self::Single,
@@ -61,6 +68,7 @@ impl MergePlan {
         if usize::try_from(stack["size"].as_u64()?).ok()? != entries.len() {
             return None;
         }
+        let history = pr["state"] == "MERGED";
         let mut ordered = entries.iter().collect::<Vec<_>>();
         ordered.sort_by_key(|entry| entry["position"].as_u64());
         let mut pulls = Vec::new();
@@ -75,25 +83,38 @@ impl MergePlan {
             if !seen.insert(number) {
                 return None;
             }
-            match member["state"].as_str()? {
-                "MERGED" | "CLOSED" => continue,
-                "OPEN" => {}
-                _ => return None,
+            let mut status = PullStatus::from_state(member["state"].as_str()?);
+            if status == PullStatus::Unavailable {
+                return None;
+            }
+            if !history && !status.is_open() {
+                continue;
+            }
+            if status == PullStatus::Open && member["isDraft"].as_bool()? {
+                status = PullStatus::Draft;
             }
             pulls.push(StackPull {
                 number,
                 title: member["title"].as_str()?.into(),
                 head: member["headRefOid"].as_str()?.into(),
-                draft: member["isDraft"].as_bool()?,
+                status,
             });
             if pr["number"] == number && pr["headRefOid"] == member["headRefOid"] {
                 selected = Some(pulls.len());
             }
         }
-        let remaining = pulls.split_off(selected?);
+        let base = stack["baseRefName"].as_str()?.into();
+        let selected = selected?;
+        if history {
+            return (pulls[selected - 1].status == PullStatus::Merged).then_some(Self::History {
+                base,
+                members: pulls,
+            });
+        }
+        let remaining = pulls.split_off(selected);
         Some(Self::Stack {
             id: stack["id"].as_str()?.into(),
-            base: stack["baseRefName"].as_str()?.into(),
+            base,
             pulls,
             remaining,
         })
@@ -2154,6 +2175,35 @@ mod tests {
             run(128),
             Ok(MergeOutcome::Waiting(MergeWait::Unknown))
         ));
+    }
+
+    #[test]
+    fn merged_stack_keeps_history_without_authorizing_a_merge() {
+        use serde_json::json;
+        let member = |position, number, state: &str| {
+            json!({"position":position, "pullRequest":{
+                "number":number, "state":state, "headRefOid":"abc",
+                "title":format!("Change {number}"), "isDraft":false
+            }})
+        };
+        let pr = json!({"number":252,"headRefOid":"abc","state":"MERGED",
+            "isInMergeQueue":false,
+            "stack":{"id":"stack","size":3,"baseRefName":"master","entries":{"nodes":[
+                member(3,253,"OPEN"), member(1,250,"MERGED"), member(2,252,"MERGED")
+            ]}}
+        });
+        let plan = super::MergePlan::read(&pr);
+        assert!(!plan.ready() && plan.included().is_empty());
+        assert_ne!(plan, super::MergePlan::Unavailable);
+        let super::MergePlan::History { base, members } = plan else {
+            panic!("Expected stack history");
+        };
+        assert_eq!(base, "master");
+        assert_eq!(
+            members.iter().map(|p| p.number).collect::<Vec<_>>(),
+            [250, 252, 253]
+        );
+        assert_eq!(members[2].status, super::PullStatus::Open);
     }
 
     #[test]

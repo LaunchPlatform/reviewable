@@ -157,6 +157,8 @@ pub fn run_story(story: &Story, frames: usize) {
 /// The storybook window: a story list on the left, the selected story on the right.
 pub struct Browser {
     stories: Vec<Story>,
+    query: String,
+    visible: Vec<usize>,
     selected: usize,
     reveal_selection: bool,
     state: Box<dyn StoryState>,
@@ -176,6 +178,8 @@ impl Default for Browser {
         let stories = all();
         let state = (stories[0].make)();
         Self {
+            query: String::new(),
+            visible: (0..stories.len()).collect(),
             stories,
             selected: 0,
             reveal_selection: false,
@@ -219,6 +223,23 @@ impl Browser {
         Ok(())
     }
 
+    fn filter(&mut self) {
+        let query = self.query.trim();
+        self.visible.clear();
+        for (index, story) in self.stories.iter().enumerate() {
+            if query.is_empty()
+                || super::command_panel::rank_label(
+                    &format!("{} {}", story.group, story.name),
+                    query,
+                )
+                .is_some()
+            {
+                self.visible.push(index);
+            }
+        }
+        self.reveal_selection = query.is_empty();
+    }
+
     fn select(&mut self, index: usize) {
         if index != self.selected {
             self.selected = index;
@@ -258,9 +279,27 @@ impl eframe::App for Browser {
             .resizable(false)
             .show(ui, |ui| {
                 ui.heading("Components");
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                let mut scroll = egui::ScrollArea::vertical();
+                let search = ui.add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .hint_text("Search components and stories")
+                        .desired_width(f32::INFINITY),
+                );
+                let escape = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+                if escape {
+                    self.query.clear();
+                }
+                if search.changed() || escape {
+                    self.filter();
+                    scroll = scroll.vertical_scroll_offset(0.);
+                }
+                scroll.show(ui, |ui| {
+                    if self.visible.is_empty() {
+                        ui.weak("No matching stories");
+                    }
                     let mut group = "";
-                    for (index, story) in self.stories.iter().enumerate() {
+                    for &index in &self.visible {
+                        let story = self.stories[index];
                         if story.group != group {
                             group = story.group;
                             ui.add_space(8.0);
@@ -331,6 +370,26 @@ mod tests {
             }
             output.drop_without_applying_deltas();
         }
+    }
+
+    #[test]
+    fn fuzzy_search_filters_groups_and_titles_without_replacing_the_preview() {
+        let mut browser = super::Browser::default();
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        browser.query = "mrgd prstk PLLRQ".into();
+        browser.filter();
+        assert_eq!(browser.visible.len(), 1);
+        assert_eq!(browser.selected, 0);
+        click(&ctx, &mut browser, "Merged PR stack");
+        assert_eq!(browser.stories[browser.selected].name, "Merged PR stack");
+        browser.query = "zzzzzzzz".into();
+        browser.filter();
+        assert!(browser.visible.is_empty());
+        browser.query.clear();
+        browser.filter();
+        assert_eq!(browser.visible.len(), browser.stories.len());
+        assert_eq!(browser.stories[browser.selected].name, "Merged PR stack");
     }
 
     #[test]

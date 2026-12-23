@@ -930,6 +930,7 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
         }
         if !p.status.is_open() {
             if p.status == PullStatus::Merged {
+                stack::show(ui, s, p, d, event);
                 branch_cleanup(ui, s, d, event);
             } else if p.status == PullStatus::Closed {
                 actions::show(ui, s, p, d, event);
@@ -955,9 +956,7 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
                 "Conflict status unknown".into()
             });
         });
-        if p.status.is_open() {
-            stack::show(ui, s, p, d, event);
-        }
+        stack::show(ui, s, p, d, event);
         actions::show(ui, s, p, d, event);
     });
     labels(ui, d);
@@ -994,7 +993,7 @@ fn merge_blocker(s: &State, p: &Pull, d: &Details) -> Option<String> {
             .plan
             .included()
             .iter()
-            .find(|pr| pr.draft)
+            .find(|pr| pr.status == PullStatus::Draft)
             .map(|pr| format!("Mark #{} ready for review before merging.", pr.number)),
     }
 }
@@ -3385,6 +3384,27 @@ mod tests {
                     "{name} in {texts:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn merged_stack_shows_member_states_without_merge_actions() {
+        let state = State::merged_stack_sample();
+        let text = labels(960., |ui| {
+            page(ui, &state);
+        })
+        .join(" ");
+        let diagram = text.split_once("2 of 3 merged").expect("stack summary").1;
+        assert!(diagram.contains("#249 Open"), "{text}");
+        assert!(diagram.contains("#248 Current Merged"), "{text}");
+        assert!(diagram.contains("#247 Merged"), "{text}");
+        for action in [
+            "Stays open",
+            "Included",
+            "Confirm merge",
+            "Merge pull request",
+        ] {
+            assert!(!diagram.contains(action), "{text}");
         }
     }
 

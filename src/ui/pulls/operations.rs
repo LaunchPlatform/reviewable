@@ -94,7 +94,10 @@ impl State {
             .map(|branch| self.cleanup(branch.clone(), root));
         if rules == crate::github::MergeRules::Bypass && !d.rules.can_bypass
             || !d.plan.ready()
-            || d.plan.included().iter().any(|pull| pull.draft)
+            || d.plan
+                .included()
+                .iter()
+                .any(|pull| pull.status == PullStatus::Draft)
             || self
                 .choices
                 .get(&p.number)

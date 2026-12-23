@@ -53,6 +53,9 @@ pub(super) fn stories() -> Vec<Story> {
         pull_story("Stacked pull requests", || {
             Box::new(Fixture(State::stack_sample(), Layout::Page))
         }),
+        pull_story("Merged PR stack", || {
+            Box::new(Fixture(State::merged_stack_sample(), Layout::Page))
+        }),
         pull_story("Confirm stacked merge", stack_confirmation),
         pull_story("Bypass repository rules", bypass_fixture),
         pull_story("Long PR stack", long_stack),

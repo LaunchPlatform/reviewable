@@ -38,7 +38,7 @@ pub(super) use view::{
     cleanup_status, column, context_header, page, review_files, review_git, status,
 };
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum PullStatus {
     #[default]
     Open,
@@ -1751,13 +1751,32 @@ impl State {
         state
     }
 
+    pub(super) fn merged_stack_sample() -> Self {
+        let mut state = Self::merged_sample();
+        let member = |number, title: &str, status| github::StackPull {
+            number,
+            title: title.into(),
+            head: format!("head{number}"),
+            status,
+        };
+        state.details.as_mut().expect("fixture details").plan = github::MergePlan::History {
+            base: state.list[0].base.clone(),
+            members: vec![
+                member(247, "Track the active hunk", PullStatus::Merged),
+                member(248, &state.list[0].title, PullStatus::Merged),
+                member(249, "Document the shortcuts", PullStatus::Open),
+            ],
+        };
+        state
+    }
+
     pub(super) fn stack_sample() -> Self {
         let mut state = Self::sample();
         let member = |number, title: &str| github::StackPull {
             number,
             title: title.into(),
             head: format!("head{number}"),
-            draft: false,
+            status: PullStatus::Open,
         };
         state.list[0].base = "nav-core".into();
         state.details.as_mut().expect("fixture details").plan = github::MergePlan::Stack {
@@ -1784,14 +1803,14 @@ impl State {
                 github::StackPull {
                     number: 246,
                     head: "head246".into(),
-                    draft: false,
+                    status: PullStatus::Open,
                     title: "Index changes across split and unified diffs".into(),
                 },
             );
             remaining.push(github::StackPull {
                 number: 250,
                 head: "head250".into(),
-                draft: true,
+                status: PullStatus::Draft,
                 title: "Remember keyboard preferences across workspaces".into(),
             });
         }
