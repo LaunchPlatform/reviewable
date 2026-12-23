@@ -659,7 +659,10 @@ mod tests {
             click(&mut frame, pos, PointerButton::Primary);
         }
         let before = highlight(&frame(vec![]));
-        assert!(!before.is_empty());
+        assert!(
+            before.iter().any(|v| v.x > pos.x - line.left()),
+            "the selected word must extend past the pointer"
+        );
         let press = frame(vec![button(pos, PointerButton::Secondary, Press)]);
         let held = frame(vec![Event::PointerMoved(pos)]);
         let release = frame(vec![button(pos, PointerButton::Secondary, Release)]);
