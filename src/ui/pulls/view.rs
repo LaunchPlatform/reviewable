@@ -2767,6 +2767,23 @@ mod tests {
         assert!(!texts.iter().any(|s| s.contains("All 4 checks passed")));
     }
 
+    fn branch_alpha(out: &egui::FullOutput, name: &str) -> Vec<u8> {
+        let row = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == name => Some(&t.galley.rows[0]),
+                _ => None,
+            })
+            .expect("branch label");
+        row.visuals
+            .mesh
+            .vertices
+            .iter()
+            .map(|v| v.color.a())
+            .collect()
+    }
+
     #[test]
     fn branch_copy_appears_on_hover_and_copies_the_full_ref() {
         use egui::{Event, OutputCommand, PointerButton, RawInput, Shape};
@@ -2817,23 +2834,7 @@ mod tests {
                     .min_by(|a, b| a.area().total_cmp(&b.area()))
                     .expect("branch pill")
             };
-            let alpha = |out: &egui::FullOutput| {
-                out.shapes
-                    .iter()
-                    .find_map(|s| match &s.shape {
-                        Shape::Text(t) if t.galley.text() == name => Some(
-                            t.galley.rows[0]
-                                .visuals
-                                .mesh
-                                .vertices
-                                .iter()
-                                .map(|v| v.color.a())
-                                .collect::<Vec<_>>(),
-                        ),
-                        _ => None,
-                    })
-                    .unwrap()
-            };
+            let alpha = |out| branch_alpha(out, name);
             let entering = frame(vec![Event::PointerMoved(branch.center())]);
             for _ in 0..8 {
                 frame(vec![]);

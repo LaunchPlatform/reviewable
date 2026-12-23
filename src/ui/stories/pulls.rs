@@ -89,11 +89,9 @@ pub(super) fn stories() -> Vec<Story> {
             make: || Box::new(Fixture(State::merged_sample(), Layout::Workspace)),
         },
         pull_story("Commit range", commit_range_fixture),
-        Story {
-            group: "Pull requests",
-            name: "Author approval",
-            make: || Box::new(Fixture(State::pending_sample(), Layout::Page)),
-        },
+        pull_story("Author approval", || {
+            Box::new(Fixture(State::pending_sample(), Layout::Page))
+        }),
         pull_story("Closed pull request actions", || {
             Box::new(Fixture(State::closed_sample(), Layout::Page))
         }),
@@ -104,11 +102,9 @@ pub(super) fn stories() -> Vec<Story> {
         pull_story("Navigating while sending", || {
             Box::new(Fixture(State::sending_sample(), Layout::Workspace))
         }),
-        Story {
-            group: "Pull requests",
-            name: "Pull request page",
-            make: || Box::new(Fixture(State::sample(), Layout::Page)),
-        },
+        pull_story("Pull request page", || {
+            Box::new(Fixture(State::sample(), Layout::Page))
+        }),
         pull_story("Copy branch names", || {
             Box::new(Fixture(State::long_branch_sample(), Layout::Page))
         }),
