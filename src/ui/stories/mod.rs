@@ -376,6 +376,7 @@ pub struct Browser {
     tags: Vec<&'static str>,
     reset_scroll: bool,
     query: String,
+    pills: Vec<&'static str>,
     visible: Vec<usize>,
     selected: usize,
     reveal_selection: bool,
@@ -404,6 +405,7 @@ impl Default for Browser {
             tags,
             reset_scroll: false,
             query: String::new(),
+            pills: Vec::new(),
             visible,
             stories,
             selected: 0,
@@ -426,8 +428,9 @@ impl Browser {
     ) -> Result<(), String> {
         let index = self.resolve(component, name)?;
         self.review = None;
-        if !self.query.is_empty() {
+        if !self.query.is_empty() || !self.pills.is_empty() {
             self.query.clear();
+            self.pills.clear();
             self.filter();
         }
         self.select(index);
@@ -487,6 +490,9 @@ impl Browser {
         let query = self.query.trim();
         self.visible.clear();
         for (index, story) in self.stories.iter().enumerate() {
+            if !self.pills.iter().all(|tag| story.tags.contains(tag)) {
+                continue;
+            }
             if query.split_whitespace().all(|word| {
                 if let Some(tag) = word.strip_prefix('#') {
                     return story.tags.iter().any(|t| t.eq_ignore_ascii_case(tag));
@@ -502,7 +508,7 @@ impl Browser {
                 self.visible.push(index);
             }
         }
-        self.filtered_tree = (!query.is_empty()).then(|| {
+        self.filtered_tree = (!query.is_empty() || !self.pills.is_empty()).then(|| {
             let mut tree = tree::Folder::build(&self.stories, &self.visible);
             tree.set_descendants(tree::Action::Expand);
             tree
@@ -510,8 +516,8 @@ impl Browser {
         self.reveal_selection = self.filtered_tree.is_none();
     }
 
-    fn toggle_tag(&mut self, tag: &str) {
-        tags::toggle(&mut self.query, tag);
+    fn toggle_tag(&mut self, tag: &'static str) {
+        tags::toggle(&mut self.query, &mut self.pills, tag);
         self.filter();
         self.reset_scroll = true;
     }
@@ -525,84 +531,18 @@ impl Browser {
             |ui| {
                 ui.spacing_mut().interact_size.y = 28.;
                 let clear = ui
-                    .add_enabled_ui(!self.query.is_empty(), |ui| {
+                    .add_enabled_ui(!self.query.is_empty() || !self.pills.is_empty(), |ui| {
                         super::kit::icon_button(ui, "x", "Clear search and tags").clicked()
                     })
                     .inner;
                 if clear {
                     self.query.clear();
+                    self.pills.clear();
                 }
-                self.search_input(ui) || clear
+                tags::input(ui, &mut self.query, &mut self.pills, &self.tags) || clear
             },
         )
         .inner
-    }
-
-    fn search_input(&mut self, ui: &mut egui::Ui) -> bool {
-        let id = ui.make_persistent_id("catalog-search");
-        // Keep Escape as a one-step reset. Letting the popup consume it
-        // suppresses that same prefix on the next search.
-        let escape = ui.memory(|m| m.had_focus_last_frame(id))
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        if escape {
-            self.query.clear();
-            ui.memory_mut(|m| m.surrender_focus(id));
-        }
-        let shade = super::appearance::Shade::current(ui);
-        let search = egui::CompletionPopup::new(id)
-            .align(egui::emath::RectAlign::BOTTOM_START)
-            .show(
-                ui,
-                egui::TextEdit::singleline(&mut self.query)
-                    .layouter(&mut tags::layout_query)
-                    .hint_text("Search stories, folders and tags")
-                    .margin(egui::Margin::symmetric(8, 6))
-                    .desired_width(f32::INFINITY),
-                |query| {
-                    let Some(prefix) = query.word.strip_prefix('#') else {
-                        return vec![];
-                    };
-                    // Only complete at a word boundary so we never insert into a tag's suffix.
-                    let next = query.text.chars().nth(query.word_range.end.0);
-                    if next.is_some_and(|c| !c.is_whitespace()) {
-                        return vec![];
-                    }
-                    let prefix = prefix.to_ascii_lowercase();
-                    let suffix = if next.is_none() { " " } else { "" };
-                    self.tags
-                        .iter()
-                        .filter(|tag| tag.starts_with(&prefix))
-                        .map(|tag| {
-                            egui::Suggestion::new(format!("#{tag}{suffix}"))
-                                .content(tags::suggestion(tag, shade))
-                        })
-                        .collect()
-                },
-            );
-        // egui routes Tab before drawing the next frame. Lock it as soon as
-        // suggestions appear, and release it immediately after acceptance.
-        ui.memory_mut(|memory| {
-            memory.set_focus_lock_filter(
-                id,
-                egui::EventFilter {
-                    tab: search.is_open,
-                    escape: search.is_open,
-                    horizontal_arrows: true,
-                    vertical_arrows: search.is_open,
-                },
-            );
-        });
-        let response = search.text_edit.response;
-        let edited = response.changed() || escape || search.accepted.is_some();
-        // Preview shortcuts also read raw key presses while editing.
-        if response.has_focus() || response.lost_focus() {
-            ui.input_mut(|input| {
-                input.events.retain(|event| {
-                    !matches!(event, egui::Event::Key { .. } | egui::Event::Text(_))
-                });
-            });
-        }
-        edited
     }
 
     fn catalog(&mut self, ui: &mut egui::Ui) -> Option<usize> {
@@ -931,7 +871,7 @@ mod tests {
         send(&ctx, &mut browser, egui::Key::A, "#");
         send(&ctx, &mut browser, egui::Key::ArrowDown, "");
         send(&ctx, &mut browser, egui::Key::Tab, "");
-        assert_eq!(browser.query, format!("#{} ", browser.tags[1]));
+        assert_eq!(browser.pills, [browser.tags[1]]);
     }
 
     #[test]
@@ -947,11 +887,39 @@ mod tests {
             } else {
                 click(&ctx, &mut browser, "#stack");
             }
-            assert_eq!(browser.query, "merged #stack ", "{accept:?}");
+            assert_eq!(browser.pills, ["stack"], "{accept:?}");
+            assert_eq!(browser.query, "merged ", "{accept:?}");
             assert_ne!(browser.visible, Vec::<usize>::new());
             send(&ctx, &mut browser, egui::Key::P, "pr");
-            assert_eq!(browser.query, "merged #stack pr", "{accept:?}");
+            assert_eq!(browser.query, "merged pr", "{accept:?}");
         }
+    }
+
+    #[test]
+    fn completed_tags_wrap_and_can_be_removed_without_losing_focus() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut browser = super::Browser::default();
+        click(&ctx, &mut browser, "Search stories, folders and tags");
+        send(
+            &ctx,
+            &mut browser,
+            egui::Key::A,
+            "#KEYBOARD #search #keyboard #pull-requests #navigation ",
+        );
+        assert_eq!(
+            browser.pills,
+            ["keyboard", "search", "pull-requests", "navigation"]
+        );
+        click(&ctx, &mut browser, "#navigation  ×");
+        assert_eq!(browser.pills, ["keyboard", "search", "pull-requests"]);
+        send(&ctx, &mut browser, egui::Key::Backspace, "");
+        assert_eq!(browser.pills, ["keyboard", "search"]);
+        send(&ctx, &mut browser, egui::Key::A, "bar");
+        assert_eq!(browser.query, "bar");
+        assert_ne!(browser.visible, Vec::<usize>::new());
+        send(&ctx, &mut browser, egui::Key::Escape, "");
+        assert_eq!(browser.visible.len(), browser.stories.len());
     }
 
     #[test]
@@ -1090,7 +1058,7 @@ mod tests {
         };
         browser.filter();
         click(&ctx, &mut browser, "#chat");
-        assert_eq!(browser.query.trim(), "wrapping #chat");
+        assert_eq!(browser.pills, ["chat"]);
         assert_eq!(browser.selected, 0);
         assert_ne!(browser.visible, Vec::<usize>::new());
         assert!(
@@ -1100,7 +1068,16 @@ mod tests {
                 .all(|&i| browser.stories[i].tags.contains(&"chat"))
         );
         click(&ctx, &mut browser, "#layout");
-        assert_eq!(browser.query.trim(), "wrapping #chat #layout");
+        assert_eq!(browser.pills, ["chat", "layout"]);
+        click(&ctx, &mut browser, "#chat  ×");
+        assert_eq!(browser.pills, ["layout"]);
+        assert_eq!(browser.query, "wrapping");
+        assert!(
+            browser
+                .visible
+                .iter()
+                .all(|&i| browser.stories[i].tags.contains(&"layout"))
+        );
         click(&ctx, &mut browser, "Wrapping a question");
         assert_eq!(browser.stories[browser.selected].group, "Chat bubble");
         let clear = crate::ui::kit::phosphor_icon("x").unwrap().0.to_string();
