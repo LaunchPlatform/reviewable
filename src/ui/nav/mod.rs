@@ -5,7 +5,10 @@
 //! bottom-center navigation map from a borrowed [`NavMapModel`] and reports clicks in a
 //! [`NavMapReport`]. Neither knows `ReviewApp` or `Session`.
 
+mod free;
 mod map;
+
+pub(in crate::ui) use free::{Cursor, LineMode, source_line};
 mod state;
 
 pub(in crate::ui) use map::NavMapEvent;

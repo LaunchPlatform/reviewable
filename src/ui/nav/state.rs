@@ -1,5 +1,6 @@
 //! Pure navigation state machine: levels, views, visual selection, animations, and auto-hide.
 
+use super::{Cursor, LineMode};
 use crate::git::FileStat;
 use crate::ui::kit::narrow_f32;
 
@@ -76,8 +77,7 @@ impl TargetView {
     }
 }
 
-/// Layout views available at [`NavLevel::File`], [`NavLevel::Hunk`], and [`NavLevel::Line`],
-/// cycled with `Tab` / `Shift+Tab`.
+/// Diff layouts cycled with Tab and Shift+Tab at the hunk level.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::ui) enum FileView {
     #[default]
@@ -180,6 +180,10 @@ pub(in crate::ui) enum ViewStep {
 /// Navigation key inputs handled by [`NavState`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum NavKey {
+    Word,
+    BackWord,
+    LineStart,
+    LineEnd,
     H,
     J,
     K,
@@ -205,6 +209,10 @@ impl NavKey {
     /// Short keycap text shown on the HUD and live keystroke flash.
     pub(in crate::ui) const fn badge(self) -> &'static str {
         match self {
+            Self::Word => "W",
+            Self::BackWord => "B",
+            Self::LineStart => "0",
+            Self::LineEnd => "$",
             Self::H => "H",
             Self::J => "J",
             Self::K => "K",
@@ -315,6 +323,7 @@ pub(in crate::ui) struct NavContext<'a> {
     pub(in crate::ui) hunks: &'a [HunkItem<'a>],
     pub(in crate::ui) active_hunk: Option<usize>,
     pub(in crate::ui) composer_target: Option<(FileView, u32, u32)>,
+    pub(in crate::ui) line_text: &'a str,
     pub(in crate::ui) line_count: u32,
     pub(in crate::ui) active_line: u32,
     /// Visible line count of the active code viewport (used to size page and half-page jumps).
@@ -507,6 +516,7 @@ pub(in crate::ui) struct NavState {
     file_view: FileView,
     selection_action: SelectionAction,
     line_cursor: u32,
+    line_mode: LineMode,
     visual_anchor: Option<u32>,
     visual_commit_anchor: Option<String>,
     pending_g_at: Option<f64>,
@@ -581,6 +591,7 @@ impl NavState {
 
     /// Points the visual line range at a mouse selection in the initial selection mode.
     pub(in crate::ui) fn adopt_line_selection(&mut self, start: u32, end: u32) {
+        self.line_mode = LineMode::Lines;
         self.selection_action = SelectionAction::Idle;
         let start = start.max(1);
         let end = end.max(1);
@@ -611,6 +622,43 @@ impl NavState {
         self.line_cursor
     }
 
+    pub(in crate::ui) fn cursor(&self) -> Option<Cursor> {
+        self.line_target()?;
+        Some(Cursor {
+            line: self.line_cursor,
+            mode: self.line_mode,
+            anchor: self.visual_anchor,
+        })
+    }
+
+    pub(in crate::ui) fn free_form(&self) -> bool {
+        self.level == NavLevel::Line && matches!(self.line_mode, LineMode::Free { .. })
+    }
+
+    fn switch_line_mode(&mut self, now: f64) {
+        self.line_mode = if self.free_form() {
+            LineMode::Lines
+        } else {
+            // Preserve the entire line selection, including a backwards moving end.
+            let (anchor, preferred) = match self.visual_anchor {
+                Some(n) if n > self.line_cursor => (usize::MAX, 0),
+                Some(_) => (0, usize::MAX),
+                None => (0, 0),
+            };
+            LineMode::Free { preferred, anchor }
+        };
+        self.selection_action = SelectionAction::Idle;
+        self.motion
+            .start_transition(TransitionKind::ViewSwitch(ViewStep::Next), now);
+    }
+
+    pub(in crate::ui) fn excerpt(
+        &self,
+        center: &crate::ui::Center,
+    ) -> Option<crate::shell::Excerpt> {
+        self.cursor()?.excerpt(center, self.file_view)
+    }
+
     /// Inclusive ordered 1-based line range when visual line selection (`V`) or
     /// the Selection node is active.
     pub(in crate::ui) fn visual_line_range(&self) -> Option<(u32, u32)> {
@@ -632,6 +680,7 @@ impl NavState {
 
     /// Resets transient selection and chord state when switching repositories or files.
     pub(in crate::ui) fn reset_file_cursor(&mut self, line: u32) {
+        self.line_mode = LineMode::Lines;
         self.line_cursor = line.max(1);
         self.visual_anchor = None;
         self.pending_g_at = None;
@@ -642,6 +691,7 @@ impl NavState {
 
     /// Clears the line cursor when switching to an empty diff side or freshly opened file.
     pub(in crate::ui) fn clear_file_cursor(&mut self) {
+        self.line_mode = LineMode::Lines;
         self.line_cursor = 0;
         self.visual_anchor = None;
         self.pending_g_at = None;
@@ -765,6 +815,7 @@ impl NavState {
 
     /// Syncs navigation state after a mouse-driven branch selection.
     pub(in crate::ui) fn sync_to_branch(&mut self) {
+        self.line_mode = LineMode::Lines;
         self.level = NavLevel::Target;
         self.target_view = TargetView::Branches;
         self.visual_anchor = None;
@@ -774,6 +825,7 @@ impl NavState {
 
     /// Syncs navigation state after a mouse-driven commit selection.
     pub(in crate::ui) fn sync_to_commit(&mut self) {
+        self.line_mode = LineMode::Lines;
         self.level = NavLevel::Target;
         self.target_view = TargetView::Commits;
         self.visual_anchor = None;
@@ -783,6 +835,7 @@ impl NavState {
 
     /// Syncs navigation state after a mouse-driven file or tab selection.
     pub(in crate::ui) fn sync_to_file(&mut self, line: Option<u32>) {
+        self.line_mode = LineMode::Lines;
         self.level = NavLevel::File;
         self.visual_anchor = None;
         self.visual_commit_anchor = None;
@@ -798,6 +851,7 @@ impl NavState {
 
     /// Syncs navigation state for hunk navigation.
     pub(in crate::ui) fn sync_to_hunk(&mut self, mode: crate::ui::DiffMode, side: Option<u8>) {
+        self.line_mode = LineMode::Lines;
         self.level = NavLevel::Hunk;
         self.sync_diff_layout_for_side(mode, side);
         self.visual_anchor = None;
@@ -808,6 +862,7 @@ impl NavState {
 
     /// Clears transient visual selection and hides the floating HUD when leaving Zen mode.
     pub(in crate::ui) fn exit_zen(&mut self) {
+        self.line_mode = LineMode::Lines;
         self.visual_anchor = None;
         self.visual_commit_anchor = None;
         self.pending_g_at = None;
@@ -850,6 +905,25 @@ impl NavState {
         None
     }
 
+    // A motion outside the editor starts from the head of the draft.
+    fn release_editor_range(&mut self, key: NavKey) {
+        if (self.level == NavLevel::Hunk && self.visual_anchor.is_some())
+            || (self.free_form()
+                && self.selection_action != SelectionAction::Idle
+                && !matches!(
+                    key,
+                    NavKey::Comment
+                        | NavKey::Ask
+                        | NavKey::Enter
+                        | NavKey::Escape
+                        | NavKey::Tab
+                        | NavKey::ShiftTab
+                ))
+        {
+            self.finish_composing();
+        }
+    }
+
     /// Applies one navigation keystroke, updates animations and keystroke flash, and returns
     /// any host side effect to execute.
     pub(in crate::ui) fn on_key(
@@ -861,11 +935,34 @@ impl NavState {
         self.pending_g_at = None;
         self.touch_hud(now);
         self.motion.flash(key, now);
-        // A whole-hunk range belongs to the editor, never to the next motion.
-        if self.level == NavLevel::Hunk && self.visual_anchor.is_some() {
-            self.finish_composing();
-        }
+        self.release_editor_range(key);
         match key {
+            NavKey::H
+            | NavKey::L
+            | NavKey::Word
+            | NavKey::BackWord
+            | NavKey::LineStart
+            | NavKey::LineEnd
+                if self.free_form() =>
+            {
+                if let LineMode::Free { preferred, .. } = &mut self.line_mode {
+                    *preferred = super::free::horizontal(ctx.line_text, *preferred, key);
+                }
+                None
+            }
+            NavKey::Tab | NavKey::ShiftTab if self.level == NavLevel::Line => {
+                if ctx.line_count > 0 {
+                    self.sync_line_cursor(ctx);
+                    self.switch_line_mode(now);
+                }
+                None
+            }
+            NavKey::Escape if self.free_form() && self.visual_anchor.is_none() => {
+                self.switch_line_mode(now);
+                None
+            }
+            NavKey::Enter if self.free_form() => None,
+            NavKey::Word | NavKey::BackWord | NavKey::LineStart | NavKey::LineEnd => None,
             NavKey::H => self.step_left(ctx, now),
             NavKey::L => self.step_right(ctx, now),
             NavKey::J => self.step_sibling(SiblingDir::Next, ctx, now),
@@ -878,6 +975,7 @@ impl NavState {
                 // Keep the anchor and head of a backwards selection intact.
                 if self.visual_anchor.is_none() {
                     self.file_view = view;
+                    self.freeze_column();
                     self.visual_anchor = Some(start);
                     self.line_cursor = end;
                 }
@@ -968,7 +1066,11 @@ impl NavState {
         if opacity <= 0.001 {
             return None;
         }
-        let all_ancestors = self.ancestors_for(ctx);
+        let all_ancestors = if self.free_form() {
+            Vec::new()
+        } else {
+            self.ancestors_for(ctx)
+        };
         let has_more_left = all_ancestors.len() > MAX_LEFT_ANCESTORS;
         let ancestors = if has_more_left {
             all_ancestors[all_ancestors.len() - MAX_LEFT_ANCESTORS..].to_vec()
@@ -1341,10 +1443,13 @@ impl NavState {
     }
 
     fn cycle_view(&mut self, step: ViewStep, ctx: &NavContext<'_>, now: f64) -> Option<NavEffect> {
+        if self.level == NavLevel::File {
+            return None;
+        }
         self.motion
             .start_transition(TransitionKind::ViewSwitch(step), now);
         match self.level {
-            NavLevel::Project => None,
+            NavLevel::Project | NavLevel::File | NavLevel::Line => None,
             NavLevel::Target => {
                 self.visual_commit_anchor = None;
                 self.target_view = self.target_view.toggle();
@@ -1359,39 +1464,19 @@ impl NavState {
                     }),
                 }
             }
-            NavLevel::Line if self.visual_anchor.is_some() => {
-                self.selection_action = self.selection_action.step(step);
-                None
-            }
-            NavLevel::File | NavLevel::Hunk | NavLevel::Line => {
+            NavLevel::Hunk => {
                 let from_view = self.file_view;
-                let anchor_line = match self.level {
-                    NavLevel::Line => {
-                        if ctx.line_count == 0 {
-                            0
-                        } else if self.line_cursor > 0 {
-                            self.line_cursor
-                        } else {
-                            ctx.active_line.max(1)
-                        }
-                    }
-                    _ => {
-                        if ctx.line_count == 0 {
-                            0
-                        } else {
-                            Self::active_hunk_anchor_line(ctx)
-                        }
-                    }
+                let anchor_line = if ctx.line_count == 0 {
+                    0
+                } else {
+                    Self::active_hunk_anchor_line(ctx)
                 };
                 self.file_view = self.file_view.step(step);
                 self.visual_anchor = None;
                 self.line_cursor = anchor_line;
-                let focus_hunk = match self.level {
-                    NavLevel::Hunk => ctx
-                        .active_hunk
-                        .or_else(|| (!ctx.hunks.is_empty()).then_some(0)),
-                    _ => nearest_hunk_index(ctx.hunks, anchor_line),
-                };
+                let focus_hunk = ctx
+                    .active_hunk
+                    .or_else(|| (!ctx.hunks.is_empty()).then_some(0));
                 Some(NavEffect::SetFileView {
                     view: self.file_view,
                     from_view,
@@ -1403,6 +1488,12 @@ impl NavState {
                 self.selection_action = self.selection_action.step(step);
                 None
             }
+        }
+    }
+
+    fn freeze_column(&mut self) {
+        if let LineMode::Free { preferred, anchor } = &mut self.line_mode {
+            *anchor = *preferred;
         }
     }
 
@@ -1429,6 +1520,7 @@ impl NavState {
                     None
                 } else {
                     let line = self.sync_line_cursor(ctx);
+                    self.freeze_column();
                     self.visual_anchor = Some(line);
                     self.selection_action = SelectionAction::Idle;
                     Some(NavEffect::FocusLine(line))
@@ -1440,7 +1532,12 @@ impl NavState {
 
     fn confirm(&mut self, ctx: &NavContext<'_>, now: f64) -> Option<NavEffect> {
         match self.level {
-            NavLevel::Line if self.visual_anchor.is_some() => Some(NavEffect::FocusComposer),
+            NavLevel::Line
+                if self.visual_anchor.is_some()
+                    && self.selection_action != SelectionAction::Idle =>
+            {
+                Some(NavEffect::FocusComposer)
+            }
             NavLevel::Selection => Some(NavEffect::FocusComposer),
             _ => self.step_right(ctx, now),
         }
@@ -1963,14 +2060,7 @@ impl NavState {
         left: &str,
         right: &str,
     ) -> ViewStack {
-        let label = |view: FileView| {
-            let layout = view.nav_label(left, right);
-            if self.level == NavLevel::Line {
-                format!("Lines · {layout}")
-            } else {
-                layout
-            }
-        };
+        let label = |view: FileView| view.nav_label(left, right);
         ViewStack {
             current: label(self.file_view),
             context,
@@ -1999,10 +2089,33 @@ impl NavState {
                     key: NavKey::Tab,
                 }],
             }),
-            NavLevel::Hunk | NavLevel::Line if self.visual_anchor.is_some() => {
+            NavLevel::File => Some(ViewStack {
+                current: "Files".into(),
+                context,
+                behind: vec![],
+            }),
+            NavLevel::Hunk | NavLevel::Line
+                if self.visual_anchor.is_some()
+                    && self.selection_action != SelectionAction::Idle =>
+            {
                 Some(Self::mode_stack(self.selection_action, context))
             }
-            NavLevel::File | NavLevel::Hunk | NavLevel::Line => {
+            NavLevel::Line => {
+                let (mode, next) = if self.free_form() {
+                    ("Free-form", "Lines")
+                } else {
+                    ("Lines", "Free-form")
+                };
+                Some(ViewStack {
+                    current: mode.into(),
+                    context,
+                    behind: vec![StackedViewTab {
+                        label: next.into(),
+                        key: NavKey::Tab,
+                    }],
+                })
+            }
+            NavLevel::Hunk => {
                 Some(self.layout_stack(context, ctx.split_left_oid, ctx.split_right_oid))
             }
             NavLevel::Selection => Some(Self::mode_stack(self.selection_action, context)),
@@ -2149,6 +2262,21 @@ impl NavState {
                     false,
                 )
             }
+            NavLevel::Line if self.free_form() => (None, false),
+            NavLevel::Line
+                if self.visual_anchor.is_some()
+                    && self.selection_action == SelectionAction::Idle =>
+            {
+                (
+                    Some(NavNodeLabel {
+                        title: "Actions".into(),
+                        detail: None,
+                        stat: None,
+                        key_hint: Some(NavKey::L),
+                    }),
+                    false,
+                )
+            }
             NavLevel::Line => {
                 if self.visual_anchor.is_some() {
                     (
@@ -2251,7 +2379,15 @@ impl NavState {
                 } else if self.visual_anchor.is_some() {
                     Some((NavKey::V, "clear selection".to_owned()))
                 } else {
-                    Some((NavKey::V, "select lines".to_owned()))
+                    Some((
+                        NavKey::V,
+                        if self.free_form() {
+                            "select text"
+                        } else {
+                            "select lines"
+                        }
+                        .to_owned(),
+                    ))
                 }
             }
             _ => None,
@@ -2265,6 +2401,16 @@ impl NavState {
         {
             return Some("VISUAL COMMITS  ·  J/K extend  ·  L open diff  ·  ESC cancel".to_owned());
         }
+        if self.free_form() {
+            let label = if self.visual_anchor.is_some() {
+                "VISUAL · Esc clear"
+            } else {
+                "Esc lines"
+            };
+            return Some(format!(
+                "H/L character  ·  J/K line  ·  W/B word  ·  0/$ edges  ·  {label}"
+            ));
+        }
         let (start, end) = self.visual_line_range()?;
         let range = if start == end {
             format!("L{start}")
@@ -2273,8 +2419,7 @@ impl NavState {
         };
         match self.level {
             NavLevel::Line => Some(format!(
-                "VISUAL {range}  ·  {}  ·  TAB cycles  ·  ENTER writes  ·  J/K expand",
-                self.selection_action.label()
+                "VISUAL {range}  ·  J/K extend  ·  Tab free-form  ·  Esc clear"
             )),
             NavLevel::Selection => Some(format!(
                 "SELECTED {range}  ·  {}  ·  TAB cycles  ·  ENTER writes  ·  H back",
@@ -2505,18 +2650,6 @@ fn format_hunk_title(file_name: Option<&str>, line: u32, index: usize) -> String
     file_name.map_or_else(|| format!("line {line}"), |name| format!("{name}:{line}"))
 }
 
-fn nearest_hunk_index(hunks: &[HunkItem<'_>], target_line: u32) -> Option<usize> {
-    if target_line == 0 {
-        return None;
-    }
-    hunks
-        .iter()
-        .enumerate()
-        .filter(|(_, hunk)| hunk.line > 0)
-        .min_by_key(|(_, hunk)| hunk.line.abs_diff(target_line))
-        .map(|(idx, _)| idx)
-}
-
 fn ease_out_cubic(t: f32) -> f32 {
     let inv = (1.0 - t).clamp(0.0, 1.0);
     1.0 - inv * inv * inv
@@ -2595,6 +2728,7 @@ mod tests {
             line_count: 120,
             active_line: 10,
             page_lines: DEFAULT_PAGE_LINES,
+            line_text: "",
             line_window: None,
             split_left_oid: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             split_right_oid: "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbb",
@@ -2723,6 +2857,32 @@ mod tests {
     }
 
     #[test]
+    fn only_hunks_offer_diff_layouts() {
+        let files = plain_files(&["src/main.rs"]);
+        let ctx = sample_ctx(&[], &[], &files);
+        let mut nav = NavState::new();
+        for key in [NavKey::Tab, NavKey::ShiftTab] {
+            assert_eq!(nav.on_key(key, &ctx, 0.1), None);
+            assert_eq!(nav.file_view(), FileView::Unified);
+        }
+        nav.on_key(NavKey::L, &ctx, 0.2);
+        nav.on_key(NavKey::ShiftTab, &ctx, 0.3);
+        assert_eq!(nav.file_view(), FileView::SplitLeft);
+        nav.on_key(NavKey::L, &ctx, 0.4);
+        for key in [NavKey::Tab, NavKey::ShiftTab] {
+            for (mode, next) in [("Lines", "Free-form"), ("Free-form", "Lines")] {
+                let stack = nav.view_stack(&ctx).unwrap();
+                assert_eq!(stack.current, mode);
+                assert_eq!(stack.behind.len(), 1);
+                assert_eq!(stack.behind[0].label, next);
+                assert_eq!(nav.on_key(key, &ctx, 0.5), None);
+                assert_eq!(nav.file_view(), FileView::SplitLeft);
+                assert_eq!(nav.free_form(), next == "Free-form");
+            }
+        }
+    }
+
+    #[test]
     fn tab_switches_branches_commits_and_three_layout_views() {
         let branches = plain_branches(&["add-vim-like-nav"]);
         let commits = vec![CommitItem {
@@ -2748,7 +2908,7 @@ mod tests {
         );
         assert_eq!(nav.target_view(), TargetView::Branches);
 
-        // At File level: Unified (default) -> Split right -> Split left -> Unified,
+        // At Hunk level: Unified (default) -> Split right -> Split left -> Unified,
         // and Shift+Tab wraps backward from Unified directly to Split left.
         nav.on_key(NavKey::L, &ctx, 1.3);
         assert_eq!(nav.file_view(), FileView::Unified);
@@ -2813,12 +2973,9 @@ mod tests {
             .unwrap()
             .view_stack
             .unwrap();
-        assert_eq!(line_stack.current, "Lines · Split left - Original 1111111");
-        assert_eq!(line_stack.behind[0].label, "Lines · Unified");
-        assert_eq!(
-            line_stack.behind[1].label,
-            "Lines · Split right - Review 2222222"
-        );
+        assert_eq!(line_stack.current, "Lines");
+        assert_eq!(line_stack.behind[0].label, "Free-form");
+        assert_eq!(line_stack.behind.len(), 1);
     }
 
     #[test]
@@ -2890,7 +3047,7 @@ mod tests {
         let mut nav = NavState::new();
         nav.adopt_line_selection(3, 3);
         nav.finish_composing();
-        nav.on_key(NavKey::ShiftTab, &ctx, 1.);
+        nav.sync_diff_layout_for_side(crate::ui::DiffMode::Split, Some(0));
         assert_eq!(nav.file_view(), FileView::SplitLeft);
         ctx.line_count = 0;
         ctx.composer_target = nav.line_target();
@@ -2918,26 +3075,20 @@ mod tests {
         nav.on_key(NavKey::J, &ctx, 1.4);
         assert_eq!(nav.visual_line_range(), Some((31, 33)));
 
-        // Tab cycles modes on the visual selection itself. The range stays put.
+        // Tab changes granularity without opening an editor or moving the head.
+        assert_eq!(nav.on_key(NavKey::Tab, &ctx, 1.5), None);
+        assert!(nav.free_form());
         assert_eq!(nav.selection_action(), SelectionAction::Idle);
-        nav.on_key(NavKey::Tab, &ctx, 1.5);
-        assert_eq!(nav.selection_action(), SelectionAction::Ask);
-        assert_eq!(nav.level(), NavLevel::Line);
         assert_eq!(nav.visual_line_range(), Some((31, 33)));
         nav.on_key(NavKey::Tab, &ctx, 1.6);
-        assert_eq!(nav.selection_action(), SelectionAction::Review);
-        assert_eq!(
-            nav.on_key(NavKey::Enter, &ctx, 1.7),
-            Some(NavEffect::FocusComposer)
-        );
-        assert_eq!(nav.level(), NavLevel::Line);
+        assert!(!nav.free_form());
         assert_eq!(nav.visual_line_range(), Some((31, 33)));
 
         // L still opens the selection node, and Tab there keeps cycling.
         nav.on_key(NavKey::L, &ctx, 1.8);
         assert_eq!(nav.level(), NavLevel::Selection);
         nav.on_key(NavKey::Tab, &ctx, 1.9);
-        assert_eq!(nav.selection_action(), SelectionAction::Idle);
+        assert_eq!(nav.selection_action(), SelectionAction::Ask);
         assert_eq!(
             nav.on_key(NavKey::Enter, &ctx, 2.0),
             Some(NavEffect::FocusComposer)
@@ -3053,6 +3204,7 @@ mod tests {
             line_count: 100,
             active_line: 12,
             page_lines: DEFAULT_PAGE_LINES,
+            line_text: "",
             line_window: None,
             split_left_oid: "",
             split_right_oid: "",
@@ -3382,6 +3534,7 @@ mod tests {
             line_count: 100,
             active_line: 20,
             page_lines: DEFAULT_PAGE_LINES,
+            line_text: "",
             line_window: None,
             split_left_oid: "",
             split_right_oid: "",
@@ -3508,6 +3661,7 @@ mod tests {
             line_count: 100,
             active_line: 20,
             page_lines: DEFAULT_PAGE_LINES,
+            line_text: "",
             line_window: None,
             split_left_oid: "",
             split_right_oid: "",
@@ -3687,6 +3841,7 @@ mod tests {
             line_count: 200,
             active_line: 1,
             page_lines: 30,
+            line_text: "",
             line_window: None,
             split_left_oid: "",
             split_right_oid: "",
@@ -3798,6 +3953,7 @@ mod tests {
             line_count: 100,
             active_line: 1,
             page_lines: DEFAULT_PAGE_LINES,
+            line_text: "",
             line_window: None,
             split_left_oid: "",
             split_right_oid: "",
@@ -3853,14 +4009,14 @@ mod tests {
         let mut nav = NavState::new();
         let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0));
 
-        // File level (Unified): shows parent/file · branch.
+        // File level: shows parent/file · branch.
         nav.reveal_at(0.5);
         let file_stack = nav
             .model(&ctx, 1.0, anchor, None)
             .unwrap()
             .view_stack
             .unwrap();
-        assert_eq!(file_stack.current, "Unified");
+        assert_eq!(file_stack.behind, Vec::new());
         assert_eq!(
             file_stack.context.as_deref(),
             Some("nav/state.rs · feature/hunk-center")
@@ -3879,18 +4035,16 @@ mod tests {
             Some("nav/state.rs · feature/hunk-center")
         );
 
-        // Line level names the mode first. The layout you stepped in from stays after it.
+        // Line level offers only cursor modes.
         nav.on_key(NavKey::L, &ctx, 1.15);
         let line_stack = nav
             .model(&ctx, 1.15, anchor, None)
             .unwrap()
             .view_stack
             .unwrap();
-        assert_eq!(line_stack.current, "Lines · Unified");
-        assert_eq!(
-            line_stack.behind[0].label,
-            "Lines · Split right - Review 2222222"
-        );
+        assert_eq!(line_stack.current, "Lines");
+        assert_eq!(line_stack.behind[0].label, "Free-form");
+        assert_eq!(line_stack.behind.len(), 1);
         assert_eq!(
             line_stack.context.as_deref(),
             Some("nav/state.rs · feature/hunk-center")

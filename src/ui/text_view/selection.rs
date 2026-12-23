@@ -143,14 +143,14 @@ pub(super) fn char_at(galley: &egui::Galley, origin: egui::Pos2, pos: egui::Pos2
 pub(super) fn gutter_line_at(geoms: &[RowGeom], pos: egui::Pos2) -> Option<(u8, u32)> {
     let geom = geoms
         .iter()
-        .find(|geom| geom.rect.contains(pos) && pos.x < geom.origin.x && geom.line_no.is_some())?;
+        .find(|geom| geom.rect.contains(pos) && pos.x < geom.text_left && geom.line_no.is_some())?;
     Some((geom.side, geom.line_no?))
 }
 
 pub(super) fn loc_at(geoms: &[RowGeom], pos: egui::Pos2) -> Option<LocHit> {
     let geom = geoms
         .iter()
-        .find(|geom| geom.rect.contains(pos) && pos.x >= geom.origin.x)?;
+        .find(|geom| geom.rect.contains(pos) && pos.x >= geom.text_left)?;
     Some(LocHit {
         loc: TextLoc {
             row: geom.row,

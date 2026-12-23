@@ -35,6 +35,46 @@ impl Source {
             _ => None,
         }
     }
+    pub(super) fn excerpt(
+        &self,
+        r: &Range,
+        cols: crate::shell::Excerpt,
+        cancel: &AtomicBool,
+    ) -> Result<String> {
+        let side = if r.base {
+            DiffSide::Left
+        } else {
+            DiffSide::Right
+        };
+        let source = self.extract(Some(r), side, cancel)?;
+        let lines: Vec<_> = source.split('\n').collect();
+        if lines[0].chars().count() < cols.start
+            || lines[lines.len() - 1].chars().count() < cols.end
+        {
+            return Err(STALE);
+        }
+        let selected = crate::ui::text_view::range_text(
+            &lines,
+            crate::ui::TextLoc {
+                row: 0,
+                col: cols.start,
+            },
+            crate::ui::TextLoc {
+                row: lines.len() - 1,
+                col: cols.end,
+            },
+        );
+        let around = Range {
+            base: r.base,
+            start: r.start.saturating_sub(2).max(1),
+            end: r.end.saturating_add(2),
+        };
+        let context = self.extract(Some(&around), side, cancel).unwrap_or(source);
+        Ok(format!(
+            "Selected text\n{selected}\n\nSurrounding lines\n{context}"
+        ))
+    }
+
     fn extract(
         &self,
         range: Option<&Range>,
@@ -269,6 +309,7 @@ impl State {
             return;
         };
         let thread = message.thread;
+        let excerpt = message.excerpt;
         let input = super::Input {
             draft: message.question.clone(),
             model: message.model,
@@ -310,7 +351,7 @@ impl State {
         // Keep unsent work intact even when retrying from another tab.
         let selected = self.book.sessions.chats[chat].input.model;
         self.book.sessions.select(super::Tab::Chat(chat));
-        self.send(ctx, thread, input, Intent::Submit);
+        self.send_with_excerpt(ctx, thread, input, Intent::Submit, excerpt);
         self.book.sessions.chats[chat].input.model = selected;
     }
     fn fail_live(&mut self, id: u64, reason: &str) {
@@ -375,6 +416,7 @@ impl State {
         {
             return self.fail_live(id, STALE);
         }
+        let excerpt = self.book.message(id).and_then(|m| m.excerpt);
         let history = self.previous_turn(model, thread);
         let source = self.live.source.clone();
         match Worker::start("ai-preview", ctx.clone(), move |cancel| {
@@ -401,15 +443,19 @@ impl State {
                     if r.start == 0 || r.end < r.start {
                         return Err(STALE);
                     }
-                    preview.after = source.extract(
-                        Some(r),
-                        if r.base {
-                            DiffSide::Left
-                        } else {
-                            DiffSide::Right
-                        },
-                        cancel,
-                    );
+                    preview.after = if let Some(cols) = excerpt {
+                        source.excerpt(r, cols, cancel)
+                    } else {
+                        source.extract(
+                            Some(r),
+                            if r.base {
+                                DiffSide::Left
+                            } else {
+                                DiffSide::Right
+                            },
+                            cancel,
+                        )
+                    };
                 } else {
                     if matches!(source, Source::Diff(_))
                         && location
@@ -575,6 +621,25 @@ pub(in crate::ui) fn finish_request(ctx: &Context) {
 #[cfg(test)]
 mod tests {
     use super::{Arc, AtomicBool, DiffSide, Range, Source};
+    #[test]
+    fn preview_preserves_unicode_offsets_and_the_selected_side() {
+        let source = Source::Diff(Arc::new(crate::diff::parse_unified(
+            "@@ -1,2 +1 @@\n-old 東京\n-abc\n+new\n",
+        )));
+        let range = Range {
+            base: true,
+            start: 1,
+            end: 2,
+        };
+        let excerpt = crate::shell::Excerpt { start: 4, end: 1 };
+        assert_eq!(
+            source
+                .excerpt(&range, excerpt, &AtomicBool::new(false))
+                .unwrap(),
+            "Selected text\n東京\na\n\nSurrounding lines\nold 東京\nabc"
+        );
+    }
+
     #[test]
     fn deletion_request_does_not_read_the_new_side_or_missing_lines() {
         let diff = Source::Diff(Arc::new(crate::diff::parse_unified(

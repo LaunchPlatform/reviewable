@@ -161,7 +161,7 @@ impl Book {
     pub(super) fn select_navigation(
         &mut self,
         nav: &mut crate::ui::nav::NavState,
-        compose: &mut Option<crate::shell::ComposerMode>,
+        compose: &mut Option<(crate::shell::ComposerMode, Option<crate::shell::Excerpt>)>,
         drag: Option<GutterDrag>,
         source: &Source<'_>,
         mode: DiffMode,
@@ -182,6 +182,8 @@ impl Book {
             *compose = None;
             if anchor == head {
                 nav.adopt_line_selection(head, head);
+                // The reducer owns a single-click range until C or A opens an editor.
+                self.draft = None;
             } else {
                 nav.reset_file_cursor(head);
                 draft.mode = crate::shell::ComposerMode::Review;
@@ -191,7 +193,7 @@ impl Book {
         let visual = nav
             .visual_line_range()
             .map(|(a, b)| (nav.file_view().active_side(), a, b));
-        if let Some(action) = compose.take()
+        if let Some((action, excerpt)) = compose.take()
             && let Some((side, anchor, head)) = visual
         {
             // A split pane may still be painted while closing. Use the
@@ -203,12 +205,34 @@ impl Book {
             };
             self.select(Some(GutterDrag { anchor, head, side }), source, target, zen);
             if let Some(draft) = &mut self.draft {
+                if !draft.has_text() {
+                    draft.excerpt = excerpt;
+                }
                 draft.mode = action;
                 self.flags.draft_focus = action != crate::shell::ComposerMode::Idle;
             }
-            nav.finish_composing();
+            if !nav.free_form() {
+                nav.finish_composing();
+            }
         }
         visual
+    }
+
+    pub(super) fn finish_selection(&self, nav: &mut crate::ui::nav::NavState) {
+        if nav.free_form()
+            && nav.selection_action() != crate::shell::ComposerMode::Idle
+            && self.draft.as_ref().is_none_or(|d| {
+                d.source != crate::shell::DraftSource::Zen
+                    || matches!(
+                        d.delivery,
+                        crate::shell::Delivery::Queue
+                            | crate::shell::Delivery::Publish
+                            | crate::shell::Delivery::Sending
+                    )
+            })
+        {
+            nav.finish_composing();
+        }
     }
 
     pub(super) fn select(
@@ -395,6 +419,7 @@ impl PatchState {
                 self.nav.set_line_cursor(end);
             }
             book.threads.range_status = crate::ui::review::RangeStatus::Inline;
+            draft.excerpt = None;
             draft.start_line = start;
             draft.end_line = end;
             draft.delivery = crate::shell::Delivery::Ready;
@@ -501,6 +526,7 @@ impl PatchState {
         for book in self.books.values_mut() {
             if book.draft.as_ref().is_some_and(|d| d.editor == editor) {
                 Self::set_delivery_result(&mut book.draft, status);
+                book.finish_selection(&mut self.nav);
                 return;
             }
             if let Some(i) = book
@@ -704,7 +730,7 @@ fn zen_hunk_actions_target_review_while_split_is_closing() {
     nav.adopt_line_selection(5, 7);
     book.select_navigation(
         &mut nav,
-        &mut Some(crate::shell::ComposerMode::Review),
+        &mut Some((crate::shell::ComposerMode::Review, None)),
         None,
         &source,
         DiffMode::Split,
@@ -746,10 +772,8 @@ fn zen_gutter_keeps_navigation_on_a_typed_draft() {
         nav.line_target(),
         Some((crate::ui::nav::FileView::SplitLeft, 2, 2))
     );
-    assert_eq!(
-        book.draft.as_ref().unwrap().mode,
-        crate::shell::ComposerMode::Idle
-    );
+    assert!(book.draft.is_none());
+    assert!(!book.shortcut(crate::ui::nav::NavKey::Tab));
     select(&mut book, &mut nav, 0, 2, 5);
     let draft = book.draft.as_mut().unwrap();
     draft.body = "keep".into();

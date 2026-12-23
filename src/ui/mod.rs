@@ -1277,6 +1277,7 @@ struct LocHit {
 }
 
 struct RowGeom {
+    text_left: f32,
     id: egui::Id,
     row: usize,
     side: u8,

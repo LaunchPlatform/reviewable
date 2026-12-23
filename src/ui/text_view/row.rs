@@ -64,6 +64,7 @@ struct SpanContext<'a> {
     side: u8,
     split: bool,
     span_rect: egui::Rect,
+    text_left: f32,
     text_pos: egui::Pos2,
     galley: &'a egui::Galley,
 }
@@ -77,11 +78,11 @@ fn handle_span_pointer(
     let over_text = env
         .pointer
         .pos
-        .is_some_and(|pos| ctx.span_rect.contains(pos) && pos.x >= ctx.text_pos.x);
+        .is_some_and(|pos| ctx.span_rect.contains(pos) && pos.x >= ctx.text_left);
     let over_gutter = env
         .pointer
         .pos
-        .is_some_and(|pos| ctx.span_rect.contains(pos) && pos.x < ctx.text_pos.x);
+        .is_some_and(|pos| ctx.span_rect.contains(pos) && pos.x < ctx.text_left);
     let target = if over_text {
         PointerTarget::Text
     } else if over_gutter {
@@ -197,11 +198,16 @@ fn paint_active_line_border(painter: &egui::Painter, rect: egui::Rect, emphasis:
             egui::Color32::from_rgba_unmultiplied(150, 205, 255, wash),
         );
     }
-    paint_focus_border(painter, rect, emphasis);
+    paint_focus_border(painter, rect, emphasis, 0);
 }
 
 /// Hunk arrivals use only this stroke so the diff colors remain steady.
-pub(super) fn paint_focus_border(painter: &egui::Painter, rect: egui::Rect, emphasis: f32) {
+pub(super) fn paint_focus_border(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    emphasis: f32,
+    radius: u8,
+) {
     let emphasis = emphasis.clamp(0.0, 1.0);
     let alpha = super::super::kit::clamped_u8(176.0 + emphasis * 79.0);
     let red = super::super::kit::clamped_u8(72.0 + emphasis * 58.0);
@@ -209,7 +215,7 @@ pub(super) fn paint_focus_border(painter: &egui::Painter, rect: egui::Rect, emph
     let blue = super::super::kit::clamped_u8(232.0 + emphasis * 23.0);
     painter.rect_stroke(
         rect,
-        0.0,
+        radius,
         egui::Stroke::new(
             2.0 + emphasis * 1.5,
             egui::Color32::from_rgba_unmultiplied(red, green, blue, alpha),
@@ -298,25 +304,51 @@ fn paint_span_visuals(
     if bg != egui::Color32::TRANSPARENT {
         painter.rect_filled(ctx.span_rect, 0.0, bg);
     }
-    if let (Some(edits), Some(kind), Some(no)) = (env.edits, span.kind, span.no) {
-        paint_edits(painter, galley, ctx.text_pos, edits, kind, no, shade);
+    let mut clip = painter.clip_rect();
+    if ctx.text_pos.x < ctx.text_left {
+        clip.set_left(ctx.text_left);
     }
-    if env.nav_hunk.is_none()
+    let code = painter.with_clip_rect(clip);
+    if let (Some(edits), Some(kind), Some(no)) = (env.edits, span.kind, span.no) {
+        paint_edits(&code, galley, ctx.text_pos, edits, kind, no, shade);
+    }
+    if let Some(cursor) = env.zen_cursor {
+        if let Some(line) = span.no
+            && (!ctx.split || env.nav_split_focus.unwrap_or(1) == ctx.side)
+        {
+            super::cursor::Row {
+                line,
+                rect: ctx.span_rect,
+                origin: ctx.text_pos,
+                galley,
+            }
+            .paint(
+                ui,
+                &code,
+                cursor,
+                ui.make_persistent_id(("zen-cursor", env.tab_id, ctx.side)),
+            );
+        }
+    } else if env.nav_hunk.is_none()
         && let LineHighlight::Active { pulse } = span_line_highlight(ctx, span, env)
     {
         paint_active_line_border(painter, ctx.span_rect, pulse);
     }
     // PR jumps keep the hunk selected while flashing the destination line.
-    if env.nav_hunk.is_none() || env.chrome == super::CenterChrome::Patch {
+    if env.zen_cursor.is_none()
+        && (env.nav_hunk.is_none() || env.chrome == super::CenterChrome::Patch)
+    {
         paint_nav_line_pulse(painter, ctx, span.no, env.nav_line_pulse);
     }
-    if let Some((marked_side, start, end)) = env.gutter_span
+    if !env.zen_cursor.is_some_and(|c| {
+        matches!(c.mode, crate::ui::nav::LineMode::Free { .. }) && c.anchor.is_some()
+    }) && let Some((marked_side, start, end)) = env.gutter_span
         && marked_side == ctx.side
         && let Some(line_no) = span.no
         && (start..=end).contains(&line_no)
     {
         painter.rect_filled(
-            review_line_band(ctx.span_rect, ctx.text_pos.x),
+            review_line_band(ctx.span_rect, ctx.text_left),
             0.0,
             egui::Color32::from_rgba_unmultiplied(120, 160, 255, 80),
         );
@@ -333,6 +365,7 @@ fn paint_span_visuals(
         &env.metrics.font,
         gutter_color(shade),
     );
+    let painter = &code;
     if let Some(name) = env.occurrence {
         paint_occurrences(painter, ctx.galley, ctx.text_pos, span.text, name);
     }
@@ -359,7 +392,7 @@ fn paint_span_visuals(
             row: ctx.row,
             side: ctx.side,
             selection: env.code.selection,
-            focused: env.code.focused,
+            focused: env.code.focused && env.zen_cursor.is_none(),
         },
         shade,
     );
@@ -454,7 +487,7 @@ fn inspect_span_ident(
     saw_secondary_ident: &mut bool,
 ) -> Option<IdentHit> {
     let pos = pointer?;
-    if !ctx.span_rect.contains(pos) || pos.x < ctx.text_pos.x {
+    if !ctx.span_rect.contains(pos) || pos.x < ctx.text_left {
         return None;
     }
     let context_pane = span_pane(ctx, span);
@@ -711,22 +744,8 @@ fn layout_row_spans(
     (galleys, widths, total, gap)
 }
 
-pub(super) fn paint_row(
-    ui: &mut egui::Ui,
-    file: &str,
-    row: usize,
-    spans: &[Span<'_>],
-    height: f32,
-    env: &mut PaintEnv<'_>,
-) -> Option<IdentHit> {
-    let available = env.wrap.row_width(ui.available_width());
-    let split = spans.len() > 1;
-    let gutter_extra = env.gutter_extra;
-
-    let (galleys, widths, total, gap) = layout_row_spans(ui, spans, available, env);
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(total, height), egui::Sense::click_and_drag());
-    let row_owns = response_owns_pointer(&response);
+fn row_ownership(response: &egui::Response, env: &PaintEnv<'_>) -> PointerOwnership {
+    let row_owns = response_owns_pointer(response);
     // The viewport rect is stored after these rows paint, so it is empty here.
     // The row response is the press that began on this row. A scrollbar or a
     // nav button has its own response, and this one stays idle.
@@ -742,11 +761,29 @@ pub(super) fn paint_row(
             fallback,
             env.code.viewport,
         );
-    let ownership = PointerOwnership {
+    PointerOwnership {
         press_in_code,
         code_owns_pointer: row_owns,
         other_owns_pointer: env.pointer.pointer_in_use && !row_owns,
-    };
+    }
+}
+
+pub(super) fn paint_row(
+    ui: &mut egui::Ui,
+    file: &str,
+    row: usize,
+    spans: &[Span<'_>],
+    height: f32,
+    env: &mut PaintEnv<'_>,
+) -> Option<IdentHit> {
+    let available = env.wrap.row_width(ui.available_width());
+    let split = spans.len() > 1;
+    let gutter_extra = env.gutter_extra;
+
+    let (galleys, widths, total, gap) = layout_row_spans(ui, spans, available, env);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(total, height), egui::Sense::click_and_drag());
+    let ownership = row_ownership(&response, env);
     let pointer = response
         .hover_pos()
         .or_else(|| response.interact_pointer_pos());
@@ -773,9 +810,15 @@ pub(super) fn paint_row(
         } else {
             span_rect.top() + 1.0
         };
-        let text_pos = egui::pos2(span_rect.left() + env.metrics.gutter_w + span_extra, text_y);
+        let text_left = span_rect.left() + env.metrics.gutter_w + span_extra;
+        let offset = if split && !env.wrap.is_wrap() && env.nav_split_focus == Some(side) {
+            super::cursor::split_offset(ui, env, span, &galley, span_rect.right() - text_left)
+        } else {
+            0.
+        };
+        let text_pos = egui::pos2(text_left - offset, text_y);
         if let Some(pos) = pointer {
-            hover_code_cursor(ui, pos, span_rect, text_pos.x, span.no);
+            hover_code_cursor(ui, pos, span_rect, text_left, span.no);
         }
         let ctx = SpanContext {
             file,
@@ -783,6 +826,7 @@ pub(super) fn paint_row(
             side,
             split,
             span_rect,
+            text_left,
             text_pos,
             galley: &galley,
         };
@@ -799,6 +843,7 @@ pub(super) fn paint_row(
             id: response.id,
             row,
             side,
+            text_left,
             origin: text_pos,
             rect: span_rect,
             galley: Arc::clone(&galley),

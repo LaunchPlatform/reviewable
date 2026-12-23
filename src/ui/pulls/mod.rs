@@ -2263,8 +2263,9 @@ mod tests {
         press(NavKey::J, TransitionKind::SiblingNext);
         press(NavKey::K, TransitionKind::SiblingPrev);
         let lines = press(NavKey::L, TransitionKind::LevelIn);
-        assert_ne!(press(NavKey::Tab, next), lines);
-        assert_eq!(press(NavKey::ShiftTab, prev), lines);
+        assert_eq!(lines, "Lines");
+        assert_eq!(press(NavKey::Tab, next), "Free-form");
+        assert_eq!(press(NavKey::Tab, next), lines);
         press(NavKey::H, TransitionKind::LevelOut);
         assert_eq!(press(NavKey::H, TransitionKind::LevelOut), "PRs");
     }
@@ -2935,7 +2936,17 @@ mod tests {
 
     #[test]
     fn zen_after_comment_navigates_from_the_selection_head_while_sending() {
+        check_sending_range(&[]);
+    }
+
+    #[test]
+    fn zen_free_form_sending_keeps_the_column_and_allows_a_second_comment() {
+        check_sending_range(&[NavKey::Tab]);
+    }
+
+    fn check_sending_range(switch: &[NavKey]) {
         use crate::ui::{Cmd, NavMode, tabs::TabTarget};
+        let free = !switch.is_empty();
         let mut app = wheel_app();
         let ctx = app.repaint_ctx.get().unwrap().clone();
         crate::ui::kit::install_fonts(&ctx);
@@ -2959,14 +2970,11 @@ mod tests {
         };
         app.apply(Cmd::NavKey(NavKey::L));
         frame(&mut app, vec![]);
-        for key in [
-            NavKey::L,
-            NavKey::J,
-            NavKey::V,
-            NavKey::K,
-            NavKey::L,
-            NavKey::Comment,
-        ] {
+        for key in [NavKey::L, NavKey::J]
+            .into_iter()
+            .chain(switch.iter().copied())
+            .chain([NavKey::V, NavKey::K, NavKey::L, NavKey::Comment])
+        {
             app.apply(Cmd::NavKey(key));
         }
         frame(&mut app, vec![]);
@@ -2975,6 +2983,10 @@ mod tests {
         let draft = viewer.draft_for_path("src/nav.rs").unwrap();
         assert_eq!((draft.start_line, draft.end_line), (1, 2));
         let editor = draft.editor;
+        if free {
+            assert_eq!(draft.excerpt.unwrap().start, 1);
+            assert_eq!(viewer.nav.cursor().unwrap().block("abc"), Some(1..2));
+        }
         viewer.delivery(editor, Some(crate::shell::Delivery::Sending));
         assert_eq!(viewer.nav.line_cursor(), 1);
         assert_eq!(frame(&mut app, vec![]), 1, "sending");
@@ -2983,6 +2995,7 @@ mod tests {
         assert_eq!(viewer.nav.line_cursor(), 2);
         assert_eq!(viewer.nav.level(), crate::ui::nav::NavLevel::Line);
         assert_eq!(viewer.nav.visual_line_range(), None);
+        assert_eq!(viewer.nav.free_form(), free);
         assert_eq!(frame(&mut app, vec![]), 1, "after moving");
         app.apply(Cmd::NavKey(NavKey::Comment));
         assert_eq!(frame(&mut app, vec![]), 1, "while composing again");
@@ -3013,7 +3026,7 @@ mod tests {
         let viewer = state.viewer.borrow();
         assert_eq!(viewer.nav.visual_line_range(), Some((1, 2)));
         assert_eq!(
-            viewer.compose_selection,
+            viewer.compose_selection.map(|(mode, _)| mode),
             Some(crate::shell::ComposerMode::Ask)
         );
     }
@@ -3027,8 +3040,32 @@ mod tests {
         let viewer = state.viewer.borrow();
         assert_eq!(viewer.nav.visual_line_range(), Some((3, 3)));
         assert_eq!(
-            viewer.compose_selection,
+            viewer.compose_selection.map(|(mode, _)| mode),
             Some(crate::shell::ComposerMode::Ask)
+        );
+    }
+
+    #[test]
+    fn free_form_pr_motion_skips_missing_lines_in_both_directions() {
+        let mut state = State::sample();
+        let changes = std::sync::Arc::make_mut(&mut state.details.as_mut().unwrap().changes);
+        changes.patches[0] = crate::ui::Center::diff(
+            "src/nav.rs".into(),
+            crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+first\n@@ -35 +35 @@\n-last\n+next"),
+            crate::ui::DiffOrigin::GitHub,
+        );
+        state.select_file(0);
+        for key in [NavKey::L, NavKey::Tab, NavKey::L, NavKey::J] {
+            state.zen(key);
+        }
+        assert_eq!(state.viewer.borrow().nav.line_cursor(), 35);
+        state.zen(NavKey::K);
+        state.zen(NavKey::Ask);
+        let viewer = state.viewer.borrow();
+        assert_eq!(viewer.nav.line_cursor(), 1);
+        assert_eq!(
+            viewer.compose_selection.unwrap().1,
+            Some(crate::shell::Excerpt { start: 1, end: 2 })
         );
     }
 

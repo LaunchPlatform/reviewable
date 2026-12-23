@@ -2134,6 +2134,7 @@ mod tests {
             line_count: 180,
             active_line: 74,
             page_lines: super::super::DEFAULT_PAGE_LINES,
+            line_text: "",
             line_window: None,
             split_left_oid: "",
             split_right_oid: "",

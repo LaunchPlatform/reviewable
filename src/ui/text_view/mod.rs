@@ -31,6 +31,7 @@ use row::paint_row;
 use wheel::CodeWheel;
 
 mod cells;
+pub(in crate::ui) mod cursor;
 mod deletions;
 mod document;
 mod hover;
@@ -75,7 +76,6 @@ pub(in crate::ui) use row::code_job;
 pub(in crate::ui) use row::token_color;
 #[cfg(feature = "storybook")]
 pub(in crate::ui) use row::{diff_token_color, edit_color, line_colors};
-#[cfg(test)]
 pub(super) use selection::range_text;
 #[cfg(test)]
 pub(super) use selection::selected_text;
@@ -164,6 +164,7 @@ pub(super) struct PaintEnv<'a> {
     /// Optional active split-diff pane (`Some(0)` left/base, `Some(1)` right/review) whose border
     /// is highlighted during Zen split navigation.
     nav_split_focus: Option<u8>,
+    zen_cursor: Option<super::nav::Cursor>,
     nav_hunk: Option<&'a crate::diff::HunkMark>,
     scroll: Option<crate::ui::ScrollRequest>,
     split_ratio: f32,
@@ -212,7 +213,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) pulse: f32,
     pub(super) nav_line_pulse: Option<(Option<u8>, u32, f32)>,
     pub(super) nav_split_focus: Option<u8>,
-    pub(super) zen_line: Option<u32>,
+    pub(super) zen_cursor: Option<super::nav::Cursor>,
     pub(super) zen_level: Option<super::nav::NavLevel>,
     pub(super) code: &'a mut CodeState,
     pub(super) split_ratio: f32,
@@ -416,13 +417,17 @@ fn clear_row_geometry(code: &mut CodeState) {
 }
 
 impl CenterPaint<'_> {
-    fn focused_line(&self) -> Option<u32> {
-        self.zen_line.filter(|_| {
+    fn line_focus(&self) -> (Option<super::nav::Cursor>, Option<u32>) {
+        let cursor = self.zen_cursor.filter(|_| {
             matches!(
                 self.zen_level,
                 Some(super::nav::NavLevel::Line | super::nav::NavLevel::Selection)
             )
-        })
+        });
+        let line = cursor
+            .map(|c| c.line)
+            .or_else(|| self.session.and_then(|s| s.highlight_line));
+        (cursor, line)
     }
 
     fn focused_hunk<'a>(&self, center: &'a Center) -> Option<&'a crate::diff::HunkMark> {
@@ -502,7 +507,7 @@ fn paint_document(
     view: CenterPaint<'_>,
 ) -> Option<IdentHit> {
     let nav_hunk = view.focused_hunk(center);
-    let zen_line = view.focused_line();
+    let (zen_cursor, line) = view.line_focus();
     let CenterPaint {
         session,
         code,
@@ -551,7 +556,8 @@ fn paint_document(
         nav_hunk,
         code,
         pointer: pointer_frame(ui.ctx()),
-        line: zen_line.or_else(|| session.and_then(|s| s.highlight_line)),
+        zen_cursor,
+        line,
         line_side: session.map_or(view.nav_split_focus, |s| s.highlight_side),
         index: session
             .and_then(|s| s.index_for(super::context::panel::ContextPane::Current))
@@ -1217,7 +1223,7 @@ fn paint_hunk_frame(
             viewport.x_range(),
             origin + first.y..=origin + last.y + last.height,
         );
-        row::paint_focus_border(
+        cursor::hunk(
             &ui.painter_at(viewport),
             rect,
             env.pulse.max(env.hunk_flash),
