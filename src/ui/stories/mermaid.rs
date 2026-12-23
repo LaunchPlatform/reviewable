@@ -28,6 +28,8 @@ pub(super) fn sequences() -> Vec<Story> {
     vec![
         example!(GROUP, "Sign in", "sequences/login"),
         Story {
+            folder: "Components/Markdown",
+            tags: &["diagrams", "markdown"],
             group: GROUP,
             name: "Agent sequence reply",
             make: || Box::new(Fixture::Start(Input::AgentReply)),
