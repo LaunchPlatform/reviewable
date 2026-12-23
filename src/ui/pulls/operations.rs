@@ -6,6 +6,7 @@ use std::time::Instant;
 
 pub(super) struct Job {
     status_action: Option<Action>,
+    dependencies: Vec<u64>,
     number: u64,
     pub(super) repo: String,
     root: PathBuf,
@@ -55,9 +56,10 @@ impl State {
     }
 
     pub(super) fn operation(&self, n: u64) -> Option<&Job> {
-        self.operations
-            .iter()
-            .find(|job| job.number == n && job.repo.eq_ignore_ascii_case(&self.repo))
+        self.operations.iter().find(|job| {
+            (job.number == n || job.dependencies.contains(&n))
+                && job.repo.eq_ignore_ascii_case(&self.repo)
+        })
     }
 
     pub(super) fn current_operation(&self) -> Option<&Job> {
@@ -74,17 +76,42 @@ impl State {
         let Some(d) = self.details.as_ref().filter(|d| !d.conflict) else {
             return;
         };
-        let Some(method) = self.merge_method(p, d) else {
-            return;
+        let method = if d.queue_enabled {
+            None
+        } else {
+            let Some(method) = self.merge_method(p, d) else {
+                return;
+            };
+            Some(method)
         };
         let cleanup = d
             .source
             .as_ref()
-            .filter(|_| self.auto_delete(p, d))
+            .filter(|_| !d.queue_enabled && self.auto_delete(p, d))
             .map(|branch| self.cleanup(branch.clone(), root));
-        let revision = github::Revision::new(p, method, cleanup);
+        if !d.plan.ready()
+            || d.plan.included().iter().any(|pull| pull.draft)
+            || self
+                .choices
+                .get(&p.number)
+                .is_some_and(|c| c.merge_wait.is_some())
+        {
+            return;
+        }
+        let dependencies: Vec<_> = d
+            .plan
+            .included()
+            .iter()
+            .map(|pr| pr.number)
+            .filter(|&n| n != p.number)
+            .collect();
+        if dependencies.iter().any(|&n| self.operation(n).is_some()) {
+            return;
+        }
+        let revision = github::Revision::new(p, method, cleanup, d.plan.clone());
         let job = Job {
             status_action: None,
+            dependencies,
             number: p.number,
             repo: self.repo.clone(),
             root: root.to_owned(),
@@ -100,6 +127,7 @@ impl State {
 
     pub(super) fn start_status(&mut self, ctx: &egui::Context, change: super::lifecycle::Change) {
         let job = Job {
+            dependencies: Vec::new(),
             status_action: Some(change.action),
             number: change.number,
             repo: self.repo.clone(),
@@ -133,7 +161,9 @@ impl State {
     pub(in crate::ui) fn cancel_operation(&mut self) {
         let Some(n) = self.number() else { return };
         self.operations.retain(|job| {
-            job.number != n || !job.repo.eq_ignore_ascii_case(&self.repo) || !job.gate.claim()
+            (job.number != n && !job.dependencies.contains(&n))
+                || !job.repo.eq_ignore_ascii_case(&self.repo)
+                || !job.gate.claim()
         });
     }
 
@@ -157,6 +187,9 @@ impl State {
                     self.refresh = super::ListRefresh::default();
                     self.status_changed(ctx, n, status, actions);
                 }
+                Ok(Ok(Response::MergeWaiting(wait))) => {
+                    self.choices.entry(n).or_default().merge_wait = Some(wait);
+                }
                 Ok(Ok(Response::Merged(report))) => {
                     // A refresh started before completion can still contain this open PR.
                     self.refresh = super::ListRefresh::default();
@@ -176,7 +209,19 @@ impl State {
                                 .ok();
                         }
                     }
-                    if let Some(index) = self.list.iter().position(|p| p.number == n) {
+                    if let Some(d) = &mut self.details
+                        && d.plan
+                            .included()
+                            .iter()
+                            .any(|pr| pr.number == n || job.dependencies.contains(&pr.number))
+                    {
+                        self.confirm = false;
+                        d.plan = github::MergePlan::Unavailable;
+                    }
+                    for number in job.dependencies.into_iter().chain([n]) {
+                        let Some(index) = self.list.iter().position(|p| p.number == number) else {
+                            continue;
+                        };
                         self.set_status(ctx, index, PullStatus::Merged);
                         if self.selected == Some(index)
                             && self.commit.is_none()
@@ -215,6 +260,7 @@ impl State {
     pub(super) fn mock_merge(&mut self, number: u64) {
         self.operations.push(Job {
             status_action: None,
+            dependencies: Vec::new(),
             number,
             repo: self.repo.clone(),
             root: self.git_root.clone(),
@@ -284,6 +330,23 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         state.operations[0].worker = Some(Worker::fixture(std::sync::Arc::default(), rx));
         (state, tx)
+    }
+
+    #[test]
+    fn stack_completion_updates_only_included_rows() {
+        let (mut state, tx) = pending();
+        for number in [247, 249] {
+            let mut pull = state.list[0].clone();
+            pull.number = number;
+            state.list.push(pull);
+        }
+        state.operations[0].dependencies.push(247);
+        assert!(state.operation(247).is_some() && state.operation(249).is_none());
+        assert!(tx.send(Ok(Response::Merged(None))).is_ok());
+        state.poll_operations(&egui::Context::default());
+        assert!(state.list[0].status == PullStatus::Merged);
+        assert!(state.list[1].status == PullStatus::Merged);
+        assert!(state.list[2].status == PullStatus::Open);
     }
 
     #[test]

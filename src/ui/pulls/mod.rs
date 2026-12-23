@@ -220,6 +220,7 @@ pub(super) enum Event {
 
 #[derive(Default)]
 struct MergeChoice {
+    merge_wait: Option<github::MergeWait>,
     operation_error: Option<(&'static str, String)>,
     finished_at: Option<f64>,
     method: Option<MergeMethod>,
@@ -890,7 +891,7 @@ impl State {
                         .into(),
                 ));
             }
-            Ok(Response::Merged(_) | Response::StatusChanged(..)) => {
+            Ok(Response::Merged(_) | Response::MergeWaiting(_) | Response::StatusChanged(..)) => {
                 unreachable!("background operation")
             }
             Ok(Response::Switched(checkout, report)) => {
@@ -948,6 +949,7 @@ impl State {
         if prior.number != pull.number {
             return;
         }
+        self.choices.entry(pull.number).or_default().merge_wait = None;
         if prior.status != pull.status
             || prior.title != pull.title
             || prior.author != pull.author
@@ -957,9 +959,14 @@ impl State {
             self.list_revision = self.list_revision.wrapping_add(1);
         }
         if prior.status != pull.status
+            || prior.head != pull.head
+            || prior.base != pull.base
+            || prior.title != pull.title
             || prior.branch != pull.branch
             || self.details.as_ref().is_some_and(|old| {
-                old.conflict != details.conflict
+                old.queue_enabled != details.queue_enabled
+                    || old.plan != details.plan
+                    || old.conflict != details.conflict
                     || old.methods != details.methods
                     || old.source != details.source
                     || old.deletable != details.deletable
@@ -1720,6 +1727,27 @@ impl State {
         state
     }
 
+    pub(super) fn stack_sample() -> Self {
+        let mut state = Self::sample();
+        let member = |number, title: &str| github::StackPull {
+            number,
+            title: title.into(),
+            head: format!("head{number}"),
+            draft: false,
+        };
+        state.list[0].base = "nav-core".into();
+        state.details.as_mut().expect("fixture details").plan = github::MergePlan::Stack {
+            id: "fixture".into(),
+            base: "main".into(),
+            pulls: vec![
+                member(247, "Track the active hunk"),
+                member(248, &state.list[0].title),
+            ],
+            remaining: vec![member(249, "Document the shortcuts")],
+        };
+        state
+    }
+
     pub(super) fn merging_sample() -> Self {
         let mut state = Self::sample();
         state.mock_merge(248);
@@ -1985,6 +2013,7 @@ impl State {
             }],
             selected: Some(0),
             details: Some(Box::new(Details {
+                plan: github::MergePlan::Single,
                 methods: vec![MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase],
                 source: Some(github::Branch {
                     repository_id: "fixture".into(),

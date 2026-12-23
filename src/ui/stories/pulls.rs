@@ -52,6 +52,14 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Markdown and external images",
             make: || Box::new(Fixture(State::markdown_sample(), Layout::Page)),
         },
+        pull_story("Stacked pull requests", || {
+            Box::new(Fixture(State::stack_sample(), Layout::Page))
+        }),
+        pull_story("Confirm stacked merge", || {
+            let mut state = State::stack_sample();
+            state.preview(Event::Confirm, &egui::Context::default());
+            Box::new(Fixture(state, Layout::Page))
+        }),
         pull_story("Checking before merge", || {
             Box::new(Fixture(State::merging_sample(), Layout::Page))
         }),

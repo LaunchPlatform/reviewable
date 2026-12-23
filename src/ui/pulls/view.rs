@@ -890,7 +890,15 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
                 "Draft pull request"
             } else if d.conflict {
                 "Resolve conflicts"
-            } else if !d.review.stale && d.mergeable && d.merge_state == "CLEAN" {
+            } else if d.plan.ready()
+                && !d.plan.included().iter().any(|pr| pr.draft)
+                && s.choices
+                    .get(&p.number)
+                    .is_none_or(|c| c.merge_wait.is_none())
+                && !d.review.stale
+                && d.mergeable
+                && d.merge_state == "CLEAN"
+            {
                 "Ready to merge"
             } else {
                 "Merge status"
@@ -948,9 +956,68 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
                 "Conflict status unknown".into()
             });
         });
+        if p.status.is_open() {
+            stack_overview(ui, s, p, d, event);
+        }
         actions::show(ui, s, p, d, event);
     });
     labels(ui, d);
+}
+
+fn stack_overview(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
+    let super::github::MergePlan::Stack {
+        base,
+        pulls,
+        remaining,
+        ..
+    } = &d.plan
+    else {
+        return;
+    };
+    ui.separator();
+    ui.strong(format!("Stack into {base}"));
+    ui.weak(if s.confirm {
+        "Included in this merge"
+    } else {
+        "Through this PR"
+    });
+    for (index, member) in pulls.iter().chain(remaining).enumerate() {
+        if index == pulls.len() {
+            ui.weak("Stays open");
+        }
+        let current = member.number == p.number;
+        let suffix = if member.draft {
+            " · Draft"
+        } else if current {
+            " · Current"
+        } else {
+            ""
+        };
+        ui.horizontal_top(|ui| {
+            let label = format!("#{}", member.number);
+            if current {
+                ui.strong(label);
+            } else if let Some(i) = s.list.iter().position(|pr| pr.number == member.number) {
+                let link = ui.link(label);
+                if link.clicked() || link.middle_clicked() {
+                    *event = Some(
+                        if link.middle_clicked() || ui.input(|i| i.modifiers.command) {
+                            Event::OpenTab(i)
+                        } else {
+                            Event::Open(i)
+                        },
+                    );
+                }
+            } else {
+                ui.hyperlink_to(
+                    label,
+                    format!("https://github.com/{}/pull/{}", s.repo, member.number),
+                );
+            }
+            ui.add(egui::Label::new(format!("{}{suffix}", member.title)).wrap());
+        });
+    }
+    ui.separator();
 }
 
 fn local_notice(ui: &mut Ui, s: &State) {
@@ -968,19 +1035,69 @@ fn method_label(method: MergeMethod) -> &'static str {
 }
 
 fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
-    let Some(method) = s.merge_method(p, d) else {
+    use super::github::{MergePlan, MergeWait};
+    let wait = s
+        .choices
+        .get(&p.number)
+        .and_then(|choice| choice.merge_wait);
+    if !d.plan.ready() || wait.is_some() {
+        ui.label(match wait {
+            Some(MergeWait::Unknown) => "Merge status unknown. Check GitHub before retrying.",
+            Some(MergeWait::Queued) => "In GitHub’s merge queue.",
+            None if d.plan == MergePlan::Queued => "In GitHub’s merge queue.",
+            None => "Couldn’t verify which PRs would merge.",
+        });
+        if ui.button("Reload PR").clicked() {
+            *event = Some(Event::ReloadReview);
+        }
+        return;
+    }
+    if d.plan
+        .included()
+        .iter()
+        .any(|pr| s.operation(pr.number).is_some())
+    {
+        ui.weak("Waiting for another operation in this stack.");
+        return;
+    }
+    if let Some(pr) = d.plan.included().iter().find(|pr| pr.draft) {
+        ui.label(format!(
+            "Mark #{} ready for review before merging.",
+            pr.number
+        ));
+        if ui.button("Reload PR").clicked() {
+            *event = Some(Event::ReloadReview);
+        }
+        return;
+    }
+    let Some(method) = s
+        .merge_method(p, d)
+        .or(d.queue_enabled.then_some(MergeMethod::Merge))
+    else {
         ui.weak("No merge methods available.");
         return;
     };
-    let mut delete = s.auto_delete(p, d);
+    let action = if d.queue_enabled {
+        "Add to merge queue"
+    } else {
+        method_label(method)
+    };
+    let mut delete = !d.queue_enabled && s.auto_delete(p, d);
     if s.confirm {
-        ui.label(format!(
-            "{} {}#{} into {} on GitHub?",
-            method_label(method),
-            s.repo,
-            p.number,
-            p.base
-        ));
+        if let MergePlan::Stack { base, pulls, .. } = &d.plan {
+            ui.label(format!(
+                "{action} · {} {} into {}/{base}?",
+                pulls.len(),
+                if pulls.len() == 1 { "PR" } else { "PRs" },
+                s.repo
+            ));
+        } else {
+            ui.label(format!(
+                "{} {}#{} into {} on GitHub?",
+                action, s.repo, p.number, p.base
+            ));
+            ui.label(&p.title);
+        }
         if delete {
             ui.label(format!(
                 "Delete {} on GitHub after merging if safe.",
@@ -988,7 +1105,14 @@ fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Opt
             ));
             local_notice(ui, s);
         }
-        if ui.button("Confirm merge").clicked() {
+        if ui
+            .button(if d.queue_enabled {
+                "Confirm queue request"
+            } else {
+                "Confirm merge"
+            })
+            .clicked()
+        {
             *event = Some(Event::Merge);
         }
         if ui.button("Cancel").clicked() {
@@ -996,10 +1120,35 @@ fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Opt
         }
         return;
     }
+    merge_button(ui, d, method, action, event);
+    if d.queue_enabled {
+        return;
+    }
+    if ui
+        .add_enabled(
+            d.source.is_some(),
+            egui::Checkbox::new(&mut delete, "Delete source branch after merge"),
+        )
+        .on_disabled_hover_text(
+            "Requires a non-default branch in this repository and write access.",
+        )
+        .changed()
+    {
+        *event = Some(Event::AutoDelete(delete));
+    }
+}
+
+fn merge_button(
+    ui: &mut Ui,
+    d: &Details,
+    method: MergeMethod,
+    action: &str,
+    event: &mut Option<Event>,
+) {
     ui.horizontal(|ui| {
         let green = actions::MERGE;
         ui.spacing_mut().item_spacing.x = 1.;
-        let split = d.methods.len() > 1;
+        let split = !d.queue_enabled && d.methods.len() > 1;
         let width = ui.available_width() - if split { 35. } else { 0. };
         let mut radius = egui::CornerRadius::same(6);
         if split {
@@ -1009,7 +1158,7 @@ fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Opt
         if ui
             .add_sized(
                 [width, 34.],
-                actions::button("git-merge", method_label(method), Color32::WHITE, 16.)
+                actions::button("git-merge", action, Color32::WHITE, 16.)
                     .corner_radius(radius)
                     .fill(green),
             )
@@ -1053,18 +1202,6 @@ fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Opt
             });
         }
     });
-    if ui
-        .add_enabled(
-            d.source.is_some(),
-            egui::Checkbox::new(&mut delete, "Delete source branch after merge"),
-        )
-        .on_disabled_hover_text(
-            "Requires a non-default branch in this repository and write access.",
-        )
-        .changed()
-    {
-        *event = Some(Event::AutoDelete(delete));
-    }
 }
 
 fn labels(ui: &mut Ui, d: &Details) {
@@ -3208,6 +3345,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn stack_confirmation_separates_affected_prs_from_remaining_work() {
+        let mut state = State::stack_sample();
+        state.confirm = true;
+        let text = labels(960., |ui| {
+            page(ui, &state);
+        })
+        .join(" ");
+        let (included, rest) = text.split_once("Stays open").expect("remaining PR group");
+        assert!(
+            included.contains("#247")
+                && included.contains("Track the active hunk")
+                && included.contains("#248")
+                && !included.contains("#249"),
+            "{text}"
+        );
+        assert!(
+            rest.contains("#249")
+                && rest.contains("2 PRs into acme/reviewable/main")
+                && rest.contains("Confirm merge"),
+            "{text}"
+        );
     }
 
     #[test]

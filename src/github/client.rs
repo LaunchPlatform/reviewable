@@ -190,9 +190,16 @@ impl Repositories {
                 }))
             }
             Operation::Merge(n, sha, method) => agent
-                .put(format!("{base}/pulls/{n}/merge"))
+                .put(format!("{base}/pulls/{n}/merge-async"))
                 .header("Authorization", auth)
-                .send_json(serde_json::json!({"sha":sha,"merge_method":method})),
+                .send_json(match method {
+                    Some(method) => serde_json::json!({"sha":sha,"merge_method":method}),
+                    None => serde_json::json!({"sha":sha,"merge_action":"merge_queue"}),
+                }),
+            Operation::MergeResult(n, id) => agent
+                .get(format!("{base}/pulls/{n}/merge-async/{id}"))
+                .header("Authorization", auth)
+                .call(),
             Operation::Comment(n, _, body) => agent
                 .post(format!("{base}/issues/{n}/comments"))
                 .header("Authorization", auth)
@@ -215,7 +222,15 @@ fn decode_page(
     token: &str,
 ) -> Result<Page> {
     let status = response.status().as_u16();
-    if !matches!(status, 200 | 201) {
+    // A conflict belongs to a different submission. Never follow its UUID or run our cleanup.
+    if (matches!(operation, Operation::Merge(..)) && (status == 409 || status >= 500))
+        || (matches!(operation, Operation::MergeResult(..)) && status != 200)
+    {
+        diagnostic.failed("merge_unknown");
+        return Err(Error::MergeUnknown);
+    }
+    if !(matches!(status, 200 | 201) || status == 202 && matches!(operation, Operation::Merge(..)))
+    {
         return Err(http_error(response, token, operation, diagnostic));
     }
     let more = response
@@ -272,8 +287,25 @@ fn decode_page(
         Operation::Comment(..) | Operation::LineComment(..) | Operation::DeleteBranch { .. } => {
             diagnostic.submitted();
         }
-        Operation::Merge(..) if data["merged"] == true => diagnostic.merged(),
-        Operation::Merge(..) => diagnostic.failed("merge_declined"),
+        Operation::Merge(..) | Operation::MergeResult(..) => match data["status"].as_str() {
+            Some("merged")
+                if status == 200
+                    && data["details"]["sha"]
+                        .as_str()
+                        .is_some_and(|sha| !sha.is_empty()) =>
+            {
+                diagnostic.merged()
+            }
+            Some("pending" | "enqueued") => diagnostic.submitted(),
+            Some("failed") => {
+                diagnostic.failed("merge_declined");
+                return Err(api_error("GitHub", &data["details"], token));
+            }
+            _ => {
+                diagnostic.failed("invalid_response");
+                return Err(Error::Invalid);
+            }
+        },
         Operation::GraphInput(query, vars) if query.starts_with("mutation") => {
             let result = &data["data"]["result"];
             let valid = if let Some(id) = vars["input"]["clientMutationId"].as_str() {
@@ -315,7 +347,8 @@ pub(crate) enum Operation<'a> {
         branch: &'a str,
         head: &'a str,
     },
-    Merge(u64, &'a str, MergeMethod),
+    MergeResult(u64, uuid::Uuid),
+    Merge(u64, &'a str, Option<MergeMethod>),
     Comment(u64, &'a str, &'a str),
 }
 
@@ -352,6 +385,7 @@ impl Operation<'_> {
             Self::DeleteBranch { number, head, .. } => {
                 Request::new("updateRefs", Some(number), Some(head))
             }
+            Self::MergeResult(n, _) => Request::new("pulls.merge_result", Some(n), None),
             Self::Merge(n, head, _) => Request::new("pulls.merge", Some(n), Some(head)),
             Self::Comment(n, head, _) => {
                 Request::new("issues.comments.create", Some(n), Some(head))
@@ -419,7 +453,13 @@ fn http_error(
             return error;
         }
     }
-    api_error(&format!("GitHub HTTP {status}"), &data, token)
+    let detail =
+        if matches!(operation, Operation::Merge(..)) && data["details"]["message"].is_string() {
+            &data["details"]
+        } else {
+            &data
+        };
+    api_error(&format!("GitHub HTTP {status}"), detail, token)
 }
 
 fn range_error(data: &serde_json::Value, location: &serde_json::Value) -> Option<Error> {

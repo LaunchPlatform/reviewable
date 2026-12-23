@@ -23,19 +23,114 @@ impl SubmissionGate {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum MergePlan {
+    #[default]
+    Unavailable,
+    Queued,
+    Single,
+    Stack {
+        id: String,
+        base: String,
+        pulls: Vec<StackPull>,
+        remaining: Vec<StackPull>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct StackPull {
+    pub number: u64,
+    pub title: String,
+    pub head: String,
+    pub draft: bool,
+}
+
+impl MergePlan {
+    fn read(pr: &Value) -> Self {
+        match pr["isInMergeQueue"].as_bool() {
+            Some(true) => Self::Queued,
+            Some(false) if pr.get("stack").is_some_and(Value::is_null) => Self::Single,
+            Some(false) => Self::stack(pr).unwrap_or_default(),
+            None => Self::Unavailable,
+        }
+    }
+
+    fn stack(pr: &Value) -> Option<Self> {
+        let stack = &pr["stack"];
+        let entries = stack["entries"]["nodes"].as_array()?;
+        if stack["size"].as_u64()? != entries.len() as u64 {
+            return None;
+        }
+        let mut ordered = entries.iter().collect::<Vec<_>>();
+        ordered.sort_by_key(|entry| entry["position"].as_u64());
+        let mut pulls = Vec::new();
+        let mut selected = None;
+        let mut seen = std::collections::HashSet::new();
+        for (index, entry) in ordered.into_iter().enumerate() {
+            if entry["position"].as_u64()? != index as u64 + 1 {
+                return None;
+            }
+            let member = &entry["pullRequest"];
+            let number = member["number"].as_u64()?;
+            if !seen.insert(number) {
+                return None;
+            }
+            match member["state"].as_str()? {
+                "MERGED" | "CLOSED" => continue,
+                "OPEN" => {}
+                _ => return None,
+            }
+            pulls.push(StackPull {
+                number,
+                title: member["title"].as_str()?.into(),
+                head: member["headRefOid"].as_str()?.into(),
+                draft: member["isDraft"].as_bool()?,
+            });
+            if pr["number"] == number && pr["headRefOid"] == member["headRefOid"] {
+                selected = Some(pulls.len());
+            }
+        }
+        let remaining = pulls.split_off(selected?);
+        Some(Self::Stack {
+            id: stack["id"].as_str()?.into(),
+            base: stack["baseRefName"].as_str()?.into(),
+            pulls,
+            remaining,
+        })
+    }
+
+    pub(super) fn included(&self) -> &[StackPull] {
+        match self {
+            Self::Stack { pulls, .. } => pulls,
+            _ => &[],
+        }
+    }
+
+    pub(super) fn ready(&self) -> bool {
+        matches!(self, Self::Single | Self::Stack { .. })
+    }
+}
+
 pub(super) struct Revision {
+    pub(super) plan: MergePlan,
     pub(super) gate: SubmissionGate,
     number: u64,
     base: String,
     head: String,
     draft: bool,
-    method: MergeMethod,
+    method: Option<MergeMethod>,
     cleanup: Option<Cleanup>,
 }
 
 impl Revision {
-    pub(super) fn new(p: &Pull, method: MergeMethod, cleanup: Option<Cleanup>) -> Self {
+    pub(super) fn new(
+        p: &Pull,
+        method: Option<MergeMethod>,
+        cleanup: Option<Cleanup>,
+        plan: MergePlan,
+    ) -> Self {
         Self {
+            plan,
             gate: SubmissionGate::default(),
             number: p.number,
             base: p.base.clone(),
@@ -47,7 +142,10 @@ impl Revision {
     }
 
     fn verify(&self, pr: &Value) -> Result<(), Failure> {
-        if pr["state"] != "OPEN"
+        if !self.plan.ready()
+            || MergePlan::read(pr) != self.plan
+            || (pr["isMergeQueueEnabled"] == true) != self.method.is_none()
+            || pr["state"] != "OPEN"
             || pr["headRefOid"] != self.head
             || pr["baseRefName"] != self.base
             || pr["isDraft"] != self.draft
@@ -91,6 +189,7 @@ pub(super) enum Response {
     Details(Box<Pull>, Box<Details>),
     Commit(Changes),
     StatusChanged(u64, PullStatus, Vec<super::lifecycle::Action>),
+    MergeWaiting(MergeWait),
     Merged(Option<CleanupReport>),
     BranchDeleted(Option<CleanupReport>),
     Switched(super::Checkout, Option<CleanupReport>),
@@ -103,6 +202,8 @@ pub(super) enum Response {
 pub(super) struct Details {
     pub ranges: super::ranges::Load,
     pub actions: Vec<super::lifecycle::Action>,
+    pub queue_enabled: bool,
+    pub plan: MergePlan,
     pub methods: Vec<MergeMethod>,
     pub source: Option<Branch>,
     pub deletable: Option<Branch>,
@@ -285,10 +386,21 @@ pub(super) fn fetch_url(root: &std::path::Path, expected: &str) -> Option<String
     })
 }
 
-const MERGE_CHECK: &str = "query($owner:String!,$name:String!,$number:Int!){
+macro_rules! merge_fields {
+    () => {
+        "isMergeQueueEnabled isInMergeQueue stack{id baseRefName size entries(first:100){nodes{
+            position pullRequest{number title state headRefOid isDraft}
+        }}}"
+    };
+}
+const MERGE_CHECK: &str = concat!(
+    "query($owner:String!,$name:String!,$number:Int!){
                 repository(owner:$owner,name:$name){pullRequest(number:$number){
-                    state headRefOid baseRefName isDraft
-                }}}";
+                    number state headRefOid baseRefName isDraft ",
+    merge_fields!(),
+    "
+                }}}"
+);
 
 const LIST: &str = "query($owner:String!,$name:String!){
   repository(owner:$owner,name:$name){
@@ -339,6 +451,72 @@ pub(super) fn execute_with(
         event(Level::Info, "pulls", "complete");
     }
     result
+}
+
+enum MergeOutcome {
+    Merged,
+    Waiting(MergeWait),
+}
+
+fn submit_merge(
+    api: &Repositories,
+    repo: &str,
+    revision: &Revision,
+    cancel: &AtomicBool,
+) -> Result<MergeOutcome, Failure> {
+    let n = revision.number;
+    let mut reply = match api.request(
+        repo,
+        Operation::Merge(n, &revision.head, revision.method),
+        cancel,
+    ) {
+        Ok(page) => page,
+        Err(Error::MergeUnknown | Error::Network | Error::Invalid) => {
+            return Ok(MergeOutcome::Waiting(MergeWait::Unknown));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let mut request_id = None;
+    let mut attempts = 0;
+    loop {
+        match reply.data["status"].as_str() {
+            Some("merged") => return Ok(MergeOutcome::Merged),
+            Some("enqueued") => return Ok(MergeOutcome::Waiting(MergeWait::Queued)),
+            Some("pending") if attempts < 30 => {
+                let Some(id) = reply.data["details"]["uuid"]
+                    .as_str()
+                    .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                else {
+                    return Ok(MergeOutcome::Waiting(MergeWait::Unknown));
+                };
+                if *request_id.get_or_insert(id) != id {
+                    return Ok(MergeOutcome::Waiting(MergeWait::Unknown));
+                }
+                for _ in 0..10 {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Ok(MergeOutcome::Waiting(MergeWait::Unknown));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                let next = match api.request(repo, Operation::MergeResult(n, id), cancel) {
+                    Ok(page) => page,
+                    Err(error @ Error::Api(_)) => return Err(error.into()),
+                    Err(_) => {
+                        return Ok(MergeOutcome::Waiting(MergeWait::Unknown));
+                    }
+                };
+                reply = next;
+                attempts += 1;
+            }
+            _ => return Ok(MergeOutcome::Waiting(MergeWait::Unknown)),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum MergeWait {
+    Queued,
+    Unknown,
 }
 
 fn execute_request(
@@ -413,15 +591,8 @@ fn execute_request(
             if !revision.gate.claim() {
                 return Err(message("Merge cancelled."));
             }
-            let reply = api.request(
-                &repo,
-                Operation::Merge(n, &revision.head, revision.method),
-                cancel,
-            )?;
-            if reply.data["merged"] != true {
-                return Err(message(
-                    "Merge declined. Refresh to review the latest checks.",
-                ));
+            if let MergeOutcome::Waiting(wait) = submit_merge(api, &repo, &revision, cancel)? {
+                return Ok(Response::MergeWaiting(wait));
             }
             let report = revision.cleanup.and_then(|cleanup| {
                 delete_branch(api, &repo, n, &cleanup, cancel).unwrap_or(Some(
@@ -877,9 +1048,10 @@ const BRANCH: &str = "query($owner:String!,$name:String!,$number:Int!,$branch:St
         headRef{name target{oid} repository{id} associatedPullRequests(first:1,states:[OPEN]){totalCount}}
     }}}";
 
-const DETAILS: &str = "query($owner:String!,$name:String!,$number:Int!){
+const DETAILS: &str = concat!("query($owner:String!,$name:String!,$number:Int!){
       viewer{login avatarUrl}
       repository(owner:$owner,name:$name){pullRequest(number:$number){
+        ", merge_fields!(), "
         id viewerDidAuthor viewerCanClose viewerCanReopen body createdAt url mergeable mergeStateStatus number title author{login avatarUrl ... on User{id}}
         isCrossRepository repository{id nameWithOwner viewerPermission defaultBranchRef{name}
             mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}
@@ -897,7 +1069,7 @@ const DETAILS: &str = "query($owner:String!,$name:String!,$number:Int!){
           ... on CheckRun{name conclusion status}
           ... on StatusContext{context state}
         }}}}}}
-      }}}";
+      }}}");
 
 fn discussion_path<'a>(thread: &'a Value, changes: &'a Changes) -> Option<&'a str> {
     let path = thread["path"].as_str()?;
@@ -1195,6 +1367,8 @@ fn details(
     let mut details = Details {
         discussion_error: None,
         actions: super::lifecycle::actions(v),
+        queue_enabled: v["isMergeQueueEnabled"] == true,
+        plan: MergePlan::read(v),
         methods: merge_methods(&v["repository"]),
         source: source(v),
         deletable: manual_cleanup(api, repo, &current, cancel),
@@ -1247,12 +1421,13 @@ mod tests {
 
     fn revision() -> super::Revision {
         super::Revision {
+            plan: super::MergePlan::Single,
             gate: super::SubmissionGate::default(),
             number: 7,
             base: "main".into(),
             head: "abc".into(),
             draft: false,
-            method: super::MergeMethod::Merge,
+            method: Some(super::MergeMethod::Merge),
             cleanup: None,
         }
     }
@@ -1724,8 +1899,13 @@ mod tests {
         ] {
             let branch = super::deletable(&merged_branch()).unwrap();
             let revision = super::Revision {
+                plan: if number == 121 {
+                    super::MergePlan::read(&stacked_pr())
+                } else {
+                    super::MergePlan::Single
+                },
                 number,
-                method,
+                method: Some(method),
                 head: branch.head.clone(),
                 cleanup: Some(super::Cleanup {
                     branch,
@@ -1744,6 +1924,16 @@ mod tests {
         }
     }
 
+    fn stacked_pr() -> serde_json::Value {
+        serde_json::json!({"number":121,"state":"OPEN","isDraft":false,"isInMergeQueue":false,
+            "headRefOid":"tip","baseRefName":"main",
+            "stack":{"id":"S1","size":2,"baseRefName":"main","entries":{"nodes":[
+                {"position":1,"pullRequest":{"number":121,"title":"Base","headRefOid":"tip","isDraft":false,"state":"OPEN"}},
+                {"position":2,"pullRequest":{"number":124,"title":"Next","headRefOid":"other","isDraft":false,"state":"OPEN"}}
+            ]}}
+        })
+    }
+
     fn cleanup_reply(payload: &serde_json::Value) -> Option<serde_json::Value> {
         use serde_json::json;
         let vars = &payload["variables"];
@@ -1758,8 +1948,12 @@ mod tests {
             return Some(json!({"data":{"updateRefs":{"clientMutationId":null}}}));
         }
         if matches!(vars["number"].as_u64(), Some(121..=123)) && vars["branch"].is_null() {
+            assert!(query.contains("stack{") && query.contains("position pullRequest"));
+            if vars["number"] == 121 {
+                return Some(json!({"data":{"repository":{"pullRequest":stacked_pr()}}}));
+            }
             return Some(
-                json!({"data":{"repository":{"pullRequest":{"state":"OPEN","headRefOid":"tip","baseRefName":"main","isDraft":false}}}}),
+                json!({"data":{"repository":{"pullRequest":{"stack":null,"isInMergeQueue":false,"state":"OPEN","headRefOid":"tip","baseRefName":"main","isDraft":false}}}}),
             );
         }
         if vars["branch"] != "topic/work" {
@@ -1782,15 +1976,15 @@ mod tests {
     fn merge_reply(path: &str, body: &serde_json::Value) -> serde_json::Value {
         use serde_json::json;
         let expected = match path {
-            "/repos/org/main/pulls/121/merge" | "/repos/org/main/pulls/123/merge" => {
+            "/repos/org/main/pulls/121/merge-async" | "/repos/org/main/pulls/123/merge-async" => {
                 json!({"sha":"tip","merge_method":"squash"})
             }
-            "/repos/org/main/pulls/122/merge" => json!({"sha":"tip","merge_method":"rebase"}),
-            "/repos/org/main/pulls/7/merge" => json!({"sha":"abc","merge_method":"merge"}),
+            "/repos/org/main/pulls/122/merge-async" => json!({"sha":"tip","merge_method":"rebase"}),
+            "/repos/org/main/pulls/7/merge-async" => json!({"sha":"abc","merge_method":"merge"}),
             _ => unreachable!("unexpected merge"),
         };
         assert_eq!(body, &expected);
-        json!({"merged":true})
+        json!({"status":"merged","details":{"sha":"result"}})
     }
 
     fn github_reply(
@@ -1834,7 +2028,7 @@ mod tests {
                         }}}}).to_string())).unwrap();
                     }
                     assert_eq!(payload["variables"]["number"], 7);
-                    json!({"data":{"repository":{"pullRequest":{"number":7,"state":"OPEN","title":"Updated","baseRefOid":"base","headRefOid":"abc","baseRefName":"main","isDraft":false,"mergeable":"MERGEABLE","comments":{"nodes":[{"author":{"login":"maya"},"body":"ok"}]},"latest":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":[{"name":"CI","conclusion":"SUCCESS"}]}}}}]}}}}})
+                    json!({"data":{"repository":{"pullRequest":{"number":7,"stack":null,"isInMergeQueue":false,"state":"OPEN","title":"Updated","baseRefOid":"base","headRefOid":"abc","baseRefName":"main","isDraft":false,"mergeable":"MERGEABLE","comments":{"nodes":[{"author":{"login":"maya"},"body":"ok"}]},"latest":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":[{"name":"CI","conclusion":"SUCCESS"}]}}}}]}}}}})
                 }
             }
             (
@@ -1846,6 +2040,45 @@ mod tests {
                 {"filename":"other.rs","patch":"@@ -10 +10 @@\n-x\n+y"},
                 {"filename":"changed.rs","patch":"@@ -3 +3 @@\n-before\n+after"}
             ]),
+            ("PUT", "/repos/org/main/pulls/121/merge") => {
+                response = response.status(403);
+                json!({"message":"Merging stacked PRs via this endpoint is not supported. Use the asynchronous merge endpoint instead."})
+            }
+            ("PUT", "/repos/org/main/pulls/121/merge-async") => {
+                merge_reply(parts.uri.path(), &body());
+                response = response.status(202);
+                json!({"status":"pending","details":{"uuid":"630b9d5e-3f2a-4f7e-8b0c-2d5f9a8c1e42"}})
+            }
+            (
+                "GET",
+                "/repos/org/main/pulls/121/merge-async/630b9d5e-3f2a-4f7e-8b0c-2d5f9a8c1e42",
+            ) => json!({"status":"merged","details":{"sha":"result"}}),
+            ("PUT", "/repos/org/main/pulls/125/merge-async") => {
+                assert_eq!(body(), json!({"sha":"abc","merge_action":"merge_queue"}));
+                json!({"status":"enqueued","details":{"message":"In queue"}})
+            }
+            ("PUT", "/repos/org/main/pulls/126/merge-async") => {
+                response = response.status(409);
+                json!({"status":"pending","details":{"expected_head_sha":"other","uuid":"630b9d5e-3f2a-4f7e-8b0c-2d5f9a8c1e42"}})
+            }
+            (
+                "PUT",
+                "/repos/org/main/pulls/127/merge-async" | "/repos/org/main/pulls/128/merge-async",
+            ) => {
+                response = response.status(202);
+                json!({"status":"pending","details":{"uuid":"630b9d5e-3f2a-4f7e-8b0c-2d5f9a8c1e42"}})
+            }
+            (
+                "GET",
+                "/repos/org/main/pulls/127/merge-async/630b9d5e-3f2a-4f7e-8b0c-2d5f9a8c1e42",
+            ) => json!({"status":"failed","details":{"message":"Required checks failed"}}),
+            (
+                "GET",
+                "/repos/org/main/pulls/128/merge-async/630b9d5e-3f2a-4f7e-8b0c-2d5f9a8c1e42",
+            ) => {
+                response = response.status(404);
+                json!({"message":"No result"})
+            }
             ("PUT", path) => merge_reply(path, &body()),
             ("POST", "/repos/org/main/issues/7/comments") => {
                 assert_eq!(body(), json!({"body":"Hello"}));
@@ -1857,6 +2090,73 @@ mod tests {
         response
             .body(ureq::Body::builder().data(reply.to_string()))
             .unwrap()
+    }
+
+    #[test]
+    fn queued_conflicting_and_missing_results_never_authorize_cleanup() {
+        use super::{Failure, MergeOutcome, MergeWait};
+        let api = super::Repositories::fixture(OfflineGitHub);
+        let run = |number| {
+            let mut pr = revision();
+            pr.number = number;
+            if number == 125 {
+                pr.method = None;
+            }
+            super::submit_merge(&api, "org/main", &pr, &super::AtomicBool::default())
+        };
+        assert!(matches!(
+            run(125),
+            Ok(MergeOutcome::Waiting(MergeWait::Queued))
+        ));
+        assert!(matches!(
+            run(126),
+            Ok(MergeOutcome::Waiting(MergeWait::Unknown))
+        ));
+        assert!(
+            matches!(run(127), Err(Failure::Message(reason)) if reason.contains("Required checks failed"))
+        );
+        assert!(matches!(
+            run(128),
+            Ok(MergeOutcome::Waiting(MergeWait::Unknown))
+        ));
+    }
+
+    #[test]
+    fn stack_order_and_scope_are_checked_again_before_submission() {
+        use serde_json::json;
+        let member = |position, number, state: &str| {
+            json!({
+                "position":position,"pullRequest":{"number":number,"state":state,
+                "headRefOid":"abc","title":format!("Change {number}"),"isDraft":false}
+            })
+        };
+        let mut pr = json!({"number":7,"headRefOid":"abc","state":"OPEN","baseRefName":"main","isDraft":false,
+            "isInMergeQueue":false,
+            "stack":{"id":"stack","size":4,"baseRefName":"release","entries":{"nodes":[
+                member(4,8,"OPEN"), member(2,5,"MERGED"), member(3,7,"OPEN"), member(1,9,"OPEN")
+            ]}}
+        });
+        let reviewed = super::Revision {
+            plan: super::MergePlan::read(&pr),
+            ..revision()
+        };
+        let super::MergePlan::Stack {
+            pulls, remaining, ..
+        } = &reviewed.plan
+        else {
+            panic!("Expected a stack")
+        };
+        assert_eq!(pulls.iter().map(|p| p.number).collect::<Vec<_>>(), [9, 7]);
+        assert_eq!(remaining[0].number, 8);
+        assert!(reviewed.verify(&pr).is_ok());
+        pr["stack"]["entries"]["nodes"][3]["pullRequest"]["headRefOid"] = json!("changed");
+        assert!(reviewed.verify(&pr).is_err());
+        pr["stack"]["size"] = json!(5);
+        assert!(!super::MergePlan::read(&pr).ready());
+        pr["stack"] = json!(null);
+        assert!(reviewed.verify(&pr).is_err());
+        pr["isInMergeQueue"] = json!(true);
+        assert!(revision().verify(&pr).is_err());
     }
 
     #[test]
