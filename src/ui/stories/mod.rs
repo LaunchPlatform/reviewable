@@ -896,6 +896,31 @@ mod tests {
     }
 
     #[test]
+    fn typing_chat_without_a_separator_shows_a_removable_pill() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut browser = super::Browser::default();
+        browser
+            .select_story(Some("Context"), Some("Reference filters"))
+            .unwrap();
+        click(&ctx, &mut browser, "Search stories, folders and tags");
+        send(&ctx, &mut browser, egui::Key::A, "#cha");
+        assert_eq!(browser.query, "#cha");
+        send(&ctx, &mut browser, egui::Key::T, "t");
+        assert_eq!(browser.pills, ["chat"]);
+        assert_eq!(browser.query, "");
+        assert!(
+            browser
+                .visible
+                .iter()
+                .any(|&i| browser.stories[i].name == "Wrapping a question")
+        );
+        click(&ctx, &mut browser, "#chat  ×");
+        assert_eq!(browser.visible.len(), browser.stories.len());
+        assert_eq!(browser.stories[browser.selected].name, "Reference filters");
+    }
+
+    #[test]
     fn removing_a_pill_also_clears_a_duplicate_at_the_caret() {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);

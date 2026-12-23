@@ -252,6 +252,12 @@ fn remove_pill(ui: &mut egui::Ui, tag: &str) -> bool {
     .clicked()
 }
 
+// Keep a shorter tag editable when it could still become a longer catalog tag.
+fn has_longer_match(tags: &[&str], tag: &str) -> bool {
+    tags.iter()
+        .any(|other| other.len() > tag.len() && other.starts_with(tag))
+}
+
 // Move completed catalog tokens out of the editable text. Count cursor positions
 // in characters, including when a pasted query contains Unicode before a tag.
 fn commit(
@@ -270,9 +276,9 @@ fn commit(
     for part in text.split_inclusive(char::is_whitespace) {
         let word = part.trim_end();
         let count = part.chars().count();
-        if (response.lost_focus() || word.len() < part.len())
-            && let Some(name) = word.strip_prefix('#')
+        if let Some(name) = word.strip_prefix('#')
             && let Some(&tag) = tags.iter().find(|t| t.eq_ignore_ascii_case(name))
+            && (word.len() < part.len() || response.lost_focus() || !has_longer_match(tags, tag))
         {
             if !pills.contains(&tag) {
                 pills.push(tag);
@@ -282,6 +288,11 @@ fn commit(
             remaining.push_str(part);
             offset += count;
         }
+    }
+    // A space typed just after an automatic match is a separator, not a search term.
+    if !pills.is_empty() && remaining.trim().is_empty() {
+        remaining.clear();
+        cursor = 0;
     }
     if remaining.len() == text.len() {
         return false;
@@ -336,6 +347,10 @@ fn edit(
                     return vec![];
                 }
                 let prefix = prefix.to_ascii_lowercase();
+                // An exact, unambiguous match becomes a pill in this pass.
+                if tags.contains(&prefix.as_str()) && !has_longer_match(tags, &prefix) {
+                    return vec![];
+                }
                 let suffix = if next.is_none() { " " } else { "" };
                 tags.iter()
                     .filter(|tag| tag.starts_with(&prefix))
