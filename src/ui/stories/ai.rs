@@ -26,5 +26,10 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Coding subscriptions",
             make: || Box::new(Subscriptions::default()),
         },
+        Story {
+            group: "Settings",
+            name: "AI models, first use",
+            make: || Box::new(Example(Settings::empty_preview(), Registry::default())),
+        },
     ]
 }
