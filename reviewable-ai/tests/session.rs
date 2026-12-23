@@ -1,5 +1,7 @@
 //! Offline contract tests for subscription dispatch.
-use reviewable_ai::{Agent, Backend, Billing, Capabilities, Choice, Session, subscription};
+use reviewable_ai::{
+    Agent, Backend, Billing, Capabilities, Choice, Session, VerifiedTurn, subscription,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 fn choice() -> Choice {
@@ -47,13 +49,12 @@ impl Session for Fake {
 
     fn turn(
         self,
-        model: &str,
-        prompt: &str,
+        request: VerifiedTurn<'_>,
         _: &AtomicBool,
         mut update: impl FnMut(&str),
     ) -> Result<String, &'static str> {
-        update(model);
-        update(prompt);
+        update(request.model());
+        update(request.prompt());
         update("one");
         update(" two");
         Ok("one two".into())
@@ -113,4 +114,16 @@ fn offline_choice_keeps_the_simulated_code_response() {
         })
         .unwrap();
     assert!(reply.contains("```rust"), "expected a Markdown code sample");
+}
+
+#[test]
+fn cancelling_mid_stream_discards_late_chunks_and_completion() {
+    let cancel = AtomicBool::new(false);
+    let mut chunks = Vec::new();
+    let result = subscription(&choice(), eligible()).answer("excerpt", &cancel, |text| {
+        chunks.push(text.to_owned());
+        cancel.store(true, Ordering::Relaxed);
+    });
+    assert_eq!(chunks, ["review"]);
+    assert_eq!(result, Err("Cancelled"));
 }

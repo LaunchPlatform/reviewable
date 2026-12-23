@@ -61,6 +61,37 @@ pub struct Capabilities {
     pub models: Vec<String>,
 }
 
+/// A single request issued after session checks. Only the dispatcher can construct it.
+///
+/// ```compile_fail
+/// use reviewable_ai::VerifiedTurn;
+/// let turn = VerifiedTurn { model: "unchecked", prompt: "source" };
+/// ```
+pub struct VerifiedTurn<'a> {
+    model: &'a str,
+    prompt: &'a str,
+}
+
+impl VerifiedTurn<'_> {
+    /// Exact model approved for this session.
+    #[must_use]
+    pub fn model(&self) -> &str {
+        self.model
+    }
+
+    /// Confirmed input for this attempt.
+    #[must_use]
+    pub fn prompt(&self) -> &str {
+        self.prompt
+    }
+}
+
+impl std::fmt::Debug for VerifiedTurn<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VerifiedTurn").finish_non_exhaustive()
+    }
+}
+
 /// A single CLI session. Discovery has no access to the prompt.
 pub trait Session {
     /// Recheck identity and access without sending repository content.
@@ -75,8 +106,7 @@ pub trait Session {
     /// Return safe guidance if interrupted or unable to finish.
     fn turn(
         self,
-        model: &str,
-        prompt: &str,
+        request: VerifiedTurn<'_>,
         cancel: &AtomicBool,
         update: impl FnMut(&str),
     ) -> Result<String, &'static str>;
@@ -118,8 +148,20 @@ impl<S: Session> Backend for Subscription<'_, S> {
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled");
         }
-        self.session
-            .turn(&self.choice.model, prompt, cancel, update)
+        let request = VerifiedTurn {
+            model: &self.choice.model,
+            prompt,
+        };
+        let mut update = update;
+        let result = self.session.turn(request, cancel, |chunk| {
+            if !cancel.load(Ordering::Relaxed) {
+                update(chunk);
+            }
+        });
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled");
+        }
+        result
     }
 }
 
