@@ -1627,23 +1627,34 @@ fn branch_badge(ui: &mut Ui, name: &str) {
     let padding = 7.;
     let available = ui.max_rect().width() - 2. * padding;
     label.wrap = egui::text::TextWrapping::truncate_at_width(available.max(1.));
-    let galley = ui.painter().layout_job(label);
+    let mut galley = ui.painter().layout_job(label);
     let size = egui::vec2(galley.size().x + 2. * padding, height);
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
     ui.painter()
         .rect_filled(rect, 6., color.gamma_multiply(0.13));
-    if ui.rect_contains_pointer(rect)
+    let hovered = ui.rect_contains_pointer(rect);
+    let fade = ui.ctx().animate_bool_with_time(response.id, hovered, 0.12);
+    let (_, target) = rect.split_left_right_at_x((rect.right() - height).max(rect.left()));
+    if fade > 0. {
+        // Fade the glyphs themselves so the translucent pill stays uniform in either theme.
+        let edge = target.left() + 3. - rect.left() - padding;
+        for row in &mut std::sync::Arc::make_mut(&mut galley).rows {
+            let mesh = &mut std::sync::Arc::make_mut(&mut row.row).visuals.mesh;
+            for vertex in &mut mesh.vertices {
+                let weight =
+                    egui::remap_clamp(vertex.pos.x + row.pos.x, edge - 10. ..=edge, 0. ..=1.);
+                vertex.color = vertex.color.gamma_multiply(1. - weight * fade);
+            }
+        }
+    }
+    ui.place(rect, egui::Label::new(galley));
+    let mut overlay = ui.new_child(egui::UiBuilder::new().max_rect(target));
+    if fade > 0.
         && let Some((glyph, font)) = kit::phosphor_icon("copy")
     {
-        // Clip only the painted label so the copy button never affects wrapping.
-        let (visible, target) =
-            rect.split_left_right_at_x((rect.right() - height).max(rect.left()));
-        let clip = ui.clip_rect();
-        ui.shrink_clip_rect(visible);
-        ui.place(rect, egui::Label::new(galley));
-        ui.set_clip_rect(clip);
+        overlay.multiply_opacity(fade);
         let copy = egui::Button::new(RichText::new(glyph.to_string()).font(font)).frame(false);
-        if ui
+        if overlay
             .place(target, copy)
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text("Copy branch name")
@@ -1651,8 +1662,6 @@ fn branch_badge(ui: &mut Ui, name: &str) {
         {
             ui.ctx().copy_text(name.to_owned());
         }
-    } else {
-        ui.place(rect, egui::Label::new(galley));
     }
 }
 
@@ -2808,16 +2817,37 @@ mod tests {
                     .min_by(|a, b| a.area().total_cmp(&b.area()))
                     .expect("branch pill")
             };
-            let hovered = frame(vec![Event::PointerMoved(branch.center())]);
+            let alpha = |out: &egui::FullOutput| {
+                out.shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        Shape::Text(t) if t.galley.text() == name => Some(
+                            t.galley.rows[0]
+                                .visuals
+                                .mesh
+                                .vertices
+                                .iter()
+                                .map(|v| v.color.a())
+                                .collect::<Vec<_>>(),
+                        ),
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let entering = frame(vec![Event::PointerMoved(branch.center())]);
+            for _ in 0..8 {
+                frame(vec![]);
+            }
+            let hovered = frame(vec![]);
+            let faded = alpha(&hovered);
+            assert!(faded.contains(&0) && faded.iter().any(|&a| a > 0 && a < 255));
+            assert_ne!(alpha(&entering), alpha(&idle));
+            assert_ne!(alpha(&entering), faded);
             let copy = text_rect(&hovered, &icon).expect("copy inside branch pill");
             assert_eq!(pill(&idle), pill(&hovered));
             assert!(pill(&idle).contains_rect(copy));
             assert!((pill(&idle).center().x - branch.center().x).abs() < 1.);
             assert!(copy.intersects(branch));
-            assert!(hovered.shapes.iter().any(|s| {
-                matches!(&s.shape, Shape::Text(t) if t.galley.text() == name)
-                    && s.clip_rect.right() <= copy.left()
-            }));
             let pos = copy.center();
             let over_button = frame(vec![Event::PointerMoved(pos)]);
             assert_eq!(text_rect(&over_button, &icon), Some(copy));
@@ -2834,6 +2864,11 @@ mod tests {
                     |command| matches!(command, OutputCommand::CopyText(text) if text == name)
                 )
             );
+            frame(vec![Event::PointerMoved(egui::Pos2::ZERO)]);
+            for _ in 0..8 {
+                frame(vec![]);
+            }
+            assert_eq!(alpha(&frame(vec![])), alpha(&idle));
         }
     }
 
