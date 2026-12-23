@@ -203,11 +203,10 @@ impl Selection {
         }
         let released = ctx.input(|i| i.pointer.primary_released() && !i.pointer.primary_clicked());
         if let Some(id) = ctx.drag_stopped_id().or(self.caret.filter(|_| released)) {
-            // egui also ends a drag after a stationary long press. A
+            // egui also ends a drag after a long press within click tolerance. A
             // caret alone would yield the entire label as settled text.
-            if self
-                .press_origin
-                .is_some_and(|start| ctx.pointer_interact_pos() == Some(start))
+            if let Some((start, end)) = self.press_origin.zip(ctx.pointer_interact_pos())
+                && start.distance(end) <= ctx.options(|o| o.input_options.max_click_dist)
             {
                 return;
             }
@@ -638,19 +637,23 @@ mod tests {
 
     #[test]
     fn a_stationary_primary_hold_is_not_a_selection() {
-        let ctx = Context::default();
-        let mut frame = fixture(&ctx);
-        let pos = text_rect(&frame(vec![]), "First").expect("label").center();
-        frame(vec![
-            Event::PointerMoved(pos),
-            button(pos, PointerButton::Primary, Press),
-        ]);
-        frame(vec![]);
-        frame(vec![]);
-        frame(vec![button(pos, PointerButton::Primary, Release)]);
-        frame(vec![]);
-        click(&mut frame, pos, PointerButton::Secondary);
-        assert!(text_rect(&frame(vec![]), "Copy").is_none());
+        for drift in [0., 1.] {
+            let ctx = Context::default();
+            let mut frame = fixture(&ctx);
+            let pos = text_rect(&frame(vec![]), "First").expect("label").center();
+            frame(vec![
+                Event::PointerMoved(pos),
+                button(pos, PointerButton::Primary, Press),
+            ]);
+            frame(vec![]);
+            frame(vec![]);
+            let end = pos + egui::vec2(0., drift);
+            frame(vec![Event::PointerMoved(end)]);
+            frame(vec![button(end, PointerButton::Primary, Release)]);
+            frame(vec![]);
+            click(&mut frame, pos, PointerButton::Secondary);
+            assert!(text_rect(&frame(vec![]), "Copy").is_none());
+        }
     }
 
     #[test]
