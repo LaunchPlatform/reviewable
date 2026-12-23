@@ -99,12 +99,15 @@ Alongside the screenshots, give the user one copyable Storybook command
 with `--review`. List the affected examples in review order, repeating
 `--component` and its `--story` for each. Use exact names from
 `cargo run --features storybook --bin storybook -- --list`. Explain that
-**Next** and **Previous** step through the list. For example:
+**Next** and **Previous** step through the list.
 
-```sh
-cargo run --features storybook --bin storybook -- --review \
-  --component "PR stack" --story "Open dependencies" \
-  --component "Pull requests" --story "Overview and changed files"
+Prefer a single line so the command works in both PowerShell and Bash.
+If you split it across lines for PowerShell, remind the user that each
+continued line must end with a backtick (`` ` ``) with no trailing spaces.
+PowerShell treats Bash's continuation backslash (`\`) as a literal argument.
+
+```
+cargo run --features storybook --bin storybook -- --review --component "PR stack" --story "Open dependencies" --component "Pull requests" --story "Overview and changed files"
 ```
 
 After the briefing, mark each draft ready for review (`gh pr ready <url>`)
