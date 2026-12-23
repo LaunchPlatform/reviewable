@@ -60,7 +60,7 @@ fn button(ui: &mut egui::Ui, symbol: &str, label: &str, style: ActionStyle) -> e
     }
     if matches!(style, ActionStyle::Primary) {
         button = button
-            .min_size(egui::vec2(ui.available_width().min(196.), 38.))
+            .min_size(egui::vec2(0., 38.))
             .corner_radius(6.)
             .fill(egui::Color32::from_rgb(91, 73, 190));
     }
@@ -314,6 +314,40 @@ mod tests {
             });
         })
         .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn reauthorization_keeps_the_logo_close_to_the_label() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        crate::ui::appearance::apply_style(&ctx, &crate::settings::UserSettings::default(), &[]);
+        let state = View {
+            error: Some(super::Error::Expired),
+            ..View::default()
+        };
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = show(ui, &state);
+        });
+        output.textures_delta.clear();
+        let mut text = output.shapes.iter().filter_map(|shape| {
+            let egui::Shape::Text(t) = &shape.shape else {
+                return None;
+            };
+            Some((t.galley.text(), t.galley.rect.translate(t.pos.to_vec2())))
+        });
+        let (_, label) = text
+            .clone()
+            .find(|(s, _)| *s == "Continue with GitHub")
+            .unwrap();
+        let logo = crate::ui::kit::phosphor_icon("github-logo")
+            .unwrap()
+            .0
+            .to_string();
+        let (_, icon) = text
+            .find(|(s, rect)| *s == logo && rect.y_range().contains(label.center().y))
+            .unwrap();
+        let gap = label.left() - icon.right();
+        assert!((0.0..=12.0).contains(&gap), "sign-in icon gap was {gap}");
     }
 
     #[test]

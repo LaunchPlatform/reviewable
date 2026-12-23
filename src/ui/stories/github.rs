@@ -65,5 +65,15 @@ pub(super) fn stories() -> Vec<Story> {
                 }))
             },
         },
+        Story {
+            group: "GitHub",
+            name: "Retry saved connection",
+            make: || {
+                Box::new(Fixture(View {
+                    error: Some(Error::Network),
+                    ..View::default()
+                }))
+            },
+        },
     ]
 }
