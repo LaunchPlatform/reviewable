@@ -14,18 +14,16 @@ pub(super) struct Proposal {
     pub(super) lines: Range,
     column: usize,
     quote: String,
-    note: String,
+    pub(super) note: String,
 }
 
 impl Proposal {
+    pub(super) fn matches_selection(&self, text: &str, column: usize) -> bool {
+        self.column == column && self.quote == text
+    }
     fn resolve(call: Call, selected: &str, scope: &Range, column: usize) -> Option<Self> {
         let Call { quote, note } = call;
-        if quote.trim().is_empty()
-            || quote.len() > 512
-            || note.trim().is_empty()
-            || note.len() > 1024
-            || note.chars().any(char::is_control)
-        {
+        if quote.trim().is_empty() || quote.len() > 512 || !valid_note(&note) {
             return None;
         }
         let index = selected.find(&quote)?;
@@ -106,13 +104,7 @@ pub(super) fn parse<'a>(
     scope: &Range,
     column: usize,
 ) -> Option<(&'a str, Vec<Proposal>)> {
-    let (summary, block) = text
-        .trim_end()
-        .strip_suffix("\n```")?
-        .split_once("```reviewable\n")?;
-    if !summary.is_empty() && !summary.ends_with('\n') {
-        return None;
-    }
+    let (summary, block) = tool_block(text)?;
     let mut proposals = Vec::new();
     for line in block.lines() {
         if proposals.len() >= 6 || line.len() > 8192 {
@@ -125,7 +117,181 @@ pub(super) fn parse<'a>(
         }
         proposals.push(proposal);
     }
-    (!proposals.is_empty()).then_some((summary.trim_end(), proposals))
+    (!proposals.is_empty()).then_some((summary, proposals))
+}
+
+// Only the host determines the note key and base version. Old requests never
+// acquire permission to edit another note, even if its quote is identical.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Revision {
+    pub(super) version: usize,
+    pub(super) replacement: Option<String>,
+    applied: bool,
+}
+
+impl Revision {
+    pub(super) fn new(version: usize) -> Self {
+        Self {
+            version,
+            replacement: None,
+            applied: false,
+        }
+    }
+    pub(super) fn card(&self, ui: &mut egui::Ui) -> bool {
+        let Some(text) = &self.replacement else {
+            return false;
+        };
+        egui::Frame::group(ui.style())
+            .show(ui, |ui| {
+                ui.weak(format!(
+                    "Proposed revision of version {}",
+                    self.version.saturating_add(1)
+                ));
+                ui.label(text);
+                if self.applied {
+                    ui.weak("Applied");
+                    false
+                } else {
+                    ui.button("Replace note")
+                        .on_hover_text("Keep the previous wording in version history")
+                        .clicked()
+                }
+            })
+            .inner
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplaceCall {
+    replace: String,
+}
+fn valid_note(text: &str) -> bool {
+    !text.trim().is_empty() && text.len() <= 1024 && !text.chars().any(char::is_control)
+}
+pub(super) fn replacement<'a>(text: &'a str, current: &str) -> Option<(&'a str, String)> {
+    let (summary, block) = tool_block(text)?;
+    if block.len() > 8192 || block.contains('\n') {
+        return None;
+    }
+    let call: ReplaceCall = serde_json::from_str(block).ok()?;
+    (valid_note(&call.replace) && call.replace != current).then_some((summary, call.replace))
+}
+
+fn tool_block(text: &str) -> Option<(&str, &str)> {
+    let (summary, block) = text
+        .trim_end()
+        .strip_suffix("\n```")?
+        .split_once("```reviewable\n")?;
+    (summary.is_empty() || summary.ends_with('\n')).then_some((summary.trim_end(), block))
+}
+
+impl super::Note {
+    pub(super) fn revision_option(&mut self, ui: &mut egui::Ui) {
+        if self.annotation.is_none() || self.input.model < super::MODELS.len() {
+            self.revision_target = None;
+            return;
+        }
+        let mut enabled = self.revision_target == Some(self.input.model);
+        ui.checkbox(&mut enabled, "Revise this note · share current text")
+            .on_hover_text("Ask for replacement wording. You choose whether to apply it.");
+        self.revision_target = enabled.then_some(self.input.model);
+    }
+
+    fn change_text(&mut self, text: String) -> bool {
+        let Some(p) = &mut self.annotation else {
+            return false;
+        };
+        if p.note == text || !valid_note(&text) {
+            return false;
+        }
+        self.versions.push(std::mem::replace(&mut p.note, text));
+        self.revision_target = None;
+        true
+    }
+    pub(super) fn restore_version(&mut self, index: usize) -> bool {
+        let Some(text) = self.versions.get(index).cloned() else {
+            return false;
+        };
+        self.change_text(text)
+    }
+
+    pub(super) fn show_annotation(&mut self, ui: &mut egui::Ui) -> bool {
+        let Some(p) = &self.annotation else {
+            return false;
+        };
+        p.show(ui);
+        if self.versions.is_empty() {
+            return false;
+        }
+        let mut restore = None;
+        egui::CollapsingHeader::new(format!(
+            "Version history · current v{}",
+            self.versions.len() + 1
+        ))
+        .id_salt(("note-history", self.key))
+        .show(ui, |ui| {
+            for (i, old) in self.versions.iter().enumerate().rev() {
+                ui.push_id(i, |ui| {
+                    ui.separator();
+                    ui.weak(format!("Version {}", i + 1));
+                    ui.label(old);
+                    if old != &p.note && ui.small_button("Restore").clicked() {
+                        restore = Some(i);
+                    }
+                });
+            }
+        });
+        restore.is_some_and(|i| self.restore_version(i))
+    }
+}
+
+impl State {
+    pub(super) fn replace_annotation(&mut self, id: u64) {
+        let Some(m) = self.book.message(id) else {
+            return;
+        };
+        let (Some(thread), Some(r)) = (m.thread, &m.revision) else {
+            return;
+        };
+        let Some(text) = r.replacement.clone() else {
+            return;
+        };
+        if r.applied || m.status != Status::Complete {
+            return;
+        }
+        let version = r.version;
+        let model = m.model;
+        let Some(n) = self.book.notes.iter_mut().find(|n| n.key == thread) else {
+            return;
+        };
+        let doc = &n.location.document;
+        let notice = if n.versions.len() != version {
+            Some("This note has changed. Request a revision of the current version.")
+        } else if self.book.models.find(model).is_none()
+            || n.dismissed
+            || !self
+                .document
+                .as_ref()
+                .is_some_and(|d| d.matches(doc) && d.before_path == doc.before_path)
+        {
+            Some("Reopen the original source and restore the note with the model enabled.")
+        } else if n.change_text(text) {
+            self.dirty = true;
+            n.collapsed = false;
+            self.reveal_code = Some(thread);
+            self.jump = Some(n.location.clone());
+            None
+        } else {
+            return;
+        };
+        if let Some(m) = self.book.message(id) {
+            m.annotation_notice = notice;
+            if let Some(r) = &mut m.revision {
+                r.applied = notice.is_none();
+            }
+        }
+    }
 }
 
 impl State {
@@ -165,8 +331,11 @@ impl State {
             .notes
             .iter()
             .find(|n| {
-                n.annotation.as_ref() == Some(&proposal)
-                    && n.location.document.matches(doc)
+                n.annotation.as_ref().is_some_and(|p| {
+                    p.lines == proposal.lines
+                        && p.matches_selection(&proposal.quote, proposal.column)
+                        && (p.note == proposal.note || n.versions.first() == Some(&proposal.note))
+                }) && n.location.document.matches(doc)
                     && n.location.document.before_path == doc.before_path
             })
             .map(|n| n.key);
@@ -194,19 +363,64 @@ impl State {
 pub(in crate::ui) fn example(ui: &mut egui::Ui) {
     let p=Proposal{lines:Range{base:false,start:8,end:8},column:10,quote:"cache.take()".into(),note:"Takes the current value and leaves the slot empty. Check what the next read should return.".into()};
     let id = ui.make_persistent_id("pinned");
-    if p.card(ui) {
-        ui.data_mut(|d| d.insert_temp(id, true));
+    if p.card(ui) && ui.data(|d| d.get_temp::<super::Note>(id).is_none()) {
+        let mut book = super::Book::default();
+        book.note(Location {
+            document: super::Document {
+                repo: "example".into(),
+                view: crate::ui::fixtures::view("cache.rs", super::ViewKind::File, 8, "cache"),
+                blob: None,
+                before_path: None,
+            },
+            lines: Some(p.lines.clone()),
+        });
+        let mut note = book.notes.remove(0);
+        note.annotation = Some(p);
+        note.input.model = 4;
+        ui.data_mut(|d| d.insert_temp(id, note));
     }
-    if ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default()) {
+    if let Some(mut note) = ui.data(|d| d.get_temp::<super::Note>(id)) {
         ui.separator();
         ui.monospace("let old = cache.take();");
-        super::super::review::thread::Annotation::Agent.show(ui, |ui| p.show(ui));
+        super::super::review::thread::Annotation::Agent.show(ui, |ui| {
+            note.show_annotation(ui);
+            if note.versions.is_empty() {
+                note.revision_option(ui);
+                let mut revision = Revision::new(0);
+                revision.replacement = Some(
+                    "Moves the value out of the cache. The next read sees an empty slot.".into(),
+                );
+                if note.revision_target.is_some()
+                    && revision.card(ui)
+                    && let Some(text) = revision.replacement
+                {
+                    note.change_text(text);
+                }
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(id, note));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn replace_accepts_only_one_text_change_without_target_fields() {
+        for block in [
+            r#"{"replace":"old"}"#,
+            r#"{"replace":" "}"#,
+            r#"{"replace":"new","id":42}"#,
+            r#"{"replace":"a","replace":"b"}"#,
+            "{\"replace\":\"a\"}\n{\"replace\":\"b\"}",
+        ] {
+            let text = format!("```reviewable\n{block}\n```");
+            assert!(replacement(&text, "old").is_none());
+        }
+        let text = "```reviewable\n{\"replace\":\"new\"}\n```";
+        assert!(parse(text, "new", &SCOPE, 0).is_none());
+        assert!(replacement(&format!("{text}\nunfinished"), "old").is_none());
+    }
     const SCOPE: Range = Range {
         base: true,
         start: 25,

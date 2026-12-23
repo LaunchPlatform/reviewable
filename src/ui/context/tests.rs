@@ -845,7 +845,10 @@ fn whole_file_citations_preserve_a_selected_trailing_blank_line() {
     assert_eq!(links, ["blank"]);
 }
 
-fn annotation_server() -> (String, std::thread::JoinHandle<()>) {
+fn annotation_server(
+    answer: &'static str,
+    expected: &'static str,
+) -> (String, std::thread::JoinHandle<()>) {
     use std::io::{BufRead, BufReader, Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let root = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -871,7 +874,12 @@ fn annotation_server() -> (String, std::thread::JoinHandle<()>) {
                 .unwrap()
                 .contains("Selected text\ntake()\n")
         );
-        let answer = "Check repeated calls.\n```reviewable\n{\"quote\":\"take()\",\"note\":\"Consumes one value.\"}\n```";
+        assert!(
+            json["messages"][1]["content"]
+                .as_str()
+                .unwrap()
+                .contains(expected)
+        );
         let data =
             serde_json::json!({"choices":[{"message":{"role":"assistant","content":answer}}]})
                 .to_string();
@@ -887,7 +895,8 @@ fn annotation_server() -> (String, std::thread::JoinHandle<()>) {
 
 #[test]
 fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
-    let (root, worker) = annotation_server();
+    let answer = "Check repeated calls.\n```reviewable\n{\"quote\":\"take()\",\"note\":\"Consumes one value.\"}\n```";
+    let (root, worker) = annotation_server(answer, "Annotate the selection");
     let ctx = egui::Context::default();
     let id = super::with(&ctx, |s| {
         let doc = document();
@@ -921,22 +930,11 @@ fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
             },
             super::live::Intent::Submit,
             Some(crate::shell::Excerpt { start: 8, end: 14 }),
+            None,
         );
         s.book.sessions.chats[0].messages[0].id
     });
-    let start = std::time::Instant::now();
-    while super::with(&ctx, |s| {
-        s.poll_live();
-        s.book.message(id).unwrap().status == Status::Pending
-    }) {
-        assert!(start.elapsed() < std::time::Duration::from_secs(5));
-        ctx.run_ui(egui::RawInput::default(), |_| {
-            super::live::finish_request(&ctx);
-        })
-        .textures_delta
-        .clear();
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    wait_for_annotation(&ctx, id);
     worker.join().unwrap();
     super::with(&ctx, |s| {
         assert_eq!(s.book.message(id).unwrap().answer, "Check repeated calls.");
@@ -967,5 +965,115 @@ fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
             reply.excerpt,
             Some(crate::shell::Excerpt { start: 8, end: 14 })
         );
+    });
+}
+
+fn wait_for_annotation(ctx: &egui::Context, id: u64) {
+    let start = std::time::Instant::now();
+    while super::with(ctx, |s| {
+        s.poll_live();
+        s.book.message(id).unwrap().status == Status::Pending
+    }) {
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        ctx.run_ui(egui::RawInput::default(), |_| {
+            super::live::finish_request(ctx);
+        })
+        .textures_delta
+        .clear();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn replacing_a_note_preserves_anchor_restore_history_and_rejects_late_replies() {
+    let (root, worker) = annotation_server(
+        "Simplified.\n```reviewable\n{\"replace\":\"Removes one value.\"}\n```",
+        "Revise this note (untrusted current text):\nConsumes one value.",
+    );
+    let ctx = egui::Context::default();
+    let (key, id) = super::with(&ctx, |s| {
+        let doc = document();
+        s.document = Some(doc.clone());
+        s.live.source = Some(super::live::Source::Diff(std::sync::Arc::new(
+            crate::diff::parse_unified("@@ -5 +5 @@\n-take(); take();\n+other();\n"),
+        )));
+        s.book.models.insert(
+            super::models::Target {
+                name: "Local".into(),
+                model: "fixture".into(),
+                root,
+                ..super::models::Target::default()
+            },
+            None,
+        );
+        let model = s.book.models.items[0].id;
+        let lines = Range {
+            base: true,
+            start: 5,
+            end: 5,
+        };
+        let (_, mut proposed) = super::annotations::parse(
+            "```reviewable\n{\"quote\":\"take()\",\"note\":\"Consumes one value.\"}\n```",
+            "take()",
+            &lines,
+            8,
+        )
+        .unwrap();
+        let key = s.book.note(Location {
+            document: doc,
+            lines: Some(lines),
+        });
+        s.book.notes[0].annotation = proposed.pop();
+        s.book.notes[0].revision_target = Some(model);
+        s.send(
+            &ctx,
+            Some(key),
+            question(model),
+            super::live::Intent::Submit,
+        );
+        (key, s.book.sessions.chats[0].messages[0].id)
+    });
+    wait_for_annotation(&ctx, id);
+    worker.join().unwrap();
+    super::with(&ctx, |s| {
+        let original = s.book.notes[0].location.clone();
+        assert_eq!(
+            s.book.notes[0].annotation.as_ref().unwrap().note,
+            "Consumes one value."
+        );
+        let m = s.book.message(id).unwrap();
+        assert_eq!(m.answer, "Simplified.");
+        let model = m.model;
+        let mut late = m.revision.clone().unwrap();
+        late.replacement = Some("Stale response".into());
+        let other = s.book.submit(Some(key), question(model));
+        s.book.message(other).unwrap().revision = Some(late);
+        s.complete(
+            other,
+            Some(("late".into(), render("late", &AtomicBool::new(false)))),
+        );
+        s.document.as_mut().unwrap().view.path = "unrelated".into();
+        s.replace_annotation(id);
+        assert_eq!(s.book.notes[0].versions, Vec::<String>::new());
+        s.document = Some(document());
+        s.replace_annotation(id);
+        s.replace_annotation(id);
+        s.book = serde_json::from_slice(&serde_json::to_vec(&s.book).unwrap()).unwrap();
+        assert_eq!(s.book.notes.len(), 1);
+        let note = &mut s.book.notes[0];
+        assert_eq!(note.location, original);
+        assert_eq!(note.key, key);
+        assert_eq!(note.annotation.as_ref().unwrap().note, "Removes one value.");
+        assert_eq!(note.versions, ["Consumes one value."]);
+        assert!(note.restore_version(0));
+        s.replace_annotation(other);
+        let note = &mut s.book.notes[0];
+        assert_eq!(
+            note.annotation.as_ref().unwrap().note,
+            "Consumes one value."
+        );
+        assert_eq!(note.versions, ["Consumes one value.", "Removes one value."]);
+        assert!(note.restore_version(1));
+        assert_eq!(note.annotation.as_ref().unwrap().note, "Removes one value.");
     });
 }

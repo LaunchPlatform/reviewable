@@ -201,6 +201,8 @@ compatibility contract.
 
 The [system prompt](../reviewable-ai/src/review-guide.md) is shared by Preview, direct Ask AI and the console’s **Load review prompt**. The tool is a portable response format for text providers. Only a completed direct source request can produce interactive suggestions. A single final `reviewable` fence contains one JSON object per line, with exactly `quote` and `note` fields. The worker validates the entire batch against the submitted selection. No paths, revisions, commands or edits come from the model. Invalid batches stay visible as Markdown. Raw console output is always inert.
 
+A **Revise this note** reply has a separate contract. Only the selected note’s current text is included with the code and question by default. Earlier versions stay local. The final fence must contain a single object such as `{"replace":"Removes the last item and returns it."}`. A reply cannot choose a note ID or move its location. The app records the version when preparing the request. Applying a proposal requires the same thread, revision, model availability and note version. Accepting and restoring both append to local history, so a late proposal cannot overwrite a restoration. Ordinary replies and raw sends cannot replace notes.
+
 To repeat the synthetic evaluation, load the review prompt in the console, select Amazon Ergo 1.0 and send each example separately. Use a 2048-token output limit and leave temperature unset. The model rejected temperature and a 320-token ceiling left most answers empty. See [AGENTS.md](../AGENTS.md) for the test profile. Use the offline tests for enforcement checks.
 
 | User message (replace ↵ with a newline) | What to check |

@@ -131,6 +131,8 @@ enum Status {
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct Message {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revision: Option<annotations::Revision>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     proposals: Vec<annotations::Proposal>,
     #[serde(skip)]
@@ -158,6 +160,10 @@ struct Message {
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct Note {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    versions: Vec<String>,
+    #[serde(skip)]
+    revision_target: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     annotation: Option<annotations::Proposal>,
     key: u64,
@@ -195,6 +201,8 @@ impl Book {
         let key = self.next;
         self.next += 1;
         self.notes.push(Note {
+            versions: vec![],
+            revision_target: None,
             annotation: None,
             key,
             location,
@@ -231,6 +239,7 @@ impl Book {
         self.next += 1;
         let model = input.model;
         self.sessions.submit(Message {
+            revision: None,
             proposals: vec![],
             annotation_notice: None,
             excerpt: None,
@@ -285,16 +294,18 @@ struct State {
 }
 impl State {
     fn send(&mut self, ctx: &Context, thread: Option<u64>, input: Input, intent: live::Intent) {
-        let excerpt = thread.and_then(|key| {
-            self.book
-                .notes
-                .iter()
-                .find(|n| n.key == key)?
-                .annotation
-                .as_ref()
-                .map(annotations::Proposal::excerpt)
+        let note = thread.and_then(|key| self.book.notes.iter_mut().find(|n| n.key == key));
+        let excerpt = note
+            .as_deref()
+            .and_then(|n| n.annotation.as_ref())
+            .map(annotations::Proposal::excerpt);
+        let version = note.and_then(|n| {
+            (n.revision_target.take() == Some(input.model)
+                && excerpt.is_some()
+                && input.model >= MODELS.len())
+            .then_some(n.versions.len())
         });
-        self.send_with_excerpt(ctx, thread, input, intent, excerpt);
+        self.send_with_excerpt(ctx, thread, input, intent, excerpt, version);
     }
 
     fn send_with_excerpt(
@@ -304,12 +315,14 @@ impl State {
         input: Input,
         intent: live::Intent,
         excerpt: Option<crate::shell::Excerpt>,
+        version: Option<usize>,
     ) {
         let model = input.model;
         let q = input.draft.clone();
         let id = self.book.submit(thread, input);
         if let Some(message) = self.book.message(id) {
             message.excerpt = excerpt;
+            message.revision = version.map(annotations::Revision::new);
         }
         self.open = true;
         self.dirty = true;
