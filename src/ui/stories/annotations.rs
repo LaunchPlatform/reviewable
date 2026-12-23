@@ -17,6 +17,7 @@ use crate::ui::review::thread::{
 use crate::ui::context::{MODELS, models::Registry};
 const GROUP: &str = "Code annotations";
 
+
 struct Question {
     models: Registry,
     selected: usize,
@@ -73,6 +74,8 @@ fn inline_examples() -> Vec<Story> {
         },
         Story {
             group: GROUP,
+            folder: "Components/Review",
+            tags: &["ai", "comments"],
             name: "Proposed agent note",
             make: || Box::new(Suggestion),
         },
