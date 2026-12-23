@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 #[derive(Default)]
 struct Selection {
-    owners: Vec<Id>,
+    caret: Option<Id>,
+    anchor: Option<Id>,
+    end: Option<Id>,
+    nested: Option<egui::Pos2>,
     restore: Option<Highlight>,
     text: Option<Arc<str>>,
 }
@@ -29,12 +32,10 @@ impl egui::Plugin for Selection {
         let ctx = ui.ctx();
         if self.text.is_some()
             && ctx.input(|i| i.pointer.secondary_pressed())
-            && let Some(id) = ctx.interaction_snapshot(|i| {
-                self.owners
-                    .iter()
-                    .copied()
-                    .find(|id| i.contains_pointer.contains(id))
-            })
+            && let Some(id) = ctx
+                .interaction_snapshot(|i| i.contains_pointer.clone())
+                .into_iter()
+                .find(|&id| self.owns(ctx, id))
         {
             self.restore = Some(match egui::TextEdit::load_state(ctx, id) {
                 Some(state) => Highlight::Editor(id, state.cursor),
@@ -59,7 +60,8 @@ impl egui::Plugin for Selection {
         }
         // A secondary press can collapse the selection before the click is
         // delivered. Freeze the last settled text through the menu click.
-        if Popup::is_id_open(ctx, menu_id())
+        if self.nested.is_some()
+            || Popup::is_id_open(ctx, menu_id())
             || ctx.input(|i| i.pointer.secondary_down() || i.pointer.secondary_released())
         {
             return;
@@ -74,8 +76,9 @@ impl egui::Plugin for Selection {
                 .is_some_and(|r| !r.is_empty())
         });
         if let Some(id) = editor {
-            if self.owners != [id] {
-                self.owners = vec![id];
+            if self.anchor != Some(id) {
+                self.anchor = Some(id);
+                self.end = None;
                 self.text = None;
             }
         } else if ctx.plugin::<LabelSelectionState>().lock().has_selection() {
@@ -85,7 +88,7 @@ impl egui::Plugin for Selection {
         }
 
         // egui assembles multi-label selections and excludes password fields.
-        if !self.owners.is_empty()
+        if self.anchor.is_some()
             && let Some(text) = ctx.output(|o| {
                 o.commands.iter().find_map(|cmd| match cmd {
                     OutputCommand::TextSelectionSettled(text) => Some(Arc::from(text.as_str())),
@@ -100,59 +103,120 @@ impl egui::Plugin for Selection {
 
 impl Selection {
     fn track_labels(&mut self, ctx: &Context) {
-        // A single click creates an empty caret, for which egui reports the
-        // entire label. Only accept gestures that can select a range.
-        if let Some(id) = ctx.dragged_id().or_else(|| ctx.drag_stopped_id()) {
-            if self.owners.is_empty() {
-                self.owners.push(id);
-            }
-            // A drag can cross several selectable labels. The drag target
-            // remains the first widget, even on release over another one.
+        if let Some(id) = ctx.drag_stopped_id() {
+            self.anchor = Some(id);
             let hits = ctx.interaction_snapshot(|i| i.contains_pointer.clone());
-            for hit in hits {
-                if !self.owners.contains(&hit)
-                    && ctx.read_response(hit).is_some_and(|r| {
-                        r.sense.senses_drag() && r.sense.senses_click() && !r.sense.is_focusable()
-                    })
-                {
-                    self.owners.push(hit);
-                }
+            self.end = hits.into_iter().find(|&hit| is_label(ctx, hit));
+        } else if let Some(id) = ctx.interaction_snapshot(|i| i.clicked) {
+            // egui reports the entire label for an empty caret. Remember
+            // its widget for a later keyboard selection, but don't copy yet.
+            let multi_click = ctx
+                .read_response(id)
+                .is_some_and(|r| r.double_clicked() || r.triple_clicked());
+            if multi_click || ctx.input(|i| i.modifiers.shift) {
+                self.anchor = Some(id);
+            } else {
+                self.caret = Some(id);
             }
-        } else if let Some(id) = ctx.interaction_snapshot(|i| i.clicked)
-            && let Some(r) = ctx.read_response(id)
-            && (r.double_clicked() || r.triple_clicked() || ctx.input(|i| i.modifiers.shift))
-        {
-            self.owners.push(id);
+        } else if self.caret.is_some() && ctx.input(selection_key) {
+            self.anchor = self.caret.take();
         }
     }
+
+    fn owns(&self, ctx: &Context, id: Id) -> bool {
+        if Some(id) == self.anchor || Some(id) == self.end {
+            return true;
+        }
+        // A fast drag can skip over a selected label. Only consider labels
+        // between the final endpoints, never the path the pointer took.
+        let Some((first, last)) = self.anchor.zip(self.end) else {
+            return false;
+        };
+        let (Some(a), Some(b), Some(hit)) = (
+            ctx.read_response(first),
+            ctx.read_response(last),
+            ctx.read_response(id),
+        ) else {
+            return false;
+        };
+        a.layer_id == hit.layer_id
+            && b.layer_id == hit.layer_id
+            && is_label(ctx, id)
+            && a.rect.union(b.rect).contains(hit.rect.center())
+    }
+}
+
+fn selection_key(input: &egui::InputState) -> bool {
+    input.events.iter().any(|event| {
+        matches!(event, egui::Event::Key { pressed: true, modifiers, .. }
+            if modifiers.shift || modifiers.command)
+    })
+}
+
+fn is_label(ctx: &Context, id: Id) -> bool {
+    ctx.read_response(id)
+        .is_some_and(|r| r.sense.senses_click() && r.sense.senses_drag() && !r.sense.is_focusable())
 }
 
 /// Call after the view so specialized menus get first choice.
 pub(super) fn show(ctx: &Context) {
     let selection = ctx.plugin_or_default::<Selection>();
-    let open = Popup::is_id_open(ctx, menu_id());
-    if !open && (!ctx.input(|i| i.pointer.secondary_clicked()) || Popup::is_any_open(ctx)) {
+    let mut state = selection.lock();
+    let open = Popup::is_id_open(ctx, menu_id()) || state.nested.is_some();
+    if !open && !ctx.input(|i| i.pointer.secondary_clicked()) {
         return;
     }
-    let (response, text) = {
-        let state = selection.lock();
-        let response = state
-            .owners
-            .iter()
-            .filter_map(|&id| ctx.read_response(id))
-            .find(|r| open || r.secondary_clicked());
-        (response, state.text.clone())
+    let target = if open {
+        state.anchor
+    } else {
+        ctx.interaction_snapshot(|i| i.clicked)
+            .filter(|&id| state.owns(ctx, id))
     };
-    let (Some(response), Some(text)) = (response, text) else {
-        Popup::close_id(ctx, menu_id());
+    let (Some(response), Some(text)) = (
+        target.and_then(|id| ctx.read_response(id)),
+        state.text.clone(),
+    ) else {
+        if open {
+            state.nested = None;
+            Popup::close_id(ctx, menu_id());
+        }
         return;
     };
-    Popup::context_menu(&response).id(menu_id()).show(|ui| {
-        if ui.button("Copy").clicked() {
+    let parent = response.layer_id.id;
+    // Opening a second memory-backed popup would replace a picker.
+    // Keep a child menu at the click position instead.
+    if !open && Popup::is_any_open(ctx) {
+        if !Popup::is_id_open(ctx, parent) {
+            return;
+        }
+        state.nested = ctx.pointer_interact_pos();
+    }
+    let nested = state.nested;
+    drop(state);
+    let mut popup = Popup::context_menu(&response).id(menu_id());
+    let mut visible = true;
+    if let Some(pos) = nested {
+        popup = popup.at_position(pos).open_bool(&mut visible);
+    }
+    let copied = popup.show(|ui| {
+        let clicked = ui.button("Copy").clicked();
+        if clicked {
             ui.ctx().copy_text(text.to_string());
             ui.close();
         }
+        clicked
     });
+    if nested.is_some() {
+        if copied.is_some_and(|r| r.inner) {
+            // Clicking a child layer counts as an outside click for egui.
+            // Keep the picker open without reinitializing its query.
+            Popup::open_id(ctx, parent);
+            response.request_focus();
+        }
+        if !visible || !Popup::is_id_open(ctx, parent) {
+            selection.lock().nested = None;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -168,11 +232,17 @@ mod tests {
         })
     }
 
-    fn button(pos: Pos2, button: PointerButton, pressed: bool) -> Event {
+    use Action::{Press, Release};
+    enum Action {
+        Press,
+        Release,
+    }
+
+    fn button(pos: Pos2, button: PointerButton, action: Action) -> Event {
         Event::PointerButton {
             pos,
             button,
-            pressed,
+            pressed: matches!(action, Press),
             modifiers: egui::Modifiers::NONE,
         }
     }
@@ -195,6 +265,7 @@ mod tests {
                     ui.text_edit_singleline(&mut draft);
                     ui.label("First");
                     ui.label("Second");
+                    ui.label("Third");
                     ui.label("Custom").context_menu(|ui| {
                         ui.label("Existing menu");
                     });
@@ -212,8 +283,8 @@ mod tests {
         pos: Pos2,
         key: PointerButton,
     ) -> FullOutput {
-        frame(vec![Event::PointerMoved(pos), button(pos, key, true)]);
-        frame(vec![button(pos, key, false)])
+        frame(vec![Event::PointerMoved(pos), button(pos, key, Press)]);
+        frame(vec![button(pos, key, Release)])
     }
 
     fn copy(frame: &mut impl FnMut(Vec<Event>) -> FullOutput, opened: &FullOutput, expected: &str) {
@@ -269,10 +340,10 @@ mod tests {
         let end = line.right_center() - egui::vec2(1., 0.);
         frame(vec![
             Event::PointerMoved(start),
-            button(start, PointerButton::Primary, true),
+            button(start, PointerButton::Primary, Press),
         ]);
         frame(vec![Event::PointerMoved(end)]);
-        frame(vec![button(end, PointerButton::Primary, false)]);
+        frame(vec![button(end, PointerButton::Primary, Release)]);
         frame(vec![]);
         click(&mut frame, line.center(), PointerButton::Secondary);
         let opened = frame(vec![]);
@@ -318,5 +389,112 @@ mod tests {
             click(&mut frame, pos, PointerButton::Secondary);
             assert!(text_rect(&frame(vec![]), "Copy").is_none());
         }
+    }
+
+    #[test]
+    fn keyboard_selection_after_a_click_can_be_copied() {
+        let ctx = Context::default();
+        let mut frame = fixture(&ctx);
+        let pos = text_rect(&frame(vec![]), "First").expect("label").center();
+        click(&mut frame, pos, PointerButton::Primary);
+        frame(vec![Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }]);
+        frame(vec![]);
+        click(&mut frame, pos, PointerButton::Secondary);
+        let opened = frame(vec![]);
+        copy(&mut frame, &opened, "First");
+    }
+
+    #[test]
+    fn only_labels_in_the_final_drag_range_get_copy() {
+        for reverse in [false, true] {
+            let ctx = Context::default();
+            let mut frame = fixture(&ctx);
+            let out = frame(vec![]);
+            let first = text_rect(&out, "First").expect("first");
+            let second = text_rect(&out, "Second").expect("second").center();
+            let third = text_rect(&out, "Third").expect("third");
+            let start = first.left_center() + egui::vec2(1., 0.);
+            let end = third.right_center() - egui::vec2(1., 0.);
+            frame(vec![
+                Event::PointerMoved(start),
+                button(start, PointerButton::Primary, Press),
+            ]);
+            if reverse {
+                frame(vec![Event::PointerMoved(second)]);
+            }
+            frame(vec![Event::PointerMoved(end)]);
+            let stop = if reverse { first.center() } else { end };
+            frame(vec![Event::PointerMoved(stop)]);
+            frame(vec![button(stop, PointerButton::Primary, Release)]);
+            frame(vec![]);
+            click(&mut frame, second, PointerButton::Secondary);
+            let opened = frame(vec![]);
+            if reverse {
+                assert!(text_rect(&opened, "Copy").is_none());
+            } else {
+                copy(&mut frame, &opened, "First\nSecond\nThird");
+            }
+        }
+    }
+
+    #[test]
+    fn copy_from_a_picker_keeps_its_query_open() {
+        let ctx = Context::default();
+        let mut query = "Filter branches".to_owned();
+        let mut time = 0.;
+        let mut frame = |events: Vec<Event>| {
+            time += if events.is_empty() { 0.5 } else { 0.02 };
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(500., 400.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let trigger = ui.button("Picker");
+                    egui::Popup::menu(&trigger)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| {
+                            ui.text_edit_singleline(&mut query);
+                        });
+                    super::show(ui.ctx());
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let trigger = text_rect(&frame(vec![]), "Picker")
+            .expect("trigger")
+            .center();
+        click(&mut frame, trigger, PointerButton::Primary);
+        let pos = text_rect(&frame(vec![]), "Filter branches")
+            .expect("query")
+            .center();
+        for _ in 0..2 {
+            click(&mut frame, pos, PointerButton::Primary);
+        }
+        frame(vec![]);
+        click(&mut frame, pos, PointerButton::Secondary);
+        let opened = frame(vec![]);
+        copy(&mut frame, &opened, "branches");
+        assert!(text_rect(&frame(vec![]), "Filter branches").is_some());
+    }
+
+    #[test]
+    fn a_plain_click_is_not_a_selection() {
+        let ctx = Context::default();
+        let mut frame = fixture(&ctx);
+        let pos = text_rect(&frame(vec![]), "First").expect("label").center();
+        click(&mut frame, pos, PointerButton::Primary);
+        frame(vec![]);
+        click(&mut frame, pos, PointerButton::Secondary);
+        assert!(text_rect(&frame(vec![]), "Copy").is_none());
     }
 }
