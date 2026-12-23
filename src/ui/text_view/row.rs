@@ -369,6 +369,7 @@ fn paint_span_visuals(
     if let Some(name) = env.occurrence {
         paint_occurrences(painter, ctx.galley, ctx.text_pos, span.text, name);
     }
+    paint_source_flash(ui, painter, ctx, span, env);
     paint_symbol_washes(ui, painter, ctx, span, spans, env);
     if !env.find_hits.is_empty() {
         paint_find_hits(
@@ -396,6 +397,37 @@ fn paint_span_visuals(
         },
         shade,
     );
+}
+
+fn paint_source_flash(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    ctx: &SpanContext<'_>,
+    span: &Span<'_>,
+    env: &PaintEnv<'_>,
+) {
+    if let Some(flash) = &env.code.source_flash
+        && let Some(line) = span.no
+        && let Some(cols) = flash.columns(
+            line,
+            if ctx.split {
+                ctx.side
+            } else {
+                u8::from(span.kind != Some(LineKind::Removed))
+            },
+            ctx.galley.end().index.0,
+        )
+    {
+        paint_token_wash(
+            painter,
+            ctx.galley,
+            ctx.text_pos,
+            cols.start,
+            cols.end,
+            ui.visuals().selection.bg_fill,
+            None,
+        );
+    }
 }
 
 fn paint_symbol_washes(

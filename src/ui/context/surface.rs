@@ -113,6 +113,7 @@ fn input(ui: &mut Ui, value: &mut Input, hint: &str, focus: Option<u64>) -> (boo
     (submit, escape, edit.changed() || old != value.model)
 }
 enum TurnAction {
+    Source(u64, Option<crate::shell::Excerpt>),
     Pin(u64, usize),
     Replace(u64),
     Retry(u64),
@@ -233,6 +234,21 @@ pub(in crate::ui) fn header(
 impl State {
     fn apply_turn(&mut self, ctx: &Context, action: TurnAction) {
         match action {
+            TurnAction::Source(key, excerpt) => {
+                let Some(note) = self.book.notes.iter().find(|n| n.key == key) else {
+                    return;
+                };
+                self.jump = Some(note.location.clone());
+                self.reveal_code = None;
+                self.source_flash = note.location.lines.clone().map(|lines| {
+                    let flash = super::SourceFlash {
+                        lines,
+                        excerpt,
+                        until: ctx.input(|i| i.time) + 2.,
+                    };
+                    (note.location.document.clone(), flash)
+                });
+            }
             TurnAction::Replace(id) => self.replace_annotation(id),
             TurnAction::Pin(id, index) => self.pin(id, index),
             TurnAction::Retry(id) => self.retry(ctx, id),
@@ -302,11 +318,14 @@ impl State {
                 |ui, _, m, layout| {
                     let r = ui
                         .push_id(m.id, |ui| {
-                            widgets::bubble(ui, &m.question);
                             if let Some(key) = m.thread
                                 && let Some(note) =
                                     self.book.notes.iter_mut().find(|n| n.key == key)
                             {
+                                let label = note.location.source_label(m.excerpt);
+                                if widgets::bubble(ui, &m.question, Some(&label)) {
+                                    action = Some(TurnAction::Source(key, m.excerpt));
+                                }
                                 thread::card(ui)
                                     .inner_margin(12)
                                     .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
@@ -348,6 +367,7 @@ impl State {
                                         }
                                     });
                             } else {
+                                widgets::bubble(ui, &m.question, None);
                                 ui.strong(model(m));
                                 response(ui, m, &mut action, Some(layout));
                             }
@@ -437,6 +457,16 @@ impl State {
 pub(in crate::ui) fn blocks(ctx: &Context, path: &str, code: &mut crate::ui::CodeState) {
     with(ctx, |s| {
         code.agent_blocks = s.attachments(path);
+        code.source_flash = None;
+        if let Some((doc, flash)) = &s.source_flash {
+            let remaining = flash.until - ctx.input(|i| i.time);
+            if remaining <= 0. {
+                s.source_flash = None;
+            } else if doc.view.path == path && s.document.as_ref().is_some_and(|d| doc.matches(d)) {
+                code.source_flash = Some(flash.clone());
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+            }
+        }
         super::motion::prepare(ctx, code, &mut s.entry);
         if let Some(key) = s.reveal_code
             && code.agent_blocks.iter().any(|b| b.key == key)

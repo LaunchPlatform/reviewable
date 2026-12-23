@@ -66,11 +66,35 @@ struct Location {
 }
 impl Location {
     fn label(&self) -> String {
-        let path = &self.document.view.path;
-        match &self.lines {
-            None => format!("{path} · Whole file"),
-            Some(r) if r.start == r.end => format!("{path}:{}", r.end),
-            Some(r) => format!("{path}:{}–{}", r.start, r.end),
+        self.source_label(None)
+    }
+    fn source_label(&self, excerpt: Option<crate::shell::Excerpt>) -> String {
+        let Some(lines) = &self.lines else {
+            return format!("{} · Whole file", self.document.view.path);
+        };
+        let path = if lines.base {
+            self.document
+                .before_path
+                .as_ref()
+                .unwrap_or(&self.document.view.path)
+        } else {
+            &self.document.view.path
+        };
+        let (start, end) = (lines.start, lines.end);
+        match excerpt {
+            // Scalar offsets are half-open. Show one-based inclusive columns.
+            Some(cols) if start == end => format!(
+                "{path}:{start}:{}–{}",
+                cols.start.saturating_add(1),
+                cols.end
+            ),
+            Some(cols) => format!(
+                "{path}:{start}:{}–{end}:{}",
+                cols.start.saturating_add(1),
+                cols.end
+            ),
+            None if start == end => format!("{path}:{start}"),
+            None => format!("{path}:{start}–{end}"),
         }
     }
     fn destination(&self) -> ViewSnapshot {
@@ -264,6 +288,37 @@ fn render(text: &str, cancel: &AtomicBool) -> Arc<Markdown> {
     Arc::new(Markdown::agent_reply(text, cancel, |_| None))
 }
 type Reply = Option<(String, Arc<Markdown>)>;
+#[derive(Clone)]
+pub(super) struct SourceFlash {
+    lines: Range,
+    excerpt: Option<crate::shell::Excerpt>,
+    until: f64,
+}
+
+impl SourceFlash {
+    pub(super) fn columns(
+        &self,
+        line: u32,
+        side: u8,
+        len: usize,
+    ) -> Option<std::ops::Range<usize>> {
+        let r = &self.lines;
+        if side != u8::from(!r.base) || !(r.start..=r.end).contains(&line) {
+            return None;
+        }
+        let mut cols = 0..len;
+        if let Some(excerpt) = self.excerpt {
+            if line == r.start {
+                cols.start = excerpt.start;
+            }
+            if line == r.end {
+                cols.end = excerpt.end;
+            }
+        }
+        (cols.start <= cols.end && cols.end <= len).then_some(cols)
+    }
+}
+
 #[derive(Default)]
 struct State {
     transcript: widgets::Transcript,
@@ -280,6 +335,7 @@ struct State {
     focus: Option<u64>,
     open: bool,
     jump: Option<Location>,
+    source_flash: Option<(Document, SourceFlash)>,
     dirty: bool,
     store: Option<history::Store>,
 }
@@ -525,7 +581,10 @@ impl super::ReviewApp {
             if same_repo {
                 self.navigate(&dest, super::tabs::TabTarget::Current);
             } else {
-                with(ctx, |s| s.reveal_code = None);
+                with(ctx, |s| {
+                    s.reveal_code = None;
+                    s.source_flash = None;
+                });
                 self.error = Some("Open the original repository to visit this annotation.".into());
             }
             ctx.request_repaint();

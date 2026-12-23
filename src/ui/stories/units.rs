@@ -75,10 +75,27 @@ pub(super) fn stories() -> Vec<Story> {
             tags: &["chat", "layout"],
             name: "Wrapping a question",
             make: || {
-                Box::new(Question(
-                    "How does the cache handle edits while a previous review is still running?"
+                Box::new(Question {
+                    text:
+                        "How does the cache handle edits while a previous review is still running?"
+                            .into(),
+                    source: None,
+                    visited: false,
+                })
+            },
+        },
+        Story {
+            folder: "Components/Review",
+            group: "Chat bubble",
+            tags: &["chat", "layout", "annotations"],
+            name: "Ask from code",
+            make: || {
+                Box::new(Question {
+                    text: "Why is this key missing?\n```json\n{\n  \"name\": \"&str\"\n}\n```"
                         .into(),
-                ))
+                    source: Some("cache.rs:43:5–12"),
+                    visited: false,
+                })
             },
         },
     ]
@@ -163,11 +180,20 @@ impl StoryState for Icons {
     }
 }
 
-struct Question(String);
+struct Question {
+    text: String,
+    source: Option<&'static str>,
+    visited: bool,
+}
 impl StoryState for Question {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.text_edit_multiline(&mut self.0);
-        crate::ui::context::widgets::bubble(ui, &self.0);
+        ui.text_edit_multiline(&mut self.text);
+        if crate::ui::context::widgets::bubble(ui, &self.text, self.source) {
+            self.visited = true;
+        }
+        if self.visited {
+            ui.monospace("cache.rs:43    let cache_id = key.name;");
+        }
     }
 }
 

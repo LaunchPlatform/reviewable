@@ -158,11 +158,12 @@ impl Preview {
                 ui.spacing_mut().item_spacing.y = 20.;
                 match i {
                     0 => {
-                        bubble(ui, "Why clone the tree here?");
+                        self.reveal_code |=
+                            bubble(ui, "Why clone the tree here?", Some("cache.rs:43"));
                         self.event(ui);
                     }
                     1 => {
-                        bubble(ui, "When does the parser run?");
+                        bubble(ui, "When does the parser run?", None);
                         ui.label("A cache miss falls through to parse(id) on line 45.");
                     }
                     _ => {}
@@ -173,7 +174,11 @@ impl Preview {
                 }
                 transcript.show(ui, i, &chat.messages, None, |ui, index, message, _| {
                     ui.push_id(index, |ui| {
-                        bubble(ui, &message.question);
+                        self.reveal_code |= bubble(
+                            ui,
+                            &message.question,
+                            message.inline.then_some("cache.rs:43"),
+                        );
                         ui.horizontal(|ui| {
                             ui.strong(message.model);
                             if message.inline

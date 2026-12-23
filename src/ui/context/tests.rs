@@ -1534,3 +1534,119 @@ fn narrowing_chat_keeps_the_reader_on_the_same_turn() {
     let after = frame(180., false, None);
     assert_eq!(after.first(), during.first());
 }
+
+#[test]
+fn pasted_json_lines_share_a_left_margin_in_a_right_aligned_question() {
+    let question = "Return this JSON:\n```json\n{\n  \"name\": \"&str\"\n}\n```";
+    let ctx = egui::Context::default();
+    let mut center = 0.;
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        center = ui.max_rect().center().x;
+        super::widgets::bubble(ui, question, None);
+    });
+    output.textures_delta.clear();
+    let text = output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == question => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    assert!(text.visual_bounding_rect().left() > center);
+    let rows = &text.galley.rows;
+    assert_eq!(rows.len(), 6);
+    for row in rows {
+        assert!(
+            (row.pos.x - rows[0].pos.x).abs() < 0.5,
+            "pasted lines should align left"
+        );
+    }
+}
+
+#[test]
+fn hovering_an_inline_question_links_back_to_its_original_columns() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    super::with(&ctx, |s| {
+        let key = s.book.note(Location {
+            document: document(),
+            lines: Some(Range {
+                base: true,
+                start: 9,
+                end: 10,
+            }),
+        });
+        let id = s.book.submit(Some(key), question(0));
+        s.book.message(id).unwrap().excerpt = Some(crate::shell::Excerpt { start: 4, end: 2 });
+        s.book.sessions.select(Tab::Chat(0));
+    });
+    let frame = |events| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(500., 640.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                super::header(
+                    ui,
+                    crate::ui::context::panel::PanelExpansion::Normal,
+                    None,
+                    &mut vec![],
+                );
+            },
+        );
+        output.textures_delta.clear();
+        output
+    };
+    let find = |out: &egui::FullOutput, label: &str| {
+        out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
+            _ => None,
+        })
+    };
+    frame(vec![]);
+    let idle = frame(vec![]);
+    let bounds = find(&idle, "why?").unwrap();
+    let link = "cache.rs:9:5–10:2";
+    assert!(find(&idle, link).is_none());
+    frame(vec![egui::Event::PointerMoved(bounds.center())]);
+    let hover = frame(vec![]);
+    assert_eq!(find(&hover, "why?"), Some(bounds));
+    let source = find(&hover, link).expect("question source link");
+    assert!(
+        bounds.left() < source.left(),
+        "short question should start under the marker"
+    );
+    let pos = source.center();
+    frame(vec![egui::Event::PointerMoved(pos)]);
+    for pressed in [true, false] {
+        frame(vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+    }
+    super::with(&ctx, |s| {
+        let dest = s.jump.take().unwrap().destination();
+        assert_eq!(dest.line, 9);
+        assert_eq!(dest.highlight_side, Some(0));
+        assert!(
+            s.reveal_code.is_none(),
+            "scroll to the source, not the reply"
+        );
+        s.document = Some(document());
+    });
+    let mut code = crate::ui::CodeState::default();
+    super::blocks(&ctx, "cache.rs", &mut code);
+    let flash = code.source_flash.unwrap();
+    assert_eq!(flash.columns(9, 0, 8), Some(4..8));
+    assert_eq!(flash.columns(10, 0, 8), Some(0..2));
+    assert_eq!(flash.columns(9, 1, 8), None);
+    assert_eq!(flash.columns(11, 0, 8), None);
+}
