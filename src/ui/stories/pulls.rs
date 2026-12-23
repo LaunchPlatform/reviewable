@@ -392,7 +392,7 @@ impl StoryState for CopyLabelsStory {
             ui,
             "Add keyboard shortcuts",
             248,
-            egui::FontId::proportional(23.),
+            egui::FontId::proportional(25.),
         );
         ui.add_space(8.);
         ui.horizontal_wrapped(|ui| {

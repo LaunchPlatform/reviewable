@@ -624,7 +624,7 @@ fn badge(ui: &mut Ui, text: &str, color: Color32) {
         .corner_radius(6.)
         .inner_margin(egui::Margin::symmetric(7, 3))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).color(color).size(12.));
+            ui.label(RichText::new(text).color(color).size(14.));
         });
 }
 
@@ -678,7 +678,11 @@ fn message_card(
 fn discussion(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) {
     ui.add_space(10.);
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Discussion").strong().size(16.));
+        ui.label(
+            RichText::new("Discussion")
+                .strong()
+                .size(kit::section_size(ui)),
+        );
         badge(ui, &d.comments.len().to_string(), ui.visuals().text_color());
     });
     for (user, when, text) in &d.comments {
@@ -916,7 +920,7 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
                 "Merge status"
             })
             .strong()
-            .size(15.),
+            .size(17.),
         );
         checks(ui, p, d);
         if !d.review.stale {
@@ -1192,7 +1196,7 @@ fn labels(ui: &mut Ui, d: &Details) {
     if !d.labels.is_empty() {
         ui.add_space(9.);
         ui.separator();
-        ui.label(RichText::new("Labels").strong().size(15.));
+        ui.label(RichText::new("Labels").strong().size(17.));
         ui.horizontal_wrapped(|ui| {
             for (i, label) in d.labels.iter().enumerate() {
                 let color = if i % 2 == 1 {
@@ -1572,6 +1576,9 @@ fn page_frame(ui: &mut Ui) -> Frame {
     let dark = ui.visuals().dark_mode;
     let margin = if ui.available_width() > 650. { 28 } else { 14 };
     let style = ui.style_mut();
+    for font in style.text_styles.values_mut() {
+        font.size += 2.;
+    }
     style.spacing.item_spacing = egui::vec2(8., if margin == 14 { 7. } else { 10. });
     style.spacing.button_padding = egui::vec2(8., 5.);
     let v = &mut style.visuals;
@@ -1594,9 +1601,9 @@ fn pull_url(s: &State, p: &Pull) -> String {
 
 fn title_row(ui: &mut Ui, s: &State, p: &Pull, copy: &mut CopyLabels) {
     let font = egui::FontId::proportional(if ui.available_width() > 500. {
-        23.
+        25.
     } else {
-        20.
+        22.
     });
     let link = |ui: &mut Ui| {
         ui.hyperlink_to(
