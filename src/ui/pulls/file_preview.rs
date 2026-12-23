@@ -109,7 +109,7 @@ fn parse(
             let sides = parsed.sources.as_ref()?;
             let mut budget = crate::shell::markdown::DiagramBudget::default();
             let identical = base == head && sides.old == sides.new;
-            let after = parse_document(
+            let mut after = parse_document(
                 project.clone(),
                 Some(head),
                 path,
@@ -123,7 +123,7 @@ fn parse(
             if identical {
                 return Some(after.into());
             }
-            let before = parse_document(
+            let mut before = parse_document(
                 project,
                 Some(base),
                 old_path.unwrap_or(path),
@@ -131,7 +131,7 @@ fn parse(
                 cancel,
                 &mut budget,
             )?;
-            let rows = diff::align(&before, &after, &parsed.lines, &cache.hunk_marks, cancel)?;
+            let rows = diff::align(&mut before, &mut after, parsed, &cache.hunk_marks, cancel)?;
             let sources = after
                 .sources
                 .iter()
@@ -348,8 +348,8 @@ impl Preview {
         if self.started.is_none() {
             self.started = Some(Instant::now());
             self.pending = Worker::queued(Priority::Visible, ctx.clone(), move |cancel| {
-                let before = "# Review checklist\n\nCheck the **debug build** before merging.\n\n- [x] Run tests\n- [ ] Inspect the diagram\n\n## Release\n\nPublish manually.";
-                let after = "# Review checklist\n\nCheck the **release build** before merging.\n\n- [x] Run tests\n- [x] Inspect the diagram\n- [ ] Tag the release\n\n## Release\n\nRun `cargo publish`.";
+                let before = "# Review checklist\n\nCheck the **debug build** before merging. Wait 10 minutes for the smoke tests.\n\n- [x] Run tests\n- [ ] Inspect the diagram\n\n## Release\n\n```rust\nlet batch = 10;\n// Wait between batches.\nlet delay = 60;\n```";
+                let after = "# Review checklist\n\nCheck the **release build** before merging. Wait 20 minutes for the smoke tests.\n\n- [x] Run tests\n- [x] Inspect the diagram\n- [ ] Tag the release\n\n## Release\n\n```rust\nlet batch = 25;\n// Wait between batches.\nlet delay = 30;\n```";
                 let patch = crate::git::full_file_diff(Some(before), Some(after)).ok()?;
                 let mut parsed = crate::diff::parse_unified(&patch);
                 let blob = |s: &str| Some(crate::highlight::Blob::new("release.md", s.into(), crate::git::review::Retention::Session));
@@ -458,6 +458,7 @@ impl Preview {
                                 layout,
                                 focus,
                                 measurements: &mut self.comparison_layout,
+                                gutter,
                             }
                             .show(ui, rows, jump);
                         } else {
@@ -517,6 +518,66 @@ fn warning(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wide_diff_uses_both_margins_and_preserves_the_reading_column() {
+        let blob = |text: &str| {
+            Some(crate::highlight::Blob::new(
+                "guide.md",
+                text.into(),
+                crate::git::review::Retention::Session,
+            ))
+        };
+        let mut parsed = crate::diff::parse_unified(
+            "@@ -1,3 +1,3 @@\n Intro\n \n-Use **red** ink.\n+Use **blue** ink.\n",
+        );
+        parsed.sources = Some(crate::diff::RevisionText {
+            old: blob("Intro\n\nUse **red** ink."),
+            new: blob("Intro\n\nUse **blue** ink."),
+        });
+        let center = Center::diff("guide.md".into(), parsed, super::super::DiffOrigin::GitHub);
+        let mut preview = Preview {
+            ready: parse(
+                &center,
+                Project::GitHub("org/project".into()),
+                "abc".into(),
+                "def".into(),
+                None,
+                &AtomicBool::new(false),
+            ),
+            ..Preview::default()
+        };
+        let ctx = egui::Context::default();
+        let paint = |preview: &mut Preview, width| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 420.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| preview.show(ui, Layout::Unified, None),
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos.x)),
+                    _ => None,
+                })
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        let wide = paint(&mut preview, 1600.);
+        let start = wide["Intro"];
+        assert!((start - wide["Use blue ink."]).abs() < 1.);
+        assert!(wide["− 3"] < start && wide["+ 3"] < start);
+        assert!(wide["Change 1"] > 800.);
+        let narrow = paint(&mut preview, 360.);
+        assert!(narrow["−"] < narrow["Use red ink."]);
+        assert!(narrow["+"] < narrow["Use blue ink."]);
+    }
 
     #[test]
     fn warm_preview_only_lays_out_visible_text() {

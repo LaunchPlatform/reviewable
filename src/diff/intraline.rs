@@ -56,7 +56,7 @@ impl Intraline {
 const MAX_DIFF_BYTES: usize = 16 * 1024;
 const MAX_EDITS: usize = 128;
 
-fn changes(left: &str, right: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+pub(crate) fn changes(left: &str, right: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
     let mut removed = Vec::new();
     let mut added = Vec::new();
     let mut record = |old: Range<usize>, new: Range<usize>| {

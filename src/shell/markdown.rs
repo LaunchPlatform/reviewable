@@ -50,6 +50,13 @@ pub(crate) struct Span {
     pub(crate) text: String,
     pub(crate) style: Style,
     pub(crate) link: Option<Link>,
+    pub(crate) edits: Option<Box<Edits>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Edits {
+    pub(crate) kind: crate::diff::LineKind,
+    pub(crate) bytes: Vec<std::ops::Range<usize>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -102,6 +109,7 @@ impl Cell {
             text: text.into(),
             style,
             link,
+            edits: None,
         });
     }
 }
@@ -191,8 +199,15 @@ impl Markdown {
         budget: &mut DiagramBudget,
         offsets: &mut Vec<std::ops::Range<usize>>,
     ) -> Self {
-Self::parse_blocks(source,image,cancel,mermaid::Charts::new(budget), |_| None, offsets)
-}
+        Self::parse_blocks(
+            source,
+            image,
+            cancel,
+            mermaid::Charts::new(budget),
+            |_| None,
+            offsets,
+        )
+    }
     fn parse_blocks(
         source: &str,
         mut image: impl FnMut(&str) -> Option<usize>,

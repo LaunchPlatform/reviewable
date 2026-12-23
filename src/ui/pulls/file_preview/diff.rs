@@ -1,9 +1,10 @@
 //! Align whole Markdown blocks on the full-context patch's line coordinates.
 //! Neither revision is sliced before parsing (references, lists and fences
 //! may depend on text outside the edited lines).
+use super::super::markdown::edits;
 use super::{Images, Markdown, Preview};
 use crate::{
-    diff::{DiffLine, HunkMark, LineKind},
+    diff::{DiffLine, HunkMark, Intraline, LineKind, ParsedDiff},
     ui::{DiffMode, appearance::Shade, pulls::markdown::menu::Selection, text_view::line_colors},
 };
 use egui::{Align, Frame, RichText, Ui};
@@ -17,8 +18,48 @@ pub(super) struct Row {
     before: Range<usize>,
     after: Range<usize>,
     hunks: Range<usize>,
-    source: Vec<(LineKind, String)>,
+    source: Vec<SourceRun>,
+    old_line: Option<u32>,
+    new_line: Option<u32>,
     targets: Vec<Range<usize>>,
+}
+
+struct SourceRun {
+    kind: LineKind,
+    text: String,
+    edits: Vec<Range<usize>>,
+}
+
+impl Row {
+    fn push_line(&mut self, line: &DiffLine, intraline: &Intraline) {
+        if line.kind == LineKind::Hunk {
+            return;
+        }
+        if self.source.last().is_none_or(|run| run.kind != line.kind) {
+            self.source.push(SourceRun {
+                kind: line.kind,
+                text: String::new(),
+                edits: Vec::new(),
+            });
+        }
+        let run = self.source.last_mut().expect("just inserted a run");
+        if !run.text.is_empty() {
+            run.text.push('\n');
+        }
+        run.text.push_str(match line.kind {
+            LineKind::Removed => "− ",
+            LineKind::Added => "+ ",
+            _ => "  ",
+        });
+        if let Some(number) = line.old_no.or(line.new_no) {
+            run.edits.extend(edits::byte_ranges(
+                &line.text,
+                intraline.ranges(line.kind, number),
+                run.text.len(),
+            ));
+        }
+        run.text.push_str(&line.text);
+    }
 }
 
 fn spans(doc: &Markdown, lines: &[usize]) -> Option<Vec<Range<usize>>> {
@@ -26,7 +67,13 @@ fn spans(doc: &Markdown, lines: &[usize]) -> Option<Vec<Range<usize>>> {
     let line = |byte| lines.get(ends.partition_point(|&end| end < byte)).copied();
     doc.offsets
         .iter()
-        .map(|bytes| Some(line(bytes.start)?..line(bytes.end.saturating_sub(1))? + 1))
+        .map(|bytes| {
+            // Item end events can include the blank separator after a list.
+            // Counting it would pull a deleted last item into its neighbour.
+            let content = doc.source.as_bytes().get(bytes.clone())?.trim_ascii_end();
+            let last = bytes.start + content.len().saturating_sub(1);
+            Some(line(bytes.start)?..line(last)? + 1)
+        })
         .collect()
 }
 
@@ -56,12 +103,13 @@ fn edit_spans(marks: &[HunkMark], old: &[usize], new: &[usize]) -> Option<Vec<Ra
 }
 
 pub(super) fn align(
-    before: &Markdown,
-    after: &Markdown,
-    lines: &[DiffLine],
+    before: &mut Markdown,
+    after: &mut Markdown,
+    parsed: &ParsedDiff,
     marks: &[HunkMark],
     cancel: &AtomicBool,
 ) -> Option<Vec<Row>> {
+    let lines = &parsed.lines;
     // The source column also lays out lines that produce no Markdown
     // (e.g. unused link definitions). Bound those independently.
     if lines.len() > 16384 {
@@ -102,12 +150,32 @@ pub(super) fn align(
                 break;
             }
         }
+        if left_start == l
+            && right_start == r
+            && first_hunk == h
+            && let Some(previous) = rows.last_mut()
+        {
+            previous.push_line(&lines[i], &parsed.intraline);
+            i = end;
+            continue;
+        }
         let mut row = Row {
             before: left_start..l,
             after: right_start..r,
             hunks: first_hunk..h,
             ..Row::default()
         };
+        if !row.hunks.is_empty() {
+            for (old_block, new_block) in before.document.0[row.before.clone()]
+                .iter_mut()
+                .zip(&mut after.document.0[row.after.clone()])
+            {
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                edits::compare(old_block, new_block);
+            }
+        }
         let mut edit = first_hunk;
         for (offset, line) in lines[i..end].iter().enumerate() {
             if edits.get(edit).is_some_and(|span| span.start == i + offset) {
@@ -115,47 +183,16 @@ pub(super) fn align(
                 row.targets.push(start..start);
                 edit += 1;
             }
-            if line.kind == LineKind::Hunk {
-                continue;
-            }
-            if row.source.last().is_none_or(|(kind, _)| *kind != line.kind) {
-                row.source.push((line.kind, String::new()));
-            }
+            row.push_line(line, &parsed.intraline);
             if matches!(line.kind, LineKind::Added | LineKind::Removed) {
+                row.old_line = row.old_line.or(line.old_no);
+                row.new_line = row.new_line.or(line.new_no);
                 row.targets.last_mut()?.end = row.source.len();
             }
-            let text = &mut row.source.last_mut()?.1;
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            let prefix = match line.kind {
-                LineKind::Removed => "− ",
-                LineKind::Added => "+ ",
-                _ => "  ",
-            };
-            text.push_str(prefix);
-            text.push_str(&line.text);
         }
-        if row.before.is_empty()
-            && row.after.is_empty()
-            && row.hunks.is_empty()
-            && let Some(previous) = rows.last_mut()
-        {
-            for (kind, text) in row.source {
-                if let Some((last, body)) = previous.source.last_mut()
-                    && *last == kind
-                {
-                    body.push('\n');
-                    body.push_str(&text);
-                } else {
-                    previous.source.push((kind, text));
-                }
-            }
-        } else {
-            rows.push(row);
-            if rows.len() > 4096 {
-                return None;
-            }
+        rows.push(row);
+        if rows.len() > 4096 {
+            return None;
         }
         i = end;
     }
@@ -199,6 +236,7 @@ pub(super) struct View<'a> {
     pub images: &'a Images,
     pub selection: &'a Selection,
     pub layout: Layout,
+    pub gutter: f32,
     pub focus: Option<usize>,
 }
 
@@ -208,21 +246,7 @@ impl View<'_> {
         let paired = self.layout != Layout::Unified;
         let gap = 16.;
         let column = ((width - gap) * 0.5).max(1.);
-        if paired {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for title in if self.layout == Layout::Split {
-                    ["Before", "After"]
-                } else {
-                    ["Source", "Preview"]
-                } {
-                    ui.allocate_ui(egui::vec2(column, 18.), |ui| {
-                        ui.set_width(column);
-                        ui.strong(title);
-                    });
-                }
-            });
-        }
+        self.column_titles(ui, gap, column);
         for row in rows {
             if self.layout != Layout::Linked
                 && row.before.is_empty()
@@ -236,8 +260,8 @@ impl View<'_> {
             let response = ui
                 .scope(|ui| {
                     ui.set_width(width);
-                    if row.hunks.len() > 1 && self.layout != Layout::Linked {
-                        target = row.excerpts(ui, active);
+                    if self.layout != Layout::Linked && row.changed() {
+                        target = row.annotations(ui, active, self.gutter);
                     }
                     if paired {
                         ui.horizontal_top(|ui| {
@@ -276,7 +300,15 @@ impl View<'_> {
                     ui.visuals().widgets.noninteractive.bg_stroke,
                 );
             }
-            if row.hunks.is_empty() {
+            if !row.changed() {
+                if self.layout == Layout::Linked && response.container_contains_pointer() {
+                    ui.painter().rect_stroke(
+                        rect,
+                        4.,
+                        (1., ui.visuals().weak_text_color()),
+                        egui::StrokeKind::Inside,
+                    );
+                }
                 continue;
             }
             if active.is_some() || (paired && response.container_contains_pointer()) {
@@ -304,6 +336,24 @@ impl View<'_> {
         }
     }
 
+    fn column_titles(&self, ui: &mut Ui, gap: f32, column: f32) {
+        if self.layout != Layout::Unified {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for title in if self.layout == Layout::Split {
+                    ["Before", "After"]
+                } else {
+                    ["Source", "Preview"]
+                } {
+                    ui.allocate_ui(egui::vec2(column, 18.), |ui| {
+                        ui.set_width(column);
+                        ui.strong(title);
+                    });
+                }
+            });
+        }
+    }
+
     fn unified(&mut self, ui: &mut Ui, row: &Row) {
         if row.changed() {
             self.block(ui, row, LineKind::Removed);
@@ -318,10 +368,29 @@ impl View<'_> {
             (self.after, row.after.clone(), "+")
         };
         let changed = row.changed();
-        if blocks.is_empty() && !row.source.iter().any(|(kind, _)| *kind == side) {
+        if blocks.is_empty() && !row.source.iter().any(|run| run.kind == side) {
             return;
         }
         let (bg, fg) = line_colors(changed.then_some(side), Shade::current(ui));
+        let margin = changed && self.layout == Layout::Unified && self.gutter >= 32.;
+        if margin {
+            let line = if side == LineKind::Removed {
+                row.old_line
+            } else {
+                row.new_line
+            };
+            let font = egui::TextStyle::Monospace.resolve(ui.style());
+            let label = line
+                .filter(|_| self.gutter >= font.size * 6. + 16.)
+                .map_or_else(|| sign.to_owned(), |n| format!("{sign} {n}"));
+            ui.painter().text(
+                ui.next_widget_position() + egui::vec2(-12., 6.),
+                egui::Align2::RIGHT_TOP,
+                label,
+                font,
+                fg,
+            );
+        }
         Frame::NONE
             .fill(bg)
             .corner_radius(4)
@@ -329,19 +398,26 @@ impl View<'_> {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width().max(1.));
                 ui.horizontal_top(|ui| {
-                    if changed {
+                    if changed && !margin {
                         ui.label(RichText::new(sign).monospace().strong().color(fg));
                     }
                     ui.vertical(|ui| {
                         if blocks.is_empty() {
-                            for (kind, text) in &row.source {
+                            for SourceRun { kind, text, .. } in &row.source {
                                 if *kind == side {
                                     if text.trim() == sign {
                                         ui.weak("Blank line");
                                     } else {
                                         ui.add(
-                                            egui::Label::new(RichText::new(text).monospace())
-                                                .wrap(),
+                                            egui::Label::new(
+                                                RichText::new(
+                                                    text.strip_prefix(sign)
+                                                        .unwrap_or(text)
+                                                        .trim_start(),
+                                                )
+                                                .monospace(),
+                                            )
+                                            .wrap(),
                                         );
                                     }
                                 }
@@ -370,7 +446,68 @@ impl Row {
             && self
                 .source
                 .iter()
-                .any(|(kind, _)| matches!(kind, LineKind::Added | LineKind::Removed))
+                .any(|run| matches!(run.kind, LineKind::Added | LineKind::Removed))
+    }
+
+    // Leave the reading column intact. A narrow viewport keeps excerpts
+    // inline, while a wide one has enough room for a separate margin note.
+    fn annotations(&self, ui: &mut Ui, focus: Option<usize>, gutter: f32) -> Option<egui::Rect> {
+        let multiple = self.hunks.len() > 1;
+        let em = egui::TextStyle::Body.resolve(ui.style()).size;
+        if gutter < (if multiple { 12. } else { 6. }) * em + 24. {
+            return if multiple {
+                self.excerpts(ui, focus)
+            } else {
+                None
+            };
+        }
+        let top = ui.next_widget_position();
+        let origin = egui::pos2(ui.max_rect().right() + 16., top.y + 4.);
+        let size = egui::vec2((gutter - 28.).min(20. * em), f32::INFINITY);
+        let mut notes = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(egui::Rect::from_min_size(origin, size))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        notes.spacing_mut().item_spacing.y = 3.;
+        let mut target = None;
+        for (index, range) in self.hunks.clone().zip(&self.targets) {
+            let rect = notes
+                .vertical(|ui| {
+                    let label = RichText::new(format!("Change {}", index + 1)).size(em * 0.85);
+                    ui.label(if Some(index) == focus {
+                        label.color(ui.visuals().hyperlink_color)
+                    } else {
+                        label.weak()
+                    });
+                    if multiple {
+                        for run in &self.source[range.clone()] {
+                            let (bg, fg) = line_colors(Some(run.kind), Shade::current(ui));
+                            let first = run.text.lines().next().unwrap_or_default();
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(first)
+                                        .monospace()
+                                        .size(em * 0.85)
+                                        .color(fg)
+                                        .background_color(bg),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(first);
+                        }
+                    }
+                })
+                .response
+                .rect;
+            if multiple && Some(index) == focus {
+                outline(ui, rect);
+                target = Some(rect);
+            }
+            notes.add_space(6.);
+        }
+        ui.set_min_height(notes.min_rect().bottom() - top.y);
+        target
     }
 
     fn excerpts(&self, ui: &mut Ui, focus: Option<usize>) -> Option<egui::Rect> {
@@ -379,7 +516,7 @@ impl Row {
             let rect = ui
                 .horizontal(|ui| {
                     ui.weak(format!("Change {}", index + 1));
-                    for (kind, text) in &self.source[range.clone()] {
+                    for SourceRun { kind, text, .. } in &self.source[range.clone()] {
                         let (bg, fg) = line_colors(Some(*kind), Shade::current(ui));
                         let first = text.lines().next().unwrap_or_default();
                         ui.add(
@@ -407,14 +544,21 @@ impl Row {
         let active = focus.and_then(|i| self.targets.get(i.checked_sub(self.hunks.start)?));
         let mut target = egui::Rect::NOTHING;
         ui.spacing_mut().item_spacing.y = 0.;
-        for (index, (kind, text)) in self.source.iter().enumerate() {
+        for (index, SourceRun { kind, text, edits }) in self.source.iter().enumerate() {
             let (bg, fg) = line_colors(Some(*kind), Shade::current(ui));
             let rect = Frame::NONE
                 .fill(bg)
                 .inner_margin(4)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width().max(1.));
-                    ui.add(egui::Label::new(RichText::new(text).monospace().color(fg)).wrap());
+                    let mut job = egui::text::LayoutJob::simple(
+                        text.clone(),
+                        egui::TextStyle::Monospace.resolve(ui.style()),
+                        fg,
+                        ui.available_width(),
+                    );
+                    edits::highlight(ui, &mut job, 0, 0, *kind, edits);
+                    ui.add(egui::Label::new(job).wrap());
                 })
                 .response
                 .rect;
@@ -453,9 +597,9 @@ mod tests {
             doc
         };
         align(
-            &doc(before),
-            &doc(after),
-            &parsed.lines,
+            &mut doc(before),
+            &mut doc(after),
+            &parsed,
             &crate::diff::hunk_marks(&parsed.lines),
             &AtomicBool::new(false),
         )
@@ -478,6 +622,18 @@ mod tests {
     }
 
     #[test]
+    fn deleting_the_last_task_does_not_mark_the_preceding_task_as_replaced() {
+        let rows = compare(
+            "- [ ] Keep\n- [ ] Remove\n\n## Next",
+            "- [ ] Keep\n\n## Next",
+        );
+        let edit = rows.iter().find(|row| row.changed()).unwrap();
+        assert_eq!(edit.before, 1..2);
+        assert!(edit.after.is_empty());
+        assert!(!rows[0].changed());
+    }
+
+    #[test]
     fn changing_table_contents_does_not_duplicate_following_prose() {
         let rows = compare(
             "| col |\n| --- |\n| old |\n\nEnd",
@@ -494,7 +650,7 @@ mod tests {
         let source: Vec<_> = rows
             .iter()
             .flat_map(|row| &row.source)
-            .map(|(_, s)| s.as_str())
+            .map(|run| run.text.as_str())
             .collect();
         assert_eq!(source.join("\n"), "  A\n  \n− B\n+ C");
     }

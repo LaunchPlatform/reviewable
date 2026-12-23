@@ -4,7 +4,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
 mod intraline;
-pub(crate) use intraline::Intraline;
+pub(crate) use intraline::{Intraline, changes as word_changes};
 
 const CANCEL_STRIDE: usize = 256;
 

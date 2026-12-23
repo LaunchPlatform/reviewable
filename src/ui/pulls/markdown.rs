@@ -1,4 +1,5 @@
 //! Render worker-parsed Markdown. Overview and file previews share the image pipeline.
+pub(super) mod edits;
 mod flowchart;
 mod layout;
 pub(super) use layout::Layout;
@@ -18,7 +19,7 @@ type Clicked = Option<Arc<crate::exploration::LineLink>>;
 
 #[derive(Default)]
 pub(super) struct Markdown {
-    document: Document,
+    pub(super) document: Document,
     pub(super) offsets: Vec<std::ops::Range<usize>>,
     pub(super) source: String,
     pub(super) sources: Vec<Source>,
@@ -277,8 +278,10 @@ impl Document {
         answer: Option<(&mut Rows, Reflow)>,
         clicked: &mut Clicked,
     ) {
-        let (preview, blocks) = preview.map(|(s,l,b)| (Some((s,l)),b)).unwrap_or((None,0..self.0.len()));
-let (selection, mut layout) = preview.unzip();
+        let (preview, blocks) = preview
+            .map(|(s, l, b)| (Some((s, l)), b))
+            .unwrap_or((None, 0..self.0.len()));
+        let (selection, mut layout) = preview.unzip();
         let mut draw = |ui: &mut Ui, index: usize, block: &Block| match block {
             Block::Plain(source) => {
                 ui.weak("Large table shown as plain text.");
@@ -460,9 +463,9 @@ fn copy_link(ui: &mut Ui, link: &str) {
 
 fn run(ui: &mut Ui, spans: &[Span], align: egui::Align, clicked: &mut Clicked) {
     let mut job = egui::text::LayoutJob::default();
-    let mut append = |span: RichText| {
+    let append = |job: &mut egui::text::LayoutJob, span: RichText| {
         span.append_to(
-            &mut job,
+            job,
             ui.style(),
             egui::FontSelection::Default,
             egui::Align::Center,
@@ -511,12 +514,17 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align, clicked: &mut Clicked) {
                 if let Some((icon, font)) =
                     crate::ui::kit::phosphor_icon(if done { "check" } else { "square" })
                 {
-                    append(RichText::new(icon.to_string()).font(font));
+                    append(&mut job, RichText::new(icon.to_string()).font(font));
                     text = RichText::new(" ");
                 }
             }
         }
-        append(text);
+        let offset = job.text.len();
+        let start = job.sections.len();
+        append(&mut job, text);
+        if let Some(edits) = &span.edits {
+            edits::highlight(ui, &mut job, start, offset, edits.kind, &edits.bytes);
+        }
     }
     for section in &mut job.sections {
         section.format.line_height = Some(section.format.font_id.size * 1.45);
