@@ -515,6 +515,7 @@ mod tests {
     fn chat_report_is_chronological_and_excludes_other_chats_raw_and_private_data() {
         let mut console = Console::default();
         let target = Target {
+            protocol: provider::Protocol::Bedrock,
             name: "private-alias".into(),
             model: "private-model".into(),
             root: "https://private-host/v1".into(),
@@ -532,6 +533,7 @@ mod tests {
 
         let report = console.report(Scope::Chat(0));
         assert!(report.find("#1 ").unwrap() < report.find("#4 ").unwrap());
+        assert!(report.contains("Bedrock"));
         assert!(report.contains("Connection failed."));
         assert!(report.contains("First text"));
         assert!(report.contains("Pending"));
