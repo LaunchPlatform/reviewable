@@ -23,6 +23,10 @@ pub(super) fn repeated_answer(text: &str) -> Option<String> {
     } else {
         text.split_at(text.rfind("\n{")?)
     };
+    // Serde also accepts a positional array for a struct. Keep array examples intact.
+    if !json.trim_start().starts_with('{') {
+        return None;
+    }
     let Call { quote, note } = serde_json::from_str(json).ok()?;
     let rest = labels
         .strip_prefix(&quote)?
@@ -454,6 +458,7 @@ mod tests {
             );
         }
         for suffix in [
+            "```json\n[\"東京\",\"Calls `x()`.\"]\n```".to_owned(),
             format!("```reviewable\n{data}\n```"),
             format!("{data}\nMore details."),
             format!("{data}\n{data}"),
