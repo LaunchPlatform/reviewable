@@ -54,7 +54,13 @@ impl Console {
         self.traces.push(Trace {
             id,
             serial: self.serial,
-            model: target.model.clone(),
+            // Roots are validated by the registry. Keep the origin, never a gateway path.
+            model: format!(
+                "{} · {} · {}",
+                target.name,
+                target.model,
+                target.root.split('/').take(3).collect::<Vec<_>>().join("/")
+            ),
             protocol: target.protocol,
             stream: target.stream,
             start: Instant::now(),
@@ -210,7 +216,7 @@ impl Console {
                             "0 ms  Started request"
                         });
                         if let Some(first) = t.first {
-                            ui.monospace(format!("{} ms  First text", first.as_millis()));
+                            ui.monospace(format!("{} ms  First text observed", first.as_millis()));
                         }
                         if let Some(d) = t.duration {
                             ui.monospace(format!("{} ms  {:?}", d.as_millis(), t.status));
@@ -363,6 +369,9 @@ mod tests {
             s.poll_live();
         }
         let t = &s.console.traces[0];
+        assert!(
+            t.model.contains("Local") && t.model.contains("127.0.0.1:") && !t.model.contains("/v1")
+        );
         assert_eq!(t.answer, "received");
         assert_eq!(t.body.get().unwrap(), &server.join().unwrap());
         assert!(s.book.sessions.chats.is_empty());
