@@ -630,6 +630,21 @@ fn inspect_span_ident(
     })
 }
 
+fn selection_menu(ui: &mut egui::Ui, code: &mut crate::ui::CodeState) {
+    let can_copy = selection_nonempty(code.selection);
+    if ui
+        .add_enabled(can_copy, egui::Button::new("Copy"))
+        .clicked()
+    {
+        code.copy_menu = true;
+        ui.close();
+    }
+    if can_copy && ui.button("Quote in chat").clicked() {
+        code.quote_menu = code.selection;
+        ui.close();
+    }
+}
+
 fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
     let show_menu = selection_nonempty(env.code.selection)
         || env.code.menu_ident.is_some()
@@ -639,14 +654,7 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
         return;
     }
     response.context_menu(|ui| {
-        let can_copy = selection_nonempty(env.code.selection);
-        if ui
-            .add_enabled(can_copy, egui::Button::new("Copy"))
-            .clicked()
-        {
-            env.code.copy_menu = true;
-            ui.close();
-        }
+        selection_menu(ui, env.code);
         let mut showed_colors = false;
         if let Some(ident) = env.code.menu_ident.clone()
             && ident.view_key == env.code.view_key

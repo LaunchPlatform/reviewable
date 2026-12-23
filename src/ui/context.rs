@@ -173,6 +173,8 @@ struct Message {
     retry_notice: Option<&'static str>,
     model: usize,
     status: Status,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    thinking: String,
     answer: String,
     #[serde(skip)]
     rendered: Option<Arc<Markdown>>,
@@ -268,12 +270,10 @@ impl Book {
             repo: None,
             error: String::new(),
             retry_notice: None,
-            label: self.models.find(model).map_or_else(
-                || self.models.label(model).to_owned(),
-                models::Target::description,
-            ),
+            label: self.models.label(model).to_owned(),
             model,
             status: Status::Pending,
+            thinking: String::new(),
             answer: String::new(),
             rendered: None,
         });
@@ -282,6 +282,20 @@ impl Book {
         }
         id
     }
+}
+
+// Only consume leading blocks. A later tag may be part of a code sample.
+fn split_thinking(mut answer: &str) -> (String, &str) {
+    let mut thinking = String::new();
+    while let Some(rest) = answer.trim_start().strip_prefix("<think>") {
+        let (details, body) = rest.split_once("</think>").unwrap_or((rest, ""));
+        if !thinking.is_empty() {
+            thinking.push_str("\n\n");
+        }
+        thinking.push_str(details.trim());
+        answer = body.trim_start_matches(['\r', '\n']);
+    }
+    (thinking, answer)
 }
 
 fn render(text: &str, cancel: &AtomicBool) -> Arc<Markdown> {
@@ -338,6 +352,7 @@ struct State {
     entry: Option<(u64, motion::Entry)>,
     highlight: Option<(u64, f64)>,
     focus: Option<u64>,
+    focus_chat: Option<usize>,
     open: bool,
     jump: Option<Location>,
     source_flash: Option<(Document, SourceFlash)>,
@@ -486,6 +501,37 @@ pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
 #[cfg(feature = "storybook")]
 pub(super) use surface::{actions, model_actions};
 pub(super) use surface::{ask, blocks, header, inline, whole};
+fn quoted(text: &str) -> String {
+    format!("> {}", text.replace('\n', "\n> "))
+}
+
+pub(super) fn quote(ctx: &Context, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    with(ctx, |s| {
+        let sessions = &mut s.book.sessions;
+        let i = if let Some(i) = sessions.active {
+            sessions.select(Tab::Chat(i));
+            i
+        } else {
+            let i = sessions.create();
+            sessions.chats[i].input.model = s.book.models.default;
+            i
+        };
+        let draft = &mut sessions.chats[i].input.draft;
+        if !draft.is_empty() && !draft.ends_with('\n') {
+            draft.push('\n');
+        }
+        draft.push_str(&quoted(text));
+        draft.push_str("\n\n");
+        s.focus_chat = Some(i);
+        s.open = true;
+        s.dirty = true;
+    });
+    ctx.request_repaint();
+}
+
 pub(super) fn take_settings(ctx: &Context) -> Option<super::command_panel::TabPlacement> {
     ctx.data_mut(|d| d.remove_temp(egui::Id::unique("manage-ai")).flatten())
 }

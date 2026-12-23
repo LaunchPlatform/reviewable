@@ -49,7 +49,16 @@ fn load(path: &std::path::Path) -> io::Result<Book> {
         for m in &mut c.messages {
             match m.status {
                 Status::Pending => m.status = Status::Cancelled,
-                Status::Complete => m.rendered = Some(render(&m.answer, &cancel)),
+                Status::Complete => {
+                    if m.thinking.is_empty() {
+                        let (thinking, answer) = super::split_thinking(&m.answer);
+                        if answer.len() != m.answer.len() {
+                            m.thinking = thinking;
+                            m.answer = answer.to_owned();
+                        }
+                    }
+                    m.rendered = Some(render(&m.answer, &cancel));
+                }
                 _ => {}
             }
         }
@@ -198,6 +207,30 @@ impl History {
 mod tests {
     use super::{Book, Context, History, load, with, write};
     use crate::ui::context::{Input, Status};
+    #[test]
+    fn legacy_thinking_stays_separate_after_saving_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chats.json");
+        let mut book = Book::default();
+        let id = book.submit(
+            None,
+            Input {
+                draft: "why?".into(),
+                model: 1,
+            },
+        );
+        let message = book.message(id).unwrap();
+        message.status = Status::Complete;
+        message.answer = "<think>details</think>\nAnswer".into();
+        for _ in 0..2 {
+            write(&path, &book).unwrap();
+            book = load(&path).unwrap();
+            let message = book.message(id).unwrap();
+            assert_eq!(message.thinking, "details");
+            assert_eq!(message.answer, "Answer");
+        }
+    }
+
     #[test]
     fn a_second_window_cannot_overwrite_the_first_windows_chats() {
         let dir = tempfile::tempdir().unwrap();

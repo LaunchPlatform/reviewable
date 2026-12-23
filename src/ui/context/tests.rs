@@ -982,7 +982,7 @@ fn annotation_server(
             json["messages"][1]["content"]
                 .as_str()
                 .unwrap()
-                .contains("Selected text\ntake()\n")
+                .contains("Selected text\n> take()\n")
         );
         assert!(
             json["messages"][1]["content"]
@@ -1047,6 +1047,20 @@ fn ask_selection(
     wait_for_annotation(&ctx, id);
     worker.join().unwrap();
     (ctx, id)
+}
+
+#[test]
+fn thinking_is_separate_from_the_explanation() {
+    let (root, worker) = annotation_server(
+        "<think>first</think>\n<think>second</think>\nAnswer with a literal <think> tag",
+        "?",
+    );
+    let (ctx, id) = ask_selection(root, worker, "?");
+    super::with(&ctx, |s| {
+        let m = s.book.message(id).unwrap();
+        assert_eq!(m.thinking, "first\n\nsecond");
+        assert_eq!(m.answer, "Answer with a literal <think> tag");
+    });
 }
 
 #[test]
@@ -1828,4 +1842,125 @@ fn a_failed_navigation_cannot_highlight_a_later_visit() {
     let mut code = crate::ui::CodeState::default();
     super::blocks(&ctx, "cache.rs", &mut code);
     assert!(code.source_flash.is_none());
+}
+#[test]
+fn mouse_quote_preserves_draft_and_reversed_unicode_selection() {
+    use crate::ui::{Center, CodeSelection, DiffMode, DiffOrigin, TextLoc};
+    let ctx = egui::Context::default();
+    super::with(&ctx, |s| {
+        let i = s.book.sessions.create();
+        s.book.sessions.chats[i].input = question(1);
+        s.book.sessions.select(Tab::Paths);
+    });
+    let center = Center::diff(
+        "test.rs".into(),
+        crate::diff::parse_unified("@@ -1,2 +1,2 @@\n-old 東京\n-abc\n+new\n+xyz\n"),
+        DiffOrigin::Gitoxide,
+    );
+    let mut code = crate::ui::CodeState {
+        quote_menu: Some(CodeSelection {
+            anchor: TextLoc { row: 1, col: 1 },
+            head: TextLoc { row: 0, col: 4 },
+            side: 0,
+            dragging: false,
+        }),
+        ..Default::default()
+    };
+    code.quote_selection(&ctx, &center, DiffMode::Split);
+    super::with(&ctx, |s| {
+        assert_eq!(s.book.sessions.selected, Tab::Chat(0));
+        let chat = &s.book.sessions.chats[0];
+        assert_eq!(chat.input.draft, "why?\n> 東京\n> a\n\n");
+        assert_eq!(chat.input.model, 1);
+        assert!(chat.messages.is_empty());
+    });
+}
+
+#[test]
+fn typing_after_quoting_appends_below_the_new_quote() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let paint = |events| {
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                super::header(ui, super::panel::PanelExpansion::Normal, None, &mut vec![]);
+            },
+        )
+        .drop_without_applying_deltas();
+    };
+    super::quote(&ctx, "first");
+    paint(vec![]);
+    paint(vec![egui::Event::Text("why?".into())]);
+    super::quote(&ctx, "東京");
+    paint(vec![]);
+    paint(vec![egui::Event::Text("explain".into())]);
+    super::with(&ctx, |s| {
+        assert_eq!(
+            s.book.sessions.chats[0].input.draft,
+            "> first\n\nwhy?\n> 東京\n\nexplain"
+        );
+    });
+}
+
+#[test]
+fn inline_links_show_each_turns_display_name_only() {
+    use crate::ui::review;
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let key = super::with(&ctx, |s| {
+        s.document = Some(document());
+        s.whole();
+        let key = s.focus.take().unwrap();
+        s.book.notes[0].editing = false;
+        s.book.models.insert(
+            super::models::Target {
+                name: "Ollama".into(),
+                model: "qwen2.5:0.5b".into(),
+                root: "http://127.0.0.1:11434/v1".into(),
+                ..Default::default()
+            },
+            None,
+        );
+        let model = s.book.models.items[0].id;
+        s.book.submit(Some(key), question(model));
+        let id = s.book.submit(Some(key), question(model));
+        s.book.message(id).unwrap().label =
+            "Local · Work · qwen2.5:0.5b · http://127.0.0.1:11434/v1 · Original file".into();
+        key
+    });
+    let state = review::ReviewUi {
+        threads: &mut review::Threads::default(),
+        mapped: None,
+        avatar: &|_| None,
+        comments: &[],
+        draft: &mut None,
+        edit_id: &mut None,
+        draft_scroll: &mut false,
+        draft_focus: &mut false,
+    };
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        super::inline(ui, key, &state);
+    });
+    out.textures_delta.clear();
+    let labels = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        labels.contains(&"Ollama") && labels.contains(&"Local · Work"),
+        "{labels:?}"
+    );
+    assert!(
+        !labels
+            .iter()
+            .any(|s| s.contains("11434") || s.contains("qwen") || s.contains("Open chat"))
+    );
 }

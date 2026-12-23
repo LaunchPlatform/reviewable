@@ -1496,6 +1496,7 @@ struct CodeState {
     frame: CodeFrameFlags,
     /// Set by the right-click Copy item. Handled after the menu closes.
     copy_menu: bool,
+    quote_menu: Option<CodeSelection>,
     menu_ident: Option<MenuIdent>,
     menu_pick: Option<MenuPick>,
     review_heights: std::collections::HashMap<u64, f32>,

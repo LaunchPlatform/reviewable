@@ -186,6 +186,12 @@ impl Transcript {
     }
 }
 
+pub(in crate::ui) fn thinking(ui: &mut Ui, details: &str) {
+    ui.collapsing("Thinking", |ui| {
+        ui.label(details);
+    });
+}
+
 pub(in crate::ui) fn pending_reply(ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.spinner();

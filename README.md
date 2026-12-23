@@ -43,7 +43,7 @@ Press **L** on a hunk to enter lines. The rounded hunk outline becomes a horizon
 
 Press **Tab** or **Shift+Tab** to switch between lines and free-form navigation. In free-form mode the block marks one character. **H/L** move left and right, **J/K** move between source lines and remember the column, **W/B** move by word, and **0/$** jump to the first or last character. **V** toggles a selection that includes both endpoints. **Esc** clears it, then returns to lines. Switching to lines with **Tab** expands a partial selection to whole lines.
 
-Press **C** to comment or **A** to ask AI at the cursor or on a selection. Ask AI includes the selected text and surrounding lines. GitHub attaches comments to the enclosing lines. After submission the cursor stays at the moving end in the same mode. You can keep navigating and composing while a comment sends.
+Press **C** to comment or **A** to ask AI at the cursor or on a selection. Ask AI quotes the selected characters and includes surrounding lines. GitHub attaches comments to the enclosing lines. After submission the cursor stays at the moving end in the same mode. You can keep navigating and composing while a comment sends.
 
 Zen navigation keys hide the symbol toolbar while the mouse stays still. Move the pointer or click to use it again.
 
@@ -60,6 +60,8 @@ Under **Settings → Pull requests**, you can check the cleanup box by default a
 ## Context and local chat
 
 Use **Call paths** and **References** to revisit inspections. The blue underline follows the visible tab. A green dot marks the conversation that receives inline questions. Select **+** to start another chat, or use **History** to reopen a conversation with its draft.
+
+To quote code in a chat draft, drag to select text, right-click and choose **Quote in chat**. Type your question below the quote. If the model includes a separate thinking block in its answer, expand **Thinking** to read it.
 
 Use **Ask AI** in the toolbar for a whole file. For a line or range, click or drag the line numbers and choose **Ask AI**. In Unified, open a deletion marker and right-click the deleted text to ask about the original lines. Choose a configured model and press **Send** or Ctrl/Cmd+Enter to send immediately. The default is offline simulation. Choose **Project → AI models…**, open **Manage AI models** in the picker, or search for **AI models** in the command panel. Add a preset or enter a Chat Completions API root, for example `http://127.0.0.1:11434/v1` for Ollama. Enter an installed model ID or use **Test connection and list models**. Hosted presets link to provider key pages. Choose session-only storage if the OS keyring is unavailable. Duplicate a saved model to reuse its connection.
 

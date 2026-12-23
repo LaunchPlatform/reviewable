@@ -1023,6 +1023,7 @@ impl PatchState {
     }
 
     fn finish(&mut self, ui: &mut egui::Ui, center: &Center, mode: DiffMode) {
+        self.code.quote_selection(ui.ctx(), center, mode);
         if (std::mem::take(&mut self.code.copy_menu)
             || !ui.ctx().egui_wants_keyboard_input()
                 && ui.input(|i| i.events.contains(&egui::Event::Copy)))
