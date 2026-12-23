@@ -665,8 +665,10 @@ mod tests {
 
     #[test]
     fn exact_status_tag_distinguishes_widget_from_pages() {
-        let mut browser = super::Browser::default();
-        browser.query = "#STATUS components".into();
+        let mut browser = super::Browser {
+            query: "#STATUS components".into(),
+            ..Default::default()
+        };
         browser.filter();
         let names: Vec<_> = browser
             .visible
