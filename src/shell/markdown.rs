@@ -39,11 +39,17 @@ pub(crate) struct Cell {
     pub(crate) quote: Option<Quote>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Link {
+    Web(Arc<str>),
+    Citation(Arc<crate::exploration::LineLink>),
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) struct Span {
     pub(crate) text: String,
     pub(crate) style: Style,
-    pub(crate) link: Option<Arc<str>>,
+    pub(crate) link: Option<Link>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -89,7 +95,7 @@ impl Cell {
         }
     }
 
-    fn push(&mut self, text: impl Into<String>, style: Style, link: Option<Arc<str>>) {
+    fn push(&mut self, text: impl Into<String>, style: Style, link: Option<Link>) {
         self.spans.push(Span {
             text: text.into(),
             style,
@@ -155,15 +161,25 @@ impl Markdown {
         Self::with_images(source, |_| None, cancel, budget)
     }
 
+    pub(crate) fn with_images(
+        source: &str,
+        image: impl FnMut(&str) -> Option<usize>,
+        cancel: &AtomicBool,
+        budget: &mut DiagramBudget,
+    ) -> Self {
+        Self::with_citations(source, image, cancel, budget, |_| None)
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "Keep paired Markdown start and end events together"
     )]
-    pub(crate) fn with_images(
+    pub(crate) fn with_citations(
         source: &str,
         mut image: impl FnMut(&str) -> Option<usize>,
         cancel: &AtomicBool,
         budget: &mut DiagramBudget,
+        mut cite: impl FnMut(&str) -> Option<Arc<crate::exploration::LineLink>>,
     ) -> Self {
         let (mut blocks, mut lists, mut row) = (Vec::new(), Vec::new(), Vec::new());
         let mut cells = 0;
@@ -172,7 +188,7 @@ impl Markdown {
         let mut mermaid = false;
         let mut charts = mermaid::Charts::new(budget);
         let (mut strong, mut emphasis, mut strike, mut heading) = (false, false, false, None);
-        let mut destination: Option<Arc<str>> = None;
+        let mut destination: Option<Link> = None;
         let mut quotes = Vec::new();
         let mut html = String::new();
         let mut alt: Option<(usize, String)> = None;
@@ -279,7 +295,8 @@ impl Markdown {
                     }
                 }
                 Event::Start(Tag::Link { dest_url, .. }) => {
-                    destination = inline::link(&dest_url);
+                    destination =
+                        inline::link(&dest_url).or_else(|| cite(&dest_url).map(Link::Citation));
                 }
                 Event::End(TagEnd::Link) => destination = None,
                 Event::Start(Tag::Image { dest_url, .. }) => {
