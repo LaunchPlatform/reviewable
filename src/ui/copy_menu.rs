@@ -8,6 +8,7 @@ struct Selection {
     anchor: Option<Id>,
     end: Option<Id>,
     nested: Option<egui::Pos2>,
+    secondary_press: Option<egui::Event>,
     restore: Option<Highlight>,
     text: Option<Arc<str>>,
 }
@@ -24,6 +25,52 @@ fn menu_id() -> Id {
 impl egui::Plugin for Selection {
     fn debug_name(&self) -> &'static str {
         "Selected text"
+    }
+
+    // egui treats *any* held pointer button as a label drag, even on
+    // the repaint after restoring a selection. Deliver a context click
+    // as a single press/release pair so no pass can drag the endpoint.
+    fn input_hook(&mut self, ctx: &Context, input: &mut egui::RawInput) {
+        use egui::{Event, PointerButton};
+        if self.text.is_none() || input.events.is_empty() {
+            return;
+        }
+        let mut index = 0;
+        while index < input.events.len() {
+            match input.events[index] {
+                Event::PointerButton {
+                    button: PointerButton::Secondary,
+                    pressed: true,
+                    pos,
+                    ..
+                } if self.contains(ctx, pos) => {
+                    self.secondary_press = Some(input.events.remove(index));
+                    continue;
+                }
+                Event::PointerButton {
+                    button: PointerButton::Secondary,
+                    pressed: false,
+                    ..
+                } => {
+                    if let Some(press) = self.secondary_press.take() {
+                        input.events.insert(index, press);
+                        index += 1;
+                    }
+                }
+                Event::PointerMoved(pos) => {
+                    if let Some(Event::PointerButton { pos: origin, .. }) = self.secondary_press
+                        && pos.distance(origin) > ctx.options(|o| o.input_options.max_click_dist)
+                    {
+                        self.secondary_press = None;
+                    }
+                }
+                Event::PointerGone | Event::WindowFocused(false) | Event::PointerButton { .. } => {
+                    self.secondary_press = None
+                }
+                _ => {}
+            }
+            index += 1;
+        }
     }
 
     // egui places a caret on any button press. Save just the selection
@@ -102,6 +149,29 @@ impl egui::Plugin for Selection {
 }
 
 impl Selection {
+    fn contains(&self, ctx: &Context, pos: egui::Pos2) -> bool {
+        let Some(anchor) = self.anchor.and_then(|id| ctx.read_response(id)) else {
+            return false;
+        };
+        if ctx.layer_id_at(pos) != Some(anchor.layer_id) {
+            return false;
+        }
+        if anchor.interact_rect.contains(pos) {
+            return true;
+        }
+        // A middle label can be wider than both endpoints.
+        self.end.is_some()
+            && ctx
+                .interaction_snapshot(|i| i.contains_pointer.clone())
+                .into_iter()
+                .any(|id| {
+                    self.owns(ctx, id)
+                        && ctx
+                            .read_response(id)
+                            .is_some_and(|r| r.interact_rect.contains(pos))
+                })
+    }
+
     fn track_labels(&mut self, ctx: &Context) {
         if let Some(id) = ctx.drag_stopped_id() {
             self.anchor = Some(id);
@@ -288,6 +358,7 @@ mod tests {
                 },
                 |ui| {
                     ui.label("First résumé here");
+                    ui.label("codex/text-copy-menu");
                     ui.text_edit_singleline(&mut draft);
                     ui.label("First");
                     ui.label("A wider middle label");
@@ -547,5 +618,46 @@ mod tests {
         frame(vec![]);
         click(&mut frame, pos, PointerButton::Secondary);
         assert!(text_rect(&frame(vec![]), "Copy").is_none());
+    }
+
+    #[test]
+    fn secondary_press_preserves_the_entire_double_clicked_word() {
+        let ctx = Context::default();
+        let mut frame = fixture(&ctx);
+        let branch = "codex/text-copy-menu";
+        let line = text_rect(&frame(vec![]), branch).expect("branch");
+        let pos = line.left_center() + egui::vec2(14., 0.);
+        let highlight = |out: &FullOutput| {
+            let color = ctx.global_style().visuals.selection.bg_fill;
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == branch => Some(
+                        t.galley.rows[0]
+                            .visuals
+                            .mesh
+                            .vertices
+                            .iter()
+                            .filter(|v| v.color == color)
+                            .map(|v| v.pos)
+                            .collect::<Vec<_>>(),
+                    ),
+                    _ => None,
+                })
+                .expect("branch text")
+        };
+        for _ in 0..2 {
+            click(&mut frame, pos, PointerButton::Primary);
+        }
+        let before = highlight(&frame(vec![]));
+        assert!(!before.is_empty());
+        let press = frame(vec![button(pos, PointerButton::Secondary, Press)]);
+        let held = frame(vec![Event::PointerMoved(pos)]);
+        let release = frame(vec![button(pos, PointerButton::Secondary, Release)]);
+        let opened = frame(vec![]);
+        for out in [&press, &held, &release, &opened] {
+            assert_eq!(highlight(out), before);
+        }
+        copy(&mut frame, &opened, "codex");
     }
 }
