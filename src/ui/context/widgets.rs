@@ -326,7 +326,15 @@ pub(in crate::ui) fn title(ui: &mut Ui, props: &Title<'_>) {
         detail.push('\n');
         detail.push_str(props.notice);
     }
-    if measure(filename) + stats.size().x + gap > available && suffix.sections.len() > 1 {
+    let previous = props
+        .change
+        .filter(|file| file.status.starts_with('R'))
+        .and_then(|file| file.old_path.as_deref());
+    let preferred = previous.map_or_else(
+        || measure(filename),
+        |old| measure(old) + measure(crate::ui::sidebar::RENAME_ARROW) + measure(path),
+    );
+    if preferred + stats.size().x + gap > available && suffix.sections.len() > 1 {
         suffix.sections.truncate(1);
         suffix
             .text
@@ -339,11 +347,7 @@ pub(in crate::ui) fn title(ui: &mut Ui, props: &Title<'_>) {
     } else {
         available
     };
-    let rename = props
-        .change
-        .filter(|file| file.status.starts_with('R'))
-        .and_then(|file| file.old_path.as_deref())
-        .map(|old| crate::ui::sidebar::rename_title(old, path, room, measure));
+    let rename = previous.map(|old| crate::ui::sidebar::rename_title(old, path, room, measure));
     let name = if let Some(title) = rename.as_deref() {
         title
     } else if measure(path) <= room {

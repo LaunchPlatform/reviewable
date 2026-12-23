@@ -467,7 +467,7 @@ fn show_file_row(
 }
 
 const SHORTHAND_ICON_NAME: &str = "dots-three";
-const RENAME_ARROW: &str = " -> ";
+pub(super) const RENAME_ARROW: &str = " -> ";
 
 struct ChangeRowMetrics {
     text_font: egui::FontId,
@@ -750,6 +750,24 @@ pub(super) fn rename_title(
     budget: f32,
     measure: impl Fn(&str) -> f32,
 ) -> String {
+    // A move can otherwise shorten to two identical basenames.
+    let (from, before) = old.rsplit_once('/').unwrap_or((".", old));
+    let (to, after) = new.rsplit_once('/').unwrap_or((".", new));
+    if before == after && measure(old) + measure(RENAME_ARROW) + measure(new) > budget {
+        let parents = from.rsplit('/').zip(to.rsplit('/'));
+        for (left, right) in std::iter::once((from, to)).chain(parents) {
+            let compact = format!("{{{left}{RENAME_ARROW}{right}}}/{after}");
+            if left != right && measure(&compact) <= budget {
+                return compact;
+            }
+        }
+        let abbreviated = format!("…{RENAME_ARROW}{after}");
+        return if measure(&abbreviated) <= budget {
+            abbreviated
+        } else {
+            after.to_owned()
+        };
+    }
     let mut metrics = Measure {
         icon_width: measure("…"),
         text: measure,

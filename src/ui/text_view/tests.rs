@@ -4542,7 +4542,7 @@ fn viewer_title_switches_counts_and_non_text_markers_with_the_file() {
         "Mbinary",
     ]) {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            ui.set_width(560.);
+            ui.set_width(760.);
             let props = crate::ui::context::widgets::Title {
                 path: &file.path,
                 change: Some(file),
@@ -4551,7 +4551,7 @@ fn viewer_title_switches_counts_and_non_text_markers_with_the_file() {
             crate::ui::context::widgets::toolbar(ui, &props, Some(&mut super::DiffMode::Unified));
         });
         output.textures_delta.clear();
-        assert!(output.shapes.iter().any(|item|matches!(&item.shape,egui::Shape::Text(text) if text.galley.text()==expected && text.galley.rect.translate(text.pos.to_vec2()).right()<=560.)),"missing or clipped {expected}");
+        assert!(output.shapes.iter().any(|item|matches!(&item.shape,egui::Shape::Text(text) if text.galley.text()==expected && text.galley.rect.translate(text.pos.to_vec2()).right()<=760.)),"missing or clipped {expected}");
     }
 }
 
@@ -4648,24 +4648,39 @@ fn renamed_diff_title_shows_both_paths_even_when_the_filename_is_unchanged() {
     use crate::ui::context::widgets;
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
-    let mut file = crate::ui::fixtures::changes().remove(3);
-    file.path = "reviewable-ai/src/bedrock.rs".into();
-    file.old_path = Some("src/bedrock.rs".into());
-    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-        ui.set_width(960.);
-        widgets::toolbar(
-            ui,
-            &widgets::Title {
-                path: &file.path,
-                change: Some(&file),
-                notice: "",
-            },
-            Some(&mut super::DiffMode::Unified),
+    let file = crate::git::ChangedFile {
+        path: "reviewable-ai/src/bedrock.rs".into(),
+        old_path: Some("src/ui/context/bedrock.rs".into()),
+        status: "R100".into(),
+        hunk_count: 0,
+        stat: crate::git::FileStat::Renamed,
+    };
+    for (width, expected) in [
+        (
+            960.,
+            "src/ui/context/bedrock.rs -> reviewable-ai/src/bedrock.rs",
+        ),
+        (270., "{context -> src}/bedrock.rs"),
+    ] {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(width);
+            ui.horizontal(|ui| {
+                widgets::title(
+                    ui,
+                    &widgets::Title {
+                        path: &file.path,
+                        change: Some(&file),
+                        notice: "",
+                    },
+                );
+            });
+        });
+        output.textures_delta.clear();
+        assert!(
+            output.shapes.iter().any(|item| matches!(&item.shape,
+                egui::Shape::Text(t) if t.galley.text() == expected && !t.galley.elided
+            )),
+            "missing visible move {expected} at width {width}"
         );
-    });
-    output.textures_delta.clear();
-    assert!(output.shapes.iter().any(|item| matches!(&item.shape,
-        egui::Shape::Text(t) if t.galley.text() == "src/bedrock.rs -> reviewable-ai/src/bedrock.rs"
-            && !t.galley.elided
-    )), "expected the complete move in the visible title");
+    }
 }
