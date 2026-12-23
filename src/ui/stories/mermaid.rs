@@ -13,11 +13,11 @@ macro_rules! example {
             group: $group,
             name: $name,
             make: || {
-                Box::new(Fixture::Start(include_str!(concat!(
+                Box::new(Fixture::Start(Input::Mermaid(include_str!(concat!(
                     "../../../docs/",
                     $file,
                     ".mmd"
-                ))))
+                )))))
             },
         }
     };
@@ -27,6 +27,13 @@ pub(super) fn sequences() -> Vec<Story> {
     const GROUP: &str = "Mermaid sequences";
     vec![
         example!(GROUP, "Sign in", "sequences/login"),
+        Story {
+            folder: "Components/Markdown",
+            tags: &["diagrams", "markdown"],
+            group: GROUP,
+            name: "Agent sequence reply",
+            make: || Box::new(Fixture::Start(Input::AgentReply)),
+        },
         example!(GROUP, "Cache hit or miss", "sequences/cache"),
         example!(GROUP, "Replicate a review", "sequences/replication"),
         example!(
@@ -80,8 +87,14 @@ pub(super) fn diagrams() -> Vec<Story> {
 
 // Each selection owns one cancellable job. Switching stories drops the receiver
 // and its cancellation token, so a previous result can't enter the next view.
+#[derive(Clone, Copy)]
+enum Input {
+    Mermaid(&'static str),
+    AgentReply,
+}
+
 enum Fixture {
-    Start(&'static str),
+    Start(Input),
     Loading(Option<Worker<Markdown>>),
     Ready(Markdown),
     Failed,
@@ -89,8 +102,15 @@ enum Fixture {
 
 impl StoryState for Fixture {
     fn logic(&mut self, ctx: &egui::Context) {
-        if let Self::Start(source) = *self {
+        if let Self::Start(input) = *self {
             *self = match Worker::queued(Priority::Visible, ctx.clone(), move |cancel| {
+                let Input::Mermaid(source) = input else {
+                    return Markdown::agent_reply(
+                        "```\nseqDiagram\n    client[Client] --> server[Server]\n    request[request] --> make\n    make[make] --> story\n```",
+                        cancel,
+                        |_| None,
+                    );
+                };
                 Markdown::parse_cancelable(
                     &format!("```mermaid\n{source}```"),
                     cancel,

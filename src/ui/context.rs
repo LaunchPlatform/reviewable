@@ -10,10 +10,7 @@ pub(super) mod subscriptions;
 mod surface;
 pub(super) mod widgets;
 use super::worker::Worker;
-use crate::shell::{
-    ViewKind, ViewSnapshot,
-    markdown::{DiagramBudget, Markdown},
-};
+use crate::shell::{ViewKind, ViewSnapshot, markdown::Markdown};
 use egui::Context;
 pub use history::History;
 use reviewable_ai::{Backend, Simulation};
@@ -267,11 +264,7 @@ impl Book {
 }
 
 fn render(text: &str, cancel: &AtomicBool) -> Arc<Markdown> {
-    Arc::new(Markdown::parse_cancelable(
-        text,
-        cancel,
-        &mut DiagramBudget::default(),
-    ))
+    Arc::new(Markdown::agent_reply(text, cancel, |_| None))
 }
 type Reply = Option<(String, Arc<Markdown>)>;
 #[derive(Default)]

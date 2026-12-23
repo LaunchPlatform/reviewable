@@ -811,7 +811,7 @@ pub(super) fn render_answer(
     shared: Option<&str>,
     cancel: &AtomicBool,
 ) -> Arc<crate::shell::markdown::Markdown> {
-    use crate::shell::markdown::{DiagramBudget, Markdown};
+    use crate::shell::markdown::Markdown;
     use reviewable_ai::explore::Side;
     let (Some(location), Some(shared)) = (location, shared) else {
         return super::render(text, cancel);
@@ -845,16 +845,10 @@ pub(super) fn render_answer(
         (&endpoints.review, &doc.view.path, Side::Review)
     };
     let mut remaining = 64usize;
-    Arc::new(Markdown::with_citations(
-        text,
-        |_| None,
-        cancel,
-        &mut DiagramBudget::default(),
-        |url| {
-            remaining = remaining.checked_sub(1)?;
-            crate::exploration::LineLink::resolve(url, oid, path, side, lines.clone()).map(Arc::new)
-        },
-    ))
+    Arc::new(Markdown::agent_reply(text, cancel, |url| {
+        remaining = remaining.checked_sub(1)?;
+        crate::exploration::LineLink::resolve(url, oid, path, side, lines.clone()).map(Arc::new)
+    }))
 }
 
 fn scope(location: &Location) -> String {
