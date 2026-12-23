@@ -70,6 +70,55 @@ impl<I: Default, M> Sessions<I, M> {
     }
 }
 
+/// Keep measurements for the active, append-only chat outside persisted history.
+#[derive(Default)]
+pub(in crate::ui) struct Transcript {
+    chat: usize,
+    width: f32,
+    heights: Vec<f32>,
+    deferred: bool,
+}
+
+impl Transcript {
+    pub(in crate::ui) fn show<M>(
+        &mut self,
+        ui: &mut Ui,
+        chat: usize,
+        messages: &[M],
+        reveal: Option<u64>,
+        mut turn: impl FnMut(&mut Ui, usize, &M) -> egui::Response,
+    ) {
+        let width = ui.available_width();
+        let resizing = self.chat == chat
+            && reveal.is_none()
+            && ui.ctx().dragged_id().is_some()
+            && (self.deferred || (width - self.width).abs() > f32::EPSILON);
+        if !resizing {
+            self.chat = chat;
+            self.width = width;
+            if std::mem::take(&mut self.deferred) {
+                // ScrollArea applies its new bottom offset after measuring the content.
+                ui.ctx()
+                    .request_discard("settle chat scroll position after resize");
+            }
+        }
+        self.heights.resize(messages.len(), 0.);
+        for (index, (message, height)) in messages.iter().zip(&mut self.heights).enumerate() {
+            if resizing && *height > 0. {
+                let rect =
+                    egui::Rect::from_min_size(ui.next_widget_position(), vec2(width, *height));
+                if !ui.is_rect_visible(rect) {
+                    // Consume the same space and auto ID as push_id, without rewrapping the reply.
+                    ui.advance_cursor_after_rect(rect);
+                    self.deferred = true;
+                    continue;
+                }
+            }
+            *height = turn(ui, index, message).rect.height();
+        }
+    }
+}
+
 pub(in crate::ui) fn bubble(ui: &mut Ui, question: &str) {
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
         Frame::new()

@@ -8,7 +8,7 @@ use egui::{Align, Color32, Frame, Layout, RichText, ScrollArea, Ui, vec2};
 
 mod inspection;
 use crate::ui::context::motion::Motion;
-use crate::ui::context::widgets::{Chat, Sessions, Tab, bubble};
+use crate::ui::context::widgets::{Chat, Sessions, Tab, Transcript, bubble};
 
 pub(in crate::ui::stories) fn stories() -> Vec<Story> {
     let story = |name, make| Story {
@@ -27,6 +27,17 @@ pub(in crate::ui::stories) fn stories() -> Vec<Story> {
         story("Dismissed annotation", || {
             let mut preview = Preview::new(Tab::Chat(0));
             preview.inline.dismissed = true;
+            Box::new(preview)
+        }),
+        story("Long chat", || {
+            let mut preview = Preview::new(Tab::Chat(0));
+            for line in 1..=64 {
+                preview.sessions.submit(Message {
+                    question: format!("Would editing line {line} invalidate the cache?"),
+                    model: MODELS[0],
+                    inline: false,
+                });
+            }
             Box::new(preview)
         }),
         story("Expanded chat", || {
@@ -54,6 +65,7 @@ struct Message {
     inline: bool,
 }
 struct Preview {
+    transcript: Transcript,
     sessions: Sessions<Conversation, Message>,
     layout: Pane,
     inline: Conversation,
@@ -66,6 +78,7 @@ struct Preview {
 impl Preview {
     fn new(selected: Tab) -> Self {
         Self {
+            transcript: Transcript::default(),
             sessions: Sessions {
                 selected,
                 active: Some(0),
@@ -160,18 +173,24 @@ impl Preview {
                     if i >= 2 && chat.messages.is_empty() {
                         ui.weak("Ask here or use the inline reply.");
                     }
-                    for message in &chat.messages {
-                        bubble(ui, &message.question);
-                        ui.horizontal(|ui| {
-                            ui.strong(message.model);
-                            if message.inline
-                                && ui.link(RichText::new("cache.rs:43").underline()).clicked()
-                            {
-                                self.reveal_code = true;
-                            }
+                    self.transcript
+                        .show(ui, i, &chat.messages, None, |ui, index, message| {
+                            ui.push_id(index, |ui| {
+                                bubble(ui, &message.question);
+                                ui.horizontal(|ui| {
+                                    ui.strong(message.model);
+                                    if message.inline
+                                        && ui
+                                            .link(RichText::new("cache.rs:43").underline())
+                                            .clicked()
+                                    {
+                                        self.reveal_code = true;
+                                    }
+                                });
+                                ui.label(ANSWER);
+                            })
+                            .response
                         });
-                        ui.label(ANSWER);
-                    }
                 });
         });
         if self.reveal_code {

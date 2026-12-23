@@ -269,6 +269,7 @@ fn render(text: &str, cancel: &AtomicBool) -> Arc<Markdown> {
 type Reply = Option<(String, Arc<Markdown>)>;
 #[derive(Default)]
 struct State {
+    transcript: widgets::Transcript,
     book: Book,
     settings: models::Settings,
     live: live::Live,

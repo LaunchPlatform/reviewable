@@ -1411,3 +1411,67 @@ fn agent_diagram_oversized_explicit_fences_consume_attempts() {
         assert!(matches!(doc.0.last(),Some(Block::Line(cell)) if cell.code_block));
     }
 }
+
+#[test]
+fn resizing_chat_rewraps_visible_turns_and_settles_at_the_new_width() {
+    fn cached(fonts: &egui::epaint::FontsView<'_>) -> usize {
+        fonts.num_galleys_in_cache()
+    }
+    let ctx = egui::Context::default();
+    super::with(&ctx, |state| {
+        for i in 0..64 {
+            let id = state.book.submit(None, question(0));
+            let answer = format!(
+                "Answer {i}. A cache miss causes the file to be parsed again. The new syntax tree is then saved for later use."
+            );
+            let body = render(&answer, &AtomicBool::new(false));
+            state.complete(id, Some((answer, body)));
+        }
+    });
+    let frame = |width, dragging: bool| {
+        let mut layouts = 0;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 480.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                if dragging {
+                    ctx.set_dragged_id(ui.make_persistent_id("handle-context"));
+                } else {
+                    ctx.stop_dragging();
+                }
+                let before = ctx.fonts(cached);
+                super::header(
+                    ui,
+                    crate::ui::context::panel::PanelExpansion::Normal,
+                    None,
+                    &mut vec![],
+                );
+                layouts += ctx.fonts(cached) - before;
+            },
+        );
+        out.textures_delta.clear();
+        let last = out.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with("Answer 63.") => {
+                Some(t.galley.rows.len())
+            }
+            _ => None,
+        });
+        (layouts, last)
+    };
+    frame(360., false);
+    frame(360., false);
+    // The first passes measure the composer and apply the initial stick-to-bottom offset.
+    let (_, narrow) = frame(360., false);
+    let (layouts, wide) = frame(720., true);
+    assert!(layouts < 32, "laid out {layouts} strings during a drag");
+    assert!(wide.expect("latest reply") < narrow.expect("initial reply"));
+    let (settled, latest) = frame(720., false);
+    assert!(settled > 32, "offscreen turns must reflow on release");
+    assert_eq!(latest, wide, "release must keep the latest answer visible");
+    assert_eq!(frame(720., false).1, wide);
+}

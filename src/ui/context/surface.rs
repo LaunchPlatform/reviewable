@@ -312,7 +312,8 @@ impl State {
                 if chat.messages.is_empty() {
                     ui.weak("Ask a question or select code to attach it.");
                 }
-                for m in &chat.messages {
+                let transcript = &mut self.transcript;
+                transcript.show(ui, i, &chat.messages, self.reveal_chat, |ui, _, m| {
                     let r = ui
                         .push_id(m.id, |ui| {
                             widgets::bubble(ui, &m.question);
@@ -370,7 +371,8 @@ impl State {
                         r.scroll_to_me(Some(Align::Center));
                         self.reveal_chat = None;
                     }
-                }
+                    r
+                });
             });
         if let Some(event) = action {
             self.apply_turn(ui.ctx(), event);
