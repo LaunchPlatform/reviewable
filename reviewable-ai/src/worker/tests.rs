@@ -135,3 +135,32 @@ fn cancellation_preempts_partial_reads_and_late_events() {
     child.interrupt(&json!({"method":"turn/interrupt"}));
     assert!(child.child.id().is_none());
 }
+
+#[test]
+fn fatal_errors_reap_the_agent_before_returning() {
+    let cancel = AtomicBool::new(false);
+    for (script, expected) in [("echo invalid; sleep 30", INVALID), ("sleep 30", TIMEOUT)] {
+        let mut child = fake(script);
+        if expected == TIMEOUT {
+            child.deadline = Instant::now() + Duration::from_millis(100);
+        }
+        assert_eq!(child.receive(&cancel), Err(expected));
+        assert!(
+            child.child.id().is_none(),
+            "agent retained after {expected}"
+        );
+        assert_eq!(child.receive(&cancel), Err(expected));
+    }
+}
+
+#[test]
+fn malformed_rpc_envelopes_never_reach_adapters() {
+    for frame in [
+        r#"{"id":1,"error":null}"#,
+        r#"{"id":1,"error":{"code":1}}"#,
+        r#"{"method":"ready","params":"invalid"}"#,
+    ] {
+        let mut child = fake(&format!("echo '{frame}'"));
+        assert_eq!(child.receive(&AtomicBool::new(false)), Err(INVALID));
+    }
+}

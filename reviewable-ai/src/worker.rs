@@ -217,6 +217,11 @@ impl Process {
         let result = self.ready(cancel).and(result);
         if let Err(reason) = result {
             self.failure = Some(reason);
+            // Only cancellation leaves a final write available for the adapter's
+            // protocol interrupt. A failed transport must not keep a child alive.
+            if reason != CANCELLED {
+                self.stop();
+            }
         }
         result
     }
@@ -240,6 +245,9 @@ impl Process {
     }
 
     fn stop(&mut self) {
+        if self.child.id().is_none() {
+            return;
+        }
         // Signal before waiting so the group leader's PID cannot be recycled.
         #[cfg(unix)]
         if let Some(group) = self
@@ -337,6 +345,19 @@ fn validate(value: &Value) -> Result<()> {
     let id = value.get("id");
     if id
         .is_some_and(|id| !id.is_i64() && !id.is_u64() && id.as_str().is_none_or(|s| s.len() > 256))
+    {
+        return Err(INVALID);
+    }
+    if value
+        .get("error")
+        .is_some_and(|error| !error["code"].is_i64() || !error["message"].is_string())
+    {
+        return Err(INVALID);
+    }
+    // Some CLIs emit null for a method with no arguments.
+    if value
+        .get("params")
+        .is_some_and(|params| !params.is_null() && !params.is_object() && !params.is_array())
     {
         return Err(INVALID);
     }
