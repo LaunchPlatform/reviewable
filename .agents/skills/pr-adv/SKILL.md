@@ -11,22 +11,28 @@ description: >-
 ## 1. Publish the requested change
 
 Read the applicable AGENTS.md files. Identify the user's acceptance criteria
-and the intended base branch. Preserve unrelated work. Implement the request
-on a topic branch and run the relevant checks. Stage only the intended files
-and inspect `git diff --cached`. Commit, then inspect `git diff <base>...HEAD`
+and the intended base branch. Preserve unrelated work.
+
+First look for distinct features or logical changes that can be understood,
+tested and merged in any order. Prefer separate PRs targeting the same base
+over a stack for these independent changes. Apply the workflow below to each
+PR and link all of them in the briefing.
+
+Default to one PR per cohesive change. Size alone never justifies a split.
+If splitting would send reviewers back and forth to reconstruct the context,
+keep the change together. For a large single PR, include a short reading guide
+in the description.
+
+Consider GitHub's stacked PRs only when a large change is hard to review as a
+whole and breaks naturally into steps that depend on one another. Keep each
+step with its tests and explain its dependencies in the PR description. Ask
+the reviewer to check each step and the combined change. List stacked PRs in
+dependency order in the briefing.
+
+Implement each PR on its own topic branch and run the relevant checks.
+Stage only the intended files and inspect `git diff --cached`.
+Commit, then inspect `git diff <base>...HEAD`
 for the complete PR scope before pushing.
-
-Default to one PR. For a large diff that's hard to review as a whole, consider
-GitHub's stacked PRs only when the change has natural steps that reviewers can
-understand and verify in order. Size alone never justifies a split. If the
-change is self-contained and splitting it would send reviewers back and forth
-to reconstruct the context, keep it together. For a large single PR, add a
-short guide to the description explaining where to start and what to read next.
-
-If you use a stack, keep each step with its tests and explain its purpose and
-dependencies in its PR description. Apply the publication and verification
-steps to each PR. Give the reviewer the PRs in order and ask them to check
-both each step and the combined change. Link them in that order in the briefing.
 
 Open a draft PR with the change summary and actual check results. Reuse the
 matching PR if one exists, preserving its status unless the user requests a
