@@ -877,3 +877,28 @@ fn legacy_model_ids_cannot_send_or_consume_a_draft() {
         super::with(&ctx, |s| assert!(s.book.notes.is_empty()));
     }
 }
+
+#[test]
+fn reply_attribution_uses_the_saved_display_name_only() {
+    let mut book = Book::default();
+    book.models.insert(
+        super::models::Target {
+            name: "Ollama Qwen2.5".into(),
+            model: "qwen2.5:0.5b".into(),
+            root: "http://127.0.0.1:11434/v1".into(),
+            ..super::models::Target::default()
+        },
+        None,
+    );
+    let id = book.submit(None, question(book.models.default));
+    book.models.items.clear();
+    let message = book.message(id).unwrap();
+    message.label.push_str(" · Original file");
+    assert_eq!(super::surface::model(message), "Ollama Qwen2.5");
+    let mut saved = serde_json::to_value(&*message).unwrap();
+    saved.as_object_mut().unwrap().remove("display_name");
+    let mut legacy: super::Message = serde_json::from_value(saved).unwrap();
+    assert_eq!(super::surface::model(&legacy), "Ollama Qwen2.5");
+    legacy.label = "Team · Dev · model-id · https://example.invalid/v1 · profile".into();
+    assert_eq!(super::surface::model(&legacy), "Team · Dev");
+}

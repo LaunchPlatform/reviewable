@@ -654,7 +654,6 @@ impl Conversation {
             ui.colored_label(accent(ui), format!("You    {}", turn.question));
             ui.colored_label(green(ui), turn.model);
             ui.label(turn.answer);
-            crate::ui::context::accuracy_warning(ui);
         }
         Collapsed(self.mode != Mode::Editing).show_body(ui, |ui| {
             let (edit, send) = self.agent_input(ui, "Ask a follow-up about this code…");

@@ -138,6 +138,8 @@ struct Message {
     #[serde(default)]
     label: String,
     #[serde(default)]
+    display_name: String,
+    #[serde(default)]
     repo: Option<String>,
     #[serde(default)]
     error: String,
@@ -231,6 +233,7 @@ impl Book {
             error: String::new(),
             partial: String::new(),
             retry_notice: None,
+            display_name: self.models.label(model).to_owned(),
             label: self.models.find(model).map_or_else(
                 || self.models.label(model).to_owned(),
                 models::Target::description,
@@ -353,7 +356,7 @@ pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
     });
 }
 #[cfg(feature = "storybook")]
-pub(super) use surface::{accuracy_warning, actions};
+pub(super) use surface::actions;
 pub(super) use surface::{ask, blocks, header, inline, whole};
 pub(super) fn take_settings(ctx: &Context) -> Option<super::command_panel::TabPlacement> {
     ctx.data_mut(|d| d.remove_temp(egui::Id::unique("manage-ai")).flatten())

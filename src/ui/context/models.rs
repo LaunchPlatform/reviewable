@@ -507,7 +507,7 @@ fn options(ui: &mut Ui, e: &mut Editor) {
     });
 }
 
-fn privacy(ui: &mut Ui) {
+fn model_guidance(ui: &mut Ui) {
     ui.separator();
     ui.label(icon_label(
         ui,
@@ -516,6 +516,12 @@ fn privacy(ui: &mut Ui) {
         ui.visuals().text_color(),
     ));
     ui.label("Preview your question and attached code before sharing them with a model. Local servers can forward requests. Hosted providers may charge for usage.");
+    ui.label(icon_label(
+        ui,
+        "warning",
+        "AI can make mistakes. Verify answers before using them.",
+        ui.visuals().text_color(),
+    ));
 }
 
 impl Settings {
@@ -746,7 +752,7 @@ impl Settings {
                         "https://openrouter.ai/settings/keys",
                     );
                 }
-                privacy(ui);
+                model_guidance(ui);
             });
         });
         dirty

@@ -10,22 +10,22 @@ use crate::ui::{
 };
 use egui::{Align, Frame, Key, Layout, Modifiers, RichText, ScrollArea, Ui};
 
-fn model(m: &Message) -> &str {
+pub(super) fn model(m: &Message) -> &str {
     if m.model < RESERVED_MODEL_ID {
         "Simulated reply · archived"
+    } else if !m.display_name.is_empty() {
+        &m.display_name
     } else if m.label.is_empty() {
         "Unavailable"
     } else {
-        &m.label
+        // Older history stored “name · model ID · endpoint” plus optional profile/side.
+        // Work backwards from the endpoint so names can contain the separator.
+        m.label
+            .split_once(" · http://")
+            .or_else(|| m.label.split_once(" · https://"))
+            .and_then(|(prefix, _)| prefix.rsplit_once(" · "))
+            .map_or(m.label.as_str(), |(name, _)| name)
     }
-}
-pub(in crate::ui) fn accuracy_warning(ui: &mut Ui) {
-    ui.label(thread::icon_label(
-        ui,
-        "warning",
-        "AI can make mistakes. Verify answers before using them.",
-        ui.visuals().text_color(),
-    ));
 }
 pub(in crate::ui) fn actions(
     ui: &mut Ui,
@@ -186,7 +186,6 @@ fn response(ui: &mut Ui, m: &Message, action: &mut Option<TurnAction>) {
             {
                 *action = Some(TurnAction::Cite(m.id, link));
             }
-            accuracy_warning(ui);
         }
     }
     if m.model > RESERVED_MODEL_ID && matches!(m.status, Status::Failed | Status::Cancelled) {
