@@ -49,6 +49,16 @@ fn outlined(
     color: Color32,
     fill: Color32,
 ) -> egui::Response {
+    let id = ui.next_auto_id();
+    let hovered = ui.is_enabled() && ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+    let progress = ui.ctx().animate_bool_with_time_and_easing(
+        id.with("outline_hover"),
+        hovered,
+        0.15,
+        egui::emath::easing::quadratic_in_out,
+    );
+    let tint = fill.lerp_to_gamma(color.gamma_multiply(0.20), progress);
+
     // Set the stroke before egui computes padding. Button::stroke overrides it
     // afterwards, leaving the theme's different idle and hover margins in place.
     let widgets = &mut ui.visuals_mut().widgets;
@@ -59,9 +69,9 @@ fn outlined(
     ] {
         state.bg_stroke = egui::Stroke::new(1., color);
     }
-    widgets.inactive.weak_bg_fill = fill;
-    widgets.hovered.weak_bg_fill = color.gamma_multiply(0.16);
-    widgets.active.weak_bg_fill = color.gamma_multiply(0.24);
+    widgets.inactive.weak_bg_fill = tint;
+    widgets.hovered.weak_bg_fill = tint;
+    widgets.active.weak_bg_fill = color.gamma_multiply(0.28);
     ui.add(button)
 }
 
@@ -167,7 +177,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn draft_hover_tints_the_button_without_moving_the_row() {
+    fn draft_hover_fades_in_and_out_without_moving_the_row() {
         let ctx = egui::Context::default();
         kit::install_fonts(&ctx);
         let frame = |pointer| {
@@ -204,9 +214,28 @@ mod tests {
         };
         let away = egui::pos2(500., 500.);
         let (row, (rect, fill)) = frame(away);
-        let (hover_row, (hover_rect, hover_fill)) = frame(rect.center());
-        assert_eq!((hover_row, hover_rect), (row, rect));
-        assert_ne!(hover_fill, fill);
+        let sample = |pointer| {
+            let (current_row, (current_rect, tint)) = frame(pointer);
+            assert_eq!((current_row, current_rect), (row, rect));
+            tint.a()
+        };
+        let entering = sample(rect.center());
+        for _ in 0..12 {
+            sample(rect.center());
+        }
+        let hovered = sample(rect.center());
+        assert!(
+            fill.a() < entering && entering < hovered,
+            "expected a gradual fade in"
+        );
+        let leaving = sample(away);
+        assert!(
+            fill.a() < leaving && leaving < hovered,
+            "expected a gradual fade out"
+        );
+        for _ in 0..12 {
+            sample(away);
+        }
         assert_eq!(frame(away), (row, (rect, fill)));
     }
 }
