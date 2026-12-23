@@ -896,6 +896,23 @@ mod tests {
     }
 
     #[test]
+    fn removing_a_pill_also_clears_a_duplicate_at_the_caret() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut browser = super::Browser::default();
+        click(&ctx, &mut browser, "Search stories, folders and tags");
+        send(
+            &ctx,
+            &mut browser,
+            egui::Key::A,
+            "#search #keyboard #SEARCH",
+        );
+        click(&ctx, &mut browser, "#search  ×");
+        assert_eq!(browser.pills, ["keyboard"]);
+        assert_eq!(browser.query, "");
+    }
+
+    #[test]
     fn completed_tags_wrap_and_can_be_removed_without_losing_focus() {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);

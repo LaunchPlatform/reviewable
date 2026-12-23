@@ -204,7 +204,7 @@ pub(super) fn input(
                 egui::vec2(ui.available_width(), 20.),
                 egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
                 |ui| {
-                    let before = pills.len();
+                    let mut remove = None;
                     if focused
                         && text.is_empty()
                         && !pills.is_empty()
@@ -212,19 +212,23 @@ pub(super) fn input(
                             i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
                         })
                     {
-                        pills.pop();
+                        remove = pills.last().copied();
                     }
-                    pills.retain(|&tag| !remove_pill(ui, tag));
+                    for &tag in pills.iter() {
+                        if remove_pill(ui, tag) {
+                            remove = Some(tag);
+                        }
+                    }
                     if ui.available_size_before_wrap().x < 64. {
                         ui.end_row();
                     }
-                    let removed = before != pills.len();
                     let edited = edit(ui, id, text, pills, tags);
-                    // The text edit handles outside clicks while drawing, so restore focus afterwards.
-                    if removed {
+                    // Losing focus may commit a duplicate at the caret. Remove it last.
+                    if let Some(tag) = remove {
+                        pills.retain(|&pill| pill != tag);
                         ui.memory_mut(|m| m.request_focus(id));
                     }
-                    edited || removed
+                    edited || remove.is_some()
                 },
             )
             .inner
