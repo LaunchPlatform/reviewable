@@ -479,6 +479,15 @@ impl State {
         }
     }
 
+    // Available before the asynchronously prepared symbol index.
+    pub(super) fn original_path(&self) -> Option<&str> {
+        if self.visit.pending.is_some() || self.browser.target.is_some() {
+            return None;
+        }
+        let file = self.changes()?.files.get(self.file?)?;
+        Some(file.old_path.as_deref().unwrap_or(&file.path))
+    }
+
     pub(super) fn review_document(&self) -> Option<&Center> {
         if self.visit.pending.is_some() {
             return None;

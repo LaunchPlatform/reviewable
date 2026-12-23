@@ -285,7 +285,16 @@ struct State {
 }
 impl State {
     fn send(&mut self, ctx: &Context, thread: Option<u64>, input: Input, intent: live::Intent) {
-        self.send_with_excerpt(ctx, thread, input, intent, None);
+        let excerpt = thread.and_then(|key| {
+            self.book
+                .notes
+                .iter()
+                .find(|n| n.key == key)?
+                .annotation
+                .as_ref()
+                .map(annotations::Proposal::excerpt)
+        });
+        self.send_with_excerpt(ctx, thread, input, intent, excerpt);
     }
 
     fn send_with_excerpt(
@@ -434,7 +443,7 @@ impl super::ReviewApp {
                         .unwrap_or_default(),
                     view,
                     blob: None,
-                    before_path: None,
+                    before_path: self.pulls.original_path().map(str::to_owned),
                 })
         } else {
             self.session.as_ref().map(|session| {

@@ -20,19 +20,8 @@ impl StoryState for Console {
         self.example(ui);
     }
 }
-struct Suggestion;
-impl StoryState for Suggestion {
-    fn ui(&mut self, ui: &mut egui::Ui) {
-        crate::ui::context::annotations::example(ui);
-    }
-}
 pub(super) fn stories() -> Vec<Story> {
     vec![
-        Story {
-            group: "Annotations",
-            name: "Proposed agent note",
-            make: || Box::new(Suggestion),
-        },
         Story {
             group: "Settings",
             name: "Agent console",

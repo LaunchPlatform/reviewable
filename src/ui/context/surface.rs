@@ -566,7 +566,9 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                         if n.annotation.is_some() || idx > 0 || m.status == Status::Pending {
                             ui.colored_label(thread::accent(ui), format!("You   {}", m.question));
                         }
-                        if idx > 0 && ui.link(RichText::new(model(m)).underline()).clicked() {
+                        if (n.annotation.is_some() || idx > 0)
+                            && ui.link(RichText::new(model(m)).underline()).clicked()
+                        {
                             open = Some((*i, m.id));
                         }
                         ui.push_id(m.id, |ui| response(ui, m, &mut action));

@@ -57,6 +57,22 @@ impl Proposal {
         })
     }
 
+    pub(super) fn excerpt(&self) -> crate::shell::Excerpt {
+        let end = self.quote.rsplit_once('\n').map_or_else(
+            || self.column.saturating_add(self.quote.chars().count()),
+            |(_, last)| last.chars().count(),
+        );
+        crate::shell::Excerpt {
+            start: self.column,
+            end,
+        }
+    }
+
+    pub(super) fn append_history(&self, text: &mut String) {
+        use std::fmt::Write;
+        let _ = write!(text, "\nQuoted code: {}\nNote: {}", self.quote, self.note);
+    }
+
     pub(super) fn show(&self, ui: &mut egui::Ui) {
         let side = if self.lines.base {
             "Original"
@@ -66,7 +82,7 @@ impl Proposal {
         ui.weak(format!(
             "{side} · Line {} · Column {}",
             self.lines.start,
-            self.column + 1
+            self.column.saturating_add(1)
         ));
         ui.monospace(&self.quote);
         ui.label(&self.note);
@@ -144,7 +160,7 @@ impl State {
             document: doc.clone(),
             lines: Some(proposal.lines.clone()),
         };
-        let key = self
+        let existing = self
             .book
             .notes
             .iter()
@@ -153,8 +169,8 @@ impl State {
                     && n.location.document.matches(doc)
                     && n.location.document.before_path == doc.before_path
             })
-            .map(|n| n.key)
-            .unwrap_or_else(|| self.book.note(location.clone()));
+            .map(|n| n.key);
+        let key = existing.unwrap_or_else(|| self.book.note(location.clone()));
         if let Some(n) = self.book.notes.iter_mut().find(|n| n.key == key) {
             if n.annotation.is_none() {
                 n.editing = false;
@@ -203,6 +219,7 @@ mod tests {
         assert_eq!(summary, "Explanation");
         assert_eq!(p[0].column, 7);
         assert_eq!(p[1].column, 2);
+        assert_eq!(p[1].excerpt(), crate::shell::Excerpt { start: 2, end: 4 });
         assert_eq!(
             p[1].lines,
             Range {

@@ -921,9 +921,11 @@ fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
         s.book.message(id).unwrap().status == Status::Pending
     }) {
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
-        let _ = ctx.run_ui(egui::RawInput::default(), |_| {
-            super::live::finish_request(&ctx)
-        });
+        ctx.run_ui(egui::RawInput::default(), |_| {
+            super::live::finish_request(&ctx);
+        })
+        .textures_delta
+        .clear();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     worker.join().unwrap();
@@ -941,5 +943,20 @@ fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
         assert_eq!((pinned.side, pinned.end_line), (0, 5));
         assert_eq!(s.reveal_code, Some(pinned.key));
         assert_eq!(s.book.sessions.chats[0].messages.len(), 1);
+        let model = s.book.models.items[0].id;
+        let thread = s.book.message(id).unwrap().thread;
+        let history = s.previous_turn(model, thread).unwrap();
+        assert!(history.contains("Consumes one value.") && history.contains("take()"));
+        s.send(
+            &ctx,
+            Some(pinned.key),
+            question(model),
+            super::live::Intent::Preview,
+        );
+        let reply = &s.book.sessions.chats[0].messages[1];
+        assert_eq!(
+            reply.excerpt,
+            Some(crate::shell::Excerpt { start: 8, end: 14 })
+        );
     });
 }

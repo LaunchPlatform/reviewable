@@ -381,7 +381,7 @@ impl State {
         }
         self.complete(id, None);
     }
-    fn previous_turn(&mut self, model: usize, thread: Option<u64>) -> Option<String> {
+    pub(super) fn previous_turn(&mut self, model: usize, thread: Option<u64>) -> Option<String> {
         let repo = self.document.as_ref().map(|d| d.repo.clone());
         let mut history = None;
         if let Some(chat) = self
@@ -398,10 +398,14 @@ impl State {
                     && m.repo == repo
             }) && previous.answer.len() + previous.question.len() < MAX
             {
-                history = Some(format!(
+                let mut quoted = format!(
                     "User: {}\nAssistant: {}",
                     previous.question, previous.answer
-                ));
+                );
+                for proposal in &previous.proposals {
+                    proposal.append_history(&mut quoted);
+                }
+                history = (quoted.len() < MAX).then_some(quoted);
             }
             if let Some(m) = chat.messages.last_mut() {
                 m.repo = repo;
