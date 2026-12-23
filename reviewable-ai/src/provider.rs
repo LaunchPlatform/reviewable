@@ -419,6 +419,17 @@ mod tests {
     }
 
     #[test]
+    fn stream_counts_metadata_across_chunks_even_without_text() {
+        let heartbeat = b": ping\n";
+        let mut stream = Stream {
+            bytes: super::MAX_STREAM_BYTES - heartbeat.len(),
+            ..Stream::default()
+        };
+        stream.feed(heartbeat, Protocol::Compatible).unwrap();
+        assert!(stream.feed(b"\n", Protocol::Compatible).is_err());
+    }
+
+    #[test]
     fn stream_rejects_an_unterminated_line_across_chunks() {
         let mut stream = Stream::default();
         stream
