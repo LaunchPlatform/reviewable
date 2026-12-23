@@ -665,6 +665,7 @@ fn reset_code_for_view(code: &mut CodeState, drawn: String, open_deletion: &mut 
     if code.view_key == drawn {
         return;
     }
+    code.mark_toolbar = None;
     code.view_key = drawn;
     code.selection = None;
     code.focused = false;
@@ -948,7 +949,16 @@ pub(super) struct DiffHighlights<'a> {
     old_side: Option<&'a Highlighted>,
 }
 
+fn code_pane(ui: &mut egui::Ui, salt: &str, rect: egui::Rect) -> egui::Ui {
+    ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("code-pane", salt))
+            .max_rect(rect),
+    )
+}
+
 struct MinimapRailGeometry<'a> {
+    marks: Option<&'a super::marks::Hunks>,
     unified_to_split: Option<&'a [usize]>,
     map_rect: egui::Rect,
     reveal: f32,
@@ -1144,17 +1154,14 @@ pub(super) fn show_diff(
     let scroll = env.scroll;
     let scroll_target = review_target(&layout, env);
     let minimap_scroll = env.code.pending_minimap_scroll.take();
-    let mut code_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt(("code-pane", &salt))
-            .max_rect(code_rect),
-    );
+    let mut code_ui = code_pane(ui, &salt, code_rect);
     let rail = egui::Rect::from_min_max(
         code_rect.left_top() - egui::vec2(REVIEW_RAIL, 0.),
         code_rect.left_bottom(),
     );
     let gutter = ui.painter_at(rail);
-    let good_hunks = env.code.good_hunks.take();
+    let review_marks = env.code.review_marks.take();
+    let mut anchors = Vec::new();
     let mut origin = None;
     let (hit, viewport, offset) = scroll_document(
         &mut code_ui,
@@ -1175,16 +1182,16 @@ pub(super) fn show_diff(
         |ui, placed| {
             // Capture the painted origin before egui updates the scroll offset for the next frame.
             origin.get_or_insert_with(|| ui.cursor().top() - placed.y);
-            if let Some(good) = &good_hunks {
-                paint_good_row(
-                    &gutter,
-                    rail.center().x,
-                    ui.cursor().top(),
-                    placed,
-                    &cache.hunk_marks,
-                    diff_layout,
-                    good,
-                );
+            if let Some(anchor) = paint_review_row(
+                &gutter,
+                rail.center().x,
+                ui.cursor().top(),
+                placed,
+                &cache.hunk_marks,
+                diff_layout,
+                review_marks.as_deref(),
+            ) {
+                anchors.push(anchor);
             }
             paint_diff_strip(
                 ui,
@@ -1199,6 +1206,7 @@ pub(super) fn show_diff(
         },
     );
     remember_scroll(env.code, viewport, offset);
+    env.code.mark_toolbar = gutter_actions(ui, rail, &anchors, &salt, cmds);
     paint_hunk_frame(ui, &layout, viewport, origin, diff_layout, env);
     env.code.sticky_rects = pinned_diff_rect(
         ui,
@@ -1217,6 +1225,7 @@ pub(super) fn show_diff(
         paint_minimap_rail(
             ui,
             &MinimapRailGeometry {
+                marks: review_marks.as_deref(),
                 unified_to_split: split.then_some(&cache.unified_to_split),
                 map_rect,
                 reveal: env.split_reveal,
@@ -1236,50 +1245,39 @@ pub(super) fn show_diff(
     hit
 }
 
-fn paint_good_row(
+fn paint_review_row(
     painter: &egui::Painter,
     x: f32,
     y: f32,
     placed: &super::viewer::PlacedStrip,
     marks: &[crate::diff::HunkMark],
     layout: crate::diff::DiffLayout,
-    good: &std::collections::BTreeSet<usize>,
-) {
+    ratings: Option<&super::marks::Hunks>,
+) -> Option<(usize, egui::Pos2)> {
     let super::viewer::Strip::Code {
         row, folded: false, ..
     } = placed.strip
     else {
-        return;
+        return None;
     };
     let span = |m: &crate::diff::HunkMark| match layout {
         crate::diff::DiffLayout::Split => (m.split_row, m.split_end_row),
         crate::diff::DiffLayout::Unified => (m.unified_row, m.unified_end_row),
     };
     let start = marks.partition_point(|m| span(m).1 < row);
-    let mut first = false;
-    let mut marked = false;
-    let mut continues = false;
-    for (i, mark) in marks
-        .iter()
-        .enumerate()
-        .skip(start)
-        .take_while(|(_, m)| span(m).0 <= row)
-    {
-        if good.contains(&i) {
-            marked = true;
-            first |= span(mark).0 == row;
-            continues |= span(mark).1 > row;
-        }
+    let mark = marks.get(start)?;
+    let (top, end) = span(mark);
+    if top > row {
+        return None;
     }
-    if !marked {
-        return;
-    }
-    let color = if painter.ctx().global_style().visuals.dark_mode {
-        egui::Color32::from_rgb(76, 219, 191)
-    } else {
-        egui::Color32::from_rgb(0, 116, 97)
-    };
+    let first = top == row;
+    let continues = end > row;
     let center = egui::pos2(x, y + placed.height.min(18.) * 0.5);
+    let anchor = first.then_some((start, center));
+    let Some(&rating) = ratings.and_then(|m| m.get(start)) else {
+        return anchor;
+    };
+    let color = rating.color(painter.ctx().theme());
     let bar_start = if first { center.y } else { y };
     let bar_end = if continues {
         y + placed.height
@@ -1296,15 +1294,88 @@ fn paint_good_row(
         } else {
             egui::Color32::WHITE
         };
-        painter.add(egui::Shape::line(
-            vec![
-                center + egui::vec2(-4., 0.),
-                center + egui::vec2(-1., 3.),
-                center + egui::vec2(4., -3.),
-            ],
-            egui::Stroke::new(2., ink),
-        ));
+        painter.text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            rating.symbol(),
+            egui::FontId::proportional(14.),
+            ink,
+        );
     }
+    anchor
+}
+
+fn gutter_actions(
+    ui: &mut egui::Ui,
+    rail: egui::Rect,
+    anchors: &[(usize, egui::Pos2)],
+    salt: &str,
+    cmds: &mut Vec<Cmd>,
+) -> Option<egui::Rect> {
+    use super::marks::{Action, Rating};
+    let id = ui.make_persistent_id((salt, "mark-tools"));
+    let old = ui.data(|d| d.get_temp::<usize>(id));
+    let pointer = ui.ctx().pointer_hover_pos()?;
+    let selected = anchors
+        .iter()
+        .find(|&&(i, p)| {
+            let hit = egui::Rect::from_center_size(p, egui::vec2(rail.width(), 18.));
+            rail.contains(p)
+                && (hit.contains(pointer)
+                    || (old == Some(i)
+                        && hit
+                            .expand2(egui::vec2(0., 4.))
+                            .union(egui::Rect::from_center_size(
+                                p + egui::vec2(29., 0.),
+                                egui::vec2(78., 26.),
+                            ))
+                            .contains(pointer)))
+        })
+        .map(|a| a.0);
+    if let Some(i) = selected {
+        ui.data_mut(|d| d.insert_temp(id, i));
+    }
+    let opacity = ui.ctx().animate_bool(id.with("open"), selected.is_some());
+    if opacity <= 0. {
+        ui.data_mut(|d| d.remove::<usize>(id));
+        return None;
+    }
+    let &(index, pos) = anchors.iter().find(|a| Some(a.0) == selected.or(old))?;
+    let area = egui::Area::new(id)
+        .order(egui::Order::Foreground)
+        .movable(false)
+        .fixed_pos(egui::pos2(rail.left(), (pos.y - 12.).max(rail.top())))
+        .show(ui.ctx(), |ui| {
+            ui.multiply_opacity(opacity);
+            if selected.is_none() {
+                ui.disable();
+            }
+            egui::Frame::NONE
+                .fill(ui.visuals().panel_fill)
+                .corner_radius(4)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 1.;
+                        for r in Rating::MARKS {
+                            if ui
+                                .add_sized(
+                                    [24., 24.],
+                                    egui::Button::new(
+                                        egui::RichText::new(r.symbol())
+                                            .color(r.color(ui.ctx().theme()))
+                                            .size(16.),
+                                    ),
+                                )
+                                .on_hover_text(r.label())
+                                .clicked()
+                            {
+                                cmds.push(Cmd::ReviewMark(Action::Hunk(index, r)));
+                            }
+                        }
+                    });
+                });
+        });
+    selected.map(|_| area.response.rect)
 }
 
 fn paint_hunk_frame(
@@ -1473,11 +1544,7 @@ pub(super) fn show_file(
     let scroll = env.scroll;
     let scroll_target = review_target(&layout, env);
     let minimap_scroll = env.code.pending_minimap_scroll.take();
-    let mut code_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt(("code-pane", &salt))
-            .max_rect(code_rect),
-    );
+    let mut code_ui = code_pane(ui, &salt, code_rect);
     let (hit, viewport, offset) = scroll_document(
         &mut code_ui,
         &salt,
@@ -1538,6 +1605,7 @@ pub(super) fn show_file(
         paint_minimap_rail(
             ui,
             &MinimapRailGeometry {
+                marks: None,
                 unified_to_split: None,
                 map_rect,
                 reveal: 0.0,
@@ -1648,6 +1716,7 @@ fn paint_minimap_rail(
         }
     });
     let props = super::minimap::MinimapProps {
+        marks: geom.marks,
         comments: &geom.layout.review_anchors,
         reveal: geom.reveal,
         data: env.code.minimap.data.as_ref(),

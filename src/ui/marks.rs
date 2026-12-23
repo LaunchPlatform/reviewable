@@ -1,7 +1,7 @@
 //! Private review marks. Hunk indices are meaningful only within an exact comparison.
 use crate::git::ChangedFile;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
@@ -13,77 +13,290 @@ pub(super) struct Comparison {
     pub head: String,
 }
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum Rating {
+    #[default]
+    Clear,
+    Good,
+    Question,
+    Bad,
+}
+impl Rating {
+    pub(super) const MARKS: [Self; 3] = [Self::Good, Self::Question, Self::Bad];
+    pub(super) fn symbol(self) -> &'static str {
+        match self {
+            Self::Clear => "",
+            Self::Good => "✓",
+            Self::Question => "?",
+            Self::Bad => "×",
+        }
+    }
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Clear => "Clear",
+            Self::Good => "Good",
+            Self::Question => "Question",
+            Self::Bad => "Bad",
+        }
+    }
+    pub(super) fn color(self, theme: egui::Theme) -> egui::Color32 {
+        use egui::{Color32 as C, Theme::Dark};
+        match (self, theme) {
+            (Self::Question, Dark) => C::from_rgb(255, 201, 86),
+            (Self::Question, _) => C::from_rgb(144, 84, 0),
+            (Self::Bad, Dark) => C::from_rgb(255, 131, 140),
+            (Self::Bad, _) => C::from_rgb(183, 33, 53),
+            (_, Dark) => C::from_rgb(76, 219, 191),
+            _ => C::from_rgb(0, 116, 97),
+        }
+    }
+    pub(super) fn toggle(self, requested: Self) -> Self {
+        if self == requested {
+            Self::Clear
+        } else {
+            requested
+        }
+    }
+}
+pub(super) fn buttons(ui: &mut egui::Ui, current: Option<Rating>) -> Option<Rating> {
+    let mut result = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.;
+        ui.spacing_mut().button_padding.x = 2.;
+        let width = ((ui.available_width() - 8.) / 3.).min(108.);
+        for (r, key) in Rating::MARKS.into_iter().zip(["Space", "Q", "X"]) {
+            let active = current == Some(r);
+            let color = r.color(ui.ctx().theme());
+            let title = if width >= 75. {
+                format!("{}  {}", r.symbol(), r.label())
+            } else if width >= 59. {
+                r.label().into()
+            } else {
+                r.symbol().into()
+            };
+            let mut b = egui::Button::new(egui::RichText::new(title).color(color))
+                .min_size(egui::vec2(width, 23.))
+                .truncate();
+            if active {
+                b = b
+                    .fill(color.gamma_multiply(0.16))
+                    .stroke(egui::Stroke::new(1., color));
+            }
+            let tip = if active {
+                "Clear mark (Backspace)".to_owned()
+            } else {
+                format!("Mark {} locally · {key} also advances", r.label())
+            };
+            if ui
+                .add_enabled(current.is_some(), b)
+                .on_hover_text(tip)
+                .clicked()
+            {
+                result = Some(r);
+            }
+        }
+    });
+    result
+}
+
+type Entries = std::collections::BTreeMap<usize, Rating>;
+
+/// Maintain counts at edit time so painting file rows never scans every marked hunk.
+#[derive(Clone, Default, Serialize)]
+#[serde(transparent)]
+pub(super) struct Hunks {
+    entries: Entries,
+    #[serde(skip)]
+    pub(super) counts: [usize; 3],
+}
+impl Hunks {
+    pub(super) fn get(&self, index: usize) -> Option<&Rating> {
+        self.entries.get(&index)
+    }
+    fn set(&mut self, index: usize, r: Rating) {
+        let previous = if r == Rating::Clear {
+            self.entries.remove(&index)
+        } else {
+            self.entries.insert(index, r)
+        };
+        for (count, kind) in self.counts.iter_mut().zip(Rating::MARKS) {
+            if previous == Some(kind) {
+                *count -= 1;
+            }
+            if r == kind {
+                *count += 1;
+            }
+        }
+    }
+}
+impl FromIterator<(usize, Rating)> for Hunks {
+    fn from_iter<T: IntoIterator<Item = (usize, Rating)>>(items: T) -> Self {
+        let mut hunks = Self::default();
+        for (i, r) in items {
+            hunks.set(i, r);
+        }
+        hunks
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
-pub(super) struct Files(HashMap<String, Arc<BTreeSet<usize>>>);
+pub(super) struct Files(#[serde(deserialize_with = "read_files")] HashMap<String, Arc<Hunks>>);
+
+// The original good-only history stored an array of indices per file.
+// String keys also work with serde's buffered untagged representation.
+fn read_files<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<HashMap<String, Arc<Hunks>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Legacy(Vec<usize>),
+        Rated(HashMap<String, Rating>),
+    }
+    HashMap::<String, Saved>::deserialize(de)?
+        .into_iter()
+        .map(|(path, value)| {
+            let hunks = match value {
+                Saved::Legacy(indices) => indices.into_iter().map(|i| (i, Rating::Good)).collect(),
+                Saved::Rated(entries) => entries
+                    .into_iter()
+                    .map(|(i, r)| i.parse().map(|i| (i, r)).map_err(serde::de::Error::custom))
+                    .collect::<Result<Hunks, D::Error>>()?,
+            };
+            Ok((path, Arc::new(hunks)))
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Target {
+    Hunk(usize),
+    File(usize),
+}
 
 impl Files {
-    pub(super) fn hunks(&self, path: &str) -> Option<Arc<BTreeSet<usize>>> {
+    pub(super) fn totals(&self) -> [usize; 3] {
+        let mut sums = [0; 3];
+        for hunks in self.0.values() {
+            for (sum, n) in sums.iter_mut().zip(hunks.counts) {
+                *sum += n;
+            }
+        }
+        sums
+    }
+    #[cfg(feature = "storybook")]
+    pub(super) fn preview(
+        &mut self,
+        changes: &[ChangedFile],
+        current: Option<(usize, usize)>,
+        action: Action,
+    ) {
+        if let Action::File(i, r) = action {
+            self.edit(&changes[i].path, Target::File(changes[i].hunk_count), r);
+        } else if let Some((f, h)) = current {
+            let path = &changes[f].path;
+            let (i, r) = match action {
+                Action::Toggle(r) => (h, r),
+                Action::Hunk(i, r) => (i, r),
+                _ => return,
+            };
+            self.edit(path, Target::Hunk(i), self.rating(path, i).toggle(r));
+        }
+    }
+
+    pub(super) fn hunks(&self, path: &str) -> Option<Arc<Hunks>> {
         self.0.get(path).map(Arc::clone)
     }
-    pub(super) fn contains(&self, path: &str, index: usize) -> bool {
-        self.0.get(path).is_some_and(|set| set.contains(&index))
+    pub(super) fn rating(&self, path: &str, i: usize) -> Rating {
+        self.0
+            .get(path)
+            .and_then(|m| m.get(i))
+            .copied()
+            .unwrap_or_default()
     }
-
+    #[cfg(test)]
+    pub(super) fn contains(&self, path: &str, i: usize) -> bool {
+        self.rating(path, i) == Rating::Good
+    }
     pub(super) fn count(&self, path: &str) -> usize {
-        self.0.get(path).map_or(0, |set| set.len())
+        self.0.get(path).map_or(0, |m| m.entries.len())
     }
-
-    pub(super) fn mark(&mut self, path: &str, index: usize) {
-        Arc::make_mut(self.0.entry(path.to_owned()).or_default()).insert(index);
+    #[cfg(any(test, feature = "storybook"))]
+    pub(super) fn mark(&mut self, path: &str, i: usize) {
+        self.edit(path, Target::Hunk(i), Rating::Good);
     }
-
-    pub(super) fn unmark(&mut self, path: &str, index: usize) {
-        if let Some(set) = self.0.get_mut(path) {
-            Arc::make_mut(set).remove(&index);
-            if set.is_empty() {
+    pub(super) fn edit(&mut self, path: &str, target: Target, rating: Rating) {
+        match target {
+            Target::File(n) => {
                 self.0.remove(path);
+                if rating != Rating::Clear && n > 0 {
+                    self.0
+                        .insert(path.into(), Arc::new((0..n).map(|i| (i, rating)).collect()));
+                }
+            }
+            Target::Hunk(i) => {
+                let m = Arc::make_mut(self.0.entry(path.into()).or_default());
+                m.set(i, rating);
+                if m.entries.is_empty() {
+                    self.0.remove(path);
+                }
             }
         }
     }
 
-    /// Visit the tail of this file, subsequent files, then wrap through the prefix.
     pub(super) fn next(
         &self,
         changes: &[ChangedFile],
         current: (usize, usize),
         loaded: usize,
     ) -> Option<(usize, usize)> {
-        let (file, hunk) = current;
-        let first = changes.get(file)?;
-        let remaining = |i| !self.contains(&first.path, i);
-        (hunk + 1..loaded)
-            .find(|&i| remaining(i))
-            .map(|i| (file, i))
+        [Rating::Clear, Rating::Bad, Rating::Question]
+            .into_iter()
+            .find_map(|r| self.find(changes, current, loaded, r))
+    }
+    pub(super) fn find(
+        &self,
+        changes: &[ChangedFile],
+        (f, h): (usize, usize),
+        loaded: usize,
+        rating: Rating,
+    ) -> Option<(usize, usize)> {
+        let search = |i: usize, mut range: std::ops::Range<usize>| {
+            let m = self.0.get(&changes[i].path);
+            if rating != Rating::Clear {
+                return m?
+                    .entries
+                    .range(range)
+                    .find(|(_, r)| **r == rating)
+                    .map(|(&j, _)| (i, j));
+            }
+            range
+                .find(|j| m.is_none_or(|m| !m.entries.contains_key(j)))
+                .map(|j| (i, j))
+        };
+        search(f, h + 1..loaded)
             .or_else(|| {
-                (file + 1..changes.len()).chain(0..file).find_map(|f| {
-                    let change = &changes[f];
-                    (0..change.hunk_count)
-                        .find(|&i| !self.contains(&change.path, i))
-                        .map(|i| (f, i))
-                })
+                (f + 1..changes.len())
+                    .chain(0..f)
+                    .find_map(|i| search(i, 0..changes[i].hunk_count))
             })
-            .or_else(|| (0..hunk).find(|&i| remaining(i)).map(|i| (file, i)))
+            .or_else(|| search(f, 0..h))
     }
 }
 
 type History = Vec<(Comparison, Files)>;
-
 pub(super) struct Update {
     pub key: Comparison,
     pub path: String,
-    pub index: usize,
-    pub good: bool,
+    pub target: Target,
+    pub rating: Rating,
 }
 
 impl Update {
     fn apply(&self, history: &mut History) {
         let position = history.iter().position(|(key, _)| key == &self.key);
         let mut files = position.map(|i| history.remove(i).1).unwrap_or_default();
-        if self.good {
-            files.mark(&self.path, self.index);
-        } else {
-            files.unmark(&self.path, self.index);
-        }
+        files.edit(&self.path, self.target, self.rating);
         if !files.0.is_empty() {
             history.push((self.key.clone(), files));
         }
@@ -170,7 +383,7 @@ impl Marks {
             area.center_bottom() - egui::vec2(0., 24. + galley.size().y * 0.5),
             galley.size() + egui::vec2(28., 14.),
         );
-        painter.rect_filled(rect, 8., egui::Color32::from_rgb(7, 88, 80));
+        painter.rect_filled(rect, 8., egui::Color32::from_rgb(55, 64, 80));
         painter.galley(
             rect.center() - galley.size() * 0.5,
             galley,
@@ -242,13 +455,16 @@ impl Marks {
 #[derive(Clone, Copy, Default)]
 pub(super) struct View<'a> {
     pub files: Option<&'a Files>,
-    pub current: Option<bool>,
+    pub current: Option<Rating>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
-    Toggle,
-    Advance,
+    Toggle(Rating),
+    Advance(Rating),
+    Jump(Rating),
+    File(usize, Rating),
+    Hunk(usize, Rating),
 }
 
 pub(super) struct Diff<'a> {
@@ -261,6 +477,22 @@ pub(super) struct Diff<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bulk_edits_replace_old_marks_and_preserve_other_files_across_versions() {
+        let mut files: Files = serde_json::from_str(r#"{"a":[0,2],"b":[1]}"#).unwrap();
+        assert_eq!(files.rating("a", 2), Rating::Good);
+        files.edit("a", Target::File(3), Rating::Bad);
+        files.edit("a", Target::Hunk(1), Rating::Question);
+        let mut restored: Files =
+            serde_json::from_slice(&serde_json::to_vec(&files).unwrap()).unwrap();
+        assert_eq!(restored.rating("a", 2), Rating::Bad);
+        assert_eq!(restored.rating("a", 1), Rating::Question);
+        assert_eq!(restored.totals(), [1, 1, 2]);
+        restored.edit("a", Target::File(3), Rating::Clear);
+        assert!(restored.hunks("a").is_none());
+        assert_eq!(restored.rating("b", 1), Rating::Good);
+    }
 
     #[test]
     fn skips_completed_files_and_wraps_to_earlier_gaps() {
@@ -305,8 +537,8 @@ mod tests {
             marks.set(Update {
                 key: key.clone(),
                 path: "file".into(),
-                index,
-                good,
+                target: Target::Hunk(index),
+                rating: if good { Rating::Good } else { Rating::Clear },
             });
         }
         drop(marks);

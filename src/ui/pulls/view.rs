@@ -356,15 +356,15 @@ fn changed(ui: &mut Ui, s: &State, marks: crate::ui::marks::View<'_>) -> Option<
         previous: s.hunk.unwrap_or(before) > 0,
         next: current < c.hunks.len(),
     };
-    match commits::hunk_buttons(ui, count, marks.current) {
+    match commits::hunk_buttons(ui, count, marks) {
         Some(commits::HunkEvent::Step(key)) => action = Some(Event::Step(key)),
-        Some(commits::HunkEvent::ToggleGood) => action = Some(Event::ToggleGood),
+        Some(commits::HunkEvent::Mark(a)) => action = Some(Event::Mark(a)),
         _ => {}
     }
     ScrollArea::vertical().id_salt("pull-files").show(ui, |ui| {
         let selected = s.file.and_then(|i| c.files.get(i)).map(|f| f.path.as_str());
         let mut hovered = None;
-        if let Some((path, new_tab)) = sidebar::show_change_rows(
+        if let Some(choice) = sidebar::show_change_rows(
             ui,
             "pull",
             marks.files,
@@ -375,12 +375,11 @@ fn changed(ui: &mut Ui, s: &State, marks: crate::ui::marks::View<'_>) -> Option<
                 .filter(|_| s.commit.is_none())
                 .map(|d| &d.comment_index.counts),
             |i| hovered = Some(i),
-        ) && let Some(i) = c.files.iter().position(|f| f.path == path)
-        {
-            action = Some(if new_tab {
-                Event::FileTab(i)
-            } else {
-                Event::File(i)
+        ) {
+            action = Some(match choice {
+                sidebar::Choice::Mark(a) => Event::Mark(a),
+                sidebar::Choice::Open(i, true) => Event::FileTab(i),
+                sidebar::Choice::Open(i, false) => Event::File(i),
             });
         }
         if action.is_none() {
@@ -2003,6 +2002,9 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
                 from: s.hunk,
                 to: start + target,
             });
+        }
+        if let Some(a) = viewer.mark.take() {
+            event = Some(Event::Mark(a));
         }
         viewer.review_suggestion(
             ui.ctx(),

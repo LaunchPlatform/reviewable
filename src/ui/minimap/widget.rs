@@ -167,6 +167,7 @@ pub(in crate::ui) struct MinimapViewport {
 
 /// Borrowed inputs for [`show`].
 pub(in crate::ui) struct MinimapProps<'a> {
+    pub(in crate::ui) marks: Option<&'a crate::ui::marks::Hunks>,
     pub(in crate::ui) comments: &'a [crate::ui::viewer::ReviewAnchor],
     /// `0.0` is one bar. `1.0` is the resting split pair. The open curve may pass `1.0`.
     pub(in crate::ui) reveal: f32,
@@ -380,7 +381,12 @@ fn paint_minimap_content(
             });
         }
     } else if let Some((side, hunk)) = hits.hovered {
-        response.on_hover_text(format_hunk_tooltip(side, hunk));
+        let mut tip = format_hunk_tooltip(side, hunk);
+        if let Some(r) = props.marks.and_then(|m| m.get(hunk.index)) {
+            tip.push_str(" · ");
+            tip.push_str(r.label());
+        }
+        response.on_hover_text(tip);
     }
     let pointer_action = match (
         decidedly_dragging,
@@ -516,6 +522,7 @@ impl<'a> BarHits<'a> {
         let split = data.mode == MinimapMode::Split;
         let handles = &cache.handles[usize::from(split)];
         let arrival = HunkArrival {
+            marks: props.marks,
             line: props.active_hunk_line,
             flash: props.hunk_flash,
         };
@@ -715,7 +722,8 @@ fn hunk_at_y<'a>(
 }
 
 #[derive(Clone, Copy)]
-struct HunkArrival {
+struct HunkArrival<'a> {
+    marks: Option<&'a crate::ui::marks::Hunks>,
     line: u32,
     flash: f32,
 }
@@ -727,7 +735,7 @@ fn paint_bar(
     texture: Option<(&egui::TextureHandle, Track<'_>)>,
     laid: &[LaidOutHunk],
     hovered_hunk_index: Option<usize>,
-    arrival: HunkArrival,
+    arrival: HunkArrival<'_>,
 ) {
     let painter = &painter.with_clip_rect(bar_rect);
     let gutter = deletion_gutter(&bar.hunks);
@@ -792,6 +800,25 @@ fn paint_bar(
                 }
             }
             None => paint_hunk_band(painter, band_rect, stripe_rect, hunk.kind, state),
+        }
+        if let Some(r) = arrival.marks.and_then(|m| m.get(hunk.index)) {
+            // The miniature code texture stays dark in both themes.
+            let color = r.color(egui::Theme::Dark);
+            let x = bar_rect.right() - 4.;
+            let rect = egui::Rect::from_min_max(
+                egui::pos2(x - 3., item.top),
+                egui::pos2(x + 3., item.bottom),
+            );
+            painter.rect_filled(rect, 1., color);
+            if rect.height() >= 13. {
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    r.symbol(),
+                    egui::FontId::proportional(10.),
+                    egui::Color32::BLACK,
+                );
+            }
         }
     }
 }
@@ -1278,6 +1305,7 @@ mod tests {
         );
 
         let props = MinimapProps {
+            marks: None,
             comments: &[],
             alternate: None,
             unified_to_split: None,
@@ -1347,6 +1375,7 @@ mod tests {
         );
 
         let props = MinimapProps {
+            marks: None,
             comments: &[],
             alternate: None,
             unified_to_split: None,
@@ -1411,6 +1440,7 @@ mod tests {
             egui::vec2(widget_width(MinimapMode::Single), 500.0),
         );
         let props = MinimapProps {
+            marks: None,
             comments: &[],
             alternate: None,
             unified_to_split: None,
@@ -1460,6 +1490,7 @@ mod tests {
             span: BlockSpan::Full,
         });
         let props = MinimapProps {
+            marks: None,
             comments: &comments,
             alternate: None,
             unified_to_split: None,
@@ -1543,6 +1574,7 @@ mod tests {
         let width = widget_width(MinimapMode::Single);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 300.0));
         let props = MinimapProps {
+            marks: None,
             comments: &[],
             alternate: None,
             unified_to_split: None,

@@ -559,7 +559,7 @@ impl Fixture {
             .mark_diff(std::path::Path::new("."))
             .and_then(|diff| {
                 let (file, hunk) = diff.current?;
-                Some(files.contains(&diff.changes[file].path, hunk))
+                Some(files.rating(&diff.changes[file].path, hunk))
             });
         crate::ui::marks::View {
             files: Some(files),
@@ -567,17 +567,11 @@ impl Fixture {
         }
     }
 
-    fn toggle_good(&mut self) {
+    fn edit(&mut self, a: crate::ui::marks::Action) {
         if let Layout::Marked(files) = &mut self.1
             && let Some(diff) = self.0.mark_diff(std::path::Path::new("."))
-            && let Some((file, hunk)) = diff.current
         {
-            let path = &diff.changes[file].path;
-            if files.contains(path, hunk) {
-                files.unmark(path, hunk);
-            } else {
-                files.mark(path, hunk);
-            }
+            files.preview(diff.changes, diff.current, a);
         }
     }
 }
@@ -667,7 +661,7 @@ impl StoryState for Fixture {
             Some(SidebarEvent::Tab(_) | SidebarEvent::PullRequest(Event::LeaveReview)) => {
                 self.1 = Layout::Git(super::commits::default_branch());
             }
-            Some(SidebarEvent::PullRequest(Event::ToggleGood)) => self.toggle_good(),
+            Some(SidebarEvent::PullRequest(Event::Mark(a))) => self.edit(a),
             Some(SidebarEvent::PullRequest(Event::Connect)) => self.1 = Layout::Connection,
             Some(SidebarEvent::PullRequest(action)) => {
                 if let Some(label) = stack_action(&action) {

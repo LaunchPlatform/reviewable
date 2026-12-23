@@ -213,7 +213,7 @@ impl StoryState for Fixture {
                     self.review = branch;
                     self.commit_selection = CommitSelection::None;
                 }
-                SidebarEvent::ToggleGood
+                SidebarEvent::Mark(_)
                 | SidebarEvent::StepHunk(_)
                 | SidebarEvent::PullRequest(_)
                 | SidebarEvent::Refresh

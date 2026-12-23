@@ -37,13 +37,15 @@ The badge beside the PR state summarizes submitted reviews. Hover over a dot bes
 
 The PR list shows your pending comment count. Select it to open **Review**. Choose **Comment**, **Approve**, or **Request changes**, add a summary if required, then choose **Submit review** to publish. If GitHub declines a submission, the text stays available to edit and retry.
 
-### Mark changes as good
+### Mark changes while reviewing
 
-In a local or pull request diff, use the checkbox beside **Prev hunk** to mark the current hunk as good or clear its mark. **Space** marks it and jumps to the next unmarked hunk, skipping completed files and wrapping once to catch earlier gaps. In Zen, use Space at the hunk level. When all hunks are marked, the last one stays selected.
+In a local or pull request diff, press **Space** for Good, **Q** for Question or **X** for Bad. Each key moves to the next unmarked hunk across files, wrapping to catch earlier gaps. Once there are no gaps, navigation revisits other Bad hunks first, then Questions. **Shift+X** and **Shift+Q** jump directly to the next matching flag. **Backspace** clears the current mark in place. In Zen, use these keys at hunk level.
 
-A teal checkmark beside the code identifies each hunk marked good, with a bar along the marked lines. A brief confirmation names the file and hunk, even when Space jumps to another file.
+To stay in place, click a rating below the navigation buttons or hover over the left edge of a hunk and choose a symbol. Click the same rating again to clear it. Right-click a changed file to mark or clear the entire file.
 
-The changed-file list shows how many hunks you’ve marked in each file and a checkmark when you’ve marked them all. Marks are private to this machine and shared across tabs for the same repository, PR (if any), and pair of revisions. Reopening that comparison restores them. A different base or head starts fresh. Marks never submit a GitHub review or resolve comments.
+The gutter and minimap show review marks separately from additions and deletions. File rows show partial progress and flags. A check means every hunk is Good. Hover for the full path, line stats and mark counts.
+
+Marks are private to this machine and shared across tabs for the same repository, PR (if any), and pair of revisions. Reopening that comparison restores them. A different base or head starts fresh. Marks never submit a GitHub review or resolve comments.
 
 ### Zen navigation
 

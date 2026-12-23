@@ -401,24 +401,38 @@ pub(in crate::ui) fn center_metrics(
     }
 }
 
-fn take_space(input: &mut egui::InputState) -> bool {
-    // One physical keypress can confirm at most one change.
-    // Let an earlier command (especially opening a composer) own this frame.
-    let pressed = input.events.iter().find_map(|event| {
-        if let egui::Event::Key {
+fn take_mark(input: &mut egui::InputState) -> Option<marks::Action> {
+    use egui::{Key, Modifiers};
+    use marks::{Action, Rating};
+    // Some backends deliver Shift and the letter in the same frame.
+    // Skip only Shift so a preceding composer shortcut still wins.
+    let (key, m, repeat) = input.events.iter().find_map(|e| match e {
+        egui::Event::Key {
+            key: Key::ShiftLeft | Key::ShiftRight,
+            ..
+        } => None,
+        egui::Event::Key {
             key,
             pressed: true,
             repeat,
             modifiers,
             ..
-        } = event
-        {
-            Some(*key == egui::Key::Space && !repeat && modifiers.is_none())
-        } else {
-            None
-        }
-    }) == Some(true);
-    pressed && input.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+        } => Some((*key, *modifiers, *repeat)),
+        _ => None,
+    })?;
+    if repeat {
+        return None;
+    }
+    let action = match (key, m) {
+        (Key::Space, Modifiers::NONE) => Action::Advance(Rating::Good),
+        (Key::Q, Modifiers::NONE) => Action::Advance(Rating::Question),
+        (Key::X, Modifiers::NONE) => Action::Advance(Rating::Bad),
+        (Key::Backspace, Modifiers::NONE) => Action::Toggle(Rating::Clear),
+        (Key::Q, Modifiers::SHIFT) => Action::Jump(Rating::Question),
+        (Key::X, Modifiers::SHIFT) => Action::Jump(Rating::Bad),
+        _ => return None,
+    };
+    input.consume_key(m, key).then_some(action)
 }
 
 /// Consumes `Alt+Z` or `Ctrl/Cmd+Shift+Z` to toggle Zen navigation mode.
@@ -1168,11 +1182,10 @@ impl crate::ui::ReviewApp {
             return;
         }
 
-        if ctx.input(|input| input.key_pressed(egui::Key::Space))
-            && self.can_mark_with_space()
-            && ctx.input_mut(take_space)
+        if self.can_mark_hunk()
+            && let Some(action) = ctx.input_mut(take_mark)
         {
-            cmds.push(Cmd::MarkGood(marks::Action::Advance));
+            cmds.push(Cmd::ReviewMark(action));
             return;
         }
 
@@ -1323,7 +1336,7 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    fn can_mark_with_space(&self) -> bool {
+    fn can_mark_hunk(&self) -> bool {
         if self.context_ui.open && self.context_ui.expanded {
             return false;
         }
@@ -1411,51 +1424,95 @@ impl crate::ui::ReviewApp {
         let files = self.marks.files(&diff.key);
         let current = files.and_then(|m| {
             diff.current
-                .map(|(f, h)| m.contains(&diff.changes[f].path, h))
+                .map(|(f, h)| m.rating(&diff.changes[f].path, h))
         });
         marks::View { files, current }
     }
 
-    pub(super) fn sync_good_hunks(&mut self, path: Option<&str>) {
+    pub(super) fn sync_review_marks(&mut self, path: Option<&str>) {
         let files = self.mark_view().files;
         if self.in_review() {
             self.pulls.show_marks(files);
         } else {
-            self.code.good_hunks = path.and_then(|p| files?.hunks(p));
+            self.code.review_marks = path.and_then(|p| files?.hunks(p));
         }
     }
 
-    pub(super) fn mark_good(&mut self, action: marks::Action) {
+    pub(super) fn review_mark(&mut self, action: marks::Action) {
+        use marks::{Action, Rating, Target};
         let Some(diff) = self.mark_diff() else { return };
-        let (Some((file, hunk)), Some(files)) = (diff.current, self.marks.files(&diff.key)) else {
+        let Some(files) = self.marks.files(&diff.key) else {
+            return;
+        };
+        if let Action::File(i, rating) = action {
+            let Some(change) = diff.changes.get(i).filter(|c| c.hunk_count > 0) else {
+                return;
+            };
+            let path = change.path.clone();
+            let name = path.rsplit('/').next().unwrap_or(&path);
+            let status = match rating {
+                Rating::Good => "✓ All good",
+                Rating::Bad => "× All bad",
+                Rating::Question => "? All marked as questions",
+                Rating::Clear => "Marks cleared",
+            };
+            let notice = format!("{status} · {name}");
+            self.marks.set(marks::Update {
+                key: diff.key,
+                path,
+                target: Target::File(change.hunk_count),
+                rating,
+            });
+            self.marks.notice = Some((self.frame_time, notice));
+            return;
+        }
+        let Some((file, mut hunk)) = diff.current else {
             return;
         };
         let path = diff.changes[file].path.clone();
-        let good = action == marks::Action::Advance || !files.contains(&path, hunk);
-        let next = if action == marks::Action::Advance {
-            files
-                .next(diff.changes, (file, hunk), diff.loaded)
-                .map(|(f, h)| (f, h, diff.changes[f].path.clone()))
+        let next = match action {
+            Action::Jump(r) => files.find(diff.changes, (file, hunk), diff.loaded, r),
+            Action::Advance(_) => files.next(diff.changes, (file, hunk), diff.loaded),
+            _ => None,
+        }
+        .map(|(f, h)| (f, h, diff.changes[f].path.clone()));
+        if let Action::Jump(r) = action {
+            if next.is_none() {
+                self.marks.notice =
+                    Some((self.frame_time, format!("No other {} hunks", r.label())));
+            }
         } else {
-            None
-        };
-        let name = path.rsplit('/').next().unwrap_or(&path);
-        let status = match (good, action, next.is_none()) {
-            (false, _, _) => "Mark cleared",
-            (true, marks::Action::Advance, true) => "✓ All hunks marked good",
-            _ => "✓ Marked good",
-        };
-        let notice = format!("{status}  ·  {name}  ·  Hunk {}", hunk + 1);
-        self.marks.set(marks::Update {
-            key: diff.key,
-            path,
-            index: hunk,
-            good,
-        });
-        if action == marks::Action::Advance {
+            let rating = match action {
+                Action::Hunk(i, r) if i < diff.loaded => {
+                    hunk = i;
+                    files.rating(&path, i).toggle(r)
+                }
+                Action::Toggle(r) => files.rating(&path, hunk).toggle(r),
+                Action::Advance(r) => r,
+                _ => return,
+            };
+            let name = path.rsplit('/').next().unwrap_or(&path);
+            let status = match rating {
+                Rating::Clear => "Mark cleared",
+                Rating::Good if next.is_none() && matches!(action, Action::Advance(_)) => {
+                    "✓ All hunks marked good"
+                }
+                Rating::Good => "✓ Marked good",
+                Rating::Question => "? Question",
+                Rating::Bad => "× Marked bad",
+            };
+            let notice = format!("{status}  ·  {name}  ·  Hunk {}", hunk + 1);
+            self.marks.set(marks::Update {
+                key: diff.key,
+                path,
+                target: Target::Hunk(hunk),
+                rating,
+            });
+            self.marks.notice = Some((self.frame_time, notice));
+        }
+        if matches!(action, Action::Advance(_) | Action::Jump(_)) {
             self.marks.advanced_at = Some(self.frame_time);
         }
-        self.marks.notice = Some((self.frame_time, notice));
         let Some((f, h, target)) = next else { return };
         if self.in_review() {
             self.apply(Cmd::PullRequest(crate::ui::pulls::Event::JumpHunk(f, h)));
@@ -2442,6 +2499,49 @@ mod tests {
     }
 
     #[test]
+    fn flags_advance_to_gaps_then_bad_then_questions_and_clear_in_place() {
+        use crate::ui::marks::Rating;
+        use egui::{Key, Modifiers};
+        let ctx = egui::Context::default();
+        let mut app = mark_app();
+        app.reveal_hunk_index(0);
+        let mut press = |key, mods| {
+            let mut input = egui::RawInput {
+                events: vec![
+                    key_event(key, mods),
+                    egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: false,
+                        modifiers: mods,
+                        repeat: false,
+                    },
+                ],
+                ..Default::default()
+            };
+            if mods.shift {
+                input.events.insert(0, key_event(Key::ShiftLeft, mods));
+            }
+            ctx.run_ui(input, |ui| {
+                let mut cmds = Vec::new();
+                app.take_nav_shortcuts(ui.ctx(), &mut cmds);
+                for cmd in cmds {
+                    app.apply(cmd);
+                }
+            })
+            .drop_without_applying_deltas();
+            (app.hunk_index.unwrap(), app.mark_view().current.unwrap())
+        };
+        assert_eq!(press(Key::Q, Modifiers::NONE), (1, Rating::Clear));
+        assert_eq!(press(Key::X, Modifiers::NONE), (2, Rating::Clear));
+        assert_eq!(press(Key::Space, Modifiers::NONE), (1, Rating::Bad));
+        assert_eq!(press(Key::Q, Modifiers::SHIFT), (0, Rating::Question));
+        assert_eq!(press(Key::X, Modifiers::SHIFT), (1, Rating::Bad));
+        assert_eq!(press(Key::Space, Modifiers::NONE), (0, Rating::Question));
+        assert_eq!(press(Key::Backspace, Modifiers::NONE), (0, Rating::Clear));
+    }
+
+    #[test]
     fn feedback_stays_beside_the_reviewed_hunk_after_space_advances() {
         let ctx = egui::Context::default();
         let mut app = mark_app();
@@ -2494,7 +2594,9 @@ mod tests {
         assert_eq!(later, check);
         assert!(!labels.iter().any(|s| s.contains("Marked good")));
         app.reveal_hunk_index(0);
-        app.apply(Cmd::MarkGood(crate::ui::marks::Action::Toggle));
+        app.apply(Cmd::ReviewMark(crate::ui::marks::Action::Toggle(
+            crate::ui::marks::Rating::Good,
+        )));
         assert!(paint(&mut app, 4.1, vec![]).1.is_none());
     }
 
@@ -2502,7 +2604,9 @@ mod tests {
     fn marks_follow_a_jump_to_a_later_change() {
         let mut app = mark_app();
         app.session.as_mut().unwrap().highlight_line = Some(4);
-        app.apply(Cmd::MarkGood(crate::ui::marks::Action::Advance));
+        app.apply(Cmd::ReviewMark(crate::ui::marks::Action::Advance(
+            crate::ui::marks::Rating::Good,
+        )));
         let files = app.mark_view().files.unwrap();
         assert!(files.contains("src/lib.rs", 1));
         assert!(!files.contains("src/lib.rs", 0));
@@ -2536,7 +2640,7 @@ mod tests {
         let mut app = mark_app();
         app.context_ui.open = true;
         app.context_ui.expanded = true;
-        assert!(!app.can_mark_with_space());
+        assert!(!app.can_mark_hunk());
     }
 
     #[test]
@@ -2544,7 +2648,9 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = mark_app();
         app.reveal_hunk_index(1);
-        app.apply(Cmd::MarkGood(crate::ui::marks::Action::Toggle));
+        app.apply(Cmd::ReviewMark(crate::ui::marks::Action::Toggle(
+            crate::ui::marks::Rating::Good,
+        )));
         app.reveal_hunk_index(0);
         let space = |app: &mut ReviewApp, repeat| {
             let mut event = key_event(egui::Key::Space, egui::Modifiers::NONE);
@@ -2568,15 +2674,25 @@ mod tests {
         space(&mut app, false);
         assert_eq!(app.hunk_index, Some(2));
         space(&mut app, true);
-        assert_eq!(app.mark_view().current, Some(false));
+        assert_eq!(
+            app.mark_view().current,
+            Some(crate::ui::marks::Rating::Clear)
+        );
         ctx.run_ui(egui::RawInput::default(), |_| {})
             .textures_delta
             .clear();
-        app.apply(Cmd::MarkGood(crate::ui::marks::Action::Advance));
+        app.apply(Cmd::ReviewMark(crate::ui::marks::Action::Advance(
+            crate::ui::marks::Rating::Good,
+        )));
         assert_eq!(app.hunk_index, Some(2));
         assert_eq!(app.mark_view().files.unwrap().count("src/lib.rs"), 3);
-        app.apply(Cmd::MarkGood(crate::ui::marks::Action::Toggle));
-        assert_eq!(app.mark_view().current, Some(false));
+        app.apply(Cmd::ReviewMark(crate::ui::marks::Action::Toggle(
+            crate::ui::marks::Rating::Good,
+        )));
+        assert_eq!(
+            app.mark_view().current,
+            Some(crate::ui::marks::Rating::Clear)
+        );
     }
 
     fn test_app() -> ReviewApp {
@@ -4445,7 +4561,7 @@ mod tests {
     fn zen_fullscreen_hides_top_bar_and_sidebars_while_preserving_panel_state() {
         let mut app = test_app();
         app.context_ui.open = true;
-        app.sidebar_width = 290.0;
+        app.sidebar_width = Some(290.0);
         app.context_width = 370.0;
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
@@ -4505,7 +4621,7 @@ mod tests {
             .expect("Context title is painted");
         assert_exit_pill_sits_in_the_code_corner(chip, context_label, context_x, screen);
         assert!(app.context_ui.open, "Context open state preserved");
-        assert!((app.sidebar_width - 290.0).abs() < f32::EPSILON);
+        assert!((app.sidebar_width.unwrap() - 290.0).abs() < f32::EPSILON);
         assert!((app.context_width - 370.0).abs() < f32::EPSILON);
 
         // Clicking the pill exits. The next frame restores the three columns.

@@ -237,7 +237,7 @@ pub(in crate::ui) struct CommitsProps<'a> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) enum CommitsEvent {
-    ToggleGood,
+    Mark(crate::ui::marks::Action),
     StepHunk(super::nav::NavKey),
     SelectBranch(String),
     Refresh,
@@ -310,7 +310,9 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CommitsProps<'_>) -> Option
         event = Some(CommitsEvent::SplitRatio(ratio));
     }
     super::kit::column_ui(ui, lower, "git-lower", |ui| {
-        show_changes_pane(ui, props, &mut event);
+        egui::Frame::NONE
+            .inner_margin(6)
+            .show(ui, |ui| show_changes_pane(ui, props, &mut event));
     });
     ui.advance_cursor_after_rect(area);
     event
@@ -560,7 +562,7 @@ fn count(n: usize) -> f32 {
 
 pub(super) enum HunkEvent {
     Step(super::nav::NavKey),
-    ToggleGood,
+    Mark(crate::ui::marks::Action),
 }
 
 fn hunk_counter(
@@ -569,6 +571,7 @@ fn hunk_counter(
     current: usize,
     total: usize,
     counter_font: egui::FontId,
+    files: Option<&super::marks::Files>,
 ) {
     let color = ui.visuals().strong_text_color();
     let fraction = count(current) / count(total.max(1));
@@ -593,13 +596,19 @@ fn hunk_counter(
         ui.painter()
             .rect_filled(filled, 2., ui.visuals().hyperlink_color);
     }
-    response.on_hover_text(format!("Hunk {current} of {total}"));
+    response.on_hover_ui(|ui| {
+        ui.label(format!("Hunk {current} of {total}"));
+        if let Some(files) = files {
+            let [good, questions, bad] = files.totals();
+            ui.label(format!("{good} good · {questions} questions · {bad} bad"));
+        }
+    });
 }
 
 pub(super) fn hunk_buttons(
     ui: &mut egui::Ui,
     progress: Progress,
-    good: Option<bool>,
+    marks: super::marks::View<'_>,
 ) -> Option<HunkEvent> {
     use super::nav::NavKey;
     let mut step = None;
@@ -613,21 +622,6 @@ pub(super) fn hunk_buttons(
         let gap = if ui.available_width() < 230. { 3. } else { 6. };
         ui.spacing_mut().item_spacing.x = gap;
         ui.spacing_mut().button_padding.x = 2.;
-        let mut marked = good.unwrap_or(false);
-        let label = if marked {
-            "Unmark this hunk"
-        } else {
-            "Mark this hunk as good"
-        };
-        if ui
-            .add_enabled(good.is_some(), egui::Checkbox::without_text(&mut marked))
-            .on_hover_text(format!(
-                "{label} locally\nSpace marks good and jumps to the next unreviewed hunk"
-            ))
-            .changed()
-        {
-            step = Some(HunkEvent::ToggleGood);
-        }
         let width = ui.available_width();
         // Reserve the widest count up front so buttons stay put at digit boundaries.
         let counter_font = egui::FontId::monospace(12.);
@@ -687,7 +681,7 @@ pub(super) fn hunk_buttons(
             step = Some(HunkEvent::Step(NavKey::K));
         }
         let middle = (width - 2. * button - 2. * gap).max(1.);
-        hunk_counter(ui, middle, current, total, counter_font);
+        hunk_counter(ui, middle, current, total, counter_font, marks.files);
         if ui
             .add_enabled(next, make("Next hunk", "caret-down", egui::Align::Max))
             .on_hover_text("Next hunk")
@@ -696,6 +690,11 @@ pub(super) fn hunk_buttons(
             step = Some(HunkEvent::Step(NavKey::J));
         }
     });
+    if total > 0
+        && let Some(r) = super::marks::buttons(ui, marks.current)
+    {
+        step = Some(HunkEvent::Mark(super::marks::Action::Toggle(r)));
+    }
     step
 }
 
@@ -749,11 +748,11 @@ fn show_changes_pane(
     if let Some(key) = hunk_buttons(
         ui,
         Progress::git(props.changes, props.selected_path, props.hunks),
-        props.marks.current,
+        props.marks,
     ) {
         *event = Some(match key {
             HunkEvent::Step(key) => CommitsEvent::StepHunk(key),
-            HunkEvent::ToggleGood => CommitsEvent::ToggleGood,
+            HunkEvent::Mark(a) => CommitsEvent::Mark(a),
         });
     }
     ui.add_space(2.0);
@@ -769,7 +768,7 @@ fn show_changes_pane(
                     CommitSelection::Pair { .. } => "No changed files between these commits.",
                 };
                 paint_single_line_weak(ui, empty);
-            } else if let Some((path, command)) = super::sidebar::show_change_rows(
+            } else if let Some(choice) = super::sidebar::show_change_rows(
                 ui,
                 "change",
                 props.marks.files,
@@ -778,7 +777,13 @@ fn show_changes_pane(
                 None,
                 |_| {},
             ) {
-                *event = Some(CommitsEvent::Change { path, command });
+                *event = Some(match choice {
+                    super::sidebar::Choice::Open(i, command) => CommitsEvent::Change {
+                        path: props.changes[i].path.clone(),
+                        command,
+                    },
+                    super::sidebar::Choice::Mark(a) => CommitsEvent::Mark(a),
+                });
             }
         });
 }
@@ -859,6 +864,11 @@ pub(super) fn paint_changes_heading(
         ui.painter().layout_job(job).size().x
     });
     let label_budget = (rect.width() - stat_width).max(0.0);
+    let label = if (54.0..100.0).contains(&label_budget) {
+        format!("Files ({})", changes.len())
+    } else {
+        label
+    };
     let fitted = truncate_single_line(ui, &label, font, label_budget);
     let mut job = egui::text::LayoutJob::default();
     if !fitted.is_empty() {

@@ -153,7 +153,7 @@ impl super::ReviewApp {
             pending_edit: None,
             sidebar_hidden: false,
             console_open: false,
-            sidebar_width: 280.0,
+            sidebar_width: None,
             git_split_ratio: 0.5,
             context_width: 360.0,
             split_ratio: 0.5,
@@ -1219,6 +1219,12 @@ impl super::ReviewApp {
         if center.width() > 8.0 { center } else { area }
     }
 
+    fn preferred_sidebar_width(&self, width: f32) -> f32 {
+        // Leave room for wrapped split panes alongside the Context column.
+        self.sidebar_width
+            .unwrap_or_else(|| (width - 820.).clamp(280., 320.))
+    }
+
     fn paint_columns(
         &mut self,
         ui: &mut egui::Ui,
@@ -1247,7 +1253,7 @@ impl super::ReviewApp {
         } else {
             column_widths(
                 area.width(),
-                self.sidebar_width,
+                self.preferred_sidebar_width(area.width()),
                 self.context_width,
                 context_column,
             )
@@ -1287,7 +1293,7 @@ impl super::ReviewApp {
                     if let Some(x) =
                         column_drag(ui, "handle-left", handle_rect(rects.left.right(), area))
                     {
-                        self.sidebar_width = (x - area.left()).clamp(LEFT_MIN, LEFT_MAX);
+                        self.sidebar_width = Some((x - area.left()).clamp(LEFT_MIN, LEFT_MAX));
                     }
                 }
             }
@@ -1474,7 +1480,7 @@ impl super::ReviewApp {
             && !self.context_ui.expanded
             && let Some(x) = column_drag(ui, "handle-left", handle_rect(rects.left.right(), area))
         {
-            self.sidebar_width = (x - area.left()).clamp(LEFT_MIN, LEFT_MAX);
+            self.sidebar_width = Some((x - area.left()).clamp(LEFT_MIN, LEFT_MAX));
         }
         if self.context_ui.open
             && !self.context_ui.expanded
@@ -1790,8 +1796,8 @@ impl super::ReviewApp {
         // never moves focus into inputs while Zen mode is active.
         self.take_nav_shortcuts(ctx, &mut cmds);
         // Confirm the hunk the user saw before this frame can change it by scrolling.
-        if let [Cmd::MarkGood(action)] = cmds.as_slice() {
-            self.mark_good(*action);
+        if let [Cmd::ReviewMark(action)] = cmds.as_slice() {
+            self.review_mark(*action);
             return Vec::new();
         }
         if self.internal_page().is_some() {
@@ -1903,7 +1909,7 @@ impl super::ReviewApp {
             .as_ref()
             .is_some_and(|draft| draft.source == crate::shell::DraftSource::Zen);
         self.prepare_context(ui.ctx());
-        self.sync_good_hunks(open_path.as_deref());
+        self.sync_review_marks(open_path.as_deref());
         let hit = self.paint_columns(ui, area, scroll, pulse, open_path.as_deref(), &mut cmds);
         self.finish_context(ui.ctx());
         if let Some(placement) = super::context::take_settings(ui.ctx()) {

@@ -105,7 +105,7 @@ pub struct ReviewApp {
     pending_edit: Option<(project_menu::Edit, project_menu::Editor)>,
     sidebar_hidden: bool,
     console_open: bool,
-    sidebar_width: f32,
+    sidebar_width: Option<f32>,
     git_split_ratio: f32,
     context_width: f32,
     split_ratio: f32,
@@ -1472,7 +1472,8 @@ enum PendingMinimapScroll {
 
 #[derive(Default)]
 struct CodeState {
-    good_hunks: Option<std::sync::Arc<std::collections::BTreeSet<usize>>>,
+    mark_toolbar: Option<egui::Rect>,
+    review_marks: Option<std::sync::Arc<marks::Hunks>>,
     preview: pulls::file_preview::Preview,
     agent_blocks: Vec<viewer::LineAttachment>,
     source_flash: Option<context::SourceFlash>,
@@ -1742,7 +1743,7 @@ enum Cmd {
     TabMenu(u64, tab_bar::TabAction),
     CloseTab(usize),
     PullRequest(pulls::Event),
-    MarkGood(marks::Action),
+    ReviewMark(marks::Action),
     StepHunk(nav::NavKey),
     SideTab(SideTab),
     ClickCommit {

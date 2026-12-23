@@ -186,6 +186,12 @@ impl StoryState for Fixture {
                 },
             };
             let props = MinimapProps {
+                marks: Some(
+                    &crate::ui::marks::Rating::MARKS
+                        .into_iter()
+                        .enumerate()
+                        .collect(),
+                ),
                 comments: &[anchor(0, 14, 1), anchor(crate::ui::context::FIRST, 60, 0)],
                 alternate: None,
                 unified_to_split: None,

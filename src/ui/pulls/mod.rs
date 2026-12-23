@@ -194,7 +194,7 @@ pub(super) enum Event {
     Predict(usize),
     File(usize),
     FileTab(usize),
-    ToggleGood,
+    Mark(crate::ui::marks::Action),
     JumpHunk(usize, usize),
     Step(NavKey),
     Hunk {
@@ -438,7 +438,7 @@ impl State {
         self.list.get(self.selected?)
     }
     pub(super) fn show_marks(&self, files: Option<&super::marks::Files>) {
-        self.viewer.borrow_mut().code.good_hunks = self.file.and_then(|i| {
+        self.viewer.borrow_mut().code.review_marks = self.file.and_then(|i| {
             let file = self.changes()?.files.get(i)?;
             if self.browser.target.is_some() {
                 return None;
@@ -1353,7 +1353,7 @@ impl State {
             | Event::DeleteInline(_)
             | Event::ToggleThread(_)
             | Event::File(_)
-            | Event::ToggleGood
+            | Event::Mark(_)
             | Event::JumpHunk(..)
             | Event::Step(_)
             | Event::Predict(_)
@@ -1688,7 +1688,7 @@ impl State {
             Event::Summary(_) | Event::SetVerdict(_) | Event::SetAttribution(_) => {
                 self.edit_review(event);
             }
-            Event::ToggleGood
+            Event::Mark(_)
             | Event::AllowRepoImages
             | Event::OpenStackPull { .. }
             | Event::LeaveReview
@@ -2883,13 +2883,21 @@ mod tests {
         app.pulls = State::sample();
         app.pulls.generation = 1;
         app.apply(Cmd::PullRequest(Event::File(1)));
-        app.apply(Cmd::MarkGood(Action::Toggle));
+        app.apply(Cmd::ReviewMark(Action::Toggle(
+            crate::ui::marks::Rating::Good,
+        )));
         app.apply(Cmd::PullRequest(Event::File(0)));
-        app.apply(Cmd::MarkGood(Action::Advance));
+        app.apply(Cmd::ReviewMark(Action::Advance(
+            crate::ui::marks::Rating::Good,
+        )));
         assert_eq!(app.pulls.hunk, Some(1));
-        app.apply(Cmd::MarkGood(Action::Advance));
+        app.apply(Cmd::ReviewMark(Action::Advance(
+            crate::ui::marks::Rating::Good,
+        )));
         assert_eq!((app.pulls.file, app.pulls.hunk), (Some(1), Some(3)));
-        app.apply(Cmd::MarkGood(Action::Advance));
+        app.apply(Cmd::ReviewMark(Action::Advance(
+            crate::ui::marks::Rating::Good,
+        )));
         assert_eq!((app.pulls.file, app.pulls.hunk), (Some(1), Some(3)));
     }
 

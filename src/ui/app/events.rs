@@ -384,6 +384,7 @@ pub(super) fn pull_status(
 
 pub(super) fn pull_page(ui: &mut egui::Ui, state: &crate::ui::pulls::State, cmds: &mut Vec<Cmd>) {
     match crate::ui::pulls::page(ui, state) {
+        Some(crate::ui::pulls::Event::Mark(a)) => cmds.push(Cmd::ReviewMark(a)),
         Some(crate::ui::pulls::Event::Settings) => cmds.push(Cmd::OpenSettings),
         Some(event) => cmds.push(Cmd::PullRequest(event)),
         None => {}
@@ -392,9 +393,8 @@ pub(super) fn pull_page(ui: &mut egui::Ui, state: &crate::ui::pulls::State, cmds
 
 fn sidebar_event_to_cmd(event: SidebarEvent) -> Cmd {
     match event {
-        SidebarEvent::ToggleGood
-        | SidebarEvent::PullRequest(crate::ui::pulls::Event::ToggleGood) => {
-            Cmd::MarkGood(crate::ui::marks::Action::Toggle)
+        SidebarEvent::Mark(a) | SidebarEvent::PullRequest(crate::ui::pulls::Event::Mark(a)) => {
+            Cmd::ReviewMark(a)
         }
         SidebarEvent::StepHunk(key) => Cmd::StepHunk(key),
         SidebarEvent::PullRequest(event) => Cmd::PullRequest(event),

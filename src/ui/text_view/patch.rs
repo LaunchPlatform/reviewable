@@ -59,6 +59,7 @@ pub(in crate::ui) enum ReviewAccess {
 
 #[derive(Default)]
 pub(in crate::ui) struct PatchState {
+    pub(in crate::ui) mark: Option<crate::ui::marks::Action>,
     pub(in crate::ui) initial_comment: Option<String>,
     pub(in crate::ui) initial_line: Option<(u32, Option<(usize, usize)>)>,
     pub(in crate::ui) initial_pane: Option<ContextPane>,
@@ -517,6 +518,7 @@ impl PatchState {
         use crate::ui::PendingMinimapScroll;
         for cmd in cmds {
             match cmd {
+                Cmd::ReviewMark(a) => self.mark = Some(a),
                 Cmd::RevealHunk {
                     index: Some(target),
                     ..
@@ -1843,6 +1845,65 @@ fn review_file_preserves_split_preference_and_routes_external_references() {
     assert_eq!(viewer.destination.as_ref().unwrap().path, "other.rs");
     viewer.diff_mode();
     assert_eq!(viewer.mode(), DiffMode::Split);
+}
+
+#[test]
+fn pr_gutter_rating_does_not_open_the_deletion_under_it() {
+    use egui::{Event, PointerButton};
+    let ctx = egui::Context::default();
+    let center = Center::diff(
+        "lib.rs".into(),
+        crate::diff::parse_unified(
+            "@@ -1,3 +1 @@\n-    let previous_value = 123;\n-    let second_value = 456;\n-    print(value);\n+replacement();\n",
+        ),
+        crate::ui::DiffOrigin::GitHub,
+    );
+    let mut viewer = PatchState::default();
+    viewer.diff_mode();
+    let frame = |viewer: &mut PatchState, events| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 500.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                viewer.show(ui, &center, Some(0), None, ("abc", "def"), &|_| None);
+            },
+        );
+        out.textures_delta.clear();
+        out
+    };
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let _ = frame(&mut viewer, vec![]);
+    let chip = viewer.code.deletion_marks[0].rect.center();
+
+    let rail = egui::pos2(viewer.code.viewport.unwrap().left() - 10., chip.y);
+    for _ in 0..6 {
+        let _ = frame(&mut viewer, vec![Event::PointerMoved(rail)]);
+    }
+    let _ = frame(&mut viewer, vec![Event::PointerMoved(chip)]);
+    let _ = frame(&mut viewer, vec![button(chip, true)]);
+    let _ = frame(&mut viewer, vec![button(chip, false)]);
+    assert_eq!(
+        viewer.mark,
+        Some(crate::ui::marks::Action::Hunk(
+            0,
+            crate::ui::marks::Rating::Question
+        ))
+    );
+    assert!(
+        viewer.deletion.is_none(),
+        "rating click also opened deletion"
+    );
 }
 
 #[test]

@@ -406,6 +406,11 @@ impl SelectionInput<'_> {
     }
 
     pub(super) fn begin(&mut self, ctx: &egui::Context, input: PointerFrame) -> bool {
+        self.code.frame.suppress_press |= self
+            .code
+            .mark_toolbar
+            .zip(input.press_origin.or(input.pos))
+            .is_some_and(|(rect, pos)| rect.contains(pos));
         let row_owns = code_row_owns_pointer(ctx, &self.code.geoms, input.pos);
         let mark_owns = deletion_mark_owns_pointer(ctx, &self.code.deletion_marks, input.pos);
         let owner = if row_owns {
