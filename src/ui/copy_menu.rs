@@ -8,7 +8,7 @@ struct Selection {
     anchor: Option<Id>,
     end: Option<Id>,
     nested: Option<egui::Pos2>,
-    secondary_press: Option<egui::Event>,
+    secondary_press: Option<(egui::Event, f64)>,
     restore: Option<Highlight>,
     text: Option<Arc<str>>,
 }
@@ -35,6 +35,9 @@ impl egui::Plugin for Selection {
         if self.text.is_none() || input.events.is_empty() {
             return;
         }
+        let now = input
+            .time
+            .unwrap_or_else(|| ctx.input(|i| i.time) + f64::from(input.predicted_dt));
         let mut index = 0;
         while index < input.events.len() {
             match input.events[index] {
@@ -44,7 +47,8 @@ impl egui::Plugin for Selection {
                     pos,
                     ..
                 } if self.contains(ctx, pos) => {
-                    self.secondary_press = Some(input.events.remove(index));
+                    let deadline = now + ctx.options(|o| o.input_options.max_click_duration);
+                    self.secondary_press = Some((input.events.remove(index), deadline));
                     continue;
                 }
                 Event::PointerButton {
@@ -52,20 +56,25 @@ impl egui::Plugin for Selection {
                     pressed: false,
                     ..
                 } => {
-                    if let Some(press) = self.secondary_press.take() {
+                    if let Some((press, deadline)) = self.secondary_press.take() {
+                        if now > deadline {
+                            input.events.remove(index);
+                            continue;
+                        }
                         input.events.insert(index, press);
                         index += 1;
                     }
                 }
                 Event::PointerMoved(pos) => {
-                    if let Some(Event::PointerButton { pos: origin, .. }) = self.secondary_press
+                    if let Some((Event::PointerButton { pos: origin, .. }, _)) =
+                        self.secondary_press
                         && pos.distance(origin) > ctx.options(|o| o.input_options.max_click_dist)
                     {
                         self.secondary_press = None;
                     }
                 }
                 Event::PointerGone | Event::WindowFocused(false) | Event::PointerButton { .. } => {
-                    self.secondary_press = None
+                    self.secondary_press = None;
                 }
                 _ => {}
             }
@@ -659,5 +668,23 @@ mod tests {
             assert_eq!(highlight(out), before);
         }
         copy(&mut frame, &opened, "codex");
+    }
+
+    #[test]
+    fn a_long_secondary_hold_does_not_turn_into_a_click() {
+        let ctx = Context::default();
+        let mut frame = fixture(&ctx);
+        let line = text_rect(&frame(vec![]), "codex/text-copy-menu").expect("branch");
+        let pos = line.left_center() + egui::vec2(14., 0.);
+        for _ in 0..2 {
+            click(&mut frame, pos, PointerButton::Primary);
+        }
+        frame(vec![]);
+        frame(vec![button(pos, PointerButton::Secondary, Press)]);
+        // Each idle frame advances the fixture by half a second.
+        frame(vec![]);
+        frame(vec![]);
+        frame(vec![button(pos, PointerButton::Secondary, Release)]);
+        assert!(text_rect(&frame(vec![]), "Copy").is_none());
     }
 }
