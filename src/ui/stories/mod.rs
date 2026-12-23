@@ -645,6 +645,40 @@ mod tests {
     }
 
     #[test]
+    fn review_status_pages_are_only_in_integrations() {
+        let mut browser = super::Browser::default();
+        browser
+            .select_story(
+                Some("Integrations/GitHub/PR review status"),
+                Some("Review status · Approval"),
+            )
+            .unwrap();
+        assert!(
+            browser
+                .select_story(
+                    Some("Components/GitHub/PR review status"),
+                    Some("Review status · Approval")
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn exact_status_tag_distinguishes_widget_from_pages() {
+        let mut browser = super::Browser::default();
+        browser.query = "#STATUS components".into();
+        browser.filter();
+        let names: Vec<_> = browser
+            .visible
+            .iter()
+            .map(|&i| browser.stories[i].name)
+            .collect();
+        assert!(names.contains(&"Badge and reviewer decisions"));
+        assert!(!names.contains(&"Review status · Approval"));
+        assert!(!names.contains(&"Status bar version"));
+    }
+
+    #[test]
     fn stack_component_opens_without_the_surrounding_pr_page() {
         let mut browser = super::Browser::default();
         browser

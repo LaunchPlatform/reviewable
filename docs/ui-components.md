@@ -87,7 +87,7 @@ Try **Branch picker** to filter and select branches, **File icons** to check Set
 
 Type `#stack` in search or choose **#stack** from **All tags** to compare stack examples. Add `integrations` in search to narrow that list to pages. Filtering keeps the current preview open. Clear the text with Escape and select **All tags** to reveal the current story again.
 
-Open **PR stack** to inspect the diagram on its own. Adjust the width and click a sibling to see which PR would open. **PR stack pages** shows the same diagram in the full overview and merge confirmation. Other PR sections cover changes, actions, review, and review status.
+Open **PR stack** to inspect the diagram on its own. Adjust the width and click a sibling to see which PR would open. **PR stack pages** shows the same diagram in the full overview and merge confirmation. Search for `#status` to compare **Badge and reviewer decisions** with the review status pages. Other PR sections cover changes, actions and review.
 
 Mermaid examples are grouped by flows, models, planning, charts, maps, and sequences. The original category names, including `Mermaid diagrams` and `Pull requests`, still work in search and with `--component`.
 

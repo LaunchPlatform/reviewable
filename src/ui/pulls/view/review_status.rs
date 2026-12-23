@@ -112,3 +112,13 @@ pub(super) fn details(ui: &mut Ui, s: &State, d: &Details) {
         }
     });
 }
+
+#[cfg(feature = "storybook")]
+impl State {
+    pub(in crate::ui) fn preview_review_status(&self, ui: &mut Ui) {
+        if let Some(d) = &self.details {
+            ui.horizontal_wrapped(|ui| badge(ui, d));
+            details(ui, self, d);
+        }
+    }
+}

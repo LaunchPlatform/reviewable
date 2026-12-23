@@ -382,39 +382,39 @@ impl StoryState for CopyLabelsStory {
     }
 }
 
-fn review_status_stories() -> [Story; 5] {
+fn review_status_stories() -> [Story; 6] {
     [
         Story {
-            folder: COMPONENT,
-            tags: &["review", "status"],
+            folder: INTEGRATION,
+            tags: &["review", "status", "page"],
             group: "PR review status",
             name: "Review status · Overview",
             make: || review_status(Tab::Overview, MIXED),
         },
         Story {
-            folder: COMPONENT,
-            tags: &["review", "status"],
+            folder: INTEGRATION,
+            tags: &["review", "status", "page"],
             group: "PR review status",
             name: "Review status · Approval",
             make: || review_status(Tab::Review, &[("leopark", "APPROVED")]),
         },
         Story {
-            folder: COMPONENT,
-            tags: &["review", "status"],
+            folder: INTEGRATION,
+            tags: &["review", "status", "page"],
             group: "PR review status",
             name: "Review status · Disagreement",
             make: || review_status(Tab::Review, MIXED),
         },
         Story {
-            folder: COMPONENT,
-            tags: &["review", "status"],
+            folder: INTEGRATION,
+            tags: &["review", "status", "page"],
             group: "PR review status",
             name: "Review status · Unreviewed",
             make: || review_status(Tab::Review, &[]),
         },
         Story {
-            folder: COMPONENT,
-            tags: &["review", "status", "layout"],
+            folder: INTEGRATION,
+            tags: &["review", "status", "page", "layout"],
             group: "PR review status",
             name: "Review status · Overflow",
             make: || {
@@ -431,7 +431,28 @@ fn review_status_stories() -> [Story; 5] {
                 )
             },
         },
+        Story {
+            folder: COMPONENT,
+            tags: &["review", "status"],
+            group: "PR review status",
+            name: "Badge and reviewer decisions",
+            make: || {
+                Box::new(ReviewStatus(State::review_status_sample(
+                    Tab::Review,
+                    MIXED,
+                )))
+            },
+        },
     ]
+}
+
+struct ReviewStatus(State);
+
+impl StoryState for ReviewStatus {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.set_max_width(360.);
+        self.0.preview_review_status(ui);
+    }
 }
 
 const MIXED: &[(&str, &str)] = &[("leopark", "APPROVED"), ("sasha", "CHANGES_REQUESTED")];
