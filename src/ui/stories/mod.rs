@@ -517,19 +517,24 @@ impl Browser {
     }
 
     fn search(&mut self, ui: &mut egui::Ui) -> bool {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().interact_size.y = 28.;
-            let edited = self.search_input(ui);
-            let clear = ui
-                .add_enabled_ui(!self.query.is_empty(), |ui| {
-                    super::kit::icon_button(ui, "x", "Clear search and tags").clicked()
-                })
-                .inner;
-            if clear {
-                self.query.clear();
-            }
-            edited || clear
-        })
+        // Reserve the actual icon width before letting the field fill the row.
+        // Even a small overflow grows the resizable sidebar on every frame.
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), 28.),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().interact_size.y = 28.;
+                let clear = ui
+                    .add_enabled_ui(!self.query.is_empty(), |ui| {
+                        super::kit::icon_button(ui, "x", "Clear search and tags").clicked()
+                    })
+                    .inner;
+                if clear {
+                    self.query.clear();
+                }
+                self.search_input(ui) || clear
+            },
+        )
         .inner
     }
 
@@ -550,7 +555,7 @@ impl Browser {
                 egui::TextEdit::singleline(&mut self.query)
                     .hint_text("Search stories, folders and tags")
                     .margin(egui::Margin::symmetric(8, 6))
-                    .desired_width(ui.available_width() - 38.),
+                    .desired_width(f32::INFINITY),
                 |query| {
                     let Some(prefix) = query.word.strip_prefix('#') else {
                         return vec![];
@@ -994,6 +999,47 @@ mod tests {
     }
 
     #[test]
+    fn search_controls_do_not_push_the_preview_sideways_over_time() {
+        use eframe::App as _;
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut browser = super::Browser::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut preview_x = || {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(960., 780.),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| browser.ui(ui, &mut frame));
+            let x = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t)
+                        if t.galley.text() == "Switch branches" && t.pos.x > 340. =>
+                    {
+                        Some(t.pos.x)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            output.drop_without_applying_deltas();
+            x
+        };
+        let first = preview_x();
+        for _ in 0..10 {
+            let next = preview_x();
+            assert!(
+                (next - first).abs() < 1.,
+                "preview moved from {first} to {next}"
+            );
+        }
+    }
+
+    #[test]
     fn badge_clicks_narrow_results_without_selecting_a_story_and_clear_together() {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
@@ -1005,7 +1051,7 @@ mod tests {
         click(&ctx, &mut browser, "#chat");
         assert_eq!(browser.query.trim(), "wrapping #chat");
         assert_eq!(browser.selected, 0);
-        assert!(!browser.visible.is_empty());
+        assert_ne!(browser.visible, Vec::<usize>::new());
         assert!(
             browser
                 .visible
@@ -1018,7 +1064,7 @@ mod tests {
         assert_eq!(browser.stories[browser.selected].group, "Chat bubble");
         let clear = crate::ui::kit::phosphor_icon("x").unwrap().0.to_string();
         click(&ctx, &mut browser, &clear);
-        assert!(browser.query.is_empty());
+        assert_eq!(browser.query, "");
         assert_eq!(browser.visible.len(), browser.stories.len());
     }
 
@@ -1030,7 +1076,7 @@ mod tests {
         browser.select_story(Some("Branch picker"), None).unwrap();
         browser.query = "#GIT #chat".into();
         browser.filter();
-        assert!(browser.visible.is_empty());
+        assert_eq!(browser.visible, Vec::<usize>::new());
         click_in(
             &ctx,
             &mut browser,
@@ -1040,7 +1086,7 @@ mod tests {
             |pos| pos.x > 340.,
         );
         assert_eq!(browser.query.trim(), "#chat");
-        assert!(!browser.visible.is_empty());
+        assert_ne!(browser.visible, Vec::<usize>::new());
         assert_eq!(browser.stories[browser.selected].group, "Branch picker");
     }
 

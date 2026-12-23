@@ -58,7 +58,7 @@ fn inline_examples() -> Vec<Story> {
     vec![
         Story {
             folder: "Components/Review",
-            tags: &["ai", "comments"],
+            tags: &["ai", "comments", "revision"],
             group: GROUP,
             name: "Ask AI question",
             make: || {

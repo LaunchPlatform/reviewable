@@ -29,7 +29,7 @@ pub(super) fn sequences() -> Vec<Story> {
         example!(GROUP, "Sign in", "sequences/login"),
         Story {
             folder: "Components/Markdown",
-            tags: &["diagrams", "markdown"],
+            tags: &["diagrams", "markdown", "ai"],
             group: GROUP,
             name: "Agent sequence reply",
             make: || Box::new(Fixture::Start(Input::AgentReply)),
