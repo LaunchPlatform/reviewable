@@ -204,7 +204,8 @@ impl Console {
         if self.export.job.is_some()
             && !self.export.saving_file
             && ctx.input(|input| {
-                input.pointer.any_pressed()
+                !input.raw.focused
+                    || input.pointer.any_pressed()
                     || input.events.iter().any(|e| {
                         matches!(
                             e,
@@ -328,6 +329,26 @@ mod tests {
     use super::*;
     use crate::ui::context::Input;
     use serde_json::Value;
+
+    #[test]
+    fn hidden_window_discards_a_queued_clipboard_result_without_input_events() {
+        let mut console = Console::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        console.export.job = Some(Worker::fixture(Arc::default(), rx));
+        tx.send(Ok(Output::Copy("private session".into()))).unwrap();
+        let input = egui::RawInput {
+            focused: false,
+            ..Default::default()
+        };
+        let output = Context::default().run_logic(&input, |ctx| console.poll_export(ctx));
+        assert!(
+            !output
+                .platform_output
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(_)))
+        );
+    }
 
     #[test]
     fn newer_copy_prevents_a_delayed_session_from_replacing_the_clipboard() {
