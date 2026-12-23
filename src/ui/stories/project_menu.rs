@@ -154,6 +154,7 @@ impl Fixture {
                 self.dir.pop();
             }
             FolderPickerEvent::Choose => {
+                self.ai = None;
                 self.project = self
                     .input
                     .selected
@@ -222,7 +223,7 @@ impl StoryState for Fixture {
                 .map(|p| p.1),
             recent: &recent,
             theme,
-            document: Some(project_menu::Document {
+            document: self.ai.is_none().then_some(project_menu::Document {
                 mode: Some(self.mode),
                 preview: self.markdown,
                 compose: self.nav == NavMode::Zen,
@@ -267,7 +268,10 @@ impl StoryState for Fixture {
                 self.ai = Some(Box::default());
             }
             Some(project_menu::Event::Browse) => self.surface = Surface::Picker,
-            Some(project_menu::Event::Recent(root)) => self.project = root,
+            Some(project_menu::Event::Recent(root)) => {
+                self.ai = None;
+                self.project = root;
+            }
             Some(project_menu::Event::Theme(choice)) => ui.ctx().set_theme(match choice {
                 ThemeChoice::System => ThemePreference::System,
                 ThemeChoice::Light => ThemePreference::Light,
