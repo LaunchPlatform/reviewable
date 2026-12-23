@@ -306,6 +306,7 @@ pub(super) struct State {
     preview_closed_status: PullStatus,
     file_comments: file_comment::Policy,
     page_width: crate::settings::PullPageWidth,
+    custom_page_width: u16,
     review_attribution: crate::settings::ReviewAttribution,
     defaults: MergeDefaults,
     pub(super) checkout: Option<Checkout>,
@@ -1352,6 +1353,7 @@ impl State {
     pub(super) fn sync_pull_settings(&mut self, settings: &crate::settings::UserSettings) {
         self.images.set_rules(&settings.markdown_resources);
         self.page_width = settings.pull_page_width;
+        self.custom_page_width = settings.custom_pull_width;
         self.review_attribution = settings.review_attribution;
         self.file_comments = if settings.review_file_comments {
             file_comment::Policy::Quote

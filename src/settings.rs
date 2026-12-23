@@ -102,8 +102,16 @@ pub(crate) struct ImageRepo {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PullPageWidth {
     #[default]
-    Limited,
+    #[serde(alias = "limited")]
+    Auto,
+    Custom,
     Full,
+}
+
+pub(crate) const PULL_WIDTH_RANGE: std::ops::RangeInclusive<u16> = 720..=2560;
+
+fn default_pull_width() -> u16 {
+    1280
 }
 
 /// Default footer for GitHub reviews.
@@ -124,6 +132,8 @@ pub(crate) struct UserSettings {
     pub(crate) delete_branch_after_merge: bool,
     #[serde(default)]
     pub(crate) pull_page_width: PullPageWidth,
+    #[serde(default = "default_pull_width")]
+    pub(crate) custom_pull_width: u16,
     #[serde(default = "default_file_comments")]
     pub(crate) review_file_comments: bool,
     #[serde(default)]
@@ -229,6 +239,7 @@ impl Default for UserSettings {
             markdown_resources: github_resources(),
             trusted_pr_authors: Vec::new(),
             pull_page_width: PullPageWidth::default(),
+            custom_pull_width: default_pull_width(),
             review_file_comments: default_file_comments(),
             review_attribution: ReviewAttribution::default(),
             delete_branch_after_merge: false,
@@ -249,6 +260,9 @@ impl UserSettings {
     /// Clamps sizes and fills an empty font id. Unknown ids are kept so a
     /// face that is still being read can apply on a later frame.
     pub(crate) fn normalize(&mut self) {
+        self.custom_pull_width = self
+            .custom_pull_width
+            .clamp(*PULL_WIDTH_RANGE.start(), *PULL_WIDTH_RANGE.end());
         self.hover_delay_ms = self.hover_delay_ms.min(MAX_HOVER_DELAY_MS);
         self.deletion_lines = self.deletion_lines.clamp(1, MAX_DELETION_LINES);
         self.interface_size = clamp_size(
@@ -737,7 +751,7 @@ mod tests {
         let settings = parse_settings(r#"{"theme":"light","zen_hud":"hidden"}"#).expect("partial");
         assert_eq!(settings.theme, ThemeChoice::Light);
         assert_eq!(settings.zen_hud, ZenHud::Hidden);
-        assert_eq!(settings.pull_page_width, super::PullPageWidth::Limited);
+        assert_eq!(settings.pull_page_width, super::PullPageWidth::Auto);
         assert!(settings.review_file_comments);
         assert_eq!(
             settings.review_attribution,
@@ -806,6 +820,18 @@ mod tests {
     }
 
     #[test]
+    fn pull_width_migrates_and_clamps_saved_preferences() {
+        let old = parse_settings(r#"{"pull_page_width":"limited"}"#).unwrap();
+        assert_eq!(old.pull_page_width, super::PullPageWidth::Auto);
+        for (input, expected) in [(0, 720), (1237, 1237), (6000, 2560)] {
+            let json = format!(r#"{{"pull_page_width":"custom","custom_pull_width":{input}}}"#);
+            let settings = parse_settings(&json).unwrap();
+            assert_eq!(settings.pull_page_width, super::PullPageWidth::Custom);
+            assert_eq!(settings.custom_pull_width, expected);
+        }
+    }
+
+    #[test]
     fn write_and_read_roundtrip_preserves_a_custom_choice() {
         let dir = temp_dir("roundtrip");
         let path = dir.join("settings.json");
@@ -817,6 +843,7 @@ mod tests {
             code_font: "jetbrains-mono".to_owned(),
             zen_hud: ZenHud::Hidden,
             pull_page_width: super::PullPageWidth::Full,
+            custom_pull_width: 1537,
             review_file_comments: false,
             review_attribution: super::ReviewAttribution::Omit,
             delete_branch_after_merge: true,

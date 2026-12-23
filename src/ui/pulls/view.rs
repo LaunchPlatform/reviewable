@@ -1554,20 +1554,17 @@ fn overview(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Ev
     }
 }
 
-fn page_column(ui: &mut Ui, width: crate::settings::PullPageWidth, paint: impl FnOnce(&mut Ui)) {
-    // Leave about 760 points for discussion alongside the merge controls.
-    const MAX_WIDTH: f32 = 1080.;
-    let mut rect = ui.available_rect_before_wrap();
-    if width == crate::settings::PullPageWidth::Limited && rect.width() > MAX_WIDTH {
-        rect = rect.shrink2(egui::vec2((rect.width() - MAX_WIDTH) * 0.5, 0.));
-    }
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), paint);
+fn page_column(ui: &mut Ui, limit: f32, paint: impl FnOnce(&mut Ui)) {
+    let rect = ui.available_rect_before_wrap();
+    let inset = ((rect.width() - limit) * 0.5).max(0.);
+    let column = rect.shrink2(egui::vec2(inset, 0.));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(column), paint);
 }
 
-fn page_content(ui: &mut Ui, width: crate::settings::PullPageWidth, paint: impl FnOnce(&mut Ui)) {
+fn page_content(ui: &mut Ui, limit: f32, paint: impl FnOnce(&mut Ui)) {
     page_frame(ui).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        page_column(ui, width, paint);
+        page_column(ui, limit, paint);
     });
 }
 
@@ -1584,16 +1581,11 @@ fn page_frame(ui: &mut Ui) -> Frame {
         v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1., Color32::from_rgb(43, 50, 62));
         v.override_text_color = Some(Color32::from_rgb(203, 212, 225));
         v.hyperlink_color = Color32::from_rgb(110, 192, 255);
-        Frame::NONE
-            .fill(Color32::from_rgb(15, 18, 23))
-            .inner_margin(margin)
     } else {
         v.faint_bg_color = Color32::WHITE;
         v.code_bg_color = Color32::from_rgb(242, 246, 251);
-        Frame::NONE
-            .fill(Color32::from_rgb(248, 250, 252))
-            .inner_margin(margin)
     }
+    Frame::NONE.inner_margin(margin)
 }
 
 fn pull_url(s: &State, p: &Pull) -> String {
@@ -2003,18 +1995,18 @@ fn operation_progress(ui: &Ui, page: egui::Rect, job: &super::operations::Job) -
     event
 }
 
-fn page_errors(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
+fn page_errors(ui: &mut Ui, s: &State, p: &Pull, limit: f32, event: &mut Option<Event>) {
     if let Some((title, message)) = s
         .choices
         .get(&p.number)
         .and_then(|choice| choice.operation_error.as_ref())
     {
-        page_column(ui, s.page_width, |ui| {
+        page_column(ui, limit, |ui| {
             ui.colored_label(ui.visuals().error_fg_color, format!("{title}. {message}"));
         });
     }
     if let Some(Failure::Message(message)) = &s.error {
-        page_column(ui, s.page_width, |ui| {
+        page_column(ui, limit, |ui| {
             ui.colored_label(ui.visuals().error_fg_color, message);
             if s.details.is_none() && ui.button("Retry").clicked() {
                 *event = Some(Event::RetryReview);
@@ -2083,17 +2075,35 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
         }
         return back.then_some(Event::Tab(Tab::Commits));
     }
+    tab_page(ui, s, p)
+}
+
+fn tab_page(ui: &mut Ui, s: &State, p: &Pull) -> Option<Event> {
+    use crate::settings::PullPageWidth;
+
     let mut event = None;
     let page = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+    // Paint the viewport independently of the scrollable content's height.
+    let background = if ui.visuals().dark_mode {
+        Color32::from_rgb(15, 18, 23)
+    } else {
+        Color32::from_rgb(248, 250, 252)
+    };
+    ui.painter().rect_filled(page, 0., background);
+    let limit = match s.page_width {
+        PullPageWidth::Auto => (ui.available_width() * 0.75).clamp(1080., 1440.),
+        PullPageWidth::Custom => f32::from(s.custom_page_width),
+        PullPageWidth::Full => ui.available_width(),
+    };
     ui.add_enabled_ui(
         s.current_operation().is_none() && (!s.writing || !s.writes.is_empty()),
         |ui| {
-            page_errors(ui, s, p, &mut event);
+            page_errors(ui, s, p, limit, &mut event);
             ScrollArea::vertical()
                 // The tab scopes this ID. Starting a worker must not reset the viewport.
                 .id_salt(("pull-page", &s.repo, p.number, s.tab))
                 .show(ui, |ui| {
-                    page_content(ui, s.page_width, |ui| {
+                    page_content(ui, limit, |ui| {
                         header(ui, s, p, &mut event);
                         if s.details.as_ref().is_some_and(|d| d.review.stale) {
                             reload_review(ui, &mut event);
@@ -3171,6 +3181,30 @@ mod tests {
     }
 
     #[test]
+    fn short_pull_pages_fill_the_tab_below_the_content() {
+        let mut state = State::sample();
+        state.details.as_mut().unwrap().comments.clear();
+        for tab in [
+            super::Tab::Overview,
+            super::Tab::Commits,
+            super::Tab::Review,
+        ] {
+            state.tab = tab;
+            let output = shapes_at_width(1800., 0., |ui| {
+                page(ui, &state);
+            });
+            assert!(
+                output.iter().any(|shape| matches!(&shape.shape,
+                    egui::Shape::Rect(r) if r.fill != egui::Color32::TRANSPARENT
+                        && r.rect.intersect(shape.clip_rect).contains_rect(egui::Rect::from_min_max(
+                            egui::pos2(1., 1.), egui::pos2(1799., 799.)))
+                )),
+                "{tab:?} background ends before the bottom of the tab"
+            );
+        }
+    }
+
+    #[test]
     fn wide_pull_pages_center_the_header_and_stop_stretching() {
         let mut state = State::sample();
         state.sync_pull_settings(&crate::settings::UserSettings::default());
@@ -3180,15 +3214,17 @@ mod tests {
             super::Tab::Review,
         ] {
             state.tab = tab;
-            let (left, right) = header_edges(&state, 1800.);
+            let (left, right) = header_edges(&state, 1600.);
+            let (wide_left, wide_right) = header_edges(&state, 1800.);
             assert!(
-                left > 250. && right < 1550.,
-                "{tab:?} spans {left}..{right}"
+                right - left > 1150.,
+                "{tab:?} still restricted to {left}..{right}"
             );
-            assert!((left + right - 1800.).abs() < 12.);
-            let (wider_left, wider_right) = header_edges(&state, 2200.);
-            assert!((wider_left - left - 200.).abs() < 1.);
-            assert!((wider_right - right - 200.).abs() < 1.);
+            assert!(wide_right - wide_left > right - left + 100.);
+            assert!(wide_left > 180. && wide_right < 1620.);
+            assert!((wide_left + wide_right - 1800.).abs() < 12.);
+            let (ultra_left, ultra_right) = header_edges(&state, 3200.);
+            assert!(ultra_right - ultra_left < 1500.);
             let (left, right) = header_edges(&state, 900.);
             assert!(left < 40. && right > 860.);
         }
@@ -3205,11 +3241,36 @@ mod tests {
         for label in ["Load failed", "Retry"] {
             assert!(
                 output.iter().any(|shape| matches!(&shape.shape,
-                    egui::Shape::Text(t) if t.galley.text() == label && t.pos.x > 250.
+                    egui::Shape::Text(t) if t.galley.text() == label && t.pos.x > 180.
                 )),
                 "{label} should stay in the reading column"
             );
         }
+    }
+
+    #[test]
+    fn custom_pull_page_width_is_a_maximum_and_survives_mode_changes() {
+        use crate::settings::{PullPageWidth, UserSettings};
+        let mut state = State::sample();
+        let mut settings = UserSettings {
+            custom_pull_width: 1237,
+            ..UserSettings::default()
+        };
+        for mode in [
+            PullPageWidth::Full,
+            PullPageWidth::Auto,
+            PullPageWidth::Custom,
+        ] {
+            settings.pull_page_width = mode;
+            state.sync_pull_settings(&settings);
+        }
+        for width in [1500., 2200.] {
+            let (left, right) = header_edges(&state, width);
+            assert!((right - left - 1237.).abs() < 5.);
+            assert!((left + right - width).abs() < 5.);
+        }
+        let (left, right) = header_edges(&state, 900.);
+        assert!(left < 40. && right > 860.);
     }
 
     #[test]
