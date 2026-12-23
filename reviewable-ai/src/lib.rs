@@ -191,34 +191,3 @@ impl std::fmt::Debug for Capabilities {
             .finish_non_exhaustive()
     }
 }
-
-/// Offline default. No account, credentials or network required.
-#[derive(Debug)]
-pub struct Simulation;
-impl Backend for Simulation {
-    fn answer(
-        self,
-        question: &str,
-        cancel: &AtomicBool,
-        _update: impl FnMut(&str),
-    ) -> Result<String, &'static str> {
-        for _ in 0..24 {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("Cancelled");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(40));
-        }
-        let q = question.to_lowercase();
-        if q.trim() == "/fail" {
-            return Err("Simulation failed.");
-        }
-        let answer = if q.contains("diagram") || q.contains("flow") {
-            "**Example lookup flow**\n\n```mermaid\nflowchart LR\n A[Lookup] --> B{Hit?}\n B -->|Yes| C[Return]\n B -->|No| D[Parse]\n D --> C\n```"
-        } else if q.contains("code") || q.contains("example") {
-            "**Example** · A cache hit can return early.\n\n```rust\nif let Some(tree) = cache.get(&id) {\n    return tree.clone();\n}\n```"
-        } else {
-            "**Simulated review** · Check what happens on a cache miss. A test with two lookups for the same key can verify that the second call reuses the first result."
-        };
-        Ok(answer.to_owned())
-    }
-}

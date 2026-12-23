@@ -151,6 +151,7 @@ impl Preview {
                         1 => {
                             bubble(ui, "When does the parser run?");
                             ui.label("A cache miss falls through to parse(id) on line 45.");
+                            crate::ui::context::accuracy_warning(ui);
                         }
                         _ => {}
                     }
@@ -169,6 +170,7 @@ impl Preview {
                             }
                         });
                         ui.label(ANSWER);
+                        crate::ui::context::accuracy_warning(ui);
                     }
                 });
         });
@@ -202,6 +204,7 @@ impl Preview {
                     }
                 });
                 ui.label(EXPLANATION);
+                crate::ui::context::accuracy_warning(ui);
                 if self.inline.dismissed && ui.link("Restore in code").clicked() {
                     self.inline.dismissed = false;
                     self.restore = Some((Motion::restore(), 0.));
@@ -389,6 +392,7 @@ impl Preview {
             Collapsed(self.inline.collapsed).show_body(ui, |ui| {
                 ui.separator();
                 ui.label(EXPLANATION);
+                crate::ui::context::accuracy_warning(ui);
                 ui.spacing_mut().item_spacing.y = 18.;
                 ui.add_space(9.);
                 self.inline.show(ui, REVIEW, prev);

@@ -13,11 +13,11 @@ access or guarantee access to every model in the consumer app.
 
 ## Implementation status
 
-The `reviewable-ai` crate defines the worker interface shared by simulation,
+The `reviewable-ai` crate defines the worker interface shared by
 direct providers and subscription sessions. A subscription attempt checks
 the active provider, account, billing mode and model before passing the
 confirmed prompt to the session. Offline tests use a fake session.
-The app still offers only simulation and direct providers. Saved model IDs
+The app sends questions only to configured direct providers. Saved model IDs
 and the on-disk registry format are unchanged. The Unix transport runs a caller-verified
 binary in a new private directory with a fresh home and fixed arguments.
 It rejects repository-local paths, denies all client requests, and bounds
@@ -79,7 +79,7 @@ flowchart TD
     Scope --> Snapshot["Reviewed revision"]
 ```
 
-Keep the direct request path and offline simulation available. Share saved
+Keep the direct request path available. Share saved
 model identities, the picker, prompt preview, progress and history. Agent
 sessions additionally need capability negotiation, account checks, tool
 decisions, cancellation and session teardown. Keep protocol details out of

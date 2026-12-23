@@ -14,12 +14,13 @@ use crate::shell::{
 };
 use egui::Context;
 pub use history::History;
-use reviewable_ai::{Backend, Simulation};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 use widgets::{Sessions, Tab};
 
-pub(super) const MODELS: [&str; 3] = ["Claude Sonnet 4", "GPT-5", "Gemini 2.5 Pro"];
+// IDs 0–2 were simulated providers. ID 3 was the migration sentinel.
+// Never reuse them for real destinations, even in an empty registry.
+const RESERVED_MODEL_ID: usize = 3;
 pub(super) const FIRST: u64 = 1 << 62;
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct Input {
@@ -260,7 +261,6 @@ struct State {
     settings: models::Settings,
     live: live::Live,
     document: Option<Document>,
-    jobs: Vec<(u64, Option<Worker<Reply>>)>,
     reveal_chat: Option<u64>,
     reveal_code: Option<u64>,
     entry: Option<(u64, motion::Entry)>,
@@ -293,34 +293,7 @@ impl State {
         self.open = true;
         self.dirty = true;
         self.reveal_chat = Some(id);
-        if model >= MODELS.len() {
-            self.prepare_live(ctx, id, model, thread, q, intent);
-            return;
-        }
-        let selection = excerpt.and_then(|cols| {
-            let note = self.book.notes.iter().find(|n| Some(n.key) == thread)?;
-            Some((
-                self.live.source.clone()?,
-                note.location.lines.clone()?,
-                cols,
-            ))
-        });
-        let job = Worker::start("simulated-answer", ctx.clone(), move |cancel| {
-            let request = if let Some((source, range, cols)) = selection {
-                format!("{q}\n\n{}", source.excerpt(&range, cols, cancel).ok()?)
-            } else {
-                q
-            };
-            let text = Simulation.answer(&request, cancel, |_| {}).ok()?;
-            let body = render(&text, cancel);
-            Some((text, body))
-        });
-        if let Ok(worker) = job {
-            self.jobs.push((id, Some(worker)));
-        } else {
-            self.complete(id, None);
-        }
-        ctx.request_repaint();
+        self.prepare_live(ctx, id, model, thread, q, intent);
     }
     fn complete(&mut self, id: u64, result: Reply) {
         if let Some(m) = self.book.message(id)
@@ -339,7 +312,6 @@ impl State {
     }
     fn cancel(&mut self, id: u64) {
         self.live.cancel(id);
-        self.jobs.retain(|(key, _)| *key != id);
         if let Some(m) = self.book.message(id)
             && m.status == Status::Pending
         {
@@ -371,25 +343,7 @@ pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
             s.settings.leave();
         }
         s.dirty |= s.settings.poll(&mut s.book.models);
-        ctx.data_mut(|d| {
-            d.insert_temp(
-                egui::Id::unique("ai-registry"),
-                Arc::new(s.book.models.clone()),
-            )
-        });
         s.poll_live();
-        let mut done = vec![];
-        s.jobs.retain_mut(|(id, job)| {
-            if let Some(reply) = Worker::poll(job) {
-                done.push((*id, reply.ok().flatten()));
-                false
-            } else {
-                true
-            }
-        });
-        for (id, reply) in done {
-            s.complete(id, reply);
-        }
         if s.dirty
             && let Some(store) = &s.store
         {
@@ -399,7 +353,7 @@ pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
     });
 }
 #[cfg(feature = "storybook")]
-pub(super) use surface::actions;
+pub(super) use surface::{accuracy_warning, actions};
 pub(super) use surface::{ask, blocks, header, inline, whole};
 pub(super) fn take_settings(ctx: &Context) -> Option<super::command_panel::TabPlacement> {
     ctx.data_mut(|d| d.remove_temp(egui::Id::unique("manage-ai")).flatten())
@@ -533,6 +487,13 @@ pub(super) fn deleted(ctx: &Context, start: u32, end: u32) {
         }));
     });
     ctx.request_repaint();
+}
+
+#[cfg(test)]
+pub(super) fn configure_test_model(ctx: &Context) {
+    with(ctx, |s| {
+        s.book.models = models::Registry::examples(&["Fixture"]);
+    });
 }
 
 #[cfg(test)]

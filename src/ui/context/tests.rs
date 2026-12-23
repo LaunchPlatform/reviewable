@@ -321,6 +321,7 @@ fn asking_on_original_lines_replaces_the_editor_without_losing_review_text() {
     use crate::ui::{review, viewer::DRAFT_KEY};
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
+    super::configure_test_model(&ctx);
     super::with(&ctx, |s| s.document = Some(document()));
     let selection = || {
         let mut draft = ReviewDraft::from_lines("cache.rs", 164, 175, 0, LineOrigin::Base);
@@ -843,4 +844,36 @@ fn whole_file_citations_preserve_a_selected_trailing_blank_line() {
         .map(|span| span.text.as_str())
         .collect();
     assert_eq!(links, ["blank"]);
+}
+
+#[test]
+fn legacy_model_ids_cannot_send_or_consume_a_draft() {
+    use crate::shell::{LineOrigin, ReviewDraft};
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let mut draft = ReviewDraft::from_lines("cache.rs", 1, 2, 0, LineOrigin::Base);
+    draft.question = "Review these lines".into();
+    super::with(&ctx, |s| s.document = Some(document()));
+    for model in 0..=super::RESERVED_MODEL_ID {
+        super::with(&ctx, |s| {
+            if model == 1 {
+                s.book.models.insert(
+                    super::models::Target {
+                        name: "Fixture".into(),
+                        ..Default::default()
+                    },
+                    None,
+                );
+                assert!(s.book.models.default > super::RESERVED_MODEL_ID);
+            }
+            assert!(s.book.models.find(model).is_none());
+        });
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.data_mut(|d| d.insert_temp(ui.make_persistent_id(("model", draft.editor)), model));
+            assert!(!super::surface::ask(ui, &mut draft, Some(())));
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(draft.question, "Review these lines");
+        super::with(&ctx, |s| assert!(s.book.notes.is_empty()));
+    }
 }

@@ -2449,6 +2449,7 @@ mod tests {
     #[test]
     fn zen_after_asking_resumes_at_the_last_selected_line() {
         let ctx = egui::Context::default();
+        crate::ui::context::configure_test_model(&ctx);
         crate::ui::kit::install_fonts(&ctx);
         let mut app = test_app();
         run_sized_frame(&ctx, &mut app, 800., vec![], 1.);
@@ -5623,6 +5624,7 @@ mod tests {
     #[test]
     fn split_line_composer_uses_the_full_viewport_and_owns_the_center() {
         let ctx = egui::Context::default();
+        crate::ui::context::configure_test_model(&ctx);
         let mut app = split_test_app();
         let _ = paint_split_frame(&ctx, &mut app, 1.0, Vec::new());
         crate::ui::context::deleted(&ctx, 2, 2);
@@ -5633,13 +5635,13 @@ mod tests {
             .shapes
             .iter()
             .find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text().contains("Submit") => Some(t.pos),
+                egui::Shape::Text(t) if t.galley.text().contains("Send") => Some(t.pos),
                 _ => None,
             })
             .expect("visible deleted-line composer");
         assert!(
             submit.x > track.right() - 135.,
-            "Submit is confined to the original pane"
+            "Send is confined to the original pane"
         );
         let center = egui::pos2(track.center().x, submit.y);
         let out = paint_split_frame(&ctx, &mut app, 1.3, vec![egui::Event::PointerMoved(center)]);

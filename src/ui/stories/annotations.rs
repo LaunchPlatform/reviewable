@@ -14,7 +14,7 @@ use crate::ui::review::thread::{
     composer, green, icon_label, primary, red,
 };
 
-use crate::ui::context::MODELS;
+const MODELS: [&str; 3] = ["Claude Sonnet 4", "GPT-5", "Gemini 2.5 Pro"];
 const GROUP: &str = "Code annotations";
 
 pub(super) fn stories() -> Vec<Story> {
@@ -633,12 +633,17 @@ impl Conversation {
 
     fn agent_input(&mut self, ui: &mut Ui, hint: &str) -> (egui::Response, bool) {
         composer(ui, &mut self.draft, InputMode::Agent(hint), |ui, ready| {
-            let mut selected = MODELS
+            let registry = crate::ui::context::models::Registry::examples(&MODELS);
+            let mut selected = registry
+                .items
                 .iter()
-                .position(|name| *name == self.model)
-                .unwrap_or_default();
-            let send = crate::ui::context::actions(ui, &mut selected, ready).is_some();
-            self.model = MODELS[selected];
+                .find(|m| m.name == self.model)
+                .unwrap_or(&registry.items[0])
+                .id;
+            let send = crate::ui::context::actions(ui, &registry, &mut selected, ready).is_some();
+            if let Some(i) = registry.items.iter().position(|m| m.id == selected) {
+                self.model = MODELS[i];
+            }
             send
         })
     }
@@ -649,6 +654,7 @@ impl Conversation {
             ui.colored_label(accent(ui), format!("You    {}", turn.question));
             ui.colored_label(green(ui), turn.model);
             ui.label(turn.answer);
+            crate::ui::context::accuracy_warning(ui);
         }
         Collapsed(self.mode != Mode::Editing).show_body(ui, |ui| {
             let (edit, send) = self.agent_input(ui, "Ask a follow-up about this code…");

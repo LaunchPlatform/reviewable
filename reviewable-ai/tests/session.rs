@@ -107,16 +107,6 @@ fn cancellation_during_discovery_stops_before_turn() {
 }
 
 #[test]
-fn offline_choice_keeps_the_simulated_code_response() {
-    let reply = reviewable_ai::Simulation
-        .answer("Show a code example", &AtomicBool::new(false), |_| {
-            panic!("simulation should deliver a single completed answer")
-        })
-        .unwrap();
-    assert!(reply.contains("```rust"), "expected a Markdown code sample");
-}
-
-#[test]
 fn cancelling_mid_stream_discards_late_chunks_and_completion() {
     let cancel = AtomicBool::new(false);
     let mut chunks = Vec::new();

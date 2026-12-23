@@ -1,10 +1,8 @@
 # Connecting Ask AI to real models
 
-Proposal for the desktop app. Today all three model names run the same local
-simulation. This change makes no network requests and adds no dependencies.
-Before enabling inference, explicitly revise the simulation-only rule in
-[AGENTS.md](../AGENTS.md), the [design](design.md) and the user guide together.
-Keep the simulator available for offline demos, stories and tests.
+Ask AI requires a configured model. Simulated responses are limited to
+fixtures. Old simulated messages remain readable and never select a live
+destination. Verify AI answers against the code before using them.
 
 ## What to ship first
 
@@ -121,7 +119,7 @@ models and quotas separately. No ListFoundationModels permission required.
    before reading context-v1.json. Validate and atomically publish v2 before
    releasing v1. Leave v1 untouched, preserving message, thread and source IDs
    in the import. Abort on lock failure. Map indices
-   0–2 to the three original *simulated* labels and unknown indices to
+   0–2 to archived simulated replies and unknown indices to
    unavailable. Freeze display label, protocol, provider model ID and connection
    revision together with the complete target on each message. On restart,
    mark pending messages cancelled as today. A missing or edited target
@@ -154,7 +152,7 @@ models and quotas separately. No ListFoundationModels permission required.
    no remote resources, automatic link opening, commands or edits.
 6. **Execute off the UI thread.** Introduce a provider interface taking a
    frozen request, cancellation signal and bounded event sender. Keep credentials
-   worker-side. Route by protocol to simulation, compatible HTTP, Messages or
+   worker-side. Route by protocol to compatible HTTP, Messages or
    Bedrock. Use a shared background Tokio runtime and select cancellation against
    connect, send and reads. Pair the existing AtomicBool with a wakeable signal.
    Poll events in App::logic and request repaint from producers. Key every

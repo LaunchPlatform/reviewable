@@ -105,8 +105,8 @@ impl History {
             let mut legacy = load(&previous)?;
             legacy.models = super::models::Registry::default();
             let migrate = |id: &mut usize| {
-                if *id >= super::MODELS.len() {
-                    *id = super::MODELS.len();
+                if *id >= super::RESERVED_MODEL_ID {
+                    *id = super::RESERVED_MODEL_ID;
                 }
             };
             for note in &mut legacy.notes {

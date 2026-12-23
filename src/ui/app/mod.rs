@@ -5259,7 +5259,11 @@ mod worker_progress_and_repaint_tests {
                 InternalPage::Cli,
                 "launch Reviewable from a terminal",
             ),
-            ("AI models…", InternalPage::Ai, "Offline simulation"),
+            (
+                "AI models…",
+                InternalPage::Ai,
+                "Add a local or hosted model to start using Ask AI.",
+            ),
         ] {
             for (button, count) in [(Primary, 1), (Middle, 2)] {
                 let mut app = ReviewApp::new(None);

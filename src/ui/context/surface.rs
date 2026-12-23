@@ -1,6 +1,7 @@
 use super::live::Intent;
 use super::{
-    Context, Input, Location, MODELS, Message, Note, Range, State, Status, Tab, widgets, with,
+    Context, Input, Location, Message, Note, RESERVED_MODEL_ID, Range, State, Status, Tab, widgets,
+    with,
 };
 use crate::shell::{LineOrigin, ReviewDraft};
 use crate::ui::{
@@ -10,23 +11,32 @@ use crate::ui::{
 use egui::{Align, Frame, Key, Layout, Modifiers, RichText, ScrollArea, Ui};
 
 fn model(m: &Message) -> &str {
-    if m.label.is_empty() {
-        MODELS.get(m.model).copied().unwrap_or("Unavailable")
+    if m.model < RESERVED_MODEL_ID {
+        "Simulated reply · archived"
+    } else if m.label.is_empty() {
+        "Unavailable"
     } else {
         &m.label
     }
 }
+pub(in crate::ui) fn accuracy_warning(ui: &mut Ui) {
+    ui.label(thread::icon_label(
+        ui,
+        "warning",
+        "AI can make mistakes. Verify answers before using them.",
+        ui.visuals().text_color(),
+    ));
+}
 pub(in crate::ui) fn actions(
     ui: &mut Ui,
+    models: &super::models::Registry,
     selected: &mut usize,
     ready: thread::Readiness,
 ) -> Option<Intent> {
-    let models = ui
-        .ctx()
-        .data(|d| {
-            d.get_temp::<std::sync::Arc<super::models::Registry>>(egui::Id::unique("ai-registry"))
-        })
-        .unwrap_or_default();
+    if !models.items.iter().any(super::models::Target::available) {
+        manage(ui);
+        return None;
+    }
     let width = if models.find(*selected).is_some() {
         310.
     } else {
@@ -35,13 +45,13 @@ pub(in crate::ui) fn actions(
     if ui.available_width() < width {
         return ui
             .vertical(|ui| {
-                model_picker(ui, selected, &models);
+                model_picker(ui, selected, models);
                 ui.horizontal_wrapped(|ui| send_actions(ui, models.find(*selected), ready))
                     .inner
             })
             .inner;
     }
-    model_picker(ui, selected, &models);
+    model_picker(ui, selected, models);
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         send_actions(ui, models.find(*selected), ready)
     })
@@ -66,16 +76,13 @@ fn send_actions(
             .clicked()
             .then_some(Intent::Preview);
     }
-    thread::primary(ui, "paper-plane-tilt", "Submit", ready).then_some(Intent::Submit)
+    thread::primary(ui, "paper-plane-tilt", "Send", thread::Readiness::Empty);
+    None
 }
 
 fn model_picker(ui: &mut Ui, selected: &mut usize, models: &super::models::Registry) {
     egui::ComboBox::from_id_salt("reply-model")
-        .selected_text(if *selected < MODELS.len() {
-            format!("Demo · {}", models.label(*selected))
-        } else {
-            models.label(*selected).to_owned()
-        })
+        .selected_text(models.label(*selected))
         .width(ui.available_width().min(136.))
         .truncate()
         .show_ui(ui, |ui| {
@@ -83,21 +90,9 @@ fn model_picker(ui: &mut Ui, selected: &mut usize, models: &super::models::Regis
                 ui.selectable_value(selected, m.id, m.description())
                     .on_hover_text(&m.root);
             }
-            let manage = ui.button("Manage AI models…");
-            if manage.clicked() || manage.middle_clicked() {
-                let target = if manage.middle_clicked() {
-                    crate::ui::command_panel::TabPlacement::NewTab
-                } else {
-                    crate::ui::command_panel::pointer_placement(ui)
-                };
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(egui::Id::unique("manage-ai"), Some(target)));
-                ui.close();
-            }
             ui.separator();
-            ui.weak("Offline simulation");
-            for (i, name) in MODELS.iter().enumerate() {
-                ui.selectable_value(selected, i, *name);
+            if manage(ui) {
+                ui.close();
             }
         })
         .response
@@ -106,8 +101,23 @@ fn model_picker(ui: &mut Ui, selected: &mut usize, models: &super::models::Regis
             super::models::Target::description,
         ));
 }
+fn manage(ui: &mut Ui) -> bool {
+    let manage = crate::ui::kit::menu_button(ui, "gear", "Manage AI models…");
+    if manage.clicked() || manage.middle_clicked() {
+        let target = if manage.middle_clicked() {
+            crate::ui::command_panel::TabPlacement::NewTab
+        } else {
+            crate::ui::command_panel::pointer_placement(ui)
+        };
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::unique("manage-ai"), Some(target)));
+        return true;
+    }
+    false
+}
 fn input(
     ui: &mut Ui,
+    models: &super::models::Registry,
     value: &mut Input,
     hint: &str,
     focus: Option<u64>,
@@ -117,7 +127,7 @@ fn input(
         ui,
         &mut value.draft,
         thread::InputMode::Agent(hint),
-        |ui, ready| actions(ui, &mut value.model, ready),
+        |ui, ready| actions(ui, models, &mut value.model, ready),
     );
     if focus.is_some() {
         edit.request_focus();
@@ -127,7 +137,8 @@ fn input(
     let shortcut = focused
         && !value.draft.trim().is_empty()
         && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
-    let submit = clicked.or_else(|| shortcut.then_some(Intent::Submit));
+    let submit = clicked
+        .or_else(|| (shortcut && models.find(value.model).is_some()).then_some(Intent::Submit));
     (submit, escape, edit.changed() || old != value.model)
 }
 enum TurnAction {
@@ -163,7 +174,7 @@ fn response(ui: &mut Ui, m: &Message, action: &mut Option<TurnAction>) {
             ui.colored_label(
                 ui.visuals().error_fg_color,
                 if m.error.is_empty() {
-                    "Simulated request failed. Try another question."
+                    "Request failed. Check the model and try again."
                 } else {
                     m.error.as_str()
                 },
@@ -175,9 +186,10 @@ fn response(ui: &mut Ui, m: &Message, action: &mut Option<TurnAction>) {
             {
                 *action = Some(TurnAction::Cite(m.id, link));
             }
+            accuracy_warning(ui);
         }
     }
-    if m.model >= MODELS.len() && matches!(m.status, Status::Failed | Status::Cancelled) {
+    if m.model > RESERVED_MODEL_ID && matches!(m.status, Status::Failed | Status::Cancelled) {
         ui.horizontal_wrapped(|ui| {
             if ui
                 .button("Retry")
@@ -291,7 +303,8 @@ impl State {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 16.;
                 let value = &mut self.book.sessions.chats[i].input;
-                let (send, _, changed) = input(ui, value, "Ask a follow-up…", None);
+                let (send, _, changed) =
+                    input(ui, &self.book.models, value, "Ask a follow-up…", None);
                 self.dirty |= changed;
                 if let Some(intent) = send {
                     submit = Some((std::mem::take(value), intent));
@@ -466,6 +479,7 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
         let ready = !draft.question.trim().is_empty() && s.document.is_some();
         let send = actions(
             ui,
+            &s.book.models,
             &mut selected,
             if ready {
                 thread::Readiness::Ready
@@ -475,6 +489,7 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
         );
         ui.data_mut(|d| d.insert_temp(id, selected));
         if ready
+            && s.book.models.find(selected).is_some()
             && let Some(intent) = send.or_else(|| shortcut.map(|()| Intent::Submit))
             && let Some(document) = s.document.clone().filter(|d| d.view.path == draft.path)
         {
@@ -565,6 +580,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                         }
                         let (send, escape, changed) = input(
                             ui,
+                            &s.book.models,
                             &mut n.input,
                             "Ask about this code…",
                             focus.then_some(key),

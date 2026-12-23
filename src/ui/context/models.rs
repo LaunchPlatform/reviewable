@@ -1,5 +1,5 @@
 //! Saved model IDs never depend on picker order. A credential belongs to one API root.
-use super::{Context, MODELS, Worker};
+use super::{Context, RESERVED_MODEL_ID, Worker};
 use crate::ui::{
     kit,
     review::thread::{Readiness, accent, icon_label, primary},
@@ -18,18 +18,34 @@ use reviewable_ai::{
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(in crate::ui) struct Registry {
-    pub(super) items: Vec<Target>,
+    pub(in crate::ui) items: Vec<Target>,
     pub(super) default: usize,
     next: usize,
 }
 impl Registry {
+    #[cfg(any(test, feature = "storybook"))]
+    pub(in crate::ui) fn examples(names: &[&str]) -> Self {
+        let mut registry = Self::default();
+        for name in names {
+            registry.insert(
+                Target {
+                    name: (*name).into(),
+                    model: "example".into(),
+                    root: "http://127.0.0.1:0/v1".into(),
+                    ..Target::default()
+                },
+                None,
+            );
+        }
+        registry
+    }
     pub(super) fn validate(&mut self) -> std::io::Result<()> {
         let mut seen = std::collections::HashSet::new();
         if self.next == usize::MAX {
             return Err(std::io::ErrorKind::InvalidData.into());
         }
         for m in &mut self.items {
-            if m.id <= MODELS.len()
+            if m.id <= RESERVED_MODEL_ID
                 || m.id > self.next
                 || !seen.insert(m.id)
                 || m.validate().is_err()
@@ -43,13 +59,10 @@ impl Registry {
         self.items.iter().find(|m| m.id == id && m.available())
     }
     pub(super) fn label(&self, id: usize) -> &str {
-        MODELS.get(id).copied().unwrap_or_else(|| {
-            self.find(id)
-                .map_or("Unavailable · select model", |m| m.name.as_str())
-        })
+        self.find(id).map_or("Select model", |m| m.name.as_str())
     }
     pub(super) fn insert(&mut self, mut model: Target, replace: Option<usize>) {
-        self.next = self.next.max(MODELS.len()) + 1;
+        self.next = self.next.max(RESERVED_MODEL_ID) + 1;
         model.id = self.next;
         if let Some(previous) = replace
             && let Some(old) = self.items.iter_mut().find(|m| m.id == previous)
@@ -59,6 +72,9 @@ impl Registry {
             }
             *old = model;
         } else {
+            if self.items.is_empty() && model.available() {
+                self.default = model.id;
+            }
             self.items.push(model);
         }
     }
@@ -177,7 +193,8 @@ impl Settings {
         match outcome.unwrap_or(Err("Target worker stopped.")) {
             Ok(model) => {
                 if let Some(editor) = self.editor.take() {
-                    if !self.preview && editor.temporary
+                    if !self.preview
+                        && editor.temporary
                         && !editor.key.is_empty()
                         && let Some(id) = &model.credential
                     {
@@ -198,8 +215,8 @@ impl Settings {
     fn discover(&mut self, ctx: &Context) {
         let Some(editor) = &self.editor else { return };
         if self.preview {
-            self.choices=vec!["example".into(),"example-small".into()];
-            self.notice="Example results. No network request sent.".into();
+            self.choices = vec!["example".into(), "example-small".into()];
+            self.notice = "Example results. No network request sent.".into();
             return;
         }
         let target = editor.draft.clone();
@@ -653,11 +670,11 @@ impl Settings {
             });
         });
         if r.items.is_empty() {
-            ui.label("Add a local or hosted model to use it in Ask AI.");
+            ui.label("Add a local or hosted model to start using Ask AI.");
         }
         ui.spacing_mut().item_spacing.y = 7.;
         let mut dirty = false;
-        for model in std::iter::once(None).chain(r.items.iter().map(Some)) {
+        for model in &r.items {
             if let Some(event) = model_row(ui, model, r.default, r.items.first().map(|m| m.id)) {
                 action = Some(event);
             }
@@ -735,57 +752,41 @@ impl Settings {
         dirty
     }
 }
-fn model_details(model: Option<&Target>) -> (&'static str, &str, String) {
-    model.map_or_else(
-        || {
-            (
-                "cloud-slash",
-                "Offline simulation",
-                "Try Ask AI without sending any data.".to_string(),
-            )
-        },
-        |m| {
-            let icon = if m.root.starts_with("http://") {
-                "desktop"
-            } else {
-                "cloud"
-            };
-            let status = if m.disabled {
-                "Disabled · "
-            } else if !m.available() {
-                "Unavailable · "
-            } else {
-                ""
-            };
-            let endpoint = if m.protocol == Protocol::Bedrock {
-                format!("{} · {}", m.profile, m.region)
-            } else {
-                m.root.clone()
-            };
-            (
-                icon,
-                m.name.as_str(),
-                format!("{status}{}  ·  {endpoint}", m.model),
-            )
-        },
+fn model_details(m: &Target) -> (&'static str, &str, String) {
+    let icon = if m.root.starts_with("http://") {
+        "desktop"
+    } else {
+        "cloud"
+    };
+    let status = if m.disabled {
+        "Disabled · "
+    } else if !m.available() {
+        "Unavailable · "
+    } else {
+        ""
+    };
+    let endpoint = if m.protocol == Protocol::Bedrock {
+        format!("{} · {}", m.profile, m.region)
+    } else {
+        m.root.clone()
+    };
+    (
+        icon,
+        m.name.as_str(),
+        format!("{status}{}  ·  {endpoint}", m.model),
     )
 }
 
-fn model_row(
-    ui: &mut Ui,
-    model: Option<&Target>,
-    default: usize,
-    first: Option<usize>,
-) -> Option<Action> {
+fn model_row(ui: &mut Ui, model: &Target, default: usize, first: Option<usize>) -> Option<Action> {
     let mut action = None;
     ui.separator();
-    let id = model.map_or(0, |m| m.id);
+    let id = model.id;
     let selected = default == id;
     let (icon, name, detail) = model_details(model);
     ui.push_id(id, |ui| {
         ui.spacing_mut().item_spacing.y = 0.;
         ui.horizontal(|ui| {
-            let width = (ui.available_width() - if model.is_some() { 134. } else { 0. }).max(64.);
+            let width = (ui.available_width() - 134.).max(64.);
             ui.allocate_ui(egui::vec2(width, 32.), |ui| {
                 let color = if selected {
                     accent(ui)
@@ -793,7 +794,7 @@ fn model_row(
                     ui.visuals().strong_text_color()
                 };
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                let enabled = model.is_none_or(Target::available);
+                let enabled = model.available();
                 let response = ui
                     .add_enabled(
                         enabled,
@@ -804,37 +805,36 @@ fn model_row(
                     action = Some(Action::Select(id));
                 }
             });
-            if let Some(m) = model {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.menu_button(
-                        icon_label(ui, "dots-three", "", ui.visuals().text_color()),
-                        |ui| {
-                            if kit::menu_item(ui, "copy", "Duplicate") {
-                                action = Some(Action::Duplicate(id));
-                            }
-                            if first != Some(id) && kit::menu_item(ui, "arrow-up", "Move up") {
-                                action = Some(Action::Up(id));
-                            }
-                            if kit::menu_item(
-                                ui,
-                                "power",
-                                if m.disabled { "Enable" } else { "Disable" },
-                            ) {
-                                action = Some(Action::Toggle(id));
-                            }
-                            ui.separator();
-                            if kit::menu_item(ui, "trash", "Remove") {
-                                action = Some(Action::Remove(id));
-                            }
-                        },
-                    )
-                    .response
-                    .on_hover_text("More model actions");
-                    if kit::menu_button(ui, "pencil-simple", "Edit").clicked() {
-                        action = Some(Action::Edit(id));
-                    }
-                });
-            }
+            let m = model;
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.menu_button(
+                    icon_label(ui, "dots-three", "", ui.visuals().text_color()),
+                    |ui| {
+                        if kit::menu_item(ui, "copy", "Duplicate") {
+                            action = Some(Action::Duplicate(id));
+                        }
+                        if first != Some(id) && kit::menu_item(ui, "arrow-up", "Move up") {
+                            action = Some(Action::Up(id));
+                        }
+                        if kit::menu_item(
+                            ui,
+                            "power",
+                            if m.disabled { "Enable" } else { "Disable" },
+                        ) {
+                            action = Some(Action::Toggle(id));
+                        }
+                        ui.separator();
+                        if kit::menu_item(ui, "trash", "Remove") {
+                            action = Some(Action::Remove(id));
+                        }
+                    },
+                )
+                .response
+                .on_hover_text("More model actions");
+                if kit::menu_button(ui, "pencil-simple", "Edit").clicked() {
+                    action = Some(Action::Edit(id));
+                }
+            });
         });
         ui.spacing_mut().interact_size.y = 18.;
         ui.horizontal(|ui| {
