@@ -229,7 +229,7 @@ fn pull_link(
 
 #[cfg(feature = "storybook")]
 impl State {
-    pub(in crate::ui) fn preview_stack(&self, ui: &mut Ui) -> Option<String> {
+    pub(in crate::ui) fn preview_stack(&self, ui: &mut Ui) -> Option<Event> {
         let pull = self.current()?;
         let details = self.details.as_ref()?;
         let mut event = None;
@@ -238,13 +238,6 @@ impl State {
             ui.spacing_mut().item_spacing.y = 7.;
             show(ui, self, pull, details, &mut event);
         });
-        let Event::OpenStackPull {
-            number, new_tab, ..
-        } = event?
-        else {
-            return None;
-        };
-        let target = if new_tab { " in new tab" } else { "" };
-        Some(format!("Open #{number}{target}"))
+        event
     }
 }

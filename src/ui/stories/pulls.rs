@@ -158,13 +158,21 @@ struct StackStory {
     last: String,
 }
 
+fn stack_action(number: u64, new_tab: bool) -> String {
+    let target = if new_tab { " in new tab" } else { "" };
+    format!("Open #{number}{target}")
+}
+
 impl StoryState for StackStory {
     fn ui(&mut self, ui: &mut egui::Ui) {
         let width = super::preview_width(ui, &mut self.width, &self.last);
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.set_max_width(width.min(ui.available_width()));
-            if let Some(action) = self.state.preview_stack(ui) {
-                self.last = action;
+            if let Some(Event::OpenStackPull {
+                number, new_tab, ..
+            }) = self.state.preview_stack(ui)
+            {
+                self.last = stack_action(number, new_tab);
             }
         });
     }
@@ -277,6 +285,7 @@ enum Layout {
     List,
     Workspace,
     Page,
+    PageWithAction(String),
     Connection,
     Git(Box<dyn StoryState>),
 }
@@ -311,12 +320,16 @@ impl StoryState for Fixture {
             }
             return;
         }
-        if matches!(self.1, Layout::Page) {
+        if matches!(self.1, Layout::Page | Layout::PageWithAction(_)) {
             if let Some(n) = self.0.number() {
                 egui::Panel::bottom("review_status")
                     .exact_size(28.)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
+                            if let Layout::PageWithAction(action) = &self.1 {
+                                ui.weak(action);
+                                ui.separator();
+                            }
                             event = pulls::status(ui, &self.0, n).map(SidebarEvent::PullRequest);
                         });
                     });
@@ -352,6 +365,11 @@ impl StoryState for Fixture {
         match event {
             Some(SidebarEvent::Tab(_) | SidebarEvent::PullRequest(Event::LeaveReview)) => {
                 self.1 = Layout::Git(super::commits::default_branch());
+            }
+            Some(SidebarEvent::PullRequest(Event::OpenStackPull {
+                number, new_tab, ..
+            })) => {
+                self.1 = Layout::PageWithAction(stack_action(number, new_tab));
             }
             Some(SidebarEvent::PullRequest(Event::Connect)) => self.1 = Layout::Connection,
             Some(SidebarEvent::PullRequest(action)) => self.0.preview(action, ui.ctx()),

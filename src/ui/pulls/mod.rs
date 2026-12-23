@@ -1535,12 +1535,7 @@ impl State {
         }
         match event {
             Event::AllowImages => self.images.once = true,
-            Event::TrustAuthor | Event::ReviewOnce => {
-                if let Some(request) = self.pending_review.take() {
-                    self.approved_once = !self.current().is_some_and(|p| p.trusted);
-                    self.start(ctx, request);
-                }
-            }
+            Event::TrustAuthor | Event::ReviewOnce => self.start_pending_review(ctx),
             Event::RetryRanges => self.start_ranges(ctx),
             Event::RetryReview => self.retry_review(ctx),
             Event::ReloadReview => self.refresh_after_review(ctx),
@@ -1628,6 +1623,13 @@ impl State {
             Event::Edit(body) => self.draft = body,
             Event::Comment => self.send_comment(ctx),
             Event::Close => self.close_review(),
+        }
+    }
+
+    fn start_pending_review(&mut self, ctx: &egui::Context) {
+        if let Some(request) = self.pending_review.take() {
+            self.approved_once = !self.current().is_some_and(|p| p.trusted);
+            self.start(ctx, request);
         }
     }
 
