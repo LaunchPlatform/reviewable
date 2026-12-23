@@ -102,7 +102,7 @@ pub(super) fn show(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Op
     if p.status == PullStatus::Open && !d.conflict {
         ui.add_enabled_ui(!s.writing, |ui| super::merge_controls(ui, s, p, d, event));
     }
-    if s.confirm {
+    if s.confirm.is_some() {
         return;
     }
     ui.add_enabled_ui(available, |ui| {

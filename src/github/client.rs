@@ -189,12 +189,18 @@ impl Repositories {
                     "variables": {"repository":repository_id,"name":format!("refs/heads/{branch}"),"head":head}
                 }))
             }
-            Operation::Merge(n, sha, method) => agent
+            Operation::Merge(n, sha, method, rules) => agent
                 .put(format!("{base}/pulls/{n}/merge-async"))
                 .header("Authorization", auth)
-                .send_json(match method {
-                    Some(method) => serde_json::json!({"sha":sha,"merge_method":method}),
-                    None => serde_json::json!({"sha":sha,"merge_action":"merge_queue"}),
+                .send_json({
+                    let mut body = match method {
+                        Some(method) => serde_json::json!({"sha":sha,"merge_method":method}),
+                        None => serde_json::json!({"sha":sha,"merge_action":"merge_queue"}),
+                    };
+                    if rules == MergeRules::Bypass {
+                        body["bypass_rules"] = serde_json::Value::Bool(true);
+                    }
+                    body
                 }),
             Operation::MergeResult(n, id) => agent
                 .get(format!("{base}/pulls/{n}/merge-async/{id}"))
@@ -334,6 +340,12 @@ pub(crate) enum MergeMethod {
     Rebase,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MergeRules {
+    Enforce,
+    Bypass,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Operation<'a> {
     Graph(&'a str, Option<u64>),
@@ -348,7 +360,7 @@ pub(crate) enum Operation<'a> {
         head: &'a str,
     },
     MergeResult(u64, uuid::Uuid),
-    Merge(u64, &'a str, Option<MergeMethod>),
+    Merge(u64, &'a str, Option<MergeMethod>, MergeRules),
     Comment(u64, &'a str, &'a str),
 }
 
@@ -386,7 +398,7 @@ impl Operation<'_> {
                 Request::new("updateRefs", Some(number), Some(head))
             }
             Self::MergeResult(n, _) => Request::new("pulls.merge_result", Some(n), None),
-            Self::Merge(n, head, _) => Request::new("pulls.merge", Some(n), Some(head)),
+            Self::Merge(n, head, ..) => Request::new("pulls.merge", Some(n), Some(head)),
             Self::Comment(n, head, _) => {
                 Request::new("issues.comments.create", Some(n), Some(head))
             }

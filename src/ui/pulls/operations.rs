@@ -67,7 +67,10 @@ impl State {
     }
 
     pub(super) fn merge(&mut self, ctx: &egui::Context, root: &Path) {
-        if !std::mem::take(&mut self.confirm) || self.current_operation().is_some() {
+        let Some(rules) = self.confirm.take() else {
+            return;
+        };
+        if self.current_operation().is_some() {
             return;
         }
         let Some(p) = self.current().filter(|p| p.status == PullStatus::Open) else {
@@ -89,7 +92,8 @@ impl State {
             .as_ref()
             .filter(|_| !d.queue_enabled && self.auto_delete(p, d))
             .map(|branch| self.cleanup(branch.clone(), root));
-        if !d.plan.ready()
+        if rules == crate::github::MergeRules::Bypass && !d.rules.can_bypass
+            || !d.plan.ready()
             || d.plan.included().iter().any(|pull| pull.draft)
             || self
                 .choices
@@ -108,7 +112,7 @@ impl State {
         if dependencies.iter().any(|&n| self.operation(n).is_some()) {
             return;
         }
-        let revision = github::Revision::new(p, method, cleanup, d.plan.clone());
+        let revision = github::Revision::new(p, method, cleanup, d.plan.clone(), rules);
         let job = Job {
             status_action: None,
             dependencies,
@@ -215,7 +219,7 @@ impl State {
                             .iter()
                             .any(|pr| pr.number == n || job.dependencies.contains(&pr.number))
                     {
-                        self.confirm = false;
+                        self.confirm = None;
                         d.plan = github::MergePlan::Unavailable;
                     }
                     for number in job.dependencies.into_iter().chain([n]) {

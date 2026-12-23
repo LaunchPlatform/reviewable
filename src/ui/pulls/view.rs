@@ -846,7 +846,7 @@ pub(in crate::ui) fn cleanup_status(ui: &mut Ui, state: &State, number: u64) -> 
 fn branch_cleanup(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) {
     let retry = s.local_retry();
     if let Some(branch) = d.deletable.as_ref().or(retry) {
-        if s.confirm {
+        if s.confirm.is_some() {
             if retry.is_some() {
                 ui.label(format!(
                     "Delete local branch {} after verifying it is still gone on GitHub?",
@@ -1027,7 +1027,7 @@ fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Opt
         method_label(method)
     };
     let mut delete = !d.queue_enabled && s.auto_delete(p, d);
-    if s.confirm {
+    if s.confirm.is_some() {
         if let MergePlan::Stack { base, pulls, .. } = &d.plan {
             ui.label(format!(
                 "{action} · {} {} into {}/{base}?",
@@ -1049,16 +1049,7 @@ fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Opt
             ));
             local_notice(ui, s);
         }
-        if ui
-            .button(if d.queue_enabled {
-                "Confirm queue request"
-            } else {
-                "Confirm merge"
-            })
-            .clicked()
-        {
-            *event = Some(Event::Merge);
-        }
+        confirm_merge(ui, s, d, event);
         if ui.button("Cancel").clicked() {
             *event = Some(Event::Cancel);
         }
@@ -1079,6 +1070,39 @@ fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Opt
         .changed()
     {
         *event = Some(Event::AutoDelete(delete));
+    }
+}
+
+fn confirm_merge(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) {
+    use crate::github::MergeRules;
+    if d.rules.review_required {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            "Approval required by repository rules.",
+        );
+    }
+    let mut bypass = s.confirm == Some(MergeRules::Bypass);
+    if d.rules.can_bypass {
+        if ui
+            .checkbox(&mut bypass, "Bypass repository rules")
+            .changed()
+        {
+            *event = Some(Event::SetMergeRules(if bypass {
+                MergeRules::Bypass
+            } else {
+                MergeRules::Enforce
+            }));
+        }
+        ui.label("Applies to all included PRs and may skip other required checks.");
+    }
+    let label = match (d.queue_enabled, bypass) {
+        (true, true) => "Bypass rules and queue",
+        (false, true) => "Bypass rules and merge",
+        (true, false) => "Confirm queue request",
+        (false, false) => "Confirm merge",
+    };
+    if ui.button(label).clicked() {
+        *event = Some(Event::Merge);
     }
 }
 
@@ -3200,7 +3224,7 @@ mod tests {
     #[test]
     fn status_controls_survive_conflict_refresh() {
         let mut state = State::sample();
-        state.confirm = true;
+        state.confirm = Some(crate::github::MergeRules::Enforce);
         let mut details = State::sample().details.unwrap();
         details.conflict = true;
         state.install_details(&egui::Context::default(), state.list[0].clone(), details);
@@ -3294,7 +3318,7 @@ mod tests {
     #[test]
     fn stack_confirmation_separates_affected_prs_from_remaining_work() {
         let mut state = State::stack_sample();
-        state.confirm = true;
+        state.confirm = Some(crate::github::MergeRules::Enforce);
         let text = labels(960., |ui| {
             page(ui, &state);
         })
@@ -3402,7 +3426,7 @@ mod tests {
         };
         assert!(!render(&state).contains("Local branch kept."));
         assert!(render(&state).contains("Retry local cleanup"));
-        state.confirm = true;
+        state.confirm = Some(crate::github::MergeRules::Enforce);
         let text = render(&state);
         assert!(
             text.contains("Delete local branch diff-shortcuts")
@@ -3435,7 +3459,7 @@ mod tests {
                 .iter()
                 .any(|s| s.contains("Merge pull request") || s.contains("wants to merge"))
         );
-        state.confirm = true;
+        state.confirm = Some(crate::github::MergeRules::Enforce);
         assert!(render(&state).iter().any(|s| s == "Confirm deletion"));
         state.details.as_mut().unwrap().deletable = None;
         assert!(

@@ -1,7 +1,7 @@
 //! Pull requests for repositories selected in the desktop GitHub App.
 use super::snapshot::Checkout;
 use super::{Changes, Markdown, Pull, PullStatus};
-use crate::github::{Error, MergeMethod, Operation, Repositories};
+use crate::github::{Error, MergeMethod, MergeRules, Operation, Repositories};
 use crate::shell::ReviewTime;
 use crate::shell::markdown::DiagramBudget;
 use serde_json::Value;
@@ -112,6 +112,7 @@ impl MergePlan {
 }
 
 pub(super) struct Revision {
+    rules: MergeRules,
     pub(super) plan: MergePlan,
     pub(super) gate: SubmissionGate,
     number: u64,
@@ -128,8 +129,10 @@ impl Revision {
         method: Option<MergeMethod>,
         cleanup: Option<Cleanup>,
         plan: MergePlan,
+        rules: MergeRules,
     ) -> Self {
         Self {
+            rules,
             plan,
             gate: SubmissionGate::default(),
             number: p.number,
@@ -142,6 +145,11 @@ impl Revision {
     }
 
     fn verify(&self, pr: &Value) -> Result<(), Failure> {
+        if self.rules == MergeRules::Bypass && !RuleStatus::read(pr).can_bypass {
+            return Err(message(
+                "Rule bypass is no longer available. Reload the PR and review it again.",
+            ));
+        }
         if !self.plan.ready()
             || MergePlan::read(pr) != self.plan
             || (pr["isMergeQueueEnabled"] == true) != self.method.is_none()
@@ -198,8 +206,30 @@ pub(super) enum Response {
     Commented(String, Option<ReviewTime>, Markdown),
 }
 
+#[derive(Default, PartialEq, Eq)]
+pub(super) struct RuleStatus {
+    pub can_bypass: bool,
+    pub review_required: bool,
+}
+
+impl RuleStatus {
+    fn read(pr: &Value) -> Self {
+        let review_required = pr["reviewDecision"] == "REVIEW_REQUIRED";
+        Self {
+            can_bypass: pr["viewerCanMergeAsAdmin"] == true
+                && (review_required
+                    || matches!(
+                        pr["mergeStateStatus"].as_str(),
+                        Some("BLOCKED" | "BEHIND" | "UNSTABLE")
+                    )),
+            review_required,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Details {
+    pub rules: RuleStatus,
     pub ranges: super::ranges::Load,
     pub actions: Vec<super::lifecycle::Action>,
     pub queue_enabled: bool,
@@ -388,7 +418,7 @@ pub(super) fn fetch_url(root: &std::path::Path, expected: &str) -> Option<String
 
 macro_rules! merge_fields {
     () => {
-        "isMergeQueueEnabled isInMergeQueue stack{id baseRefName size entries(first:100){nodes{
+        "viewerCanMergeAsAdmin reviewDecision mergeStateStatus isMergeQueueEnabled isInMergeQueue stack{id baseRefName size entries(first:100){nodes{
             position pullRequest{number title state headRefOid isDraft}
         }}}"
     };
@@ -467,7 +497,7 @@ fn submit_merge(
     let n = revision.number;
     let mut reply = match api.request(
         repo,
-        Operation::Merge(n, &revision.head, revision.method),
+        Operation::Merge(n, &revision.head, revision.method, revision.rules),
         cancel,
     ) {
         Ok(page) => page,
@@ -1052,7 +1082,7 @@ const DETAILS: &str = concat!("query($owner:String!,$name:String!,$number:Int!){
       viewer{login avatarUrl}
       repository(owner:$owner,name:$name){pullRequest(number:$number){
         ", merge_fields!(), "
-        id viewerDidAuthor viewerCanClose viewerCanReopen body createdAt url mergeable mergeStateStatus number title author{login avatarUrl ... on User{id}}
+        id viewerDidAuthor viewerCanClose viewerCanReopen body createdAt url mergeable number title author{login avatarUrl ... on User{id}}
         isCrossRepository repository{id nameWithOwner viewerPermission defaultBranchRef{name}
             mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}
         headRefOid headRefName baseRefName baseRefOid isDraft state
@@ -1367,6 +1397,7 @@ fn details(
     let mut details = Details {
         discussion_error: None,
         actions: super::lifecycle::actions(v),
+        rules: RuleStatus::read(v),
         queue_enabled: v["isMergeQueueEnabled"] == true,
         plan: MergePlan::read(v),
         methods: merge_methods(&v["repository"]),
@@ -1421,6 +1452,7 @@ mod tests {
 
     fn revision() -> super::Revision {
         super::Revision {
+            rules: super::MergeRules::Enforce,
             plan: super::MergePlan::Single,
             gate: super::SubmissionGate::default(),
             number: 7,
@@ -1980,6 +2012,9 @@ mod tests {
                 json!({"sha":"tip","merge_method":"squash"})
             }
             "/repos/org/main/pulls/122/merge-async" => json!({"sha":"tip","merge_method":"rebase"}),
+            "/repos/org/main/pulls/129/merge-async" => {
+                json!({"sha":"abc","merge_method":"squash","bypass_rules":true})
+            }
             "/repos/org/main/pulls/7/merge-async" => json!({"sha":"abc","merge_method":"merge"}),
             _ => unreachable!("unexpected merge"),
         };
@@ -2028,7 +2063,7 @@ mod tests {
                         }}}}).to_string())).unwrap();
                     }
                     assert_eq!(payload["variables"]["number"], 7);
-                    json!({"data":{"repository":{"pullRequest":{"number":7,"stack":null,"isInMergeQueue":false,"state":"OPEN","title":"Updated","baseRefOid":"base","headRefOid":"abc","baseRefName":"main","isDraft":false,"mergeable":"MERGEABLE","comments":{"nodes":[{"author":{"login":"maya"},"body":"ok"}]},"latest":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":[{"name":"CI","conclusion":"SUCCESS"}]}}}}]}}}}})
+                    json!({"data":{"repository":{"pullRequest":{"number":7,"stack":null,"isInMergeQueue":false,"state":"OPEN","title":"Updated","viewerCanMergeAsAdmin":true,"reviewDecision":"REVIEW_REQUIRED","mergeStateStatus":"BLOCKED","repository":{"mergeCommitAllowed":true},"baseRefOid":"base","headRefOid":"abc","baseRefName":"main","isDraft":false,"mergeable":"MERGEABLE","comments":{"nodes":[{"author":{"login":"maya"},"body":"ok"}]},"latest":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":[{"name":"CI","conclusion":"SUCCESS"}]}}}}]}}}}})
                 }
             }
             (
@@ -2744,6 +2779,85 @@ mod tests {
         };
         assert_eq!(pull.title, "Annotation stories");
         assert_eq!(details.changes.files[0].path, "changed.rs");
+    }
+
+    #[test]
+    fn bypass_requires_current_permission_and_preserves_method_and_head() {
+        let mut authorized = serde_json::json!({
+            "number":129, "headRefOid":"abc", "baseRefName":"main", "state":"OPEN", "isDraft":false,
+            "isInMergeQueue":false, "stack":null, "mergeStateStatus":"BLOCKED",
+            "reviewDecision":"REVIEW_REQUIRED", "viewerCanMergeAsAdmin":true
+        });
+        let revision = super::Revision {
+            number: 129,
+            method: Some(super::MergeMethod::Squash),
+            rules: super::MergeRules::Bypass,
+            ..revision()
+        };
+        assert!(revision.verify(&authorized).is_ok());
+        let api = super::Repositories::fixture(OfflineGitHub);
+        assert!(matches!(
+            super::submit_merge(&api, "org/main", &revision, &super::AtomicBool::default()),
+            Ok(super::MergeOutcome::Merged)
+        ));
+        authorized["viewerCanMergeAsAdmin"] = serde_json::json!(false);
+        assert!(revision.verify(&authorized).is_err());
+    }
+
+    #[test]
+    fn blocked_merge_offers_explicit_bypass_to_authorized_viewer() {
+        use super::{Repositories, Request, Response, execute};
+        use crate::ui::pulls::{Event, State, page};
+        let api = std::sync::Arc::new(Repositories::fixture(OfflineGitHub));
+        let (dir, changes) = local_comparison();
+        let cached = super::CachedDiff {
+            base: "base".into(),
+            head: "abc".into(),
+            changes: std::sync::Arc::new(changes),
+        };
+        let request = Request::Details("org/main".into(), 7, Some(cached), None);
+        let Ok(Response::Details(pull, details)) =
+            execute(Some(&api), request, &super::AtomicBool::default())
+        else {
+            panic!("expected blocked PR");
+        };
+        let mut state = State::sample();
+        state.list[0] = *pull;
+        state.details = Some(details);
+        let ctx = egui::Context::default();
+        state.handle(Event::Confirm, &ctx, &dir);
+        let render = |state: &State| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                page(ui, state);
+            });
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let initial = render(&state);
+        assert!(
+            initial.contains("Bypass repository rules")
+                && initial.contains("Approval required")
+                && initial.contains("Confirm merge"),
+            "{initial}"
+        );
+        let bypass = Event::SetMergeRules(super::MergeRules::Bypass);
+        state.handle(bypass.clone(), &ctx, &dir);
+        assert!(render(&state).contains("Bypass rules and merge"));
+        state.handle(Event::Cancel, &ctx, &dir);
+        state.handle(Event::Confirm, &ctx, &dir);
+        assert!(render(&state).contains("Confirm merge"));
+        state.details.as_mut().unwrap().rules.can_bypass = false;
+        state.handle(bypass, &ctx, &dir);
+        let denied = render(&state);
+        assert!(!denied.contains("Bypass") && denied.contains("Confirm merge"));
     }
 
     #[test]

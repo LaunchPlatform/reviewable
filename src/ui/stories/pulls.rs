@@ -54,6 +54,7 @@ pub(super) fn stories() -> Vec<Story> {
             Box::new(Fixture(State::stack_sample(), Layout::Page))
         }),
         pull_story("Confirm stacked merge", stack_confirmation),
+        pull_story("Bypass repository rules", bypass_fixture),
         pull_story("Long PR stack", long_stack),
         pull_story("Checking before merge", || {
             Box::new(Fixture(State::merging_sample(), Layout::Page))
@@ -275,6 +276,10 @@ impl StoryState for Fixture {
 
 fn long_stack() -> Box<dyn StoryState> {
     Box::new(Fixture(State::long_stack_sample(), Layout::Page))
+}
+
+fn bypass_fixture() -> Box<dyn StoryState> {
+    Box::new(Fixture(State::bypass_sample(), Layout::Page))
 }
 
 fn stack_confirmation() -> Box<dyn StoryState> {
