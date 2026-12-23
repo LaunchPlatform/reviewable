@@ -16,9 +16,7 @@ pub(super) enum Action {
 pub(super) struct Folder {
     children: BTreeMap<&'static str, Self>,
     entries: Vec<usize>,
-    // A closed parent can hide a child for many frames. Apply its command
-    // once the header actually renders, then resume normal egui toggling.
-    pending: Option<bool>,
+    open: bool,
 }
 
 impl Folder {
@@ -61,7 +59,7 @@ impl Folder {
     }
 
     fn apply(&mut self, action: Action) {
-        self.pending = Some(matches!(action, Action::Expand));
+        self.open = matches!(action, Action::Expand);
         self.set_descendants(action);
     }
 
@@ -78,45 +76,154 @@ impl Folder {
     }
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui, view: &mut View<'_>, path: &[&str]) {
+        let id = ui.make_persistent_id(("catalog", view.filtered));
+        self.rows(ui, view, path, id, 0.);
+    }
+
+    fn rows(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &mut View<'_>,
+        path: &[&str],
+        parent: egui::Id,
+        indent: f32,
+    ) {
         for (&label, child) in &mut self.children {
-            let icon = if child.entries.is_empty() {
-                "folder"
-            } else {
-                super::group_icon(label)
-            };
-            let title = crate::ui::review::thread::icon_label(
-                ui,
-                icon,
-                label,
-                ui.visuals().strong_text_color(),
-            );
             let selected = path.first() == Some(&label);
-            let remaining = if selected { &path[1..] } else { &[] };
-            let open = child.pending.take();
-            egui::CollapsingHeader::new(title)
-                .id_salt((label, view.filtered))
-                .default_open(selected || view.filtered)
-                .open(if selected && view.reveal {
-                    Some(true)
-                } else {
-                    open
-                })
-                .show(ui, |ui| child.show(ui, view, remaining))
-                .header_response
-                .context_menu(|ui| child.menu(ui));
+            if selected && view.reveal {
+                child.open = true;
+            }
+            let id = parent.with(label);
+            let rect = slot(ui, indent, 23.);
+            if ui.is_rect_visible(rect) {
+                child.header(ui, id, rect, label);
+            }
+            if child.open {
+                let tail = if selected { &path[1..] } else { &[] };
+                child.rows(ui, view, tail, id, indent + 13.);
+            }
         }
         for &index in &self.entries {
             let active = view.selected == index;
-            let response = ui.selectable_label(active, view.stories[index].name);
+            let rect = slot(ui, indent, 43.);
             if active && view.reveal {
-                response.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+                ui.scroll_to_rect_animation(rect, None, egui::style::ScrollAnimation::none());
                 view.reveal = false;
             }
-            if response.clicked() {
+            if ui.is_rect_visible(rect) && story_row(ui, parent.with(index), rect, view, index) {
                 view.picked = Some(index);
             }
         }
     }
+
+    fn header(&mut self, ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect, label: &str) {
+        let response = ui
+            .interact(rect, id, egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, true, label));
+        if response.clicked() {
+            if ui.input(|i| i.modifiers.ctrl || i.modifiers.command) {
+                self.apply(Action::Expand);
+            } else {
+                self.open = !self.open;
+            }
+        }
+        response.context_menu(|ui| self.menu(ui));
+        if response.hovered() || response.has_focus() {
+            ui.painter()
+                .rect_filled(rect, 4., ui.style().interact(&response).weak_bg_fill);
+        }
+        let mut arrow = response;
+        arrow.rect = egui::Rect::from_center_size(
+            rect.left_center() + egui::vec2(7., 0.),
+            egui::Vec2::splat(10.),
+        );
+        let progress = ui.ctx().animate_bool_responsive(id, self.open);
+        egui::collapsing_header::paint_default_icon(ui, progress, &arrow);
+        let icon = if self.entries.is_empty() {
+            "folder"
+        } else {
+            super::group_icon(label)
+        };
+        let color = ui.visuals().strong_text_color();
+        if let Some((glyph, font)) = kit::phosphor_icon(icon) {
+            ui.painter().text(
+                rect.left_center() + egui::vec2(17., 0.),
+                egui::Align2::LEFT_CENTER,
+                glyph,
+                font,
+                color,
+            );
+        }
+        ui.painter().text(
+            rect.left_center() + egui::vec2(38., 0.),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::TextStyle::Button.resolve(ui.style()),
+            color,
+        );
+    }
+}
+
+// Keep the scroll extent exact without laying out text or registering widgets
+// for offscreen rows. IDs follow the path, independent of scroll position.
+fn slot(ui: &mut egui::Ui, indent: f32, height: f32) -> egui::Rect {
+    let (_, mut rect) = ui.allocate_space(egui::vec2(ui.available_width(), height));
+    rect.min.x += indent;
+    rect
+}
+
+fn story_row(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    rect: egui::Rect,
+    view: &View<'_>,
+    index: usize,
+) -> bool {
+    let story = view.stories[index];
+    let selected = view.selected == index;
+    let response = ui
+        .interact(rect, id, egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, story.name));
+    let visuals = ui.style().interact_selectable(&response, selected);
+    let painter = ui.painter_at(rect);
+    if selected || response.hovered() || response.has_focus() {
+        painter.rect_filled(rect, 5., visuals.weak_bg_fill);
+    }
+    let pos = rect.min + egui::vec2(7., 3.);
+    let title = painter.layout_no_wrap(
+        story.name.to_owned(),
+        egui::TextStyle::Button.resolve(ui.style()),
+        visuals.text_color(),
+    );
+    let mut clipped = title.size().x > rect.width() - 12.;
+    painter.galley(pos, title, visuals.text_color());
+    let mut at = pos + egui::vec2(0., 19.);
+    for tag in story.tags {
+        let text = painter.layout_no_wrap(
+            format!("#{tag}"),
+            egui::FontId::proportional(11.),
+            ui.visuals().strong_text_color(),
+        );
+        let badge = egui::Rect::from_min_size(at, egui::vec2(text.size().x + 10., 17.));
+        painter.rect_filled(badge, 6., ui.visuals().text_color().gamma_multiply(0.12));
+        painter.galley(
+            badge.center() - text.size() * 0.5,
+            text,
+            visuals.text_color(),
+        );
+        clipped |= badge.right() > rect.right();
+        at.x = badge.right() + 4.;
+    }
+    if clipped {
+        response
+            .clone()
+            .on_hover_text(format!("{}\n#{}", story.name, story.tags.join(" #")));
+    }
+    response.clicked()
 }
 
 pub(super) struct View<'a> {

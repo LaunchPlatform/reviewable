@@ -77,7 +77,7 @@ fn run() -> Result<(), String> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Storybook")
-            .with_inner_size([960.0, 780.0]),
+            .with_inner_size([1120.0, 780.0]),
         ..Default::default()
     };
     eframe::run_native(

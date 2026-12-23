@@ -81,11 +81,11 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 
 ## Finding a story
 
-The sidebar groups independent controls under **Components**, combined views under **Integrations**, and shared design values under **Foundations**. Use the buttons beside **Catalog** to expand or collapse all folders in the current results. Right-click a folder to expand or collapse just that branch, including its subfolders. Click a folder normally to toggle only that level. The preview shows the full path and purpose tags.
+The sidebar groups independent controls under **Components**, combined views under **Integrations**, and shared design values under **Foundations**. Use the buttons beside **Catalog** to expand or collapse all folders in the current results. Right-click a folder to expand or collapse just that branch, including its subfolders. Ctrl-click (Cmd-click on macOS) expands a folder and all its descendants. Click normally to toggle only that level. Drag the sidebar divider to resize it. Badges beneath each story show its purpose tags.
 
 Try **Branch picker** to filter and select branches, **File icons** to check Seti glyphs in both themes, or **Chat bubble** to edit a question. **Comment composer** simulates posting locally. Hover over **Review thread** to resolve or collapse a discussion.
 
-Type `#stack` in search or choose **#stack** from **All tags** to compare stack examples. Add `integrations` in search to narrow that list to pages. Filtering keeps the current preview open. Clear the text with Escape and select **All tags** to reveal the current story again.
+Type `#` to see tag suggestions. Narrow them by typing, then click a suggestion or use the arrow keys and Enter or Tab. Type `#stack` in search or choose **#stack** from **All tags** to compare stack examples. Add `integrations` in search to narrow that list to pages. Filtering keeps the current preview open. Dismiss open suggestions with Escape. Clear the text with Escape and select **All tags** to reveal the current story again.
 
 Open **PR stack** to inspect the diagram on its own. Adjust the width and click a sibling to see which PR would open. **PR stack pages** shows the same diagram in the full overview and merge confirmation. Search for `#status` to compare **Badge and reviewer decisions** with the review status pages. Other PR sections cover changes, actions and review.
 

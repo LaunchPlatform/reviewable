@@ -312,7 +312,7 @@ impl Default for Browser {
             visible,
             stories,
             selected: 0,
-            reveal_selection: false,
+            reveal_selection: true,
             state,
         }
     }
@@ -389,6 +389,66 @@ impl Browser {
         self.reveal_selection = self.filtered_tree.is_none();
     }
 
+    fn search(&mut self, ui: &mut egui::Ui) -> bool {
+        let id = ui.make_persistent_id("catalog-search");
+        let search = egui::CompletionPopup::new(id)
+            .align(egui::emath::RectAlign::BOTTOM_START)
+            .show(
+                ui,
+                egui::TextEdit::singleline(&mut self.query)
+                    .hint_text("Search stories, folders and tags")
+                    .desired_width(f32::INFINITY),
+                |query| {
+                    let Some(prefix) = query.word.strip_prefix('#') else {
+                        return vec![];
+                    };
+                    // Only complete at a word boundary so we never insert into a tag's suffix.
+                    let next = query.text.chars().nth(query.word_range.end.0);
+                    if next.is_some_and(|c| !c.is_whitespace()) {
+                        return vec![];
+                    }
+                    let prefix = prefix.to_ascii_lowercase();
+                    let suffix = if next.is_none() { " " } else { "" };
+                    self.tags
+                        .iter()
+                        .filter(|tag| tag.starts_with(&prefix))
+                        .map(|tag| {
+                            egui::Suggestion::new(format!("#{tag}{suffix}"))
+                                .content(format!("#{tag}"))
+                        })
+                        .collect()
+                },
+            );
+        // egui routes Tab before drawing the next frame. Lock it as soon as
+        // suggestions appear, and release it immediately after acceptance.
+        ui.memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                id,
+                egui::EventFilter {
+                    tab: search.is_open,
+                    escape: search.is_open,
+                    horizontal_arrows: true,
+                    vertical_arrows: search.is_open,
+                },
+            )
+        });
+        let response = search.text_edit.response;
+        let escape = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let edited = response.changed() || escape || search.accepted.is_some();
+        if escape {
+            self.query.clear();
+        }
+        // Preview shortcuts also read raw key presses while editing.
+        if response.has_focus() || response.lost_focus() {
+            ui.input_mut(|input| {
+                input.events.retain(|event| {
+                    !matches!(event, egui::Event::Key { .. } | egui::Event::Text(_))
+                })
+            });
+        }
+        edited
+    }
+
     fn catalog(&mut self, ui: &mut egui::Ui) -> Option<usize> {
         let mut picked = None;
         let mut scroll = egui::ScrollArea::vertical();
@@ -401,23 +461,7 @@ impl Browser {
             self.reveal_selection = false;
             scroll = scroll.vertical_scroll_offset(0.);
         }
-        let search = ui.add(
-            egui::TextEdit::singleline(&mut self.query)
-                .hint_text("Search stories, folders and tags")
-                .desired_width(f32::INFINITY),
-        );
-        let escape = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
-        // Preview shortcuts also read raw key presses, even when a text edit has focus.
-        if search.has_focus() || search.lost_focus() {
-            ui.input_mut(|input| {
-                input.events.retain(|event| {
-                    !matches!(event, egui::Event::Key { .. } | egui::Event::Text(_))
-                });
-            });
-        }
-        if escape {
-            self.query.clear();
-        }
+        let edited = self.search(ui);
         let previous = self.tag;
         egui::ComboBox::from_id_salt("purpose")
             .width(ui.available_width())
@@ -432,7 +476,7 @@ impl Browser {
                 }
             });
         ui.separator();
-        let changed = search.changed() || escape || previous != self.tag;
+        let changed = edited || previous != self.tag;
         if changed {
             self.filter();
             scroll = scroll.vertical_scroll_offset(0.);
@@ -441,7 +485,6 @@ impl Browser {
             if self.visible.is_empty() {
                 ui.weak("No matching stories");
             }
-            ui.spacing_mut().indent = 12.;
             let path: Vec<_> = self.stories[self.selected].path().collect();
             let mut view = tree::View {
                 stories: &self.stories,
@@ -495,8 +538,9 @@ impl eframe::App for Browser {
             });
         let mut picked = None;
         egui::Panel::left("storybook-components")
-            .exact_size(240.0)
-            .resizable(false)
+            .default_size(340.)
+            .size_range(300.0..=480.0)
+            .resizable(true)
             .show(ui, |ui| {
                 picked = self.catalog(ui);
             });
@@ -523,18 +567,32 @@ mod tests {
         label: &str,
         button: egui::PointerButton,
     ) {
+        click_modified(ctx, browser, label, button, egui::Modifiers::NONE);
+    }
+
+    fn click_modified(
+        ctx: &egui::Context,
+        browser: &mut super::Browser,
+        label: &str,
+        button: egui::PointerButton,
+        modifiers: egui::Modifiers,
+    ) {
         use eframe::App as _;
         let mut frame = eframe::Frame::_new_kittest();
         let mut pos = egui::Pos2::ZERO;
         for step in 0..6 {
             let events = match step {
                 3 => vec![egui::Event::PointerMoved(pos)],
-                4 | 5 => vec![egui::Event::PointerButton {
-                    pos,
-                    button,
-                    pressed: step == 4,
-                    modifiers: egui::Modifiers::NONE,
-                }],
+
+                4 | 5 => vec![
+                    egui::Event::ModifiersChanged(modifiers),
+                    egui::Event::PointerButton {
+                        pos,
+                        button,
+                        pressed: step == 4,
+                        modifiers,
+                    },
+                ],
                 _ => vec![],
             };
             let input = egui::RawInput {
@@ -553,7 +611,7 @@ mod tests {
                     .find_map(|s| match &s.shape {
                         egui::Shape::Text(t)
                             if t.galley.text().ends_with(label)
-                                && (t.pos.x < 240. || t.pos.y < 36.) =>
+                                && (t.pos.x < 340. || t.pos.y < 36.) =>
                         {
                             Some(t.pos + t.galley.size() * 0.5)
                         }
@@ -583,7 +641,7 @@ mod tests {
             let labels = ["Open dependencies", "Merged PR stack"].map(|name| {
                 out.shapes.iter().any(|s| {
                     matches!(&s.shape, egui::Shape::Text(t)
-                        if t.galley.text() == name && t.pos.x < 240.)
+                        if t.galley.text() == name && t.pos.x < 340.)
                 })
             });
             out.drop_without_applying_deltas();
@@ -613,6 +671,28 @@ mod tests {
         assert_eq!(visible(&mut browser), [true, false]);
         assert_eq!(browser.selected, 0);
         assert_eq!(browser.query, "#stack");
+        click_modified(
+            &ctx,
+            &mut browser,
+            "Integrations",
+            egui::PointerButton::Primary,
+            egui::Modifiers::CTRL,
+        );
+        assert_eq!(visible(&mut browser), [true, true]);
+        click(&ctx, &mut browser, &icon("arrows-in-line-vertical"));
+        click(&ctx, &mut browser, "Components");
+        click_modified(
+            &ctx,
+            &mut browser,
+            "Components",
+            egui::PointerButton::Primary,
+            egui::Modifiers::CTRL,
+        );
+        assert_eq!(visible(&mut browser), [true, false]);
+        browser.query = "components #stack ".into();
+        browser.filter();
+        click(&ctx, &mut browser, "#stack");
+        assert_eq!(browser.stories[browser.selected].name, "Open dependencies");
     }
 
     #[test]
@@ -630,46 +710,67 @@ mod tests {
         }
     }
 
+    fn send(ctx: &egui::Context, browser: &mut super::Browser, key: egui::Key, text: &str) {
+        use eframe::App as _;
+        let mut events = vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        if !text.is_empty() {
+            events.push(egui::Event::Text(text.into()));
+        }
+        let mut frame = eframe::Frame::_new_kittest();
+        let output = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                browser.ui(ui, &mut frame);
+                assert!(!ui.input(|input| input.key_pressed(key)));
+            },
+        );
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn complete_tags_by_keyboard_and_pointer() {
+        for accept in [Some(egui::Key::Tab), Some(egui::Key::Enter), None] {
+            let ctx = egui::Context::default();
+            let mut browser = super::Browser::default();
+            crate::ui::kit::install_fonts(&ctx);
+            click(&ctx, &mut browser, "Search stories, folders and tags");
+            send(&ctx, &mut browser, egui::Key::A, "merged #sta");
+            if let Some(key) = accept {
+                send(&ctx, &mut browser, key, "");
+            } else {
+                click(&ctx, &mut browser, "#stack");
+            }
+            assert_eq!(browser.query, "merged #stack ", "{accept:?}");
+            assert!(!browser.visible.is_empty());
+            send(&ctx, &mut browser, egui::Key::P, "pr");
+            assert_eq!(browser.query, "merged #stack pr", "{accept:?}");
+        }
+    }
+
     #[test]
     fn fuzzy_search_filters_groups_and_titles_without_replacing_the_preview() {
-        use eframe::App as _;
         let mut browser = super::Browser::default();
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
-        let send = |browser: &mut super::Browser, key, text: &str| {
-            let mut events = vec![egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }];
-            if !text.is_empty() {
-                events.push(egui::Event::Text(text.into()));
-            }
-            let mut frame = eframe::Frame::_new_kittest();
-            let output = ctx.run_ui(
-                egui::RawInput {
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    browser.ui(ui, &mut frame);
-                    assert!(!ui.input(|input| input.key_pressed(key)));
-                },
-            );
-            output.drop_without_applying_deltas();
-        };
         click(&ctx, &mut browser, "Search stories, folders and tags");
-        send(&mut browser, egui::Key::M, "mrgdpr stk PLLRQ");
+        send(&ctx, &mut browser, egui::Key::M, "mrgdpr stk PLLRQ");
         assert_eq!(browser.visible.len(), 1);
         assert_eq!(browser.selected, 0);
         click(&ctx, &mut browser, "Merged PR stack");
         assert_eq!(browser.stories[browser.selected].name, "Merged PR stack");
         click(&ctx, &mut browser, "mrgdpr stk PLLRQ");
-        send(&mut browser, egui::Key::Z, "zzzzzzzz");
+        send(&ctx, &mut browser, egui::Key::Z, "zzzzzzzz");
         assert_eq!(browser.visible, Vec::<usize>::new());
-        send(&mut browser, egui::Key::Escape, "");
+        send(&ctx, &mut browser, egui::Key::Escape, "");
         assert_eq!(browser.visible.len(), browser.stories.len());
         assert_eq!(browser.stories[browser.selected].name, "Merged PR stack");
     }
@@ -906,7 +1007,7 @@ mod tests {
                 })
                 .fold(0.0, f32::max);
             assert!(
-                span > size.x - 320.,
+                span > size.x - 420.,
                 "divider spans only {span} points at {size:?}"
             );
         }
