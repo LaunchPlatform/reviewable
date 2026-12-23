@@ -845,23 +845,26 @@ fn whole_file_citations_preserve_a_selected_trailing_blank_line() {
     assert_eq!(links, ["blank"]);
 }
 
-#[test]
-fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
-    use std::io::{Read, Write};
+fn annotation_server() -> (String, std::thread::JoinHandle<()>) {
+    use std::io::{BufRead, BufReader, Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let root = format!("http://{}/v1", listener.local_addr().unwrap());
     let worker = std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
-        let mut bytes = vec![];
-        let mut part = [0; 4096];
-        while !bytes.ends_with(b"}") {
-            let n = socket.read(&mut part).unwrap();
-            assert_ne!(n, 0);
-            bytes.extend_from_slice(&part[..n]);
+        let mut reader = BufReader::new(&socket);
+        let mut size = None;
+        for line in reader.by_ref().lines() {
+            let line = line.unwrap();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(length) = line.to_ascii_lowercase().strip_prefix("content-length: ") {
+                size = Some(length.parse::<usize>().unwrap());
+            }
         }
-        let body = String::from_utf8(bytes).unwrap();
-        let json: serde_json::Value =
-            serde_json::from_str(body.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let mut bytes = vec![0; size.unwrap()];
+        reader.read_exact(&mut bytes).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert!(
             json["messages"][1]["content"]
                 .as_str()
@@ -879,6 +882,12 @@ fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
         )
         .unwrap();
     });
+    (root, worker)
+}
+
+#[test]
+fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
+    let (root, worker) = annotation_server();
     let ctx = egui::Context::default();
     let id = super::with(&ctx, |s| {
         let doc = document();
