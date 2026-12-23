@@ -416,12 +416,18 @@ fn paint_source_flash(
         && let Some(cols) = flash.columns(line, side, ctx.galley.end().index.0)
     {
         if (!ctx.split || env.wrap.is_wrap()) && flash.start(side) == Some((line, cols.start)) {
-            let cell = ctx
-                .galley
-                .pos_from_cursor(egui::text::CCursor::new(cols.start))
-                .translate(ctx.text_pos.to_vec2());
-            if !ui.clip_rect().contains_rect(cell) {
-                ui.scroll_to_rect(cell.expand(8.), None);
+            let mut target = super::cursor::Row {
+                line,
+                rect: ctx.span_rect,
+                origin: ctx.text_pos,
+                galley: ctx.galley,
+            }
+            .block(cols.clone());
+            // Keep the start visible when the selection exceeds the viewport.
+            let width = (ui.clip_rect().width() - 24.).max(1.);
+            target.set_width(target.width().min(width));
+            if !ui.clip_rect().contains_rect(target) {
+                ui.scroll_to_rect(target.expand(8.), None);
             }
         }
         paint_token_wash(

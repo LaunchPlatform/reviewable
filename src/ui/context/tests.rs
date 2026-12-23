@@ -1739,13 +1739,41 @@ fn a_source_link_reveals_distant_columns_in_a_split_pane() {
         .iter()
         .find(|g| g.line_no == Some(1) && g.side == 0)
         .unwrap();
-    let x = geom.origin.x
-        + geom
-            .galley
-            .pos_from_cursor(egui::text::CCursor::new(180))
-            .left();
-    assert!(
-        (geom.text_left..geom.rect.right()).contains(&x),
-        "column 181 is clipped at {x}"
-    );
+    for column in [180, 185] {
+        let x = geom.origin.x
+            + geom
+                .galley
+                .pos_from_cursor(egui::text::CCursor::new(column))
+                .left();
+        assert!(
+            (geom.text_left..geom.rect.right()).contains(&x),
+            "offset {column} is clipped at {x}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_navigation_cannot_highlight_a_later_visit() {
+    let ctx = egui::Context::default();
+    let app = crate::ui::ReviewApp::new(None);
+    super::with(&ctx, |s| {
+        s.source_flash = Some((
+            document(),
+            super::SourceFlash {
+                lines: Range {
+                    base: false,
+                    start: 5,
+                    end: 5,
+                },
+                excerpt: None,
+                until: None,
+            },
+        ));
+    });
+    // No pending load remains and the target never arrived.
+    app.prepare_context(&ctx);
+    super::with(&ctx, |s| s.document = Some(document()));
+    let mut code = crate::ui::CodeState::default();
+    super::blocks(&ctx, "cache.rs", &mut code);
+    assert!(code.source_flash.is_none());
 }

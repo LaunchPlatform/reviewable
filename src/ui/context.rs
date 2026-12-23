@@ -540,6 +540,13 @@ impl super::ReviewApp {
             })
         };
         with(ctx, |s| {
+            // A cancelled or failed restore must not light up a later visit.
+            if self.view_wait.is_none()
+                && let Some((target, _)) = &s.source_flash
+                && !document.as_ref().is_some_and(|doc| doc.matches(target))
+            {
+                s.source_flash = None;
+            }
             // Expanded Context can skip painting the editor entirely.
             s.live.source = document.as_ref().and_then(|doc| {
                 let center = if matches!(doc.view.kind, ViewKind::PullDiff(_)) {

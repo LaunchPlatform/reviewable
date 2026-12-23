@@ -35,11 +35,11 @@ pub(super) fn split_offset(
         .code
         .source_flash
         .as_ref()
-        .and_then(|flash| flash.start(side));
-    let (line, range, id) = if let Some((line, col)) = target {
+        .and_then(|flash| Some((flash, flash.start(side)?)));
+    let (line, range, id) = if let Some((flash, (line, col))) = target {
         (
             line,
-            Some(col..col.saturating_add(1)),
+            flash.columns(line, side, galley.end().index.0),
             ui.make_persistent_id(("source-pan", env.tab_id, side, line, col)),
         )
     } else if let Some(cursor) = env
@@ -84,7 +84,7 @@ fn pan(previous: f32, width: f32, block: Rect) -> f32 {
 }
 
 impl Row<'_> {
-    fn block(&self, range: std::ops::Range<usize>) -> Rect {
+    pub(super) fn block(&self, range: std::ops::Range<usize>) -> Rect {
         let mut rect = super::wrap::visual_char_rects(self.galley, range.start, range.end)
             .into_iter()
             .next()
