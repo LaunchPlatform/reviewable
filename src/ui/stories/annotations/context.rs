@@ -152,46 +152,41 @@ impl Preview {
                         self.sessions.submit(message);
                     }
                 });
-            ScrollArea::vertical()
-                .id_salt("messages")
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 20.;
-                    match i {
-                        0 => {
-                            bubble(ui, "Why clone the tree here?");
-                            self.event(ui);
-                        }
-                        1 => {
-                            bubble(ui, "When does the parser run?");
-                            ui.label("A cache miss falls through to parse(id) on line 45.");
-                        }
-                        _ => {}
+            self.transcript.scroll_area().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 20.;
+                match i {
+                    0 => {
+                        bubble(ui, "Why clone the tree here?");
+                        self.event(ui);
                     }
-                    let chat = &self.sessions.chats[i];
-                    if i >= 2 && chat.messages.is_empty() {
-                        ui.weak("Ask here or use the inline reply.");
+                    1 => {
+                        bubble(ui, "When does the parser run?");
+                        ui.label("A cache miss falls through to parse(id) on line 45.");
                     }
-                    self.transcript
-                        .show(ui, i, &chat.messages, None, |ui, index, message| {
-                            ui.push_id(index, |ui| {
-                                bubble(ui, &message.question);
-                                ui.horizontal(|ui| {
-                                    ui.strong(message.model);
-                                    if message.inline
-                                        && ui
-                                            .link(RichText::new("cache.rs:43").underline())
-                                            .clicked()
-                                    {
-                                        self.reveal_code = true;
-                                    }
-                                });
-                                ui.label(ANSWER);
-                            })
-                            .response
-                        });
-                });
+                    _ => {}
+                }
+                let chat = &self.sessions.chats[i];
+                if i >= 2 && chat.messages.is_empty() {
+                    ui.weak("Ask here or use the inline reply.");
+                }
+                self.transcript
+                    .show(ui, i, &chat.messages, None, |ui, index, message, _| {
+                        ui.push_id(index, |ui| {
+                            bubble(ui, &message.question);
+                            ui.horizontal(|ui| {
+                                ui.strong(message.model);
+                                if message.inline
+                                    && ui.link(RichText::new("cache.rs:43").underline()).clicked()
+                                {
+                                    self.reveal_code = true;
+                                }
+                            });
+                            ui.label(ANSWER);
+                        })
+                        .response
+                    });
+            });
         });
         if self.reveal_code {
             self.layout = Pane::Docked;

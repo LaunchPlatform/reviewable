@@ -1414,16 +1414,26 @@ fn agent_diagram_oversized_explicit_fences_consume_attempts() {
 
 #[test]
 fn resizing_chat_rewraps_visible_turns_and_settles_at_the_new_width() {
+    check_chat_resize(1);
+}
+
+#[test]
+fn resizing_one_long_answer_skips_offscreen_paragraphs() {
+    check_chat_resize(64);
+}
+
+fn check_chat_resize(paragraphs: usize) {
     fn cached(fonts: &egui::epaint::FontsView<'_>) -> usize {
         fonts.num_galleys_in_cache()
     }
     let ctx = egui::Context::default();
+    let text: Vec<_> = (0..64).map(|i| format!(
+        "Answer {i}. A cache miss causes the file to be parsed again. The new syntax tree is then saved for later use."
+    )).collect();
     super::with(&ctx, |state| {
-        for i in 0..64 {
+        for chunk in text.chunks(paragraphs) {
             let id = state.book.submit(None, question(0));
-            let answer = format!(
-                "Answer {i}. A cache miss causes the file to be parsed again. The new syntax tree is then saved for later use."
-            );
+            let answer = chunk.join("\n\n");
             let body = render(&answer, &AtomicBool::new(false));
             state.complete(id, Some((answer, body)));
         }
@@ -1474,4 +1484,46 @@ fn resizing_chat_rewraps_visible_turns_and_settles_at_the_new_width() {
     assert!(settled > 32, "offscreen turns must reflow on release");
     assert_eq!(latest, wide, "release must keep the latest answer visible");
     assert_eq!(frame(720., false).1, wide);
+}
+
+#[test]
+fn narrowing_chat_keeps_the_reader_on_the_same_turn() {
+    let ctx = egui::Context::default();
+    let mut transcript = super::widgets::Transcript::default();
+    let mut frame = |width, dragging: bool, offset| {
+        let mut visible = vec![];
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            visible.clear();
+            if dragging {
+                ctx.set_dragged_id(ui.make_persistent_id("handle-context"));
+            } else {
+                ctx.stop_dragging();
+            }
+            ui.set_width(width);
+            let mut area = egui::ScrollArea::vertical().max_height(220.).animated(false);
+            if let Some(y) = offset {
+                area = area.vertical_scroll_offset(y);
+            }
+            area.show(ui, |ui| {
+                transcript.show(ui, 0, &[(); 64], None, |ui, index, (), _| {
+                    let r = ui.push_id(index, |ui| {
+                        ui.label("Changing the file invalidates the existing entry in the syntax tree cache.");
+                    }).response;
+                    if ui.is_rect_visible(r.rect) {
+                        visible.push(index);
+                    }
+                    r
+                });
+            });
+        });
+        output.textures_delta.clear();
+        visible
+    };
+    frame(600., false, None);
+    let before = frame(600., false, Some(640.));
+    assert!(!before.contains(&63) && !before.contains(&0));
+    let during = frame(180., true, None);
+    assert_eq!(before.first(), during.first());
+    let after = frame(180., false, None);
+    assert_eq!(after.first(), during.first());
 }

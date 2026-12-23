@@ -75,47 +75,104 @@ impl<I: Default, M> Sessions<I, M> {
 pub(in crate::ui) struct Transcript {
     chat: usize,
     width: f32,
+    turns: Rows,
+    answers: Vec<Rows>,
+    dragging: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::ui) enum Reflow {
+    Measure,
+    Drag,
+    Settle,
+}
+
+#[derive(Default)]
+pub(in crate::ui) struct Rows {
     heights: Vec<f32>,
-    deferred: bool,
+    above: usize,
+}
+
+impl Rows {
+    /// Each row must occupy one scope (or push_id), so skipping it preserves later auto IDs.
+    pub(in crate::ui) fn show<T>(
+        &mut self,
+        ui: &mut Ui,
+        items: &[T],
+        phase: Reflow,
+        mut draw: impl FnMut(&mut Ui, usize, &T, Reflow) -> egui::Response,
+    ) {
+        self.heights.resize(items.len(), 0.);
+        let above = std::mem::take(&mut self.above);
+        let mut delta = 0.;
+        for (index, (item, height)) in items.iter().zip(&mut self.heights).enumerate() {
+            if phase == Reflow::Drag && *height > 0. {
+                let rect = egui::Rect::from_min_size(
+                    ui.next_widget_position(),
+                    vec2(ui.available_width(), *height),
+                );
+                if !ui.is_rect_visible(rect) {
+                    if rect.bottom() < ui.clip_rect().top() {
+                        self.above = index + 1;
+                    }
+                    ui.advance_cursor_after_rect(rect);
+                    continue;
+                }
+            }
+            // Account for a skipped turn once, without also compensating for its paragraphs.
+            let adjust = phase == Reflow::Settle && index < above;
+            let child = if adjust { Reflow::Measure } else { phase };
+            let measured = draw(ui, index, item, child).rect.height();
+            if adjust {
+                delta += *height - measured;
+            }
+            *height = measured;
+        }
+        if delta != 0. {
+            ui.scroll_with_delta_animation(vec2(0., delta), egui::style::ScrollAnimation::none());
+        }
+    }
 }
 
 impl Transcript {
+    pub(in crate::ui) fn scroll_area(&self) -> ScrollArea {
+        ScrollArea::vertical()
+            .id_salt("messages")
+            .stick_to_bottom(true)
+            .animated(!self.dragging)
+    }
+
     pub(in crate::ui) fn show<M>(
         &mut self,
         ui: &mut Ui,
         chat: usize,
         messages: &[M],
         reveal: Option<u64>,
-        mut turn: impl FnMut(&mut Ui, usize, &M) -> egui::Response,
+        mut turn: impl FnMut(&mut Ui, usize, &M, (&mut Rows, Reflow)) -> egui::Response,
     ) {
         let width = ui.available_width();
-        let resizing = self.chat == chat
-            && reveal.is_none()
+        let same_chat = self.chat == chat && reveal.is_none();
+        let phase = if same_chat
             && ui.ctx().dragged_id().is_some()
-            && (self.deferred || (width - self.width).abs() > f32::EPSILON);
-        if !resizing {
-            self.chat = chat;
-            self.width = width;
-            if std::mem::take(&mut self.deferred) {
-                // ScrollArea applies its new bottom offset after measuring the content.
-                ui.ctx()
-                    .request_discard("settle chat scroll position after resize");
-            }
-        }
-        self.heights.resize(messages.len(), 0.);
-        for (index, (message, height)) in messages.iter().zip(&mut self.heights).enumerate() {
-            if resizing && *height > 0. {
-                let rect =
-                    egui::Rect::from_min_size(ui.next_widget_position(), vec2(width, *height));
-                if !ui.is_rect_visible(rect) {
-                    // Consume the same space and auto ID as push_id, without rewrapping the reply.
-                    ui.advance_cursor_after_rect(rect);
-                    self.deferred = true;
-                    continue;
-                }
-            }
-            *height = turn(ui, index, message).rect.height();
-        }
+            && (self.dragging || (width - self.width).abs() > f32::EPSILON)
+        {
+            Reflow::Drag
+        } else if same_chat && self.dragging {
+            // ScrollArea applies the corrected offset after measuring the content.
+            ui.ctx()
+                .request_discard("settle chat scroll position after resize");
+            Reflow::Settle
+        } else {
+            Reflow::Measure
+        };
+        self.dragging = phase == Reflow::Drag;
+        self.chat = chat;
+        self.width = width;
+        self.answers.resize_with(messages.len(), Rows::default);
+        self.turns
+            .show(ui, messages, phase, |ui, index, message, child| {
+                turn(ui, index, message, (&mut self.answers[index], child))
+            });
     }
 }
 
