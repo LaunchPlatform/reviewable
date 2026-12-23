@@ -89,11 +89,9 @@ pub(super) fn stories() -> Vec<Story> {
             make: || Box::new(Fixture(State::merged_sample(), Layout::Workspace)),
         },
         pull_story("Commit range", commit_range_fixture),
-        Story {
-            group: "Pull requests",
-            name: "Author approval",
-            make: || Box::new(Fixture(State::pending_sample(), Layout::Page)),
-        },
+        pull_story("Author approval", || {
+            Box::new(Fixture(State::pending_sample(), Layout::Page))
+        }),
         pull_story("Closed pull request actions", || {
             Box::new(Fixture(State::closed_sample(), Layout::Page))
         }),
@@ -104,14 +102,46 @@ pub(super) fn stories() -> Vec<Story> {
         pull_story("Navigating while sending", || {
             Box::new(Fixture(State::sending_sample(), Layout::Workspace))
         }),
-        Story {
-            group: "Pull requests",
-            name: "Pull request page",
-            make: || Box::new(Fixture(State::sample(), Layout::Page)),
-        },
+        pull_story("Pull request page", || {
+            Box::new(Fixture(State::sample(), Layout::Page))
+        }),
+        pull_story("Copy labels", || Box::new(CopyLabelsStory)),
+        pull_story("Copy branch names", || {
+            Box::new(Fixture(State::long_branch_sample(), Layout::Page))
+        }),
     ];
     stories.extend(review_status_stories());
     stories
+}
+
+struct CopyLabelsStory;
+
+impl StoryState for CopyLabelsStory {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        let mut copy = pulls::CopyLabels::new(ui, "story");
+        ui.label("Hover over the PR number or a branch and click the copy icon.");
+        ui.add_space(12.);
+        copy.title(
+            ui,
+            "Add keyboard shortcuts",
+            248,
+            egui::FontId::proportional(23.),
+        );
+        ui.add_space(8.);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("into");
+            copy.branch(ui, "master");
+            ui.label("from");
+            copy.branch(ui, "codex/ai-worker");
+        });
+        ui.add_space(16.);
+        ui.weak("Truncated branch name");
+        ui.horizontal(|ui| {
+            ui.set_max_width(220.);
+            copy.branch(ui, "feature/keyboard-shortcuts-for-diff-navigation");
+        });
+        copy.feedback(ui);
+    }
 }
 
 fn review_status_stories() -> [Story; 5] {

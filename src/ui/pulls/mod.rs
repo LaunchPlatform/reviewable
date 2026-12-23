@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 #[cfg(feature = "storybook")]
-pub(super) use view::action_colors;
+pub(super) use view::{CopyLabels, action_colors};
 pub(super) use view::{
     cleanup_status, column, context_header, page, review_files, review_git, status,
 };
@@ -2028,6 +2028,13 @@ impl State {
 
     pub(super) fn sample() -> Self {
         Self::sample_with_patch("@@ -1,2 +1,3 @@\n-old\n+new\n context\n+next")
+    }
+
+    pub(super) fn long_branch_sample() -> Self {
+        let mut state = Self::sample();
+        state.list[0].branch =
+            "feature/keyboard-shortcuts-for-navigating-between-changed-files-and-diff-hunks".into();
+        state
     }
 
     pub(super) fn sample_with_patch(patch: &str) -> Self {
