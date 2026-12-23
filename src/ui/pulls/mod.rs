@@ -1753,20 +1753,9 @@ impl State {
 
     pub(super) fn merged_stack_sample() -> Self {
         let mut state = Self::merged_sample();
-        let member = |number, title: &str, status| github::StackPull {
-            number,
-            title: title.into(),
-            head: format!("head{number}"),
-            status,
-        };
-        state.details.as_mut().expect("fixture details").plan = github::MergePlan::History {
-            base: state.list[0].base.clone(),
-            members: vec![
-                member(247, "Track the active hunk", PullStatus::Merged),
-                member(248, &state.list[0].title, PullStatus::Merged),
-                member(249, "Document the shortcuts", PullStatus::Open),
-            ],
-        };
+        let mut plan = Self::stack_sample().details.expect("fixture details").plan;
+        plan.record_merge(248, &[247]);
+        state.details.as_mut().expect("fixture details").plan = plan;
         state
     }
 
@@ -2903,7 +2892,7 @@ mod tests {
         assert!(state.worker.is_none() && state.current_operation().is_none());
         assert_eq!(state.draft, "Keep this");
         assert_eq!(state.number(), Some(248));
-        assert!(state.current().unwrap().status == super::PullStatus::Open);
+        assert_eq!(state.current().unwrap().status, super::PullStatus::Open);
         assert!(state.details.is_some());
     }
 
@@ -2927,7 +2916,7 @@ mod tests {
         state.poll(&ctx, &[]);
         assert!(!state.writing && state.current_operation().is_none());
         assert_eq!(state.number(), Some(248));
-        assert!(state.current().unwrap().status == super::PullStatus::Merged);
+        assert_eq!(state.current().unwrap().status, super::PullStatus::Merged);
         assert!(state.details.is_some());
         let mut merged = super::State::merged_sample();
         merged.handle(Event::DeleteBranch, &ctx, root);

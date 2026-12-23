@@ -327,7 +327,7 @@ mod tests {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            assert!(state.list[0].status == after);
+            assert_eq!(state.list[0].status, after);
             assert_eq!(state.number(), Some(249));
             assert!(state.pending_review.is_some());
         }

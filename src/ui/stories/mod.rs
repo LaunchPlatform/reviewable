@@ -286,6 +286,14 @@ impl eframe::App for Browser {
                         .desired_width(f32::INFINITY),
                 );
                 let escape = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+                // Preview shortcuts also read raw key presses, even when a text edit has focus.
+                if search.has_focus() || search.lost_focus() {
+                    ui.input_mut(|input| {
+                        input.events.retain(|event| {
+                            !matches!(event, egui::Event::Key { .. } | egui::Event::Text(_))
+                        })
+                    });
+                }
                 if escape {
                     self.query.clear();
                 }
@@ -377,17 +385,41 @@ mod tests {
         let mut browser = super::Browser::default();
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
-        browser.query = "mrgd prstk PLLRQ".into();
-        browser.filter();
+        use eframe::App as _;
+        let send = |browser: &mut super::Browser, key, text: &str| {
+            let mut events = vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }];
+            if !text.is_empty() {
+                events.push(egui::Event::Text(text.into()));
+            }
+            let mut frame = eframe::Frame::_new_kittest();
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    browser.ui(ui, &mut frame);
+                    assert!(!ui.input(|input| input.key_pressed(key)));
+                },
+            );
+            output.drop_without_applying_deltas();
+        };
+        click(&ctx, &mut browser, "Search components and stories");
+        send(&mut browser, egui::Key::M, "mrgd prstk PLLRQ");
         assert_eq!(browser.visible.len(), 1);
         assert_eq!(browser.selected, 0);
         click(&ctx, &mut browser, "Merged PR stack");
         assert_eq!(browser.stories[browser.selected].name, "Merged PR stack");
-        browser.query = "zzzzzzzz".into();
-        browser.filter();
+        click(&ctx, &mut browser, "mrgd prstk PLLRQ");
+        send(&mut browser, egui::Key::Z, "zzzzzzzz");
         assert!(browser.visible.is_empty());
-        browser.query.clear();
-        browser.filter();
+        send(&mut browser, egui::Key::Escape, "");
         assert_eq!(browser.visible.len(), browser.stories.len());
         assert_eq!(browser.stories[browser.selected].name, "Merged PR stack");
     }

@@ -89,22 +89,7 @@ pub(super) fn show(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Op
                 ui.spacing_mut().item_spacing.y = 2.;
                 ui.horizontal_wrapped(|ui| {
                     pull_link(ui, s, member, position, event);
-                    if position == Position::Current {
-                        badge(ui, "Current", accent);
-                    }
-                    if history {
-                        let (_, label, color) = super::pull_badge(ui, member.status);
-                        ui.colored_label(color, label);
-                    } else {
-                        if position == Position::Above {
-                            ui.weak("Stays open");
-                        } else if position == Position::Below {
-                            ui.colored_label(sidebar::added_count_color(ui), "Included");
-                        }
-                        if member.status == PullStatus::Draft {
-                            ui.weak("Draft");
-                        }
-                    }
+                    member_status(ui, member, position, p.status);
                 });
                 ui.add(egui::Label::new(&member.title).wrap());
             });
@@ -125,6 +110,26 @@ pub(super) fn show(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Op
         path_color,
     );
     ui.separator();
+}
+
+fn member_status(ui: &mut Ui, member: &StackPull, position: Position, status: PullStatus) {
+    let accent = ui.visuals().hyperlink_color;
+    if position == Position::Current {
+        badge(ui, "Current", accent);
+    }
+    if status == PullStatus::Merged {
+        let (_, label, color) = super::pull_badge(ui, member.status);
+        ui.colored_label(color, label);
+    } else {
+        if position == Position::Above {
+            ui.weak("Stays open");
+        } else if position == Position::Below {
+            ui.colored_label(sidebar::added_count_color(ui), "Included");
+        }
+        if member.status == PullStatus::Draft {
+            ui.weak("Draft");
+        }
+    }
 }
 
 fn draw_node(

@@ -100,13 +100,13 @@ impl MergePlan {
                 status,
             });
             if pr["number"] == number && pr["headRefOid"] == member["headRefOid"] {
-                selected = Some(pulls.len());
+                selected = Some((pulls.len(), status));
             }
         }
         let base = stack["baseRefName"].as_str()?.into();
-        let selected = selected?;
+        let (selected, status) = selected?;
         if history {
-            return (pulls[selected - 1].status == PullStatus::Merged).then_some(Self::History {
+            return (status == PullStatus::Merged).then_some(Self::History {
                 base,
                 members: pulls,
             });
@@ -118,6 +118,38 @@ impl MergePlan {
             pulls,
             remaining,
         })
+    }
+
+    // Keep the diagram while details refresh, even when a pending review defers that refresh.
+    pub(super) fn record_merge(&mut self, number: u64, dependencies: &[u64]) {
+        let merged = |n| n == number || dependencies.contains(&n);
+        if let Self::Stack { pulls, .. } = self {
+            if !pulls.iter().any(|p| merged(p.number)) {
+                return;
+            }
+            // The selected PR is last in the included prefix. A dependency merging
+            // alone still invalidates this open PR's plan until GitHub rechecks it.
+            let selected_merged = pulls.last().is_some_and(|p| merged(p.number));
+            if let Self::Stack {
+                base,
+                mut pulls,
+                remaining,
+                ..
+            } = std::mem::take(self)
+                && selected_merged
+            {
+                pulls.extend(remaining);
+                *self = Self::History {
+                    base,
+                    members: pulls,
+                };
+            }
+        }
+        if let Self::History { members, .. } = self {
+            for member in members.iter_mut().filter(|p| merged(p.number)) {
+                member.status = PullStatus::Merged;
+            }
+        }
     }
 
     pub(super) fn included(&self) -> &[StackPull] {
@@ -3065,7 +3097,7 @@ mod tests {
     fn maps_graphql_commit_and_draft_fields() {
         let input = serde_json::json!([{"number":14,"isDraft":true,"repository":{"id":"R1","nameWithOwner":"acme/main"},"author":{"id":"U1","login":"maya"},"headRefOid":"eafc412","commits":{"nodes":[{"commit":{"oid":"eafc412","messageHeadline":"Fix"}}]}}]);
         let rows = list(&input).unwrap();
-        assert!(rows[0].status == super::PullStatus::Draft);
+        assert_eq!(rows[0].status, super::PullStatus::Draft);
         assert_eq!(rows[0].author, "maya");
         let key = rows[0].identity.as_ref().unwrap();
         assert_eq!(key.handle, "maya");
