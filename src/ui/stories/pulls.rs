@@ -105,12 +105,34 @@ pub(super) fn stories() -> Vec<Story> {
         pull_story("Pull request page", || {
             Box::new(Fixture(State::sample(), Layout::Page))
         }),
+        pull_story("Branch badges", || Box::new(BranchBadges)),
         pull_story("Copy branch names", || {
             Box::new(Fixture(State::long_branch_sample(), Layout::Page))
         }),
     ];
     stories.extend(review_status_stories());
     stories
+}
+
+struct BranchBadges;
+
+impl StoryState for BranchBadges {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.label("Hover over a branch and click the copy icon to copy its full name.");
+        ui.add_space(8.);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("into");
+            pulls::branch_badge(ui, "master");
+            ui.label("from");
+            pulls::branch_badge(ui, "codex/ai-worker");
+        });
+        ui.add_space(16.);
+        ui.weak("Truncated branch name");
+        ui.horizontal(|ui| {
+            ui.set_max_width(220.);
+            pulls::branch_badge(ui, "feature/keyboard-shortcuts-for-diff-navigation");
+        });
+    }
 }
 
 fn review_status_stories() -> [Story; 5] {

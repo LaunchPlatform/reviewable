@@ -1616,7 +1616,7 @@ fn title_row(ui: &mut Ui, s: &State, p: &Pull) {
     }
 }
 
-fn branch_badge(ui: &mut Ui, name: &str) {
+pub(in crate::ui) fn branch_badge(ui: &mut Ui, name: &str) {
     let color = ui.visuals().hyperlink_color;
     let mut label = egui::text::LayoutJob::simple_singleline(
         name.to_owned(),
