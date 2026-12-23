@@ -45,7 +45,7 @@ struct CopyStory(String);
 impl StoryState for CopyStory {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.label("Select a few words and right-click to copy them.");
-        ui.label("Try dragging across both lines of text.");
+        ui.label("Select different words in the same line and copy again, then try both lines.");
         ui.add_space(12.);
         ui.text_edit_multiline(&mut self.0);
     }

@@ -86,6 +86,17 @@ impl egui::Plugin for Selection {
     // state so the view still receives normal secondary clicks.
     fn on_begin_pass(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx();
+        if ctx.input(|i| i.pointer.primary_pressed() && !i.modifiers.shift) {
+            // When a label already has a caret, egui can move it during
+            // the drag without emitting a fresh TextSelectionSettled.
+            // Start a new selection, leaving Shift extensions alone.
+            ctx.plugin::<LabelSelectionState>().lock().clear_selection();
+            if Popup::is_id_open(ctx, menu_id())
+                && !ctx.interaction_snapshot(|i| i.contains_pointer.contains(&menu_id()))
+            {
+                Popup::close_id(ctx, menu_id());
+            }
+        }
         if self.text.is_some()
             && ctx.input(|i| i.pointer.secondary_pressed())
             && let Some(id) = ctx
@@ -182,7 +193,15 @@ impl Selection {
     }
 
     fn track_labels(&mut self, ctx: &Context) {
-        if let Some(id) = ctx.drag_stopped_id() {
+        // A fast drag may deliver its movement and release in one pass.
+        // In that case egui selects text but never sets drag_stopped_id.
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            let hits = ctx.interaction_snapshot(|i| i.hovered.clone());
+            self.caret = hits.into_iter().find(|&id| is_label(ctx, id));
+        }
+        let released = ctx.input(|i| i.pointer.primary_released() && !i.pointer.primary_clicked());
+        if let Some(id) = ctx.drag_stopped_id().or(self.caret.filter(|_| released)) {
+            self.caret = None;
             self.anchor = Some(id);
             let hits = ctx.interaction_snapshot(|i| i.contains_pointer.clone());
             self.end = hits.into_iter().find(|&hit| is_label(ctx, hit));
@@ -194,6 +213,7 @@ impl Selection {
                 .is_some_and(|r| r.double_clicked() || r.triple_clicked());
             if multi_click || ctx.input(|i| i.modifiers.shift) {
                 self.anchor = Some(id);
+                self.caret = None;
             } else {
                 self.caret = Some(id);
             }
@@ -689,5 +709,73 @@ mod tests {
         frame(vec![]);
         frame(vec![button(pos, PointerButton::Secondary, Release)]);
         assert!(text_rect(&frame(vec![]), "Copy").is_none());
+    }
+
+    #[test]
+    fn overview_reselecting_in_the_same_paragraph_copies_the_new_range() {
+        use crate::ui::pulls;
+        use PointerButton::{Primary, Secondary};
+        let ctx = Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let state = pulls::State::sample();
+        let mut time = 0.;
+        let mut frame = |events: Vec<Event>| {
+            time += if events.is_empty() { 0.45 } else { 0.04 };
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    time: Some(time),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(920., 880.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    pulls::page(ui, &state);
+                    super::show(ui.ctx());
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        frame(vec![]);
+        let initial = frame(vec![]);
+        let paragraph = initial
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text().starts_with("Move between changes") => Some(t),
+                _ => None,
+            })
+            .expect("Overview description");
+        let at = |index: usize| {
+            let row = &paragraph.galley.rows[0];
+            paragraph.pos
+                + row.pos.to_vec2()
+                + egui::vec2(row.glyphs[index].pos.x + 0.25, row.height() / 2.)
+        };
+        // Leave a caret in the paragraph before starting a new drag.
+        click(&mut frame, at(7), Primary);
+        frame(vec![]);
+        for (start, end, moves, expected) in [
+            (0, 20, &[10, 18][..], "Move between changes"),
+            (36, 13, &[24, 16], "changes without leaving"),
+            (5, 20, &[], "between changes"),
+        ] {
+            frame(vec![
+                Event::PointerMoved(at(start)),
+                button(at(start), Primary, Press),
+            ]);
+            for &index in moves {
+                frame(vec![Event::PointerMoved(at(index))]);
+            }
+            frame(vec![
+                Event::PointerMoved(at(end)),
+                button(at(end), Primary, Release),
+            ]);
+            frame(vec![]);
+            click(&mut frame, at(15), Secondary);
+            let opened = frame(vec![]);
+            copy(&mut frame, &opened, expected);
+            frame(vec![]);
+        }
     }
 }
