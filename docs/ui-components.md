@@ -79,7 +79,7 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | About (`about::show`, `about::show_version_button`) | `AboutProps` | `AboutEvent::Close`, `VersionBadgeEvent::Clicked` | About dialog; Status bar version |
 | Settings (`settings::show`) | `SettingsProps` | `SettingsEvent::{Theme, InterfaceSize, CodeSize, InterfaceFont, CodeFont, ZenHud, RestoreDefaults}` | Defaults; Large code, map hidden |
 
-The storybook lists the groups in that order, top to bottom of the review window. Search the sidebar by component or story name. Each word matches letters in order, ignoring case. For example, `plrq mrgd` finds merged pull request stories. Press Escape in the search field to clear it and reveal the current story.
+The storybook lists the groups in that order, top to bottom of the review window. Each section has a distinct Phosphor icon. When adding a group, choose its icon in `group_icon` in `src/ui/stories/mod.rs`. Search the sidebar by component or story name. Each word matches letters in order, ignoring case. For example, `plrq mrgd` finds merged pull request stories. Press Escape in the search field to clear it and reveal the current story.
 
 ## Colors
 

@@ -154,6 +154,41 @@ pub fn run_story(story: &Story, frames: usize) {
     }
 }
 
+fn group_icon(group: &str) -> &'static str {
+    match group {
+        "Sidebar" => "sidebar",
+        "Project menu" => "list",
+        "Pull requests" => "git-pull-request",
+        "Markdown" => "markdown-logo",
+        "Mermaid sequences" => "arrows-left-right",
+        "Mermaid diagrams" => "flow-arrow",
+        "Git view" => "git-branch",
+        "Global search" => "globe",
+        "Tab bar" => "tabs",
+        "Mini-map" => "map-trifold",
+        "Command panel" => "command",
+        "Find bar" => "magnifying-glass",
+        "Navigation map" => "compass",
+        "Hover toolbar" => "cursor",
+        "Sticky scopes" => "push-pin",
+        "Symbol inspection" => "brackets-curly",
+        "Call path" => "path",
+        "References" => "link",
+        "Code annotations" => "chat-text",
+        "Context" => "stack",
+        "Folder picker" => "folder-open",
+        "Drop overlay" => "download-simple",
+        "Progress" => "spinner-gap",
+        "CLI installer" => "terminal-window",
+        "About" => "info",
+        "GitHub" => "github-logo",
+        "Settings" => "gear",
+        "Trust" => "shield-check",
+        "Foundations" => "palette",
+        _ => "squares-four",
+    }
+}
+
 /// The storybook window: a story list on the left, the selected story on the right.
 pub struct Browser {
     stories: Vec<Story>,
@@ -309,7 +344,12 @@ impl eframe::App for Browser {
                         if story.group != group {
                             group = story.group;
                             ui.add_space(8.0);
-                            ui.label(egui::RichText::new(group).strong());
+                            ui.label(super::review::thread::icon_label(
+                                ui,
+                                group_icon(group),
+                                group,
+                                ui.visuals().strong_text_color(),
+                            ));
                             ui.add_space(4.0);
                         }
                         let response = ui.selectable_label(self.selected == index, story.name);
@@ -375,6 +415,21 @@ mod tests {
                     .expect("visible Storybook control");
             }
             output.drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn every_component_group_has_a_distinct_phosphor_glyph() {
+        let mut groups = std::collections::HashSet::new();
+        let mut glyphs = std::collections::HashSet::new();
+        for story in super::all() {
+            if groups.insert(story.group) {
+                let icon = super::group_icon(story.group);
+                assert_ne!(icon, "squares-four", "Missing icon for {}", story.group);
+                let (glyph, _) = crate::ui::kit::phosphor_icon(icon)
+                    .unwrap_or_else(|| panic!("Unknown icon {icon} for {}", story.group));
+                assert!(glyphs.insert(glyph), "Repeated icon for {}", story.group);
+            }
         }
     }
 

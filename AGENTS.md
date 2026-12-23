@@ -21,6 +21,8 @@ For local logs, privacy rules and offline GitHub failure triage, see [docs/diagn
 
 ## UI work and Storybook
 
+- When adding or updating a UI feature, ask “Would an icon help the user understand what this button does, what this action means, or what this information conveys?” If the benefit is clear, add the icon. If it seems unhelpful or you’re unsure, discuss it with the user before deciding.
+
 - For every UI element, ask whether the user needs that information or action as soon as they see the view. Consider how much visual noise it adds, especially when repeated. Keep essential information and actions visible. Reveal secondary controls on hover, keyboard focus or interaction when that makes the view easier to read. Always animate both reveal and dismissal without shifting surrounding content. Reuse `HoverActions` for contextual buttons.
 
 - For each UI change, ask yourself “Will anything appear, disappear, or move suddenly on screen?” Include delayed results, loading states, and controls that become available later. If so, ask “Would a short animation help the user follow the change?”
