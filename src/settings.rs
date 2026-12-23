@@ -97,6 +97,15 @@ pub(crate) struct ImageRepo {
     pub id: String,
 }
 
+/// Width of the pull request tabs. File views always use the full pane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PullPageWidth {
+    #[default]
+    Limited,
+    Full,
+}
+
 /// Default footer for GitHub reviews.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -113,6 +122,8 @@ pub(crate) struct UserSettings {
     pub(crate) recent_projects: Vec<PathBuf>,
     #[serde(default)]
     pub(crate) delete_branch_after_merge: bool,
+    #[serde(default)]
+    pub(crate) pull_page_width: PullPageWidth,
     #[serde(default = "default_file_comments")]
     pub(crate) review_file_comments: bool,
     #[serde(default)]
@@ -217,6 +228,7 @@ impl Default for UserSettings {
             image_repos: Vec::new(),
             markdown_resources: github_resources(),
             trusted_pr_authors: Vec::new(),
+            pull_page_width: PullPageWidth::default(),
             review_file_comments: default_file_comments(),
             review_attribution: ReviewAttribution::default(),
             delete_branch_after_merge: false,
@@ -725,6 +737,7 @@ mod tests {
         let settings = parse_settings(r#"{"theme":"light","zen_hud":"hidden"}"#).expect("partial");
         assert_eq!(settings.theme, ThemeChoice::Light);
         assert_eq!(settings.zen_hud, ZenHud::Hidden);
+        assert_eq!(settings.pull_page_width, super::PullPageWidth::Limited);
         assert!(settings.review_file_comments);
         assert_eq!(
             settings.review_attribution,
@@ -803,6 +816,7 @@ mod tests {
             hover_delay_ms: 725,
             code_font: "jetbrains-mono".to_owned(),
             zen_hud: ZenHud::Hidden,
+            pull_page_width: super::PullPageWidth::Full,
             review_file_comments: false,
             review_attribution: super::ReviewAttribution::Omit,
             delete_branch_after_merge: true,

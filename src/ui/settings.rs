@@ -7,6 +7,7 @@ use crate::settings::MAX_CODE_SIZE;
 use crate::settings::MAX_INTERFACE_SIZE;
 use crate::settings::MIN_CODE_SIZE;
 use crate::settings::MIN_INTERFACE_SIZE;
+use crate::settings::PullPageWidth;
 use crate::settings::ReviewAttribution;
 use crate::settings::ThemeChoice;
 use crate::settings::UserSettings;
@@ -23,6 +24,7 @@ pub(in crate::ui) enum SettingsEvent {
     InterfaceFont(String),
     CodeFont(String),
     ZenHud(ZenHud),
+    PullPageWidth(PullPageWidth),
     ReviewFileComments(bool),
     ReviewAttribution(ReviewAttribution),
     DeleteBranchAfterMerge(bool),
@@ -336,8 +338,23 @@ fn pull_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<Se
         ui,
         "git-merge",
         "Pull requests",
-        "You can override the defaults for each review or merge.",
+        "Page layout and defaults for reviews and merges.",
     );
+    let mut limited = settings.pull_page_width == PullPageWidth::Limited;
+    if ui
+        .checkbox(&mut limited, "Limit pull request page width")
+        .changed()
+    {
+        events.push(SettingsEvent::PullPageWidth(if limited {
+            PullPageWidth::Limited
+        } else {
+            PullPageWidth::Full
+        }));
+    }
+    ui.weak(
+        "Center Overview, Commits, and Review on wide screens. Diffs always use the full width.",
+    );
+    ui.add_space(8.0);
     let mut attribution = settings.review_attribution == ReviewAttribution::Include;
     if ui
         .checkbox(

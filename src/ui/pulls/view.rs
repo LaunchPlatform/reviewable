@@ -1554,6 +1554,19 @@ fn overview(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Ev
     }
 }
 
+fn page_content(ui: &mut Ui, width: crate::settings::PullPageWidth, paint: impl FnOnce(&mut Ui)) {
+    // Leave about 760 points for discussion alongside the merge controls.
+    const MAX_WIDTH: f32 = 1080.;
+    page_frame(ui).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        let mut rect = ui.available_rect_before_wrap();
+        if width == crate::settings::PullPageWidth::Limited && rect.width() > MAX_WIDTH {
+            rect = rect.shrink2(egui::vec2((rect.width() - MAX_WIDTH) * 0.5, 0.));
+        }
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), paint);
+    });
+}
+
 fn page_frame(ui: &mut Ui) -> Frame {
     let dark = ui.visuals().dark_mode;
     let margin = if ui.available_width() > 650. { 28 } else { 14 };
@@ -2072,8 +2085,7 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
                 // The tab scopes this ID. Starting a worker must not reset the viewport.
                 .id_salt(("pull-page", &s.repo, p.number, s.tab))
                 .show(ui, |ui| {
-                    page_frame(ui).show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
+                    page_content(ui, s.page_width, |ui| {
                         header(ui, s, p, &mut event);
                         if s.details.as_ref().is_some_and(|d| d.review.stale) {
                             reload_review(ui, &mut event);
@@ -3148,6 +3160,59 @@ mod tests {
         assert!(texts.iter().any(|s| s == "+100"));
         assert!(texts.iter().any(|s| s.contains("Showing 1 of 101 reviews")));
         assert!(!texts.iter().any(|s| s.ends_with("1 approval")));
+    }
+
+    #[test]
+    fn wide_pull_pages_center_the_header_and_stop_stretching() {
+        let mut state = State::sample();
+        state.sync_pull_settings(&crate::settings::UserSettings::default());
+        for tab in [
+            super::Tab::Overview,
+            super::Tab::Commits,
+            super::Tab::Review,
+        ] {
+            state.tab = tab;
+            let (left, right) = header_edges(&state, 1800.);
+            assert!(
+                left > 250. && right < 1550.,
+                "{tab:?} spans {left}..{right}"
+            );
+            assert!((left + right - 1800.).abs() < 12.);
+            let (wider_left, wider_right) = header_edges(&state, 2200.);
+            assert!((wider_left - left - 200.).abs() < 1.);
+            assert!((wider_right - right - 200.).abs() < 1.);
+            let (left, right) = header_edges(&state, 900.);
+            assert!(left < 40. && right > 860.);
+        }
+    }
+
+    #[test]
+    fn full_width_preference_restores_the_whole_pull_page() {
+        let mut state = State::sample();
+        state.sync_pull_settings(&crate::settings::UserSettings {
+            pull_page_width: crate::settings::PullPageWidth::Full,
+            ..Default::default()
+        });
+        let (left, right) = header_edges(&state, 1800.);
+        assert!(left < 40. && right > 1760.);
+    }
+
+    fn header_edges(state: &State, width: f32) -> (f32, f32) {
+        let output = shapes_at_width(width, 0., |ui| {
+            page(ui, state);
+        });
+        let bounds = |label: &str| {
+            output
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text().ends_with(label) => {
+                        Some(t.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .expect(label)
+        };
+        (bounds("Overview").left(), bounds("View on GitHub").right())
     }
 
     #[test]

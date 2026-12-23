@@ -135,6 +135,7 @@ fn apply(settings: &mut UserSettings, event: &SettingsEvent) {
         SettingsEvent::CodeSize(size) => settings.code_size = *size,
         SettingsEvent::InterfaceFont(id) => settings.interface_font.clone_from(id),
         SettingsEvent::CodeFont(id) => settings.code_font.clone_from(id),
+        SettingsEvent::PullPageWidth(value) => settings.pull_page_width = *value,
         SettingsEvent::ReviewFileComments(value) => settings.review_file_comments = *value,
         SettingsEvent::ReviewAttribution(value) => settings.review_attribution = *value,
         SettingsEvent::ZenHud(hud) => settings.zen_hud = *hud,
