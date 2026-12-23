@@ -2708,13 +2708,17 @@ mod tests {
     }
 
     fn labels(width: f32, paint: impl Fn(&mut egui::Ui)) -> Vec<String> {
+        labels_at_size(width, 1000., paint)
+    }
+
+    fn labels_at_size(width: f32, height: f32, paint: impl Fn(&mut egui::Ui)) -> Vec<String> {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(width, 1000.),
+                    egui::vec2(width, height),
                 )),
                 ..Default::default()
             },
@@ -4220,8 +4224,9 @@ mod tests {
     #[test]
     fn overview_fits_both_column_layouts_and_renders_markdown() {
         let state = State::sample();
+        // In the single-column layout, the merge card pushes discussion below the fold.
         for width in [360., 700., 960.] {
-            let texts = labels(width, |ui| {
+            let texts = labels_at_size(width, 1600., |ui| {
                 page(ui, &state);
             });
             for label in ["Summary", "Merge pull request", "Discussion", "Leo Park"] {
