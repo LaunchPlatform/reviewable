@@ -258,6 +258,7 @@ mod tests {
     }
 
     use Action::{Press, Release};
+    #[derive(Clone, Copy)]
     enum Action {
         Press,
         Release,
