@@ -1186,3 +1186,81 @@ fn converging_revisions_do_not_steal_another_notes_restore_link() {
     s.pin(id, 0);
     assert_eq!(s.reveal_code, Some(s.book.notes[1].key));
 }
+
+#[test]
+fn agent_sequence_shorthand_draws_every_message_and_keeps_original_source() {
+    use crate::shell::markdown::{
+        Block, Drawing,
+        sequence::{layout::Primitive, parser::Head},
+    };
+    let source = "seqDiagram\n    client[Client] --> server[Server]\n    request[request] --> make\n    make[make] --> story\n";
+    for language in ["mermaid", ""] {
+        let reply = render(
+            &format!("```{language}\n{source}```"),
+            &AtomicBool::new(false),
+        );
+        let [Block::Diagram(chart)] = &reply.0[..] else {
+            panic!("agent sequence stayed as code: {reply:?}");
+        };
+        assert_eq!(chart.source, source);
+        let Drawing::Sequence(scene) = &chart.drawing else {
+            panic!("expected a sequence");
+        };
+        assert_eq!(
+            scene
+                .items
+                .iter()
+                .filter(|item| matches!(item, Primitive::Message { arrow, .. } if arrow.head == Head::Filled))
+                .count(),
+            3
+        );
+        for name in ["Client", "Server", "request", "make", "story"] {
+            assert!(
+                scene
+                    .items
+                    .iter()
+                    .any(|item| matches!(item, Primitive::Text {label, ..} if label == name)),
+                "missing {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn agent_diagram_detection_respects_language_and_document_limits() {
+    use crate::shell::markdown::{Block, Markdown};
+    let sequence = "sequenceDiagram\nA->>B: Hello\n";
+    let plain = format!("```\n{sequence}```\n");
+    let cancel = AtomicBool::new(false);
+    let reply = render(
+        &format!(
+            "{}{}",
+            "```\nordinary code\n```\n".repeat(8),
+            plain.repeat(9)
+        ),
+        &cancel,
+    );
+    assert_eq!(
+        reply
+            .0
+            .iter()
+            .filter(|b| matches!(b, Block::Diagram(_)))
+            .count(),
+        8
+    );
+    assert!(matches!(reply.0.last(), Some(Block::Line(cell)) if cell.code_block));
+    for doc in [
+        Markdown::parse(&plain),
+        Markdown::parse("```mermaid\nseqDiagram\nA --> B\n```"),
+        Markdown::parse(&format!("```rust\n{sequence}```")),
+    ] {
+        assert!(matches!(&doc.0[..], [Block::Line(cell)] if cell.code_block));
+    }
+    for input in [
+        format!("```rust\n{sequence}```"),
+        "```mermaid\nseqDiagram\nA --> B\nunknown statement\n```".into(),
+        "```\nseqDiagram\nA[One] --> B\nA[Two] --> C\n```".into(),
+    ] {
+        assert!(matches!(&render(&input, &cancel).0[..], [Block::Line(cell)] if cell.code_block));
+    }
+}

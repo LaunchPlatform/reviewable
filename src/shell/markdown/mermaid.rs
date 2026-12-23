@@ -26,6 +26,7 @@ impl PartialEq for Diagram {
 }
 
 pub(super) struct Charts<'a> {
+    pub(super) agent: bool,
     attempts: usize,
     budget: &'a mut diagrams::Budget,
     fonts: RefCell<Option<Fonts>>,
@@ -35,25 +36,34 @@ impl<'a> Charts<'a> {
     pub(super) fn new(budget: &'a mut diagrams::Budget) -> Self {
         budget.begin_document();
         Self {
+            agent: false,
             attempts: 0,
             budget,
             fonts: RefCell::default(),
         }
     }
 
-    pub(super) fn has_capacity(&self) -> bool {
+    pub(super) fn accepts_fence(&self, language: &str) -> bool {
         self.attempts < 8
+            && (language.eq_ignore_ascii_case("mermaid") || self.agent && language.is_empty())
     }
 
     pub(super) fn parse(
         &mut self,
         source: String,
+        language: &str,
         cancelled: &impl Fn() -> bool,
     ) -> Option<Diagram> {
-        self.attempts += 1;
         if source.len() > 32 * 1024 || cancelled() {
             return None;
         }
+        let shorthand = source.trim_start().split_once('\n').filter(|(header, _)| {
+            self.agent && header.trim_end().eq_ignore_ascii_case("seqDiagram")
+        });
+        if language.is_empty() && shorthand.is_none() && oxmaid::detect(&source).is_err() {
+            return None;
+        }
+        self.attempts += 1;
         let shape = |label: &str, width: f32| {
             let mut fonts = self.fonts.borrow_mut();
             fonts
@@ -70,7 +80,10 @@ impl<'a> Charts<'a> {
             let size = shape(label, f32::INFINITY).size();
             (size.x, size.y)
         };
-        let drawing = if let Some(flow) = flowchart::parse(&source, &measure) {
+        let drawing = if let Some((_, body)) = shorthand {
+            let normalized = agent_sequence(body)?;
+            Drawing::Sequence(sequence::prepare(&normalized, &shape, cancelled)?)
+        } else if let Some(flow) = flowchart::parse(&source, &measure) {
             Drawing::Flowchart(flow)
         } else if let Some(scene) = sequence::prepare(&source, &shape, cancelled) {
             Drawing::Sequence(scene)
@@ -79,6 +92,41 @@ impl<'a> Charts<'a> {
         };
         Some(Diagram { source, drawing })
     }
+}
+
+// Some models mix a shortened sequence header with flowchart node aliases.
+// Translate only complete, unambiguous edges. Keep the raw fence for copy/view.
+fn agent_sequence(body: &str) -> Option<String> {
+    use std::collections::HashMap;
+    use std::fmt::Write as _;
+
+    static EDGE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        let node = r"([A-Za-z0-9_]+)(?:\[([A-Za-z0-9_ -]+)\])?";
+        regex::Regex::new(&format!(r"^{node}\s*(--?>>?)\s*{node}$")).expect("sequence edge")
+    });
+    if body.contains(':') {
+        return Some(format!("sequenceDiagram\n{body}"));
+    }
+    let mut aliases = HashMap::new();
+    let mut result = String::from("sequenceDiagram\n");
+    for line in body.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let edge = EDGE.captures(line)?;
+        for index in [1, 4] {
+            let Some(alias) = edge.get(index + 1) else {
+                continue;
+            };
+            let id = edge.get(index)?.as_str();
+            let name = alias.as_str().trim();
+            if name.is_empty() || aliases.insert(id, name).is_some_and(|old| old != name) {
+                return None;
+            }
+            writeln!(result, "participant {id} as {name}").ok()?;
+        }
+        // A flowchart's --> is directed, but a sequence's --> has no head.
+        let arrow = if &edge[3] == "-->>" { "-->>" } else { "->>" };
+        writeln!(result, "{}{arrow}{}:", &edge[1], &edge[4]).ok()?;
+    }
+    Some(result)
 }
 
 // Match eframe's native fallback for scripts absent from the bundled

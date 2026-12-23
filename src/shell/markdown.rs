@@ -79,7 +79,9 @@ impl Cell {
     ) {
         if let Some(charts) = charts {
             let source = self.spans.iter().map(|s| s.text.as_str()).collect();
-            if let Some(chart) = charts.parse(source, &|| cancel.load(Ordering::Relaxed)) {
+            if let Some(chart) =
+                charts.parse(source, &self.language, &|| cancel.load(Ordering::Relaxed))
+            {
                 blocks.push(Block::Diagram(Box::new(chart)));
                 *self = Self::default();
                 return;
@@ -127,10 +129,6 @@ fn fence_text(
     }
 }
 
-fn is_mermaid(kind: &CodeBlockKind<'_>) -> bool {
-    matches!(kind, CodeBlockKind::Fenced(info) if info.split_whitespace().next().is_some_and(|s| s.eq_ignore_ascii_case("mermaid")))
-}
-
 pub(crate) fn supported(path: &str) -> bool {
     std::path::Path::new(path)
         .extension()
@@ -167,18 +165,30 @@ impl Markdown {
         cancel: &AtomicBool,
         budget: &mut DiagramBudget,
     ) -> Self {
-        Self::with_citations(source, image, cancel, budget, |_| None)
+        let charts = mermaid::Charts::new(budget);
+        Self::parse_blocks(source, image, cancel, charts, |_| None)
+    }
+
+    pub(crate) fn agent_reply(
+        source: &str,
+        cancel: &AtomicBool,
+        cite: impl FnMut(&str) -> Option<Arc<crate::exploration::LineLink>>,
+    ) -> Self {
+        let mut budget = DiagramBudget::default();
+        let mut charts = mermaid::Charts::new(&mut budget);
+        charts.agent = true;
+        Self::parse_blocks(source, |_| None, cancel, charts, cite)
     }
 
     #[expect(
         clippy::too_many_lines,
         reason = "Keep paired Markdown start and end events together"
     )]
-    pub(crate) fn with_citations(
+    fn parse_blocks(
         source: &str,
         mut image: impl FnMut(&str) -> Option<usize>,
         cancel: &AtomicBool,
-        budget: &mut DiagramBudget,
+        mut charts: mermaid::Charts<'_>,
         mut cite: impl FnMut(&str) -> Option<Arc<crate::exploration::LineLink>>,
     ) -> Self {
         let (mut blocks, mut lists, mut row) = (Vec::new(), Vec::new(), Vec::new());
@@ -186,7 +196,6 @@ impl Markdown {
         let mut header = false;
         let mut cell = Cell::default();
         let mut mermaid = false;
-        let mut charts = mermaid::Charts::new(budget);
         let (mut strong, mut emphasis, mut strike, mut heading) = (false, false, false, None);
         let mut destination: Option<Link> = None;
         let mut quotes = Vec::new();
@@ -287,11 +296,11 @@ impl Markdown {
                 Event::Start(Tag::Emphasis) => emphasis = true,
                 Event::End(TagEnd::Emphasis) => emphasis = false,
                 Event::Start(Tag::CodeBlock(kind)) => {
-                    mermaid = charts.has_capacity() && is_mermaid(&kind);
                     cell.finish(&mut blocks, None, cancel);
                     cell.code_block = true;
                     if let CodeBlockKind::Fenced(info) = kind {
                         cell.language = info.split_whitespace().next().unwrap_or_default().into();
+                        mermaid = charts.accepts_fence(&cell.language);
                     }
                 }
                 Event::Start(Tag::Link { dest_url, .. }) => {
