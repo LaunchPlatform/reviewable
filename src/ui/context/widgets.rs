@@ -186,6 +186,13 @@ impl Transcript {
     }
 }
 
+pub(in crate::ui) fn pending_reply(ui: &mut Ui) {
+    ui.horizontal(|ui| {
+        ui.spinner();
+        ui.weak("Thinking…");
+    });
+}
+
 pub(in crate::ui) fn bubble(ui: &mut Ui, question: &str) {
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
         Frame::new()
