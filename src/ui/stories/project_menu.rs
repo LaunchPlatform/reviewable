@@ -295,7 +295,7 @@ impl Fixture {
         ui.separator();
         ui.scope(|ui| {
             widgets::style(ui);
-            let change = ChangedFile {
+            let mut change = ChangedFile {
                 path: if self.markdown.is_some() {
                     "docs/review.md"
                 } else {
@@ -310,6 +310,10 @@ impl Fixture {
                     removed: 1,
                 },
             };
+            if self.markdown.is_none() {
+                change.status = "R".into();
+                change.old_path = Some("src/legacy/cache.rs".into());
+            }
             let props = widgets::Title {
                 path: &change.path,
                 notice: "",

@@ -467,7 +467,7 @@ fn show_file_row(
 }
 
 const SHORTHAND_ICON_NAME: &str = "dots-three";
-const RENAME_ARROW: &str = " -> ";
+pub(super) const RENAME_ARROW: &str = " -> ";
 
 struct ChangeRowMetrics {
     text_font: egui::FontId,
@@ -742,6 +742,44 @@ fn combine_rename(old: &[PathPart], new: &[PathPart]) -> Vec<PathPart> {
     push_text(&mut parts, RENAME_ARROW);
     append_parts(&mut parts, new);
     parts
+}
+
+pub(super) fn rename_title(
+    old: &str,
+    new: &str,
+    budget: f32,
+    measure: impl Fn(&str) -> f32,
+) -> String {
+    // A move can otherwise shorten to two identical basenames.
+    let (from, before) = old.rsplit_once('/').unwrap_or((".", old));
+    let (to, after) = new.rsplit_once('/').unwrap_or((".", new));
+    if before == after && measure(old) + measure(RENAME_ARROW) + measure(new) > budget {
+        let parents = from.rsplit('/').zip(to.rsplit('/'));
+        for (left, right) in std::iter::once((from, to)).chain(parents) {
+            let compact = format!("{{{left}{RENAME_ARROW}{right}}}/{after}");
+            if left != right && measure(&compact) <= budget {
+                return compact;
+            }
+        }
+        let abbreviated = format!("…{RENAME_ARROW}{after}");
+        return if measure(&abbreviated) <= budget {
+            abbreviated
+        } else {
+            after.to_owned()
+        };
+    }
+    let mut metrics = Measure {
+        icon_width: measure("…"),
+        text: measure,
+    };
+    let mut title = String::new();
+    for part in fit_rename_path(old, new, budget, &mut metrics).parts {
+        match part {
+            PathPart::Text(text) => title.push_str(&text),
+            PathPart::Shorthand => title.push('…'),
+        }
+    }
+    title
 }
 
 fn fit_rename_path<F: FnMut(&str) -> f32>(
