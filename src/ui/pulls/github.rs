@@ -29,9 +29,15 @@ pub(super) enum MergePlan {
     Unavailable,
     Queued,
     Single,
+    History {
+        queued: bool,
+        base: String,
+        members: Vec<StackPull>,
+    },
     Stack {
         id: String,
         base: String,
+        // All rows through the current PR. Only included() defines merge scope.
         pulls: Vec<StackPull>,
         remaining: Vec<StackPull>,
     },
@@ -42,13 +48,16 @@ pub(super) struct StackPull {
     pub number: u64,
     pub title: String,
     pub head: String,
-    pub draft: bool,
+    pub status: PullStatus,
 }
 
 impl MergePlan {
     fn read(pr: &Value) -> Self {
+        if pr["state"] == "MERGED" {
+            return Self::stack(pr).unwrap_or_default();
+        }
         match pr["isInMergeQueue"].as_bool() {
-            Some(true) => Self::Queued,
+            Some(true) => Self::stack(pr).unwrap_or(Self::Queued),
             Some(false) if pr.get("stack").is_some_and(Value::is_null) => Self::Single,
             Some(false) => Self::stack(pr).unwrap_or_default(),
             None => Self::Unavailable,
@@ -75,35 +84,82 @@ impl MergePlan {
             if !seen.insert(number) {
                 return None;
             }
-            match member["state"].as_str()? {
-                "MERGED" | "CLOSED" => continue,
-                "OPEN" => {}
-                _ => return None,
+            let mut status = PullStatus::from_state(member["state"].as_str()?);
+            if status == PullStatus::Unavailable {
+                return None;
+            }
+            if status == PullStatus::Open && member["isDraft"].as_bool()? {
+                status = PullStatus::Draft;
             }
             pulls.push(StackPull {
                 number,
                 title: member["title"].as_str()?.into(),
                 head: member["headRefOid"].as_str()?.into(),
-                draft: member["isDraft"].as_bool()?,
+                status,
             });
             if pr["number"] == number && pr["headRefOid"] == member["headRefOid"] {
-                selected = Some(pulls.len());
+                selected = Some((pulls.len(), status));
             }
         }
-        let remaining = pulls.split_off(selected?);
+        let base = stack["baseRefName"].as_str()?.into();
+        let (selected, status) = selected?;
+        let merged = pr["state"] == "MERGED";
+        if (merged && status != PullStatus::Merged) || (!merged && !status.is_open()) {
+            return None;
+        }
+        let queued = pr["isInMergeQueue"] == true;
+        if merged || queued {
+            return Some(Self::History {
+                queued,
+                base,
+                members: pulls,
+            });
+        }
+        let remaining = pulls.split_off(selected);
         Some(Self::Stack {
             id: stack["id"].as_str()?.into(),
-            base: stack["baseRefName"].as_str()?.into(),
+            base,
             pulls,
             remaining,
         })
     }
 
-    pub(super) fn included(&self) -> &[StackPull] {
-        match self {
+    // Keep the diagram while details refresh, even when a pending review defers that refresh.
+    pub(super) fn record_merge(&mut self, number: u64, dependencies: &[u64]) {
+        let merged = |n| n == number || dependencies.contains(&n);
+        // A merge anywhere in the stack makes the old confirmation stale.
+        // Keep the rows read-only until GitHub rechecks the new base and scope.
+        if let Self::Stack {
+            base,
+            pulls,
+            remaining,
+            ..
+        } = self
+            && pulls
+                .iter()
+                .chain(remaining.iter())
+                .any(|p| merged(p.number))
+        {
+            pulls.append(remaining);
+            *self = Self::History {
+                queued: false,
+                base: std::mem::take(base),
+                members: std::mem::take(pulls),
+            };
+        }
+        if let Self::History { members, .. } = self {
+            for member in members.iter_mut().filter(|p| merged(p.number)) {
+                member.status = PullStatus::Merged;
+            }
+        }
+    }
+
+    pub(super) fn included(&self) -> impl Iterator<Item = &StackPull> {
+        let rows: &[StackPull] = match self {
             Self::Stack { pulls, .. } => pulls,
             _ => &[],
-        }
+        };
+        rows.iter().filter(|pr| pr.status.is_open())
     }
 
     pub(super) fn ready(&self) -> bool {
@@ -2157,6 +2213,58 @@ mod tests {
     }
 
     #[test]
+    fn merged_stack_keeps_history_without_authorizing_a_merge() {
+        use serde_json::json;
+        let member = |position, number, state: &str| {
+            json!({"position":position, "pullRequest":{
+                "number":number, "state":state, "headRefOid":"abc",
+                "title":format!("Change {number}"), "isDraft":false
+            }})
+        };
+        let pr = json!({"number":252,"headRefOid":"abc","state":"MERGED",
+            "isInMergeQueue":false,
+            "stack":{"id":"stack","size":3,"baseRefName":"master","entries":{"nodes":[
+                member(3,253,"OPEN"), member(1,250,"MERGED"), member(2,252,"MERGED")
+            ]}}
+        });
+        let plan = super::MergePlan::read(&pr);
+        assert!(!plan.ready() && plan.included().next().is_none());
+        assert_ne!(plan, super::MergePlan::Unavailable);
+        let super::MergePlan::History { base, members, .. } = plan else {
+            panic!("Expected stack history");
+        };
+        assert_eq!(base, "master");
+        assert_eq!(
+            members.iter().map(|p| p.number).collect::<Vec<_>>(),
+            [250, 252, 253]
+        );
+        assert_eq!(members[2].status, super::PullStatus::Open);
+    }
+
+    #[test]
+    fn open_stack_keeps_merged_members_in_position() {
+        let mut pr = stacked_pr();
+        pr["number"] = serde_json::json!(124);
+        pr["headRefOid"] = serde_json::json!("other");
+        pr["stack"]["entries"]["nodes"][0]["pullRequest"]["state"] = serde_json::json!("MERGED");
+        let super::MergePlan::Stack { pulls, .. } = super::MergePlan::read(&pr) else {
+            panic!("Expected an open stack");
+        };
+        assert_eq!(pulls[0].status, super::PullStatus::Merged);
+    }
+
+    #[test]
+    fn queued_stack_shows_members_without_allowing_a_second_merge() {
+        let mut pr = stacked_pr();
+        pr["isInMergeQueue"] = serde_json::json!(true);
+        let plan = super::MergePlan::read(&pr);
+        assert!(!plan.ready() && plan.included().next().is_none());
+        assert!(
+            matches!(plan, super::MergePlan::History { queued: true, members, .. } if members.len() == 2)
+        );
+    }
+
+    #[test]
     fn stack_order_and_scope_are_checked_again_before_submission() {
         use serde_json::json;
         let member = |position, number, state: &str| {
@@ -2181,7 +2289,18 @@ mod tests {
         else {
             panic!("Expected a stack")
         };
-        assert_eq!(pulls.iter().map(|p| p.number).collect::<Vec<_>>(), [9, 7]);
+        assert_eq!(
+            pulls.iter().map(|p| p.number).collect::<Vec<_>>(),
+            [9, 5, 7]
+        );
+        assert_eq!(
+            reviewed
+                .plan
+                .included()
+                .map(|p| p.number)
+                .collect::<Vec<_>>(),
+            [9, 7]
+        );
         assert_eq!(remaining[0].number, 8);
         assert!(reviewed.verify(&pr).is_ok());
         pr["stack"]["entries"]["nodes"][3]["pullRequest"]["headRefOid"] = json!("changed");
@@ -3015,7 +3134,7 @@ mod tests {
     fn maps_graphql_commit_and_draft_fields() {
         let input = serde_json::json!([{"number":14,"isDraft":true,"repository":{"id":"R1","nameWithOwner":"acme/main"},"author":{"id":"U1","login":"maya"},"headRefOid":"eafc412","commits":{"nodes":[{"commit":{"oid":"eafc412","messageHeadline":"Fix"}}]}}]);
         let rows = list(&input).unwrap();
-        assert!(rows[0].status == super::PullStatus::Draft);
+        assert_eq!(rows[0].status, super::PullStatus::Draft);
         assert_eq!(rows[0].author, "maya");
         let key = rows[0].identity.as_ref().unwrap();
         assert_eq!(key.handle, "maya");

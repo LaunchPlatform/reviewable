@@ -38,7 +38,7 @@ pub(super) use view::{
     cleanup_status, column, context_header, page, review_files, review_git, status,
 };
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum PullStatus {
     #[default]
     Open,
@@ -175,6 +175,11 @@ pub(super) enum Event {
     Expand(u64),
     Open(usize),
     OpenTab(usize),
+    OpenStackPull {
+        number: u64,
+        title: String,
+        new_tab: bool,
+    },
     OpenReview(usize, bool),
     ReviewComment(Box<crate::shell::ViewSnapshot>, bool),
     Commit(usize, usize, CommitClick),
@@ -190,7 +195,10 @@ pub(super) enum Event {
     File(usize),
     FileTab(usize),
     Step(NavKey),
-    Hunk { from: Option<usize>, to: usize },
+    Hunk {
+        from: Option<usize>,
+        to: usize,
+    },
     Tab(Tab),
     ConfirmClose,
     ChangeStatus(lifecycle::Action),
@@ -1527,12 +1535,7 @@ impl State {
         }
         match event {
             Event::AllowImages => self.images.once = true,
-            Event::TrustAuthor | Event::ReviewOnce => {
-                if let Some(request) = self.pending_review.take() {
-                    self.approved_once = !self.current().is_some_and(|p| p.trusted);
-                    self.start(ctx, request);
-                }
-            }
+            Event::TrustAuthor | Event::ReviewOnce => self.start_pending_review(ctx),
             Event::RetryRanges => self.start_ranges(ctx),
             Event::RetryReview => self.retry_review(ctx),
             Event::ReloadReview => self.refresh_after_review(ctx),
@@ -1612,6 +1615,7 @@ impl State {
                 self.edit_review(event);
             }
             Event::AllowRepoImages
+            | Event::OpenStackPull { .. }
             | Event::LeaveReview
             | Event::Connect
             | Event::Back
@@ -1619,6 +1623,13 @@ impl State {
             Event::Edit(body) => self.draft = body,
             Event::Comment => self.send_comment(ctx),
             Event::Close => self.close_review(),
+        }
+    }
+
+    fn start_pending_review(&mut self, ctx: &egui::Context) {
+        if let Some(request) = self.pending_review.take() {
+            self.approved_once = !self.current().is_some_and(|p| p.trusted);
+            self.start(ctx, request);
         }
     }
 
@@ -1751,13 +1762,32 @@ impl State {
         state
     }
 
+    pub(super) fn merged_stack_sample() -> Self {
+        let mut state = Self::merged_sample();
+        let mut plan = Self::stack_sample().details.expect("fixture details").plan;
+        plan.record_merge(248, &[247]);
+        state.details.as_mut().expect("fixture details").plan = plan;
+        state
+    }
+
+    pub(super) fn partial_stack_sample() -> Self {
+        let mut state = Self::stack_sample();
+        if let github::MergePlan::Stack { base, pulls, .. } =
+            &mut state.details.as_mut().expect("fixture details").plan
+        {
+            pulls[0].status = PullStatus::Merged;
+            state.list[0].base.clone_from(base);
+        }
+        state
+    }
+
     pub(super) fn stack_sample() -> Self {
         let mut state = Self::sample();
         let member = |number, title: &str| github::StackPull {
             number,
             title: title.into(),
             head: format!("head{number}"),
-            draft: false,
+            status: PullStatus::Open,
         };
         state.list[0].base = "nav-core".into();
         state.details.as_mut().expect("fixture details").plan = github::MergePlan::Stack {
@@ -1784,14 +1814,14 @@ impl State {
                 github::StackPull {
                     number: 246,
                     head: "head246".into(),
-                    draft: false,
+                    status: PullStatus::Open,
                     title: "Index changes across split and unified diffs".into(),
                 },
             );
             remaining.push(github::StackPull {
                 number: 250,
                 head: "head250".into(),
-                draft: true,
+                status: PullStatus::Draft,
                 title: "Remember keyboard preferences across workspaces".into(),
             });
         }
@@ -2884,7 +2914,7 @@ mod tests {
         assert!(state.worker.is_none() && state.current_operation().is_none());
         assert_eq!(state.draft, "Keep this");
         assert_eq!(state.number(), Some(248));
-        assert!(state.current().unwrap().status == super::PullStatus::Open);
+        assert_eq!(state.current().unwrap().status, super::PullStatus::Open);
         assert!(state.details.is_some());
     }
 
@@ -2908,7 +2938,7 @@ mod tests {
         state.poll(&ctx, &[]);
         assert!(!state.writing && state.current_operation().is_none());
         assert_eq!(state.number(), Some(248));
-        assert!(state.current().unwrap().status == super::PullStatus::Merged);
+        assert_eq!(state.current().unwrap().status, super::PullStatus::Merged);
         assert!(state.details.is_some());
         let mut merged = super::State::merged_sample();
         merged.handle(Event::DeleteBranch, &ctx, root);

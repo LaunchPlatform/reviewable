@@ -3,115 +3,179 @@ use super::{Story, StoryState};
 use crate::ui::pulls::{self, Event, State, Tab};
 use crate::ui::sidebar::SidebarEvent;
 
-fn pull_story(name: &'static str, make: fn() -> Box<dyn StoryState>) -> Story {
-    Story {
-        group: "Pull requests",
-        name,
-        make,
-    }
+fn pull_story(group: &'static str, name: &'static str, make: fn() -> Box<dyn StoryState>) -> Story {
+    Story { group, name, make }
 }
 
 pub(super) fn stories() -> Vec<Story> {
-    let mut stories = vec![
-        pull_story("Connect GitHub", || {
+    [
+        overview(),
+        stack_stories(),
+        stack_pages(),
+        changes(),
+        actions(),
+        reviews(),
+        review_status_stories().to_vec(),
+    ]
+    .concat()
+}
+
+fn overview() -> Vec<Story> {
+    const GROUP: &str = "Pull requests";
+    vec![
+        pull_story(GROUP, "Connect GitHub", || {
             Box::new(Fixture(State::signed_out(), Layout::Workspace))
         }),
-        pull_story("Search open PRs", || {
+        pull_story(GROUP, "Search open PRs", || {
             Box::new(Fixture(State::list_sample(), Layout::List))
         }),
-        pull_story("Merging in the background", || {
-            Box::new(Fixture(State::merge_list_sample(), Layout::List))
-        }),
-        pull_story("Refreshing open PRs", || {
+        pull_story(GROUP, "Refreshing open PRs", || {
             Box::new(Fixture(State::refreshing_sample(), Layout::List))
         }),
-        Story {
-            group: "Pull requests",
-            name: "Checking GitHub access",
-            make: || Box::new(Fixture(State::default(), Layout::Workspace)),
-        },
-        Story {
-            group: "Pull requests",
-            name: "Select repository",
-            make: || Box::new(Fixture(State::missing_access(), Layout::Workspace)),
-        },
-        Story {
-            group: "Pull requests",
-            name: "Overview and changed files",
-            make: || Box::new(Fixture(State::sample(), Layout::Workspace)),
-        },
-        Story {
-            group: "Pull requests",
-            name: "Loading changed files",
-            make: || Box::new(Fixture(State::loading_sample(), Layout::Workspace)),
-        },
-        Story {
-            group: "Pull requests",
-            name: "Markdown and external images",
-            make: || Box::new(Fixture(State::markdown_sample(), Layout::Page)),
-        },
-        pull_story("Stacked pull requests", || {
-            Box::new(Fixture(State::stack_sample(), Layout::Page))
+        pull_story(GROUP, "Checking GitHub access", || {
+            Box::new(Fixture(State::default(), Layout::Workspace))
         }),
-        pull_story("Confirm stacked merge", stack_confirmation),
-        pull_story("Bypass repository rules", bypass_fixture),
-        pull_story("Long PR stack", long_stack),
-        pull_story("Checking before merge", || {
-            Box::new(Fixture(State::merging_sample(), Layout::Page))
+        pull_story(GROUP, "Select repository", || {
+            Box::new(Fixture(State::missing_access(), Layout::Workspace))
         }),
-        pull_story("Background PR actions", || {
-            Box::new(Fixture(State::status_workspace(), Layout::Workspace))
+        pull_story(GROUP, "Overview and changed files", || {
+            Box::new(Fixture(State::sample(), Layout::Workspace))
         }),
-        pull_story("Squash with branch cleanup", cleanup_fixture),
-        Story {
-            group: "Pull requests",
-            name: "Checked out branch cleanup",
-            make: || Box::new(Fixture(State::cleanup_sample(), Layout::Page)),
-        },
-        Story {
-            group: "Pull requests",
-            name: "Approve a pull request",
-            make: || Box::new(Fixture(State::approval_sample(), Layout::Page)),
-        },
-        Story {
-            group: "Pull requests",
-            name: "Review your own pull request",
-            make: || Box::new(Fixture(State::own_review_sample(), Layout::Page)),
-        },
-        Story {
-            group: "Pull requests",
-            name: "Pending GitHub review",
-            make: || Box::new(Fixture(State::review_sample(), Layout::Workspace)),
-        },
-        Story {
-            group: "Pull requests",
-            name: "Merged pull request",
-            make: || Box::new(Fixture(State::merged_sample(), Layout::Workspace)),
-        },
-        pull_story("Commit range", commit_range_fixture),
-        pull_story("Author approval", || {
-            Box::new(Fixture(State::pending_sample(), Layout::Page))
-        }),
-        pull_story("Closed pull request actions", || {
-            Box::new(Fixture(State::closed_sample(), Layout::Page))
-        }),
-        pull_story("Draft pull request actions", || {
-            Box::new(Fixture(State::draft_sample(), Layout::Page))
-        }),
-        pull_story("Changed file diff", changed_file_fixture),
-        pull_story("Navigating while sending", || {
-            Box::new(Fixture(State::sending_sample(), Layout::Workspace))
-        }),
-        pull_story("Pull request page", || {
+        pull_story(GROUP, "Pull request page", || {
             Box::new(Fixture(State::sample(), Layout::Page))
         }),
-        pull_story("Copy labels", || Box::new(CopyLabelsStory)),
-        pull_story("Copy branch names", || {
+    ]
+}
+
+fn stack_pages() -> Vec<Story> {
+    const GROUP: &str = "PR stack pages";
+    vec![
+        pull_story(GROUP, "Stacked pull requests", || {
+            Box::new(Fixture(State::stack_sample(), Layout::Page))
+        }),
+        pull_story(GROUP, "Partially merged stack", partial_stack),
+        pull_story(GROUP, "Merged PR stack", || {
+            Box::new(Fixture(State::merged_stack_sample(), Layout::Page))
+        }),
+        pull_story(GROUP, "Long PR stack", long_stack),
+        pull_story(GROUP, "Confirm stacked merge", stack_confirmation),
+        pull_story(GROUP, "Bypass repository rules", bypass_fixture),
+    ]
+}
+
+fn changes() -> Vec<Story> {
+    const GROUP: &str = "PR changes";
+    vec![
+        pull_story(GROUP, "Loading changed files", || {
+            Box::new(Fixture(State::loading_sample(), Layout::Workspace))
+        }),
+        pull_story(GROUP, "Markdown and external images", || {
+            Box::new(Fixture(State::markdown_sample(), Layout::Page))
+        }),
+        pull_story(GROUP, "Commit range", commit_range_fixture),
+        pull_story(GROUP, "Changed file diff", changed_file_fixture),
+        pull_story(GROUP, "Copy labels", || Box::new(CopyLabelsStory)),
+        pull_story(GROUP, "Copy branch names", || {
             Box::new(Fixture(State::long_branch_sample(), Layout::Page))
         }),
-    ];
-    stories.extend(review_status_stories());
-    stories
+    ]
+}
+
+fn actions() -> Vec<Story> {
+    const GROUP: &str = "PR actions";
+    vec![
+        pull_story(GROUP, "Background PR actions", || {
+            Box::new(Fixture(State::status_workspace(), Layout::Workspace))
+        }),
+        pull_story(GROUP, "Closed pull request actions", || {
+            Box::new(Fixture(State::closed_sample(), Layout::Page))
+        }),
+        pull_story(GROUP, "Draft pull request actions", || {
+            Box::new(Fixture(State::draft_sample(), Layout::Page))
+        }),
+        pull_story(GROUP, "Checking before merge", || {
+            Box::new(Fixture(State::merging_sample(), Layout::Page))
+        }),
+        pull_story(GROUP, "Merging in the background", || {
+            Box::new(Fixture(State::merge_list_sample(), Layout::List))
+        }),
+        pull_story(GROUP, "Merged pull request", || {
+            Box::new(Fixture(State::merged_sample(), Layout::Workspace))
+        }),
+        pull_story(GROUP, "Squash with branch cleanup", cleanup_fixture),
+        pull_story(GROUP, "Checked out branch cleanup", || {
+            Box::new(Fixture(State::cleanup_sample(), Layout::Page))
+        }),
+    ]
+}
+
+fn reviews() -> Vec<Story> {
+    const GROUP: &str = "PR review";
+    vec![
+        pull_story(GROUP, "Approve a pull request", || {
+            Box::new(Fixture(State::approval_sample(), Layout::Page))
+        }),
+        pull_story(GROUP, "Review your own pull request", || {
+            Box::new(Fixture(State::own_review_sample(), Layout::Page))
+        }),
+        pull_story(GROUP, "Pending GitHub review", || {
+            Box::new(Fixture(State::review_sample(), Layout::Workspace))
+        }),
+        pull_story(GROUP, "Author approval", || {
+            Box::new(Fixture(State::pending_sample(), Layout::Page))
+        }),
+        pull_story(GROUP, "Navigating while sending", || {
+            Box::new(Fixture(State::sending_sample(), Layout::Workspace))
+        }),
+    ]
+}
+
+fn stack_stories() -> Vec<Story> {
+    const GROUP: &str = "PR stack";
+    vec![
+        pull_story(GROUP, "Open dependencies", || stack(State::stack_sample())),
+        pull_story(GROUP, "Merged dependency", || {
+            stack(State::partial_stack_sample())
+        }),
+        pull_story(GROUP, "After merge", || stack(State::merged_stack_sample())),
+        pull_story(GROUP, "Long titles and draft", || {
+            stack(State::long_stack_sample())
+        }),
+    ]
+}
+
+fn stack(state: State) -> Box<dyn StoryState> {
+    Box::new(StackStory {
+        state,
+        width: Some(270.),
+        last: "None".into(),
+    })
+}
+
+struct StackStory {
+    state: State,
+    width: Option<f32>,
+    last: String,
+}
+
+fn stack_action(number: u64, new_tab: bool) -> String {
+    let target = if new_tab { " in new tab" } else { "" };
+    format!("Open #{number}{target}")
+}
+
+impl StoryState for StackStory {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        let width = super::preview_width(ui, &mut self.width, &self.last);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.set_max_width(width.min(ui.available_width()));
+            if let Some(Event::OpenStackPull {
+                number, new_tab, ..
+            }) = self.state.preview_stack(ui)
+            {
+                self.last = stack_action(number, new_tab);
+            }
+        });
+    }
 }
 
 struct CopyLabelsStory;
@@ -147,27 +211,27 @@ impl StoryState for CopyLabelsStory {
 fn review_status_stories() -> [Story; 5] {
     [
         Story {
-            group: "Pull requests",
+            group: "PR review status",
             name: "Review status · Overview",
             make: || review_status(Tab::Overview, MIXED),
         },
         Story {
-            group: "Pull requests",
+            group: "PR review status",
             name: "Review status · Approval",
             make: || review_status(Tab::Review, &[("leopark", "APPROVED")]),
         },
         Story {
-            group: "Pull requests",
+            group: "PR review status",
             name: "Review status · Disagreement",
             make: || review_status(Tab::Review, MIXED),
         },
         Story {
-            group: "Pull requests",
+            group: "PR review status",
             name: "Review status · Unreviewed",
             make: || review_status(Tab::Review, &[]),
         },
         Story {
-            group: "Pull requests",
+            group: "PR review status",
             name: "Review status · Overflow",
             make: || {
                 review_status(
@@ -221,6 +285,7 @@ enum Layout {
     List,
     Workspace,
     Page,
+    PageWithAction(String),
     Connection,
     Git(Box<dyn StoryState>),
 }
@@ -255,12 +320,16 @@ impl StoryState for Fixture {
             }
             return;
         }
-        if matches!(self.1, Layout::Page) {
+        if matches!(self.1, Layout::Page | Layout::PageWithAction(_)) {
             if let Some(n) = self.0.number() {
                 egui::Panel::bottom("review_status")
                     .exact_size(28.)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
+                            if let Layout::PageWithAction(action) = &self.1 {
+                                ui.weak(action);
+                                ui.separator();
+                            }
                             event = pulls::status(ui, &self.0, n).map(SidebarEvent::PullRequest);
                         });
                     });
@@ -297,11 +366,20 @@ impl StoryState for Fixture {
             Some(SidebarEvent::Tab(_) | SidebarEvent::PullRequest(Event::LeaveReview)) => {
                 self.1 = Layout::Git(super::commits::default_branch());
             }
+            Some(SidebarEvent::PullRequest(Event::OpenStackPull {
+                number, new_tab, ..
+            })) => {
+                self.1 = Layout::PageWithAction(stack_action(number, new_tab));
+            }
             Some(SidebarEvent::PullRequest(Event::Connect)) => self.1 = Layout::Connection,
             Some(SidebarEvent::PullRequest(action)) => self.0.preview(action, ui.ctx()),
             _ => {}
         }
     }
+}
+
+fn partial_stack() -> Box<dyn StoryState> {
+    Box::new(Fixture(State::partial_stack_sample(), Layout::Page))
 }
 
 fn long_stack() -> Box<dyn StoryState> {

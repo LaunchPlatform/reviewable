@@ -54,6 +54,25 @@ pub struct Story {
     pub make: fn() -> Box<dyn StoryState>,
 }
 
+impl Story {
+    // Keep existing component shortcuts useful after splitting large sections.
+    fn category(&self) -> &'static str {
+        match self.group {
+            "Type hover" => "Hover toolbar",
+            "Diff annotations" | "Annotation diagrams" => "Code annotations",
+            "Mermaid sequences" => self.group,
+            group if group.starts_with("Mermaid ") => "Mermaid diagrams",
+            group if group.starts_with("PR ") => "Pull requests",
+            _ => self.group,
+        }
+    }
+
+    /// Match a sidebar heading or its original category for CLI selection and listing.
+    pub fn matches_component(&self, name: &str) -> bool {
+        self.group.eq_ignore_ascii_case(name) || self.category().eq_ignore_ascii_case(name)
+    }
+}
+
 impl std::fmt::Debug for Story {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Story")
@@ -154,9 +173,59 @@ pub fn run_story(story: &Story, frames: usize) {
     }
 }
 
+fn group_icon(group: &str) -> &'static str {
+    match group {
+        "Sidebar" => "sidebar",
+        "Project menu" => "list",
+        "Pull requests" => "git-pull-request",
+        "Markdown" => "markdown-logo",
+        "Mermaid sequences" => "arrows-left-right",
+        "PR stack" => "stack-simple",
+        "PR stack pages" => "browsers",
+        "PR changes" => "git-diff",
+        "PR actions" => "git-merge",
+        "PR review" => "chat-circle-text",
+        "PR review status" => "checks",
+        "Mermaid flows" => "flow-arrow",
+        "Mermaid models" => "tree-structure",
+        "Mermaid planning" => "calendar-blank",
+        "Mermaid charts" => "chart-bar",
+        "Mermaid maps" => "graph",
+        "Type hover" => "text-t",
+        "Diff annotations" => "chat-centered-dots",
+        "Annotation diagrams" => "shapes",
+        "Git view" => "git-branch",
+        "Global search" => "globe",
+        "Tab bar" => "tabs",
+        "Mini-map" => "map-trifold",
+        "Command panel" => "command",
+        "Find bar" => "magnifying-glass",
+        "Navigation map" => "compass",
+        "Hover toolbar" => "cursor",
+        "Sticky scopes" => "push-pin",
+        "Symbol inspection" => "brackets-curly",
+        "Call path" => "path",
+        "References" => "link",
+        "Code annotations" => "chat-text",
+        "Context" => "stack",
+        "Folder picker" => "folder-open",
+        "Drop overlay" => "download-simple",
+        "Progress" => "spinner-gap",
+        "CLI installer" => "terminal-window",
+        "About" => "info",
+        "GitHub" => "github-logo",
+        "Settings" => "gear",
+        "Trust" => "shield-check",
+        "Foundations" => "palette",
+        _ => "squares-four",
+    }
+}
+
 /// The storybook window: a story list on the left, the selected story on the right.
 pub struct Browser {
     stories: Vec<Story>,
+    query: String,
+    visible: Vec<usize>,
     selected: usize,
     reveal_selection: bool,
     state: Box<dyn StoryState>,
@@ -176,6 +245,8 @@ impl Default for Browser {
         let stories = all();
         let state = (stories[0].make)();
         Self {
+            query: String::new(),
+            visible: (0..stories.len()).collect(),
             stories,
             selected: 0,
             reveal_selection: false,
@@ -196,7 +267,7 @@ impl Browser {
         name: Option<&str>,
     ) -> Result<(), String> {
         let mut matches = self.stories.iter().enumerate().filter(|(_, story)| {
-            component.is_none_or(|group| story.group.eq_ignore_ascii_case(group))
+            component.is_none_or(|group| story.matches_component(group))
                 && name.is_none_or(|title| story.name.eq_ignore_ascii_case(title))
         });
         let Some((index, story)) = matches.next() else {
@@ -217,6 +288,24 @@ impl Browser {
         self.select(index);
         self.reveal_selection = true;
         Ok(())
+    }
+
+    fn filter(&mut self) {
+        use super::command_panel::rank_label;
+        let query = self.query.trim();
+        self.visible.clear();
+        for (index, story) in self.stories.iter().enumerate() {
+            // Each word can match either label, but never straddles the boundary.
+            if query.split_whitespace().all(|word| {
+                rank_label(story.group, word).is_some()
+                    || rank_label(story.name, word).is_some()
+                    || (story.category() != story.group
+                        && rank_label(story.category(), word).is_some())
+            }) {
+                self.visible.push(index);
+            }
+        }
+        self.reveal_selection = query.is_empty();
     }
 
     fn select(&mut self, index: usize) {
@@ -258,13 +347,44 @@ impl eframe::App for Browser {
             .resizable(false)
             .show(ui, |ui| {
                 ui.heading("Components");
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                let mut scroll = egui::ScrollArea::vertical();
+                let search = ui.add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .hint_text("Search components and stories")
+                        .desired_width(f32::INFINITY),
+                );
+                let escape = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+                // Preview shortcuts also read raw key presses, even when a text edit has focus.
+                if search.has_focus() || search.lost_focus() {
+                    ui.input_mut(|input| {
+                        input.events.retain(|event| {
+                            !matches!(event, egui::Event::Key { .. } | egui::Event::Text(_))
+                        });
+                    });
+                }
+                if escape {
+                    self.query.clear();
+                }
+                if search.changed() || escape {
+                    self.filter();
+                    scroll = scroll.vertical_scroll_offset(0.);
+                }
+                scroll.show(ui, |ui| {
+                    if self.visible.is_empty() {
+                        ui.weak("No matching stories");
+                    }
                     let mut group = "";
-                    for (index, story) in self.stories.iter().enumerate() {
+                    for &index in &self.visible {
+                        let story = self.stories[index];
                         if story.group != group {
                             group = story.group;
                             ui.add_space(8.0);
-                            ui.label(egui::RichText::new(group).strong());
+                            ui.label(super::review::thread::icon_label(
+                                ui,
+                                group_icon(group),
+                                group,
+                                ui.visuals().strong_text_color(),
+                            ));
                             ui.add_space(4.0);
                         }
                         let response = ui.selectable_label(self.selected == index, story.name);
@@ -334,6 +454,90 @@ mod tests {
     }
 
     #[test]
+    fn every_component_group_has_a_distinct_phosphor_glyph() {
+        let mut groups = std::collections::HashSet::new();
+        let mut glyphs = std::collections::HashSet::new();
+        for story in super::all() {
+            if groups.insert(story.group) {
+                let icon = super::group_icon(story.group);
+                assert_ne!(icon, "squares-four", "Missing icon for {}", story.group);
+                let (glyph, _) = crate::ui::kit::phosphor_icon(icon)
+                    .unwrap_or_else(|| panic!("Unknown icon {icon} for {}", story.group));
+                assert!(glyphs.insert(glyph), "Repeated icon for {}", story.group);
+            }
+        }
+    }
+
+    #[test]
+    fn fuzzy_search_filters_groups_and_titles_without_replacing_the_preview() {
+        use eframe::App as _;
+        let mut browser = super::Browser::default();
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let send = |browser: &mut super::Browser, key, text: &str| {
+            let mut events = vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }];
+            if !text.is_empty() {
+                events.push(egui::Event::Text(text.into()));
+            }
+            let mut frame = eframe::Frame::_new_kittest();
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    browser.ui(ui, &mut frame);
+                    assert!(!ui.input(|input| input.key_pressed(key)));
+                },
+            );
+            output.drop_without_applying_deltas();
+        };
+        click(&ctx, &mut browser, "Search components and stories");
+        send(&mut browser, egui::Key::M, "mrgdpr stk PLLRQ");
+        assert_eq!(browser.visible.len(), 1);
+        assert_eq!(browser.selected, 0);
+        click(&ctx, &mut browser, "Merged PR stack");
+        assert_eq!(browser.stories[browser.selected].name, "Merged PR stack");
+        click(&ctx, &mut browser, "mrgdpr stk PLLRQ");
+        send(&mut browser, egui::Key::Z, "zzzzzzzz");
+        assert_eq!(browser.visible, Vec::<usize>::new());
+        send(&mut browser, egui::Key::Escape, "");
+        assert_eq!(browser.visible.len(), browser.stories.len());
+        assert_eq!(browser.stories[browser.selected].name, "Merged PR stack");
+    }
+
+    #[test]
+    fn stack_component_opens_without_the_surrounding_pr_page() {
+        let mut browser = super::Browser::default();
+        browser
+            .select_story(Some("PR stack"), Some("Merged dependency"))
+            .unwrap();
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            browser.state.ui(ui);
+        });
+        let has = |label: &str| {
+            output.shapes.iter().any(
+                |shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == label),
+            )
+        };
+        assert!(has("#247") && has("Merged") && has("1 to merge"));
+        assert!(!has("Overview") && !has("Ready to merge"));
+        output.drop_without_applying_deltas();
+        browser
+            .select_story(Some("Pull requests"), Some("Stacked pull requests"))
+            .unwrap();
+        assert_eq!(browser.stories[browser.selected].group, "PR stack pages");
+    }
+
+    #[test]
     fn theme_controls_keep_the_selected_story() {
         use egui::ThemePreference::{Dark, Light, System};
         let ctx = egui::Context::default();
@@ -371,6 +575,12 @@ mod tests {
     #[test]
     fn startup_accepts_groups_and_unique_stories_and_reports_ambiguity() {
         let mut browser = super::Browser::default();
+        browser.select_story(Some("Hover toolbar"), None).unwrap();
+        assert_eq!(browser.stories[browser.selected].group, "Hover toolbar");
+        browser
+            .select_story(Some("Hover toolbar"), Some("Type unavailable"))
+            .unwrap();
+        assert_eq!(browser.stories[browser.selected].group, "Type hover");
         browser.select_story(Some("pull requests"), None).unwrap();
         assert_eq!(browser.stories[browser.selected].name, "Connect GitHub");
         browser
@@ -502,10 +712,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let code = crate::ui::kit::phosphor_icon("code").unwrap().0.to_string();
-        let stories: Vec<_> = super::all()
-            .into_iter()
-            .filter(|s| s.group == "Mermaid diagrams")
-            .collect();
+        let stories = super::mermaid::diagrams();
         assert!(!stories.is_empty(), "the diagram gallery is missing");
         for story in stories {
             let mut state = (story.make)();

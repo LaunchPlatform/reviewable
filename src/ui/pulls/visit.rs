@@ -42,6 +42,30 @@ impl State {
         self.snapshot_at(self.file, self.browser.target.clone())
     }
 
+    // A stack entry may be absent from the open list. Restore will look up
+    // its metadata in this repository before requesting author approval.
+    pub(in crate::ui) fn overview_snapshot(&self, n: u64, title: String) -> ViewSnapshot {
+        let mut view = InternalPage::PullRequest(n).snapshot();
+        view.address = format!(
+            "reviewable://github.com/{}/pull/{n}",
+            encode_path(&self.repo)
+        );
+        view.pull = Some(PullVisit {
+            title,
+            branch: String::new(),
+            comment_id: None,
+            diff_span: None,
+            file: None,
+            repository: self.repo.clone(),
+            cursor: 0,
+            anchor_oid: None,
+        });
+        let viewer = self.viewer.borrow();
+        view.split = viewer.split;
+        view.split_ratio = viewer.ratio.unwrap_or(0.5);
+        view
+    }
+
     pub(super) fn snapshot_at(
         &self,
         file: Option<usize>,
@@ -49,25 +73,12 @@ impl State {
     ) -> Option<ViewSnapshot> {
         let p = self.current()?;
         let n = p.number;
-        let mut view = InternalPage::PullRequest(n).snapshot();
-        let mut visit = PullVisit {
-            file: browser,
-            title: p.title.clone(),
-            branch: p.branch.clone(),
-            comment_id: None,
-            diff_span: None,
-            repository: self.repo.clone(),
-            cursor: self.cursor,
-            anchor_oid: None,
-        };
-        let root = format!(
-            "reviewable://github.com/{}/pull/{n}",
-            encode_path(&self.repo)
-        );
-        let viewer = self.viewer.borrow();
-        view.split = viewer.split;
-        view.split_ratio = viewer.ratio.unwrap_or(0.5);
-        view.address.clone_from(&root);
+        let mut view = self.overview_snapshot(n, p.title.clone());
+        let visit = view.pull.as_mut()?;
+        visit.file = browser;
+        visit.branch.clone_from(&p.branch);
+        visit.cursor = self.cursor;
+        let root = &view.address;
         let mut scope = root.clone();
         if let Some((pick, _)) = &self.commit {
             view.compare = CompareKind::Commits;
@@ -114,7 +125,6 @@ impl State {
             view.kind = ViewKind::PullCommits(n);
             view.address = format!("{root}/commits");
         }
-        view.pull = Some(visit);
         self.set_browser_location(n, &mut view);
         Some(view)
     }
@@ -261,6 +271,10 @@ impl State {
             v.cursor.min(self.list[i].commits.len().saturating_sub(1))
         });
         self.remember(id);
+        // Fill in branch and revisions that were unknown when a stack link was clicked.
+        if view.kind == ViewKind::Internal(InternalPage::PullRequest(n)) && view.review.is_empty() {
+            self.visit.changed = true;
+        }
         let viewer = self.viewer.get_mut();
         viewer.split = view.split;
         viewer.ratio = Some(view.split_ratio);

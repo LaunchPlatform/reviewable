@@ -94,7 +94,9 @@ impl State {
             .map(|branch| self.cleanup(branch.clone(), root));
         if rules == crate::github::MergeRules::Bypass && !d.rules.can_bypass
             || !d.plan.ready()
-            || d.plan.included().iter().any(|pull| pull.draft)
+            || d.plan
+                .included()
+                .any(|pull| pull.status == PullStatus::Draft)
             || self
                 .choices
                 .get(&p.number)
@@ -105,7 +107,6 @@ impl State {
         let dependencies: Vec<_> = d
             .plan
             .included()
-            .iter()
             .map(|pr| pr.number)
             .filter(|&n| n != p.number)
             .collect();
@@ -213,14 +214,12 @@ impl State {
                                 .ok();
                         }
                     }
-                    if let Some(d) = &mut self.details
-                        && d.plan
-                            .included()
-                            .iter()
-                            .any(|pr| pr.number == n || job.dependencies.contains(&pr.number))
-                    {
-                        self.confirm = None;
-                        d.plan = github::MergePlan::Unavailable;
+                    if let Some(d) = &mut self.details {
+                        let was_stack = matches!(d.plan, github::MergePlan::Stack { .. });
+                        d.plan.record_merge(n, &job.dependencies);
+                        if was_stack && !d.plan.ready() {
+                            self.confirm = None;
+                        }
                     }
                     for number in job.dependencies.into_iter().chain([n]) {
                         let Some(index) = self.list.iter().position(|p| p.number == number) else {
@@ -337,8 +336,47 @@ mod tests {
     }
 
     #[test]
+    fn background_merge_updates_the_visible_history_even_for_unlisted_members() {
+        let (mut state, tx) = pending();
+        state.operations[0].number = 249;
+        let mut history = State::merged_stack_sample();
+        history.operations = state.operations;
+        assert!(tx.send(Ok(Response::Merged(None))).is_ok());
+        history.poll_operations(&egui::Context::default());
+        let github::MergePlan::History { members, .. } = &history.details.unwrap().plan else {
+            panic!("Expected stack history");
+        };
+        assert!(
+            members
+                .iter()
+                .any(|p| p.number == 249 && p.status == PullStatus::Merged)
+        );
+    }
+
+    #[test]
+    fn dependency_merge_preserves_the_open_stack_but_invalidates_confirmation() {
+        let (mut job, tx) = pending();
+        job.operations[0].number = 247;
+        let mut state = State::stack_sample();
+        state.operations = job.operations;
+        state.confirm = Some(crate::github::MergeRules::Enforce);
+        assert!(tx.send(Ok(Response::Merged(None))).is_ok());
+        state.poll_operations(&egui::Context::default());
+        assert_eq!(state.current().unwrap().status, PullStatus::Open);
+        assert!(state.confirm.is_none());
+        let plan = &state.details.as_ref().unwrap().plan;
+        assert!(!plan.ready());
+        let github::MergePlan::History { members, .. } = plan else {
+            panic!("Expected read-only stack while the base is stale");
+        };
+        assert_eq!(members[0].status, PullStatus::Merged);
+        assert_eq!(members[1].status, PullStatus::Open);
+    }
+
+    #[test]
     fn stack_completion_updates_only_included_rows() {
         let (mut state, tx) = pending();
+        state.details = State::stack_sample().details;
         for number in [247, 249] {
             let mut pull = state.list[0].clone();
             pull.number = number;
@@ -348,9 +386,16 @@ mod tests {
         assert!(state.operation(247).is_some() && state.operation(249).is_none());
         assert!(tx.send(Ok(Response::Merged(None))).is_ok());
         state.poll_operations(&egui::Context::default());
-        assert!(state.list[0].status == PullStatus::Merged);
-        assert!(state.list[1].status == PullStatus::Merged);
-        assert!(state.list[2].status == PullStatus::Open);
+        assert_eq!(state.list[0].status, PullStatus::Merged);
+        assert_eq!(state.list[1].status, PullStatus::Merged);
+        assert_eq!(state.list[2].status, PullStatus::Open);
+        let github::MergePlan::History { members, .. } = &state.details.unwrap().plan else {
+            panic!("Expected history while refreshing");
+        };
+        assert_eq!(
+            members.iter().map(|p| p.status).collect::<Vec<_>>(),
+            [PullStatus::Merged, PullStatus::Merged, PullStatus::Open]
+        );
     }
 
     #[test]
@@ -398,7 +443,7 @@ mod tests {
         state.apply_response(&ctx, &[], Ok(Response::List(repo, list)));
         state.poll(&ctx, &[]);
         assert!(!state.has_pulls());
-        assert!(state.list[0].status == PullStatus::Merged);
+        assert_eq!(state.list[0].status, PullStatus::Merged);
     }
 
     #[test]

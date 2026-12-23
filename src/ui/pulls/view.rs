@@ -930,6 +930,7 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
         }
         if !p.status.is_open() {
             if p.status == PullStatus::Merged {
+                stack::show(ui, s, p, d, event);
                 branch_cleanup(ui, s, d, event);
             } else if p.status == PullStatus::Closed {
                 actions::show(ui, s, p, d, event);
@@ -955,9 +956,7 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
                 "Conflict status unknown".into()
             });
         });
-        if p.status.is_open() {
-            stack::show(ui, s, p, d, event);
-        }
+        stack::show(ui, s, p, d, event);
         actions::show(ui, s, p, d, event);
     });
     labels(ui, d);
@@ -988,13 +987,18 @@ fn merge_blocker(s: &State, p: &Pull, d: &Details) -> Option<String> {
             Some("Merge status unknown. Check GitHub before retrying.".into())
         }
         Some(MergeWait::Queued) => Some("In GitHub’s merge queue.".into()),
-        None if d.plan == MergePlan::Queued => Some("In GitHub’s merge queue.".into()),
+        None if matches!(
+            d.plan,
+            MergePlan::Queued | MergePlan::History { queued: true, .. }
+        ) =>
+        {
+            Some("In GitHub’s merge queue.".into())
+        }
         None if !d.plan.ready() => Some("Couldn’t verify which PRs would merge.".into()),
         None => d
             .plan
             .included()
-            .iter()
-            .find(|pr| pr.draft)
+            .find(|pr| pr.status == PullStatus::Draft)
             .map(|pr| format!("Mark #{} ready for review before merging.", pr.number)),
     }
 }
@@ -1008,11 +1012,7 @@ fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Opt
         }
         return;
     }
-    if d.plan
-        .included()
-        .iter()
-        .any(|pr| s.operation(pr.number).is_some())
-    {
+    if d.plan.included().any(|pr| s.operation(pr.number).is_some()) {
         ui.weak("Waiting for another operation in this stack.");
         return;
     }
@@ -1030,11 +1030,12 @@ fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Opt
     };
     let mut delete = !d.queue_enabled && s.auto_delete(p, d);
     if s.confirm.is_some() {
-        if let MergePlan::Stack { base, pulls, .. } = &d.plan {
+        if let MergePlan::Stack { base, .. } = &d.plan {
+            let count = d.plan.included().count();
             ui.label(format!(
                 "{action} · {} {} into {}/{base}?",
-                pulls.len(),
-                if pulls.len() == 1 { "PR" } else { "PRs" },
+                count,
+                if count == 1 { "PR" } else { "PRs" },
                 s.repo
             ));
         } else {
@@ -3389,6 +3390,43 @@ mod tests {
     }
 
     #[test]
+    fn merged_stack_shows_member_states_without_merge_actions() {
+        let state = State::merged_stack_sample();
+        let text = labels(960., |ui| {
+            page(ui, &state);
+        })
+        .join(" ");
+        let diagram = text.split_once("2 of 3 merged").expect("stack summary").1;
+        assert!(diagram.contains("#249 Open"), "{text}");
+        assert!(diagram.contains("#248 Current Merged"), "{text}");
+        assert!(diagram.contains("#247 Merged"), "{text}");
+        for action in [
+            "Stays open",
+            "Included",
+            "Confirm merge",
+            "Merge pull request",
+        ] {
+            assert!(!diagram.contains(action), "{text}");
+        }
+    }
+
+    #[test]
+    fn open_stack_shows_merged_dependencies_without_counting_them_again() {
+        let mut state = State::partial_stack_sample();
+        state.confirm = Some(crate::github::MergeRules::Enforce);
+        let text = labels(960., |ui| {
+            page(ui, &state);
+        })
+        .join(" ");
+        let diagram = text.split_once("1 to merge").expect("open stack summary").1;
+        assert!(diagram.contains("#249 Stays open"), "{text}");
+        assert!(diagram.contains("#248 Current"), "{text}");
+        assert!(diagram.contains("#247 Merged"), "{text}");
+        assert!(diagram.contains("1 PR into acme/reviewable/main"), "{text}");
+        assert!(!diagram.contains("Included"), "{text}");
+    }
+
+    #[test]
     fn stack_confirmation_separates_affected_prs_from_remaining_work() {
         let mut state = State::stack_sample();
         state.confirm = Some(crate::github::MergeRules::Enforce);
@@ -3641,6 +3679,20 @@ mod tests {
         paint: impl Fn(&mut egui::Ui) -> Option<super::Event>,
         text: &str,
     ) -> super::Event {
+        click_text_with(
+            paint,
+            text,
+            egui::PointerButton::Primary,
+            egui::Modifiers::NONE,
+        )
+    }
+
+    fn click_text_with(
+        paint: impl Fn(&mut egui::Ui) -> Option<super::Event>,
+        text: &str,
+        button: egui::PointerButton,
+        modifiers: egui::Modifiers,
+    ) -> super::Event {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let frame = |events| {
@@ -3660,23 +3712,75 @@ mod tests {
                 }
                 _ => None,
             });
+            assert!(
+                !output
+                    .platform_output
+                    .commands
+                    .iter()
+                    .any(|command| matches!(command, egui::OutputCommand::OpenUrl(_))),
+                "unexpected external link on {text}"
+            );
             output.drop_without_applying_deltas();
             (pos, action)
         };
         let pos = frame(vec![]).0.unwrap_or_else(|| panic!("missing {text}"));
         let click = |pressed| egui::Event::PointerButton {
             pos,
-            button: egui::PointerButton::Primary,
+            button,
             pressed,
-            modifiers: egui::Modifiers::NONE,
+            modifiers,
         };
         frame(vec![
+            egui::Event::ModifiersChanged(modifiers),
             egui::Event::PointerMoved(pos),
             click(true),
             click(false),
         ])
         .1
         .unwrap_or_else(|| panic!("no action on {text}"))
+    }
+
+    #[test]
+    fn modified_stack_clicks_open_an_unlisted_sibling_in_a_new_tab() {
+        use crate::ui::{Cmd, ReviewApp};
+        for (button, modifiers) in [
+            (egui::PointerButton::Middle, egui::Modifiers::NONE),
+            (egui::PointerButton::Primary, egui::Modifiers::COMMAND),
+        ] {
+            let mut app = ReviewApp::new(None);
+            app.pulls = State::merged_stack_sample();
+            let jump = click_text_with(|ui| page(ui, &app.pulls), "#247", button, modifiers);
+            app.apply(Cmd::PullRequest(jump));
+            assert_eq!(app.tabs.tabs().len(), 2);
+            assert!(app.tabs.active().view.address.ends_with("/pull/247"));
+        }
+    }
+
+    #[test]
+    fn unlisted_merged_stack_member_opens_in_app_and_preserves_history() {
+        use crate::ui::{Cmd, ReviewApp, fixtures};
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let _ = app.repaint_ctx.set(ctx.clone());
+        app.session = Some(fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "local",
+        ));
+        app.pulls = State::partial_stack_sample();
+        app.pulls.generation = 1;
+        app.apply(Cmd::PullRequest(super::Event::Tab(super::Tab::Overview)));
+        let jump = click_text(|ui| page(ui, &app.pulls), "#247");
+        app.apply(Cmd::PullRequest(jump));
+        assert_eq!(
+            app.tabs.active().view.address,
+            "reviewable://github.com/acme/reviewable/pull/247"
+        );
+        app.poll_background(&ctx);
+        assert_eq!(app.pulls.lookup, Some(247));
+        app.apply(Cmd::Back);
+        assert!(app.tabs.active().view.address.ends_with("/pull/248"));
     }
 
     #[test]

@@ -14,50 +14,6 @@ pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
             group: GROUP,
-            name: "Type unavailable",
-            make: || Box::new(Fixture::new(Placement::Unavailable)),
-        },
-        Story {
-            group: GROUP,
-            name: "Preparing project",
-            make: || Box::new(Fixture::new(Placement::Project(Phase::Preparing))),
-        },
-        Story {
-            group: GROUP,
-            name: "Indexing symbols",
-            make: || Box::new(Fixture::new(Placement::Project(Phase::Indexing))),
-        },
-        Story {
-            group: GROUP,
-            name: "Analyzing Rust types",
-            make: || {
-                Box::new(Fixture::new(Placement::Project(Phase::Analyzing(
-                    crate::analysis::AnalyzerKind::Rust,
-                ))))
-            },
-        },
-        Story {
-            group: GROUP,
-            name: "Syntax only",
-            make: || Box::new(Fixture::new(Placement::Project(Phase::SyntaxOnly))),
-        },
-        Story {
-            group: GROUP,
-            name: "Inferring type",
-            make: || Box::new(Fixture::new(Placement::Loading)),
-        },
-        Story {
-            group: GROUP,
-            name: "Rust type on hover",
-            make: || Box::new(Fixture::new(Placement::Typed)),
-        },
-        Story {
-            group: GROUP,
-            name: "Signature updates",
-            make: || Box::new(Fixture::new(Placement::Updates(0))),
-        },
-        Story {
-            group: GROUP,
             name: "Above the name",
             make: || Box::new(Fixture::new(Placement::Inline)),
         },
@@ -75,6 +31,50 @@ pub(super) fn stories() -> Vec<Story> {
             group: GROUP,
             name: "References only",
             make: || Box::new(Fixture::references()),
+        },
+        Story {
+            group: "Type hover",
+            name: "Type unavailable",
+            make: || Box::new(Fixture::new(Placement::Unavailable)),
+        },
+        Story {
+            group: "Type hover",
+            name: "Preparing project",
+            make: || Box::new(Fixture::new(Placement::Project(Phase::Preparing))),
+        },
+        Story {
+            group: "Type hover",
+            name: "Indexing symbols",
+            make: || Box::new(Fixture::new(Placement::Project(Phase::Indexing))),
+        },
+        Story {
+            group: "Type hover",
+            name: "Analyzing Rust types",
+            make: || {
+                Box::new(Fixture::new(Placement::Project(Phase::Analyzing(
+                    crate::analysis::AnalyzerKind::Rust,
+                ))))
+            },
+        },
+        Story {
+            group: "Type hover",
+            name: "Syntax only",
+            make: || Box::new(Fixture::new(Placement::Project(Phase::SyntaxOnly))),
+        },
+        Story {
+            group: "Type hover",
+            name: "Inferring type",
+            make: || Box::new(Fixture::new(Placement::Loading)),
+        },
+        Story {
+            group: "Type hover",
+            name: "Rust type on hover",
+            make: || Box::new(Fixture::new(Placement::Typed)),
+        },
+        Story {
+            group: "Type hover",
+            name: "Signature updates",
+            make: || Box::new(Fixture::new(Placement::Updates(0))),
         },
     ]
 }
