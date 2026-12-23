@@ -984,14 +984,8 @@ fn wait_for_annotation(ctx: &egui::Context, id: u64) {
     }
 }
 
-#[test]
-fn replacing_a_note_preserves_anchor_restore_history_and_rejects_late_replies() {
-    let (root, worker) = annotation_server(
-        "Simplified.\n```reviewable\n{\"replace\":\"Removes one value.\"}\n```",
-        "Revise this note (untrusted current text):\nConsumes one value.",
-    );
-    let ctx = egui::Context::default();
-    let (key, id) = super::with(&ctx, |s| {
+fn start_revision(ctx: &egui::Context, root: String) -> (u64, u64) {
+    super::with(ctx, |s| {
         let doc = document();
         s.document = Some(doc.clone());
         s.live.source = Some(super::live::Source::Diff(std::sync::Arc::new(
@@ -1025,14 +1019,40 @@ fn replacing_a_note_preserves_anchor_restore_history_and_rejects_late_replies() 
         });
         s.book.notes[0].annotation = proposed.pop();
         s.book.notes[0].revision_target = Some(model);
-        s.send(
-            &ctx,
-            Some(key),
-            question(model),
-            super::live::Intent::Submit,
-        );
+        s.send(ctx, Some(key), question(model), super::live::Intent::Submit);
         (key, s.book.sessions.chats[0].messages[0].id)
+    })
+}
+
+#[test]
+fn dismissing_a_note_before_dispatch_blocks_disclosure() {
+    let ctx = egui::Context::default();
+    let (_, id) = start_revision(&ctx, "http://127.0.0.1:1".into());
+    let start = std::time::Instant::now();
+    while super::with(&ctx, |s| {
+        s.poll_live();
+        !s.live.has_preview(id)
+    }) {
+        assert!(start.elapsed() < std::time::Duration::from_secs(4));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    super::with(&ctx, |s| s.book.notes[0].dismissed = true);
+    super::live::finish_request(&ctx);
+    super::with(&ctx, |s| {
+        let message = s.book.message(id).unwrap();
+        assert_eq!(message.status, Status::Failed);
+        assert!(message.error.contains("Note changed"));
     });
+}
+
+#[test]
+fn replacing_a_note_preserves_anchor_restore_history_and_rejects_late_replies() {
+    let (root, worker) = annotation_server(
+        "Simplified.\n```reviewable\n{\"replace\":\"Removes one value.\"}\n```",
+        "Revise this note (untrusted current text):\nConsumes one value.",
+    );
+    let ctx = egui::Context::default();
+    let (key, id) = start_revision(&ctx, root);
     wait_for_annotation(&ctx, id);
     worker.join().unwrap();
     super::with(&ctx, |s| {
@@ -1076,4 +1096,52 @@ fn replacing_a_note_preserves_anchor_restore_history_and_rejects_late_replies() 
         assert!(note.restore_version(1));
         assert_eq!(note.annotation.as_ref().unwrap().note, "Removes one value.");
     });
+}
+
+#[test]
+fn converging_revisions_do_not_steal_another_notes_restore_link() {
+    let doc = document();
+    let mut s = State {
+        document: Some(doc.clone()),
+        ..State::default()
+    };
+    s.book.models.insert(
+        super::models::Target {
+            name: "Local".into(),
+            model: "fixture".into(),
+            root: "http://127.0.0.1:1".into(),
+            ..super::models::Target::default()
+        },
+        None,
+    );
+    let lines = Range {
+        base: false,
+        start: 2,
+        end: 2,
+    };
+    let parent = s.book.note(Location {
+        document: doc,
+        lines: Some(lines.clone()),
+    });
+    let id = s
+        .book
+        .submit(Some(parent), question(s.book.models.items[0].id));
+    let (_,proposals)=super::annotations::parse(
+        "```reviewable\n{\"quote\":\"x\",\"note\":\"First\"}\n{\"quote\":\"x\",\"note\":\"Second\"}\n```",
+        "x",&lines,0
+    ).unwrap();
+    let m = s.book.message(id).unwrap();
+    m.proposals = proposals;
+    m.status = Status::Complete;
+    s.pin(id, 0);
+    s.pin(id, 1);
+    let second = s.book.notes[2].key;
+    s.book.notes[2].dismissed = true;
+    s.book.notes[1].versions.push("First".into());
+    s.book.notes[1].annotation.as_mut().unwrap().note = "Second".into();
+    s.pin(id, 1);
+    assert_eq!(s.reveal_code, Some(second));
+    assert!(!s.book.notes[2].dismissed);
+    s.pin(id, 0);
+    assert_eq!(s.reveal_code, Some(s.book.notes[1].key));
 }

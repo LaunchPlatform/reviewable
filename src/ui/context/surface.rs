@@ -194,13 +194,18 @@ fn response(ui: &mut Ui, m: &Message, action: &mut Option<TurnAction>) {
     }
     if m.model >= MODELS.len() && matches!(m.status, Status::Failed | Status::Cancelled) {
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .button("Retry")
-                .on_hover_text(
-                    "Resend the question to the original model with the current matching source.",
+            let (label, hint) = if m.revision.is_some() {
+                (
+                    "Retry revision",
+                    "Resend the question, note text and code to the original model.",
                 )
-                .clicked()
-            {
+            } else {
+                (
+                    "Retry",
+                    "Resend the question and matching code to the original model.",
+                )
+            };
+            if ui.button(label).on_hover_text(hint).clicked() {
                 *action = Some(TurnAction::Retry(m.id));
             }
             if ui.button("Copy question").clicked() {

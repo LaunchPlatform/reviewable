@@ -570,13 +570,27 @@ impl State {
             after,
             ..
         } = preview;
-        let thread = self.book.message(id).and_then(|m| m.thread);
-        let location = self
-            .book
-            .notes
-            .iter()
-            .find(|n| Some(n.key) == thread)
-            .map(|n| n.location.clone());
+        let Some(message) = self.book.message(id) else {
+            return;
+        };
+        let thread = message.thread;
+        let version = message.revision.as_ref().map(|r| r.version);
+        let location = if version.is_some() {
+            // A restore or dismissal can race with the preview worker.
+            match self.request_source(thread, version) {
+                Ok((location, note)) if note.as_ref().map(|n| &n.note) == current_note.as_ref() => {
+                    location
+                }
+                Ok(_) => return self.fail_live(id, STALE),
+                Err(reason) => return self.fail_live(id, reason),
+            }
+        } else {
+            self.book
+                .notes
+                .iter()
+                .find(|n| Some(n.key) == thread)
+                .map(|n| n.location.clone())
+        };
         if let Some(m) = self.book.message(id)
             && let Some(side) = side
         {

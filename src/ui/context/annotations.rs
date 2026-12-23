@@ -334,7 +334,8 @@ impl State {
                 n.annotation.as_ref().is_some_and(|p| {
                     p.lines == proposal.lines
                         && p.matches_selection(&proposal.quote, proposal.column)
-                        && (p.note == proposal.note || n.versions.first() == Some(&proposal.note))
+                        // The card belongs to the initial wording, even after two notes converge.
+                        && n.versions.first().unwrap_or(&p.note) == &proposal.note
                 }) && n.location.document.matches(doc)
                     && n.location.document.before_path == doc.before_path
             })
