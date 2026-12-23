@@ -69,6 +69,7 @@ enum Surface {
 
 struct Fixture {
     surface: Surface,
+    ai: Option<Box<super::ai::Example>>,
     project: PathBuf,
     mode: DiffMode,
     markdown: Option<bool>,
@@ -98,6 +99,7 @@ impl Fixture {
     fn new(surface: Surface) -> Self {
         Self {
             surface,
+            ai: None,
             project: CURRENT.into(),
             mode: DiffMode::Unified,
             markdown: None,
@@ -261,6 +263,9 @@ impl StoryState for Fixture {
                     NavMode::Zen
                 };
             }
+            Some(project_menu::Event::Page(crate::shell::InternalPage::Ai, _)) => {
+                self.ai = Some(Box::default());
+            }
             Some(project_menu::Event::Browse) => self.surface = Surface::Picker,
             Some(project_menu::Event::Recent(root)) => self.project = root,
             Some(project_menu::Event::Theme(choice)) => ui.ctx().set_theme(match choice {
@@ -270,7 +275,11 @@ impl StoryState for Fixture {
             }),
             _ => {}
         }
-        self.document(ui);
+        if let Some(ai) = &mut self.ai {
+            ai.ui(ui);
+        } else {
+            self.document(ui);
+        }
         if self.surface == Surface::Picker {
             self.picker(ui);
         }
