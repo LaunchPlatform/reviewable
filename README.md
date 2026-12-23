@@ -263,7 +263,7 @@ cargo run --features storybook --bin storybook -- --review \
   --component "Pull requests" --story "Overview and changed files"
 ```
 
-The review sidebar lists only the requested examples. Click **Next** or **Previous** to step through them, or click any row to jump to it. Launch without `--review` to browse the full catalog.
+The review list appears above the full catalog. Click **Next** or **Previous** to step through the list, or click a row to jump to it. **Hide list** gives the catalog more room. Search, filter and open any story without losing your place. Click **Resume** to return to the current review item with your catalog filters intact.
 
 Ctrl-click a folder (Cmd-click on macOS) to expand all its subfolders. Search by folder, component, story name or tag. Type `#` to complete a tag from the story badges with the arrow keys and Enter or Tab. Choose **#stack** from **All tags** to compare stack examples across folders. Open **PR stack** for the diagram alone or **PR stack pages** for full-page examples. The command line accepts a group name or full path such as `Components/GitHub/PR stack`, ignoring capitalization. A component alone opens its first story. If several components share a story name, specify both flags. **Fit** follows the window width and **Fixed** lets you test a narrow sidebar.
 

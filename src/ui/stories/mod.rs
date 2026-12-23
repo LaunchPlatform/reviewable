@@ -272,16 +272,34 @@ fn group_icon(group: &str) -> &'static str {
 struct Review {
     indices: Vec<usize>,
     position: usize,
+    collapsed: bool,
 }
 
 impl Review {
-    fn sidebar(&mut self, ui: &mut egui::Ui, stories: &[Story]) -> Option<usize> {
+    fn controls(&mut self, ui: &mut egui::Ui, stories: &[Story], selected: usize) -> Option<usize> {
         let count = self.indices.len();
         let previous = self.position;
+        let was_collapsed = self.collapsed;
+        let mut picked = false;
         ui.add_space(6.);
         ui.horizontal(|ui| {
             ui.heading("Review");
             ui.weak(format!("{} of {count}", self.position + 1));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button(if self.collapsed {
+                        "Show list"
+                    } else {
+                        "Hide list"
+                    })
+                    .clicked()
+                {
+                    self.collapsed = !self.collapsed;
+                }
+                if selected != self.indices[self.position] {
+                    picked = ui.small_button("Resume").clicked();
+                }
+            });
         });
         ui.add_space(4.);
         ui.columns_const(|[back, next]| {
@@ -304,25 +322,35 @@ impl Review {
                 self.position += 1;
             }
         });
+        picked |= previous != self.position;
+        if !self.collapsed {
+            egui::ScrollArea::vertical()
+                .id_salt("review-list")
+                .max_height((ui.available_height() * 0.33).min(200.))
+                .show(ui, |ui| {
+                    for (i, &index) in self.indices.iter().enumerate() {
+                        let story = &stories[index];
+                        let label = format!("{}. {}\n{}", i + 1, story.group, story.name);
+                        let row = ui.add(
+                            egui::Button::selectable(
+                                i == self.position && (picked || index == selected),
+                                label,
+                            )
+                            .wrap()
+                            .min_size(egui::vec2(ui.available_width(), 44.)),
+                        );
+                        if row.clicked() {
+                            self.position = i;
+                            picked = true;
+                        }
+                        if (picked || was_collapsed) && i == self.position {
+                            row.scroll_to_me(None);
+                        }
+                    }
+                });
+        }
         ui.separator();
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for (i, &index) in self.indices.iter().enumerate() {
-                let story = &stories[index];
-                let label = format!("{}. {}\n{}", i + 1, story.group, story.name);
-                let row = ui.add(
-                    egui::Button::selectable(i == self.position, label)
-                        .wrap()
-                        .min_size(egui::vec2(ui.available_width(), 44.)),
-                );
-                if row.clicked() {
-                    self.position = i;
-                }
-                if previous != self.position && i == self.position {
-                    row.scroll_to_me(None);
-                }
-            }
-        });
-        (previous != self.position).then(|| self.indices[self.position])
+        picked.then(|| self.indices[self.position])
     }
 }
 
@@ -419,6 +447,7 @@ impl Browser {
         self.review = Some(Review {
             indices,
             position: 0,
+            collapsed: false,
         });
         Ok(())
     }
@@ -634,10 +663,13 @@ impl eframe::App for Browser {
             .size_range(300.0..=480.0)
             .resizable(true)
             .show(ui, |ui| {
-                picked = match &mut self.review {
-                    Some(review) => review.sidebar(ui, &self.stories),
-                    None => self.catalog(ui),
-                };
+                if let Some(review) = &mut self.review
+                    && let Some(index) = review.controls(ui, &self.stories, self.selected)
+                {
+                    self.select(index);
+                    self.reveal_selection = self.visible.contains(&index);
+                }
+                picked = self.catalog(ui);
             });
         if let Some(index) = picked {
             self.select(index);
@@ -1036,6 +1068,53 @@ mod tests {
                 story.group, story.name
             );
         }
+    }
+
+    #[test]
+    fn review_and_catalog_keep_independent_positions_and_filters() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut browser = super::Browser::default();
+        browser
+            .start_review([
+                ("PR stack", Some("Open dependencies")),
+                ("Global search", Some("No repository")),
+            ])
+            .unwrap();
+        click(&ctx, &mut browser, "Search stories, folders and tags");
+        send(&ctx, &mut browser, egui::Key::M, "mrgdpr stk PLLRQ");
+        click(&ctx, &mut browser, "Merged PR stack");
+        assert_eq!(browser.stories[browser.selected].name, "Merged PR stack");
+        click(&ctx, &mut browser, "Open dependencies");
+        assert_eq!(browser.stories[browser.selected].name, "Open dependencies");
+        click(&ctx, &mut browser, "Next");
+        assert_eq!(browser.stories[browser.selected].group, "Global search");
+        assert_eq!(browser.query, "mrgdpr stk PLLRQ");
+        click(&ctx, &mut browser, "Merged PR stack");
+        click(&ctx, &mut browser, "Previous");
+        assert_eq!(browser.stories[browser.selected].name, "Open dependencies");
+    }
+
+    #[test]
+    fn resume_returns_to_the_saved_review_item_with_the_list_hidden() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut browser = super::Browser::default();
+        browser
+            .start_review([
+                ("PR stack", Some("Open dependencies")),
+                ("PR stack", Some("Merged dependency")),
+            ])
+            .unwrap();
+        click(&ctx, &mut browser, "Next");
+        click(&ctx, &mut browser, "Hide list");
+        click(&ctx, &mut browser, "After merge");
+        assert_eq!(browser.stories[browser.selected].name, "After merge");
+        click(&ctx, &mut browser, "Resume");
+        assert_eq!(browser.stories[browser.selected].name, "Merged dependency");
+        click(&ctx, &mut browser, "Show list");
+        click(&ctx, &mut browser, "Previous");
+        assert_eq!(browser.stories[browser.selected].name, "Open dependencies");
     }
 
     #[test]
