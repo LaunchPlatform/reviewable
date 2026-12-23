@@ -5,6 +5,7 @@ mod models;
 pub mod openrouter;
 pub mod provider;
 
+pub mod worker;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// One worker invocation. Only pass confirmed content to a live backend.
