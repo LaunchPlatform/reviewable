@@ -92,6 +92,11 @@ impl Console {
             .iter_mut()
             .find(|t| t.id == id && t.status == Status::Pending)
     }
+    pub(super) fn record_reply(&mut self, id: u64, text: String) {
+        if let Some(trace) = self.pending(id) {
+            trace.answer = text;
+        }
+    }
     pub(super) fn finish(&mut self, id: u64, status: Status, result: &str) {
         if let Some(t) = self.pending(id) {
             t.status = status;
@@ -339,7 +344,7 @@ pub(in crate::ui) fn drawer(ui: &mut Ui, open: &mut bool) {
                             target,
                             s.console.system.clone(),
                             s.console.prompt.clone(),
-                            |_, _| None,
+                            |_, _| super::live::Response::Raw,
                         );
                     }
                 }
@@ -480,7 +485,7 @@ mod tests {
             target,
             String::new(),
             "only this".into(),
-            |_, _| None,
+            |_, _| super::super::live::Response::Raw,
         );
         let start = Instant::now();
         while s.console.pending(RAW).is_some() {
