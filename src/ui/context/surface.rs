@@ -115,7 +115,6 @@ fn input(ui: &mut Ui, value: &mut Input, hint: &str, focus: Option<u64>) -> (boo
 enum TurnAction {
     Pin(u64, usize),
     Replace(u64),
-    Cancel(u64),
     Retry(u64),
     Cite(u64, std::sync::Arc<crate::exploration::LineLink>),
 }
@@ -126,25 +125,7 @@ fn response(
     layout: Option<(&mut widgets::Rows, widgets::Reflow)>,
 ) {
     match m.status {
-        Status::Pending => {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                if m.partial.is_empty() {
-                    ui.weak("Thinking…");
-                }
-                if ui.button("Cancel").clicked() {
-                    *action = Some(TurnAction::Cancel(m.id));
-                }
-                if !m.partial.is_empty() {
-                    let start = m
-                        .partial
-                        .ceil_char_boundary(m.partial.len().saturating_sub(180));
-                    ui.add(
-                        egui::Label::new(m.partial[start..].replace(['\n', '\r'], " ")).truncate(),
-                    );
-                }
-            });
-        }
+        Status::Pending => widgets::pending_reply(ui),
         Status::Cancelled => {
             ui.weak("Cancelled");
         }
@@ -254,7 +235,6 @@ impl State {
         match action {
             TurnAction::Replace(id) => self.replace_annotation(id),
             TurnAction::Pin(id, index) => self.pin(id, index),
-            TurnAction::Cancel(id) => self.cancel(id),
             TurnAction::Retry(id) => self.retry(ctx, id),
             TurnAction::Cite(id, link) => {
                 if let Some(dest) = self.citation_destination(id, &link) {

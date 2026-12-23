@@ -398,7 +398,6 @@ impl State {
         self.console.finish(id, Status::Failed, reason);
         if let Some(m) = self.book.message(id) {
             m.error = reason.into();
-            m.partial.clear();
         }
         self.complete(id, None);
     }
@@ -662,12 +661,6 @@ impl State {
             }
             if let Ok(mut delta) = job.delta.try_lock() {
                 self.console.chunk(job.id, &delta);
-                // Wait for validation before showing a shortcut reply outside the console.
-                if let Some(m) = self.book.message(job.id)
-                    && (m.question.trim() != "?" || m.revision.is_some())
-                {
-                    m.partial.push_str(&delta);
-                }
                 delta.clear();
             }
             if let Some(result) = Worker::poll(&mut job.worker) {
@@ -762,6 +755,54 @@ pub(in crate::ui) fn finish_request(ctx: &Context) {
 #[cfg(test)]
 mod tests {
     use super::{Arc, AtomicBool, DiffSide, Range, Source};
+    #[test]
+    fn pending_reply_keeps_thinking_without_cancel_or_streamed_text() {
+        use super::super::{Input, Tab, header, panel::PanelExpansion, with};
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let delta = Arc::new(super::Mutex::new(String::new()));
+        with(&ctx, |s| {
+            s.book.models.insert(super::Target::default(), None);
+            let model = s.book.models.items[0].id;
+            let id = s.book.submit(
+                None,
+                Input {
+                    model,
+                    draft: "Summarize this PR".into(),
+                },
+            );
+            s.live.jobs.push(super::Job {
+                id,
+                target: model,
+                delta: Arc::clone(&delta),
+                worker: None,
+            });
+        });
+        for chunk in ["", "Unfinished answer"] {
+            delta.lock().unwrap().push_str(chunk);
+            with(&ctx, super::State::poll_live);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                header(ui, PanelExpansion::Normal, Some(Tab::Chat(0)), &mut vec![]);
+            });
+            out.textures_delta.clear();
+            let labels: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            assert!(labels.contains(&"Thinking…"), "{labels:?}");
+            assert!(!labels.contains(&"Cancel"), "{labels:?}");
+            assert!(
+                !labels
+                    .iter()
+                    .any(|label| label.contains("Unfinished answer"))
+            );
+        }
+    }
+
     #[test]
     fn explanation_checks_distinguish_standalone_data_from_examples_in_prose() {
         let data = r#"{"note":"unrelated"}"#;

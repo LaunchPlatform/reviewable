@@ -111,6 +111,13 @@ fn inline_examples() -> Vec<Story> {
             folder: "Integrations/Review",
             tags: &["comments"],
             group: GROUP,
+            name: "Pending agent reply",
+            make: || Box::new(Example::new(Format::Pending)),
+        },
+        Story {
+            folder: "Integrations/Review",
+            tags: &["comments"],
+            group: GROUP,
             name: "Single-line explanation",
             make: || Box::new(Example::new(Format::Brief)),
         },
@@ -207,6 +214,7 @@ enum Format {
     Diff(&'static [Target]),
     Walkthrough,
     Brief,
+    Pending,
     Diagram,
     Article,
     Sequence,
@@ -425,7 +433,7 @@ impl StoryState for Example {
                     _ => &[REVIEW],
                 };
                 let start = match self.format {
-                    Format::Brief | Format::Diff(_) => 43,
+                    Format::Pending | Format::Brief | Format::Diff(_) => 43,
                     _ => 42,
                 };
                 for (line, code) in SOURCE {
@@ -783,6 +791,11 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
             ui.label(
                 "The caller gets the original tree. The cache keeps the clone for later requests.",
             );
+        }
+        Format::Pending => {
+            ui.separator();
+            ui.colored_label(accent(ui), "You   Why clone the tree here?");
+            crate::ui::context::widgets::pending_reply(ui);
         }
         Format::Upstream => {}
         Format::Brief | Format::Combined | Format::Diff(_) => {

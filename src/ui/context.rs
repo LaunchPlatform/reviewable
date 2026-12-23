@@ -146,8 +146,6 @@ struct Message {
     #[serde(default)]
     error: String,
     #[serde(skip)]
-    partial: String,
-    #[serde(skip)]
     retry_notice: Option<&'static str>,
     model: usize,
     status: Status,
@@ -245,7 +243,6 @@ impl Book {
             question: input.draft,
             repo: None,
             error: String::new(),
-            partial: String::new(),
             retry_notice: None,
             label: self.models.find(model).map_or_else(
                 || self.models.label(model).to_owned(),
@@ -353,7 +350,6 @@ impl State {
         if let Some(m) = self.book.message(id)
             && m.status == Status::Pending
         {
-            m.partial.clear();
             if let Some((text, body)) = result {
                 m.answer = text;
                 m.rendered = Some(body);
@@ -371,7 +367,6 @@ impl State {
         if let Some(m) = self.book.message(id)
             && m.status == Status::Pending
         {
-            m.partial.clear();
             m.status = Status::Cancelled;
             self.dirty = true;
         }
