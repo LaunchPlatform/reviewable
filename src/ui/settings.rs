@@ -7,6 +7,7 @@ use crate::settings::MAX_CODE_SIZE;
 use crate::settings::MAX_INTERFACE_SIZE;
 use crate::settings::MIN_CODE_SIZE;
 use crate::settings::MIN_INTERFACE_SIZE;
+use crate::settings::PullPageWidth;
 use crate::settings::ReviewAttribution;
 use crate::settings::ThemeChoice;
 use crate::settings::UserSettings;
@@ -23,6 +24,8 @@ pub(in crate::ui) enum SettingsEvent {
     InterfaceFont(String),
     CodeFont(String),
     ZenHud(ZenHud),
+    PullPageWidth(PullPageWidth),
+    CustomPullWidth(u16),
     ReviewFileComments(bool),
     ReviewAttribution(ReviewAttribution),
     DeleteBranchAfterMerge(bool),
@@ -331,13 +334,54 @@ fn image_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<S
     }
 }
 
+pub(super) fn pull_width(
+    ui: &mut egui::Ui,
+    settings: &UserSettings,
+    events: &mut Vec<SettingsEvent>,
+) {
+    let mut mode = settings.pull_page_width;
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Page width");
+        for (choice, label) in [
+            (PullPageWidth::Auto, "Auto"),
+            (PullPageWidth::Custom, "Custom"),
+            (PullPageWidth::Full, "Full width"),
+        ] {
+            if ui
+                .selectable_value(&mut mode, choice, label)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .changed()
+            {
+                events.push(SettingsEvent::PullPageWidth(mode));
+            }
+        }
+    });
+    ui.add_enabled_ui(mode == PullPageWidth::Custom, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label("Custom maximum");
+            let mut width = settings.custom_pull_width;
+            ui.spacing_mut().slider_width = (ui.available_width() - 110.).clamp(64., 280.);
+            if ui
+                .add(egui::Slider::new(&mut width, crate::settings::PULL_WIDTH_RANGE).suffix(" pt"))
+                .labelled_by(label.id)
+                .changed()
+            {
+                events.push(SettingsEvent::CustomPullWidth(width));
+            }
+        });
+    });
+    ui.weak("Auto adapts to the pane up to 1,440 pt. Diffs always use the full width.");
+}
+
 fn pull_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<SettingsEvent>) {
     section(
         ui,
         "git-merge",
         "Pull requests",
-        "You can override the defaults for each review or merge.",
+        "Page layout and defaults for reviews and merges.",
     );
+    pull_width(ui, settings, events);
+    ui.add_space(8.0);
     let mut attribution = settings.review_attribution == ReviewAttribution::Include;
     if ui
         .checkbox(

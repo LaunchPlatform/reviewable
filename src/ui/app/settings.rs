@@ -121,6 +121,8 @@ impl Preferences {
             SettingsEvent::CodeSize(size) => self.settings.code_size = size,
             SettingsEvent::InterfaceFont(id) => self.settings.interface_font = id,
             SettingsEvent::CodeFont(id) => self.settings.code_font = id,
+            SettingsEvent::CustomPullWidth(value) => self.settings.custom_pull_width = value,
+            SettingsEvent::PullPageWidth(value) => self.settings.pull_page_width = value,
             SettingsEvent::ReviewFileComments(value) => self.settings.review_file_comments = value,
             SettingsEvent::ReviewAttribution(value) => self.settings.review_attribution = value,
             SettingsEvent::ZenHud(hud) => self.settings.zen_hud = hud,

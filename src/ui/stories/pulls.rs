@@ -87,6 +87,35 @@ fn overview() -> Vec<Story> {
             "Pull request page",
             || Box::new(Fixture(State::sample(), Layout::Page)),
         ),
+        pull_story(
+            INTEGRATION,
+            &["pull-requests", "page"],
+            GROUP,
+            "Custom pull request page",
+            || {
+                let mut state = State::sample();
+                state.sync_pull_settings(&crate::settings::UserSettings {
+                    pull_page_width: crate::settings::PullPageWidth::Custom,
+                    custom_pull_width: 1120,
+                    ..Default::default()
+                });
+                Box::new(Fixture(state, Layout::Page))
+            },
+        ),
+        pull_story(
+            INTEGRATION,
+            &["pull-requests", "page"],
+            GROUP,
+            "Full-width pull request page",
+            || {
+                let mut state = State::sample();
+                state.sync_pull_settings(&crate::settings::UserSettings {
+                    pull_page_width: crate::settings::PullPageWidth::Full,
+                    ..Default::default()
+                });
+                Box::new(Fixture(state, Layout::Page))
+            },
+        ),
     ]
 }
 

@@ -28,6 +28,13 @@ pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
             folder: "Components/Preferences",
+            tags: &["configuration", "pull-requests"],
+            group: GROUP,
+            name: "Pull request width",
+            make: || Box::new(WidthFixture::default()),
+        },
+        Story {
+            folder: "Components/Preferences",
             tags: &["configuration", "diagnostics"],
             group: GROUP,
             name: "Diagnostics",
@@ -86,6 +93,19 @@ pub(super) fn stories() -> Vec<Story> {
 }
 
 #[derive(Default)]
+struct WidthFixture(UserSettings);
+
+impl StoryState for WidthFixture {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        let mut events = Vec::new();
+        crate::ui::settings::pull_width(ui, &self.0, &mut events);
+        for event in events {
+            apply(&mut self.0, &event);
+        }
+    }
+}
+
+#[derive(Default)]
 struct Diagnostics(Vec<SettingsEvent>);
 impl StoryState for Diagnostics {
     fn ui(&mut self, ui: &mut egui::Ui) {
@@ -135,6 +155,8 @@ fn apply(settings: &mut UserSettings, event: &SettingsEvent) {
         SettingsEvent::CodeSize(size) => settings.code_size = *size,
         SettingsEvent::InterfaceFont(id) => settings.interface_font.clone_from(id),
         SettingsEvent::CodeFont(id) => settings.code_font.clone_from(id),
+        SettingsEvent::CustomPullWidth(value) => settings.custom_pull_width = *value,
+        SettingsEvent::PullPageWidth(value) => settings.pull_page_width = *value,
         SettingsEvent::ReviewFileComments(value) => settings.review_file_comments = *value,
         SettingsEvent::ReviewAttribution(value) => settings.review_attribution = *value,
         SettingsEvent::ZenHud(hud) => settings.zen_hud = *hud,
