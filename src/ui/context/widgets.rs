@@ -339,7 +339,14 @@ pub(in crate::ui) fn title(ui: &mut Ui, props: &Title<'_>) {
     } else {
         available
     };
-    let name = if measure(path) <= room {
+    let rename = props
+        .change
+        .filter(|file| file.status.starts_with('R'))
+        .and_then(|file| file.old_path.as_deref())
+        .map(|old| crate::ui::sidebar::rename_title(old, path, room, measure));
+    let name = if let Some(title) = rename.as_deref() {
+        title
+    } else if measure(path) <= room {
         path
     } else {
         filename

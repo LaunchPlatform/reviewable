@@ -744,6 +744,26 @@ fn combine_rename(old: &[PathPart], new: &[PathPart]) -> Vec<PathPart> {
     parts
 }
 
+pub(super) fn rename_title(
+    old: &str,
+    new: &str,
+    budget: f32,
+    measure: impl Fn(&str) -> f32,
+) -> String {
+    let mut metrics = Measure {
+        icon_width: measure("…"),
+        text: measure,
+    };
+    let mut title = String::new();
+    for part in fit_rename_path(old, new, budget, &mut metrics).parts {
+        match part {
+            PathPart::Text(text) => title.push_str(&text),
+            PathPart::Shorthand => title.push('…'),
+        }
+    }
+    title
+}
+
 fn fit_rename_path<F: FnMut(&str) -> f32>(
     old: &str,
     new: &str,

@@ -4642,3 +4642,30 @@ fn intraline_fills_stand_out_without_obscuring_syntax() {
         }
     }
 }
+
+#[test]
+fn renamed_diff_title_shows_both_paths_even_when_the_filename_is_unchanged() {
+    use crate::ui::context::widgets;
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let mut file = crate::ui::fixtures::changes().remove(3);
+    file.path = "reviewable-ai/src/bedrock.rs".into();
+    file.old_path = Some("src/bedrock.rs".into());
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        ui.set_width(960.);
+        widgets::toolbar(
+            ui,
+            &widgets::Title {
+                path: &file.path,
+                change: Some(&file),
+                notice: "",
+            },
+            Some(&mut super::DiffMode::Unified),
+        );
+    });
+    output.textures_delta.clear();
+    assert!(output.shapes.iter().any(|item| matches!(&item.shape,
+        egui::Shape::Text(t) if t.galley.text() == "src/bedrock.rs -> reviewable-ai/src/bedrock.rs"
+            && !t.galley.elided
+    )), "expected the complete move in the visible title");
+}
