@@ -69,7 +69,7 @@ fn send_actions(
     thread::primary(ui, "paper-plane-tilt", "Submit", ready).then_some(Intent::Submit)
 }
 
-fn model_picker(ui: &mut Ui, selected: &mut usize, models: &super::models::Registry) {
+pub(super) fn model_picker(ui: &mut Ui, selected: &mut usize, models: &super::models::Registry) {
     egui::ComboBox::from_id_salt("reply-model")
         .selected_text(if *selected < MODELS.len() {
             format!("Demo · {}", models.label(*selected))

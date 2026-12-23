@@ -10,7 +10,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-const MAX: usize = 64 * 1024;
+pub(super) const MAX: usize = 64 * 1024;
 const LARGE: &str = "Input exceeds 64 KiB. Select fewer lines or omit history.";
 const STALE: &str = "Source unavailable or changed. Reopen the file and select the lines again.";
 const TARGET: &str = "Model disabled, edited or removed. Select a model again.";
@@ -275,6 +275,9 @@ pub(super) struct Live {
     jobs: Vec<Job>,
 }
 impl Live {
+    pub(super) fn busy(&self) -> bool {
+        self.jobs.len() >= 2 || self.waiting.is_some()
+    }
     #[cfg(test)]
     pub(super) fn has_preview(&self, id: u64) -> bool {
         self.preview.as_ref().is_some_and(|p| p.id == id) && self.jobs.is_empty()
@@ -355,6 +358,7 @@ impl State {
         self.book.sessions.chats[chat].input.model = selected;
     }
     fn fail_live(&mut self, id: u64, reason: &str) {
+        self.console.finish(id, Status::Failed, reason);
         if let Some(m) = self.book.message(id) {
             m.error = reason.into();
             m.partial.clear();
@@ -512,6 +516,32 @@ impl State {
         if self.book.models.find(target.id).is_none() {
             return self.fail_live(id, TARGET);
         }
+        self.launch(
+            ctx,
+            id,
+            target,
+            provider::SYSTEM.into(),
+            prompt,
+            move |text, cancel| {
+                let shared = if side == Some(DiffSide::Left) {
+                    before.and_then(Result::ok)
+                } else {
+                    after.ok()
+                };
+                render_answer(text, location.as_ref(), side, shared.as_deref(), cancel)
+            },
+        );
+    }
+    pub(super) fn launch(
+        &mut self,
+        ctx: &Context,
+        id: u64,
+        target: Target,
+        system: String,
+        prompt: String,
+        render: impl FnOnce(&str, &AtomicBool) -> Arc<crate::shell::markdown::Markdown> + Send + 'static,
+    ) {
+        let body = self.console.begin(id, &target, &system, &prompt);
         let session = target
             .credential
             .as_ref()
@@ -522,19 +552,15 @@ impl State {
         let wake = ctx.clone();
         let model = target.id;
         match Worker::start("ask-ai", ctx.clone(), move |cancel| {
-            let backend = provider::direct(&target, session);
+            let _ = body.set(provider::payload(&target, &system, &prompt).to_string());
+            let backend = provider::custom(&target, session, &system);
             let text = backend.answer(&prompt, cancel, |chunk| {
                 if let Ok(mut buffer) = sink.lock() {
                     buffer.push_str(chunk);
                 }
                 wake.request_repaint_after(std::time::Duration::from_millis(40));
             })?;
-            let shared = if side == Some(DiffSide::Left) {
-                before.and_then(Result::ok)
-            } else {
-                after.ok()
-            };
-            let body = render_answer(&text, location.as_ref(), side, shared.as_deref(), cancel);
+            let body = render(&text, cancel);
             Ok((text, body))
         }) {
             Ok(worker) => self.live.jobs.push(Job {
@@ -562,15 +588,19 @@ impl State {
                 self.cancel(job.id);
                 continue;
             }
-            if let Some(m) = self.book.message(job.id)
-                && let Ok(mut delta) = job.delta.try_lock()
-            {
-                m.partial.push_str(&delta);
+            if let Ok(mut delta) = job.delta.try_lock() {
+                self.console.chunk(job.id, &delta);
+                if let Some(m) = self.book.message(job.id) {
+                    m.partial.push_str(&delta);
+                }
                 delta.clear();
             }
             if let Some(result) = Worker::poll(&mut job.worker) {
                 match result.unwrap_or(Err("Request stopped.")) {
-                    Ok(reply) => self.complete(job.id, Some(reply)),
+                    Ok(reply) => {
+                        self.console.finish(job.id, Status::Complete, &reply.0);
+                        self.complete(job.id, Some(reply));
+                    }
                     Err(reason) => self.fail_live(job.id, reason),
                 }
             } else {

@@ -195,7 +195,7 @@ pub(super) fn page_icon(page: crate::shell::InternalPage) -> &'static str {
     use crate::shell::InternalPage;
     match page {
         InternalPage::RustSource(_) => "code",
-        InternalPage::Cli => "terminal",
+        InternalPage::Cli | InternalPage::AgentConsole => "terminal",
         InternalPage::Ai => "sparkle",
         InternalPage::Settings => "gear",
         InternalPage::GitHub => "github-logo",
@@ -284,6 +284,7 @@ mod tests {
         for page in [
             InternalPage::Cli,
             InternalPage::Ai,
+            InternalPage::AgentConsole,
             InternalPage::Settings,
             InternalPage::GitHub,
         ] {

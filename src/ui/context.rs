@@ -1,4 +1,5 @@
 //! Local conversations shared by the Context panel and document hosts.
+pub(super) mod console;
 mod history;
 pub(super) mod live;
 pub(super) mod models;
@@ -259,6 +260,7 @@ struct State {
     book: Book,
     settings: models::Settings,
     live: live::Live,
+    console: console::Console,
     document: Option<Document>,
     jobs: Vec<(u64, Option<Worker<Reply>>)>,
     reveal_chat: Option<u64>,
@@ -338,6 +340,7 @@ impl State {
         }
     }
     fn cancel(&mut self, id: u64) {
+        self.console.finish(id, Status::Cancelled, "");
         self.live.cancel(id);
         self.jobs.retain(|(key, _)| *key != id);
         if let Some(m) = self.book.message(id)

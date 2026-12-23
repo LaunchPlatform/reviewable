@@ -1,8 +1,5 @@
 //! Bedrock uses an explicit profile and regional service client. Never use the default credential chain.
-use super::{
-    models::Target,
-    provider::{Result, SYSTEM},
-};
+use super::{models::Target, provider::Result};
 use aws_config::profile::ProfileFileCredentialsProvider;
 use aws_runtime::env_config::file::{EnvConfigFileKind, EnvConfigFiles};
 use aws_sdk_bedrockruntime as sdk;
@@ -156,12 +153,18 @@ fn finish(reason: &str, text: String) -> Result<String> {
     }
 }
 
-pub(super) async fn send(m: &Target, prompt: &str, update: impl FnMut(&str)) -> Result<String> {
-    converse(&client(m).await?, m, prompt, update).await
+pub(super) async fn send(
+    m: &Target,
+    system: &str,
+    prompt: &str,
+    update: impl FnMut(&str),
+) -> Result<String> {
+    converse(&client(m).await?, m, system, prompt, update).await
 }
 async fn converse(
     client: &sdk::Client,
     m: &Target,
+    system: &str,
     prompt: &str,
     mut update: impl FnMut(&str),
 ) -> Result<String> {
@@ -170,7 +173,7 @@ async fn converse(
         .content(ContentBlock::Text(prompt.to_owned()))
         .build()
         .map_err(|_| BAD)?;
-    let system = SystemContentBlock::Text(SYSTEM.into());
+    let system = (!system.is_empty()).then(|| vec![SystemContentBlock::Text(system.into())]);
     let config = InferenceConfiguration::builder()
         .set_max_tokens(m.limit.and_then(|n| i32::try_from(n).ok()))
         .set_temperature(m.temperature)
@@ -181,7 +184,7 @@ async fn converse(
             .converse()
             .model_id(&m.model)
             .messages(input)
-            .system(system)
+            .set_system(system)
             .inference_config(config)
             .send()
             .await
@@ -205,7 +208,7 @@ async fn converse(
         .converse_stream()
         .model_id(&m.model)
         .messages(input)
-        .system(system)
+        .set_system(system)
         .inference_config(config)
         .send()
         .await
@@ -306,7 +309,13 @@ mod tests {
             );
             socket.write_all(response.as_bytes()).await.unwrap();
         };
-        let request = Box::pin(super::converse(&client, &m, "test question", |_| {}));
+        let request = Box::pin(super::converse(
+            &client,
+            &m,
+            crate::provider::SYSTEM,
+            "test question",
+            |_| {},
+        ));
         let ((), reply) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             tokio::join!(server, request)
         })

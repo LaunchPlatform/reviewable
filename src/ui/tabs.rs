@@ -1251,29 +1251,33 @@ mod tests {
     }
 
     #[test]
-    fn ai_models_use_normal_history_and_tab_navigation() {
+    fn ai_pages_use_normal_history_and_tab_navigation() {
         use super::TabTarget;
         use crate::shell::InternalPage;
         use crate::ui::Cmd;
-        for checkout in [false, true] {
-            let mut app = crate::ui::ReviewApp::new(None);
-            if checkout {
-                open_tabs(&mut app, &["src/kept.rs"]);
+        for (page, address) in [
+            (InternalPage::Ai, "reviewable://settings/ai"),
+            (InternalPage::AgentConsole, "reviewable://agent-console"),
+        ] {
+            for checkout in [false, true] {
+                let mut app = crate::ui::ReviewApp::new(None);
+                if checkout {
+                    open_tabs(&mut app, &["src/kept.rs"]);
+                }
+                let before = app.tabs.active().view.clone();
+                app.apply(Cmd::OpenPage(page, TabTarget::Current));
+                assert_eq!(app.tabs.active().view.address, address);
+                app.apply(Cmd::Back);
+                assert_eq!(app.tabs.active().view.path, before.path);
+                app.apply(Cmd::Forward);
+                let count = app.tabs.tabs().len();
+                app.apply(Cmd::OpenPage(page, TabTarget::NewTab));
+                assert_eq!(app.tabs.tabs().len(), count + 1);
+                app.close_tab(app.tabs.active_index());
+                assert_eq!(app.internal_page(), Some(page));
             }
-            let before = app.tabs.active().view.clone();
-            app.apply(Cmd::OpenPage(InternalPage::Ai, TabTarget::Current));
-            assert_eq!(app.tabs.active().view.address, "reviewable://settings/ai");
-            app.apply(Cmd::Back);
-            assert_eq!(app.tabs.active().view.path, before.path);
-            app.apply(Cmd::Forward);
-            let count = app.tabs.tabs().len();
-            app.apply(Cmd::OpenPage(InternalPage::Ai, TabTarget::NewTab));
-            assert_eq!(app.tabs.tabs().len(), count + 1);
-            app.close_tab(app.tabs.active_index());
-            assert_eq!(app.internal_page(), Some(InternalPage::Ai));
         }
     }
-
     #[test]
     fn github_page_uses_real_history_and_tabs_without_a_checkout() {
         use super::TabTarget;

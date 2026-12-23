@@ -1,10 +1,8 @@
 # Connecting Ask AI to real models
 
-Proposal for the desktop app. Today all three model names run the same local
-simulation. This change makes no network requests and adds no dependencies.
-Before enabling inference, explicitly revise the simulation-only rule in
-[AGENTS.md](../AGENTS.md), the [design](design.md) and the user guide together.
-Keep the simulator available for offline demos, stories and tests.
+Direct providers and offline simulation are available. See the [user guide](../README.md)
+for sending, previewing and debugging requests, and [agent instructions](../AGENTS.md)
+for live Bedrock testing. The original design proposal follows for background.
 
 ## What to ship first
 
