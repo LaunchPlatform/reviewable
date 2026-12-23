@@ -1264,3 +1264,55 @@ fn agent_diagram_detection_respects_language_and_document_limits() {
         assert!(matches!(&render(&input, &cancel).0[..], [Block::Line(cell)] if cell.code_block));
     }
 }
+
+#[test]
+fn agent_diagram_labeled_edges_reuse_aliased_participants() {
+    use crate::shell::markdown::{
+        Block, Drawing,
+        sequence::{layout::Primitive, parser::Head},
+    };
+    let reply = render(
+        "```\nseqDiagram\na[Client] --> b[Server]: request\nb --> a: response\n```",
+        &AtomicBool::new(false),
+    );
+    let [Block::Diagram(chart)] = &reply.0[..] else {
+        panic!("expected a diagram")
+    };
+    let Drawing::Sequence(scene) = &chart.drawing else {
+        panic!("expected a sequence")
+    };
+    assert_eq!(
+        scene
+            .items
+            .iter()
+            .filter(|item| matches!(item, Primitive::Lifeline(_)))
+            .count(),
+        2
+    );
+    assert_eq!(scene.items.iter().filter(|item| matches!(item, Primitive::Message { arrow, .. } if arrow.head == Head::Filled)).count(), 2);
+    for expected in ["Client", "Server", "request", "response"] {
+        assert!(
+            scene
+                .items
+                .iter()
+                .any(|item| matches!(item, Primitive::Text {label, ..} if label == expected)),
+            "missing {expected}"
+        );
+    }
+}
+
+#[test]
+fn agent_diagram_oversized_explicit_fences_consume_attempts() {
+    use crate::shell::markdown::{Block, Markdown};
+    let large = format!("```mermaid\n{}\n```\n", "a".repeat(32769));
+    let input = format!(
+        "{}```mermaid\nsequenceDiagram\nA->>B: hello\n```",
+        large.repeat(8)
+    );
+    for doc in [
+        &Markdown::parse(&input),
+        render(&input, &AtomicBool::new(false)).as_ref(),
+    ] {
+        assert!(matches!(doc.0.last(),Some(Block::Line(cell)) if cell.code_block));
+    }
+}

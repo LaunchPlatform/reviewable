@@ -54,16 +54,22 @@ impl<'a> Charts<'a> {
         language: &str,
         cancelled: &impl Fn() -> bool,
     ) -> Option<Diagram> {
+        // Explicit Mermaid fences spend an attempt even when oversized.
+        if !language.is_empty() {
+            self.attempts += 1;
+        }
         if source.len() > 32 * 1024 || cancelled() {
             return None;
         }
         let shorthand = source.trim_start().split_once('\n').filter(|(header, _)| {
             self.agent && header.trim_end().eq_ignore_ascii_case("seqDiagram")
         });
-        if language.is_empty() && shorthand.is_none() && oxmaid::detect(&source).is_err() {
-            return None;
+        if language.is_empty() {
+            if shorthand.is_none() && oxmaid::detect(&source).is_err() {
+                return None;
+            }
+            self.attempts += 1;
         }
-        self.attempts += 1;
         let shape = |label: &str, width: f32| {
             let mut fonts = self.fonts.borrow_mut();
             fonts
@@ -102,11 +108,9 @@ fn agent_sequence(body: &str) -> Option<String> {
 
     static EDGE: LazyLock<regex::Regex> = LazyLock::new(|| {
         let node = r"([A-Za-z0-9_]+)(?:\[([A-Za-z0-9_ -]+)\])?";
-        regex::Regex::new(&format!(r"^{node}\s*(--?>>?)\s*{node}$")).expect("sequence edge")
+        regex::Regex::new(&format!(r"^{node}\s*(--?>>?)\s*{node}\s*(?::([^;#]*))?$"))
+            .expect("sequence edge")
     });
-    if body.contains(':') {
-        return Some(format!("sequenceDiagram\n{body}"));
-    }
     let mut aliases = HashMap::new();
     let mut result = String::from("sequenceDiagram\n");
     for line in body.lines().map(str::trim).filter(|line| !line.is_empty()) {
@@ -124,7 +128,8 @@ fn agent_sequence(body: &str) -> Option<String> {
         }
         // A flowchart's --> is directed, but a sequence's --> has no head.
         let arrow = if &edge[3] == "-->>" { "-->>" } else { "->>" };
-        writeln!(result, "{}{arrow}{}:", &edge[1], &edge[4]).ok()?;
+        let message = edge.get(6).map_or("", |text| text.as_str());
+        writeln!(result, "{}{arrow}{}:{message}", &edge[1], &edge[4]).ok()?;
     }
     Some(result)
 }
