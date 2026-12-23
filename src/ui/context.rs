@@ -138,7 +138,9 @@ struct Message {
     excerpt: Option<crate::shell::Excerpt>,
     id: u64,
     thread: Option<u64>,
-    question: String,
+    question: Arc<str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    metrics: Option<console::Metrics>,
     #[serde(default)]
     label: String,
     #[serde(default)]
@@ -149,7 +151,7 @@ struct Message {
     retry_notice: Option<&'static str>,
     model: usize,
     status: Status,
-    answer: String,
+    answer: Arc<str>,
     #[serde(skip)]
     rendered: Option<Arc<Markdown>>,
 }
@@ -240,7 +242,8 @@ impl Book {
             excerpt: None,
             id,
             thread,
-            question: input.draft,
+            question: input.draft.into(),
+            metrics: None,
             repo: None,
             error: String::new(),
             retry_notice: None,
@@ -250,7 +253,7 @@ impl Book {
             ),
             model,
             status: Status::Pending,
-            answer: String::new(),
+            answer: Arc::default(),
             rendered: None,
         });
         if let Some(i) = self.sessions.active {
@@ -351,7 +354,7 @@ impl State {
             && m.status == Status::Pending
         {
             if let Some((text, body)) = result {
-                m.answer = text;
+                m.answer = text.into();
                 m.rendered = Some(body);
                 m.status = Status::Complete;
             } else {
@@ -361,7 +364,7 @@ impl State {
         }
     }
     fn cancel(&mut self, id: u64) {
-        self.console.finish(id, Status::Cancelled, "");
+        self.finish_trace(id, Status::Cancelled, "");
         self.live.cancel(id);
         self.jobs.retain(|(key, _)| *key != id);
         if let Some(m) = self.book.message(id)
@@ -401,6 +404,7 @@ pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
             )
         });
         s.poll_live();
+        s.console.poll_export(ctx);
         let mut done = vec![];
         s.jobs.retain_mut(|(id, job)| {
             if let Some(reply) = Worker::poll(job) {

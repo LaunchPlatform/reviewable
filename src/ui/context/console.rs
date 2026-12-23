@@ -1,10 +1,12 @@
 //! Bounded window-local diagnostics. Never serialize a trace or capture headers.
+mod session;
 use super::{
-    Status,
+    Book, Status,
     models::{Registry, Target},
 };
 use egui::Ui;
 use reviewable_ai::provider;
+pub(super) use session::Metrics;
 use std::{
     fmt::Write as _,
     sync::{Arc, OnceLock},
@@ -15,6 +17,7 @@ const KEEP: usize = 16;
 #[derive(Default)]
 pub(in crate::ui) struct Console {
     traces: Vec<Trace>,
+    export: session::Export,
     composing: bool,
     reveal_raw: bool,
     model: usize,
@@ -232,7 +235,8 @@ impl Console {
         });
         action
     }
-    fn show(&mut self, ui: &mut Ui, models: &Registry, live: &super::live::Live) -> Option<Action> {
+    fn show(&mut self, ui: &mut Ui, book: &Book, live: &super::live::Live) -> Option<Action> {
+        let models = &book.models;
         if ui.available_width() >= 800.0 {
             return ui.columns(2, |cols| {
                 let compose = scroll("compose")
@@ -241,7 +245,7 @@ impl Console {
                         self.composer(ui, models, live)
                     })
                     .inner;
-                let inspect = self.request_list(&mut cols[1]);
+                let inspect = self.request_list(&mut cols[1], book);
                 compose.or(inspect)
             });
         }
@@ -258,15 +262,15 @@ impl Console {
             }
             action
         } else {
-            self.request_list(ui)
+            self.request_list(ui, book)
         }
     }
-    fn request_list(&mut self, ui: &mut Ui) -> Option<Action> {
+    fn request_list(&mut self, ui: &mut Ui, book: &Book) -> Option<Action> {
         let mut list = scroll("requests");
         if std::mem::take(&mut self.reveal_raw) {
             list = list.vertical_scroll_offset(0.);
         }
-        list.show(ui, |ui| self.requests(ui)).inner
+        list.show(ui, |ui| self.requests(ui, book)).inner
     }
 
     fn copy_menu(&self, ui: &mut Ui, trace: &Trace) {
@@ -291,9 +295,9 @@ impl Console {
         });
     }
 
-    fn requests(&mut self, ui: &mut Ui) -> Option<Action> {
+    fn requests(&mut self, ui: &mut Ui, book: &Book) -> Option<Action> {
         let mut action = None;
-        ui.weak("Last 16 direct requests in this window. May contain private code. Traces stay in memory.");
+        ui.weak("Last 16 direct requests in this window. Traces may contain private code.");
         ui.horizontal_wrapped(|ui| {
             let count = |status| self.traces.iter().filter(|t| t.status == status).count();
             ui.strong(format!("Requests · {}", self.traces.len()));
@@ -303,10 +307,18 @@ impl Console {
                 count(Status::Failed),
                 count(Status::Cancelled)
             ));
+            self.session_menu(ui, book);
             if ui.button("Clear finished").clicked() {
                 self.traces.retain(|t| t.status == Status::Pending);
             }
         });
+        let notice = if self.export.notice.is_empty() {
+            "Export session includes older turns from saved chats."
+        } else {
+            &self.export.notice
+        };
+        ui.add(egui::Label::new(notice).truncate())
+            .on_hover_text(notice);
         ui.separator();
         if self.traces.is_empty() {
             ui.weak("Send a question from Ask AI or send a raw request.");
@@ -428,7 +440,7 @@ fn panel(ui: &mut Ui, open: &mut bool, contents: impl FnOnce(&mut Ui)) {
 pub(in crate::ui) fn drawer(ui: &mut Ui, open: &mut bool) {
     panel(ui, open, |ui| {
         super::with(&ui.ctx().clone(), |s| {
-            match s.console.show(ui, &s.book.models, &s.live) {
+            match s.console.show(ui, &s.book, &s.live) {
                 Some(Action::Send) => {
                     if let Some(target) = s.book.models.find(s.console.model).cloned() {
                         s.launch(
@@ -451,7 +463,8 @@ pub(in crate::ui) fn drawer(ui: &mut Ui, open: &mut bool) {
 #[cfg(feature = "storybook")]
 impl Console {
     pub(in crate::ui) fn example(&mut self, ui: &mut Ui, open: &mut bool) {
-        let mut models = Registry::default();
+        let mut book = Book::default();
+        let models = &mut book.models;
         models.insert(
             Target {
                 name: "Local".into(),
@@ -483,8 +496,26 @@ impl Console {
                 "It prevents an empty list from being indexed.",
             );
         }
+        for i in 0..20 {
+            let id = book.submit(
+                None,
+                super::Input {
+                    model: self.model,
+                    draft: format!("Example question {}", i + 1),
+                },
+            );
+            let message = book.message(id).expect("just submitted");
+            if i == 1 {
+                message.status = Status::Failed;
+                message.error = "Connection failed.".into();
+            } else {
+                message.status = Status::Complete;
+                message.answer = "Example answer".into();
+            }
+        }
+        self.poll_export(ui.ctx());
         panel(ui, open, |ui| {
-            self.show(ui, &models, &super::live::Live::default());
+            self.show(ui, &book, &super::live::Live::default());
         });
     }
 }
@@ -593,11 +624,7 @@ mod tests {
                             .id,
                     );
                 } else {
-                    console.show(
-                        ui,
-                        &Registry::default(),
-                        &super::super::live::Live::default(),
-                    );
+                    console.show(ui, &Book::default(), &super::super::live::Live::default());
                 }
                 position = egui::scroll_area::State::load(&ctx, scroll_id.unwrap())
                     .map(|s| s.clamped_offset().y);

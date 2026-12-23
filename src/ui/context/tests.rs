@@ -47,7 +47,7 @@ fn delayed_reply_keeps_its_source_and_chat_when_the_user_switches() {
     let chats = &s.book.sessions.chats;
     assert_eq!(chats.len(), 2);
     assert_eq!(chats[0].input.model, 2);
-    assert_eq!(chats[0].messages[0].answer, "answer");
+    assert_eq!(chats[0].messages[0].answer.as_ref(), "answer");
     assert_eq!(chats[0].messages[0].thread, Some(thread));
     assert_eq!(chats[1].messages[0].status, Status::Pending);
     assert!(
@@ -375,7 +375,7 @@ fn asking_on_original_lines_replaces_the_editor_without_losing_review_text() {
         assert_eq!((cards[0].side, cards[0].end_line), (0, 175));
         let message = &s.book.sessions.chats[0].messages[0];
         assert_eq!(message.status, Status::Pending);
-        assert_eq!(message.question, "why?");
+        assert_eq!(message.question.as_ref(), "why?");
     });
     assert!(
         state.draft.is_none(),
@@ -1057,7 +1057,7 @@ fn a_question_mark_accepts_a_plain_explanation() {
     super::with(&ctx, |s| {
         let m = s.book.message(id).unwrap();
         assert_eq!(m.status, Status::Complete);
-        assert_eq!(m.answer, answer);
+        assert_eq!(m.answer.as_ref(), answer);
         assert_eq!(m.proposals, []);
     });
 }
@@ -1081,7 +1081,10 @@ fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
     let (root, worker) = annotation_server(answer, "Annotate the selection");
     let (ctx, id) = ask_selection(root, worker, "Annotate the selection");
     super::with(&ctx, |s| {
-        assert_eq!(s.book.message(id).unwrap().answer, "Check repeated calls.");
+        assert_eq!(
+            s.book.message(id).unwrap().answer.as_ref(),
+            "Check repeated calls."
+        );
         assert_eq!(s.book.notes.len(), 1);
         s.document.as_mut().unwrap().view.path = "elsewhere".into();
         s.pin(id, 0);
@@ -1198,7 +1201,7 @@ fn replacing_a_note_preserves_anchor_restore_history_and_rejects_late_replies() 
             "Consumes one value."
         );
         let m = s.book.message(id).unwrap();
-        assert_eq!(m.answer, "Simplified.");
+        assert_eq!(m.answer.as_ref(), "Simplified.");
         let model = m.model;
         let mut late = m.revision.clone().unwrap();
         late.replacement = Some("Stale response".into());

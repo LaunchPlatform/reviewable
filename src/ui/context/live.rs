@@ -367,7 +367,7 @@ impl State {
         let excerpt = message.excerpt;
         let version = message.revision.as_ref().map(|r| r.version);
         let input = super::Input {
-            draft: message.question.clone(),
+            draft: message.question.to_string(),
             model: message.model,
         };
         let unavailable = self.book.models.find(input.model).is_none();
@@ -395,7 +395,7 @@ impl State {
         self.book.sessions.chats[chat].input.model = selected;
     }
     fn fail_live(&mut self, id: u64, reason: &str) {
-        self.console.finish(id, Status::Failed, reason);
+        self.finish_trace(id, Status::Failed, reason);
         if let Some(m) = self.book.message(id) {
             m.error = reason.into();
         }
@@ -677,7 +677,7 @@ impl State {
                         self.fail_live(job.id, "The model returned structured data instead of an explanation. See Agent console for the reply. Try a more specific question.");
                     }
                     Ok((mut text, rendered)) => {
-                        self.console.finish(job.id, Status::Complete, &text);
+                        self.finish_trace(job.id, Status::Complete, &text);
                         if let Response::Review(rendered) = rendered {
                             text.truncate(rendered.summary_len);
                             if let Some(m) = self.book.message(job.id) {
