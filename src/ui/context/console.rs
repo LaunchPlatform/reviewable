@@ -1,12 +1,11 @@
-//! Bounded window-local diagnostics. Never serialize a trace or capture headers.
+//! Window-local diagnostics. Never serialize a trace or capture headers.
 mod session;
 use super::{
-    Book, Status,
+    Status,
     models::{Registry, Target},
 };
 use egui::Ui;
 use reviewable_ai::provider;
-pub(super) use session::Metrics;
 use std::{
     fmt::Write as _,
     sync::{Arc, OnceLock},
@@ -18,6 +17,7 @@ const KEEP: usize = 16;
 pub(in crate::ui) struct Console {
     traces: Vec<Trace>,
     export: session::Export,
+    archived: Vec<session::Request>,
     composing: bool,
     reveal_raw: bool,
     model: usize,
@@ -38,10 +38,14 @@ struct Trace {
     first: Option<Duration>,
     duration: Option<Duration>,
     status: Status,
-    system: String,
-    prompt: String,
+    system: Arc<str>,
+    prompt: Arc<str>,
     body: Arc<OnceLock<String>>,
-    answer: String,
+    #[expect(
+        clippy::rc_buffer,
+        reason = "Arc::make_mut appends streamed chunks while export snapshots share completed text"
+    )]
+    answer: Arc<String>,
     error: String,
 }
 #[derive(Clone, Copy)]
@@ -91,7 +95,7 @@ impl Console {
         );
         match scope {
             Scope::Chat(i) => {
-                out.push_str("Retained direct requests for this chat, oldest first.\n");
+                out.push_str("Recent direct requests for this chat, oldest first.\n");
                 for trace in self.traces.iter().filter(|t| t.chat == Some(i)) {
                     trace.write_log(&mut out);
                 }
@@ -120,8 +124,10 @@ impl Console {
         if self.traces.len() >= KEEP
             && let Some(index) = self.traces.iter().position(|t| t.status != Status::Pending)
         {
-            self.traces.remove(index);
+            let finished = self.traces.remove(index);
+            self.archived.push(finished.snapshot());
         }
+        self.export.notice.clear();
         self.reveal_raw |= id == RAW;
         self.serial += 1;
         let body = Arc::new(OnceLock::new());
@@ -146,7 +152,7 @@ impl Console {
             system: system.into(),
             prompt: prompt.into(),
             body: Arc::clone(&body),
-            answer: String::new(),
+            answer: Arc::default(),
             error: String::new(),
         });
         body
@@ -157,7 +163,7 @@ impl Console {
             && let Some(t) = self.pending(id)
         {
             t.first.get_or_insert_with(|| t.start.elapsed());
-            t.answer.push_str(delta);
+            Arc::make_mut(&mut t.answer).push_str(delta);
         }
     }
     fn pending(&mut self, id: u64) -> Option<&mut Trace> {
@@ -167,7 +173,7 @@ impl Console {
     }
     pub(super) fn record_reply(&mut self, id: u64, text: String) {
         if let Some(trace) = self.pending(id) {
-            trace.answer = text;
+            trace.answer = Arc::new(text);
         }
     }
     pub(super) fn finish(&mut self, id: u64, status: Status, result: &str) {
@@ -175,7 +181,7 @@ impl Console {
             t.status = status;
             t.duration = Some(t.start.elapsed());
             match status {
-                Status::Complete => result.clone_into(&mut t.answer),
+                Status::Complete => result.clone_into(Arc::make_mut(&mut t.answer)),
                 Status::Failed => result.clone_into(&mut t.error),
                 _ => {}
             }
@@ -235,8 +241,7 @@ impl Console {
         });
         action
     }
-    fn show(&mut self, ui: &mut Ui, book: &Book, live: &super::live::Live) -> Option<Action> {
-        let models = &book.models;
+    fn show(&mut self, ui: &mut Ui, models: &Registry, live: &super::live::Live) -> Option<Action> {
         if ui.available_width() >= 800.0 {
             return ui.columns(2, |cols| {
                 let compose = scroll("compose")
@@ -245,7 +250,7 @@ impl Console {
                         self.composer(ui, models, live)
                     })
                     .inner;
-                let inspect = self.request_list(&mut cols[1], book);
+                let inspect = self.request_list(&mut cols[1]);
                 compose.or(inspect)
             });
         }
@@ -262,15 +267,15 @@ impl Console {
             }
             action
         } else {
-            self.request_list(ui, book)
+            self.request_list(ui)
         }
     }
-    fn request_list(&mut self, ui: &mut Ui, book: &Book) -> Option<Action> {
+    fn request_list(&mut self, ui: &mut Ui) -> Option<Action> {
         let mut list = scroll("requests");
         if std::mem::take(&mut self.reveal_raw) {
             list = list.vertical_scroll_offset(0.);
         }
-        list.show(ui, |ui| self.requests(ui, book)).inner
+        list.show(ui, |ui| self.requests(ui)).inner
     }
 
     fn copy_menu(&self, ui: &mut Ui, trace: &Trace) {
@@ -285,7 +290,7 @@ impl Console {
             if let Some(i) = trace.chat {
                 copy(
                     ui,
-                    &format!("Chat {} · retained requests", i + 1),
+                    &format!("Chat {} · recent requests", i + 1),
                     Scope::Chat(i),
                 );
             }
@@ -295,29 +300,42 @@ impl Console {
         });
     }
 
-    fn requests(&mut self, ui: &mut Ui, book: &Book) -> Option<Action> {
+    fn clear_finished(&mut self) {
+        self.archived.clear();
+        self.traces.retain(|t| t.status == Status::Pending);
+        self.export.notice.clear();
+    }
+
+    fn requests(&mut self, ui: &mut Ui) -> Option<Action> {
         let mut action = None;
-        ui.weak("Last 16 direct requests in this window. Traces may contain private code.");
+        ui.weak("The list shows up to 16 requests. Clear finished also removes older requests from export.");
         ui.horizontal_wrapped(|ui| {
             let count = |status| self.traces.iter().filter(|t| t.status == status).count();
-            ui.strong(format!("Requests · {}", self.traces.len()));
+            ui.strong(format!("Recent · {}", self.traces.len()));
             ui.label(format!(
                 "{} completed · {} failed · {} cancelled",
                 count(Status::Complete),
                 count(Status::Failed),
                 count(Status::Cancelled)
             ));
-            self.session_menu(ui, book);
-            if ui.button("Clear finished").clicked() {
-                self.traces.retain(|t| t.status == Status::Pending);
+            self.session_menu(ui);
+            if ui
+                .button("Clear finished")
+                .on_hover_text("Remove finished requests from the list and session export")
+                .clicked()
+            {
+                self.clear_finished();
             }
         });
         let notice = if self.export.notice.is_empty() {
-            "Export session includes older turns from saved chats."
+            format!(
+                "Session total · {} (all chats and raw requests)",
+                self.traces.len() + self.archived.len()
+            )
         } else {
-            &self.export.notice
+            self.export.notice.clone()
         };
-        ui.add(egui::Label::new(notice).truncate())
+        ui.add(egui::Label::new(&notice).truncate())
             .on_hover_text(notice);
         ui.separator();
         if self.traces.is_empty() {
@@ -440,7 +458,7 @@ fn panel(ui: &mut Ui, open: &mut bool, contents: impl FnOnce(&mut Ui)) {
 pub(in crate::ui) fn drawer(ui: &mut Ui, open: &mut bool) {
     panel(ui, open, |ui| {
         super::with(&ui.ctx().clone(), |s| {
-            match s.console.show(ui, &s.book, &s.live) {
+            match s.console.show(ui, &s.book.models, &s.live) {
                 Some(Action::Send) => {
                     if let Some(target) = s.book.models.find(s.console.model).cloned() {
                         s.launch(
@@ -463,8 +481,7 @@ pub(in crate::ui) fn drawer(ui: &mut Ui, open: &mut bool) {
 #[cfg(feature = "storybook")]
 impl Console {
     pub(in crate::ui) fn example(&mut self, ui: &mut Ui, open: &mut bool) {
-        let mut book = Book::default();
-        let models = &mut book.models;
+        let mut models = Registry::default();
         models.insert(
             Target {
                 name: "Local".into(),
@@ -496,26 +513,9 @@ impl Console {
                 "It prevents an empty list from being indexed.",
             );
         }
-        for i in 0..20 {
-            let id = book.submit(
-                None,
-                super::Input {
-                    model: self.model,
-                    draft: format!("Example question {}", i + 1),
-                },
-            );
-            let message = book.message(id).expect("just submitted");
-            if i == 1 {
-                message.status = Status::Failed;
-                message.error = "Connection failed.".into();
-            } else {
-                message.status = Status::Complete;
-                message.answer = "Example answer".into();
-            }
-        }
         self.poll_export(ui.ctx());
         panel(ui, open, |ui| {
-            self.show(ui, &book, &super::live::Live::default());
+            self.show(ui, &models, &super::live::Live::default());
         });
     }
 }
@@ -624,7 +624,11 @@ mod tests {
                             .id,
                     );
                 } else {
-                    console.show(ui, &Book::default(), &super::super::live::Live::default());
+                    console.show(
+                        ui,
+                        &Registry::default(),
+                        &super::super::live::Live::default(),
+                    );
                 }
                 position = egui::scroll_area::State::load(&ctx, scroll_id.unwrap())
                     .map(|s| s.clamped_offset().y);
@@ -698,7 +702,7 @@ mod tests {
         assert!(
             t.model.contains("Local") && t.model.contains("127.0.0.1:") && !t.model.contains("/v1")
         );
-        assert_eq!(t.answer, "received");
+        assert_eq!(t.answer.as_str(), "received");
         assert_eq!(t.body.get().unwrap(), &server.join().unwrap());
         assert!(s.book.sessions.chats.is_empty());
         assert!(
@@ -720,7 +724,7 @@ mod tests {
         }
         c.chunk(42, "still here");
         assert_eq!(c.traces.len(), KEEP);
-        assert_eq!(c.traces[0].answer, "still here");
+        assert_eq!(c.traces[0].answer.as_str(), "still here");
         assert!(c.traces[1..].iter().all(|t| t.answer.is_empty()));
     }
 }

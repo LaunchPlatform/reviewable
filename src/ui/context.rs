@@ -138,9 +138,7 @@ struct Message {
     excerpt: Option<crate::shell::Excerpt>,
     id: u64,
     thread: Option<u64>,
-    question: Arc<str>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    metrics: Option<console::Metrics>,
+    question: String,
     #[serde(default)]
     label: String,
     #[serde(default)]
@@ -151,7 +149,7 @@ struct Message {
     retry_notice: Option<&'static str>,
     model: usize,
     status: Status,
-    answer: Arc<str>,
+    answer: String,
     #[serde(skip)]
     rendered: Option<Arc<Markdown>>,
 }
@@ -242,8 +240,7 @@ impl Book {
             excerpt: None,
             id,
             thread,
-            question: input.draft.into(),
-            metrics: None,
+            question: input.draft,
             repo: None,
             error: String::new(),
             retry_notice: None,
@@ -253,7 +250,7 @@ impl Book {
             ),
             model,
             status: Status::Pending,
-            answer: Arc::default(),
+            answer: String::new(),
             rendered: None,
         });
         if let Some(i) = self.sessions.active {
@@ -354,7 +351,7 @@ impl State {
             && m.status == Status::Pending
         {
             if let Some((text, body)) = result {
-                m.answer = text.into();
+                m.answer = text;
                 m.rendered = Some(body);
                 m.status = Status::Complete;
             } else {
@@ -364,7 +361,7 @@ impl State {
         }
     }
     fn cancel(&mut self, id: u64) {
-        self.finish_trace(id, Status::Cancelled, "");
+        self.console.finish(id, Status::Cancelled, "");
         self.live.cancel(id);
         self.jobs.retain(|(key, _)| *key != id);
         if let Some(m) = self.book.message(id)

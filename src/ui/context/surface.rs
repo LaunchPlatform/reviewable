@@ -177,7 +177,7 @@ fn response(
                 *action = Some(TurnAction::Retry(m.id));
             }
             if ui.button("Copy question").clicked() {
-                ui.ctx().copy_text(m.question.to_string());
+                ui.ctx().copy_text(m.question.clone());
             }
         });
         if let Some(reason) = m.retry_notice {
