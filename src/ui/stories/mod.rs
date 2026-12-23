@@ -289,7 +289,7 @@ impl eframe::App for Browser {
                     ui.input_mut(|input| {
                         input.events.retain(|event| {
                             !matches!(event, egui::Event::Key { .. } | egui::Event::Text(_))
-                        })
+                        });
                     });
                 }
                 if escape {
@@ -380,10 +380,10 @@ mod tests {
 
     #[test]
     fn fuzzy_search_filters_groups_and_titles_without_replacing_the_preview() {
+        use eframe::App as _;
         let mut browser = super::Browser::default();
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
-        use eframe::App as _;
         let send = |browser: &mut super::Browser, key, text: &str| {
             let mut events = vec![egui::Event::Key {
                 key,
@@ -416,7 +416,7 @@ mod tests {
         assert_eq!(browser.stories[browser.selected].name, "Merged PR stack");
         click(&ctx, &mut browser, "mrgd prstk PLLRQ");
         send(&mut browser, egui::Key::Z, "zzzzzzzz");
-        assert!(browser.visible.is_empty());
+        assert_eq!(browser.visible, Vec::<usize>::new());
         send(&mut browser, egui::Key::Escape, "");
         assert_eq!(browser.visible.len(), browser.stories.len());
         assert_eq!(browser.stories[browser.selected].name, "Merged PR stack");

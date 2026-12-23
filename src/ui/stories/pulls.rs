@@ -25,16 +25,12 @@ pub(super) fn stories() -> Vec<Story> {
         pull_story("Refreshing open PRs", || {
             Box::new(Fixture(State::refreshing_sample(), Layout::List))
         }),
-        Story {
-            group: "Pull requests",
-            name: "Checking GitHub access",
-            make: || Box::new(Fixture(State::default(), Layout::Workspace)),
-        },
-        Story {
-            group: "Pull requests",
-            name: "Select repository",
-            make: || Box::new(Fixture(State::missing_access(), Layout::Workspace)),
-        },
+        pull_story("Checking GitHub access", || {
+            Box::new(Fixture(State::default(), Layout::Workspace))
+        }),
+        pull_story("Select repository", || {
+            Box::new(Fixture(State::missing_access(), Layout::Workspace))
+        }),
         Story {
             group: "Pull requests",
             name: "Overview and changed files",
