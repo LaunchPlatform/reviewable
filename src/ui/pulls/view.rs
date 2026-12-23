@@ -3679,6 +3679,20 @@ mod tests {
         paint: impl Fn(&mut egui::Ui) -> Option<super::Event>,
         text: &str,
     ) -> super::Event {
+        click_text_with(
+            paint,
+            text,
+            egui::PointerButton::Primary,
+            egui::Modifiers::NONE,
+        )
+    }
+
+    fn click_text_with(
+        paint: impl Fn(&mut egui::Ui) -> Option<super::Event>,
+        text: &str,
+        button: egui::PointerButton,
+        modifiers: egui::Modifiers,
+    ) -> super::Event {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let frame = |events| {
@@ -3689,6 +3703,7 @@ mod tests {
                     egui::vec2(760., 900.),
                 )),
                 events,
+                modifiers,
                 ..Default::default()
             };
             let output = ctx.run_ui(input, |ui| action = paint(ui));
@@ -3698,15 +3713,23 @@ mod tests {
                 }
                 _ => None,
             });
+            assert!(
+                !output
+                    .platform_output
+                    .commands
+                    .iter()
+                    .any(|command| matches!(command, egui::OutputCommand::OpenUrl(_))),
+                "unexpected external link on {text}"
+            );
             output.drop_without_applying_deltas();
             (pos, action)
         };
         let pos = frame(vec![]).0.unwrap_or_else(|| panic!("missing {text}"));
         let click = |pressed| egui::Event::PointerButton {
             pos,
-            button: egui::PointerButton::Primary,
+            button,
             pressed,
-            modifiers: egui::Modifiers::NONE,
+            modifiers,
         };
         frame(vec![
             egui::Event::PointerMoved(pos),
@@ -3715,6 +3738,49 @@ mod tests {
         ])
         .1
         .unwrap_or_else(|| panic!("no action on {text}"))
+    }
+
+    #[test]
+    fn modified_stack_clicks_open_an_unlisted_sibling_in_a_new_tab() {
+        use crate::ui::{Cmd, ReviewApp};
+        for (button, modifiers) in [
+            (egui::PointerButton::Middle, egui::Modifiers::NONE),
+            (egui::PointerButton::Primary, egui::Modifiers::COMMAND),
+        ] {
+            let mut app = ReviewApp::new(None);
+            app.pulls = State::merged_stack_sample();
+            let jump = click_text_with(|ui| page(ui, &app.pulls), "#247", button, modifiers);
+            app.apply(Cmd::PullRequest(jump));
+            assert_eq!(app.tabs.tabs().len(), 2);
+            assert!(app.tabs.active().view.address.ends_with("/pull/247"));
+        }
+    }
+
+    #[test]
+    fn unlisted_merged_stack_member_opens_in_app_and_preserves_history() {
+        use crate::ui::{Cmd, ReviewApp, fixtures};
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let _ = app.repaint_ctx.set(ctx.clone());
+        app.session = Some(fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "local",
+        ));
+        app.pulls = State::partial_stack_sample();
+        app.pulls.generation = 1;
+        app.apply(Cmd::PullRequest(super::Event::Tab(super::Tab::Overview)));
+        let jump = click_text(|ui| page(ui, &app.pulls), "#247");
+        app.apply(Cmd::PullRequest(jump));
+        assert_eq!(
+            app.tabs.active().view.address,
+            "reviewable://github.com/acme/reviewable/pull/247"
+        );
+        app.poll_background(&ctx);
+        assert_eq!(app.pulls.lookup, Some(247));
+        app.apply(Cmd::Back);
+        assert!(app.tabs.active().view.address.ends_with("/pull/248"));
     }
 
     #[test]

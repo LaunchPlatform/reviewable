@@ -284,15 +284,18 @@ impl crate::ui::ReviewApp {
             self.pulls
                 .sync_trust(&self.preferences.settings().trusted_pr_authors);
         }
+        if let Event::OpenStackPull {
+            number,
+            title,
+            new_tab,
+        } = event
+        {
+            let view = self.pulls.overview_snapshot(number, title);
+            self.navigate(&view, new_tab.into());
+            return;
+        }
         if let Event::ReviewComment(view, new_tab) = event {
-            self.navigate(
-                &view,
-                if new_tab {
-                    TabTarget::NewTab
-                } else {
-                    TabTarget::Current
-                },
-            );
+            self.navigate(&view, new_tab.into());
             return;
         }
         let target = match event {

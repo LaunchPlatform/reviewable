@@ -175,6 +175,11 @@ pub(super) enum Event {
     Expand(u64),
     Open(usize),
     OpenTab(usize),
+    OpenStackPull {
+        number: u64,
+        title: String,
+        new_tab: bool,
+    },
     OpenReview(usize, bool),
     ReviewComment(Box<crate::shell::ViewSnapshot>, bool),
     Commit(usize, usize, CommitClick),
@@ -190,7 +195,10 @@ pub(super) enum Event {
     File(usize),
     FileTab(usize),
     Step(NavKey),
-    Hunk { from: Option<usize>, to: usize },
+    Hunk {
+        from: Option<usize>,
+        to: usize,
+    },
     Tab(Tab),
     ConfirmClose,
     ChangeStatus(lifecycle::Action),
@@ -1612,6 +1620,7 @@ impl State {
                 self.edit_review(event);
             }
             Event::AllowRepoImages
+            | Event::OpenStackPull { .. }
             | Event::LeaveReview
             | Event::Connect
             | Event::Back

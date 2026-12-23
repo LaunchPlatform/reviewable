@@ -208,49 +208,27 @@ fn pull_link(
     let label = format!("#{}", member.number);
     if position == Position::Current {
         ui.strong(label);
-    } else if let Some(index) = s.list.iter().position(|pr| pr.number == member.number) {
-        let link = ui.link(label);
-        if link.clicked() || link.middle_clicked() {
-            *event = Some(
-                if link.middle_clicked() || ui.input(|i| i.modifiers.command) {
-                    Event::OpenTab(index)
-                } else {
-                    Event::Open(index)
+        return;
+    }
+    let link = ui.link(label);
+    if link.clicked() || link.middle_clicked() {
+        let new_tab = link.middle_clicked() || ui.input(|i| i.modifiers.command);
+        *event = Some(
+            match s.list.iter().position(|pr| pr.number == member.number) {
+                Some(index) if new_tab => Event::OpenTab(index),
+                Some(index) => Event::Open(index),
+                None => Event::OpenStackPull {
+                    number: member.number,
+                    title: member.title.clone(),
+                    new_tab,
                 },
-            );
-        }
-    } else {
-        ui.hyperlink_to(
-            label,
-            format!("https://github.com/{}/pull/{}", s.repo, member.number),
+            },
         );
     }
 }
 
 #[cfg(feature = "storybook")]
 impl State {
-    // Keep sibling clicks local so the fixture never opens a fictitious GitHub URL.
-    pub(in crate::ui) fn prepare_stack_links(&mut self) {
-        let Some(details) = &self.details else { return };
-        let (lower, upper) = match &details.plan {
-            MergePlan::Stack {
-                pulls, remaining, ..
-            } => (pulls, remaining.as_slice()),
-            MergePlan::History { members, .. } => (members, &[][..]),
-            _ => return,
-        };
-        for member in lower.iter().chain(upper) {
-            if !self.list.iter().any(|p| p.number == member.number) {
-                self.list.push(Pull {
-                    number: member.number,
-                    title: member.title.clone(),
-                    status: member.status,
-                    ..Pull::default()
-                });
-            }
-        }
-    }
-
     pub(in crate::ui) fn preview_stack(&self, ui: &mut Ui) -> Option<String> {
         let pull = self.current()?;
         let details = self.details.as_ref()?;
@@ -260,10 +238,13 @@ impl State {
             ui.spacing_mut().item_spacing.y = 7.;
             show(ui, self, pull, details, &mut event);
         });
-        match event? {
-            Event::Open(i) => Some(format!("Open #{}", self.list[i].number)),
-            Event::OpenTab(i) => Some(format!("Open #{} in new tab", self.list[i].number)),
-            _ => None,
-        }
+        let Event::OpenStackPull {
+            number, new_tab, ..
+        } = event?
+        else {
+            return None;
+        };
+        let target = if new_tab { " in new tab" } else { "" };
+        Some(format!("Open #{number}{target}"))
     }
 }

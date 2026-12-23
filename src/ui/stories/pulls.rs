@@ -144,8 +144,7 @@ fn stack_stories() -> Vec<Story> {
     ]
 }
 
-fn stack(mut state: State) -> Box<dyn StoryState> {
-    state.prepare_stack_links();
+fn stack(state: State) -> Box<dyn StoryState> {
     Box::new(StackStory {
         state,
         width: Some(270.),
