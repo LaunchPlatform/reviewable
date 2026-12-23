@@ -987,12 +987,17 @@ fn merge_blocker(s: &State, p: &Pull, d: &Details) -> Option<String> {
             Some("Merge status unknown. Check GitHub before retrying.".into())
         }
         Some(MergeWait::Queued) => Some("In GitHub’s merge queue.".into()),
-        None if d.plan == MergePlan::Queued => Some("In GitHub’s merge queue.".into()),
+        None if matches!(
+            d.plan,
+            MergePlan::Queued | MergePlan::History { queued: true, .. }
+        ) =>
+        {
+            Some("In GitHub’s merge queue.".into())
+        }
         None if !d.plan.ready() => Some("Couldn’t verify which PRs would merge.".into()),
         None => d
             .plan
             .included()
-            .iter()
             .find(|pr| pr.status == PullStatus::Draft)
             .map(|pr| format!("Mark #{} ready for review before merging.", pr.number)),
     }
@@ -1007,11 +1012,7 @@ fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Opt
         }
         return;
     }
-    if d.plan
-        .included()
-        .iter()
-        .any(|pr| s.operation(pr.number).is_some())
-    {
+    if d.plan.included().any(|pr| s.operation(pr.number).is_some()) {
         ui.weak("Waiting for another operation in this stack.");
         return;
     }
@@ -1029,11 +1030,12 @@ fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Opt
     };
     let mut delete = !d.queue_enabled && s.auto_delete(p, d);
     if s.confirm.is_some() {
-        if let MergePlan::Stack { base, pulls, .. } = &d.plan {
+        if let MergePlan::Stack { base, .. } = &d.plan {
+            let count = d.plan.included().count();
             ui.label(format!(
                 "{action} · {} {} into {}/{base}?",
-                pulls.len(),
-                if pulls.len() == 1 { "PR" } else { "PRs" },
+                count,
+                if count == 1 { "PR" } else { "PRs" },
                 s.repo
             ));
         } else {
@@ -3406,6 +3408,22 @@ mod tests {
         ] {
             assert!(!diagram.contains(action), "{text}");
         }
+    }
+
+    #[test]
+    fn open_stack_shows_merged_dependencies_without_counting_them_again() {
+        let mut state = State::partial_stack_sample();
+        state.confirm = Some(crate::github::MergeRules::Enforce);
+        let text = labels(960., |ui| {
+            page(ui, &state);
+        })
+        .join(" ");
+        let diagram = text.split_once("1 to merge").expect("open stack summary").1;
+        assert!(diagram.contains("#249 Stays open"), "{text}");
+        assert!(diagram.contains("#248 Current"), "{text}");
+        assert!(diagram.contains("#247 Merged"), "{text}");
+        assert!(diagram.contains("1 PR into acme/reviewable/main"), "{text}");
+        assert!(!diagram.contains("Included"), "{text}");
     }
 
     #[test]

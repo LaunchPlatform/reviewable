@@ -69,7 +69,7 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | Annotation card (`review::thread::Annotation::show`) | Review or agent variant, content | Shared full width, padding and spacing with a variant-specific border | Agent and review, Both sides annotated |
 | Inline annotation (`review::paint_inline_block`) | `ReviewUi` | Updates the draft and requests direct or pending delivery | Agent and review → New annotation |
 | Review thread (`review::thread::show`) | `Controls`, body and replies | Collapse, expand, resolve, reopen | Upstream comments, Pending review |
-| PR stack (`pulls::view::stack`) | `State`, `Pull`, `Details` | Open a sibling PR here or in another tab | Stacked pull requests, Merged PR stack, Confirm stacked merge, Long PR stack |
+| PR stack (`pulls::view::stack`) | `State`, `Pull`, `Details` | Open a sibling PR here or in another tab | Stacked pull requests, Partially merged stack, Merged PR stack, Confirm stacked merge, Long PR stack |
 | PR review (`pulls::view::review_panel`) | `State`, `Details` | `Summary`, `SetVerdict`, `SubmitReview` | Pending GitHub review |
 | Project menu (`project_menu::show`) | `Header` | Browse, reload, open recent, go to, open page, toggle Zen and full screen, change theme | Review toolbar, Commands and recent projects, Zen toolbar, Open project |
 | Folder picker (`folder_picker::show`) | `FolderPickerProps { folder, pending_label, loading }` | `FolderPickerEvent::{Up, Enter, Choose, Cancel, Close}` | Home folder; Empty folder; Unreadable folder; Long listing; Loading folder |

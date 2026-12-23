@@ -96,7 +96,6 @@ impl State {
             || !d.plan.ready()
             || d.plan
                 .included()
-                .iter()
                 .any(|pull| pull.status == PullStatus::Draft)
             || self
                 .choices
@@ -108,7 +107,6 @@ impl State {
         let dependencies: Vec<_> = d
             .plan
             .included()
-            .iter()
             .map(|pr| pr.number)
             .filter(|&n| n != p.number)
             .collect();

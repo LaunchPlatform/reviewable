@@ -12,9 +12,9 @@ enum Position {
 }
 
 pub(super) fn show(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
-    let history = p.status == PullStatus::Merged;
+    let history = matches!(d.plan, MergePlan::History { .. });
     let (base, pulls, remaining, summary) = match &d.plan {
-        MergePlan::History { base, members } if history => {
+        MergePlan::History { base, members, .. } => {
             let merged = members
                 .iter()
                 .filter(|pr| pr.status == PullStatus::Merged)
@@ -31,16 +31,17 @@ pub(super) fn show(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Op
             pulls,
             remaining,
             ..
-        } if p.status.is_open() => (
-            base,
-            pulls,
-            remaining.as_slice(),
-            format!(
-                "{} of {} included",
-                pulls.len(),
-                pulls.len() + remaining.len()
-            ),
-        ),
+        } if p.status.is_open() => {
+            let count = d.plan.included().count();
+            let total = pulls.len() + remaining.len();
+            let summary = if count == pulls.len() && remaining.iter().all(|pr| pr.status.is_open())
+            {
+                format!("{count} of {total} included")
+            } else {
+                format!("{count} to merge")
+            };
+            (base, pulls, remaining.as_slice(), summary)
+        }
         _ => return,
     };
     ui.separator();
@@ -51,14 +52,10 @@ pub(super) fn show(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Op
         });
     });
     let x = ui.cursor().left() + 9.;
-    let path_color = if history {
-        ui.visuals().weak_text_color()
-    } else {
-        sidebar::added_count_color(ui)
-    };
+    let mut path_color = ui.visuals().weak_text_color();
     let mut previous = None;
     let above = remaining.iter().rev().map(|pr| (pr, Position::Above));
-    let included = pulls.iter().rev().map(|pr| {
+    let through_current = pulls.iter().rev().map(|pr| {
         (
             pr,
             if pr.number == p.number {
@@ -68,32 +65,13 @@ pub(super) fn show(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Op
             },
         )
     });
-    for (member, position) in above.chain(included) {
-        let accent = ui.visuals().hyperlink_color;
-        let frame = if position == Position::Current {
-            Frame::NONE
-                .fill(accent.gamma_multiply(0.09))
-                .stroke((1., accent.gamma_multiply(0.45)))
+    for (member, position) in above.chain(through_current) {
+        let center = pos2(x, member_row(ui, s, member, position, &d.plan, event));
+        path_color = if !history && member.status.is_open() {
+            sidebar::added_count_color(ui)
         } else {
-            Frame::NONE
+            ui.visuals().weak_text_color()
         };
-        let row = frame
-            .outer_margin(Margin {
-                left: 24,
-                ..Margin::ZERO
-            })
-            .inner_margin(Margin::symmetric(8, 5))
-            .corner_radius(6.)
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 2.;
-                ui.horizontal_wrapped(|ui| {
-                    pull_link(ui, s, member, position, event);
-                    member_status(ui, member, position, p.status);
-                });
-                ui.add(egui::Label::new(&member.title).wrap());
-            });
-        let center = pos2(x, row.response.rect.center().y);
         draw_node(ui, previous, center, position, path_color);
         previous = Some((center, position));
     }
@@ -112,12 +90,47 @@ pub(super) fn show(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Op
     ui.separator();
 }
 
-fn member_status(ui: &mut Ui, member: &StackPull, position: Position, status: PullStatus) {
+fn member_row(
+    ui: &mut Ui,
+    s: &State,
+    member: &StackPull,
+    position: Position,
+    plan: &MergePlan,
+    event: &mut Option<Event>,
+) -> f32 {
+    let accent = ui.visuals().hyperlink_color;
+    let frame = if position == Position::Current {
+        Frame::NONE
+            .fill(accent.gamma_multiply(0.09))
+            .stroke((1., accent.gamma_multiply(0.45)))
+    } else {
+        Frame::NONE
+    };
+    let row = frame
+        .outer_margin(Margin {
+            left: 24,
+            ..Margin::ZERO
+        })
+        .inner_margin(Margin::symmetric(8, 5))
+        .corner_radius(6.)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 2.;
+            ui.horizontal_wrapped(|ui| {
+                pull_link(ui, s, member, position, event);
+                member_status(ui, member, position, plan);
+            });
+            ui.add(egui::Label::new(&member.title).wrap());
+        });
+    row.response.rect.center().y
+}
+
+fn member_status(ui: &mut Ui, member: &StackPull, position: Position, plan: &MergePlan) {
     let accent = ui.visuals().hyperlink_color;
     if position == Position::Current {
         badge(ui, "Current", accent);
     }
-    if status == PullStatus::Merged {
+    if matches!(plan, MergePlan::History { .. }) || !member.status.is_open() {
         let (_, label, color) = super::pull_badge(ui, member.status);
         ui.colored_label(color, label);
     } else {

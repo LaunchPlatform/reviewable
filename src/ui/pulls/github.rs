@@ -30,12 +30,14 @@ pub(super) enum MergePlan {
     Queued,
     Single,
     History {
+        queued: bool,
         base: String,
         members: Vec<StackPull>,
     },
     Stack {
         id: String,
         base: String,
+        // All rows through the current PR. Only included() defines merge scope.
         pulls: Vec<StackPull>,
         remaining: Vec<StackPull>,
     },
@@ -55,7 +57,7 @@ impl MergePlan {
             return Self::stack(pr).unwrap_or_default();
         }
         match pr["isInMergeQueue"].as_bool() {
-            Some(true) => Self::Queued,
+            Some(true) => Self::stack(pr).unwrap_or(Self::Queued),
             Some(false) if pr.get("stack").is_some_and(Value::is_null) => Self::Single,
             Some(false) => Self::stack(pr).unwrap_or_default(),
             None => Self::Unavailable,
@@ -68,7 +70,6 @@ impl MergePlan {
         if usize::try_from(stack["size"].as_u64()?).ok()? != entries.len() {
             return None;
         }
-        let history = pr["state"] == "MERGED";
         let mut ordered = entries.iter().collect::<Vec<_>>();
         ordered.sort_by_key(|entry| entry["position"].as_u64());
         let mut pulls = Vec::new();
@@ -87,9 +88,6 @@ impl MergePlan {
             if status == PullStatus::Unavailable {
                 return None;
             }
-            if !history && !status.is_open() {
-                continue;
-            }
             if status == PullStatus::Open && member["isDraft"].as_bool()? {
                 status = PullStatus::Draft;
             }
@@ -105,8 +103,14 @@ impl MergePlan {
         }
         let base = stack["baseRefName"].as_str()?.into();
         let (selected, status) = selected?;
-        if history {
-            return (status == PullStatus::Merged).then_some(Self::History {
+        let merged = pr["state"] == "MERGED";
+        if (merged && status != PullStatus::Merged) || (!merged && !status.is_open()) {
+            return None;
+        }
+        let queued = pr["isInMergeQueue"] == true;
+        if merged || queued {
+            return Some(Self::History {
+                queued,
                 base,
                 members: pulls,
             });
@@ -123,27 +127,25 @@ impl MergePlan {
     // Keep the diagram while details refresh, even when a pending review defers that refresh.
     pub(super) fn record_merge(&mut self, number: u64, dependencies: &[u64]) {
         let merged = |n| n == number || dependencies.contains(&n);
-        if let Self::Stack { pulls, .. } = self {
-            if !pulls.iter().any(|p| merged(p.number)) {
-                return;
-            }
-            // The selected PR is last in the included prefix. A dependency merging
-            // alone still invalidates this open PR's plan until GitHub rechecks it.
-            let selected_merged = pulls.last().is_some_and(|p| merged(p.number));
-            if let Self::Stack {
-                base,
-                mut pulls,
-                remaining,
-                ..
-            } = std::mem::take(self)
-                && selected_merged
-            {
-                pulls.extend(remaining);
-                *self = Self::History {
-                    base,
-                    members: pulls,
-                };
-            }
+        // A merge anywhere in the stack makes the old confirmation stale.
+        // Keep the rows read-only until GitHub rechecks the new base and scope.
+        if let Self::Stack {
+            base,
+            pulls,
+            remaining,
+            ..
+        } = self
+            && pulls
+                .iter()
+                .chain(remaining.iter())
+                .any(|p| merged(p.number))
+        {
+            pulls.append(remaining);
+            *self = Self::History {
+                queued: false,
+                base: std::mem::take(base),
+                members: std::mem::take(pulls),
+            };
         }
         if let Self::History { members, .. } = self {
             for member in members.iter_mut().filter(|p| merged(p.number)) {
@@ -152,11 +154,12 @@ impl MergePlan {
         }
     }
 
-    pub(super) fn included(&self) -> &[StackPull] {
-        match self {
+    pub(super) fn included(&self) -> impl Iterator<Item = &StackPull> {
+        let rows: &[StackPull] = match self {
             Self::Stack { pulls, .. } => pulls,
             _ => &[],
-        }
+        };
+        rows.iter().filter(|pr| pr.status.is_open())
     }
 
     pub(super) fn ready(&self) -> bool {
@@ -2225,9 +2228,9 @@ mod tests {
             ]}}
         });
         let plan = super::MergePlan::read(&pr);
-        assert!(!plan.ready() && plan.included().is_empty());
+        assert!(!plan.ready() && plan.included().next().is_none());
         assert_ne!(plan, super::MergePlan::Unavailable);
-        let super::MergePlan::History { base, members } = plan else {
+        let super::MergePlan::History { base, members, .. } = plan else {
             panic!("Expected stack history");
         };
         assert_eq!(base, "master");
@@ -2236,6 +2239,29 @@ mod tests {
             [250, 252, 253]
         );
         assert_eq!(members[2].status, super::PullStatus::Open);
+    }
+
+    #[test]
+    fn open_stack_keeps_merged_members_in_position() {
+        let mut pr = stacked_pr();
+        pr["number"] = serde_json::json!(124);
+        pr["headRefOid"] = serde_json::json!("other");
+        pr["stack"]["entries"]["nodes"][0]["pullRequest"]["state"] = serde_json::json!("MERGED");
+        let super::MergePlan::Stack { pulls, .. } = super::MergePlan::read(&pr) else {
+            panic!("Expected an open stack");
+        };
+        assert_eq!(pulls[0].status, super::PullStatus::Merged);
+    }
+
+    #[test]
+    fn queued_stack_shows_members_without_allowing_a_second_merge() {
+        let mut pr = stacked_pr();
+        pr["isInMergeQueue"] = serde_json::json!(true);
+        let plan = super::MergePlan::read(&pr);
+        assert!(!plan.ready() && plan.included().next().is_none());
+        assert!(
+            matches!(plan, super::MergePlan::History { queued: true, members, .. } if members.len() == 2)
+        );
     }
 
     #[test]
@@ -2263,7 +2289,18 @@ mod tests {
         else {
             panic!("Expected a stack")
         };
-        assert_eq!(pulls.iter().map(|p| p.number).collect::<Vec<_>>(), [9, 7]);
+        assert_eq!(
+            pulls.iter().map(|p| p.number).collect::<Vec<_>>(),
+            [9, 5, 7]
+        );
+        assert_eq!(
+            reviewed
+                .plan
+                .included()
+                .map(|p| p.number)
+                .collect::<Vec<_>>(),
+            [9, 7]
+        );
         assert_eq!(remaining[0].number, 8);
         assert!(reviewed.verify(&pr).is_ok());
         pr["stack"]["entries"]["nodes"][3]["pullRequest"]["headRefOid"] = json!("changed");

@@ -49,6 +49,7 @@ pub(super) fn stories() -> Vec<Story> {
         pull_story("Stacked pull requests", || {
             Box::new(Fixture(State::stack_sample(), Layout::Page))
         }),
+        pull_story("Partially merged stack", partial_stack),
         pull_story("Merged PR stack", || {
             Box::new(Fixture(State::merged_stack_sample(), Layout::Page))
         }),
@@ -301,6 +302,10 @@ impl StoryState for Fixture {
             _ => {}
         }
     }
+}
+
+fn partial_stack() -> Box<dyn StoryState> {
+    Box::new(Fixture(State::partial_stack_sample(), Layout::Page))
 }
 
 fn long_stack() -> Box<dyn StoryState> {

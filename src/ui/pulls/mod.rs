@@ -1759,6 +1759,17 @@ impl State {
         state
     }
 
+    pub(super) fn partial_stack_sample() -> Self {
+        let mut state = Self::stack_sample();
+        if let github::MergePlan::Stack { base, pulls, .. } =
+            &mut state.details.as_mut().expect("fixture details").plan
+        {
+            pulls[0].status = PullStatus::Merged;
+            state.list[0].base.clone_from(base);
+        }
+        state
+    }
+
     pub(super) fn stack_sample() -> Self {
         let mut state = Self::sample();
         let member = |number, title: &str| github::StackPull {
