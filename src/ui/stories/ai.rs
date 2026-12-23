@@ -14,8 +14,19 @@ impl StoryState for Subscriptions {
         self.example(ui);
     }
 }
+use crate::ui::context::console::Console;
+impl StoryState for Console {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        self.example(ui);
+    }
+}
 pub(super) fn stories() -> Vec<Story> {
     vec![
+        Story {
+            group: "Settings",
+            name: "Agent console",
+            make: || Box::new(Console::default()),
+        },
         Story {
             group: "Settings",
             name: "AI models",

@@ -18,13 +18,25 @@ const REFUSED: &str = "The provider declined this request.";
 
 /// Prepare a direct backend. The worker resolves stored credentials at dispatch.
 pub fn direct(target: &Target, session_key: Option<String>) -> impl crate::Backend {
+    custom(target, session_key, SYSTEM)
+}
+
+/// Send the supplied system and user messages verbatim. An empty system
+/// message omits that role. Uses the same destination and credential checks.
+pub fn custom<'a>(
+    target: &'a Target,
+    session_key: Option<String>,
+    system: &'a str,
+) -> impl crate::Backend {
     Direct {
+        system,
         target,
         session_key,
     }
 }
 
 struct Direct<'a> {
+    system: &'a str,
     target: &'a Target,
     session_key: Option<String>,
 }
@@ -46,7 +58,10 @@ impl crate::Backend for Direct<'_> {
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled");
         }
-        run(cancel, send(&target, key.as_deref(), prompt, update))
+        run(
+            cancel,
+            send(&target, key.as_deref(), self.system, prompt, update),
+        )
     }
 }
 
@@ -111,15 +126,36 @@ pub(super) async fn json_body(mut response: reqwest::Response) -> Result<Value> 
     serde_json::from_slice(&bytes).map_err(|_| INVALID)
 }
 
-fn payload(m: &Target, prompt: &str) -> Value {
+/// Credential-free request body for diagnostics. For Bedrock this describes
+/// Converse input before SDK serialization (model ID lives in the URL).
+pub fn payload(m: &Target, system: &str, prompt: &str) -> Value {
+    if m.protocol == Protocol::Bedrock {
+        let mut config = json!({});
+        if let Some(n) = m.limit {
+            config["maxTokens"] = json!(n);
+        }
+        if let Some(t) = m.temperature {
+            config["temperature"] = json!(t);
+        }
+        let mut body = json!({"messages":[{"role":"user","content":[{"text":prompt}]}],"inferenceConfig":config});
+        if !system.is_empty() {
+            body["system"] = json!([{"text":system}]);
+        }
+        return body;
+    }
     let mut body = json!({"model":m.model});
     if m.protocol == Protocol::Messages {
-        body["system"] = json!(SYSTEM);
+        if !system.is_empty() {
+            body["system"] = json!(system);
+        }
         body["messages"] = json!([{"role":"user","content":prompt}]);
         body["max_tokens"] = json!(m.limit.unwrap_or(4096));
     } else {
-        body["messages"] =
-            json!([{"role":"system","content":SYSTEM},{"role":"user","content":prompt}]);
+        body["messages"] = if system.is_empty() {
+            json!([{"role":"user","content":prompt}])
+        } else {
+            json!([{"role":"system","content":system},{"role":"user","content":prompt}])
+        };
         if let Some(limit) = m.limit {
             body["max_tokens"] = json!(limit);
         }
@@ -267,12 +303,13 @@ impl Stream {
 async fn send(
     m: &Target,
     key: Option<&str>,
+    system: &str,
     prompt: &str,
     mut update: impl FnMut(&str),
 ) -> Result<String> {
     if m.protocol == Protocol::Bedrock {
         #[cfg(feature = "bedrock")]
-        return super::bedrock::send(m, prompt, update).await;
+        return super::bedrock::send(m, system, prompt, update).await;
         #[cfg(not(feature = "bedrock"))]
         return Err("This build does not include Bedrock support.");
     }
@@ -283,7 +320,7 @@ async fn send(
     };
     let req = client()?
         .post(format!("{}/{route}", m.root))
-        .json(&payload(m, prompt));
+        .json(&payload(m, system, prompt));
     let mut response = checked(authorize(m, key, req)?).await?;
     if !m.stream {
         return answer(m.protocol, &json_body(response).await?);
@@ -368,5 +405,38 @@ mod tests {
         assert!(answer(Protocol::Compatible, &reply).is_err());
         let msg = json!({"stop_reason":"refusal","content":[{"type":"text","text":"partial"}]});
         assert!(answer(Protocol::Messages, &msg).is_err());
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::{Protocol, Target, payload};
+    #[test]
+    fn raw_messages_preserve_whitespace_and_never_include_credentials() {
+        for protocol in [Protocol::Messages, Protocol::Compatible, Protocol::Bedrock] {
+            let target = Target {
+                protocol,
+                credential: Some("private-id".into()),
+                ..Target::default()
+            };
+            let body = payload(&target, "", "  hello\n");
+            assert!(body.get("system").is_none());
+            assert_eq!(body["messages"].as_array().unwrap().len(), 1);
+            let content = &body["messages"][0]["content"];
+            assert_eq!(
+                if protocol == Protocol::Bedrock {
+                    &content[0]["text"]
+                } else {
+                    content
+                },
+                "  hello\n"
+            );
+            assert!(!body.to_string().contains("private-id"));
+            assert!(
+                payload(&target, "custom instruction", "hello")
+                    .to_string()
+                    .contains("custom instruction")
+            );
+        }
     }
 }

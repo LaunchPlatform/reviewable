@@ -947,6 +947,7 @@ pub(super) fn internal_page(
             crate::ui::type_hover::source_page(ui, id, &app.tabs.active().view);
         }
         crate::shell::InternalPage::Cli => cli_install(ui, app, cmds),
+        crate::shell::InternalPage::AgentConsole => crate::ui::context::console::page(ui),
         crate::shell::InternalPage::Ai => crate::ui::context::models::page(ui),
         crate::shell::InternalPage::Settings => settings_page(ui, &app.preferences, cmds),
         crate::shell::InternalPage::PullRequest(n) => {
