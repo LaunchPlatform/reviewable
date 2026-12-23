@@ -2776,10 +2776,10 @@ mod tests {
             out.textures_delta.clear();
             out
         };
-        let position = |out: &egui::FullOutput, label: &str| {
+        let text_rect = |out: &egui::FullOutput, label: &str| {
             out.shapes.iter().find_map(|shape| match &shape.shape {
                 Shape::Text(t) if t.galley.text() == label => {
-                    Some(t.pos + t.galley.rect.center().to_vec2())
+                    Some(t.galley.rect.translate(t.pos.to_vec2()))
                 }
                 _ => None,
             })
@@ -2787,8 +2787,8 @@ mod tests {
         let icon = crate::ui::kit::phosphor_icon("copy").unwrap().0.to_string();
         for name in ["main", long.as_str()] {
             let idle = frame(vec![Event::PointerMoved(egui::Pos2::ZERO)]);
-            assert!(position(&idle, &icon).is_none());
-            let branch = position(&idle, name).unwrap();
+            assert!(text_rect(&idle, &icon).is_none());
+            let branch = text_rect(&idle, name).unwrap();
             if name == long {
                 assert!(idle.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == name && t.galley.elided)));
             }
@@ -2796,20 +2796,21 @@ mod tests {
                 out.shapes
                     .iter()
                     .filter_map(|s| match &s.shape {
-                        Shape::Rect(r) if r.rect.contains(branch) => Some(r.rect),
+                        Shape::Rect(r) if r.rect.contains(branch.center()) => Some(r.rect),
                         _ => None,
                     })
                     .min_by(|a, b| a.area().total_cmp(&b.area()))
                     .expect("branch pill")
             };
-            let hovered = frame(vec![Event::PointerMoved(branch)]);
-            let pos = position(&hovered, &icon).expect("copy inside branch pill");
+            let hovered = frame(vec![Event::PointerMoved(branch.center())]);
+            let copy = text_rect(&hovered, &icon).expect("copy inside branch pill");
             assert_eq!(pill(&idle), pill(&hovered));
-            assert!(pill(&idle).contains(pos));
-            assert!(pos.x > branch.x);
+            assert!(pill(&idle).contains_rect(copy));
+            assert!(copy.left() > branch.right());
+            let pos = copy.center();
             let over_button = frame(vec![Event::PointerMoved(pos)]);
-            assert_eq!(position(&over_button, &icon), Some(pos));
-            assert_eq!(position(&over_button, name), Some(branch));
+            assert_eq!(text_rect(&over_button, &icon), Some(copy));
+            assert_eq!(text_rect(&over_button, name), Some(branch));
             let click = |pressed| Event::PointerButton {
                 pos,
                 button: PointerButton::Primary,
