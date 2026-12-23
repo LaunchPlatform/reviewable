@@ -1554,16 +1554,20 @@ fn overview(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Ev
     }
 }
 
-fn page_content(ui: &mut Ui, width: crate::settings::PullPageWidth, paint: impl FnOnce(&mut Ui)) {
+fn page_column(ui: &mut Ui, width: crate::settings::PullPageWidth, paint: impl FnOnce(&mut Ui)) {
     // Leave about 760 points for discussion alongside the merge controls.
     const MAX_WIDTH: f32 = 1080.;
+    let mut rect = ui.available_rect_before_wrap();
+    if width == crate::settings::PullPageWidth::Limited && rect.width() > MAX_WIDTH {
+        rect = rect.shrink2(egui::vec2((rect.width() - MAX_WIDTH) * 0.5, 0.));
+    }
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), paint);
+}
+
+fn page_content(ui: &mut Ui, width: crate::settings::PullPageWidth, paint: impl FnOnce(&mut Ui)) {
     page_frame(ui).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        let mut rect = ui.available_rect_before_wrap();
-        if width == crate::settings::PullPageWidth::Limited && rect.width() > MAX_WIDTH {
-            rect = rect.shrink2(egui::vec2((rect.width() - MAX_WIDTH) * 0.5, 0.));
-        }
-        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), paint);
+        page_column(ui, width, paint);
     });
 }
 
@@ -2005,13 +2009,17 @@ fn page_errors(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
         .get(&p.number)
         .and_then(|choice| choice.operation_error.as_ref())
     {
-        ui.colored_label(ui.visuals().error_fg_color, format!("{title}. {message}"));
+        page_column(ui, s.page_width, |ui| {
+            ui.colored_label(ui.visuals().error_fg_color, format!("{title}. {message}"));
+        });
     }
     if let Some(Failure::Message(message)) = &s.error {
-        ui.colored_label(ui.visuals().error_fg_color, message);
-        if s.details.is_none() && ui.button("Retry").clicked() {
-            *event = Some(Event::RetryReview);
-        }
+        page_column(ui, s.page_width, |ui| {
+            ui.colored_label(ui.visuals().error_fg_color, message);
+            if s.details.is_none() && ui.button("Retry").clicked() {
+                *event = Some(Event::RetryReview);
+            }
+        });
     }
 }
 
@@ -3183,6 +3191,24 @@ mod tests {
             assert!((wider_right - right - 200.).abs() < 1.);
             let (left, right) = header_edges(&state, 900.);
             assert!(left < 40. && right > 860.);
+        }
+    }
+
+    #[test]
+    fn pull_load_error_and_retry_align_with_the_limited_page() {
+        let mut state = State::sample();
+        state.details = None;
+        state.error = Some(super::Failure::Message("Load failed".into()));
+        let output = shapes_at_width(1800., 0., |ui| {
+            page(ui, &state);
+        });
+        for label in ["Load failed", "Retry"] {
+            assert!(
+                output.iter().any(|shape| matches!(&shape.shape,
+                    egui::Shape::Text(t) if t.galley.text() == label && t.pos.x > 250.
+                )),
+                "{label} should stay in the reading column"
+            );
         }
     }
 
