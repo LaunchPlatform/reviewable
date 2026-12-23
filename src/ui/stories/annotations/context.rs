@@ -421,7 +421,7 @@ impl Preview {
                 self.layout = Pane::Docked;
                 self.reveal_chat = true;
             }
-            Collapsed(self.inline.collapsed).show_body(ui, |ui| {
+            Collapsed(self.inline.collapsed).show_agent_body(ui, |ui| {
                 ui.separator();
                 crate::ui::context::widgets::thinking(ui, THINKING);
                 ui.label(EXPLANATION);

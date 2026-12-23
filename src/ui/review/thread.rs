@@ -110,6 +110,21 @@ struct BodyMotion {
 pub(in crate::ui) struct Collapsed(pub bool);
 
 impl Collapsed {
+    /// Keep the frame and header actions at the code edges while centering the conversation.
+    pub(in crate::ui) fn show_agent_body(self, ui: &mut Ui, body: impl FnOnce(&mut Ui)) -> bool {
+        self.show_body(ui, |ui| {
+            let mut column = ui.available_rect_before_wrap();
+            if crate::ui::appearance::code_metrics(ui.ctx()).ai_annotation_width
+                == crate::settings::AnnotationWidth::Reading
+            {
+                let width = egui::TextStyle::Body.resolve(ui.style()).size * kit::READING_WIDTH_EM;
+                let gutter = ((column.width() - width) * 0.5).max(0.);
+                column = column.shrink2(egui::vec2(gutter, 0.));
+            }
+            ui.scope_builder(egui::UiBuilder::new().max_rect(column), body);
+        })
+    }
+
     /// Clip the whole discussion, including the gap under the header. Report
     /// intermediate measurements to the document without starting a second resize.
     pub(in crate::ui) fn show_body(self, ui: &mut Ui, body: impl FnOnce(&mut Ui)) -> bool {

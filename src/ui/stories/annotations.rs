@@ -646,7 +646,7 @@ impl Example {
             reply = conversation.header(ui, &mut self.view, target, start, |ui| {
                 ui.label(MODELS[0]).on_hover_text("Explanation model");
             });
-            Collapsed(conversation.collapsed).show_body(ui, |ui| {
+            Collapsed(conversation.collapsed).show_agent_body(ui, |ui| {
                 match target.side {
                     Side::Deleted => {
                         ui.label("The old lookup removed the tree, so this return moves it straight to the caller. There’s no tree left in the cache.");
@@ -1137,17 +1137,30 @@ mod tests {
     }
 
     #[test]
-    fn article_uses_the_active_theme_and_full_width() {
+    fn article_keeps_the_full_card_and_respects_the_reading_width() {
         use super::StoryState;
-        for visuals in [egui::Visuals::light(), egui::Visuals::dark()] {
+        use crate::settings::AnnotationWidth::{Full, Reading};
+        for (width, ai_annotation_width, visuals, inset) in [
+            (960., Reading, egui::Visuals::light(), 150.0..165.0),
+            (960., Full, egui::Visuals::dark(), 8.0..16.0),
+            (520., Reading, egui::Visuals::dark(), 8.0..16.0),
+        ] {
             let ctx = egui::Context::default();
             crate::ui::kit::install_fonts(&ctx);
             ctx.set_visuals(visuals.clone());
+            let settings = crate::settings::UserSettings {
+                ai_annotation_width,
+                ..Default::default()
+            };
+            crate::ui::appearance::install_code_metrics(
+                &ctx,
+                crate::ui::appearance::CodeMetrics::from_settings(&settings, &[]),
+            );
             let mut example = Example::new(Format::Article);
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(960., 780.),
+                    egui::vec2(width, 780.),
                 )),
                 ..Default::default()
             };
@@ -1178,9 +1191,14 @@ mod tests {
                 "article must match the widget theme"
             );
             assert!(
-                card.rect.left() < 10. && card.rect.right() > 950.,
+                card.rect.left() < 10. && card.rect.right() > width - 10.,
                 "unexpected article gutters: {:?}",
                 card.rect
+            );
+            let actual = body.x - card.rect.left();
+            assert!(
+                inset.contains(&actual),
+                "unexpected article inset {actual} at {width}"
             );
             out.drop_without_applying_deltas();
         }

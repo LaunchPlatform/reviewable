@@ -389,6 +389,52 @@ fn asking_on_original_lines_replaces_the_editor_without_losing_review_text() {
 }
 
 #[test]
+fn wide_agent_annotations_wrap_markdown_by_default() {
+    use crate::ui::review;
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let state = review::ReviewUi {
+        threads: &mut review::Threads::default(),
+        mapped: None,
+        avatar: &|_| None,
+        comments: &[],
+        draft: &mut None,
+        edit_id: &mut None,
+        draft_scroll: &mut false,
+        draft_focus: &mut false,
+    };
+    let key = super::with(&ctx, |s| {
+        s.document = Some(document());
+        s.whole();
+        let key = s.focus.take().unwrap();
+        let id = s.book.submit(Some(key), question(0));
+        let answer =
+            "The parent module can use this constant without exposing it outside the module. "
+                .repeat(8);
+        let body = render(&answer, &AtomicBool::new(false));
+        s.complete(id, Some((answer, body)));
+        key
+    });
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        ui.set_width(1800.);
+        super::inline(ui, key, &state);
+    });
+    output.textures_delta.clear();
+    let paragraph = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with("The parent module") => Some(t),
+            _ => None,
+        })
+        .expect("rendered annotation");
+    assert!(
+        paragraph.galley.size().x < 800.,
+        "paragraph spans the monitor"
+    );
+}
+
+#[test]
 fn annotation_collapse_tracks_the_card_edge_across_reply_states() {
     use crate::ui::review;
     let ctx = egui::Context::default();

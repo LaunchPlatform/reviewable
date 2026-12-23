@@ -310,7 +310,8 @@ impl Preview {
             .id_salt(("markdown", self.id))
             .show(ui, |ui| {
                 let size = egui::TextStyle::Body.resolve(ui.style()).size.max(16.);
-                let width = (ui.available_width() - 32.).clamp(0., size * 46.);
+                let width =
+                    (ui.available_width() - 32.).clamp(0., size * crate::ui::kit::READING_WIDTH_EM);
                 let gutter = (ui.available_width() - width) * 0.5;
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.;

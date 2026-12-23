@@ -620,7 +620,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
             .show(ui, |ui| {
                 note_header(ui, n, state, &turns, &mut s.jump, &mut s.focus, &mut open);
 
-                thread::Collapsed(n.collapsed).show_body(ui, |ui| {
+                thread::Collapsed(n.collapsed).show_agent_body(ui, |ui| {
                     s.dirty |= n.show_annotation(ui);
                     for (idx, (i, m)) in turns.iter().enumerate() {
                         ui.separator();
