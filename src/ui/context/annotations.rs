@@ -9,6 +9,31 @@ struct Call {
     note: String,
 }
 
+/// Some models repeat their entire labeled answer as a JSON example.
+/// Only unwrap an exact echo, never promote it to an actionable proposal.
+pub(super) fn repeated_answer(text: &str) -> Option<String> {
+    let text = text.trim().strip_prefix("quote:")?.trim_start();
+    let (labels, json) = if let Some(fenced) = text.strip_suffix("```") {
+        let (labels, block) = fenced.rsplit_once("```")?;
+        let (language, json) = block.split_once('\n')?;
+        if !language.trim().is_empty() && !language.trim().eq_ignore_ascii_case("json") {
+            return None;
+        }
+        (labels, json)
+    } else {
+        text.split_at(text.rfind("\n{")?)
+    };
+    let Call { quote, note } = serde_json::from_str(json).ok()?;
+    let rest = labels
+        .strip_prefix(&quote)?
+        .trim_start()
+        .strip_prefix("note:")?;
+    if quote.trim().is_empty() || note.trim().is_empty() || rest.trim() != note {
+        return None;
+    }
+    Some(format!("{quote}\n\n{note}"))
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub(super) struct Proposal {
     pub(super) lines: Range,
@@ -417,6 +442,26 @@ mod tests {
         assert!(parse(text, "new", &SCOPE, 0).is_none());
         assert!(replacement(&format!("{text}\nunfinished"), "old").is_none());
     }
+    #[test]
+    fn only_matching_json_echoes_are_unwrapped() {
+        let labels = "quote: 東京 note: Calls `x()`.";
+        let data = r#"{"note":"Calls `x()`.","quote":"東京"}"#;
+        for suffix in [data.to_owned(), format!("```JSON\r\n{data}\r\n```")] {
+            let text = format!("{labels}\r\n{suffix}");
+            assert_eq!(
+                super::repeated_answer(&text).as_deref(),
+                Some("東京\n\nCalls `x()`.")
+            );
+        }
+        for suffix in [
+            format!("```reviewable\n{data}\n```"),
+            format!("{data}\nMore details."),
+            format!("{data}\n{data}"),
+        ] {
+            assert!(super::repeated_answer(&format!("{labels}\n{suffix}")).is_none());
+        }
+    }
+
     const SCOPE: Range = Range {
         base: true,
         start: 25,
