@@ -9,11 +9,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Cancel and submission compete for the same single-use permission.
-/// Dropping the worker alone could hide a merge already sent to GitHub.
+/// Dropping the worker alone could hide a write already sent to GitHub.
 #[derive(Clone, Default)]
-pub(super) struct MergeGate(Arc<AtomicBool>);
+pub(super) struct SubmissionGate(Arc<AtomicBool>);
 
-impl MergeGate {
+impl SubmissionGate {
     pub(super) fn available(&self) -> bool {
         !self.0.load(Ordering::Relaxed)
     }
@@ -24,7 +24,7 @@ impl MergeGate {
 }
 
 pub(super) struct Revision {
-    pub(super) gate: MergeGate,
+    pub(super) gate: SubmissionGate,
     number: u64,
     base: String,
     head: String,
@@ -36,7 +36,7 @@ pub(super) struct Revision {
 impl Revision {
     pub(super) fn new(p: &Pull, method: MergeMethod, cleanup: Option<Cleanup>) -> Self {
         Self {
-            gate: MergeGate::default(),
+            gate: SubmissionGate::default(),
             number: p.number,
             base: p.base.clone(),
             head: p.head.clone(),
@@ -1247,7 +1247,7 @@ mod tests {
 
     fn revision() -> super::Revision {
         super::Revision {
-            gate: super::MergeGate::default(),
+            gate: super::SubmissionGate::default(),
             number: 7,
             base: "main".into(),
             head: "abc".into(),

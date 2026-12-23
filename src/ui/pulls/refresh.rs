@@ -64,7 +64,7 @@ impl State {
             Ok(Err(error)) => {
                 // Access or repository changes invalidate the entire snapshot.
                 *self = Self {
-                    merges: std::mem::take(&mut self.merges),
+                    operations: std::mem::take(&mut self.operations),
                     error: Some(error),
                     generation: self.generation,
                     repositories: self.repositories.clone(),
@@ -85,6 +85,9 @@ impl State {
             return;
         }
         let same_repo = self.repo.eq_ignore_ascii_case(repo);
+        for choice in self.choices.values_mut() {
+            choice.operation_error = None;
+        }
         self.expanded
             .retain(|n| same_repo && list.iter().any(|p| p.number == *n));
         // The open list cannot refresh a finished PR. Keep its active tab
@@ -152,7 +155,7 @@ impl State {
         // The active tab restores changed or missing PRs through normal navigation.
         self.save_draft();
         *self = Self {
-            merges: std::mem::take(&mut self.merges),
+            operations: std::mem::take(&mut self.operations),
             git_root: std::mem::take(&mut self.git_root),
             viewer: self.viewer.get_mut().for_refresh().into(),
             expanded: std::mem::take(&mut self.expanded),
@@ -201,6 +204,26 @@ mod tests {
             ))
         }
     }
+    #[test]
+    fn reopening_after_a_list_refresh_requests_the_missing_row() {
+        let mut state = State::sample();
+        let ctx = egui::Context::default();
+        state.list[0].number = 249;
+        state.status_changed(&ctx, 248, super::super::PullStatus::Open, vec![]);
+        assert!(state.refresh.worker.is_some());
+        assert_eq!(state.number(), Some(249));
+    }
+
+    #[test]
+    fn successful_list_refresh_clears_old_operation_errors() {
+        let mut state = State::sample();
+        state.choices.entry(248).or_default().operation_error =
+            Some(("Status change failed", "Refresh".into()));
+        let mut list = state.list.clone();
+        state.prepare_list("acme/reviewable", &mut list, &[]);
+        assert!(state.choices[&248].operation_error.is_none());
+    }
+
     #[test]
     fn rotation_discards_old_token_failure() {
         let ctx = egui::Context::default();

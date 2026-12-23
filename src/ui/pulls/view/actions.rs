@@ -80,7 +80,7 @@ fn control(ui: &mut Ui, action: Action, width: f32) -> bool {
 
 pub(super) fn show(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
     let allowed = |action| d.actions(p.status).any(|a| a == action);
-    let available = s.worker.is_none() && !s.writing && s.current_merge().is_none();
+    let available = s.worker.is_none() && !s.writing && s.current_operation().is_none();
     if s.confirm_close == Some(p.number) && allowed(Action::Close) {
         ui.separator();
         ui.strong(format!("Close #{} without merging?", p.number));

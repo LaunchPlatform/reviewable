@@ -52,6 +52,8 @@ Inline comments and replies expand to fit their contents and scroll with the dif
 
 On **Overview**, use the card that shows checks and merge status. Authors and users with write access can choose **Convert to draft** or **Ready for review**. To close without merging, choose **Close PR**, check the number, and confirm. The tab stays open so you can choose **Reopen pull request** if GitHub allows it. These actions require **Pull requests** write access for the GitHub App.
 
+You can keep browsing the PR list or open another PR while a status change runs. As with merging, you can cancel during the initial check. Once submission begins, the PR row shows progress until GitHub replies.
+
 To copy the URL, right-click **View on GitHub** and choose **Copy PR link**.
 
 ### After a PR merges or closes

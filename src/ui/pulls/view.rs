@@ -1489,7 +1489,7 @@ fn title_row(ui: &mut Ui, s: &State, p: &Pull) {
                 ui.ctx().copy_text(pull_url(s, p));
             }
         });
-        if s.current_merge().is_none() && s.progress_visible() {
+        if s.current_operation().is_none() && s.progress_visible() {
             crate::ui::progress::paint_spinner(ui, 14.);
         } else {
             ui.allocate_space(egui::Vec2::splat(14.));
@@ -1795,7 +1795,7 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
             .show(ui.ctx(), |ui| {
                 Frame::popup(ui.style()).show(ui, |ui| {
                     if stale {
-                        ui.add_enabled_ui(!s.writing && s.current_merge().is_none(), |ui| {
+                        ui.add_enabled_ui(!s.writing && s.current_operation().is_none(), |ui| {
                             reload_review(ui, &mut event);
                         });
                     } else if let Some(Failure::Message(message)) = &s.error {
@@ -1826,7 +1826,7 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
         viewer.diff_mode();
         viewer.access = match s.current().map(|p| p.status) {
             None | Some(PullStatus::Unavailable) => ReviewAccess::ReadOnly,
-            _ if s.current_merge().is_some() => ReviewAccess::ReadOnly,
+            _ if s.current_operation().is_some() => ReviewAccess::ReadOnly,
             _ if s.commit.is_some() || stale || s.details.is_none() => ReviewAccess::ReadOnly,
             Some(PullStatus::Merged | PullStatus::Closed) => ReviewAccess::DirectOnly,
             _ if s.sending(super::reviews::Kind::Verdict) => ReviewAccess::Submitting,
@@ -1882,9 +1882,9 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
     event
 }
 
-fn merge_progress(ui: &Ui, page: egui::Rect, gate: &super::github::MergeGate) -> Option<Event> {
+fn operation_progress(ui: &Ui, page: egui::Rect, job: &super::operations::Job) -> Option<Event> {
     let mut event = None;
-    egui::Area::new(ui.make_persistent_id("merge-progress"))
+    egui::Area::new(ui.make_persistent_id("pr-operation-progress"))
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::CENTER_CENTER)
         .fixed_pos(page.center())
@@ -1895,14 +1895,14 @@ fn merge_progress(ui: &Ui, page: egui::Rect, gate: &super::github::MergeGate) ->
                 ui.vertical_centered(|ui| {
                     crate::ui::progress::paint_spinner(ui, 32.);
                     ui.add_space(6.);
-                    if gate.available() {
+                    if job.gate.available() {
                         ui.strong("Checking pull request…");
                         ui.add_space(6.);
                         if ui.button("Cancel").clicked() {
-                            event = Some(Event::CancelMerge);
+                            event = Some(Event::CancelOperation);
                         }
                     } else {
-                        ui.strong("Merging pull request…");
+                        ui.strong(job.progress());
                     }
                 });
             });
@@ -1911,15 +1911,12 @@ fn merge_progress(ui: &Ui, page: egui::Rect, gate: &super::github::MergeGate) ->
 }
 
 fn page_errors(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
-    if let Some(message) = s
+    if let Some((title, message)) = s
         .choices
         .get(&p.number)
-        .and_then(|choice| choice.merge_error.as_ref())
+        .and_then(|choice| choice.operation_error.as_ref())
     {
-        ui.colored_label(
-            ui.visuals().error_fg_color,
-            format!("Merge failed. {message}"),
-        );
+        ui.colored_label(ui.visuals().error_fg_color, format!("{title}. {message}"));
     }
     if let Some(Failure::Message(message)) = &s.error {
         ui.colored_label(ui.visuals().error_fg_color, message);
@@ -1992,7 +1989,7 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
     let mut event = None;
     let page = ui.available_rect_before_wrap().intersect(ui.clip_rect());
     ui.add_enabled_ui(
-        s.current_merge().is_none() && (!s.writing || !s.writes.is_empty()),
+        s.current_operation().is_none() && (!s.writing || !s.writes.is_empty()),
         |ui| {
             page_errors(ui, s, p, &mut event);
             ScrollArea::vertical()
@@ -2022,10 +2019,10 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
                 });
         },
     );
-    if let Some(job) = s.current_merge()
+    if let Some(job) = s.current_operation()
         && job.visible()
     {
-        return merge_progress(ui, page, &job.gate);
+        return operation_progress(ui, page, job);
     }
     event
 }
@@ -2747,7 +2744,7 @@ mod tests {
         for action in [
             super::Event::Confirm,
             super::Event::Merge,
-            super::Event::CancelMerge,
+            super::Event::CancelOperation,
         ] {
             state.handle(action, &ctx, std::path::Path::new("."));
             assert_eq!(frame(&state, 0.), scrolled);
@@ -2805,8 +2802,8 @@ mod tests {
             click(true),
             click(false),
         ]);
-        assert_eq!(clicked.2, Some(super::Event::CancelMerge));
-        assert!(state.current_merge().unwrap().gate.claim());
+        assert_eq!(clicked.2, Some(super::Event::CancelOperation));
+        assert!(state.current_operation().unwrap().gate.claim());
         let submitted = frame(vec![]);
         assert!(submitted.0.is_none() && submitted.1.is_some());
     }

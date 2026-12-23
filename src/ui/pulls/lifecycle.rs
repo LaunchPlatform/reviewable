@@ -1,5 +1,5 @@
 //! GitHub pull request state transitions.
-use super::{Details, Failure, Pull, PullStatus, Request, Response, State};
+use super::{Details, Failure, Pull, PullStatus, Response, State};
 use crate::github::{Operation, Repositories};
 use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
@@ -70,8 +70,9 @@ impl Details {
 }
 
 pub(super) struct Change {
-    action: Action,
-    number: u64,
+    pub(super) action: Action,
+    pub(super) number: u64,
+    pub(super) gate: super::github::SubmissionGate,
     id: String,
     head: String,
     base: String,
@@ -90,12 +91,13 @@ fn status(pr: &Value) -> Option<PullStatus> {
 impl State {
     pub(super) fn change_status(&mut self, ctx: &egui::Context, action: Action) {
         if self.worker.is_none()
+            && self.current_operation().is_none()
             && let (Some(p), Some(d)) = (self.current(), &self.details)
             && (action != Action::Close || self.confirm_close == Some(p.number))
             && let Some(change) = Change::new(p, d, action)
         {
-            self.confirm = false;
-            self.start(ctx, Request::ChangeStatus(self.repo.clone(), change));
+            self.cancel_confirmation();
+            self.start_status(ctx, change);
         }
     }
 
@@ -108,14 +110,34 @@ impl State {
     ) {
         // Trust can be revoked while a write is in flight, clearing selection.
         let Some(i) = self.list.iter().position(|pull| pull.number == number) else {
+            // A list fetched during reopen can omit the still-closed PR.
+            if status.is_open() {
+                self.refresh_list(ctx, &self.git_root.clone());
+            }
             return;
         };
         self.set_status(ctx, i, status);
-        if self.selected == Some(i) {
-            if let Some(d) = &mut self.details {
-                d.actions = actions;
+        let details = if self.selected == Some(i) {
+            self.details.as_mut()
+        } else {
+            self.cache
+                .iter_mut()
+                .find(|(n, _)| *n == number)
+                .map(|(_, d)| d)
+        };
+        if let Some(d) = details {
+            d.actions = actions;
+        }
+        if self.selected == Some(i) && self.commit.is_none() && self.pending_review.is_none() {
+            // Navigation can supersede this read as soon as the write is confirmed.
+            self.start(ctx, self.details_request(i));
+            if self.details.is_some() {
+                if self.worker.is_some() {
+                    self.review_stage = super::reviews::Stage::Refreshing;
+                } else {
+                    self.mark_review_stale();
+                }
             }
-            self.refresh_after_review(ctx);
         }
     }
 }
@@ -127,6 +149,7 @@ impl Change {
             .any(|a| a == action)
             .then(|| Self {
                 action,
+                gate: super::github::SubmissionGate::default(),
                 number: p.number,
                 id: details.review.pull_id.clone(),
                 head: p.head.clone(),
@@ -167,6 +190,9 @@ impl Change {
             }}
         }}");
         let vars = json!({"id": self.id});
+        if !self.gate.claim() {
+            return Err(Failure::Message("Status change cancelled.".into()));
+        }
         let reply = api.request(repo, Operation::GraphInput(&mutation, &vars), cancel)?;
         let updated = &reply.data["data"]["result"]["item"];
         let Some(next) = status(updated).filter(|next| {
@@ -238,6 +264,7 @@ mod tests {
 
     fn change(status: PullStatus, action: Action) -> Change {
         Change {
+            gate: super::super::github::SubmissionGate::default(),
             number: 248,
             id: "PR_248".into(),
             head: "abc".into(),
@@ -245,6 +272,96 @@ mod tests {
             status,
             action,
         }
+    }
+
+    #[test]
+    fn status_actions_leave_list_navigation_available() {
+        use crate::ui::pulls::Event;
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(".");
+        for (before, action, after) in [
+            (PullStatus::Draft, Action::Ready, PullStatus::Open),
+            (PullStatus::Open, Action::Draft, PullStatus::Draft),
+            (PullStatus::Open, Action::Close, PullStatus::Closed),
+            (PullStatus::Closed, Action::Reopen, PullStatus::Open),
+        ] {
+            let mut state = State::sample();
+            state.repo = "org/main".into();
+            state.list[0].head = "abc".into();
+            state.list[0].status = before;
+            let mut other = state.list[0].clone();
+            other.number = 249;
+            other.status = PullStatus::Open;
+            other.trusted = false;
+            state.list.push(other);
+            let mut current = open();
+            current["state"] = json!(if before.is_open() { "OPEN" } else { "CLOSED" });
+            current["isDraft"] = json!(before == PullStatus::Draft);
+            current["viewerCanReopen"] = json!(true);
+            let mut result = open();
+            result["state"] = json!(if after.is_open() { "OPEN" } else { "CLOSED" });
+            result["isDraft"] = json!(after == PullStatus::Draft);
+            state.repositories = Some(std::sync::Arc::new(Repositories::fixture(GitHub {
+                current,
+                mutation: action.mutation(),
+                result,
+            })));
+            if action == Action::Close {
+                state.handle(Event::ConfirmClose, &ctx, root);
+            }
+            state.handle(Event::ChangeStatus(action), &ctx, root);
+            for event in [
+                Event::Refresh,
+                Event::OpenTab(1),
+                Event::OpenReview(1, false),
+                Event::Expand(249),
+            ] {
+                assert!(!state.write_blocks(&event), "{action:?}");
+            }
+            state.handle(Event::Open(1), &ctx, root);
+            assert_eq!(state.number(), Some(249));
+            for _ in 0..200 {
+                state.poll(&ctx, &[]);
+                if state.list[0].status == after {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(state.list[0].status == after);
+            assert_eq!(state.number(), Some(249));
+            assert!(state.pending_review.is_some());
+        }
+    }
+
+    #[test]
+    fn returning_without_cached_details_surfaces_initial_load_failure() {
+        let mut state = State::sample();
+        let ctx = egui::Context::default();
+        state.details = None;
+        state.status_changed(&ctx, 248, PullStatus::Open, vec![]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        state.worker = Some(super::super::Worker::fixture(std::sync::Arc::default(), rx));
+        tx.send(Err(Failure::Message("Retry this load".into())))
+            .ok()
+            .unwrap();
+        state.poll(&ctx, &[]);
+        assert!(matches!(state.error, Some(Failure::Message(_))));
+    }
+
+    #[test]
+    fn cancelled_status_check_cannot_submit() {
+        let api = Repositories::fixture(GitHub {
+            current: open(),
+            mutation: "",
+            result: Value::Null,
+        });
+        let request = change(PullStatus::Open, Action::Draft);
+        assert!(request.gate.claim());
+        assert!(
+            request
+                .send(&api, "org/main", &AtomicBool::default())
+                .is_err()
+        );
     }
 
     #[test]
@@ -267,11 +384,12 @@ mod tests {
         assert!(!state.writing());
         state.handle(Event::ConfirmClose, &ctx, root);
         state.handle(Event::ChangeStatus(Action::Close), &ctx, root);
-        assert!(state.writing());
-        assert!(state.write_blocks(&Event::ChangeStatus(Action::Close)));
+        assert!(state.current_operation().is_some());
+        assert!(state.blocked(&Event::ChangeStatus(Action::Close)));
         for _ in 0..200 {
-            state.poll_review(&ctx, &[]);
-            if !state.writing() {
+            state.poll(&ctx, &[]);
+            assert!(!state.write_blocks(&Event::Open(0)));
+            if state.current_operation().is_none() && state.worker.is_none() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));

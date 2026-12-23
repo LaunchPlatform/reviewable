@@ -52,11 +52,12 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Markdown and external images",
             make: || Box::new(Fixture(State::markdown_sample(), Layout::Page)),
         },
-        Story {
-            group: "Pull requests",
-            name: "Checking before merge",
-            make: || Box::new(Fixture(State::merging_sample(), Layout::Page)),
-        },
+        pull_story("Checking before merge", || {
+            Box::new(Fixture(State::merging_sample(), Layout::Page))
+        }),
+        pull_story("Background PR actions", || {
+            Box::new(Fixture(State::status_workspace(), Layout::Workspace))
+        }),
         pull_story("Squash with branch cleanup", cleanup_fixture),
         Story {
             group: "Pull requests",
@@ -197,6 +198,7 @@ impl StoryState for Fixture {
             git.ui(ui);
             return;
         }
+        self.0.tick_status_preview(ui.ctx());
         self.0.poll_viewer(ui.ctx());
         let mut event = None;
         if matches!(self.1, Layout::Connection) {

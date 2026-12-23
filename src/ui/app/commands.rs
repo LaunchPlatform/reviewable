@@ -241,9 +241,9 @@ impl crate::ui::ReviewApp {
             return;
         }
         // The active tab may still be waiting to restore a different view of this PR.
-        // Cancellation must not replace its snapshot with the merging overview.
-        if event == Event::CancelMerge {
-            self.pulls.cancel_merge();
+        // Cancellation must not replace its snapshot with the PR overview.
+        if event == Event::CancelOperation {
+            self.pulls.cancel_operation();
             return;
         }
         if self.pulls.write_blocks(&event) {

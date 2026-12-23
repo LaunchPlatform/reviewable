@@ -321,21 +321,24 @@ fn number_width(ui: &Ui, s: &State) -> f32 {
     })
 }
 
-fn merge_status(line: &mut Ui, s: &State, p: &Pull, face: &FontId, color: Color32) -> bool {
-    if s.merging(p.number)
-        .is_some_and(super::super::merge::Job::visible)
-    {
+fn operation_status(line: &mut Ui, s: &State, p: &Pull, face: &FontId, color: Color32) -> bool {
+    if let Some(job) = s.operation(p.number).filter(|job| job.visible()) {
         crate::ui::progress::paint_spinner(line, 14. * face.size / 12.);
-        metadata_label(line, &format!("#{} Merging…", p.number), face, color);
+        metadata_label(
+            line,
+            &format!("#{} {}", p.number, job.row_progress()),
+            face,
+            color,
+        );
         return true;
     }
-    if let Some(message) = s
+    if let Some((title, message)) = s
         .choices
         .get(&p.number)
-        .and_then(|choice| choice.merge_error.as_ref())
+        .and_then(|choice| choice.operation_error.as_ref())
     {
         let error = line.visuals().error_fg_color;
-        metadata_label(line, &format!("#{} Merge failed", p.number), face, error);
+        metadata_label(line, &format!("#{} {title}", p.number), face, error);
         line.response().on_hover_text(message);
         return true;
     }
@@ -382,7 +385,7 @@ fn metadata(
     if p.status == PullStatus::Draft {
         color = muted(ui);
     }
-    if merge_status(&mut line, s, p, &face, color) {
+    if operation_status(&mut line, s, p, &face, color) {
         return toggle;
     }
     let (r, resp) = line.allocate_exact_size(vec2(14., 14.) * unit, Sense::hover());
@@ -1012,7 +1015,7 @@ mod tests {
         let mut state = State::list_sample();
         state.mock_merge(160);
         let (tx, rx) = std::sync::mpsc::channel();
-        state.merges[0].worker = Some(crate::ui::worker::Worker::fixture(
+        state.operations[0].worker = Some(crate::ui::worker::Worker::fixture(
             std::sync::Arc::default(),
             rx,
         ));

@@ -1,20 +1,42 @@
-//! Merge jobs outlive the view that started them. Only their own PR receives results.
+//! Merge and status jobs outlive the view that started them. Only their own PR receives results.
+use super::lifecycle::Action;
 use super::{Failure, PullStatus, Request, Response, State, Worker, github};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 pub(super) struct Job {
+    status_action: Option<Action>,
     number: u64,
     pub(super) repo: String,
     root: PathBuf,
     pub(super) catalog_stale: bool,
     source: Option<github::Branch>,
-    pub(super) gate: github::MergeGate,
+    pub(super) gate: github::SubmissionGate,
     started: Instant,
     pub(super) worker: Option<Worker<Result<Response, Failure>>>,
 }
 
 impl Job {
+    pub(super) fn progress(&self) -> &'static str {
+        match self.status_action {
+            None => "Merging pull request…",
+            Some(Action::Draft) => "Converting to draft…",
+            Some(Action::Ready) => "Marking ready for review…",
+            Some(Action::Close) => "Closing pull request…",
+            Some(Action::Reopen) => "Reopening pull request…",
+        }
+    }
+
+    pub(super) fn row_progress(&self) -> &'static str {
+        match self.status_action {
+            None => "Merging…",
+            Some(Action::Draft) => "Converting…",
+            Some(Action::Ready) => "Marking ready…",
+            Some(Action::Close) => "Closing…",
+            Some(Action::Reopen) => "Reopening…",
+        }
+    }
+
     pub(super) fn visible(&self) -> bool {
         self.started.elapsed() >= crate::ui::app::PROGRESS_SHOW_DELAY
     }
@@ -22,28 +44,28 @@ impl Job {
 
 impl State {
     pub(in crate::ui) fn reset_project(&mut self) {
-        for job in &mut self.merges {
+        for job in &mut self.operations {
             job.catalog_stale = true;
         }
         *self = Self {
-            merges: std::mem::take(&mut self.merges),
+            operations: std::mem::take(&mut self.operations),
             repositories: self.repositories.clone(),
             ..Self::default()
         };
     }
 
-    pub(super) fn merging(&self, n: u64) -> Option<&Job> {
-        self.merges
+    pub(super) fn operation(&self, n: u64) -> Option<&Job> {
+        self.operations
             .iter()
             .find(|job| job.number == n && job.repo.eq_ignore_ascii_case(&self.repo))
     }
 
-    pub(super) fn current_merge(&self) -> Option<&Job> {
-        self.merging(self.number()?)
+    pub(super) fn current_operation(&self) -> Option<&Job> {
+        self.operation(self.number()?)
     }
 
     pub(super) fn merge(&mut self, ctx: &egui::Context, root: &Path) {
-        if !std::mem::take(&mut self.confirm) || self.current_merge().is_some() {
+        if !std::mem::take(&mut self.confirm) || self.current_operation().is_some() {
             return;
         }
         let Some(p) = self.current().filter(|p| p.status == PullStatus::Open) else {
@@ -61,7 +83,8 @@ impl State {
             .filter(|_| self.auto_delete(p, d))
             .map(|branch| self.cleanup(branch.clone(), root));
         let revision = github::Revision::new(p, method, cleanup);
-        let mut job = Job {
+        let job = Job {
+            status_action: None,
             number: p.number,
             repo: self.repo.clone(),
             root: root.to_owned(),
@@ -72,45 +95,68 @@ impl State {
             worker: None,
         };
         let request = Request::Merge(self.repo.clone(), revision);
+        self.start_operation(ctx, job, request);
+    }
+
+    pub(super) fn start_status(&mut self, ctx: &egui::Context, change: super::lifecycle::Change) {
+        let job = Job {
+            status_action: Some(change.action),
+            number: change.number,
+            repo: self.repo.clone(),
+            root: self.git_root.clone(),
+            catalog_stale: false,
+            source: None,
+            gate: change.gate.clone(),
+            started: Instant::now(),
+            worker: None,
+        };
+        self.start_operation(ctx, job, Request::ChangeStatus(self.repo.clone(), change));
+    }
+
+    fn start_operation(&mut self, ctx: &egui::Context, mut job: Job, request: Request) {
         let api = self.repositories.clone();
         self.error = None;
-        self.choices.entry(job.number).or_default().merge_error = None;
-        match Worker::start("merge-pull", ctx.clone(), move |cancel| {
+        self.choices.entry(job.number).or_default().operation_error = None;
+        match Worker::start("update-pull", ctx.clone(), move |cancel| {
             github::execute(api.as_ref(), request, cancel)
         }) {
             Ok(worker) => {
                 self.refresh = super::ListRefresh::default();
                 job.worker = Some(worker);
-                self.merges.push(job);
+                self.operations.push(job);
                 ctx.request_repaint_after(crate::ui::app::PROGRESS_SHOW_DELAY);
             }
             Err(err) => self.error = Some(Failure::Message(err.to_string())),
         }
     }
 
-    pub(in crate::ui) fn cancel_merge(&mut self) {
+    pub(in crate::ui) fn cancel_operation(&mut self) {
         let Some(n) = self.number() else { return };
-        self.merges.retain(|job| {
+        self.operations.retain(|job| {
             job.number != n || !job.repo.eq_ignore_ascii_case(&self.repo) || !job.gate.claim()
         });
     }
 
-    pub(super) fn poll_merges(&mut self, ctx: &egui::Context) {
+    pub(super) fn poll_operations(&mut self, ctx: &egui::Context) {
         if let Some(Ok(Some(catalog))) = Worker::poll(&mut self.catalog_reload) {
             self.refreshed_branches = Some(catalog);
         }
-        for i in (0..self.merges.len()).rev() {
+        for i in (0..self.operations.len()).rev() {
             // Leave replies queued while a different project is active or the
             // original list is still loading. PR numbers are only unique per repo.
-            if !self.repo.eq_ignore_ascii_case(&self.merges[i].repo) {
+            if !self.repo.eq_ignore_ascii_case(&self.operations[i].repo) {
                 continue;
             }
-            let Some(reply) = Worker::poll(&mut self.merges[i].worker) else {
+            let Some(reply) = Worker::poll(&mut self.operations[i].worker) else {
                 continue;
             };
-            let job = self.merges.swap_remove(i);
+            let job = self.operations.swap_remove(i);
             let n = job.number;
             match reply {
+                Ok(Ok(Response::StatusChanged(number, status, actions))) if number == n => {
+                    self.refresh = super::ListRefresh::default();
+                    self.status_changed(ctx, n, status, actions);
+                }
                 Ok(Ok(Response::Merged(report))) => {
                     // A refresh started before completion can still contain this open PR.
                     self.refresh = super::ListRefresh::default();
@@ -149,9 +195,15 @@ impl State {
                         Ok(Err(Failure::Access(_) | Failure::NoRemote)) => {
                             "Check GitHub repository access.".into()
                         }
-                        _ => "GitHub worker stopped. Refresh to check the merge status.".into(),
+                        _ => "GitHub worker stopped. Refresh to check the pull request status."
+                            .into(),
                     };
-                    self.choices.entry(n).or_default().merge_error = Some(message);
+                    let title = if job.status_action.is_some() {
+                        "Status change failed"
+                    } else {
+                        "Merge failed"
+                    };
+                    self.choices.entry(n).or_default().operation_error = Some((title, message));
                 }
             }
         }
@@ -161,18 +213,63 @@ impl State {
 #[cfg(any(test, feature = "storybook"))]
 impl State {
     pub(super) fn mock_merge(&mut self, number: u64) {
-        self.merges.push(Job {
+        self.operations.push(Job {
+            status_action: None,
             number,
             repo: self.repo.clone(),
             root: self.git_root.clone(),
             catalog_stale: false,
             source: self.details.as_ref().and_then(|d| d.source.clone()),
-            gate: github::MergeGate::default(),
+            gate: github::SubmissionGate::default(),
             started: Instant::now()
                 .checked_sub(crate::ui::app::PROGRESS_SHOW_DELAY)
                 .unwrap_or_else(Instant::now),
             worker: None,
         });
+    }
+}
+
+#[cfg(feature = "storybook")]
+impl State {
+    pub(super) fn preview_status(&mut self, ctx: &egui::Context, action: Action) {
+        let Some(n) = self.number() else { return };
+        self.cancel_confirmation();
+        self.mock_merge(n);
+        if let Some(job) = self.operations.last_mut() {
+            job.status_action = Some(action);
+            job.started = Instant::now();
+        }
+        ctx.request_repaint_after(crate::ui::app::PROGRESS_SHOW_DELAY);
+    }
+
+    pub(in crate::ui) fn tick_status_preview(&mut self, ctx: &egui::Context) {
+        for index in (0..self.operations.len()).rev() {
+            let job = &self.operations[index];
+            let Some(action) = job.status_action else {
+                continue;
+            };
+            let elapsed = job.started.elapsed().as_millis();
+            if elapsed >= 1100 && job.gate.available() {
+                job.gate.claim();
+            }
+            if elapsed < 2500 {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                continue;
+            }
+            let job = self.operations.swap_remove(index);
+            if let Some(i) = self.list.iter().position(|p| p.number == job.number) {
+                let status = match action {
+                    Action::Close => {
+                        self.preview_closed_status = self.list[i].status;
+                        PullStatus::Closed
+                    }
+                    Action::Reopen => self.preview_closed_status,
+                    Action::Ready => PullStatus::Open,
+                    Action::Draft => PullStatus::Draft,
+                };
+                self.set_status(ctx, i, status);
+            }
+        }
     }
 }
 
@@ -185,7 +282,7 @@ mod tests {
     fn pending() -> (State, mpsc::Sender<Result<Response, Failure>>) {
         let mut state = State::merging_sample();
         let (tx, rx) = mpsc::channel();
-        state.merges[0].worker = Some(Worker::fixture(std::sync::Arc::default(), rx));
+        state.operations[0].worker = Some(Worker::fixture(std::sync::Arc::default(), rx));
         (state, tx)
     }
 
@@ -249,7 +346,10 @@ mod tests {
         state.poll(&ctx, &[]);
         assert!(state.has_pulls() && state.error.is_none() && !state.visible());
         assert_eq!(
-            state.choices[&248].merge_error.as_deref(),
+            state.choices[&248]
+                .operation_error
+                .as_ref()
+                .map(|(_, m)| m.as_str()),
             Some("Checks failed")
         );
     }
