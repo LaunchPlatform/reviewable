@@ -37,6 +37,14 @@ The badge beside the PR state summarizes submitted reviews. Hover over a dot bes
 
 The PR list shows your pending comment count. Select it to open **Review**. Choose **Comment**, **Approve**, or **Request changes**, add a summary if required, then choose **Submit review** to publish. If GitHub declines a submission, the text stays available to edit and retry.
 
+### Mark changes as good
+
+In a local or pull request diff, use the checkbox beside **Prev hunk** to mark the current hunk as good or clear its mark. **Space** marks it and jumps to the next unmarked hunk, skipping completed files and wrapping once to catch earlier gaps. In Zen, use Space at the hunk level. When all hunks are marked, the last one stays selected.
+
+The changed-file list shows how many hunks you’ve marked in each file and a checkmark when you’ve marked them all. Marks are private to this machine and shared across tabs for the same repository, PR (if any), and pair of revisions. Reopening that comparison restores them. A different base or head starts fresh. Marks never submit a GitHub review or resolve comments.
+
+### Zen navigation
+
 In Zen, press **C** on a hunk for **Review comment** or **A** for **Ask AI**. Both select all changed lines on the active side and focus the editor when available. After submitting or dismissing the editor, press **J** or **K** to move directly to the next or previous hunk. Review comments still require a writable PR diff. For an addition or deletion, Zen switches to the side with the change if needed.
 
 Press **L** on a hunk to enter lines. The rounded hunk outline becomes a horizontal band with a solid leading edge. Press **V** and extend a line selection with **J/K**. **L** on a visual line selection opens its actions.

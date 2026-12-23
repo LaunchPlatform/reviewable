@@ -396,6 +396,7 @@ impl Fixture {
                     self.active_file = idx;
                 }
                 match landing {
+                    FileLanding::Hunk(index) => self.active_hunk = index,
                     FileLanding::FirstHunk => self.active_hunk = 0,
                     FileLanding::LastHunk => self.active_hunk = 2,
                     FileLanding::Keep => {}

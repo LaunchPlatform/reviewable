@@ -194,6 +194,8 @@ pub(super) enum Event {
     Predict(usize),
     File(usize),
     FileTab(usize),
+    ToggleGood,
+    JumpHunk(usize, usize),
     Step(NavKey),
     Hunk {
         from: Option<usize>,
@@ -435,6 +437,37 @@ impl State {
     fn current(&self) -> Option<&Pull> {
         self.list.get(self.selected?)
     }
+    pub(super) fn mark_diff(&self, root: &std::path::Path) -> Option<super::marks::Diff<'_>> {
+        let changes = self.changes()?;
+        let key = super::marks::Comparison {
+            root: root.into(),
+            pull: Some(self.number()?),
+            base: changes.revisions.base.clone(),
+            head: changes.revisions.head.clone(),
+        };
+        let loaded = match self.review_document() {
+            Some(Center::Diff { cache, .. })
+                if self.browser.target.is_none()
+                    && self.preview.changes.is_none()
+                    && !self.unavailable() =>
+            {
+                cache.hunk_marks.len()
+            }
+            _ => 0,
+        };
+        let current = self
+            .hunk
+            .and_then(|i| changes.hunks.get(i))
+            .copied()
+            .filter(|&(file, h)| Some(file) == self.file && h < loaded);
+        Some(super::marks::Diff {
+            key,
+            changes: &changes.files,
+            current,
+            loaded,
+        })
+    }
+
     fn changes(&self) -> Option<&Changes> {
         if self.pending_review.is_some() {
             return None;
@@ -1285,6 +1318,8 @@ impl State {
             | Event::DeleteInline(_)
             | Event::ToggleThread(_)
             | Event::File(_)
+            | Event::ToggleGood
+            | Event::JumpHunk(..)
             | Event::Step(_)
             | Event::Predict(_)
             | Event::Hunk { .. }
@@ -1583,6 +1618,21 @@ impl State {
             Event::Anchor => self.anchor = self.anchor.is_none().then_some(self.cursor),
             Event::Predict(i) => self.predict_file(i, ctx),
             Event::File(i) | Event::FileTab(i) => self.select_file(i),
+            Event::ToggleGood => {} // Handled by the sidebar host.
+            Event::JumpHunk(file, local) => {
+                if let Some(i) = self
+                    .changes()
+                    .and_then(|c| c.hunks.binary_search(&(file, local)).ok())
+                {
+                    if self.file != Some(file) {
+                        self.select_file(file);
+                        self.visit.requested_hunk = Some(local);
+                    }
+                    self.hunk = Some(i);
+                    self.viewer.get_mut().reset_navigation();
+                    self.viewer.get_mut().reveal = true;
+                }
+            }
             Event::Step(key) => self.step(key),
             Event::Hunk { from, to } => {
                 // A key queued before this paint may already have changed files.
@@ -2805,6 +2855,30 @@ mod tests {
         .textures_delta
         .clear();
         assert!(app.context_handle_x.is_some());
+    }
+
+    #[test]
+    fn mark_good_crosses_pr_files_and_skips_the_first_marked_hunk() {
+        use crate::ui::{Cmd, ReviewApp, fixtures, marks::Action};
+        let mut app = ReviewApp::new(None);
+        let _ = app.repaint_ctx.set(egui::Context::default());
+        app.session = Some(fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "local",
+        ));
+        app.pulls = State::sample();
+        app.pulls.generation = 1;
+        app.apply(Cmd::PullRequest(Event::File(1)));
+        app.apply(Cmd::MarkGood(Action::Toggle));
+        app.apply(Cmd::PullRequest(Event::File(0)));
+        app.apply(Cmd::MarkGood(Action::Advance));
+        assert_eq!(app.pulls.hunk, Some(1));
+        app.apply(Cmd::MarkGood(Action::Advance));
+        assert_eq!((app.pulls.file, app.pulls.hunk), (Some(1), Some(3)));
+        app.apply(Cmd::MarkGood(Action::Advance));
+        assert_eq!((app.pulls.file, app.pulls.hunk), (Some(1), Some(3)));
     }
 
     #[test]

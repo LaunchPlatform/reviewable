@@ -246,6 +246,7 @@ pub(in crate::ui) enum NavHover {
 /// Where to land after opening a changed file via keyboard navigation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum FileLanding {
+    Hunk(usize),
     Keep,
     FirstHunk,
     LastHunk,

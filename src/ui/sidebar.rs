@@ -50,6 +50,7 @@ impl SideTab {
 }
 
 pub(in crate::ui) struct SidebarProps<'a> {
+    pub marks: super::marks::View<'a>,
     pub review: bool,
     pub pulls: &'a super::pulls::State,
     pub tab: SideTab,
@@ -83,6 +84,7 @@ pub(in crate::ui) struct SidebarRepo<'a> {
 /// `command` is Ctrl or Cmd held on the click. The host decides what it means.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) enum SidebarEvent {
+    ToggleGood,
     StepHunk(super::nav::NavKey),
     PullRequest(super::pulls::Event),
     Tab(SideTab),
@@ -136,7 +138,8 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Sideba
     }
     match tab {
         SideTab::Git if props.review => {
-            event = super::pulls::review_git(ui, pulls, props.git_split_ratio).or(event);
+            event =
+                super::pulls::review_git(ui, pulls, props.git_split_ratio, props.marks).or(event);
         }
         SideTab::Files if props.review => {
             if let Some(tree) = pulls.reviewed_tree() {
@@ -150,14 +153,27 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Sideba
         SideTab::Pulls => {
             if props.repo.is_none() {
                 ui.label("Open a repository to view pull requests.");
-            } else if let Some(action) =
-                super::pulls::column(ui, props.pulls, props.git_split_ratio)
-            {
+            } else if let Some(action) = super::pulls::column(
+                ui,
+                props.pulls,
+                props.git_split_ratio,
+                if props.review {
+                    props.marks
+                } else {
+                    super::marks::View::default()
+                },
+            ) {
                 event = Some(action);
             }
         }
         SideTab::Git => {
-            show_git(ui, props.repo.as_ref(), props.git_split_ratio, &mut event);
+            show_git(
+                ui,
+                props.repo.as_ref(),
+                props.git_split_ratio,
+                props.marks,
+                &mut event,
+            );
         }
         SideTab::Files => {
             egui::ScrollArea::both()
@@ -262,6 +278,7 @@ fn show_git(
     ui: &mut egui::Ui,
     repo: Option<&SidebarRepo<'_>>,
     split_ratio: f32,
+    marks: super::marks::View<'_>,
     event: &mut Option<SidebarEvent>,
 ) {
     let Some(repo) = repo else {
@@ -269,6 +286,7 @@ fn show_git(
         return;
     };
     let commits_props = CommitsProps {
+        marks,
         branches: repo.branches,
         remote_tips: repo.remote_tips,
         current_branch: repo.review,
@@ -287,6 +305,7 @@ fn show_git(
     if let Some(commits_event) = super::commits::show(ui, &commits_props) {
         *event = Some(match commits_event {
             CommitsEvent::SelectBranch(branch) => SidebarEvent::SelectBranch(branch),
+            CommitsEvent::ToggleGood => SidebarEvent::ToggleGood,
             CommitsEvent::StepHunk(key) => SidebarEvent::StepHunk(key),
             CommitsEvent::Refresh => SidebarEvent::Refresh,
             CommitsEvent::Pull => SidebarEvent::Pull,
@@ -304,6 +323,7 @@ fn show_git(
 pub(in crate::ui) fn show_change_rows(
     ui: &mut egui::Ui,
     id_prefix: &'static str,
+    marks: Option<&super::marks::Files>,
     changes: &[ChangedFile],
     selected: Option<&str>,
     comment_counts: Option<&std::collections::HashMap<String, usize>>,
@@ -336,7 +356,29 @@ pub(in crate::ui) fn show_change_rows(
             .and_then(|counts| counts.get(&file.path))
             .copied()
             .unwrap_or_default();
-        let (job, shortened) = change_job(ui, file, text_budget, state, &metrics, count);
+        let good = marks.map_or(0, |m| m.count(&file.path));
+        let (job, shortened) = if good == 0 {
+            change_job(ui, file, text_budget, state, &metrics, count)
+        } else {
+            let badge = if good == file.hunk_count {
+                "✓".into()
+            } else {
+                format!("{good}/{}", file.hunk_count)
+            };
+            let format = egui::TextFormat::simple(
+                metrics.text_font.clone(),
+                ui.visuals().strong_text_color(),
+            );
+            let width = ui
+                .painter()
+                .layout_no_wrap(badge.clone(), format.font_id.clone(), format.color)
+                .size()
+                .x;
+            let (mut job, shortened) =
+                change_job(ui, file, text_budget - width - 9., state, &metrics, count);
+            job.append(&badge, 9., format);
+            (job, shortened)
+        };
         let mut response = show_change_row(
             ui,
             (id_prefix, index, file.path.as_str()),
@@ -1445,6 +1487,7 @@ mod tests {
         let branches = vec!["feature/narrow".to_owned(), "master".to_owned()];
         let selection = super::CommitSelection::None;
         let props = super::SidebarProps {
+            marks: Default::default(),
             review: false,
             pulls: &crate::ui::pulls::State::default(),
             tab: super::SideTab::Git,
@@ -1556,6 +1599,7 @@ mod tests {
         .collect();
 
         let props = super::SidebarProps {
+            marks: Default::default(),
             review: false,
             pulls: &crate::ui::pulls::State::default(),
             tab: super::SideTab::Git,

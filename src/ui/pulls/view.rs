@@ -299,7 +299,7 @@ fn predict_row(ui: &Ui, s: &State, hovered: Option<usize>) -> Option<Event> {
     (s.predicted != Some(row)).then_some(Event::Predict(row))
 }
 
-fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
+fn changed(ui: &mut Ui, s: &State, marks: crate::ui::marks::View<'_>) -> Option<Event> {
     if s.loading_changes() {
         return loading_changes(ui, s);
     }
@@ -356,8 +356,10 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
         previous: s.hunk.unwrap_or(before) > 0,
         next: current < c.hunks.len(),
     };
-    if let Some(key) = commits::hunk_buttons(ui, count) {
-        action = Some(Event::Step(key));
+    match commits::hunk_buttons(ui, count, marks.current) {
+        Some(commits::HunkEvent::Step(key)) => action = Some(Event::Step(key)),
+        Some(commits::HunkEvent::ToggleGood) => action = Some(Event::ToggleGood),
+        _ => {}
     }
     ScrollArea::vertical().id_salt("pull-files").show(ui, |ui| {
         let selected = s.file.and_then(|i| c.files.get(i)).map(|f| f.path.as_str());
@@ -365,6 +367,7 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
         if let Some((path, new_tab)) = sidebar::show_change_rows(
             ui,
             "pull",
+            marks.files,
             &c.files,
             selected,
             s.details
@@ -440,7 +443,12 @@ pub(in crate::ui) fn context_header(ui: &mut Ui, s: &State) -> Option<SidebarEve
     .inner
 }
 
-pub(in crate::ui) fn review_git(ui: &mut Ui, s: &State, ratio: f32) -> Option<SidebarEvent> {
+pub(in crate::ui) fn review_git(
+    ui: &mut Ui,
+    s: &State,
+    ratio: f32,
+    marks: crate::ui::marks::View<'_>,
+) -> Option<SidebarEvent> {
     let p = s.current()?;
     let area = ui.available_rect_before_wrap();
     let [upper, divider, lower] = commits::split_rects(area, ratio);
@@ -465,7 +473,7 @@ pub(in crate::ui) fn review_git(ui: &mut Ui, s: &State, ratio: f32) -> Option<Si
         event = Some(SidebarEvent::GitSplitRatio(ratio));
     }
     kit::column_ui(ui, changes_rect(lower), "review-changes", |ui| {
-        if let Some(action) = changed(ui, s)
+        if let Some(action) = changed(ui, s, marks)
             && (event.is_none() || !matches!(action, Event::Predict(_)))
         {
             event = Some(SidebarEvent::PullRequest(action));
@@ -500,7 +508,12 @@ pub(in crate::ui) fn review_files(ui: &mut Ui, s: &State) -> Option<SidebarEvent
     None
 }
 
-pub(in crate::ui) fn column(ui: &mut Ui, s: &State, ratio: f32) -> Option<SidebarEvent> {
+pub(in crate::ui) fn column(
+    ui: &mut Ui,
+    s: &State,
+    ratio: f32,
+    marks: crate::ui::marks::View<'_>,
+) -> Option<SidebarEvent> {
     if s.unavailable() {
         if let Some(error) = &s.error
             && !s.loading_list()
@@ -520,7 +533,7 @@ pub(in crate::ui) fn column(ui: &mut Ui, s: &State, ratio: f32) -> Option<Sideba
         event = Some(SidebarEvent::GitSplitRatio(ratio));
     }
     kit::column_ui(ui, changes_rect(lower), "pull-lower", |ui| {
-        if let Some(action) = changed(ui, s)
+        if let Some(action) = changed(ui, s, marks)
             && (event.is_none() || !matches!(action, Event::Predict(_)))
         {
             event = Some(SidebarEvent::PullRequest(action));
@@ -2197,7 +2210,7 @@ mod tests {
         let s = State::sample();
         let rows = labels(560., |ui| {
             super::context_header(ui, &s);
-            super::review_git(ui, &s, 0.5);
+            super::review_git(ui, &s, 0.5, Default::default());
         });
         for text in [
             "PR #248",
@@ -2258,7 +2271,7 @@ mod tests {
     #[test]
     fn pr_startup_shows_access_check() {
         let rows = labels(320., |ui| {
-            column(ui, &State::default(), 0.5);
+            column(ui, &State::default(), 0.5, Default::default());
         });
         assert!(rows.iter().any(|s| s.contains("Checking GitHub access")));
         assert_eq!(rows, ["Checking GitHub access…"]);
@@ -2420,7 +2433,7 @@ mod tests {
         state.poll_review(&ctx, &[]);
         assert!(
             labels(200., |ui| {
-                super::changed(ui, &state);
+                super::changed(ui, &state, Default::default());
             })
             .iter()
             .any(|s| s == "Fetching Git objects…")
@@ -2435,8 +2448,10 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            ctx.run_ui(input, |ui| event = super::changed(ui, &state))
-                .drop_without_applying_deltas();
+            ctx.run_ui(input, |ui| {
+                event = super::changed(ui, &state, Default::default())
+            })
+            .drop_without_applying_deltas();
             event
         };
         assert_eq!(frame(vec![]), None);
@@ -2500,7 +2515,7 @@ mod tests {
             .any(|s| s == "Retry")
         );
         let rows = labels(200., |ui| {
-            super::changed(ui, &state);
+            super::changed(ui, &state, Default::default());
         });
         assert!(rows.iter().any(|s| s == "Retry loading files"));
         assert!(!rows.iter().any(|s| s == "No changed files."));
@@ -2520,7 +2535,7 @@ mod tests {
         ));
         let paint = |s: &State| {
             shapes(|ui| {
-                column(ui, s, 0.5);
+                column(ui, s, 0.5, Default::default());
             })
         };
         let loading = |row: &egui::epaint::ClippedShape| {
@@ -2547,7 +2562,7 @@ mod tests {
         assert!((cancel.x - 172.5).abs() < 3. && (cancel.y - 625.).abs() < 12.);
         let bars = |time| {
             shapes_at(time, |ui| {
-                column(ui, &state, 0.5);
+                column(ui, &state, 0.5, Default::default());
             })
             .into_iter()
             .filter_map(|row| match row.shape {
@@ -3966,7 +3981,7 @@ mod tests {
         );
         state.install_threads();
         let rows = labels(280., |ui| {
-            super::changed(ui, &state);
+            super::changed(ui, &state, Default::default());
         });
         let glyph = crate::ui::kit::phosphor_icon("chat-circle").unwrap().0;
         let nav = rows.iter().find(|row| row.contains("nav.rs")).unwrap();
@@ -4371,7 +4386,7 @@ mod tests {
         state.expanded.insert(248);
         let glyph = crate::ui::kit::phosphor_icon("git-commit").unwrap().0;
         let texts = labels(285., |ui| {
-            column(ui, &state, 0.5);
+            column(ui, &state, 0.5, Default::default());
         });
         assert!(
             texts
@@ -4387,7 +4402,7 @@ mod tests {
             state.step(crate::ui::nav::NavKey::J);
             for width in [180., 285.] {
                 let texts = labels(width, |ui| {
-                    column(ui, &state, 0.5);
+                    column(ui, &state, 0.5, Default::default());
                 });
                 assert!(texts.contains(&format!("{n} / 4")), "{texts:?}");
             }
@@ -4408,7 +4423,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                column(ui, &state, 0.5);
+                column(ui, &state, 0.5, Default::default());
             },
         );
         out.textures_delta.clear();
@@ -4443,13 +4458,13 @@ mod tests {
         let out = State::signed_out();
         for width in [180., 285.] {
             let texts = labels(width, |ui| {
-                column(ui, &state, 0.5);
+                column(ui, &state, 0.5, Default::default());
             });
             assert!(texts.contains(&"0 / 4".to_owned()));
             assert!(texts.iter().any(|s| s.contains("Next hunk")));
             assert!(texts.iter().any(|s| s.contains("Prev hunk")));
             let texts = labels(width, |ui| {
-                column(ui, &out, 0.5);
+                column(ui, &out, 0.5, Default::default());
             });
             assert!(texts.iter().any(|s| s.contains("Switch to Git view")));
             assert!(texts.iter().any(|s| s == "Connect GitHub"));

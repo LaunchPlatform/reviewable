@@ -25,6 +25,7 @@ mod github;
 mod global_search;
 mod hover_toolbar;
 pub mod kit;
+mod marks;
 mod mermaid;
 mod minimap;
 mod nav;
@@ -129,6 +130,7 @@ pub struct ReviewApp {
     restoring: bool,
     hunk_at: u32,
     hunk_index: Option<usize>,
+    marks: marks::Marks,
     local_reviews: app::LocalReviews,
     #[cfg(test)]
     comments: Vec<crate::shell::ReviewComment>,
@@ -1739,6 +1741,7 @@ enum Cmd {
     TabMenu(u64, tab_bar::TabAction),
     CloseTab(usize),
     PullRequest(pulls::Event),
+    MarkGood(marks::Action),
     StepHunk(nav::NavKey),
     SideTab(SideTab),
     ClickCommit {

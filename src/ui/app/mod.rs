@@ -87,7 +87,12 @@ impl super::ReviewApp {
     /// Creates a new [`Self`] with an [`egui::Context`] so background startup work can
     /// immediately wake the UI on progress and completion.
     pub fn new_with_context(path: Option<String>, ctx: egui::Context) -> Self {
-        Self::build(path, Some(ctx))
+        let mut app = Self::build(path, Some(ctx.clone()));
+        if let Some(path) = crate::settings::settings_path() {
+            app.marks
+                .start(ctx, path.with_file_name("hunk-marks-v1.json"));
+        }
+        app
     }
 
     #[cfg(test)]
@@ -167,6 +172,7 @@ impl super::ReviewApp {
             restoring: false,
             hunk_at: 0,
             hunk_index: None,
+            marks: super::marks::Marks::default(),
             local_reviews: LocalReviews::default(),
             #[cfg(test)]
             comments: Vec::new(),
@@ -1972,6 +1978,10 @@ impl super::ReviewApp {
 
 impl eframe::App for super::ReviewApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.marks.poll() {
+            self.error =
+                Some("Could not load or save review marks. Progress may be temporary.".into());
+        }
         super::context::poll(ctx, &self.tabs);
         self.github.sync_pages(&self.tabs);
         self.github.poll(ctx);

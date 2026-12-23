@@ -274,6 +274,7 @@ pub(in crate::ui) fn sidebar(
     let session = app.session.as_ref();
     let search = &app.global_search;
     let props = SidebarProps {
+        marks: app.mark_view(),
         pulls: &app.pulls,
         review: app.in_review(),
         tab: app.side_tab,
@@ -393,6 +394,10 @@ pub(super) fn pull_page(ui: &mut egui::Ui, state: &crate::ui::pulls::State, cmds
 
 fn sidebar_event_to_cmd(event: SidebarEvent) -> Cmd {
     match event {
+        SidebarEvent::ToggleGood
+        | SidebarEvent::PullRequest(crate::ui::pulls::Event::ToggleGood) => {
+            Cmd::MarkGood(crate::ui::marks::Action::Toggle)
+        }
         SidebarEvent::StepHunk(key) => Cmd::StepHunk(key),
         SidebarEvent::PullRequest(event) => Cmd::PullRequest(event),
         SidebarEvent::Tab(tab) => Cmd::SideTab(tab),

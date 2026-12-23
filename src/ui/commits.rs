@@ -213,6 +213,7 @@ fn order_older_to_newer(
 }
 
 pub(in crate::ui) struct CommitsProps<'a> {
+    pub marks: super::marks::View<'a>,
     pub branches: &'a [String],
     /// Remote-tracking names with the fetch host used to pick the branch icon.
     pub remote_tips: &'a [crate::git::RemoteTip],
@@ -236,6 +237,7 @@ pub(in crate::ui) struct CommitsProps<'a> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) enum CommitsEvent {
+    ToggleGood,
     StepHunk(super::nav::NavKey),
     SelectBranch(String),
     Refresh,
@@ -556,7 +558,16 @@ fn count(n: usize) -> f32 {
     super::kit::narrow_f32(f64::from(u32::try_from(n).unwrap_or(u32::MAX)))
 }
 
-pub(super) fn hunk_buttons(ui: &mut egui::Ui, progress: Progress) -> Option<super::nav::NavKey> {
+pub(super) enum HunkEvent {
+    Step(super::nav::NavKey),
+    ToggleGood,
+}
+
+pub(super) fn hunk_buttons(
+    ui: &mut egui::Ui,
+    progress: Progress,
+    good: Option<bool>,
+) -> Option<HunkEvent> {
     use super::nav::NavKey;
     let mut step = None;
     let Progress {
@@ -567,8 +578,24 @@ pub(super) fn hunk_buttons(ui: &mut egui::Ui, progress: Progress) -> Option<supe
     } = progress;
     let fraction = count(current) / count(total.max(1));
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.;
+        let gap = if ui.available_width() < 230. { 3. } else { 6. };
+        ui.spacing_mut().item_spacing.x = gap;
         ui.spacing_mut().button_padding.x = 2.;
+        let mut marked = good.unwrap_or(false);
+        let label = if marked {
+            "Unmark this hunk"
+        } else {
+            "Mark this hunk as good"
+        };
+        if ui
+            .add_enabled(good.is_some(), egui::Checkbox::without_text(&mut marked))
+            .on_hover_text(format!(
+                "{label} locally\nSpace marks good and jumps to the next unreviewed hunk"
+            ))
+            .changed()
+        {
+            step = Some(HunkEvent::ToggleGood);
+        }
         let width = ui.available_width();
         // Reserve the widest count up front so buttons stay put at digit boundaries.
         let counter_font = egui::FontId::monospace(12.);
@@ -578,11 +605,17 @@ pub(super) fn hunk_buttons(ui: &mut egui::Ui, progress: Progress) -> Option<supe
             .layout_no_wrap(format!("{total} / {total}"), counter_font.clone(), color)
             .size()
             .x
-            .max(52.);
-        let button = ((width - reserve - 12.) * 0.5).clamp(25., 94.);
-        let compact = button < 56.;
+            .max(38.);
+        let button = ((width - reserve - 2. * gap) * 0.5).clamp(25., 94.);
+        let compact = button < 49.;
         let mut font = egui::TextStyle::Button.resolve(ui.style());
-        font.size = font.size.min(if button < 80. { 11. } else { 13. });
+        font.size = font.size.min(if button < 56. {
+            10.
+        } else if button < 80. {
+            11.
+        } else {
+            13.
+        });
         let make = |label: &str, icon: &str, side: egui::Align| {
             let mut job = egui::text::LayoutJob::default();
             let format = |font| egui::TextFormat::simple(font, egui::Color32::PLACEHOLDER);
@@ -619,9 +652,9 @@ pub(super) fn hunk_buttons(ui: &mut egui::Ui, progress: Progress) -> Option<supe
             .on_hover_text("Prev hunk")
             .clicked()
         {
-            step = Some(NavKey::K);
+            step = Some(HunkEvent::Step(NavKey::K));
         }
-        let middle = (width - 2. * button - 12.).max(1.);
+        let middle = (width - 2. * button - 2. * gap).max(1.);
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(middle, 26.), egui::Sense::hover());
         let label = format!("{current} / {total}");
@@ -650,7 +683,7 @@ pub(super) fn hunk_buttons(ui: &mut egui::Ui, progress: Progress) -> Option<supe
             .on_hover_text("Next hunk")
             .clicked()
         {
-            step = Some(NavKey::J);
+            step = Some(HunkEvent::Step(NavKey::J));
         }
     });
     step
@@ -706,8 +739,12 @@ fn show_changes_pane(
     if let Some(key) = hunk_buttons(
         ui,
         Progress::git(props.changes, props.selected_path, props.hunks),
+        props.marks.current,
     ) {
-        *event = Some(CommitsEvent::StepHunk(key));
+        *event = Some(match key {
+            HunkEvent::Step(key) => CommitsEvent::StepHunk(key),
+            HunkEvent::ToggleGood => CommitsEvent::ToggleGood,
+        });
     }
     ui.add_space(2.0);
 
@@ -725,6 +762,7 @@ fn show_changes_pane(
             } else if let Some((path, command)) = super::sidebar::show_change_rows(
                 ui,
                 "change",
+                props.marks.files,
                 props.changes,
                 props.selected_path,
                 None,
@@ -2030,6 +2068,7 @@ mod tests {
             tail: HistoryTail::HasMore,
             selection: &selection,
             changes: &[],
+            marks: Default::default(),
             hunks: None,
             selected_path: None,
             split_ratio: 0.5,
@@ -2121,6 +2160,7 @@ mod tests {
                 tail: HistoryTail::Complete,
                 selection: &selection,
                 changes: &changes,
+                marks: Default::default(),
                 hunks: None,
                 selected_path: None,
                 split_ratio: ratio,
@@ -2169,6 +2209,7 @@ mod tests {
             tail: HistoryTail::HasMore,
             selection: &selection,
             changes: &changes,
+            marks: Default::default(),
             hunks: None,
             selected_path: Some("src/ui/sidebar.rs"),
             split_ratio: 0.5,
@@ -2235,6 +2276,7 @@ mod tests {
             tail: HistoryTail::Complete,
             selection: &selection,
             changes: &changes,
+            marks: Default::default(),
             hunks: None,
             selected_path: None,
             split_ratio: 0.5,
@@ -2338,6 +2380,7 @@ mod tests {
             tail: HistoryTail::Complete,
             selection: &selection,
             changes: &changes,
+            marks: Default::default(),
             hunks: None,
             selected_path: None,
             split_ratio: 0.5,
@@ -2436,6 +2479,7 @@ mod tests {
             tail: HistoryTail::Complete,
             selection: &selection,
             changes: &changes,
+            marks: Default::default(),
             hunks: None,
             selected_path: None,
             split_ratio: 0.45,
@@ -2632,6 +2676,7 @@ mod tests {
             tail: HistoryTail::Complete,
             selection: &selection,
             changes: &[],
+            marks: Default::default(),
             hunks: None,
             selected_path: None,
             split_ratio: 0.62,
