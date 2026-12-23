@@ -31,6 +31,9 @@ step with its tests and explain its dependencies in the PR description. Ask
 the reviewer to check each step and the combined change. List stacked PRs in
 dependency order in the briefing.
 
+If the request changes the UI, capture the affected views before editing.
+Save screenshots outside the Git worktree.
+
 Implement each PR on its own topic branch and run the relevant checks.
 Stage only the intended files and inspect `git diff --cached`.
 Commit, then inspect `git diff <base>...HEAD`
@@ -84,6 +87,28 @@ Before inviting human review, link the PR and summarize:
 - What the reviewer found, including an explicit clean result if applicable.
 - What you fixed, how you verified it and what remains open or disputed.
 - Which checks passed, failed, are pending or could not run.
+
+For UI changes, attach labeled **Before** and **After** screenshots in the
+chat briefing. Capture the final UI after any review fixes using the same
+window size, theme and sample data so the difference is clear. If a view
+is entirely new, show it and explain how to reach it. If capture fails,
+share any available images and explain what prevented the comparison.
+Only commit screenshots or publish them on GitHub if explicitly requested.
+
+Alongside the screenshots, give the user one copyable Storybook command
+with `--review`. List the affected examples in review order, repeating
+`--component` and its `--story` for each. Use exact names from
+`cargo run --features storybook --bin storybook -- --list`. Explain that
+**Next** and **Previous** step through the list.
+
+Prefer a single line so the command works in both PowerShell and Bash.
+If you split it across lines for PowerShell, remind the user that each
+continued line must end with a backtick (`` ` ``) with no trailing spaces.
+PowerShell treats Bash's continuation backslash (`\`) as a literal argument.
+
+```
+cargo run --features storybook --bin storybook -- --review --component "PR stack" --story "Open dependencies" --component "Pull requests" --story "Overview and changed files"
+```
 
 After the briefing, mark each draft ready for review (`gh pr ready <url>`)
 only when its review and verification are complete and the user can review

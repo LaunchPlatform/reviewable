@@ -5,25 +5,62 @@ use std::io::Write;
 use std::process::ExitCode;
 
 const HELP: &str = r#"Usage: storybook [--component NAME] [--story NAME]
+       storybook --review --component NAME [--story NAME] [--component NAME [--story NAME] ...]
        storybook --list [--component NAME]
 
 Use group labels or full paths, ignoring capitalization. A component opens its first story.
 For a shared story name, specify both labels.
+In review mode, repeat --component in review order. Each --story applies to the preceding component.
 
 Examples
+  storybook --review --component "PR stack" --component "Git view" --story "Two commits compared"
   storybook --component "Components/GitHub/PR stack"
   storybook --story "Two commits compared"
   storybook --component "Pull requests" --story "Overview and changed files""#;
 
 #[derive(Default)]
 struct Options {
+    review: Vec<(String, Option<String>)>,
     component: Option<String>,
     story: Option<String>,
     list: bool,
 }
 
-fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
+fn next_name(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
+    args.next()
+        .filter(|v| !v.starts_with('-') && !v.trim().is_empty())
+        .ok_or_else(|| format!("Expected a name after {flag}"))
+}
+
+fn parse_review(args: impl Iterator<Item = String>) -> Result<Options, String> {
+    let mut args = args.peekable();
     let mut options = Options::default();
+    while let Some(flag) = args.next() {
+        if flag != "--component" {
+            return Err(format!(
+                "Expected --component in review mode, got '{flag}'."
+            ));
+        }
+        let group = next_name(&mut args, &flag)?;
+        let story = if args.next_if(|arg| arg == "--story").is_some() {
+            Some(next_name(&mut args, "--story")?)
+        } else {
+            None
+        };
+        options.review.push((group, story));
+    }
+    if options.review.is_empty() {
+        return Err("Expected --component after --review.".into());
+    }
+    Ok(options)
+}
+
+fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
+    let mut options = Options::default();
+    let mut args = args.peekable();
+    if args.next_if(|arg| arg == "--review").is_some() {
+        return parse_review(args).map(Some);
+    }
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(None),
@@ -37,11 +74,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
                 if slot.is_some() {
                     return Err(format!("Repeated option {arg}"));
                 }
-                let value = args
-                    .next()
-                    .filter(|v| !v.starts_with('-') && !v.trim().is_empty())
-                    .ok_or_else(|| format!("Expected a name after {arg}"))?;
-                *slot = Some(value);
+                *slot = Some(next_name(&mut args, &arg)?);
             }
             _ => return Err(format!("Unknown argument '{arg}'. Use --help for usage.")),
         }
@@ -73,7 +106,16 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let mut browser = Browser::default();
-    browser.select_story(component, options.story.as_deref())?;
+    if options.review.is_empty() {
+        browser.select_story(component, options.story.as_deref())?;
+    } else {
+        browser.start_review(
+            options
+                .review
+                .iter()
+                .map(|(group, story)| (group.as_str(), story.as_deref())),
+        )?;
+    }
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Storybook")
@@ -104,6 +146,40 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::parse;
+    #[test]
+    fn review_pairs_each_story_with_its_component() {
+        let args = [
+            "--review",
+            "--component",
+            "PR stack",
+            "--component",
+            "Git view",
+            "--story",
+            "Two commits compared",
+        ];
+        let options = parse(args.into_iter().map(str::to_owned)).unwrap().unwrap();
+        assert_eq!(
+            options.review,
+            [
+                ("PR stack".into(), None),
+                ("Git view".into(), Some("Two commits compared".into()))
+            ]
+        );
+        for invalid in [
+            "--review",
+            "--review --story A",
+            "--review --component A --list",
+            "--review --component A --component",
+            "--review --component A --story B --story C",
+            "--component A --component B",
+        ] {
+            assert!(
+                parse(invalid.split_whitespace().map(str::to_owned)).is_err(),
+                "{invalid}"
+            );
+        }
+    }
+
     #[test]
     fn parses_named_targets_and_rejects_missing_values() {
         let args = [
