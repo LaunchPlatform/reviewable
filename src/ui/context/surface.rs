@@ -22,16 +22,25 @@ pub(in crate::ui) fn actions(ui: &mut Ui, selected: &mut usize, ready: thread::R
             d.get_temp::<std::sync::Arc<super::models::Registry>>(egui::Id::unique("ai-registry"))
         })
         .unwrap_or_default();
+    model_actions(ui, selected, ready, &models)
+}
+
+pub(in crate::ui) fn model_actions(
+    ui: &mut Ui,
+    selected: &mut usize,
+    ready: thread::Readiness,
+    models: &super::models::Registry,
+) -> bool {
     if ui.available_width() < 238. {
         return ui
             .vertical(|ui| {
-                model_picker(ui, selected, &models);
+                model_picker(ui, selected, models);
                 ui.horizontal_wrapped(|ui| send_actions(ui, models.find(*selected), ready))
                     .inner
             })
             .inner;
     }
-    model_picker(ui, selected, &models);
+    model_picker(ui, selected, models);
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         send_actions(ui, models.find(*selected), ready)
     })

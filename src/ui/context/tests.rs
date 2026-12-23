@@ -568,30 +568,20 @@ fn retry_preserves_the_chat_draft_and_original_model() {
 fn configured_question_actions_show_send_without_preview() {
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
-    let mut registry = super::models::Registry::default();
-    registry.insert(
-        super::models::Target {
-            name: "Local".into(),
-            model: "fixture".into(),
-            root: "http://127.0.0.1:1/v1".into(),
-            ..Default::default()
-        },
-        None,
-    );
-    let mut model = registry.items[0].id;
-    ctx.data_mut(|data| {
-        data.insert_temp(
-            egui::Id::unique("ai-registry"),
-            std::sync::Arc::new(registry),
-        )
-    });
+    let (registry, mut model) = super::models::Registry::example();
     for width in [200., 400.] {
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_width(width);
             ui.horizontal(|ui| {
-                super::actions(ui, &mut model, crate::ui::review::thread::Readiness::Ready)
+                super::surface::model_actions(
+                    ui,
+                    &mut model,
+                    crate::ui::review::thread::Readiness::Ready,
+                    &registry,
+                )
             });
         });
+        output.textures_delta.clear();
         let labels: Vec<_> = output
             .shapes
             .iter()
@@ -623,11 +613,32 @@ fn configured_model_sends_on_first_submit_without_a_second_click() {
         };
         s.book.models.insert(target, None);
         let model = s.book.models.items[0].id;
-        s.send(&ctx, None, question(model));
+        s.document = Some(document());
+        let prior = s.book.submit(
+            None,
+            Input {
+                draft: "private question".into(),
+                model,
+            },
+        );
+        let message = s.book.message(prior).unwrap();
+        message.repo = Some(document().repo);
+        message.status = Status::Complete;
+        message.answer = "private answer".into();
+        s.book.sessions.chats[0].input = question(model);
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("ai-registry"),
+                std::sync::Arc::new(s.book.models.clone()),
+            )
+        });
     });
+    crate::ui::kit::install_fonts(&ctx);
+    let (icon, _) = crate::ui::kit::phosphor_icon("paper-plane-tilt").unwrap();
+    click(&ctx, &format!("{icon}Send"));
     expect_question(&ctx, &listener);
     super::with(&ctx, |s| {
-        let id = s.book.sessions.chats[0].messages[0].id;
+        let id = s.book.sessions.chats[0].messages[1].id;
         s.cancel(id);
         s.retry(&ctx, id);
     });
@@ -635,9 +646,8 @@ fn configured_model_sends_on_first_submit_without_a_second_click() {
 }
 
 fn expect_question(ctx: &egui::Context, listener: &std::net::TcpListener) {
-    use std::io::Read;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    let mut socket = loop {
+    let socket = loop {
         super::with(ctx, State::poll_live);
         ctx.run_ui(egui::RawInput::default(), |_| {
             super::live::finish_request(ctx);
@@ -656,14 +666,10 @@ fn expect_question(ctx: &egui::Context, listener: &std::net::TcpListener) {
     socket
         .set_read_timeout(Some(std::time::Duration::from_secs(3)))
         .unwrap();
-    let mut request = Vec::new();
-    let mut bytes = [0; 1024];
-    while !request.windows(4).any(|w| w == b"why?") {
-        let n = socket.read(&mut bytes).unwrap();
-        assert_ne!(n, 0);
-        request.extend_from_slice(&bytes[..n]);
-    }
-    assert!(request.starts_with(b"POST /v1/chat/completions "));
+    let json = read_chat_request(&socket);
+    let messages = json["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1]["content"], "why?");
 }
 
 #[test]
@@ -887,29 +893,37 @@ fn whole_file_citations_preserve_a_selected_trailing_blank_line() {
     assert_eq!(links, ["blank"]);
 }
 
+fn read_chat_request(socket: &std::net::TcpStream) -> serde_json::Value {
+    use std::io::{BufRead, BufReader, Read};
+    let mut reader = BufReader::new(socket);
+    let mut request = String::new();
+    reader.read_line(&mut request).unwrap();
+    assert!(request.starts_with("POST /v1/chat/completions "));
+    let mut size = None;
+    for line in reader.by_ref().lines() {
+        let line = line.unwrap();
+        if line.is_empty() {
+            break;
+        }
+        if let Some(length) = line.to_ascii_lowercase().strip_prefix("content-length: ") {
+            size = Some(length.parse::<usize>().unwrap());
+        }
+    }
+    let mut bytes = vec![0; size.unwrap()];
+    reader.read_exact(&mut bytes).unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
 fn annotation_server(
     answer: &'static str,
     expected: &'static str,
 ) -> (String, std::thread::JoinHandle<()>) {
-    use std::io::{BufRead, BufReader, Read, Write};
+    use std::io::Write;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let root = format!("http://{}/v1", listener.local_addr().unwrap());
     let worker = std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(&socket);
-        let mut size = None;
-        for line in reader.by_ref().lines() {
-            let line = line.unwrap();
-            if line.is_empty() {
-                break;
-            }
-            if let Some(length) = line.to_ascii_lowercase().strip_prefix("content-length: ") {
-                size = Some(length.parse::<usize>().unwrap());
-            }
-        }
-        let mut bytes = vec![0; size.unwrap()];
-        reader.read_exact(&mut bytes).unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let json = read_chat_request(&socket);
         let system = json["messages"][0]["content"].as_str().unwrap();
         assert!(!system.contains("items.pop()") && !system.contains("shorter list"));
         if expected == "?" {

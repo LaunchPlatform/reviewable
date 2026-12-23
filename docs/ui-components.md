@@ -102,6 +102,7 @@ Open **Foundations → Colors** to inspect the active theme. Select a swatch to 
 Run `cargo run --features storybook --bin storybook -- --component Context`. The application and stories share the tab reducer, header, mode buttons, agent card, model selector and submission controls. These stories use local examples and scripted replies. They do not change the review shell or contact a model.
 
 - **Reference filters** and **Caller navigation** use the existing widgets. Toggle Reads or Writes, or click the arrow from helper to target twice to visit both calls.
+- In **Ask AI question**, click **Send** to see the simulated request immediately. Clear the draft to disable sending. Use a narrow window to put the button below the model picker.
 - In **Linked chat**, select Parser and then References. The dot stays on Parser. Submitting the inline reply sends it to Parser. The underlined model name returns to the original Cache lookup conversation. Close a chat and reopen it from History to resume its draft.
 - In **Dismissed annotation**, the file link visits the source line. Restore in code brings the annotation back.
 - **Expanded chat** fills the story area. Restore the split view with the corners button and drag the divider to change the panel width.

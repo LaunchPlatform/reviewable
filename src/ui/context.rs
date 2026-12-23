@@ -426,7 +426,7 @@ pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
     });
 }
 #[cfg(feature = "storybook")]
-pub(super) use surface::actions;
+pub(super) use surface::{actions, model_actions};
 pub(super) use surface::{ask, blocks, header, inline, whole};
 pub(super) fn take_settings(ctx: &Context) -> Option<super::command_panel::TabPlacement> {
     ctx.data_mut(|d| d.remove_temp(egui::Id::unique("manage-ai")).flatten())

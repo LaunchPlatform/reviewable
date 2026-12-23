@@ -18,6 +18,22 @@ pub(in crate::ui) struct Registry {
     next: usize,
 }
 impl Registry {
+    #[cfg(any(test, feature = "storybook"))]
+    pub(in crate::ui) fn example() -> (Self, usize) {
+        let mut registry = Self::default();
+        registry.insert(
+            Target {
+                name: "Local".into(),
+                model: "example".into(),
+                root: "http://127.0.0.1:11434/v1".into(),
+                ..Target::default()
+            },
+            None,
+        );
+        let id = registry.items[0].id;
+        (registry, id)
+    }
+
     pub(super) fn validate(&mut self) -> std::io::Result<()> {
         let mut seen = std::collections::HashSet::new();
         if self.next == usize::MAX {
@@ -372,15 +388,7 @@ impl Settings {
     #[cfg(feature = "storybook")]
     pub(in crate::ui) fn example(ui: &mut Ui, registry: &mut Registry, settings: &mut Self) {
         if !settings.preview {
-            registry.insert(
-                Target {
-                    name: "Local".into(),
-                    model: "example".into(),
-                    root: "http://127.0.0.1:11434/v1".into(),
-                    ..Target::default()
-                },
-                None,
-            );
+            *registry = Registry::example().0;
             settings.subscriptions.use_fixtures();
             settings.preview = true;
         }
