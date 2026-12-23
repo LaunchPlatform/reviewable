@@ -186,6 +186,8 @@ Set `REVIEWABLE_CACHE_DIAGNOSTICS=1` before launching Reviewable to log elapsed 
 
 For trusted reviews, Reviewable caches the file list, rename paths, line statistics and hunk counts under the exact resolved Git base and head IDs. These summaries share the code cache's eviction budget. They contain no source text, credentials, comment ranges or write permissions. **Review once** bypasses this disk cache. Object availability is still checked, and damaged or missing entries fall back to a local Git comparison.
 
+When you explicitly mark a hunk as good, Reviewable saves the repository path, PR number, base and head IDs, file path and marked hunk indices in `hunk-marks-v1.json` beside your settings, including for **Review once**. This file contains no source text. Clear a mark using the checkbox beside **Prev hunk**.
+
 To measure file-list construction separately from fetching, point `REVIEWABLE_BENCH_REPO` at a local repository with at least six commits on the first-parent chain and run `cargo test --release --locked --lib comparison_cache_latency -- --ignored --nocapture`. The probe uses a temporary cache and checks all restored fields against Git.
 
 When a trusted PR has left memory, Reviewable checks the local Git comparison cache while refreshing GitHub details. **Cached files · Refreshing…** identifies a read-only preview pinned to the revisions in the PR list. It can lag behind a push. Matching revisions keep the open document. A changed comparison discards it and looks up the selected path again. A failed refresh closes the preview. This shortcut is unavailable for **Review once**.

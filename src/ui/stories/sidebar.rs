@@ -158,7 +158,7 @@ impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
         let width = super::preview_width(ui, &mut self.width, &self.last);
         let props = SidebarProps {
-            marks: Default::default(),
+            marks: crate::ui::marks::View::default(),
             review: false,
             pulls: &crate::ui::pulls::State::default(),
             tab: self.tab,

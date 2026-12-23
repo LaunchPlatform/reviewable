@@ -1487,7 +1487,7 @@ mod tests {
         let branches = vec!["feature/narrow".to_owned(), "master".to_owned()];
         let selection = super::CommitSelection::None;
         let props = super::SidebarProps {
-            marks: Default::default(),
+            marks: crate::ui::marks::View::default(),
             review: false,
             pulls: &crate::ui::pulls::State::default(),
             tab: super::SideTab::Git,
@@ -1599,7 +1599,7 @@ mod tests {
         .collect();
 
         let props = super::SidebarProps {
-            marks: Default::default(),
+            marks: crate::ui::marks::View::default(),
             review: false,
             pulls: &crate::ui::pulls::State::default(),
             tab: super::SideTab::Git,

@@ -299,9 +299,7 @@ pub(in crate::ui) fn sidebar(
             selected: super::selected_path(session),
             hunks: match &session.center {
                 Center::Diff { cache, .. } => Some((
-                    cache
-                        .active_hunk_index(app.hunk_index, app.hunk_at)
-                        .map_or(0, |i| i + 1),
+                    app.review_hunk(session, cache).map_or(0, |i| i + 1),
                     cache.hunk_marks.len(),
                 )),
                 _ => None,

@@ -167,7 +167,7 @@ impl Fixture {
                 },
             ],
             current_branch: "feature/commits".to_owned(),
-            marks: Default::default(),
+            marks: crate::ui::marks::Files::default(),
             commits,
             tail,
             selection,
@@ -192,7 +192,7 @@ impl Fixture {
 
     fn empty() -> Self {
         Self {
-            marks: Default::default(),
+            marks: crate::ui::marks::Files::default(),
             branches: vec!["main".to_owned()],
             remote_tips: Vec::new(),
             current_branch: "main".to_owned(),

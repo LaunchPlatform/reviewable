@@ -1789,6 +1789,11 @@ impl super::ReviewApp {
         // before in-file Find and before any widget paints so egui's Tab focus traversal
         // never moves focus into inputs while Zen mode is active.
         self.take_nav_shortcuts(ctx, &mut cmds);
+        // Confirm the hunk the user saw before this frame can change it by scrolling.
+        if let [Cmd::MarkGood(action)] = cmds.as_slice() {
+            self.mark_good(*action);
+            return Vec::new();
+        }
         if self.internal_page().is_some() {
             // Open the PR editor before paint so it receives the first typed
             // character. Apply any preceding motions in order.

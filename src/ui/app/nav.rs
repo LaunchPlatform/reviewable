@@ -403,12 +403,22 @@ pub(in crate::ui) fn center_metrics(
 
 fn take_space(input: &mut egui::InputState) -> bool {
     // One physical keypress can confirm at most one change.
-    let pressed = input.events.iter().any(|event| {
-        matches!(event, egui::Event::Key {
-            key: egui::Key::Space, pressed: true, repeat: false, modifiers, ..
-        } if modifiers.is_none())
-    });
-    input.consume_key(egui::Modifiers::NONE, egui::Key::Space) && pressed
+    // Let an earlier command (especially opening a composer) own this frame.
+    let pressed = input.events.iter().find_map(|event| {
+        if let egui::Event::Key {
+            key,
+            pressed: true,
+            repeat,
+            modifiers,
+            ..
+        } = event
+        {
+            Some(*key == egui::Key::Space && !repeat && modifiers.is_none())
+        } else {
+            None
+        }
+    }) == Some(true);
+    pressed && input.consume_key(egui::Modifiers::NONE, egui::Key::Space)
 }
 
 /// Consumes `Alt+Z` or `Ctrl/Cmd+Shift+Z` to toggle Zen navigation mode.
@@ -887,7 +897,13 @@ impl crate::ui::ReviewApp {
         if !local_diff && !self.follows_zen_line() {
             return None;
         }
-        self.code.scroll_input(ui, self.nav.last_key_at())
+        let last_key = self
+            .nav
+            .last_key_at()
+            .into_iter()
+            .chain(self.marks.advanced_at)
+            .max_by(f64::total_cmp);
+        self.code.scroll_input(ui, last_key)
     }
 
     /// Update progress without revealing the hunk or changing normal-mode selection.
@@ -1308,6 +1324,9 @@ impl crate::ui::ReviewApp {
     }
 
     fn can_mark_with_space(&self) -> bool {
+        if self.context_ui.open && self.context_ui.expanded {
+            return false;
+        }
         if self.nav_mode == NavMode::Zen {
             let at_hunk = if self.in_review() {
                 self.pulls
@@ -1323,13 +1342,40 @@ impl crate::ui::ReviewApp {
         self.mark_view().current.is_some()
     }
 
+    pub(super) fn review_hunk(
+        &self,
+        session: &crate::ui::Session,
+        cache: &crate::ui::DiffCache,
+    ) -> Option<usize> {
+        // Symbol and history jumps may carry only a source line. Prefer the
+        // closest changed range on that side over the initial hunk fallback.
+        if self.hunk_index.is_none()
+            && self.hunk_at == 0
+            && let Some(line) = session.highlight_line
+        {
+            let left = self.diff_mode == DiffMode::Split && session.highlight_side == Some(0);
+            return cache
+                .hunk_marks
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, mark)| {
+                    let range = if left { mark.removed } else { mark.added };
+                    range.map_or_else(
+                        || line.abs_diff(mark.line),
+                        |(start, end)| line.abs_diff(line.clamp(start, end)),
+                    )
+                })
+                .map(|(index, _)| index);
+        }
+        cache.active_hunk_index(self.hunk_index, self.hunk_at)
+    }
+
     fn mark_diff(&self) -> Option<marks::Diff<'_>> {
         let session = self.session.as_ref()?;
         if self.in_review() {
             return self.pulls.mark_diff(&session.root);
         }
-        if self.internal_page().is_some() || self.view_wait.is_some() || self.deferred_nav.is_some()
-        {
+        if self.internal_page().is_some() {
             return None;
         }
         let key = marks::Comparison {
@@ -1338,10 +1384,13 @@ impl crate::ui::ReviewApp {
             base: session.before_oid().unwrap_or(&session.base_oid).to_owned(),
             head: session.review_oid.clone(),
         };
-        let (current, loaded) = if let Center::Diff { path, cache, .. } = &session.center {
+        let (current, loaded) = if let Center::Diff { path, cache, .. } = &session.center
+            && self.view_wait.is_none()
+            && self.deferred_nav.is_none()
+        {
             let file = session.changes.iter().position(|f| f.path == *path);
             (
-                file.zip(cache.active_hunk_index(self.hunk_index, self.hunk_at)),
+                file.zip(self.review_hunk(session, cache)),
                 cache.hunk_marks.len(),
             )
         } else {
@@ -1387,6 +1436,9 @@ impl crate::ui::ReviewApp {
             index: hunk,
             good,
         });
+        if action == marks::Action::Advance {
+            self.marks.advanced_at = Some(self.frame_time);
+        }
         let Some((f, h, target)) = next else { return };
         if self.in_review() {
             self.apply(Cmd::PullRequest(crate::ui::pulls::Event::JumpHunk(f, h)));
@@ -2362,15 +2414,61 @@ mod tests {
         assert_eq!(file, (String::new(), String::new()));
     }
 
-    #[test]
-    fn space_skips_marked_hunks_and_stops_when_finished() {
-        let ctx = egui::Context::default();
+    fn mark_app() -> ReviewApp {
         let mut app = test_app();
         app.nav_mode = NavMode::Off;
         let mut change = crate::ui::fixtures::changes().remove(0);
         change.path = "src/lib.rs".into();
         change.hunk_count = 3;
         app.session.as_mut().unwrap().changes = vec![change].into();
+        app
+    }
+
+    #[test]
+    fn marks_follow_a_jump_to_a_later_change() {
+        let mut app = mark_app();
+        app.session.as_mut().unwrap().highlight_line = Some(4);
+        app.apply(Cmd::MarkGood(crate::ui::marks::Action::Advance));
+        let files = app.mark_view().files.unwrap();
+        assert!(files.contains("src/lib.rs", 1));
+        assert!(!files.contains("src/lib.rs", 0));
+        assert_eq!(app.hunk_index, Some(2));
+    }
+
+    #[test]
+    fn marks_yield_to_an_earlier_zen_comment_key() {
+        let mut app = mark_app();
+        app.nav_mode = NavMode::Zen;
+        app.nav_sync_hunk(None);
+        let input = egui::RawInput {
+            events: vec![
+                key_event(egui::Key::C, egui::Modifiers::NONE),
+                key_event(egui::Key::Space, egui::Modifiers::NONE),
+            ],
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        ctx.run_ui(input, |ui| {
+            let mut cmds = Vec::new();
+            app.take_nav_shortcuts(ui.ctx(), &mut cmds);
+            assert!(matches!(cmds.first(), Some(Cmd::NavKey(NavKey::Comment))));
+        })
+        .textures_delta
+        .clear();
+    }
+
+    #[test]
+    fn marks_ignore_space_when_context_covers_the_diff() {
+        let mut app = mark_app();
+        app.context_ui.open = true;
+        app.context_ui.expanded = true;
+        assert!(!app.can_mark_with_space());
+    }
+
+    #[test]
+    fn space_skips_marked_hunks_and_stops_when_finished() {
+        let ctx = egui::Context::default();
+        let mut app = mark_app();
         app.reveal_hunk_index(1);
         app.apply(Cmd::MarkGood(crate::ui::marks::Action::Toggle));
         app.reveal_hunk_index(0);

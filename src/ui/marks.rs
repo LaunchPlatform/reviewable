@@ -117,6 +117,7 @@ fn save(path: &Path, updates: impl Iterator<Item = Update>) -> std::io::Result<(
 
 #[derive(Default)]
 pub(super) struct Marks {
+    pub advanced_at: Option<f64>,
     history: History,
     worker: Option<Worker>,
     loading: bool,

@@ -563,6 +563,39 @@ pub(super) enum HunkEvent {
     ToggleGood,
 }
 
+fn hunk_counter(
+    ui: &mut egui::Ui,
+    middle: f32,
+    current: usize,
+    total: usize,
+    counter_font: egui::FontId,
+) {
+    let color = ui.visuals().strong_text_color();
+    let fraction = count(current) / count(total.max(1));
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(middle, 26.), egui::Sense::hover());
+    let label = format!("{current} / {total}");
+    let galley = ui.painter().layout_no_wrap(label, counter_font, color);
+    let center = rect.center_top() + egui::vec2(0., 8.);
+    ui.painter()
+        .galley(center - galley.size() * 0.5, galley, color);
+    let track = egui::Rect::from_center_size(
+        rect.center_bottom() - egui::vec2(0., 4.),
+        egui::vec2(middle, 4.),
+    );
+    ui.painter().rect_filled(
+        track,
+        2.,
+        ui.visuals().widgets.noninteractive.bg_stroke.color,
+    );
+    if current > 0 {
+        let mut filled = track;
+        filled.set_width(middle * fraction);
+        ui.painter()
+            .rect_filled(filled, 2., ui.visuals().hyperlink_color);
+    }
+    response.on_hover_text(format!("Hunk {current} of {total}"));
+}
+
 pub(super) fn hunk_buttons(
     ui: &mut egui::Ui,
     progress: Progress,
@@ -576,7 +609,6 @@ pub(super) fn hunk_buttons(
         previous,
         next,
     } = progress;
-    let fraction = count(current) / count(total.max(1));
     ui.horizontal(|ui| {
         let gap = if ui.available_width() < 230. { 3. } else { 6. };
         ui.spacing_mut().item_spacing.x = gap;
@@ -655,29 +687,7 @@ pub(super) fn hunk_buttons(
             step = Some(HunkEvent::Step(NavKey::K));
         }
         let middle = (width - 2. * button - 2. * gap).max(1.);
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(middle, 26.), egui::Sense::hover());
-        let label = format!("{current} / {total}");
-        let galley = ui.painter().layout_no_wrap(label, counter_font, color);
-        let center = rect.center_top() + egui::vec2(0., 8.);
-        ui.painter()
-            .galley(center - galley.size() * 0.5, galley, color);
-        let track = egui::Rect::from_center_size(
-            rect.center_bottom() - egui::vec2(0., 4.),
-            egui::vec2(middle, 4.),
-        );
-        ui.painter().rect_filled(
-            track,
-            2.,
-            ui.visuals().widgets.noninteractive.bg_stroke.color,
-        );
-        if current > 0 {
-            let mut filled = track;
-            filled.set_width(middle * fraction);
-            ui.painter()
-                .rect_filled(filled, 2., ui.visuals().hyperlink_color);
-        }
-        response.on_hover_text(format!("Hunk {current} of {total}"));
+        hunk_counter(ui, middle, current, total, counter_font);
         if ui
             .add_enabled(next, make("Next hunk", "caret-down", egui::Align::Max))
             .on_hover_text("Next hunk")
@@ -2068,7 +2078,7 @@ mod tests {
             tail: HistoryTail::HasMore,
             selection: &selection,
             changes: &[],
-            marks: Default::default(),
+            marks: crate::ui::marks::View::default(),
             hunks: None,
             selected_path: None,
             split_ratio: 0.5,
@@ -2160,7 +2170,7 @@ mod tests {
                 tail: HistoryTail::Complete,
                 selection: &selection,
                 changes: &changes,
-                marks: Default::default(),
+                marks: crate::ui::marks::View::default(),
                 hunks: None,
                 selected_path: None,
                 split_ratio: ratio,
@@ -2209,7 +2219,7 @@ mod tests {
             tail: HistoryTail::HasMore,
             selection: &selection,
             changes: &changes,
-            marks: Default::default(),
+            marks: crate::ui::marks::View::default(),
             hunks: None,
             selected_path: Some("src/ui/sidebar.rs"),
             split_ratio: 0.5,
@@ -2276,7 +2286,7 @@ mod tests {
             tail: HistoryTail::Complete,
             selection: &selection,
             changes: &changes,
-            marks: Default::default(),
+            marks: crate::ui::marks::View::default(),
             hunks: None,
             selected_path: None,
             split_ratio: 0.5,
@@ -2380,7 +2390,7 @@ mod tests {
             tail: HistoryTail::Complete,
             selection: &selection,
             changes: &changes,
-            marks: Default::default(),
+            marks: crate::ui::marks::View::default(),
             hunks: None,
             selected_path: None,
             split_ratio: 0.5,
@@ -2479,7 +2489,7 @@ mod tests {
             tail: HistoryTail::Complete,
             selection: &selection,
             changes: &changes,
-            marks: Default::default(),
+            marks: crate::ui::marks::View::default(),
             hunks: None,
             selected_path: None,
             split_ratio: 0.45,
@@ -2676,7 +2686,7 @@ mod tests {
             tail: HistoryTail::Complete,
             selection: &selection,
             changes: &[],
-            marks: Default::default(),
+            marks: crate::ui::marks::View::default(),
             hunks: None,
             selected_path: None,
             split_ratio: 0.62,

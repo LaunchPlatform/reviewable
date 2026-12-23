@@ -2210,7 +2210,7 @@ mod tests {
         let s = State::sample();
         let rows = labels(560., |ui| {
             super::context_header(ui, &s);
-            super::review_git(ui, &s, 0.5, Default::default());
+            super::review_git(ui, &s, 0.5, crate::ui::marks::View::default());
         });
         for text in [
             "PR #248",
@@ -2271,7 +2271,12 @@ mod tests {
     #[test]
     fn pr_startup_shows_access_check() {
         let rows = labels(320., |ui| {
-            column(ui, &State::default(), 0.5, Default::default());
+            column(
+                ui,
+                &State::default(),
+                0.5,
+                crate::ui::marks::View::default(),
+            );
         });
         assert!(rows.iter().any(|s| s.contains("Checking GitHub access")));
         assert_eq!(rows, ["Checking GitHub access…"]);
@@ -2433,7 +2438,7 @@ mod tests {
         state.poll_review(&ctx, &[]);
         assert!(
             labels(200., |ui| {
-                super::changed(ui, &state, Default::default());
+                super::changed(ui, &state, crate::ui::marks::View::default());
             })
             .iter()
             .any(|s| s == "Fetching Git objects…")
@@ -2449,7 +2454,7 @@ mod tests {
                 ..Default::default()
             };
             ctx.run_ui(input, |ui| {
-                event = super::changed(ui, &state, Default::default())
+                event = super::changed(ui, &state, crate::ui::marks::View::default());
             })
             .drop_without_applying_deltas();
             event
@@ -2515,7 +2520,7 @@ mod tests {
             .any(|s| s == "Retry")
         );
         let rows = labels(200., |ui| {
-            super::changed(ui, &state, Default::default());
+            super::changed(ui, &state, crate::ui::marks::View::default());
         });
         assert!(rows.iter().any(|s| s == "Retry loading files"));
         assert!(!rows.iter().any(|s| s == "No changed files."));
@@ -2535,7 +2540,7 @@ mod tests {
         ));
         let paint = |s: &State| {
             shapes(|ui| {
-                column(ui, s, 0.5, Default::default());
+                column(ui, s, 0.5, crate::ui::marks::View::default());
             })
         };
         let loading = |row: &egui::epaint::ClippedShape| {
@@ -2562,7 +2567,7 @@ mod tests {
         assert!((cancel.x - 172.5).abs() < 3. && (cancel.y - 625.).abs() < 12.);
         let bars = |time| {
             shapes_at(time, |ui| {
-                column(ui, &state, 0.5, Default::default());
+                column(ui, &state, 0.5, crate::ui::marks::View::default());
             })
             .into_iter()
             .filter_map(|row| match row.shape {
@@ -3981,7 +3986,7 @@ mod tests {
         );
         state.install_threads();
         let rows = labels(280., |ui| {
-            super::changed(ui, &state, Default::default());
+            super::changed(ui, &state, crate::ui::marks::View::default());
         });
         let glyph = crate::ui::kit::phosphor_icon("chat-circle").unwrap().0;
         let nav = rows.iter().find(|row| row.contains("nav.rs")).unwrap();
@@ -4386,7 +4391,7 @@ mod tests {
         state.expanded.insert(248);
         let glyph = crate::ui::kit::phosphor_icon("git-commit").unwrap().0;
         let texts = labels(285., |ui| {
-            column(ui, &state, 0.5, Default::default());
+            column(ui, &state, 0.5, crate::ui::marks::View::default());
         });
         assert!(
             texts
@@ -4402,7 +4407,7 @@ mod tests {
             state.step(crate::ui::nav::NavKey::J);
             for width in [180., 285.] {
                 let texts = labels(width, |ui| {
-                    column(ui, &state, 0.5, Default::default());
+                    column(ui, &state, 0.5, crate::ui::marks::View::default());
                 });
                 assert!(texts.contains(&format!("{n} / 4")), "{texts:?}");
             }
@@ -4423,7 +4428,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                column(ui, &state, 0.5, Default::default());
+                column(ui, &state, 0.5, crate::ui::marks::View::default());
             },
         );
         out.textures_delta.clear();
@@ -4458,13 +4463,13 @@ mod tests {
         let out = State::signed_out();
         for width in [180., 285.] {
             let texts = labels(width, |ui| {
-                column(ui, &state, 0.5, Default::default());
+                column(ui, &state, 0.5, crate::ui::marks::View::default());
             });
             assert!(texts.contains(&"0 / 4".to_owned()));
             assert!(texts.iter().any(|s| s.contains("Next hunk")));
             assert!(texts.iter().any(|s| s.contains("Prev hunk")));
             let texts = labels(width, |ui| {
-                column(ui, &out, 0.5, Default::default());
+                column(ui, &out, 0.5, crate::ui::marks::View::default());
             });
             assert!(texts.iter().any(|s| s.contains("Switch to Git view")));
             assert!(texts.iter().any(|s| s == "Connect GitHub"));

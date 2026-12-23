@@ -566,7 +566,7 @@ impl StoryState for Fixture {
         if matches!(self.1, Layout::List) {
             ui.set_max_width(328.);
             if let Some(SidebarEvent::PullRequest(action)) =
-                pulls::column(ui, &self.0, 0.85, Default::default())
+                pulls::column(ui, &self.0, 0.85, crate::ui::marks::View::default())
             {
                 if action == Event::Refresh {
                     self.0 = State::list_sample();
@@ -612,7 +612,8 @@ impl StoryState for Fixture {
                     |ui| {
                         let id = ui.scope_id().with("pull-ratio");
                         let ratio = ui.data(|d| d.get_temp(id)).unwrap_or(0.5);
-                        event = pulls::column(ui, &self.0, ratio, Default::default());
+                        event =
+                            pulls::column(ui, &self.0, ratio, crate::ui::marks::View::default());
                         if let Some(SidebarEvent::GitSplitRatio(ratio)) = event {
                             ui.data_mut(|d| d.insert_temp(id, ratio));
                         }

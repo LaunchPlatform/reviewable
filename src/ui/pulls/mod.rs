@@ -504,13 +504,7 @@ impl State {
             let last = key == NavKey::K
                 && self.file != Some(file)
                 && matches!(changes.patches.get(file), Some(Center::None));
-            if self.file != Some(file) {
-                self.select_file(file);
-                self.visit.requested_hunk = last.then_some(usize::MAX);
-            }
-            self.hunk = Some(i);
-            self.viewer.get_mut().reset_navigation();
-            self.viewer.get_mut().reveal = true;
+            self.reveal_hunk(file, i, last.then_some(usize::MAX));
         }
     }
 
@@ -521,6 +515,37 @@ impl State {
         }
         let file = self.changes()?.files.get(self.file?)?;
         Some(file.old_path.as_deref().unwrap_or(&file.path))
+    }
+
+    fn sync_visible_hunk(&mut self, from: Option<usize>, to: usize) {
+        // A key queued before this paint may already have changed files.
+        if self.hunk == from
+            && self
+                .changes()
+                .and_then(|c| c.hunks.get(to))
+                .is_some_and(|&(file, _)| self.file == Some(file))
+        {
+            self.hunk = Some(to);
+        }
+    }
+
+    fn jump_hunk(&mut self, file: usize, local: usize) {
+        if let Some(i) = self
+            .changes()
+            .and_then(|c| c.hunks.binary_search(&(file, local)).ok())
+        {
+            self.reveal_hunk(file, i, Some(local));
+        }
+    }
+
+    fn reveal_hunk(&mut self, file: usize, index: usize, requested: Option<usize>) {
+        if self.file != Some(file) {
+            self.select_file(file);
+            self.visit.requested_hunk = requested;
+        }
+        self.hunk = Some(index);
+        self.viewer.get_mut().reset_navigation();
+        self.viewer.get_mut().reveal = true;
     }
 
     pub(super) fn review_document(&self) -> Option<&Center> {
@@ -1618,33 +1643,9 @@ impl State {
             Event::Anchor => self.anchor = self.anchor.is_none().then_some(self.cursor),
             Event::Predict(i) => self.predict_file(i, ctx),
             Event::File(i) | Event::FileTab(i) => self.select_file(i),
-            Event::ToggleGood => {} // Handled by the sidebar host.
-            Event::JumpHunk(file, local) => {
-                if let Some(i) = self
-                    .changes()
-                    .and_then(|c| c.hunks.binary_search(&(file, local)).ok())
-                {
-                    if self.file != Some(file) {
-                        self.select_file(file);
-                        self.visit.requested_hunk = Some(local);
-                    }
-                    self.hunk = Some(i);
-                    self.viewer.get_mut().reset_navigation();
-                    self.viewer.get_mut().reveal = true;
-                }
-            }
+            Event::JumpHunk(file, local) => self.jump_hunk(file, local),
             Event::Step(key) => self.step(key),
-            Event::Hunk { from, to } => {
-                // A key queued before this paint may already have changed files.
-                if self.hunk == from
-                    && self
-                        .changes()
-                        .and_then(|c| c.hunks.get(to))
-                        .is_some_and(|&(file, _)| self.file == Some(file))
-                {
-                    self.hunk = Some(to);
-                }
-            }
+            Event::Hunk { from, to } => self.sync_visible_hunk(from, to),
             Event::Tab(tab) => self.switch_view(tab, ctx),
             Event::Confirm => self.confirm = Some(MergeRules::Enforce),
             Event::SetMergeRules(rules) => self.set_merge_rules(rules),
@@ -1677,7 +1678,8 @@ impl State {
             Event::Summary(_) | Event::SetVerdict(_) | Event::SetAttribution(_) => {
                 self.edit_review(event);
             }
-            Event::AllowRepoImages
+            Event::ToggleGood
+            | Event::AllowRepoImages
             | Event::OpenStackPull { .. }
             | Event::LeaveReview
             | Event::Connect
