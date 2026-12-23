@@ -1,4 +1,6 @@
 //! Offline GitHub states. Story interactions never send requests.
+mod history;
+
 use super::{Story, StoryState};
 use crate::ui::pulls::{self, Event, State, Tab};
 use crate::ui::sidebar::SidebarEvent;
@@ -78,6 +80,11 @@ pub(super) fn stories() -> Vec<Story> {
             group: "Pull requests",
             name: "Pending GitHub review",
             make: || Box::new(Fixture(State::review_sample(), Layout::Workspace)),
+        },
+        Story {
+            group: "Pull requests",
+            name: "Review history",
+            make: || Box::<history::History>::default(),
         },
         Story {
             group: "Pull requests",
