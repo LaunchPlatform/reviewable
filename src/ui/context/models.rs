@@ -28,8 +28,6 @@ impl Registry {
                 || m.id > self.next
                 || !seen.insert(m.id)
                 || m.validate().is_err()
-                || m.limit.is_some_and(|n| !(1..=65536).contains(&n))
-                || m.temperature.is_some_and(|t| !(0.0..=1.0).contains(&t))
             {
                 return Err(std::io::ErrorKind::InvalidData.into());
             }
@@ -94,10 +92,15 @@ const PRESETS: &[Preset] = &[
         "claude-sonnet-4-5",
         Some("https://platform.claude.com/settings/keys"),
     ),
-    #[cfg(feature = "bedrock")]
     Preset("Bedrock", "", "", None),
     Preset("Custom", "", "", None),
 ];
+
+fn presets() -> impl Iterator<Item = &'static Preset> {
+    PRESETS
+        .iter()
+        .filter(|p| p.0 != "Bedrock" || Protocol::Bedrock.supported())
+}
 
 #[derive(Default)]
 struct Editor {
@@ -270,11 +273,7 @@ fn http_fields(ui: &mut Ui, e: &mut Editor) {
         } else {
             "API key (optional)"
         });
-        if let Some(link) = PRESETS
-            .iter()
-            .find(|p| p.1 == e.draft.root)
-            .and_then(|p| p.3)
-        {
+        if let Some(link) = presets().find(|p| p.1 == e.draft.root).and_then(|p| p.3) {
             ui.hyperlink_to("Get an API key ↗", link);
         }
     });
@@ -293,7 +292,7 @@ fn form(ui: &mut Ui, e: &mut Editor) -> bool {
         "Add model"
     });
     ui.horizontal_wrapped(|ui| {
-        for Preset(name, root, model, _) in PRESETS {
+        for Preset(name, root, model, _) in presets() {
             if ui.button(*name).clicked() {
                 e.draft = Target {
                     name: (*name).into(),
@@ -326,7 +325,7 @@ fn form(ui: &mut Ui, e: &mut Editor) -> bool {
             "https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html",
         );
         ui.label("Use an existing profile. For SSO, sign in with aws sso login --profile NAME. Inference profiles can route across regions.");
-        if !cfg!(feature = "bedrock") {
+        if !Protocol::Bedrock.supported() {
             ui.label("Requires a build with the bedrock feature.");
         }
     } else {
@@ -558,6 +557,19 @@ pub(in crate::ui) fn page(ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::{Registry, Target};
+
+    #[test]
+    fn bedrock_preset_follows_the_linked_provider_capability() {
+        let model = Target {
+            protocol: super::Protocol::Bedrock,
+            ..Target::default()
+        };
+        assert_eq!(
+            super::presets().any(|p| p.0 == "Bedrock"),
+            model.available()
+        );
+    }
+
     #[test]
     fn closing_settings_ignores_an_already_queued_browser_key() {
         use super::{Editor, Settings, Worker};
