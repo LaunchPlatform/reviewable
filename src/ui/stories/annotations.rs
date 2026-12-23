@@ -14,8 +14,34 @@ use crate::ui::review::thread::{
     composer, green, icon_label, primary, red,
 };
 
-use crate::ui::context::MODELS;
+use crate::ui::context::{MODELS, models::Registry};
 const GROUP: &str = "Code annotations";
+
+struct Question {
+    models: Registry,
+    selected: usize,
+    draft: String,
+    sent: String,
+}
+
+impl StoryState for Question {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        let (_, send) = composer(
+            ui,
+            &mut self.draft,
+            InputMode::Agent("Ask a question…"),
+            |ui, ready| {
+                crate::ui::context::model_actions(ui, &mut self.selected, ready, &self.models)
+            },
+        );
+        if send {
+            self.sent = std::mem::take(&mut self.draft);
+        }
+        if !self.sent.is_empty() {
+            ui.label(format!("Simulated request · {}", self.sent));
+        }
+    }
+}
 
 struct Suggestion;
 impl StoryState for Suggestion {
@@ -34,6 +60,21 @@ fn inline_examples() -> Vec<Story> {
             folder: "Components/Review",
             tags: &["ai", "comments"],
             group: GROUP,
+            name: "Ask AI question",
+            make: || {
+                let (models, selected) = Registry::example();
+                Box::new(Question {
+                    models,
+                    selected,
+                    draft: "Why does this return None?".into(),
+                    sent: String::new(),
+                })
+            },
+        },
+        Story {
+            group: GROUP,
+            folder: "Components/Review",
+            tags: &["ai", "comments"],
             name: "Proposed agent note",
             make: || Box::new(Suggestion),
         },
@@ -690,7 +731,7 @@ impl Conversation {
                 .iter()
                 .position(|name| *name == self.model)
                 .unwrap_or_default();
-            let send = crate::ui::context::actions(ui, &mut selected, ready).is_some();
+            let send = crate::ui::context::actions(ui, &mut selected, ready);
             self.model = MODELS[selected];
             send
         })

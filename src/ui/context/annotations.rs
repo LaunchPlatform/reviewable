@@ -66,11 +66,6 @@ impl Proposal {
         }
     }
 
-    pub(super) fn append_history(&self, text: &mut String) {
-        use std::fmt::Write;
-        let _ = write!(text, "\nQuoted code: {}\nNote: {}", self.quote, self.note);
-    }
-
     pub(super) fn show(&self, ui: &mut egui::Ui) {
         let side = if self.lines.base {
             "Original"

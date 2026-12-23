@@ -1,4 +1,4 @@
-//! Worker-side Ask AI interfaces. Callers own preview, consent and history.
+//! Worker-side Ask AI interfaces. Callers handle user input and history.
 #[cfg(feature = "bedrock")]
 mod bedrock;
 pub mod codex;

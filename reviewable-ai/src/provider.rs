@@ -6,7 +6,7 @@ use std::time::Duration;
 
 /// Display-safe errors for worker results.
 pub type Result<T> = std::result::Result<T, &'static str>;
-/// Instruction included in direct requests and their preview.
+/// Default instruction for direct Ask AI requests.
 pub const SYSTEM: &str = include_str!("review-guide.md");
 const MAX: usize = 1024 * 1024;
 const INVALID: &str = "Unexpected provider response. Check the model ID and API protocol.";

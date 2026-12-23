@@ -52,6 +52,7 @@ pub(crate) enum LoadedBlob {
     Source { sha1: String, sha256: String },
     Unindexed,
     DisplayOnly(String),
+    NonText(String),
 }
 
 impl LoadedBlob {
@@ -137,20 +138,22 @@ pub(crate) fn read_worktree_file_cancellable(
     } else {
         LoadedBlob::Unindexed
     };
+    let text = String::from_utf8_lossy(&bytes);
     // Preserve exact identity for local annotations even without a grammar.
     // A display-only blob never qualifies as an indexed symbol source.
     let blob = if matches!(blob, LoadedBlob::Unindexed) && !truncated {
-        LoadedBlob::DisplayOnly(reviewable_model::blob_id(
-            &bytes,
-            reviewable_model::ObjectHash::Sha256,
-        ))
+        let id = reviewable_model::blob_id(&bytes, reviewable_model::ObjectHash::Sha256);
+        if matches!(text, std::borrow::Cow::Owned(_)) || bytes.contains(&0) {
+            LoadedBlob::NonText(id)
+        } else {
+            LoadedBlob::DisplayOnly(id)
+        }
     } else {
         blob
     };
     if expected_blob.is_some_and(|expected| !blob.matches(expected)) {
         return Err(WorktreeError::Changed);
     }
-    let text = String::from_utf8_lossy(&bytes);
     Ok(ReadFileOutcome::Ready(LoadedFile {
         blob,
         markdown: (!truncated && crate::shell::markdown::supported(rel))

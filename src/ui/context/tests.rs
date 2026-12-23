@@ -565,6 +565,40 @@ fn retry_preserves_the_chat_draft_and_original_model() {
 }
 
 #[test]
+fn configured_question_actions_show_send_without_preview() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let (registry, mut model) = super::models::Registry::example();
+    for width in [200., 400.] {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(width);
+            ui.horizontal(|ui| {
+                super::surface::model_actions(
+                    ui,
+                    &mut model,
+                    crate::ui::review::thread::Readiness::Ready,
+                    &registry,
+                )
+            });
+        });
+        output.textures_delta.clear();
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            labels.iter().any(|label| label.ends_with("Send")),
+            "{labels:?}"
+        );
+        assert!(!labels.contains(&"Preview"), "{labels:?}");
+    }
+}
+
+#[test]
 fn configured_model_sends_on_first_submit_without_a_second_click() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -579,11 +613,32 @@ fn configured_model_sends_on_first_submit_without_a_second_click() {
         };
         s.book.models.insert(target, None);
         let model = s.book.models.items[0].id;
-        s.send(&ctx, None, question(model), super::live::Intent::Submit);
+        s.document = Some(document());
+        let prior = s.book.submit(
+            None,
+            Input {
+                draft: "private question".into(),
+                model,
+            },
+        );
+        let message = s.book.message(prior).unwrap();
+        message.repo = Some(document().repo);
+        message.status = Status::Complete;
+        message.answer = "private answer".into();
+        s.book.sessions.chats[0].input = question(model);
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("ai-registry"),
+                std::sync::Arc::new(s.book.models.clone()),
+            )
+        });
     });
+    crate::ui::kit::install_fonts(&ctx);
+    let (icon, _) = crate::ui::kit::phosphor_icon("paper-plane-tilt").unwrap();
+    click(&ctx, &format!("{icon}Send"));
     expect_question(&ctx, &listener);
     super::with(&ctx, |s| {
-        let id = s.book.sessions.chats[0].messages[0].id;
+        let id = s.book.sessions.chats[0].messages[1].id;
         s.cancel(id);
         s.retry(&ctx, id);
     });
@@ -591,9 +646,12 @@ fn configured_model_sends_on_first_submit_without_a_second_click() {
 }
 
 fn expect_question(ctx: &egui::Context, listener: &std::net::TcpListener) {
-    use std::io::Read;
+    assert_eq!(receive_question(ctx, listener), "why?");
+}
+
+fn receive_question(ctx: &egui::Context, listener: &std::net::TcpListener) -> String {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    let mut socket = loop {
+    let socket = loop {
         super::with(ctx, State::poll_live);
         ctx.run_ui(egui::RawInput::default(), |_| {
             super::live::finish_request(ctx);
@@ -612,59 +670,97 @@ fn expect_question(ctx: &egui::Context, listener: &std::net::TcpListener) {
     socket
         .set_read_timeout(Some(std::time::Duration::from_secs(3)))
         .unwrap();
-    let mut request = Vec::new();
-    let mut bytes = [0; 1024];
-    while !request.windows(4).any(|w| w == b"why?") {
-        let n = socket.read(&mut bytes).unwrap();
-        assert_ne!(n, 0);
-        request.extend_from_slice(&bytes[..n]);
-    }
-    assert!(request.starts_with(b"POST /v1/chat/completions "));
+    let json = read_chat_request(&socket);
+    let messages = json["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    messages[1]["content"].as_str().unwrap().to_owned()
+}
+
+fn ask_whole(source: Option<super::live::Source>) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let ctx = egui::Context::default();
+    super::with(&ctx, |s| {
+        s.book.models.insert(
+            super::models::Target {
+                name: "Local".into(),
+                model: "fixture".into(),
+                root: format!("http://{}/v1", listener.local_addr().unwrap()),
+                ..Default::default()
+            },
+            None,
+        );
+        let model = s.book.models.items[0].id;
+        s.document = Some(document());
+        s.live.source = source;
+        s.whole();
+        s.send(&ctx, s.focus, question(model));
+    });
+    receive_question(&ctx, &listener)
 }
 
 #[test]
-fn explicit_preview_and_whole_diff_wait_for_input() {
-    use super::live::{Intent, Source};
-    for intent in [Intent::Preview, Intent::Submit] {
-        let ctx = egui::Context::default();
-        let id = super::with(&ctx, |s| {
-            s.book.models.insert(
-                super::models::Target {
-                    name: "Local".into(),
-                    model: "fixture".into(),
-                    root: "http://127.0.0.1:1/v1".into(),
-                    ..super::models::Target::default()
-                },
-                None,
-            );
-            let model = s.book.models.items[0].id;
-            if intent == Intent::Submit {
-                s.document = Some(document());
-                s.live.source = Some(Source::Diff(std::sync::Arc::new(
-                    crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new\n"),
-                )));
-                s.whole();
-            }
-            s.send(&ctx, s.focus, question(model), intent);
-            s.book.sessions.chats[0].messages[0].id
-        });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while !super::with(&ctx, |s| s.live.has_preview(id)) && std::time::Instant::now() < deadline
-        {
-            super::with(&ctx, State::poll_live);
-            std::thread::yield_now();
-        }
-        ctx.run_ui(egui::RawInput::default(), |_| {
-            super::live::finish_request(&ctx);
-        })
-        .textures_delta
-        .clear();
-        super::with(&ctx, |s| {
-            assert!(s.live.has_preview(id));
-            s.cancel(id);
-            assert!(!s.live.has_preview(id));
-        });
+fn whole_diff_sends_reviewed_text_or_the_deleted_original_directly() {
+    use crate::git::review::Retention::Session;
+    use crate::highlight::Blob;
+    let mut diff = crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new\n");
+    diff.sources = Some(crate::diff::RevisionText {
+        old: Some(Blob::new("cache.rs", "old".into(), Session)),
+        new: Some(Blob::new("cache.rs", "new".into(), Session)),
+    });
+    assert_eq!(
+        ask_whole(Some(super::live::Source::Diff(diff.into()))),
+        "why?\n\nSource excerpt:\nnew"
+    );
+    let deleted = crate::diff::parse_unified("@@ -1 +0,0 @@\n-old\n");
+    assert_eq!(
+        ask_whole(Some(super::live::Source::Diff(deleted.into()))),
+        "why?\n\nSource excerpt:\nold"
+    );
+}
+
+#[test]
+fn shortened_replacement_never_sends_the_original_as_a_deleted_file() {
+    let diff = crate::diff::parse_unified("@@ -1 +1 @@\n-private original\n[diff truncated]\n");
+    assert_eq!(
+        ask_whole(Some(super::live::Source::Diff(diff.into()))),
+        "why?"
+    );
+}
+
+#[test]
+fn missing_source_still_sends_the_question() {
+    assert_eq!(ask_whole(None), "why?");
+}
+
+fn ask_worktree(bytes: &[u8]) -> String {
+    use crate::ui::{Center, FileExtent};
+    use crate::worktree::{ReadFileOutcome, read_worktree_file_cancellable};
+    let root = crate::test_support::TempDir::new("ask-worktree");
+    std::fs::write(root.join("cache.rs"), bytes).unwrap();
+    let ReadFileOutcome::Ready(file) =
+        read_worktree_file_cancellable(&root, "cache.rs", None, &AtomicBool::new(false)).unwrap()
+    else {
+        panic!("fixture read cancelled")
+    };
+    let mut center = Center::file("cache.rs".into(), file.lines, FileExtent::Full);
+    if let Center::File { blob, .. } = &mut center {
+        *blob = Some(file.blob);
     }
+    ask_whole(super::live::Source::capture(&center, "cache.rs"))
+}
+
+#[test]
+fn lossy_worktree_text_stays_local() {
+    assert_eq!(ask_worktree(b"private \xff"), "why?");
+}
+
+#[test]
+fn literal_replacement_character_is_valid_source() {
+    assert_eq!(
+        ask_worktree("let marker = '�';".as_bytes()),
+        "why?\n\nSource excerpt:\nlet marker = '�';"
+    );
 }
 
 fn click(ctx: &egui::Context, label: &str) {
@@ -845,29 +941,37 @@ fn whole_file_citations_preserve_a_selected_trailing_blank_line() {
     assert_eq!(links, ["blank"]);
 }
 
+fn read_chat_request(socket: &std::net::TcpStream) -> serde_json::Value {
+    use std::io::{BufRead, BufReader, Read};
+    let mut reader = BufReader::new(socket);
+    let mut request = String::new();
+    reader.read_line(&mut request).unwrap();
+    assert!(request.starts_with("POST /v1/chat/completions "));
+    let mut size = None;
+    for line in reader.by_ref().lines() {
+        let line = line.unwrap();
+        if line.is_empty() {
+            break;
+        }
+        if let Some(length) = line.to_ascii_lowercase().strip_prefix("content-length: ") {
+            size = Some(length.parse::<usize>().unwrap());
+        }
+    }
+    let mut bytes = vec![0; size.unwrap()];
+    reader.read_exact(&mut bytes).unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
 fn annotation_server(
     answer: &'static str,
     expected: &'static str,
 ) -> (String, std::thread::JoinHandle<()>) {
-    use std::io::{BufRead, BufReader, Read, Write};
+    use std::io::Write;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let root = format!("http://{}/v1", listener.local_addr().unwrap());
     let worker = std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(&socket);
-        let mut size = None;
-        for line in reader.by_ref().lines() {
-            let line = line.unwrap();
-            if line.is_empty() {
-                break;
-            }
-            if let Some(length) = line.to_ascii_lowercase().strip_prefix("content-length: ") {
-                size = Some(length.parse::<usize>().unwrap());
-            }
-        }
-        let mut bytes = vec![0; size.unwrap()];
-        reader.read_exact(&mut bytes).unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let json = read_chat_request(&socket);
         let system = json["messages"][0]["content"].as_str().unwrap();
         assert!(!system.contains("items.pop()") && !system.contains("shorter list"));
         if expected == "?" {
@@ -935,7 +1039,6 @@ fn ask_selection(
                 model: s.book.models.items[0].id,
                 draft: question.into(),
             },
-            super::live::Intent::Submit,
             Some(crate::shell::Excerpt { start: 8, end: 14 }),
             None,
         );
@@ -992,15 +1095,7 @@ fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
         assert_eq!(s.reveal_code, Some(pinned.key));
         assert_eq!(s.book.sessions.chats[0].messages.len(), 1);
         let model = s.book.models.items[0].id;
-        let thread = s.book.message(id).unwrap().thread;
-        let history = s.previous_turn(model, thread).unwrap();
-        assert!(history.contains("Consumes one value.") && history.contains("take()"));
-        s.send(
-            &ctx,
-            Some(pinned.key),
-            question(model),
-            super::live::Intent::Preview,
-        );
+        s.send(&ctx, Some(pinned.key), question(model));
         let reply = &s.book.sessions.chats[0].messages[1];
         assert_eq!(
             reply.excerpt,
@@ -1060,7 +1155,7 @@ fn start_revision(ctx: &egui::Context, root: String) -> (u64, u64) {
         });
         s.book.notes[0].annotation = proposed.pop();
         s.book.notes[0].revision_target = Some(model);
-        s.send(ctx, Some(key), question(model), super::live::Intent::Submit);
+        s.send(ctx, Some(key), question(model));
         (key, s.book.sessions.chats[0].messages[0].id)
     })
 }
@@ -1072,7 +1167,7 @@ fn dismissing_a_note_before_dispatch_blocks_disclosure() {
     let start = std::time::Instant::now();
     while super::with(&ctx, |s| {
         s.poll_live();
-        !s.live.has_preview(id)
+        !s.live.has_prepared_request(id)
     }) {
         assert!(start.elapsed() < std::time::Duration::from_secs(4));
         std::thread::sleep(std::time::Duration::from_millis(5));

@@ -1,7 +1,7 @@
 # Connecting Ask AI to real models
 
 Direct providers and offline simulation are available. See the [user guide](../README.md)
-for sending, previewing and debugging requests, and [agent instructions](../AGENTS.md)
+for sending and debugging requests, and [agent instructions](../AGENTS.md)
 for live Bedrock testing. The original design proposal follows for background.
 
 ## What to ship first
@@ -14,9 +14,9 @@ Use dedicated adapters for other protocols, especially AWS authentication.
 No Reviewable account, hosted relay, embedded model runtime or agent tools required.
 
 For example, save a connection to `http://127.0.0.1:11434/v1`, choose an
-installed model tag, and select three deleted lines. The preview shows the
-old three lines, the question, the server and model. Switch to Team and the
-destination changes before sending. A reply stays attached to those deleted
+installed model tag, and select three deleted lines. Choose Laptop or
+Team in the model picker and send the question with the three original lines.
+A reply stays attached to those deleted
 lines even if the user switches tabs. Switching back to Laptop starts with no
 Team transcript. The old answers remain readable.
 
@@ -129,19 +129,18 @@ models and quotas separately. No ListFoundationModels permission required.
    question. Give chat, inline and review composers one request builder. Pin
    the displayed immutable buffer and document identity at composition, including
    repository, revision/blob, side, path and range. Use before_path and the
-   original buffer for deleted/renamed lines. For a whole file require an
-   explicit side. Extract only the inclusive selected source lines or requested
+   original buffer for deleted/renamed lines. For whole diffs use the reviewed
+   file or the original for a deleted file. Extract only the inclusive selected source lines or requested
    file on a worker. Reject missing, stale, binary, invalid or oversized
-   snapshots. Never reopen the current worktree by path. Plain chat starts
-   question-only. Offer explicit attachments for follow-ups.
-5. **Make disclosure visible.** Send and Retry dispatch directly. Offer an
-   optional Preview showing the destination, model, scope, exact prompt and
-   byte count. Only include history when selected in Preview. For whole diffs,
-   let the user send the original or reviewed version.
+   snapshots. Never reopen the current worktree by path. Plain chat sends only
+   the current question.
+5. **Send directly.** Send and Retry dispatch to the selected and original
+   model respectively. Send ordinary questions without code when the
+   source is missing or stale. The model can ask for specific context. A note
+   revision still requires a matching selection. Keep prior chat turns local.
    Send the question, delimited untrusted code and a short read-only system
    instruction. Omit absolute paths, hidden files, review comments and unrelated
-   tabs. Allow explicit inclusion of selected completed turns from the same
-   repository, chat, thread and target only. Never replay history automatically.
+   tabs.
    Give each chat a persistent ID and record it with the repository identity
    or explicit no-repository scope on every turn. Plain chat has no annotation
    thread, so a missing thread alone cannot establish a match. Keep no-repo
@@ -185,7 +184,7 @@ source, fake credentials, recorded protocol fixtures and loopback stubs only.
 | Order | Deliverable | Proof required |
 | --- | --- | --- |
 | 1 | Registry, keyring abstraction, settings page, shared picker and migration | Reorder and delete duplicate names across two endpoints. Restart with old drafts, unknown indices, concurrent migration, corrupt v2, failed writes and locked keyring. Check history, new tabs, no checkout, narrow widths and both themes. |
-| 2 | Source capture, preview and simulated request worker | Assert exact bytes for split sides, unified deletion, renamed path, PR revision, Zen hunk, unsaved changes and whole file. Switch tabs during preparation. Ensure shortcuts send only the current question and selected source. Switch repositories in one chat and models on one gateway. Verify optional preview and isolated history. |
+| 2 | Source capture and simulated request worker | Assert exact bytes for split sides, unified deletion, renamed path, PR revision, Zen hunk, unsaved changes and whole file. Switch tabs during preparation. Ensure shortcuts send only the current question and selected source. Switch repositories in one chat and models on one gateway. Verify prior turns stay local. |
 | 3 | Opt-in compatible HTTP, local presets, OpenAI, Gemini and manual OpenRouter | Assert URL, headers and JSON against two stubs. Reject redirects, oversized/chunked errors, unexpected roles and missing text. Count one inference request on 429/503 for HTTP and AWS. Stall a read, cancel and retry, then deliver a late reply. Verify a unique fake secret and source never appear in logs. |
 | 4 | Anthropic Messages and streaming | Split UTF-8 and SSE frames across reads, test refusal, partial EOF, provider errors, usage-only frames and cancellation under backpressure. Verify one terminal result and no layout shift. |
 | 5 | Bedrock feature | Stub SDK transport and credentials. Cover regional routing, profile isolation, expired SSO, access denial, throttling and event stream exceptions. Compare feature-on/off builds and packages. |
@@ -199,9 +198,9 @@ compatibility contract.
 
 ## Review guide evaluation
 
-A standalone `?` in Ask AI requests a plain-language explanation. Preview and dispatch use a short prompt without tool instructions for this shortcut. A structured reply fails with a retry option and the raw reply remains in Agent console. Explicit note revisions still use the revision instructions.
+A standalone `?` in Ask AI requests a plain-language explanation. Ask AI uses a short prompt without tool instructions for this shortcut. A structured reply fails with a retry option and the raw reply remains in Agent console. Explicit note revisions still use the revision instructions.
 
-The default [system prompt](../reviewable-ai/src/review-guide.md) is shared by Preview, direct Ask AI and the console’s **Load review prompt**. The tool is a portable response format for text providers. Only a completed direct source request can produce interactive suggestions. A single final `reviewable` fence contains one JSON object per line, with exactly `quote` and `note` fields. The worker validates the entire batch against the submitted selection. No paths, revisions, commands or edits come from the model. Invalid batches stay visible as Markdown. Raw console output is always inert.
+The default [system prompt](../reviewable-ai/src/review-guide.md) is shared by direct Ask AI and the console’s **Load review prompt**. The tool is a portable response format for text providers. Only a completed direct source request can produce interactive suggestions. A single final `reviewable` fence contains one JSON object per line, with exactly `quote` and `note` fields. The worker validates the entire batch against the submitted selection. No paths, revisions, commands or edits come from the model. Invalid batches stay visible as Markdown. Raw console output is always inert.
 
 A **Revise this note** reply has a separate contract. Only the selected note’s current text is included with the code and question by default. Earlier versions stay local. The final fence must contain a single object such as `{"replace":"Removes the last item and returns it."}`. A reply cannot choose a note ID or move its location. The app records the version when preparing the request. Applying a proposal requires the same thread, revision, model availability and note version. Accepting and restoring both append to local history, so a late proposal cannot overwrite a restoration. Ordinary replies and raw sends cannot replace notes.
 
