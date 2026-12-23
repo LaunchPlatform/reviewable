@@ -95,13 +95,16 @@ is entirely new, show it and explain how to reach it. If capture fails,
 share any available images and explain what prevented the comparison.
 Only commit screenshots or publish them on GitHub if explicitly requested.
 
-Alongside the screenshots, give the user a copyable Storybook command for
-each affected component. Use the exact names from
-`cargo run --features storybook --bin storybook -- --list` to open the
-relevant story directly. For example:
+Alongside the screenshots, give the user one copyable Storybook command
+with `--review`. List the affected examples in review order, repeating
+`--component` and its `--story` for each. Use exact names from
+`cargo run --features storybook --bin storybook -- --list`. Explain that
+**Next** and **Previous** step through the list. For example:
 
 ```sh
-cargo run --features storybook --bin storybook -- --component "Pull requests" --story "Overview and changed files"
+cargo run --features storybook --bin storybook -- --review \
+  --component "PR stack" --story "Open dependencies" \
+  --component "Pull requests" --story "Overview and changed files"
 ```
 
 After the briefing, mark each draft ready for review (`gh pr ready <url>`)

@@ -255,6 +255,16 @@ cargo run --features storybook --bin storybook -- --story "Two commits compared"
 cargo run --features storybook --bin storybook -- --component "Pull requests" --story "Overview and changed files"
 ```
 
+To review a set of changes, start Storybook with `--review`. Repeat `--component` in the order you want to visit the examples. Add `--story` after a component to choose a specific example. Repeat the same component to compare several states.
+
+```sh
+cargo run --features storybook --bin storybook -- --review \
+  --component "PR stack" --story "Open dependencies" \
+  --component "Pull requests" --story "Overview and changed files"
+```
+
+The review sidebar lists only the requested examples. Click **Next** or **Previous** to step through them, or click any row to jump to it. Launch without `--review` to browse the full catalog.
+
 Ctrl-click a folder (Cmd-click on macOS) to expand all its subfolders. Search by folder, component, story name or tag. Type `#` to complete a tag from the story badges with the arrow keys and Enter or Tab. Choose **#stack** from **All tags** to compare stack examples across folders. Open **PR stack** for the diagram alone or **PR stack pages** for full-page examples. The command line accepts a group name or full path such as `Components/GitHub/PR stack`, ignoring capitalization. A component alone opens its first story. If several components share a story name, specify both flags. **Fit** follows the window width and **Fixed** lets you test a narrow sidebar.
 
 Open **Mermaid sequences** to try the [sequence diagram examples](docs/mermaid-sequences.md) used in pull requests. Scroll sideways to inspect a wide diagram, or use the code and copy buttons to check its source.

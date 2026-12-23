@@ -269,8 +269,66 @@ fn group_icon(group: &str) -> &'static str {
     }
 }
 
+struct Review {
+    indices: Vec<usize>,
+    position: usize,
+}
+
+impl Review {
+    fn sidebar(&mut self, ui: &mut egui::Ui, stories: &[Story]) -> Option<usize> {
+        let count = self.indices.len();
+        let previous = self.position;
+        ui.add_space(6.);
+        ui.horizontal(|ui| {
+            ui.heading("Review");
+            ui.weak(format!("{} of {count}", self.position + 1));
+        });
+        ui.add_space(4.);
+        ui.columns_const(|[back, next]| {
+            if back
+                .add_enabled(
+                    self.position > 0,
+                    egui::Button::new("Previous").min_size(egui::vec2(back.available_width(), 28.)),
+                )
+                .clicked()
+            {
+                self.position -= 1;
+            }
+            if next
+                .add_enabled(
+                    self.position + 1 < count,
+                    egui::Button::new("Next").min_size(egui::vec2(next.available_width(), 28.)),
+                )
+                .clicked()
+            {
+                self.position += 1;
+            }
+        });
+        ui.separator();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for (i, &index) in self.indices.iter().enumerate() {
+                let story = &stories[index];
+                let label = format!("{}. {}\n{}", i + 1, story.group, story.name);
+                let row = ui.add(
+                    egui::Button::selectable(i == self.position, label)
+                        .wrap()
+                        .min_size(egui::vec2(ui.available_width(), 44.)),
+                );
+                if row.clicked() {
+                    self.position = i;
+                }
+                if previous != self.position && i == self.position {
+                    row.scroll_to_me(None);
+                }
+            }
+        });
+        (previous != self.position).then(|| self.indices[self.position])
+    }
+}
+
 /// The storybook window: a story list on the left, the selected story on the right.
 pub struct Browser {
+    review: Option<Review>,
     stories: Vec<Story>,
     tree: tree::Folder,
     filtered_tree: Option<tree::Folder>,
@@ -304,6 +362,7 @@ impl Default for Browser {
         tags.sort_unstable();
         tags.dedup();
         Self {
+            review: None,
             tree: tree::Folder::build(&stories, &visible),
             filtered_tree: None,
             tags,
@@ -329,6 +388,42 @@ impl Browser {
         component: Option<&str>,
         name: Option<&str>,
     ) -> Result<(), String> {
+        let index = self.resolve(component, name)?;
+        self.review = None;
+        if !self.query.is_empty() || self.tag.is_some() {
+            self.query.clear();
+            self.tag = None;
+            self.filter();
+        }
+        self.select(index);
+        self.reveal_selection = true;
+        Ok(())
+    }
+
+    /// Start a review in command-line order. A component alone opens its first story.
+    ///
+    /// # Errors
+    /// Rejects an empty list or any unknown or ambiguous target before changing the preview.
+    pub fn start_review<'a>(
+        &mut self,
+        targets: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    ) -> Result<(), String> {
+        let indices = targets
+            .into_iter()
+            .map(|(group, name)| self.resolve(Some(group), name))
+            .collect::<Result<Vec<_>, _>>()?;
+        let &first = indices
+            .first()
+            .ok_or("Review needs at least one component.")?;
+        self.select(first);
+        self.review = Some(Review {
+            indices,
+            position: 0,
+        });
+        Ok(())
+    }
+
+    fn resolve(&self, component: Option<&str>, name: Option<&str>) -> Result<usize, String> {
         let mut matches = self.stories.iter().enumerate().filter(|(_, story)| {
             component.is_none_or(|group| story.matches_component(group))
                 && name.is_none_or(|title| story.name.eq_ignore_ascii_case(title))
@@ -348,14 +443,7 @@ impl Browser {
                 story.group, other.group
             ));
         }
-        if !self.query.is_empty() || self.tag.is_some() {
-            self.query.clear();
-            self.tag = None;
-            self.filter();
-        }
-        self.select(index);
-        self.reveal_selection = true;
-        Ok(())
+        Ok(index)
     }
 
     fn filter(&mut self) {
@@ -546,7 +634,10 @@ impl eframe::App for Browser {
             .size_range(300.0..=480.0)
             .resizable(true)
             .show(ui, |ui| {
-                picked = self.catalog(ui);
+                picked = match &mut self.review {
+                    Some(review) => review.sidebar(ui, &self.stories),
+                    None => self.catalog(ui),
+                };
             });
         if let Some(index) = picked {
             self.select(index);
@@ -945,6 +1036,50 @@ mod tests {
                 story.group, story.name
             );
         }
+    }
+
+    #[test]
+    fn review_follows_requested_order_and_stops_at_both_ends() {
+        let ctx = egui::Context::default();
+        let mut browser = super::Browser::default();
+        browser
+            .start_review([
+                ("Git view", Some("Two commits compared")),
+                ("Global search", Some("No repository")),
+                ("Pull requests", None),
+            ])
+            .unwrap();
+        click(&ctx, &mut browser, "Previous");
+        assert_eq!(
+            browser.stories[browser.selected].name,
+            "Two commits compared"
+        );
+        click(&ctx, &mut browser, "Next");
+        assert_eq!(browser.stories[browser.selected].group, "Global search");
+        click(&ctx, &mut browser, "Connect GitHub");
+        assert_eq!(browser.stories[browser.selected].name, "Connect GitHub");
+        click(&ctx, &mut browser, "Next");
+        assert_eq!(browser.stories[browser.selected].name, "Connect GitHub");
+        click(&ctx, &mut browser, "Previous");
+        assert_eq!(browser.stories[browser.selected].name, "No repository");
+    }
+
+    #[test]
+    fn invalid_later_target_keeps_the_current_preview() {
+        let mut browser = super::Browser::default();
+        browser
+            .select_story(None, Some("Two commits compared"))
+            .unwrap();
+        assert!(
+            browser
+                .start_review([("Global search", None), ("Missing", None)])
+                .is_err()
+        );
+        assert_eq!(
+            browser.stories[browser.selected].name,
+            "Two commits compared"
+        );
+        assert!(browser.review.is_none());
     }
 
     #[test]
