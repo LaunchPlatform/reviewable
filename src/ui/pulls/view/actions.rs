@@ -43,37 +43,69 @@ pub(super) fn button(icon: &str, text: &str, color: Color32, size: f32) -> egui:
     egui::Button::new(atoms).gap(5.).corner_radius(6)
 }
 
+fn outlined(
+    ui: &mut Ui,
+    button: egui::Button<'_>,
+    color: Color32,
+    fill: Color32,
+) -> egui::Response {
+    let id = ui.next_auto_id();
+    let hovered = ui.is_enabled() && ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+    let progress = ui.ctx().animate_bool_with_time_and_easing(
+        id.with("outline_hover"),
+        hovered,
+        0.15,
+        egui::emath::easing::quadratic_in_out,
+    );
+    let tint = fill.lerp_to_gamma(color.gamma_multiply(0.20), progress);
+
+    // Set the stroke before egui computes padding. Button::stroke overrides it
+    // afterwards, leaving the theme's different idle and hover margins in place.
+    let widgets = &mut ui.visuals_mut().widgets;
+    for state in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+    ] {
+        state.bg_stroke = egui::Stroke::new(1., color);
+    }
+    widgets.inactive.weak_bg_fill = tint;
+    widgets.hovered.weak_bg_fill = tint;
+    widgets.active.weak_bg_fill = color.gamma_multiply(0.28);
+    ui.add(button)
+}
+
 fn control(ui: &mut Ui, action: Action, width: f32) -> bool {
     let text = action.label();
-    let (button, height) = match action {
-        Action::Ready => (
+    let response = match action {
+        Action::Ready => ui.add_sized(
+            [width, 34.],
             button("paper-plane-tilt", text, Color32::WHITE, 19.).fill(READY),
-            34.,
         ),
-        Action::Reopen => {
+        Action::Reopen => ui.add_sized([width, 34.], |ui: &mut Ui| {
             let color = reopen(ui);
-            (
-                button("arrow-counter-clockwise", text, color, 19.)
-                    .stroke((1., color))
-                    .fill(color.gamma_multiply(0.10)),
-                34.,
+            outlined(
+                ui,
+                button("arrow-counter-clockwise", text, color, 19.),
+                color,
+                color.gamma_multiply(0.10),
             )
-        }
-        Action::Draft => {
+        }),
+        Action::Draft => ui.add_sized([width, 28.], |ui: &mut Ui| {
             let color = draft(ui);
-            (
-                button("pencil-simple", text, color, 17.)
-                    .stroke((1., color))
-                    .fill(Color32::TRANSPARENT),
-                28.,
+            outlined(
+                ui,
+                button("pencil-simple", text, color, 17.),
+                color,
+                Color32::TRANSPARENT,
             )
-        }
-        Action::Close => (
+        }),
+        Action::Close => ui.add_sized(
+            [width, 28.],
             button("x-circle", text, sidebar::removed_count_color(ui), 17.).frame(false),
-            28.,
         ),
     };
-    ui.add_sized([width, height], button)
+    response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
 }
@@ -138,4 +170,72 @@ pub(super) fn show(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Op
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn draft_hover_fades_in_and_out_without_moving_the_row() {
+        let ctx = egui::Context::default();
+        kit::install_fonts(&ctx);
+        let frame = |pointer| {
+            let input = egui::RawInput {
+                events: vec![egui::Event::PointerMoved(pointer)],
+                ..Default::default()
+            };
+            let mut row = egui::Rect::NOTHING;
+            let mut draft_color = Color32::TRANSPARENT;
+            let output = ctx.run_ui(input, |ui| {
+                // Exercise a tight row where the content determines the minimum width.
+                draft_color = draft(ui);
+                row = ui
+                    .horizontal(|ui| {
+                        ui.spacing_mut().button_padding.x = 7.;
+                        control(ui, Action::Draft, 128.);
+                        control(ui, Action::Close, 94.);
+                    })
+                    .response
+                    .rect;
+            });
+            let button = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if rect.stroke.color == draft_color => {
+                        Some((rect.rect, rect.fill))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            output.drop_without_applying_deltas();
+            (row, button)
+        };
+        let away = egui::pos2(500., 500.);
+        let (row, (rect, fill)) = frame(away);
+        let sample = |pointer| {
+            let (current_row, (current_rect, tint)) = frame(pointer);
+            assert_eq!((current_row, current_rect), (row, rect));
+            tint.a()
+        };
+        let entering = sample(rect.center());
+        for _ in 0..12 {
+            sample(rect.center());
+        }
+        let hovered = sample(rect.center());
+        assert!(
+            fill.a() < entering && entering < hovered,
+            "expected a gradual fade in"
+        );
+        let leaving = sample(away);
+        assert!(
+            fill.a() < leaving && leaving < hovered,
+            "expected a gradual fade out"
+        );
+        for _ in 0..12 {
+            sample(away);
+        }
+        assert_eq!(frame(away), (row, (rect, fill)));
+    }
 }
