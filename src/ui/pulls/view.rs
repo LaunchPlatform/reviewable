@@ -1623,7 +1623,7 @@ fn branch_badge(ui: &mut Ui, name: &str) {
         egui::FontId::proportional(12.),
         color,
     );
-    // Reserve the copy target even at rest so the pair wraps as one unit.
+    // Keep the rightmost part of the pill reserved for the hover-only button.
     let button = 24.;
     let padding = 7.;
     let available = ui.max_rect().width() - button - 2. * padding;
@@ -1631,15 +1631,13 @@ fn branch_badge(ui: &mut Ui, name: &str) {
     let galley = ui.painter().layout_job(label);
     let size = egui::vec2(galley.size().x + 2. * padding + button, button);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let mut badge = rect;
-    badge.max.x -= button;
     ui.painter()
-        .rect_filled(badge, 6., color.gamma_multiply(0.13));
-    ui.place(badge, egui::Label::new(galley));
+        .rect_filled(rect, 6., color.gamma_multiply(0.13));
+    let (label_rect, target) = rect.split_left_right_at_x(rect.right() - button);
+    ui.place(label_rect, egui::Label::new(galley));
     if ui.rect_contains_pointer(rect)
         && let Some((glyph, font)) = kit::phosphor_icon("copy")
     {
-        let target = egui::Rect::from_min_max(badge.right_top(), rect.max);
         let copy = egui::Button::new(RichText::new(glyph.to_string()).font(font)).frame(false);
         if ui
             .place(target, copy)
@@ -2759,9 +2757,8 @@ mod tests {
         use egui::{Event, OutputCommand, PointerButton, RawInput, Shape};
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
-        let mut state = State::sample();
-        let long = format!("feature/{}", "diff-shortcuts-".repeat(6));
-        state.list[0].branch.clone_from(&long);
+        let state = State::long_branch_sample();
+        let long = &state.list[0].branch;
         let frame = |events| {
             let mut out = ctx.run_ui(
                 RawInput {
@@ -2795,8 +2792,20 @@ mod tests {
             if name == long {
                 assert!(idle.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == name && t.galley.elided)));
             }
+            let pill = |out: &egui::FullOutput| {
+                out.shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        Shape::Rect(r) if r.rect.contains(branch) => Some(r.rect),
+                        _ => None,
+                    })
+                    .min_by(|a, b| a.area().total_cmp(&b.area()))
+                    .expect("branch pill")
+            };
             let hovered = frame(vec![Event::PointerMoved(branch)]);
-            let pos = position(&hovered, &icon).expect("copy beside branch");
+            let pos = position(&hovered, &icon).expect("copy inside branch pill");
+            assert_eq!(pill(&idle), pill(&hovered));
+            assert!(pill(&idle).contains(pos));
             assert!(pos.x > branch.x);
             let over_button = frame(vec![Event::PointerMoved(pos)]);
             assert_eq!(position(&over_button, &icon), Some(pos));

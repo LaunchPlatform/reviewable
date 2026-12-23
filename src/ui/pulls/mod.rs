@@ -2030,6 +2030,13 @@ impl State {
         Self::sample_with_patch("@@ -1,2 +1,3 @@\n-old\n+new\n context\n+next")
     }
 
+    pub(super) fn long_branch_sample() -> Self {
+        let mut state = Self::sample();
+        state.list[0].branch =
+            "feature/keyboard-shortcuts-for-navigating-between-changed-files-and-diff-hunks".into();
+        state
+    }
+
     pub(super) fn sample_with_patch(patch: &str) -> Self {
         let mut changes = Changes::default();
         for path in ["src/nav.rs", "src/diff.rs"] {

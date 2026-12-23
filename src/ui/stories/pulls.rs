@@ -109,6 +109,9 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Pull request page",
             make: || Box::new(Fixture(State::sample(), Layout::Page)),
         },
+        pull_story("Copy branch names", || {
+            Box::new(Fixture(State::long_branch_sample(), Layout::Page))
+        }),
     ];
     stories.extend(review_status_stories());
     stories
