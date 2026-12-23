@@ -16,12 +16,16 @@ const MAX: usize = 1024 * 1024;
 pub const VERSION: &str = "0.172.0-alpha.2";
 
 trait Wire {
+    fn cwd(&self) -> Result<&str>;
     fn send(&mut self, message: &Value, cancel: &AtomicBool) -> Result<()>;
     fn read(&mut self, cancel: &AtomicBool) -> Result<Value>;
     fn interrupt(&mut self, message: &Value);
     fn verified(&self) -> bool;
 }
 impl Wire for Process {
+    fn cwd(&self) -> Result<&str> {
+        self.directory().to_str().ok_or(SCOPE)
+    }
     fn send(&mut self, message: &Value, cancel: &AtomicBool) -> Result<()> {
         Self::send(self, message, cancel)
     }
@@ -136,13 +140,8 @@ impl<W: Wire> Client<W> {
             match msg["method"].as_str() {
                 Some("account/updated") => return Err(CHANGED),
 
-                Some(
-                    "thread/started"
-                    | "thread/status/changed"
-                    | "account/rateLimits/updated"
-                    | "configWarning"
-                    | "model/availabilityChanged",
-                ) => (),
+                Some("thread/started" | "thread/status/changed") => (),
+                Some("account/rateLimits/updated") => return Err(QUOTA),
                 _ => return Err(INVALID),
             }
         }
@@ -219,9 +218,11 @@ impl<W: Wire> Client<W> {
         if quota["ordinaryUsageAllowed"] != true
             || limits["planType"] != *plan
             || !limits["rateLimitReachedType"].is_null()
-            || limits["secondary"]["usedPercent"]
-                .as_u64()
-                .is_some_and(|v| v >= 100)
+            || limits["spendControlReached"] != false
+            || (!limits["secondary"].is_null()
+                && limits["secondary"]["usedPercent"]
+                    .as_u64()
+                    .is_none_or(|v| v >= 100))
         {
             return Err(QUOTA);
         }
@@ -342,8 +343,21 @@ impl<W: Wire> Session for Client<W> {
         if !self.wire.verified() {
             return Err(SCOPE);
         }
-        let info=self.call("thread/start",&json!({"model":request.model(),"modelProvider":"openai","ephemeral":true,"approvalPolicy":"never","sandbox":"read-only","config":{"web_search":"disabled","features.shell_tool":false}}),cancel)?;
+        let cwd = self.wire.cwd()?.to_owned();
+        let params = json!({
+            "cwd":cwd, "model":request.model(), "modelProvider":"openai",
+            "ephemeral":true, "approvalPolicy":"never", "sandbox":"read-only",
+            "config":{"web_search":"disabled","features.shell_tool":false}
+        });
+        let info = self.call("thread/start", &params, cancel)?;
         if info["model"] != request.model()
+            || info["cwd"] != cwd
+            || info["thread"]["cwd"] != cwd
+            || info["thread"]["cliVersion"] != VERSION
+            || (!info["thread"]["model"].is_null() && info["thread"]["model"] != request.model())
+            || info
+                .get("instructionSources")
+                .is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty()))
             || info["modelProvider"] != "openai"
             || info["thread"]["modelProvider"] != "openai"
             || info["thread"]["ephemeral"] != true
@@ -354,7 +368,11 @@ impl<W: Wire> Session for Client<W> {
             return Err(SCOPE);
         }
         let thread = field(&info["thread"], "id")?;
-        let started=self.call("turn/start",&json!({"threadId":thread,"model":request.model(),"input":[{"type":"text","text":request.prompt()}]}),cancel)?;
+        let params = json!({
+            "threadId":thread,"model":request.model(),
+            "input":[{"type":"text","text":request.prompt()}]
+        });
+        let started = self.call("turn/start", &params, cancel)?;
         let turn = field(&started["turn"], "id")?;
         let result = self.stream(&thread, &turn, cancel, update);
         if result.is_err() || cancel.load(Ordering::Relaxed) {

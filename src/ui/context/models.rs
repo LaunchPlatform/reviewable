@@ -445,23 +445,26 @@ impl Settings {
             }
         }
     }
+    fn notices(&self, ui: &mut Ui) {
+        if !self.preview
+            && (self.notice.contains("OpenRouter")
+                || self.editor.as_ref().is_some_and(|e| e.authorized))
+        {
+            ui.hyperlink_to(
+                "Manage or revoke OpenRouter keys ↗",
+                "https://openrouter.ai/settings/keys",
+            );
+        }
+        if !self.notice.is_empty() {
+            ui.label(&self.notice);
+        }
+    }
     fn show(&mut self, ui: &mut Ui, r: &mut Registry) -> bool {
         let mut dirty = false;
         crate::ui::kit::internal_page(ui, crate::shell::InternalPage::Ai, |ui| {
             ui.label("Send shares your question and attached code with the selected model. Use Preview to inspect a request first. A loopback server can forward requests to other providers. Hosted APIs may charge for usage.");
             ui.add_space(12.);
-            if !self.preview
-                && (self.notice.contains("OpenRouter")
-                    || self.editor.as_ref().is_some_and(|e| e.authorized))
-            {
-                ui.hyperlink_to(
-                    "Manage or revoke OpenRouter keys ↗",
-                    "https://openrouter.ai/settings/keys",
-                );
-            }
-            if !self.notice.is_empty() {
-                ui.label(&self.notice);
-            }
+            self.notices(ui);
             if self.job.is_some() {
                 ui.label("Saving…");
                 return;

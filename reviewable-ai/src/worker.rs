@@ -227,12 +227,15 @@ impl Process {
     }
 
     /// Best-effort protocol interrupt even after cancellation. The adapter
-    /// supplies only its turn/interrupt or session/cancel message.
+    /// supplies only its own protocol’s login or turn cancellation message.
     pub fn interrupt(&mut self, message: &Value) {
         self.failure = Some(CANCELLED);
         if matches!(
-            message["method"].as_str(),
-            Some("turn/interrupt" | "session/cancel")
+            (self.agent, message["method"].as_str()),
+            (
+                Agent::Codex,
+                Some("turn/interrupt" | "account/login/cancel")
+            ) | (Agent::GrokBuild, Some("session/cancel"))
         ) && let Ok(frame) = encode(message)
         {
             self.runtime.block_on(async {
