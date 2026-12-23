@@ -12,6 +12,8 @@ description: >-
 
 Read the applicable AGENTS.md files. Identify the user's acceptance criteria
 and the intended base branch. Preserve unrelated work.
+Set the chat session title to a few plain words that capture the user's goal,
+such as `Fix GitHub sign-in`.
 
 First look for distinct features or logical changes that can be understood,
 tested and merged in any order. Prefer separate PRs targeting the same base
