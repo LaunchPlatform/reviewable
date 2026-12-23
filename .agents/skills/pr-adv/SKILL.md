@@ -36,10 +36,14 @@ Stage only the intended files and inspect `git diff --cached`.
 Commit, then inspect `git diff <base>...HEAD`
 for the complete PR scope before pushing.
 
-Open a draft PR with the change summary and actual check results. Reuse the
-matching PR if one exists, preserving its status unless the user requests a
-change. Confirm the URL, base and head commits. If publication fails, stop
-and report the blocker.
+Open every new PR as a draft (`gh pr create --draft` or `draft: true`),
+including each PR in a stack. If a matching PR exists, reuse it. Preserve
+an already-ready PR's status unless the user requests a change.
+
+Include the change summary and actual check results. Confirm the URL, base
+and head commits, and draft status. If draft creation is unavailable or
+publication fails, stop and report the blocker. Keep new and reused drafts
+in draft through adversarial review, fixes, verification and the user briefing.
 
 ## 2. Challenge the published diff
 
@@ -81,6 +85,8 @@ Before inviting human review, link the PR and summarize:
 - What you fixed, how you verified it and what remains open or disputed.
 - Which checks passed, failed, are pending or could not run.
 
-If blockers remain, explain them and leave the PR status unchanged. Otherwise,
-after the briefing, mark a newly opened PR ready unless the user wants a draft.
+After the briefing, mark each draft ready for review (`gh pr ready <url>`)
+only when its review and verification are complete and the user can review
+the final diff. Confirm the new status. If any blockers remain for that PR,
+explain them and keep it in draft. Honor requests to keep a PR in draft.
 Leave merging and reviewer requests to the user unless asked.
