@@ -521,7 +521,9 @@ fn changed_file_fixture() -> Box<dyn StoryState> {
         &egui::Context::default(),
         std::path::Path::new("."),
     );
-    Box::new(Fixture(state, Layout::Workspace))
+    let mut marks = crate::ui::marks::Files::default();
+    marks.mark("src/nav.rs", 0);
+    Box::new(Fixture(state, Layout::Marked(marks)))
 }
 
 fn commit_range_fixture() -> Box<dyn StoryState> {
@@ -536,6 +538,7 @@ fn commit_range_fixture() -> Box<dyn StoryState> {
 
 enum Layout {
     Actions(f32),
+    Marked(crate::ui::marks::Files),
     List,
     Workspace,
     Page,
@@ -544,6 +547,40 @@ enum Layout {
     Git(Box<dyn StoryState>),
 }
 struct Fixture(State, Layout);
+
+impl Fixture {
+    fn marks(&self) -> crate::ui::marks::View<'_> {
+        let Layout::Marked(files) = &self.1 else {
+            return crate::ui::marks::View::default();
+        };
+        self.0.show_marks(Some(files));
+        let current = self
+            .0
+            .mark_diff(std::path::Path::new("."))
+            .and_then(|diff| {
+                let (file, hunk) = diff.current?;
+                Some(files.contains(&diff.changes[file].path, hunk))
+            });
+        crate::ui::marks::View {
+            files: Some(files),
+            current,
+        }
+    }
+
+    fn toggle_good(&mut self) {
+        if let Layout::Marked(files) = &mut self.1
+            && let Some(diff) = self.0.mark_diff(std::path::Path::new("."))
+            && let Some((file, hunk)) = diff.current
+        {
+            let path = &diff.changes[file].path;
+            if files.contains(path, hunk) {
+                files.unmark(path, hunk);
+            } else {
+                files.mark(path, hunk);
+            }
+        }
+    }
+}
 
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
@@ -612,8 +649,7 @@ impl StoryState for Fixture {
                     |ui| {
                         let id = ui.scope_id().with("pull-ratio");
                         let ratio = ui.data(|d| d.get_temp(id)).unwrap_or(0.5);
-                        event =
-                            pulls::column(ui, &self.0, ratio, crate::ui::marks::View::default());
+                        event = pulls::column(ui, &self.0, ratio, self.marks());
                         if let Some(SidebarEvent::GitSplitRatio(ratio)) = event {
                             ui.data_mut(|d| d.insert_temp(id, ratio));
                         }
@@ -631,6 +667,7 @@ impl StoryState for Fixture {
             Some(SidebarEvent::Tab(_) | SidebarEvent::PullRequest(Event::LeaveReview)) => {
                 self.1 = Layout::Git(super::commits::default_branch());
             }
+            Some(SidebarEvent::PullRequest(Event::ToggleGood)) => self.toggle_good(),
             Some(SidebarEvent::PullRequest(Event::Connect)) => self.1 = Layout::Connection,
             Some(SidebarEvent::PullRequest(action)) => {
                 if let Some(label) = stack_action(&action) {

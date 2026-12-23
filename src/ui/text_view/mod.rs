@@ -1032,6 +1032,8 @@ fn wrap_pane_width(available: egui::Rect, layout: crate::diff::DiffLayout, live_
         .width()
 }
 
+const REVIEW_RAIL: f32 = 20.;
+
 fn diff_code_rects<'a>(
     ui: &egui::Ui,
     env: &mut PaintEnv<'_>,
@@ -1044,7 +1046,9 @@ fn diff_code_rects<'a>(
     Option<egui::Rect>,
     wrap::WrapLines<'a>,
 ) {
-    let available = ui.available_rect_before_wrap();
+    let mut available = ui.available_rect_before_wrap();
+    // Reserve the gutter even when nothing is marked so reviewing never rewraps code.
+    available.min.x = (available.min.x + REVIEW_RAIL).min(available.max.x);
     let (full_rect, code_rect, map_rect) = diff_rail(available, env.split_reveal);
     let pane = wrap_pane_width(available, layout, code_rect.width());
     let lines = diff_wrap_lines(ui, env, layout, parsed, cache, pane);
@@ -1082,22 +1086,16 @@ fn diff_wrap_lines<'a>(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "borrows the precomputed diff cache, highlight sides, and mutable paint environment"
-)]
-pub(super) fn show_diff(
-    ui: &mut egui::Ui,
-    center_id: u64,
-    path: &str,
-    parsed: &ParsedDiff,
-    cache: &super::DiffCache,
+fn prepare_diff_layout<'a>(
+    ui: &egui::Ui,
+    cache: &'a super::DiffCache,
     diff_layout: crate::diff::DiffLayout,
-    highlights: DiffHighlights<'_>,
-    scopes: &crate::scope_headers::SideScopes,
-    cmds: &mut Vec<Cmd>,
     env: &mut PaintEnv<'_>,
-) -> Option<IdentHit> {
+) -> (
+    Option<&'a crate::diff::UnifiedModel>,
+    super::LayoutKind,
+    &'a super::viewer::MappedRows,
+) {
     let split = diff_layout == crate::diff::DiffLayout::Split;
     let unified = (!split).then_some(&cache.unified);
     if let Some(model) = unified {
@@ -1117,6 +1115,27 @@ pub(super) fn show_diff(
     } else {
         (super::LayoutKind::Unified, &cache.mapped_unified)
     };
+    (unified, layout_kind, mapped)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "borrows the precomputed diff cache, highlight sides, and mutable paint environment"
+)]
+pub(super) fn show_diff(
+    ui: &mut egui::Ui,
+    center_id: u64,
+    path: &str,
+    parsed: &ParsedDiff,
+    cache: &super::DiffCache,
+    diff_layout: crate::diff::DiffLayout,
+    highlights: DiffHighlights<'_>,
+    scopes: &crate::scope_headers::SideScopes,
+    cmds: &mut Vec<Cmd>,
+    env: &mut PaintEnv<'_>,
+) -> Option<IdentHit> {
+    let (unified, layout_kind, mapped) = prepare_diff_layout(ui, cache, diff_layout, env);
+    let split = unified.is_none();
     let total_rows = mapped.rows.len();
     let salt = format!("diff:{}:{path}:{split}", env.tab_id);
     let (full_rect, code_rect, map_rect, lines) =
@@ -1130,6 +1149,12 @@ pub(super) fn show_diff(
             .id_salt(("code-pane", &salt))
             .max_rect(code_rect),
     );
+    let rail = egui::Rect::from_min_max(
+        code_rect.left_top() - egui::vec2(REVIEW_RAIL, 0.),
+        code_rect.left_bottom(),
+    );
+    let gutter = ui.painter_at(rail);
+    let good_hunks = env.code.good_hunks.take();
     let mut origin = None;
     let (hit, viewport, offset) = scroll_document(
         &mut code_ui,
@@ -1150,6 +1175,17 @@ pub(super) fn show_diff(
         |ui, placed| {
             // Capture the painted origin before egui updates the scroll offset for the next frame.
             origin.get_or_insert_with(|| ui.cursor().top() - placed.y);
+            if let Some(good) = &good_hunks {
+                paint_good_row(
+                    &gutter,
+                    rail.center().x,
+                    ui.cursor().top(),
+                    placed,
+                    &cache.hunk_marks,
+                    diff_layout,
+                    good,
+                );
+            }
             paint_diff_strip(
                 ui,
                 path,
@@ -1198,6 +1234,77 @@ pub(super) fn show_diff(
         return Some(deleted);
     }
     hit
+}
+
+fn paint_good_row(
+    painter: &egui::Painter,
+    x: f32,
+    y: f32,
+    placed: &super::viewer::PlacedStrip,
+    marks: &[crate::diff::HunkMark],
+    layout: crate::diff::DiffLayout,
+    good: &std::collections::BTreeSet<usize>,
+) {
+    let super::viewer::Strip::Code {
+        row, folded: false, ..
+    } = placed.strip
+    else {
+        return;
+    };
+    let span = |m: &crate::diff::HunkMark| match layout {
+        crate::diff::DiffLayout::Split => (m.split_row, m.split_end_row),
+        crate::diff::DiffLayout::Unified => (m.unified_row, m.unified_end_row),
+    };
+    let start = marks.partition_point(|m| span(m).1 < row);
+    let mut first = false;
+    let mut marked = false;
+    let mut continues = false;
+    for (i, mark) in marks
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take_while(|(_, m)| span(m).0 <= row)
+    {
+        if good.contains(&i) {
+            marked = true;
+            first |= span(mark).0 == row;
+            continues |= span(mark).1 > row;
+        }
+    }
+    if !marked {
+        return;
+    }
+    let color = if painter.ctx().global_style().visuals.dark_mode {
+        egui::Color32::from_rgb(76, 219, 191)
+    } else {
+        egui::Color32::from_rgb(0, 116, 97)
+    };
+    let center = egui::pos2(x, y + placed.height.min(18.) * 0.5);
+    let bar_start = if first { center.y } else { y };
+    let bar_end = if continues {
+        y + placed.height
+    } else {
+        y + placed.height - 2.
+    };
+    if !first || continues || placed.height > 20. {
+        painter.vline(x, bar_start..=bar_end, egui::Stroke::new(3., color));
+    }
+    if first {
+        painter.circle_filled(center, 7.5, color);
+        let ink = if painter.ctx().global_style().visuals.dark_mode {
+            egui::Color32::BLACK
+        } else {
+            egui::Color32::WHITE
+        };
+        painter.add(egui::Shape::line(
+            vec![
+                center + egui::vec2(-4., 0.),
+                center + egui::vec2(-1., 3.),
+                center + egui::vec2(4., -3.),
+            ],
+            egui::Stroke::new(2., ink),
+        ));
+    }
 }
 
 fn paint_hunk_frame(

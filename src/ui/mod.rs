@@ -1472,6 +1472,7 @@ enum PendingMinimapScroll {
 
 #[derive(Default)]
 struct CodeState {
+    good_hunks: Option<std::sync::Arc<std::collections::BTreeSet<usize>>>,
     preview: pulls::file_preview::Preview,
     agent_blocks: Vec<viewer::LineAttachment>,
     source_flash: Option<context::SourceFlash>,

@@ -1903,6 +1903,7 @@ impl super::ReviewApp {
             .as_ref()
             .is_some_and(|draft| draft.source == crate::shell::DraftSource::Zen);
         self.prepare_context(ui.ctx());
+        self.sync_good_hunks(open_path.as_deref());
         let hit = self.paint_columns(ui, area, scroll, pulse, open_path.as_deref(), &mut cmds);
         self.finish_context(ui.ctx());
         if let Some(placement) = super::context::take_settings(ui.ctx()) {
@@ -1937,6 +1938,7 @@ impl super::ReviewApp {
         self.paint_nav_map(ui, area, &mut cmds);
         self.paint_command_panel(ui, &mut cmds);
         self.apply_frame_commands(ui, cmds);
+        self.marks.show_notice(ui, area, self.frame_time);
         self.schedule_pending_progress_repaints(ui.ctx());
         self.sync_zen_fullscreen_viewport(ui.ctx());
         self.sync_tab();

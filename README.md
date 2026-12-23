@@ -41,6 +41,8 @@ The PR list shows your pending comment count. Select it to open **Review**. Choo
 
 In a local or pull request diff, use the checkbox beside **Prev hunk** to mark the current hunk as good or clear its mark. **Space** marks it and jumps to the next unmarked hunk, skipping completed files and wrapping once to catch earlier gaps. In Zen, use Space at the hunk level. When all hunks are marked, the last one stays selected.
 
+A teal checkmark beside the code identifies each hunk marked good, with a bar along the marked lines. A brief confirmation names the file and hunk, even when Space jumps to another file.
+
 The changed-file list shows how many hunks you’ve marked in each file and a checkmark when you’ve marked them all. Marks are private to this machine and shared across tabs for the same repository, PR (if any), and pair of revisions. Reopening that comparison restores them. A different base or head starts fresh. Marks never submit a GitHub review or resolve comments.
 
 ### Zen navigation

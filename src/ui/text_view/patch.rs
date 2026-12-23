@@ -70,7 +70,7 @@ pub(in crate::ui) struct PatchState {
     pub(in crate::ui) phase: Option<crate::ui::type_hover::Phase>,
     file_index: Option<Arc<SymbolIndex>>,
     pub(in crate::ui) destination: Option<crate::shell::PullFile>,
-    code: CodeState,
+    pub(in crate::ui) code: CodeState,
     pub(in crate::ui) search: crate::ui::app::find_bar::DocumentFind,
     pub(in crate::ui) nav: crate::ui::nav::NavState,
     pub(in crate::ui) access: ReviewAccess,

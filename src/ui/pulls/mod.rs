@@ -437,6 +437,16 @@ impl State {
     fn current(&self) -> Option<&Pull> {
         self.list.get(self.selected?)
     }
+    pub(super) fn show_marks(&self, files: Option<&super::marks::Files>) {
+        self.viewer.borrow_mut().code.good_hunks = self.file.and_then(|i| {
+            let file = self.changes()?.files.get(i)?;
+            if self.browser.target.is_some() {
+                return None;
+            }
+            files?.hunks(&file.path)
+        });
+    }
+
     pub(super) fn mark_diff(&self, root: &std::path::Path) -> Option<super::marks::Diff<'_>> {
         let changes = self.changes()?;
         let key = super::marks::Comparison {

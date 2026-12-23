@@ -1416,6 +1416,15 @@ impl crate::ui::ReviewApp {
         marks::View { files, current }
     }
 
+    pub(super) fn sync_good_hunks(&mut self, path: Option<&str>) {
+        let files = self.mark_view().files;
+        if self.in_review() {
+            self.pulls.show_marks(files);
+        } else {
+            self.code.good_hunks = path.and_then(|p| files?.hunks(p));
+        }
+    }
+
     pub(super) fn mark_good(&mut self, action: marks::Action) {
         let Some(diff) = self.mark_diff() else { return };
         let (Some((file, hunk)), Some(files)) = (diff.current, self.marks.files(&diff.key)) else {
@@ -1430,6 +1439,13 @@ impl crate::ui::ReviewApp {
         } else {
             None
         };
+        let name = path.rsplit('/').next().unwrap_or(&path);
+        let status = match (good, action, next.is_none()) {
+            (false, _, _) => "Mark cleared",
+            (true, marks::Action::Advance, true) => "✓ All hunks marked good",
+            _ => "✓ Marked good",
+        };
+        let notice = format!("{status}  ·  {name}  ·  Hunk {}", hunk + 1);
         self.marks.set(marks::Update {
             key: diff.key,
             path,
@@ -1439,6 +1455,7 @@ impl crate::ui::ReviewApp {
         if action == marks::Action::Advance {
             self.marks.advanced_at = Some(self.frame_time);
         }
+        self.marks.notice = Some((self.frame_time, notice));
         let Some((f, h, target)) = next else { return };
         if self.in_review() {
             self.apply(Cmd::PullRequest(crate::ui::pulls::Event::JumpHunk(f, h)));
@@ -2422,6 +2439,63 @@ mod tests {
         change.hunk_count = 3;
         app.session.as_mut().unwrap().changes = vec![change].into();
         app
+    }
+
+    #[test]
+    fn feedback_stays_beside_the_reviewed_hunk_after_space_advances() {
+        let ctx = egui::Context::default();
+        let mut app = mark_app();
+        let paint = |app: &mut ReviewApp, time, events| {
+            let input = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280., 800.),
+                )),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+            let viewport = app.code.viewport.unwrap();
+            let check = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Circle(c)
+                    if c.center.x < viewport.left() && c.center.x > viewport.left() - 20. =>
+                {
+                    Some(c.center.y)
+                }
+                _ => None,
+            });
+            let labels = painted_text(&output);
+            output.drop_without_applying_deltas();
+            (viewport, check, labels)
+        };
+        let (before, empty, _) = paint(&mut app, 1., vec![]);
+        assert!(empty.is_none());
+        let (after, check, labels) = paint(
+            &mut app,
+            1.1,
+            vec![key_event(egui::Key::Space, egui::Modifiers::NONE)],
+        );
+        assert_eq!(before, after);
+        assert_eq!(app.hunk_index, Some(1));
+        assert!(
+            labels
+                .iter()
+                .any(|s| s.contains("Marked good") && s.contains("lib.rs") && s.contains("Hunk 1"))
+        );
+        let first = app
+            .code
+            .geoms
+            .iter()
+            .find(|row| row.line_no == Some(2))
+            .unwrap();
+        assert!(first.rect.y_range().contains(check.unwrap()));
+        let (_, later, labels) = paint(&mut app, 4., vec![]);
+        assert_eq!(later, check);
+        assert!(!labels.iter().any(|s| s.contains("Marked good")));
+        app.reveal_hunk_index(0);
+        app.apply(Cmd::MarkGood(crate::ui::marks::Action::Toggle));
+        assert!(paint(&mut app, 4.1, vec![]).1.is_none());
     }
 
     #[test]

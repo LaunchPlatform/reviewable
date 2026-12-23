@@ -3,7 +3,7 @@ use crate::git::ChangedFile;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Comparison {
@@ -14,24 +14,27 @@ pub(super) struct Comparison {
 }
 
 #[derive(Default, Serialize, Deserialize)]
-pub(super) struct Files(HashMap<String, BTreeSet<usize>>);
+pub(super) struct Files(HashMap<String, Arc<BTreeSet<usize>>>);
 
 impl Files {
+    pub(super) fn hunks(&self, path: &str) -> Option<Arc<BTreeSet<usize>>> {
+        self.0.get(path).map(Arc::clone)
+    }
     pub(super) fn contains(&self, path: &str, index: usize) -> bool {
         self.0.get(path).is_some_and(|set| set.contains(&index))
     }
 
     pub(super) fn count(&self, path: &str) -> usize {
-        self.0.get(path).map_or(0, BTreeSet::len)
+        self.0.get(path).map_or(0, |set| set.len())
     }
 
     pub(super) fn mark(&mut self, path: &str, index: usize) {
-        self.0.entry(path.to_owned()).or_default().insert(index);
+        Arc::make_mut(self.0.entry(path.to_owned()).or_default()).insert(index);
     }
 
     pub(super) fn unmark(&mut self, path: &str, index: usize) {
         if let Some(set) = self.0.get_mut(path) {
-            set.remove(&index);
+            Arc::make_mut(set).remove(&index);
             if set.is_empty() {
                 self.0.remove(path);
             }
@@ -117,6 +120,7 @@ fn save(path: &Path, updates: impl Iterator<Item = Update>) -> std::io::Result<(
 
 #[derive(Default)]
 pub(super) struct Marks {
+    pub notice: Option<(f64, String)>,
     pub advanced_at: Option<f64>,
     history: History,
     worker: Option<Worker>,
@@ -139,6 +143,41 @@ impl Drop for Worker {
 }
 
 impl Marks {
+    pub(super) fn show_notice(&mut self, ui: &egui::Ui, area: egui::Rect, now: f64) {
+        let Some((at, text)) = &self.notice else {
+            return;
+        };
+        let remaining = 2.0 - (now - at);
+        if remaining <= 0. {
+            self.notice = None;
+            return;
+        }
+        let mut painter = ui.painter_at(area);
+        if remaining < 0.25 {
+            painter.set_opacity(super::kit::narrow_f32(remaining * 4.));
+            ui.ctx().request_repaint();
+        } else {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(remaining - 0.24));
+        }
+        let galley = painter.layout(
+            text.clone(),
+            egui::TextStyle::Button.resolve(ui.style()),
+            egui::Color32::WHITE,
+            (area.width() - 40.).max(1.),
+        );
+        let rect = egui::Rect::from_center_size(
+            area.center_bottom() - egui::vec2(0., 24. + galley.size().y * 0.5),
+            galley.size() + egui::vec2(28., 14.),
+        );
+        painter.rect_filled(rect, 8., egui::Color32::from_rgb(7, 88, 80));
+        painter.galley(
+            rect.center() - galley.size() * 0.5,
+            galley,
+            egui::Color32::WHITE,
+        );
+    }
+
     pub(super) fn start(&mut self, ctx: egui::Context, path: PathBuf) {
         let (edits, rx) = mpsc::channel();
         let (tx, replies) = mpsc::channel();
