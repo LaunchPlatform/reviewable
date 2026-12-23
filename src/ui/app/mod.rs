@@ -5250,24 +5250,36 @@ mod worker_progress_and_repaint_tests {
     }
 
     #[test]
-    fn cli_button_opens_a_page_in_the_current_or_a_new_tab() {
+    fn project_menu_opens_management_pages_in_the_current_or_a_new_tab() {
+        use crate::shell::InternalPage;
         use egui::PointerButton::{Middle, Primary};
-        for (button, count) in [(Primary, 1), (Middle, 2)] {
-            let mut app = ReviewApp::new(None);
-            let ctx = egui::Context::default();
-            let mut time = 0.;
-            for (title, click) in [("Project", Primary), ("Manage CLI", button)] {
-                click_menu(&mut app, &ctx, &mut time, title, click);
+        for (item, page, content) in [
+            (
+                "Manage CLI",
+                InternalPage::Cli,
+                "launch Reviewable from a terminal",
+            ),
+            (
+                "AI models…",
+                InternalPage::Ai,
+                "Default to offline simulation",
+            ),
+        ] {
+            for (button, count) in [(Primary, 1), (Middle, 2)] {
+                let mut app = ReviewApp::new(None);
+                let ctx = egui::Context::default();
+                let mut time = 0.;
+                click_menu(&mut app, &ctx, &mut time, "Project", Primary);
+                click_menu(&mut app, &ctx, &mut time, item, button);
+                assert_eq!(app.tabs.tabs().len(), count);
+                assert_eq!(app.internal_page(), Some(page));
+                assert_eq!(app.tabs.can_back(), button == Primary);
+                let (texts, _) = run_frame_with_output(&mut app, &ctx, time);
+                assert!(
+                    texts.iter().any(|text| text.contains(content)),
+                    "missing {content} after opening {item}"
+                );
             }
-            assert_eq!(app.tabs.tabs().len(), count);
-            assert_eq!(app.internal_page(), Some(crate::shell::InternalPage::Cli));
-            assert_eq!(app.tabs.can_back(), button == Primary);
-            let (texts, _) = run_frame_with_output(&mut app, &ctx, time);
-            assert!(
-                texts
-                    .iter()
-                    .any(|text| text.contains("launch Reviewable from a terminal"))
-            );
         }
     }
 

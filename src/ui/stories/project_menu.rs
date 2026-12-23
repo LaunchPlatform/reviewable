@@ -69,6 +69,7 @@ enum Surface {
 
 struct Fixture {
     surface: Surface,
+    ai: Option<Box<super::ai::Example>>,
     project: PathBuf,
     mode: DiffMode,
     markdown: Option<bool>,
@@ -98,6 +99,7 @@ impl Fixture {
     fn new(surface: Surface) -> Self {
         Self {
             surface,
+            ai: None,
             project: CURRENT.into(),
             mode: DiffMode::Unified,
             markdown: None,
@@ -152,6 +154,7 @@ impl Fixture {
                 self.dir.pop();
             }
             FolderPickerEvent::Choose => {
+                self.ai = None;
                 self.project = self
                     .input
                     .selected
@@ -220,7 +223,7 @@ impl StoryState for Fixture {
                 .map(|p| p.1),
             recent: &recent,
             theme,
-            document: Some(project_menu::Document {
+            document: self.ai.is_none().then_some(project_menu::Document {
                 mode: Some(self.mode),
                 preview: self.markdown,
                 compose: self.nav == NavMode::Zen,
@@ -261,8 +264,14 @@ impl StoryState for Fixture {
                     NavMode::Zen
                 };
             }
+            Some(project_menu::Event::Page(crate::shell::InternalPage::Ai, _)) => {
+                self.ai = Some(Box::default());
+            }
             Some(project_menu::Event::Browse) => self.surface = Surface::Picker,
-            Some(project_menu::Event::Recent(root)) => self.project = root,
+            Some(project_menu::Event::Recent(root)) => {
+                self.ai = None;
+                self.project = root;
+            }
             Some(project_menu::Event::Theme(choice)) => ui.ctx().set_theme(match choice {
                 ThemeChoice::System => ThemePreference::System,
                 ThemeChoice::Light => ThemePreference::Light,
@@ -270,7 +279,11 @@ impl StoryState for Fixture {
             }),
             _ => {}
         }
-        self.document(ui);
+        if let Some(ai) = &mut self.ai {
+            ai.ui(ui);
+        } else {
+            self.document(ui);
+        }
         if self.surface == Surface::Picker {
             self.picker(ui);
         }

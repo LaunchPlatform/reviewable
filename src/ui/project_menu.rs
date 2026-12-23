@@ -239,8 +239,6 @@ fn menu(ui: &mut Ui, props: &Header<'_>) -> Option<Event> {
         key.reload_project(),
     );
     let goto = item(ui, "magnifying-glass", "Go to file…", key.palette());
-    let cli = item(ui, "terminal", "Manage CLI", "");
-    let settings = item(ui, "gear", "Settings", key.settings());
     if ui.add(open).clicked() {
         return Some(Event::Browse);
     }
@@ -279,8 +277,12 @@ fn menu(ui: &mut Ui, props: &Header<'_>) -> Option<Event> {
         return Some(Event::Commands);
     }
     ui.separator();
-    for (page, button) in [(InternalPage::Cli, cli), (InternalPage::Settings, settings)] {
-        let response = ui.add(button);
+    for (page, title, shortcut) in [
+        (InternalPage::Cli, "Manage CLI", ""),
+        (InternalPage::Ai, "AI models…", ""),
+        (InternalPage::Settings, "Settings", key.settings()),
+    ] {
+        let response = ui.add(item(ui, super::kit::page_icon(page), title, shortcut));
         if response.middle_clicked() {
             return Some(Event::Page(page, TabPlacement::NewTab));
         }
