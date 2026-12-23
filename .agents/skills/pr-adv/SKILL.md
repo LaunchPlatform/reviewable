@@ -1,5 +1,5 @@
 ---
-name: pr-adversarial-review
+name: pr-adv
 description: >-
   Use when the user asks to implement a change and open a pull request, or to
   put a PR through an adversarial subagent review before human review. Skip
@@ -11,9 +11,27 @@ description: >-
 ## 1. Publish the requested change
 
 Read the applicable AGENTS.md files. Identify the user's acceptance criteria
-and the intended base branch. Preserve unrelated work. Implement the request
-on a topic branch and run the relevant checks. Stage only the intended files
-and inspect `git diff --cached`. Commit, then inspect `git diff <base>...HEAD`
+and the intended base branch. Preserve unrelated work.
+
+First look for distinct features or logical changes that can be understood,
+tested and merged in any order. Prefer separate PRs targeting the same base
+over a stack for these independent changes. Apply the workflow below to each
+PR and link all of them in the briefing.
+
+Default to one PR per cohesive change. Size alone never justifies a split.
+If splitting would send reviewers back and forth to reconstruct the context,
+keep the change together. For a large single PR, include a short reading guide
+in the description.
+
+Consider GitHub's stacked PRs only when a large change is hard to review as a
+whole and breaks naturally into steps that depend on one another. Keep each
+step with its tests and explain its dependencies in the PR description. Ask
+the reviewer to check each step and the combined change. List stacked PRs in
+dependency order in the briefing.
+
+Implement each PR on its own topic branch and run the relevant checks.
+Stage only the intended files and inspect `git diff --cached`.
+Commit, then inspect `git diff <base>...HEAD`
 for the complete PR scope before pushing.
 
 Open a draft PR with the change summary and actual check results. Reuse the
@@ -25,10 +43,13 @@ and report the blocker.
 
 Only after confirming the PR exists, start a separate reviewer subagent.
 Give it the original request, repository instructions, PR URL and commit IDs.
+For multiple PRs, map each acceptance criterion to the PRs responsible for
+it. Check that the map covers the full request and share it with the reviewer.
 Use a prompt like this:
 
 > Review the merge-base-to-head diff independently and read the surrounding
-> code. Try to disprove each acceptance criterion. Look for concrete regressions,
+> code. Try to disprove each acceptance criterion assigned to this PR or, for
+> a single PR, the full request. Look for concrete regressions,
 > missed edge cases, unsafe assumptions and missing tests. For each finding,
 > give severity, file and line, a triggering scenario, impact and a way to
 > verify the fix. Report any gaps in coverage and say explicitly if you found
