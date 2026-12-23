@@ -41,6 +41,7 @@ struct Trace {
     answer: String,
     error: String,
 }
+#[derive(Clone, Copy)]
 enum Scope<'a> {
     Request(&'a Trace),
     Chat(usize),
