@@ -15,6 +15,7 @@ const KEEP: usize = 16;
 pub(in crate::ui) struct Console {
     traces: Vec<Trace>,
     composing: bool,
+    reveal_raw: bool,
     model: usize,
     system: String,
     prompt: String,
@@ -50,6 +51,7 @@ impl Console {
         {
             self.traces.remove(index);
         }
+        self.reveal_raw |= id == RAW;
         self.serial += 1;
         let body = Arc::new(OnceLock::new());
         self.traces.push(Trace {
@@ -158,11 +160,13 @@ impl Console {
     fn show(&mut self, ui: &mut Ui, models: &Registry, live: &super::live::Live) -> Option<Action> {
         if ui.available_width() >= 800.0 {
             return ui.columns(2, |cols| {
-                let compose = scroll(&mut cols[0], "compose", |ui| {
-                    ui.strong("Raw request");
-                    self.composer(ui, models, live)
-                });
-                let inspect = scroll(&mut cols[1], "requests", |ui| self.requests(ui));
+                let compose = scroll("compose")
+                    .show(&mut cols[0], |ui| {
+                        ui.strong("Raw request");
+                        self.composer(ui, models, live)
+                    })
+                    .inner;
+                let inspect = self.request_list(&mut cols[1]);
                 compose.or(inspect)
             });
         }
@@ -171,15 +175,25 @@ impl Console {
             ui.selectable_value(&mut self.composing, true, "Raw request");
         });
         if self.composing {
-            let action = scroll(ui, "compose", |ui| self.composer(ui, models, live));
+            let action = scroll("compose")
+                .show(ui, |ui| self.composer(ui, models, live))
+                .inner;
             if action.is_some() {
                 self.composing = false;
             }
             action
         } else {
-            scroll(ui, "requests", |ui| self.requests(ui))
+            self.request_list(ui)
         }
     }
+    fn request_list(&mut self, ui: &mut Ui) -> Option<Action> {
+        let mut list = scroll("requests");
+        if std::mem::take(&mut self.reveal_raw) {
+            list = list.vertical_scroll_offset(0.);
+        }
+        list.show(ui, |ui| self.requests(ui)).inner
+    }
+
     fn requests(&mut self, ui: &mut Ui) -> Option<Action> {
         let mut action = None;
         ui.weak("Last 16 direct requests in this window. May contain private code. Traces stay in memory.");
@@ -280,16 +294,10 @@ fn section(ui: &mut Ui, label: &str, text: &str) {
     }
 }
 
-fn scroll(
-    ui: &mut Ui,
-    id: &str,
-    contents: impl FnOnce(&mut Ui) -> Option<Action>,
-) -> Option<Action> {
+fn scroll(id: &str) -> egui::ScrollArea {
     egui::ScrollArea::vertical()
         .id_salt(id)
         .auto_shrink([false, false])
-        .show(ui, contents)
-        .inner
 }
 
 fn panel(ui: &mut Ui, open: &mut bool, contents: impl FnOnce(&mut Ui)) {
@@ -376,6 +384,55 @@ impl Console {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sending_raw_reveals_the_newest_request_after_inspecting_older_traces() {
+        let ctx = egui::Context::default();
+        let mut console = Console::default();
+        let target = Target::default();
+        for id in 1..10 {
+            console.begin(id, &target, "", "question");
+            console.finish(id, Status::Complete, "answer");
+        }
+        let mut scroll_id = None;
+        let mut frame = |console: &mut Console, offset: Option<f32>| {
+            let mut position = None;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600., 280.),
+                )),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                if let Some(y) = offset {
+                    scroll_id = Some(
+                        egui::ScrollArea::vertical()
+                            .id_salt("requests")
+                            .vertical_scroll_offset(y)
+                            .show(ui, |ui| ui.set_min_height(1500.))
+                            .id,
+                    );
+                } else {
+                    console.show(
+                        ui,
+                        &Registry::default(),
+                        &super::super::live::Live::default(),
+                    );
+                }
+                position = egui::scroll_area::State::load(&ctx, scroll_id.unwrap())
+                    .map(|s| s.clamped_offset().y);
+            })
+            .drop_without_applying_deltas();
+            position.unwrap()
+        };
+        frame(&mut console, Some(450.));
+        assert!(frame(&mut console, None) > 300.);
+        console.begin(RAW, &target, "", "new question");
+        assert!(frame(&mut console, None) < 1.);
+        frame(&mut console, Some(450.));
+        assert!(frame(&mut console, None) > 300.);
+    }
     #[test]
     fn outgoing_raw_body_matches_trace_without_creating_history() {
         use std::io::{Read, Write};
