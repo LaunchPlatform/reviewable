@@ -786,6 +786,6 @@ fn answer_links_respect_the_shared_original_lines_and_active_revision() {
     });
     click(&ctx, "caller");
     super::with(&ctx, |s| {
-        assert!(s.jump.is_none(), "stale answer switched revisions")
+        assert!(s.jump.is_none(), "stale answer switched revisions");
     });
 }
