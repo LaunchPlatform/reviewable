@@ -780,7 +780,7 @@ mod tests {
         });
         for chunk in ["", "Unfinished answer"] {
             delta.lock().unwrap().push_str(chunk);
-            with(&ctx, |s| s.poll_live());
+            with(&ctx, super::State::poll_live);
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 header(ui, PanelExpansion::Normal, Some(Tab::Chat(0)), &mut vec![]);
             });
