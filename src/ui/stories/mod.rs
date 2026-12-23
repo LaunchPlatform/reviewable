@@ -224,16 +224,14 @@ impl Browser {
     }
 
     fn filter(&mut self) {
+        use super::command_panel::rank_label;
         let query = self.query.trim();
         self.visible.clear();
         for (index, story) in self.stories.iter().enumerate() {
-            if query.is_empty()
-                || super::command_panel::rank_label(
-                    &format!("{} {}", story.group, story.name),
-                    query,
-                )
-                .is_some()
-            {
+            // Each word can match either label, but never straddles the boundary.
+            if query.split_whitespace().all(|word| {
+                rank_label(story.group, word).is_some() || rank_label(story.name, word).is_some()
+            }) {
                 self.visible.push(index);
             }
         }
