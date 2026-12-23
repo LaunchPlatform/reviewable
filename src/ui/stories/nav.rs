@@ -94,8 +94,14 @@ fn visual_text_story() -> Box<dyn StoryState> {
 }
 
 pub(super) fn stories() -> Vec<Story> {
+    [cursor_stories(), diff_and_history()].concat()
+}
+
+fn cursor_stories() -> Vec<Story> {
     vec![
         Story {
+            folder: "Integrations/Workspace",
+            tags: &["keyboard"],
             group: GROUP,
             name: "Interactive sandbox",
             make: || {
@@ -108,21 +114,34 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["keyboard", "selection"],
             group: GROUP,
             name: "Line cursor",
             make: || cursor_story(&[NavKey::L]),
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["keyboard", "selection"],
             group: GROUP,
             name: "Free-form cursor",
             make: || cursor_story(&[NavKey::L, NavKey::Tab, NavKey::Word]),
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["keyboard", "selection"],
             group: GROUP,
             name: "Visual text selection",
             make: visual_text_story,
         },
+    ]
+}
+
+fn diff_and_history() -> Vec<Story> {
+    vec![
         Story {
+            folder: "Components/Navigation",
+            tags: &["keyboard"],
             group: GROUP,
             name: "Unified hunks",
             make: || {
@@ -135,6 +154,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["keyboard", "layout"],
             group: GROUP,
             name: "Split right & left",
             make: || {
@@ -147,6 +168,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["keyboard", "selection"],
             group: GROUP,
             name: "Visual line selection",
             make: || {
@@ -161,6 +184,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["keyboard", "selection"],
             group: GROUP,
             name: "Selection actions",
             make: || {
@@ -175,6 +200,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["keyboard"],
             group: GROUP,
             name: "Branches and commits",
             make: || {

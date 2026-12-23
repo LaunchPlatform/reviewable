@@ -21,36 +21,50 @@ const GROUP: &str = "Global search";
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
+            folder: "Components/Navigation",
+            tags: &["search", "files", "empty"],
             group: GROUP,
             name: "No repository",
             make: || Box::new(Fixture::no_repo()),
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["search", "files", "empty"],
             group: GROUP,
             name: "Empty query",
             make: || Box::new(Fixture::empty()),
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["search", "files"],
             group: GROUP,
             name: "Matches across files",
             make: || Box::new(Fixture::with_results()),
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["search", "files", "loading"],
             group: GROUP,
             name: "Searching in progress",
             make: || Box::new(Fixture::searching()),
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["search", "files", "empty"],
             group: GROUP,
             name: "No results found",
             make: || Box::new(Fixture::no_results()),
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["search", "files"],
             group: GROUP,
             name: "With include and exclude filters",
             make: || Box::new(Fixture::with_filters()),
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["search", "files"],
             group: GROUP,
             name: "Capped results",
             make: || Box::new(Fixture::capped()),

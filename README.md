@@ -244,7 +244,7 @@ cargo test --workspace --locked
 
 ## Storybook
 
-The storybook draws each component alone, with no repository and no review window:
+Storybook runs offline with fixture data. Browse **Components** for individual widgets, **Integrations** for pages and workflows, and **Foundations** for shared colors.
 
 ```bash
 cargo run --features storybook --bin storybook
@@ -255,7 +255,7 @@ cargo run --features storybook --bin storybook -- --story "Two commits compared"
 cargo run --features storybook --bin storybook -- --component "Pull requests" --story "Overview and changed files"
 ```
 
-Search the sidebar by component or story name. Open **PR stack** for the diagram alone or **PR stack pages** for full-page examples. The command line accepts sidebar labels, ignoring capitalization. A component alone opens its first story. If several components share a story name, specify both flags. **Fit** follows the window width and **Fixed** lets you test a narrow sidebar.
+Search by folder, component, story name or tag. Choose **#stack** from **All tags** to compare stack examples across folders. Open **PR stack** for the diagram alone or **PR stack pages** for full-page examples. The command line accepts a group name or full path such as `Components/GitHub/PR stack`, ignoring capitalization. A component alone opens its first story. If several components share a story name, specify both flags. **Fit** follows the window width and **Fixed** lets you test a narrow sidebar.
 
 Open **Mermaid sequences** to try the [sequence diagram examples](docs/mermaid-sequences.md) used in pull requests. Scroll sideways to inspect a wide diagram, or use the code and copy buttons to check its source.
 

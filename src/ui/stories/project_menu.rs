@@ -12,26 +12,36 @@ const GROUP: &str = "Project menu";
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
+            folder: "Components/Navigation",
+            tags: &["commands"],
             group: GROUP,
             name: "Review toolbar",
             make: || Box::new(Fixture::new(Surface::Review)),
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["commands"],
             group: GROUP,
             name: "Commands and recent projects",
             make: || Box::new(Fixture::new(Surface::Menu)),
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["commands"],
             group: GROUP,
             name: "Edit menu",
             make: || Box::new(Fixture::new(Surface::Edit)),
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["commands"],
             group: GROUP,
             name: "View menu",
             make: || Box::new(Fixture::new(Surface::View)),
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["commands"],
             group: GROUP,
             name: "Markdown view menu",
             make: || {
@@ -41,6 +51,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["commands"],
             group: GROUP,
             name: "Zen toolbar",
             make: || {
@@ -51,6 +63,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Integrations/Workspace",
+            tags: &["commands"],
             group: GROUP,
             name: "Open project",
             make: || Box::new(Fixture::new(Surface::Picker)),

@@ -17,11 +17,15 @@ const GROUP: &str = "Find bar";
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
+            folder: "Components/Code",
+            tags: &["search", "keyboard", "empty"],
             group: GROUP,
             name: "Empty query",
             make: || Box::new(Fixture::open(FindPlace::Single, "", &["fn untouched() {}"])),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["search", "keyboard"],
             group: GROUP,
             name: "Current match",
             make: || {
@@ -37,6 +41,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Code",
+            tags: &["search", "keyboard"],
             group: GROUP,
             name: "Two matches on a line",
             make: || {
@@ -48,11 +54,15 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Code",
+            tags: &["search", "keyboard", "layout"],
             group: GROUP,
             name: "Split view",
             make: || Box::new(SplitFixture::new()),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["search", "keyboard"],
             group: GROUP,
             name: "Next and previous",
             make: || {
@@ -64,6 +74,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Code",
+            tags: &["search", "keyboard"],
             group: GROUP,
             name: "Close",
             make: || {

@@ -7,11 +7,11 @@ use std::process::ExitCode;
 const HELP: &str = r#"Usage: storybook [--component NAME] [--story NAME]
        storybook --list [--component NAME]
 
-Use sidebar labels, ignoring capitalization. A component opens its first story.
+Use group labels or full paths, ignoring capitalization. A component opens its first story.
 For a shared story name, specify both labels.
 
 Examples
-  storybook --component "PR stack"
+  storybook --component "Components/GitHub/PR stack"
   storybook --story "Two commits compared"
   storybook --component "Pull requests" --story "Overview and changed files""#;
 

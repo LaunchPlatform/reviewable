@@ -15,26 +15,36 @@ const GROUP: &str = "Folder picker";
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
+            folder: "Components/Application",
+            tags: &["files"],
             group: GROUP,
             name: "Home folder",
             make: || Box::new(Fixture::at("/home/ada")),
         },
         Story {
+            folder: "Components/Application",
+            tags: &["files", "empty"],
             group: GROUP,
             name: "Empty folder",
             make: || Box::new(Fixture::at("/home/ada/music")),
         },
         Story {
+            folder: "Components/Application",
+            tags: &["files", "error"],
             group: GROUP,
             name: "Unreadable folder",
             make: || Box::new(Fixture::at("/root")),
         },
         Story {
+            folder: "Components/Application",
+            tags: &["files", "layout"],
             group: GROUP,
             name: "Long listing",
             make: || Box::new(Fixture::at("/home/ada/code")),
         },
         Story {
+            folder: "Components/Application",
+            tags: &["files", "loading"],
             group: GROUP,
             name: "Loading folder",
             make: || Box::new(Fixture::loading("/home/ada")),

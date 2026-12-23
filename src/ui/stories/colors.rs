@@ -5,6 +5,8 @@ use crate::{diff::LineKind, highlight::TokenKind};
 use egui::{Color32, RichText, Ui, vec2};
 
 pub(super) const STORY: Story = Story {
+    folder: "",
+    tags: &["theme"],
     group: "Foundations",
     name: "Colors",
     make: || Box::new(Colors),

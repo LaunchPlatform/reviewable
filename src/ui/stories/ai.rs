@@ -30,6 +30,8 @@ impl StoryState for ConsoleExample {
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
+            folder: "Components/Preferences",
+            tags: &["ai", "diagnostics"],
             group: "Settings",
             name: "Agent console",
             make: || {
@@ -40,11 +42,15 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Preferences",
+            tags: &["configuration", "ai"],
             group: "Settings",
             name: "AI models",
             make: || Box::new(Example::default()),
         },
         Story {
+            folder: "Components/Preferences",
+            tags: &["configuration", "ai"],
             group: "Settings",
             name: "Coding subscriptions",
             make: || Box::new(Subscriptions::default()),

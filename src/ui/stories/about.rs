@@ -10,6 +10,8 @@ const GROUP: &str = "About";
 
 fn story(name: &'static str, make: fn() -> Box<dyn StoryState>) -> Story {
     Story {
+        folder: "Components/Application",
+        tags: &["info"],
         group: GROUP,
         name,
         make,

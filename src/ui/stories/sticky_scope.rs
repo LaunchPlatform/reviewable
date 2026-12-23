@@ -12,16 +12,22 @@ const GROUP: &str = "Sticky scopes";
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
+            folder: "Components/Code",
+            tags: &["navigation"],
             group: GROUP,
             name: "Three innermost scopes",
             make: || Box::new(Fixture { clicked: None }),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["navigation", "layout"],
             group: GROUP,
             name: "Split focus with review comment",
             make: || Box::new(SplitFocus(1)),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["navigation"],
             group: GROUP,
             name: "Method under a pinned impl",
             make: || Box::new(NestedMethod::new()),

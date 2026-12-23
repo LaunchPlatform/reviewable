@@ -13,6 +13,8 @@ const GROUP: &str = "Tab bar";
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
+            folder: "Components/Navigation",
+            tags: &["history", "empty"],
             group: GROUP,
             name: "One tab, no history",
             make: || {
@@ -22,6 +24,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["history"],
             group: GROUP,
             name: "Active review and other tabs",
             make: || {
@@ -33,6 +37,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["history"],
             group: GROUP,
             name: "Several tabs",
             make: || {
@@ -44,6 +50,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Navigation",
+            tags: &["history"],
             group: GROUP,
             name: "Back and forward menus",
             make: || {

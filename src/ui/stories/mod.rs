@@ -1,4 +1,4 @@
-//! Component stories: each public widget drawn alone, with no repository and no review shell.
+//! Offline component examples, integrated views and design foundations.
 //!
 //! A [`Story`] names one fixture and builds its state. [`all`] is the registry the
 //! `storybook` binary lists and the test below paints. Add a story by writing a
@@ -23,7 +23,6 @@ mod markdown;
 mod mermaid;
 mod minimap;
 mod nav;
-
 mod progress;
 mod project_menu;
 mod pulls;
@@ -32,9 +31,13 @@ mod settings;
 mod sidebar;
 mod sticky_scope;
 mod tab_bar;
+mod tree;
 mod trust;
+mod units;
 
 const COPY_STORY: Story = Story {
+    folder: "",
+    tags: &["clipboard", "selection"],
     group: "Foundations",
     name: "Copy selected text",
     make: || Box::new(CopyStory("Please review the updated summary.".into())),
@@ -63,6 +66,10 @@ pub trait StoryState {
 /// One entry in the storybook. `make` builds fresh state, so a story can be reset.
 #[derive(Clone, Copy)]
 pub struct Story {
+    /// Slash-separated parent folders. The group is the final folder.
+    pub folder: &'static str,
+    /// Searchable purposes and states of this particular example.
+    pub tags: &'static [&'static str],
     /// Section heading that groups related stories in the sidebar.
     pub group: &'static str,
     /// Display name of this story within its group.
@@ -72,6 +79,13 @@ pub struct Story {
 }
 
 impl Story {
+    /// Full path to the group, in display order.
+    pub fn path(&self) -> impl Iterator<Item = &'static str> {
+        self.folder
+            .split_terminator('/')
+            .chain(std::iter::once(self.group))
+    }
+
     // Keep existing component shortcuts useful after splitting large sections.
     fn category(&self) -> &'static str {
         match self.group {
@@ -86,7 +100,12 @@ impl Story {
 
     /// Match a sidebar heading or its original category for CLI selection and listing.
     pub fn matches_component(&self, name: &str) -> bool {
-        self.group.eq_ignore_ascii_case(name) || self.category().eq_ignore_ascii_case(name)
+        self.group.eq_ignore_ascii_case(name)
+            || self.category().eq_ignore_ascii_case(name)
+            || self
+                .path()
+                .map(str::to_ascii_lowercase)
+                .eq(name.split('/').map(str::to_ascii_lowercase))
     }
 }
 
@@ -99,9 +118,10 @@ impl std::fmt::Debug for Story {
     }
 }
 
-/// Every story, in the order the browser lists them. Groups stay contiguous.
+/// Every story in CLI order. The tree preserves this order within each group.
 pub fn all() -> Vec<Story> {
     [
+        units::stories(),
         sidebar::stories(),
         project_menu::stories(),
         pulls::stories(),
@@ -161,9 +181,15 @@ fn preview_width(ui: &mut egui::Ui, width: &mut Option<f32>, last: &str) -> f32 
 
 /// Draws one story the way the browser does: the title, then the component.
 pub fn stage(ui: &mut egui::Ui, story: &Story, state: &mut dyn StoryState) {
-    ui.heading(story.name);
-    ui.add_space(12.0);
-    ui.push_id((story.group, story.name), |ui| {
+    ui.label(story.path().collect::<Vec<_>>().join("  /  "));
+    ui.horizontal_wrapped(|ui| {
+        ui.heading(egui::RichText::new(story.name).strong());
+        for tag in story.tags {
+            ui.label(format!("#{tag}"));
+        }
+    });
+    ui.add_space(8.0);
+    ui.push_id((story.folder, story.group, story.name), |ui| {
         // Floating story windows must stay inside the stage, clear of the story list.
         ui.shrink_clip_rect(ui.available_rect_before_wrap());
         state.ui(ui);
@@ -192,6 +218,11 @@ pub fn run_story(story: &Story, frames: usize) {
 
 fn group_icon(group: &str) -> &'static str {
     match group {
+        "Branch picker" => "git-fork",
+        "Comment composer" => "pencil-simple",
+        "Review thread" => "chats",
+        "Chat bubble" => "chat-teardrop",
+        "File icons" => "files",
         "Sidebar" => "sidebar",
         "Project menu" => "list",
         "Pull requests" => "git-pull-request",
@@ -241,6 +272,9 @@ fn group_icon(group: &str) -> &'static str {
 /// The storybook window: a story list on the left, the selected story on the right.
 pub struct Browser {
     stories: Vec<Story>,
+    tree: tree::Folder,
+    tags: Vec<&'static str>,
+    tag: Option<&'static str>,
     query: String,
     visible: Vec<usize>,
     selected: usize,
@@ -261,9 +295,19 @@ impl Default for Browser {
     fn default() -> Self {
         let stories = all();
         let state = (stories[0].make)();
+        let visible: Vec<_> = (0..stories.len()).collect();
+        let mut tags: Vec<_> = stories
+            .iter()
+            .flat_map(|s| s.tags.iter().copied())
+            .collect();
+        tags.sort_unstable();
+        tags.dedup();
         Self {
+            tree: tree::Folder::build(&stories, &visible),
+            tags,
+            tag: None,
             query: String::new(),
-            visible: (0..stories.len()).collect(),
+            visible,
             stories,
             selected: 0,
             reveal_selection: false,
@@ -302,6 +346,11 @@ impl Browser {
                 story.group, other.group
             ));
         }
+        if !self.query.is_empty() || self.tag.is_some() {
+            self.query.clear();
+            self.tag = None;
+            self.filter();
+        }
         self.select(index);
         self.reveal_selection = true;
         Ok(())
@@ -312,9 +361,17 @@ impl Browser {
         let query = self.query.trim();
         self.visible.clear();
         for (index, story) in self.stories.iter().enumerate() {
-            // Each word can match either label, but never straddles the boundary.
+            if self.tag.is_some_and(|tag| !story.tags.contains(&tag)) {
+                continue;
+            }
             if query.split_whitespace().all(|word| {
-                rank_label(story.group, word).is_some()
+                if let Some(tag) = word.strip_prefix('#') {
+                    return story.tags.iter().any(|t| t.eq_ignore_ascii_case(tag));
+                }
+                story
+                    .path()
+                    .chain(story.tags.iter().copied())
+                    .any(|part| rank_label(part, word).is_some())
                     || rank_label(story.name, word).is_some()
                     || (story.category() != story.group
                         && rank_label(story.category(), word).is_some())
@@ -322,7 +379,70 @@ impl Browser {
                 self.visible.push(index);
             }
         }
-        self.reveal_selection = query.is_empty();
+        self.tree = tree::Folder::build(&self.stories, &self.visible);
+        self.reveal_selection = query.is_empty() && self.tag.is_none();
+    }
+
+    fn catalog(&mut self, ui: &mut egui::Ui) -> Option<usize> {
+        let mut picked = None;
+        ui.heading("Catalog");
+        let mut scroll = egui::ScrollArea::vertical();
+        let search = ui.add(
+            egui::TextEdit::singleline(&mut self.query)
+                .hint_text("Search stories, folders and tags")
+                .desired_width(f32::INFINITY),
+        );
+        let escape = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+        // Preview shortcuts also read raw key presses, even when a text edit has focus.
+        if search.has_focus() || search.lost_focus() {
+            ui.input_mut(|input| {
+                input.events.retain(|event| {
+                    !matches!(event, egui::Event::Key { .. } | egui::Event::Text(_))
+                });
+            });
+        }
+        if escape {
+            self.query.clear();
+        }
+        let previous = self.tag;
+        egui::ComboBox::from_id_salt("purpose")
+            .width(ui.available_width())
+            .selected_text(
+                self.tag
+                    .map_or_else(|| "All tags".to_owned(), |t| format!("#{t}")),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.tag, None, "All tags");
+                for &tag in &self.tags {
+                    ui.selectable_value(&mut self.tag, Some(tag), format!("#{tag}"));
+                }
+            });
+        ui.separator();
+        let changed = search.changed() || escape || previous != self.tag;
+        if changed {
+            self.filter();
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        scroll.show(ui, |ui| {
+            if self.visible.is_empty() {
+                ui.weak("No matching stories");
+            }
+            ui.spacing_mut().indent = 12.;
+            let path: Vec<_> = self.stories[self.selected].path().collect();
+            let filtered = !self.query.trim().is_empty() || self.tag.is_some();
+            let mut view = tree::View {
+                stories: &self.stories,
+                selected: self.selected,
+                expand_matches: changed && filtered,
+                filtered,
+                reveal: self.reveal_selection,
+                picked: None,
+            };
+            self.tree.show(ui, &mut view, &path);
+            self.reveal_selection = view.reveal;
+            picked = view.picked;
+        });
+        picked
     }
 
     fn select(&mut self, index: usize) {
@@ -363,58 +483,7 @@ impl eframe::App for Browser {
             .exact_size(240.0)
             .resizable(false)
             .show(ui, |ui| {
-                ui.heading("Components");
-                let mut scroll = egui::ScrollArea::vertical();
-                let search = ui.add(
-                    egui::TextEdit::singleline(&mut self.query)
-                        .hint_text("Search components and stories")
-                        .desired_width(f32::INFINITY),
-                );
-                let escape = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
-                // Preview shortcuts also read raw key presses, even when a text edit has focus.
-                if search.has_focus() || search.lost_focus() {
-                    ui.input_mut(|input| {
-                        input.events.retain(|event| {
-                            !matches!(event, egui::Event::Key { .. } | egui::Event::Text(_))
-                        });
-                    });
-                }
-                if escape {
-                    self.query.clear();
-                }
-                if search.changed() || escape {
-                    self.filter();
-                    scroll = scroll.vertical_scroll_offset(0.);
-                }
-                scroll.show(ui, |ui| {
-                    if self.visible.is_empty() {
-                        ui.weak("No matching stories");
-                    }
-                    let mut group = "";
-                    for &index in &self.visible {
-                        let story = self.stories[index];
-                        if story.group != group {
-                            group = story.group;
-                            ui.add_space(8.0);
-                            ui.label(super::review::thread::icon_label(
-                                ui,
-                                group_icon(group),
-                                group,
-                                ui.visuals().strong_text_color(),
-                            ));
-                            ui.add_space(4.0);
-                        }
-                        let response = ui.selectable_label(self.selected == index, story.name);
-                        if self.reveal_selection && self.selected == index {
-                            response
-                                .scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
-                            self.reveal_selection = false;
-                        }
-                        if response.clicked() {
-                            picked = Some(index);
-                        }
-                    }
-                });
+                picked = self.catalog(ui);
             });
         if let Some(index) = picked {
             self.select(index);
@@ -516,7 +585,7 @@ mod tests {
             );
             output.drop_without_applying_deltas();
         };
-        click(&ctx, &mut browser, "Search components and stories");
+        click(&ctx, &mut browser, "Search stories, folders and tags");
         send(&mut browser, egui::Key::M, "mrgdpr stk PLLRQ");
         assert_eq!(browser.visible.len(), 1);
         assert_eq!(browser.selected, 0);
@@ -528,6 +597,51 @@ mod tests {
         send(&mut browser, egui::Key::Escape, "");
         assert_eq!(browser.visible.len(), browser.stories.len());
         assert_eq!(browser.stories[browser.selected].name, "Merged PR stack");
+    }
+
+    #[test]
+    fn tag_filter_combines_with_folder_search_and_keeps_preview() {
+        let mut browser = super::Browser::default();
+        browser
+            .select_story(
+                Some("Components/GitHub/PR stack"),
+                Some("Merged dependency"),
+            )
+            .unwrap();
+        let selected = browser.selected;
+        browser.tag = Some("stack");
+        browser.query = "integrations merged".into();
+        browser.filter();
+        let results: Vec<_> = browser
+            .visible
+            .iter()
+            .map(|&i| browser.stories[i].name)
+            .collect();
+        assert!(results.contains(&"Merged PR stack"));
+        assert!(!results.contains(&"Merged pull request"));
+        assert!(!results.contains(&"Merged dependency"));
+        assert_eq!(browser.selected, selected);
+        browser
+            .select_story(Some("components/github/pr stack"), None)
+            .unwrap();
+        assert_eq!(browser.visible.len(), browser.stories.len());
+    }
+
+    #[test]
+    fn sidebar_tag_menu_filters_nested_stories() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut browser = super::Browser::default();
+        click(&ctx, &mut browser, "All tags");
+        click(&ctx, &mut browser, "#chat");
+        click(&ctx, &mut browser, "Wrapping a question");
+        assert_eq!(browser.stories[browser.selected].group, "Chat bubble");
+        assert!(
+            browser
+                .visible
+                .iter()
+                .all(|&i| browser.stories[i].tags.contains(&"chat"))
+        );
     }
 
     #[test]
@@ -577,9 +691,11 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let mut browser = super::Browser::default();
+        // Open the first story’s ancestors before swapping in each preview.
+        let label = browser.stories[0].name;
+        click(&ctx, &mut browser, label);
         for index in 1..browser.stories.len() {
             browser.select(index);
-            let label = browser.stories[0].name;
             click(&ctx, &mut browser, label);
             let story = browser.stories[index];
             assert_eq!(
@@ -769,16 +885,20 @@ mod tests {
     fn every_story_paints_a_few_frames() {
         let stories = super::all();
         assert!(!stories.is_empty());
-        let mut seen: Vec<&str> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for story in &stories {
-            if seen.last() != Some(&story.group) {
-                assert!(
-                    !seen.contains(&story.group),
-                    "{} stories are split in the list",
-                    story.group
-                );
-                seen.push(story.group);
-            }
+            assert!(
+                seen.insert((story.group, story.name)),
+                "ambiguous CLI story {story:?}"
+            );
+            assert!(
+                !story.tags.is_empty() && story.tags.iter().all(|tag| !tag.is_empty()),
+                "missing tags for {story:?}"
+            );
+            assert!(
+                story.path().all(|part| !part.trim().is_empty()),
+                "empty folder in {story:?}"
+            );
             super::run_story(story, 4);
         }
     }

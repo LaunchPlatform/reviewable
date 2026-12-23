@@ -12,11 +12,15 @@ const GROUP: &str = "References";
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
+            folder: "Components/Code",
+            tags: &["navigation", "references"],
             group: GROUP,
             name: "Reads and writes",
             make: || Box::new(Fixture::new(field_list())),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["navigation", "references"],
             group: GROUP,
             name: "Calls and values",
             make: || Box::new(Fixture::new(function_list())),

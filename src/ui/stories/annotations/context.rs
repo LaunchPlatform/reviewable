@@ -12,6 +12,8 @@ use crate::ui::context::widgets::{Chat, Sessions, Tab, bubble};
 
 pub(in crate::ui::stories) fn stories() -> Vec<Story> {
     let story = |name, make| Story {
+        folder: "Integrations/Review",
+        tags: &["navigation", "chat"],
         group: "Context",
         name,
         make,

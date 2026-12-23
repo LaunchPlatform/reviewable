@@ -7,15 +7,26 @@ use crate::ui::trust;
 const GROUP: &str = "Trust";
 
 pub(super) fn stories() -> Vec<Story> {
-    vec![Story {
-        group: GROUP,
-        name: "First open",
-        make: || {
-            Box::new(Fixture {
-                choice: String::new(),
-            })
+    vec![
+        Story {
+            folder: "Components/Application",
+            tags: &["permissions"],
+            group: GROUP,
+            name: "First open",
+            make: || {
+                Box::new(Fixture {
+                    choice: String::new(),
+                })
+            },
         },
-    }]
+        Story {
+            folder: "Components/Application",
+            tags: &["permissions", "status"],
+            group: GROUP,
+            name: "Trust status",
+            make: || Box::new(Status),
+        },
+    ]
 }
 
 struct Fixture {
@@ -31,6 +42,17 @@ impl StoryState for Fixture {
         }
         if !self.choice.is_empty() {
             ui.label(format!("Chose {}", self.choice));
+        }
+    }
+}
+
+struct Status;
+
+impl StoryState for Status {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        use crate::analysis::TrustChoice::{Syntax, Trusted};
+        for choice in [Syntax, Trusted] {
+            ui.horizontal(|ui| trust::show_status(ui, choice));
         }
     }
 }

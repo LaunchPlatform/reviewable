@@ -12,6 +12,8 @@ const GROUP: &str = "Drop overlay";
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
+            folder: "Components/Application",
+            tags: &["drag-and-drop"],
             group: GROUP,
             name: "Folder",
             make: || {
@@ -21,6 +23,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Application",
+            tags: &["drag-and-drop", "error"],
             group: GROUP,
             name: "Unknown path",
             make: || {
@@ -30,6 +34,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Application",
+            tags: &["drag-and-drop", "error"],
             group: GROUP,
             name: "Not a folder",
             make: || {
@@ -41,6 +47,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Components/Application",
+            tags: &["drag-and-drop"],
             group: GROUP,
             name: "Multiple items",
             make: || {

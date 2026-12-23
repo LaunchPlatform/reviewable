@@ -26,31 +26,43 @@ const GROUP: &str = "Mini-map";
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
+            folder: "Components/Code",
+            tags: &["navigation", "diff", "layout"],
             group: GROUP,
             name: "Unified and Split transition",
             make: || Box::new(Transition::new()),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["navigation", "diff"],
             group: GROUP,
             name: "Unified diff",
             make: || Box::new(Fixture::diff(DiffLayout::Unified, DiffSize::Medium)),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["navigation", "diff", "layout"],
             group: GROUP,
             name: "Split diff (two bars)",
             make: || Box::new(Fixture::diff(DiffLayout::Split, DiffSize::Medium)),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["navigation", "diff", "layout"],
             group: GROUP,
             name: "Large file with tiny hunks",
             make: || Box::new(Fixture::diff(DiffLayout::Unified, DiffSize::Large)),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["navigation", "diff"],
             group: GROUP,
             name: "Read-only file",
             make: || Box::new(Fixture::file()),
         },
         Story {
+            folder: "Components/Code",
+            tags: &["navigation", "diff", "loading"],
             group: GROUP,
             name: "Loading",
             make: || Box::new(Fixture::loading()),

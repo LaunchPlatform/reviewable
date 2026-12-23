@@ -28,16 +28,22 @@ const GROUP: &str = "Sidebar";
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
+            folder: "Integrations/Workspace",
+            tags: &["files", "navigation", "empty"],
             group: GROUP,
             name: "No repository",
             make: || Box::new(Fixture::closed()),
         },
         Story {
+            folder: "Integrations/Workspace",
+            tags: &["files", "navigation"],
             group: GROUP,
             name: "Git tab (counts, rename, binary)",
             make: || Box::new(Fixture::open(SideTab::Git, fixtures::changes(), None)),
         },
         Story {
+            folder: "Integrations/Workspace",
+            tags: &["files", "navigation", "layout"],
             group: GROUP,
             name: "Long paths, narrow sidebar",
             make: || {
@@ -49,16 +55,22 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Integrations/Workspace",
+            tags: &["files", "navigation", "empty"],
             group: GROUP,
             name: "No changed files",
             make: || Box::new(Fixture::open(SideTab::Git, Vec::new(), None)),
         },
         Story {
+            folder: "Integrations/Workspace",
+            tags: &["files", "navigation"],
             group: GROUP,
             name: "Deep file tree",
             make: || Box::new(Fixture::open(SideTab::Files, fixtures::changes(), None)),
         },
         Story {
+            folder: "Integrations/Workspace",
+            tags: &["files", "navigation"],
             group: GROUP,
             name: "Search tab",
             make: || Box::new(Fixture::open(SideTab::Search, fixtures::changes(), None)),

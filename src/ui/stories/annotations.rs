@@ -25,18 +25,28 @@ impl StoryState for Suggestion {
 }
 
 pub(super) fn stories() -> Vec<Story> {
+    [inline_examples(), diff_and_diagrams()].concat()
+}
+
+fn inline_examples() -> Vec<Story> {
     vec![
         Story {
+            folder: "Components/Review",
+            tags: &["ai", "comments"],
             group: GROUP,
             name: "Proposed agent note",
             make: || Box::new(Suggestion),
         },
         Story {
+            folder: "Integrations/Review",
+            tags: &["comments"],
             group: GROUP,
             name: "Agent and review",
             make: || Box::new(Example::new(Format::Combined)),
         },
         Story {
+            folder: "Integrations/Review",
+            tags: &["comments"],
             group: GROUP,
             name: "Focused annotation",
             make: || {
@@ -46,6 +56,8 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Integrations/Review",
+            tags: &["comments"],
             group: GROUP,
             name: "Collapsed annotation",
             make: || {
@@ -55,61 +67,90 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
+            folder: "Integrations/Review",
+            tags: &["comments"],
             group: GROUP,
             name: "Single-line explanation",
             make: || Box::new(Example::new(Format::Brief)),
         },
         Story {
+            folder: "Integrations/Review",
+            tags: &["comments"],
             group: GROUP,
             name: "Inline article",
             make: || Box::new(Example::new(Format::Article)),
         },
         Story {
+            folder: "Integrations/Review",
+            tags: &["comments"],
             group: GROUP,
             name: "Follow-up conversation",
             make: || Box::new(Example::follow_up()),
         },
+    ]
+}
+
+fn diff_and_diagrams() -> Vec<Story> {
+    vec![
         Story {
+            folder: "Integrations/Review",
+            tags: &["comments", "diff"],
             group: "Diff annotations",
             name: "Annotated added line",
             make: || Box::new(Example::new(Format::Diff(&[REVIEW]))),
         },
         Story {
+            folder: "Integrations/Review",
+            tags: &["comments", "diff"],
             group: "Diff annotations",
             name: "Annotated deleted line",
             make: || Box::new(Example::new(Format::Diff(&[DELETED]))),
         },
         Story {
+            folder: "Integrations/Review",
+            tags: &["comments", "diff"],
             group: "Diff annotations",
             name: "Both sides annotated",
             make: || Box::new(Example::new(Format::Diff(&[DELETED, REVIEW]))),
         },
         Story {
+            folder: "Integrations/Review",
+            tags: &["comments", "diff"],
             group: "Diff annotations",
             name: "Upstream comments",
             make: || Box::new(Example::new(Format::Upstream)),
         },
         Story {
+            folder: "Integrations/Review",
+            tags: &["comments", "diff"],
             group: "Diff annotations",
             name: "Pending review",
             make: || Box::new(Example::pending_review()),
         },
         Story {
+            folder: "Integrations/Review",
+            tags: &["comments", "diagrams"],
             group: "Annotation diagrams",
             name: "Cache walkthrough",
             make: || Box::new(Example::new(Format::Walkthrough)),
         },
         Story {
+            folder: "Integrations/Review",
+            tags: &["comments", "diagrams"],
             group: "Annotation diagrams",
             name: "Cache lookup diagram",
             make: || Box::new(Example::new(Format::Diagram)),
         },
         Story {
+            folder: "Integrations/Review",
+            tags: &["comments", "diagrams"],
             group: "Annotation diagrams",
             name: "Mermaid sequence",
             make: || Box::new(Example::new(Format::Sequence)),
         },
         Story {
+            folder: "Integrations/Review",
+            tags: &["comments", "diagrams"],
             group: "Annotation diagrams",
             name: "Mermaid source",
             make: || {
