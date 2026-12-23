@@ -789,3 +789,58 @@ fn answer_links_respect_the_shared_original_lines_and_active_revision() {
         assert!(s.jump.is_none(), "stale answer switched revisions");
     });
 }
+
+#[test]
+fn expanded_context_keeps_the_original_path_without_painting_the_editor() {
+    use crate::ui::{Center, DiffOrigin, ReviewApp};
+    let ctx = egui::Context::default();
+    let path = "src/ui/tab_bar.rs";
+    let mut app = ReviewApp::new(None);
+    let mut session = fixtures::file_session(
+        "/repo".into(),
+        crate::symbols::SymbolIndex::default(),
+        path,
+        "",
+    );
+    session.changes = fixtures::changes().into();
+    session.center = Center::diff(
+        path.into(),
+        crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new\n"),
+        DiffOrigin::Gitoxide,
+    );
+    app.session = Some(session);
+    app.context_ui.expanded = true;
+    app.prepare_context(&ctx);
+    super::with(&ctx, |s| {
+        assert_eq!(
+            s.document.as_ref().unwrap().before_path.as_deref(),
+            Some("src/ui/history_buttons.rs")
+        );
+    });
+}
+
+#[test]
+fn whole_file_citations_preserve_a_selected_trailing_blank_line() {
+    let location = Location {
+        document: document(),
+        lines: None,
+    };
+    // Source "a\n\n" is sent as "a\n" after joining the selected lines.
+    let body = super::live::render_answer(
+        "[blank](cache.rs#L2) [past](cache.rs#L3)",
+        Some(&location),
+        Some(crate::diff::DiffSide::Left),
+        Some("a\n"),
+        &AtomicBool::new(false),
+    );
+    let crate::shell::markdown::Block::Line(cell) = &body.0[0] else {
+        panic!("expected citation paragraph");
+    };
+    let links: Vec<_> = cell
+        .spans
+        .iter()
+        .filter(|span| span.link.is_some())
+        .map(|span| span.text.as_str())
+        .collect();
+    assert_eq!(links, ["blank"]);
+}
