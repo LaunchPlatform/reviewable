@@ -30,6 +30,7 @@ For local logs, privacy rules and offline GitHub failure triage, see [docs/diagn
 - If it’s hard to find motion that helps, or animation creates new problems, explain the trade-offs to the user and discuss the options before adding more complexity.
 
 - Start with [the component catalog](docs/ui-components.md) and run Storybook before changing UI. Inspect the relevant rendered stories and exercise their interactions. Reuse the existing widget unless the user asks for a new one.
+- Give every new UI component its own standalone Storybook story. Render the production widget in isolation with offline fixtures so the user can find it by name, inspect its states, and exercise its interactions. A story of the containing page alone is insufficient. Keep page stories for integration coverage and group related stories under focused headings.
 - Add or update the corresponding stories under `src/ui/stories/` alongside each UI change. Keep reusable widgets in production modules and let the app and stories consume the same implementation. When a layout, control or interaction keeps recurring, extract a shared component.
 - Iterate in Storybook first. Inspect the rendered result in light and dark themes and at relevant widths. Use what you see to decide whether to revise the component or proceed to integration. Text output and passing tests alone cannot verify visual design. Check the result again in the running app.
 - Keep the **Colors** story current when adding shared colors. Use the production color values in the showcase.

@@ -226,3 +226,44 @@ fn pull_link(
         );
     }
 }
+
+#[cfg(feature = "storybook")]
+impl State {
+    // Keep sibling clicks local so the fixture never opens a fictitious GitHub URL.
+    pub(in crate::ui) fn prepare_stack_links(&mut self) {
+        let Some(details) = &self.details else { return };
+        let (lower, upper) = match &details.plan {
+            MergePlan::Stack {
+                pulls, remaining, ..
+            } => (pulls, remaining.as_slice()),
+            MergePlan::History { members, .. } => (members, &[][..]),
+            _ => return,
+        };
+        for member in lower.iter().chain(upper) {
+            if !self.list.iter().any(|p| p.number == member.number) {
+                self.list.push(Pull {
+                    number: member.number,
+                    title: member.title.clone(),
+                    status: member.status,
+                    ..Pull::default()
+                });
+            }
+        }
+    }
+
+    pub(in crate::ui) fn preview_stack(&self, ui: &mut Ui) -> Option<String> {
+        let pull = self.current()?;
+        let details = self.details.as_ref()?;
+        let mut event = None;
+        super::card(ui).inner_margin(14).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 7.;
+            show(ui, self, pull, details, &mut event);
+        });
+        match event? {
+            Event::Open(i) => Some(format!("Open #{}", self.list[i].number)),
+            Event::OpenTab(i) => Some(format!("Open #{} in new tab", self.list[i].number)),
+            _ => None,
+        }
+    }
+}

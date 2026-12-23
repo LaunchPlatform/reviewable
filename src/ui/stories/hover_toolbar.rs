@@ -13,22 +13,22 @@ const GROUP: &str = "Hover toolbar";
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
-            group: GROUP,
+            group: "Type hover",
             name: "Type unavailable",
             make: || Box::new(Fixture::new(Placement::Unavailable)),
         },
         Story {
-            group: GROUP,
+            group: "Type hover",
             name: "Preparing project",
             make: || Box::new(Fixture::new(Placement::Project(Phase::Preparing))),
         },
         Story {
-            group: GROUP,
+            group: "Type hover",
             name: "Indexing symbols",
             make: || Box::new(Fixture::new(Placement::Project(Phase::Indexing))),
         },
         Story {
-            group: GROUP,
+            group: "Type hover",
             name: "Analyzing Rust types",
             make: || {
                 Box::new(Fixture::new(Placement::Project(Phase::Analyzing(
@@ -37,22 +37,22 @@ pub(super) fn stories() -> Vec<Story> {
             },
         },
         Story {
-            group: GROUP,
+            group: "Type hover",
             name: "Syntax only",
             make: || Box::new(Fixture::new(Placement::Project(Phase::SyntaxOnly))),
         },
         Story {
-            group: GROUP,
+            group: "Type hover",
             name: "Inferring type",
             make: || Box::new(Fixture::new(Placement::Loading)),
         },
         Story {
-            group: GROUP,
+            group: "Type hover",
             name: "Rust type on hover",
             make: || Box::new(Fixture::new(Placement::Typed)),
         },
         Story {
-            group: GROUP,
+            group: "Type hover",
             name: "Signature updates",
             make: || Box::new(Fixture::new(Placement::Updates(0))),
         },

@@ -54,6 +54,25 @@ pub struct Story {
     pub make: fn() -> Box<dyn StoryState>,
 }
 
+impl Story {
+    // Keep existing component shortcuts useful after splitting large sections.
+    fn category(&self) -> &'static str {
+        match self.group {
+            "Type hover" => "Hover toolbar",
+            "Diff annotations" | "Annotation diagrams" => "Code annotations",
+            "Mermaid sequences" => self.group,
+            group if group.starts_with("Mermaid ") => "Mermaid diagrams",
+            group if group.starts_with("PR ") => "Pull requests",
+            _ => self.group,
+        }
+    }
+
+    /// Match a sidebar heading or its original category for CLI selection and listing.
+    pub fn matches_component(&self, name: &str) -> bool {
+        self.group.eq_ignore_ascii_case(name) || self.category().eq_ignore_ascii_case(name)
+    }
+}
+
 impl std::fmt::Debug for Story {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Story")
@@ -161,7 +180,20 @@ fn group_icon(group: &str) -> &'static str {
         "Pull requests" => "git-pull-request",
         "Markdown" => "markdown-logo",
         "Mermaid sequences" => "arrows-left-right",
-        "Mermaid diagrams" => "flow-arrow",
+        "PR stack" => "stack-simple",
+        "PR stack pages" => "browsers",
+        "PR changes" => "git-diff",
+        "PR actions" => "git-merge",
+        "PR review" => "chat-circle-text",
+        "PR review status" => "checks",
+        "Mermaid flows" => "flow-arrow",
+        "Mermaid models" => "tree-structure",
+        "Mermaid planning" => "calendar-blank",
+        "Mermaid charts" => "chart-bar",
+        "Mermaid maps" => "graph",
+        "Type hover" => "text-t",
+        "Diff annotations" => "chat-centered-dots",
+        "Annotation diagrams" => "shapes",
         "Git view" => "git-branch",
         "Global search" => "globe",
         "Tab bar" => "tabs",
@@ -235,7 +267,7 @@ impl Browser {
         name: Option<&str>,
     ) -> Result<(), String> {
         let mut matches = self.stories.iter().enumerate().filter(|(_, story)| {
-            component.is_none_or(|group| story.group.eq_ignore_ascii_case(group))
+            component.is_none_or(|group| story.matches_component(group))
                 && name.is_none_or(|title| story.name.eq_ignore_ascii_case(title))
         });
         let Some((index, story)) = matches.next() else {
@@ -265,7 +297,10 @@ impl Browser {
         for (index, story) in self.stories.iter().enumerate() {
             // Each word can match either label, but never straddles the boundary.
             if query.split_whitespace().all(|word| {
-                rank_label(story.group, word).is_some() || rank_label(story.name, word).is_some()
+                rank_label(story.group, word).is_some()
+                    || rank_label(story.name, word).is_some()
+                    || (story.category() != story.group
+                        && rank_label(story.category(), word).is_some())
             }) {
                 self.visible.push(index);
             }
@@ -464,17 +499,42 @@ mod tests {
             output.drop_without_applying_deltas();
         };
         click(&ctx, &mut browser, "Search components and stories");
-        send(&mut browser, egui::Key::M, "mrgd prstk PLLRQ");
+        send(&mut browser, egui::Key::M, "mrgdpr stk PLLRQ");
         assert_eq!(browser.visible.len(), 1);
         assert_eq!(browser.selected, 0);
         click(&ctx, &mut browser, "Merged PR stack");
         assert_eq!(browser.stories[browser.selected].name, "Merged PR stack");
-        click(&ctx, &mut browser, "mrgd prstk PLLRQ");
+        click(&ctx, &mut browser, "mrgdpr stk PLLRQ");
         send(&mut browser, egui::Key::Z, "zzzzzzzz");
         assert_eq!(browser.visible, Vec::<usize>::new());
         send(&mut browser, egui::Key::Escape, "");
         assert_eq!(browser.visible.len(), browser.stories.len());
         assert_eq!(browser.stories[browser.selected].name, "Merged PR stack");
+    }
+
+    #[test]
+    fn stack_component_opens_without_the_surrounding_pr_page() {
+        let mut browser = super::Browser::default();
+        browser
+            .select_story(Some("PR stack"), Some("Merged dependency"))
+            .unwrap();
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            browser.state.ui(ui);
+        });
+        let has = |label: &str| {
+            output.shapes.iter().any(
+                |shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == label),
+            )
+        };
+        assert!(has("#247") && has("Merged") && has("1 to merge"));
+        assert!(!has("Overview") && !has("Ready to merge"));
+        output.drop_without_applying_deltas();
+        browser
+            .select_story(Some("Pull requests"), Some("Stacked pull requests"))
+            .unwrap();
+        assert_eq!(browser.stories[browser.selected].group, "PR stack pages");
     }
 
     #[test]
@@ -646,10 +706,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let code = crate::ui::kit::phosphor_icon("code").unwrap().0.to_string();
-        let stories: Vec<_> = super::all()
-            .into_iter()
-            .filter(|s| s.group == "Mermaid diagrams")
-            .collect();
+        let stories = super::mermaid::diagrams();
         assert!(!stories.is_empty(), "the diagram gallery is missing");
         for story in stories {
             let mut state = (story.make)();

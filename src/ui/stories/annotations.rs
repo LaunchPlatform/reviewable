@@ -26,46 +26,6 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: GROUP,
-            name: "Cache walkthrough",
-            make: || Box::new(Example::new(Format::Walkthrough)),
-        },
-        Story {
-            group: GROUP,
-            name: "Cache lookup diagram",
-            make: || Box::new(Example::new(Format::Diagram)),
-        },
-        Story {
-            group: GROUP,
-            name: "Mermaid sequence",
-            make: || Box::new(Example::new(Format::Sequence)),
-        },
-        Story {
-            group: GROUP,
-            name: "Annotated added line",
-            make: || Box::new(Example::new(Format::Diff(&[REVIEW]))),
-        },
-        Story {
-            group: GROUP,
-            name: "Annotated deleted line",
-            make: || Box::new(Example::new(Format::Diff(&[DELETED]))),
-        },
-        Story {
-            group: GROUP,
-            name: "Both sides annotated",
-            make: || Box::new(Example::new(Format::Diff(&[DELETED, REVIEW]))),
-        },
-        Story {
-            group: GROUP,
-            name: "Upstream comments",
-            make: || Box::new(Example::new(Format::Upstream)),
-        },
-        Story {
-            group: GROUP,
-            name: "Pending review",
-            make: || Box::new(Example::pending_review()),
-        },
-        Story {
-            group: GROUP,
             name: "Focused annotation",
             make: || {
                 let mut story = Example::new(Format::Brief);
@@ -84,15 +44,6 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: GROUP,
-            name: "Mermaid source",
-            make: || {
-                let mut story = Example::new(Format::Sequence);
-                story.diagrams = diagrams::Views::source_example();
-                Box::new(story)
-            },
-        },
-        Story {
-            group: GROUP,
             name: "Single-line explanation",
             make: || Box::new(Example::new(Format::Brief)),
         },
@@ -105,6 +56,55 @@ pub(super) fn stories() -> Vec<Story> {
             group: GROUP,
             name: "Follow-up conversation",
             make: || Box::new(Example::follow_up()),
+        },
+        Story {
+            group: "Diff annotations",
+            name: "Annotated added line",
+            make: || Box::new(Example::new(Format::Diff(&[REVIEW]))),
+        },
+        Story {
+            group: "Diff annotations",
+            name: "Annotated deleted line",
+            make: || Box::new(Example::new(Format::Diff(&[DELETED]))),
+        },
+        Story {
+            group: "Diff annotations",
+            name: "Both sides annotated",
+            make: || Box::new(Example::new(Format::Diff(&[DELETED, REVIEW]))),
+        },
+        Story {
+            group: "Diff annotations",
+            name: "Upstream comments",
+            make: || Box::new(Example::new(Format::Upstream)),
+        },
+        Story {
+            group: "Diff annotations",
+            name: "Pending review",
+            make: || Box::new(Example::pending_review()),
+        },
+        Story {
+            group: "Annotation diagrams",
+            name: "Cache walkthrough",
+            make: || Box::new(Example::new(Format::Walkthrough)),
+        },
+        Story {
+            group: "Annotation diagrams",
+            name: "Cache lookup diagram",
+            make: || Box::new(Example::new(Format::Diagram)),
+        },
+        Story {
+            group: "Annotation diagrams",
+            name: "Mermaid sequence",
+            make: || Box::new(Example::new(Format::Sequence)),
+        },
+        Story {
+            group: "Annotation diagrams",
+            name: "Mermaid source",
+            make: || {
+                let mut story = Example::new(Format::Sequence);
+                story.diagrams = diagrams::Views::source_example();
+                Box::new(story)
+            },
         },
     ]
 }

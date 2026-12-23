@@ -69,7 +69,7 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | Annotation card (`review::thread::Annotation::show`) | Review or agent variant, content | Shared full width, padding and spacing with a variant-specific border | Agent and review, Both sides annotated |
 | Inline annotation (`review::paint_inline_block`) | `ReviewUi` | Updates the draft and requests direct or pending delivery | Agent and review → New annotation |
 | Review thread (`review::thread::show`) | `Controls`, body and replies | Collapse, expand, resolve, reopen | Upstream comments, Pending review |
-| PR stack (`pulls::view::stack`) | `State`, `Pull`, `Details` | Open a sibling PR here or in another tab | Stacked pull requests, Partially merged stack, Merged PR stack, Confirm stacked merge, Long PR stack |
+| PR stack (`pulls::view::stack`) | `State`, `Pull`, `Details` | Open a sibling PR here or in another tab | PR stack → Open dependencies, Merged dependency, After merge, Long titles and draft |
 | PR review (`pulls::view::review_panel`) | `State`, `Details` | `Summary`, `SetVerdict`, `SubmitReview` | Pending GitHub review |
 | Project menu (`project_menu::show`) | `Header` | Browse, reload, open recent, go to, open page, toggle Zen and full screen, change theme | Review toolbar, Commands and recent projects, Zen toolbar, Open project |
 | Folder picker (`folder_picker::show`) | `FolderPickerProps { folder, pending_label, loading }` | `FolderPickerEvent::{Up, Enter, Choose, Cancel, Close}` | Home folder; Empty folder; Unreadable folder; Long listing; Loading folder |
@@ -79,7 +79,13 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | About (`about::show`, `about::show_version_button`) | `AboutProps` | `AboutEvent::Close`, `VersionBadgeEvent::Clicked` | About dialog; Status bar version |
 | Settings (`settings::show`) | `SettingsProps` | `SettingsEvent::{Theme, InterfaceSize, CodeSize, InterfaceFont, CodeFont, ZenHud, RestoreDefaults}` | Defaults; Large code, map hidden |
 
-The storybook lists the groups in that order, top to bottom of the review window. Each section has a distinct Phosphor icon. When adding a group, choose its icon in `group_icon` in `src/ui/stories/mod.rs`. Search the sidebar by component or story name. Each word matches letters in order, ignoring case. For example, `plrq mrgd` finds merged pull request stories. Press Escape in the search field to clear it and reveal the current story.
+## Finding a story
+
+Open **PR stack** to inspect the diagram on its own. Adjust the width and click a sibling to see which PR would open. **PR stack pages** shows the same diagram in the full overview and merge confirmation. Other PR sections cover changes, actions, review, and review status.
+
+Mermaid examples are grouped by flows, models, planning, charts, maps, and sequences. The original category names, including `Mermaid diagrams` and `Pull requests`, still work in search and with `--component`.
+
+Each section has a distinct Phosphor icon. When adding a group, choose its icon in `group_icon` in `src/ui/stories/mod.rs`. Search the sidebar by component or story name. Each word matches letters in order, ignoring case. For example, `plrq mrgd` finds merged pull request stories. Press Escape in the search field to clear it and reveal the current story.
 
 ## Colors
 
@@ -110,7 +116,7 @@ Run `cargo run --features storybook --bin storybook -- --story "Unified and Spli
 
 ## Adding a story
 
-Stories are compiled only with the `storybook` feature.
+Stories are compiled only with the `storybook` feature. Give new widgets a standalone story under a focused component heading. Add page stories separately when the surrounding workflow also needs coverage.
 
 1. Write a type that holds the story's state and implements `StoryState`. Build the data with `ui::fixtures` and apply the component's events the way the app would:
 

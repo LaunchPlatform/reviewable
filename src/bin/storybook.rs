@@ -11,7 +11,7 @@ Use sidebar labels, ignoring capitalization. A component opens its first story.
 For a shared story name, specify both labels.
 
 Examples
-  storybook --component "Pull requests"
+  storybook --component "PR stack"
   storybook --story "Two commits compared"
   storybook --component "Pull requests" --story "Overview and changed files""#;
 
@@ -61,7 +61,7 @@ fn run() -> Result<(), String> {
         let mut output = std::io::stdout().lock();
         let mut found = false;
         for story in stories::all() {
-            if component.is_none_or(|group| story.group.eq_ignore_ascii_case(group)) {
+            if component.is_none_or(|group| story.matches_component(group)) {
                 writeln!(output, "{}\t{}", story.group, story.name)
                     .map_err(|err| err.to_string())?;
                 found = true;
