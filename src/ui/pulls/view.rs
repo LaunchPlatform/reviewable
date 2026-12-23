@@ -1623,21 +1623,25 @@ fn branch_badge(ui: &mut Ui, name: &str) {
         egui::FontId::proportional(12.),
         color,
     );
-    // Keep the rightmost part of the pill reserved for the hover-only button.
-    let button = 24.;
+    let height = 24.;
     let padding = 7.;
-    let available = ui.max_rect().width() - button - 2. * padding;
+    let available = ui.max_rect().width() - 2. * padding;
     label.wrap = egui::text::TextWrapping::truncate_at_width(available.max(1.));
     let galley = ui.painter().layout_job(label);
-    let size = egui::vec2(galley.size().x + 2. * padding + button, button);
+    let size = egui::vec2(galley.size().x + 2. * padding, height);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     ui.painter()
         .rect_filled(rect, 6., color.gamma_multiply(0.13));
-    let (label_rect, target) = rect.split_left_right_at_x(rect.right() - button);
-    ui.place(label_rect, egui::Label::new(galley));
     if ui.rect_contains_pointer(rect)
         && let Some((glyph, font)) = kit::phosphor_icon("copy")
     {
+        // Clip only the painted label so the copy button never affects wrapping.
+        let (visible, target) =
+            rect.split_left_right_at_x((rect.right() - height).max(rect.left()));
+        let clip = ui.clip_rect();
+        ui.shrink_clip_rect(visible);
+        ui.place(rect, egui::Label::new(galley));
+        ui.set_clip_rect(clip);
         let copy = egui::Button::new(RichText::new(glyph.to_string()).font(font)).frame(false);
         if ui
             .place(target, copy)
@@ -1647,6 +1651,8 @@ fn branch_badge(ui: &mut Ui, name: &str) {
         {
             ui.ctx().copy_text(name.to_owned());
         }
+    } else {
+        ui.place(rect, egui::Label::new(galley));
     }
 }
 
@@ -2796,7 +2802,7 @@ mod tests {
                 out.shapes
                     .iter()
                     .filter_map(|s| match &s.shape {
-                        Shape::Rect(r) if r.rect.contains(branch.center()) => Some(r.rect),
+                        Shape::Rect(r) if r.rect.contains_rect(branch) => Some(r.rect),
                         _ => None,
                     })
                     .min_by(|a, b| a.area().total_cmp(&b.area()))
@@ -2806,7 +2812,12 @@ mod tests {
             let copy = text_rect(&hovered, &icon).expect("copy inside branch pill");
             assert_eq!(pill(&idle), pill(&hovered));
             assert!(pill(&idle).contains_rect(copy));
-            assert!(copy.left() > branch.right());
+            assert!((pill(&idle).center().x - branch.center().x).abs() < 1.);
+            assert!(copy.intersects(branch));
+            assert!(hovered.shapes.iter().any(|s| {
+                matches!(&s.shape, Shape::Text(t) if t.galley.text() == name)
+                    && s.clip_rect.right() <= copy.left()
+            }));
             let pos = copy.center();
             let over_button = frame(vec![Event::PointerMoved(pos)]);
             assert_eq!(text_rect(&over_button, &icon), Some(copy));
