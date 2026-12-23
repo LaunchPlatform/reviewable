@@ -197,7 +197,7 @@ fn story_row(
     ui: &mut egui::Ui,
     id: egui::Id,
     rect: egui::Rect,
-    view: &View<'_>,
+    view: &mut View<'_>,
     index: usize,
 ) -> bool {
     let story = view.stories[index];
@@ -220,29 +220,30 @@ fn story_row(
     );
     let mut clipped = title.size().x > rect.width() - 12.;
     painter.galley(pos, title, visuals.text_color());
-    let mut at = pos + egui::vec2(0., 19.);
-    for tag in story.tags {
-        let text = painter.layout_no_wrap(
-            format!("#{tag}"),
-            egui::FontId::proportional(11.),
-            ui.visuals().strong_text_color(),
-        );
-        let badge = egui::Rect::from_min_size(at, egui::vec2(text.size().x + 10., 17.));
-        painter.rect_filled(badge, 6., ui.visuals().text_color().gamma_multiply(0.12));
-        painter.galley(
-            badge.center() - text.size() * 0.5,
-            text,
-            visuals.text_color(),
-        );
-        clipped |= badge.right() > rect.right();
-        at.x = badge.right() + 4.;
+    let bounds = egui::Rect::from_min_max(pos + egui::vec2(0., 19.), rect.max);
+    let mut badges = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(id.with("tags"))
+            .max_rect(bounds)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    badges.shrink_clip_rect(rect);
+    badges.spacing_mut().interact_size = egui::vec2(0., 17.);
+    badges.spacing_mut().item_spacing.x = 4.;
+    badges.spacing_mut().button_padding = egui::vec2(5., 1.);
+    for &tag in story.tags {
+        let badge = super::tags::badge(&mut badges, tag);
+        if badge.clicked() {
+            view.tag = Some(tag);
+        }
+        clipped |= badge.rect.right() > rect.right();
     }
     if clipped {
         response
             .clone()
             .on_hover_text(format!("{}\n#{}", story.name, story.tags.join(" #")));
     }
-    response.clicked()
+    response.clicked() && view.tag.is_none()
 }
 
 pub(super) struct View<'a> {
@@ -251,4 +252,5 @@ pub(super) struct View<'a> {
     pub filtered: bool,
     pub reveal: bool,
     pub picked: Option<usize>,
+    pub tag: Option<&'static str>,
 }

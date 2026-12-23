@@ -31,6 +31,7 @@ mod settings;
 mod sidebar;
 mod sticky_scope;
 mod tab_bar;
+mod tags;
 mod tree;
 mod trust;
 mod units;
@@ -151,7 +152,7 @@ pub fn all() -> Vec<Story> {
         settings::stories(),
         ai::stories(),
         trust::stories(),
-        vec![colors::STORY, COPY_STORY],
+        vec![colors::STORY, COPY_STORY, tags::STORY],
     ]
     .concat()
 }
@@ -181,11 +182,22 @@ fn preview_width(ui: &mut egui::Ui, width: &mut Option<f32>, last: &str) -> f32 
 
 /// Draws one story the way the browser does: the title, then the component.
 pub fn stage(ui: &mut egui::Ui, story: &Story, state: &mut dyn StoryState) {
+    stage_with_tags(ui, story, state);
+}
+
+fn stage_with_tags(
+    ui: &mut egui::Ui,
+    story: &Story,
+    state: &mut dyn StoryState,
+) -> Option<&'static str> {
+    let mut clicked = None;
     ui.label(story.path().collect::<Vec<_>>().join("  /  "));
     ui.horizontal_wrapped(|ui| {
         ui.heading(egui::RichText::new(story.name).strong());
         for tag in story.tags {
-            ui.label(format!("#{tag}"));
+            if tags::badge(ui, tag).clicked() {
+                clicked = Some(*tag);
+            }
         }
     });
     ui.add_space(8.0);
@@ -194,6 +206,7 @@ pub fn stage(ui: &mut egui::Ui, story: &Story, state: &mut dyn StoryState) {
         ui.shrink_clip_rect(ui.available_rect_before_wrap());
         state.ui(ui);
     });
+    clicked
 }
 
 /// Paints `story` headless for `frames` frames on a fresh context with the app fonts.
@@ -361,8 +374,9 @@ pub struct Browser {
     tree: tree::Folder,
     filtered_tree: Option<tree::Folder>,
     tags: Vec<&'static str>,
-    tag: Option<&'static str>,
+    reset_scroll: bool,
     query: String,
+    pills: Vec<&'static str>,
     visible: Vec<usize>,
     selected: usize,
     reveal_selection: bool,
@@ -383,19 +397,15 @@ impl Default for Browser {
         let stories = all();
         let state = (stories[0].make)();
         let visible: Vec<_> = (0..stories.len()).collect();
-        let mut tags: Vec<_> = stories
-            .iter()
-            .flat_map(|s| s.tags.iter().copied())
-            .collect();
-        tags.sort_unstable();
-        tags.dedup();
+        let tags = tags::catalog(&stories);
         Self {
             review: None,
             tree: tree::Folder::build(&stories, &visible),
             filtered_tree: None,
             tags,
-            tag: None,
+            reset_scroll: false,
             query: String::new(),
+            pills: Vec::new(),
             visible,
             stories,
             selected: 0,
@@ -418,9 +428,9 @@ impl Browser {
     ) -> Result<(), String> {
         let index = self.resolve(component, name)?;
         self.review = None;
-        if !self.query.is_empty() || self.tag.is_some() {
+        if !self.query.is_empty() || !self.pills.is_empty() {
             self.query.clear();
-            self.tag = None;
+            self.pills.clear();
             self.filter();
         }
         self.select(index);
@@ -480,7 +490,7 @@ impl Browser {
         let query = self.query.trim();
         self.visible.clear();
         for (index, story) in self.stories.iter().enumerate() {
-            if self.tag.is_some_and(|tag| !story.tags.contains(&tag)) {
+            if !self.pills.iter().all(|tag| story.tags.contains(tag)) {
                 continue;
             }
             if query.split_whitespace().all(|word| {
@@ -498,7 +508,7 @@ impl Browser {
                 self.visible.push(index);
             }
         }
-        self.filtered_tree = (!query.is_empty() || self.tag.is_some()).then(|| {
+        self.filtered_tree = (!query.is_empty() || !self.pills.is_empty()).then(|| {
             let mut tree = tree::Folder::build(&self.stories, &self.visible);
             tree.set_descendants(tree::Action::Expand);
             tree
@@ -506,68 +516,33 @@ impl Browser {
         self.reveal_selection = self.filtered_tree.is_none();
     }
 
+    fn toggle_tag(&mut self, tag: &'static str) {
+        tags::toggle(&mut self.query, &mut self.pills, tag);
+        self.filter();
+        self.reset_scroll = true;
+    }
+
     fn search(&mut self, ui: &mut egui::Ui) -> bool {
-        let id = ui.make_persistent_id("catalog-search");
-        // Keep Escape as a one-step reset. Letting the popup consume it
-        // suppresses that same prefix on the next search.
-        let escape = ui.memory(|m| m.had_focus_last_frame(id))
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        if escape {
-            self.query.clear();
-            ui.memory_mut(|m| m.surrender_focus(id));
-        }
-        let search = egui::CompletionPopup::new(id)
-            .align(egui::emath::RectAlign::BOTTOM_START)
-            .show(
-                ui,
-                egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("Search stories, folders and tags")
-                    .desired_width(f32::INFINITY),
-                |query| {
-                    let Some(prefix) = query.word.strip_prefix('#') else {
-                        return vec![];
-                    };
-                    // Only complete at a word boundary so we never insert into a tag's suffix.
-                    let next = query.text.chars().nth(query.word_range.end.0);
-                    if next.is_some_and(|c| !c.is_whitespace()) {
-                        return vec![];
-                    }
-                    let prefix = prefix.to_ascii_lowercase();
-                    let suffix = if next.is_none() { " " } else { "" };
-                    self.tags
-                        .iter()
-                        .filter(|tag| tag.starts_with(&prefix))
-                        .map(|tag| {
-                            egui::Suggestion::new(format!("#{tag}{suffix}"))
-                                .content(format!("#{tag}"))
-                        })
-                        .collect()
-                },
-            );
-        // egui routes Tab before drawing the next frame. Lock it as soon as
-        // suggestions appear, and release it immediately after acceptance.
-        ui.memory_mut(|memory| {
-            memory.set_focus_lock_filter(
-                id,
-                egui::EventFilter {
-                    tab: search.is_open,
-                    escape: search.is_open,
-                    horizontal_arrows: true,
-                    vertical_arrows: search.is_open,
-                },
-            );
-        });
-        let response = search.text_edit.response;
-        let edited = response.changed() || escape || search.accepted.is_some();
-        // Preview shortcuts also read raw key presses while editing.
-        if response.has_focus() || response.lost_focus() {
-            ui.input_mut(|input| {
-                input.events.retain(|event| {
-                    !matches!(event, egui::Event::Key { .. } | egui::Event::Text(_))
-                });
-            });
-        }
-        edited
+        // Reserve the actual icon width before letting the field fill the row.
+        // Even a small overflow grows the resizable sidebar on every frame.
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), 28.),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().interact_size.y = 28.;
+                let clear = ui
+                    .add_enabled_ui(!self.query.is_empty() || !self.pills.is_empty(), |ui| {
+                        super::kit::icon_button(ui, "x", "Clear search and tags").clicked()
+                    })
+                    .inner;
+                if clear {
+                    self.query.clear();
+                    self.pills.clear();
+                }
+                tags::input(ui, &mut self.query, &mut self.pills, &self.tags) || clear
+            },
+        )
+        .inner
     }
 
     fn catalog(&mut self, ui: &mut egui::Ui) -> Option<usize> {
@@ -583,25 +558,14 @@ impl Browser {
             scroll = scroll.vertical_scroll_offset(0.);
         }
         let edited = self.search(ui);
-        let previous = self.tag;
-        egui::ComboBox::from_id_salt("purpose")
-            .width(ui.available_width())
-            .selected_text(
-                self.tag
-                    .map_or_else(|| "All tags".to_owned(), |t| format!("#{t}")),
-            )
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.tag, None, "All tags");
-                for &tag in &self.tags {
-                    ui.selectable_value(&mut self.tag, Some(tag), format!("#{tag}"));
-                }
-            });
         ui.separator();
-        let changed = edited || previous != self.tag;
-        if changed {
+        if edited {
             self.filter();
+        }
+        if std::mem::take(&mut self.reset_scroll) || edited {
             scroll = scroll.vertical_scroll_offset(0.);
         }
+        let mut tag = None;
         scroll.show(ui, |ui| {
             if self.visible.is_empty() {
                 ui.weak("No matching stories");
@@ -613,6 +577,7 @@ impl Browser {
                 filtered: self.filtered_tree.is_some(),
                 reveal: self.reveal_selection,
                 picked: None,
+                tag: None,
             };
             self.filtered_tree
                 .as_mut()
@@ -620,7 +585,11 @@ impl Browser {
                 .show(ui, &mut view, &path);
             self.reveal_selection = view.reveal;
             picked = view.picked;
+            tag = view.tag;
         });
+        if let Some(tag) = tag {
+            self.toggle_tag(tag);
+        }
         picked
     }
 
@@ -675,9 +644,13 @@ impl eframe::App for Browser {
             self.select(index);
         }
         let story = self.stories[self.selected];
-        egui::CentralPanel::default_margins()
+        let tag = egui::CentralPanel::default_margins()
             .frame(egui::Frame::central_panel(ui.style()).inner_margin(16))
-            .show(ui, |ui| stage(ui, &story, self.state.as_mut()));
+            .show(ui, |ui| stage_with_tags(ui, &story, self.state.as_mut()))
+            .inner;
+        if let Some(tag) = tag {
+            self.toggle_tag(tag);
+        }
         super::copy_menu::show(ui.ctx());
     }
 }
@@ -703,6 +676,19 @@ mod tests {
         label: &str,
         button: egui::PointerButton,
         modifiers: egui::Modifiers,
+    ) {
+        click_in(ctx, browser, label, button, modifiers, |pos| {
+            pos.x < 340. || pos.y < 36.
+        });
+    }
+
+    fn click_in(
+        ctx: &egui::Context,
+        browser: &mut super::Browser,
+        label: &str,
+        button: egui::PointerButton,
+        modifiers: egui::Modifiers,
+        in_region: impl Fn(egui::Pos2) -> bool,
     ) {
         use eframe::App as _;
         let mut frame = eframe::Frame::_new_kittest();
@@ -738,8 +724,7 @@ mod tests {
                     .iter()
                     .find_map(|s| match &s.shape {
                         egui::Shape::Text(t)
-                            if t.galley.text().ends_with(label)
-                                && (t.pos.x < 340. || t.pos.y < 36.) =>
+                            if t.galley.text().ends_with(label) && in_region(t.pos) =>
                         {
                             Some(t.pos + t.galley.size() * 0.5)
                         }
@@ -828,7 +813,8 @@ mod tests {
         browser.query = "components #stack ".into();
         browser.filter();
         click(&ctx, &mut browser, "#stack");
-        assert_eq!(browser.stories[browser.selected].name, "Open dependencies");
+        assert_eq!(browser.query.trim(), "components");
+        assert_eq!(browser.selected, 0);
     }
 
     #[test]
@@ -885,7 +871,7 @@ mod tests {
         send(&ctx, &mut browser, egui::Key::A, "#");
         send(&ctx, &mut browser, egui::Key::ArrowDown, "");
         send(&ctx, &mut browser, egui::Key::Tab, "");
-        assert_eq!(browser.query, format!("#{} ", browser.tags[1]));
+        assert_eq!(browser.pills, [browser.tags[1]]);
     }
 
     #[test]
@@ -901,11 +887,81 @@ mod tests {
             } else {
                 click(&ctx, &mut browser, "#stack");
             }
-            assert_eq!(browser.query, "merged #stack ", "{accept:?}");
+            assert_eq!(browser.pills, ["stack"], "{accept:?}");
+            assert_eq!(browser.query, "merged ", "{accept:?}");
             assert_ne!(browser.visible, Vec::<usize>::new());
             send(&ctx, &mut browser, egui::Key::P, "pr");
-            assert_eq!(browser.query, "merged #stack pr", "{accept:?}");
+            assert_eq!(browser.query, "merged pr", "{accept:?}");
         }
+    }
+
+    #[test]
+    fn typing_chat_without_a_separator_shows_a_removable_pill() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut browser = super::Browser::default();
+        browser
+            .select_story(Some("Context"), Some("Reference filters"))
+            .unwrap();
+        click(&ctx, &mut browser, "Search stories, folders and tags");
+        send(&ctx, &mut browser, egui::Key::A, "#cha");
+        assert_eq!(browser.query, "#cha");
+        send(&ctx, &mut browser, egui::Key::T, "t");
+        assert_eq!(browser.pills, ["chat"]);
+        assert_eq!(browser.query, "");
+        assert!(
+            browser
+                .visible
+                .iter()
+                .any(|&i| browser.stories[i].name == "Wrapping a question")
+        );
+        click(&ctx, &mut browser, "#chat  ×");
+        assert_eq!(browser.visible.len(), browser.stories.len());
+        assert_eq!(browser.stories[browser.selected].name, "Reference filters");
+    }
+
+    #[test]
+    fn removing_a_pill_also_clears_a_duplicate_at_the_caret() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut browser = super::Browser::default();
+        click(&ctx, &mut browser, "Search stories, folders and tags");
+        send(
+            &ctx,
+            &mut browser,
+            egui::Key::A,
+            "#search #keyboard #SEARCH",
+        );
+        click(&ctx, &mut browser, "#search  ×");
+        assert_eq!(browser.pills, ["keyboard"]);
+        assert_eq!(browser.query, "");
+    }
+
+    #[test]
+    fn completed_tags_wrap_and_can_be_removed_without_losing_focus() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut browser = super::Browser::default();
+        click(&ctx, &mut browser, "Search stories, folders and tags");
+        send(
+            &ctx,
+            &mut browser,
+            egui::Key::A,
+            "#KEYBOARD #search #keyboard #pull-requests #navigation ",
+        );
+        assert_eq!(
+            browser.pills,
+            ["keyboard", "search", "pull-requests", "navigation"]
+        );
+        click(&ctx, &mut browser, "#navigation  ×");
+        assert_eq!(browser.pills, ["keyboard", "search", "pull-requests"]);
+        send(&ctx, &mut browser, egui::Key::Backspace, "");
+        assert_eq!(browser.pills, ["keyboard", "search"]);
+        send(&ctx, &mut browser, egui::Key::A, "bar");
+        assert_eq!(browser.query, "bar");
+        assert_ne!(browser.visible, Vec::<usize>::new());
+        send(&ctx, &mut browser, egui::Key::Escape, "");
+        assert_eq!(browser.visible.len(), browser.stories.len());
     }
 
     #[test]
@@ -937,8 +993,7 @@ mod tests {
             )
             .unwrap();
         let selected = browser.selected;
-        browser.tag = Some("stack");
-        browser.query = "integrations merged".into();
+        browser.query = "integrations merged #stack".into();
         browser.filter();
         let results: Vec<_> = browser
             .visible
@@ -956,20 +1011,143 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_tag_menu_filters_nested_stories() {
+    fn search_preserves_mixed_text_and_matches_each_badge_color() {
+        use eframe::App as _;
+        use egui::Shape;
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let ctx = egui::Context::default();
+            crate::ui::kit::install_fonts(&ctx);
+            let mut browser = super::Browser::default();
+            browser.select_story(Some("Branch picker"), None).unwrap();
+            browser.query = "café  #SEARCH #keyboard ".into();
+            browser.filter();
+            let mut frame = eframe::Frame::_new_kittest();
+            let input = egui::RawInput {
+                system_theme: Some(theme),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| browser.ui(ui, &mut frame));
+            let text = |label: &str| {
+                out.shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        Shape::Text(t) if t.galley.text() == label => Some(&t.galley.job.sections),
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let query = text(&browser.query);
+            let colors = |i: usize| (query[i].format.color, query[i].format.background);
+            assert_eq!(colors(0).1, egui::Color32::TRANSPARENT);
+            assert_eq!(colors(0), colors(2));
+            assert_ne!(colors(1), colors(3));
+            for (index, label) in [(1, "#search"), (3, "#keyboard")] {
+                assert_eq!(colors(index).0, text(label)[0].format.color);
+                assert_ne!(colors(index).1, egui::Color32::TRANSPARENT);
+            }
+            out.drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn search_controls_do_not_push_the_preview_sideways_over_time() {
+        use eframe::App as _;
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let mut browser = super::Browser::default();
-        click(&ctx, &mut browser, "All tags");
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut preview_x = || {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(960., 780.),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| browser.ui(ui, &mut frame));
+            let x = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t)
+                        if t.galley.text() == "Switch branches" && t.pos.x > 340. =>
+                    {
+                        Some(t.pos.x)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            output.drop_without_applying_deltas();
+            x
+        };
+        let first = preview_x();
+        for _ in 0..10 {
+            let next = preview_x();
+            assert!(
+                (next - first).abs() < 1.,
+                "preview moved from {first} to {next}"
+            );
+        }
+    }
+
+    #[test]
+    fn badge_clicks_narrow_results_without_selecting_a_story_and_clear_together() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut browser = super::Browser {
+            query: "wrapping".into(),
+            ..Default::default()
+        };
+        browser.filter();
         click(&ctx, &mut browser, "#chat");
-        click(&ctx, &mut browser, "Wrapping a question");
-        assert_eq!(browser.stories[browser.selected].group, "Chat bubble");
+        assert_eq!(browser.pills, ["chat"]);
+        assert_eq!(browser.selected, 0);
+        assert_ne!(browser.visible, Vec::<usize>::new());
         assert!(
             browser
                 .visible
                 .iter()
                 .all(|&i| browser.stories[i].tags.contains(&"chat"))
         );
+        click(&ctx, &mut browser, "#layout");
+        assert_eq!(browser.pills, ["chat", "layout"]);
+        click(&ctx, &mut browser, "#chat  ×");
+        assert_eq!(browser.pills, ["layout"]);
+        assert_eq!(browser.query, "wrapping");
+        assert!(
+            browser
+                .visible
+                .iter()
+                .all(|&i| browser.stories[i].tags.contains(&"layout"))
+        );
+        click(&ctx, &mut browser, "Wrapping a question");
+        assert_eq!(browser.stories[browser.selected].group, "Chat bubble");
+        let clear = crate::ui::kit::phosphor_icon("x").unwrap().0.to_string();
+        click(&ctx, &mut browser, &clear);
+        assert_eq!(browser.query, "");
+        assert_eq!(browser.visible.len(), browser.stories.len());
+    }
+
+    #[test]
+    fn preview_badge_removes_only_its_exact_tag_even_with_no_catalog_results() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut browser = super::Browser::default();
+        browser.select_story(Some("Branch picker"), None).unwrap();
+        browser.query = "#GIT #chat".into();
+        browser.filter();
+        assert_eq!(browser.visible, Vec::<usize>::new());
+        click_in(
+            &ctx,
+            &mut browser,
+            "#git",
+            egui::PointerButton::Primary,
+            egui::Modifiers::NONE,
+            |pos| pos.x > 340.,
+        );
+        assert_eq!(browser.query.trim(), "#chat");
+        assert_ne!(browser.visible, Vec::<usize>::new());
+        assert_eq!(browser.stories[browser.selected].group, "Branch picker");
     }
 
     #[test]

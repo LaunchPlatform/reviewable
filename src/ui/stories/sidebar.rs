@@ -70,7 +70,7 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             folder: "Integrations/Workspace",
-            tags: &["files", "navigation"],
+            tags: &["files", "navigation", "search"],
             group: GROUP,
             name: "Search tab",
             make: || Box::new(Fixture::open(SideTab::Search, fixtures::changes(), None)),

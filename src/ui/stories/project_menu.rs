@@ -41,7 +41,7 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             folder: "Components/Navigation",
-            tags: &["commands"],
+            tags: &["commands", "markdown"],
             group: GROUP,
             name: "Markdown view menu",
             make: || {
