@@ -1411,3 +1411,126 @@ fn agent_diagram_oversized_explicit_fences_consume_attempts() {
         assert!(matches!(doc.0.last(),Some(Block::Line(cell)) if cell.code_block));
     }
 }
+
+#[test]
+fn resizing_chat_rewraps_visible_turns_and_settles_at_the_new_width() {
+    check_chat_resize(1);
+}
+
+#[test]
+fn resizing_one_long_answer_skips_offscreen_paragraphs() {
+    check_chat_resize(64);
+}
+
+fn check_chat_resize(paragraphs: usize) {
+    fn cached(fonts: &egui::epaint::FontsView<'_>) -> usize {
+        fonts.num_galleys_in_cache()
+    }
+    let ctx = egui::Context::default();
+    let text: Vec<_> = (0..64).map(|i| format!(
+        "Answer {i}. A cache miss causes the file to be parsed again. The new syntax tree is then saved for later use."
+    )).collect();
+    super::with(&ctx, |state| {
+        for chunk in text.chunks(paragraphs) {
+            let id = state.book.submit(None, question(0));
+            let answer = chunk.join("\n\n");
+            let body = render(&answer, &AtomicBool::new(false));
+            state.complete(id, Some((answer, body)));
+        }
+    });
+    let frame = |width, dragging: bool| {
+        let mut layouts = 0;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 480.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                if dragging {
+                    ctx.set_dragged_id(ui.make_persistent_id("handle-context"));
+                } else {
+                    ctx.stop_dragging();
+                }
+                let before = ctx.fonts(cached);
+                super::header(
+                    ui,
+                    crate::ui::context::panel::PanelExpansion::Normal,
+                    None,
+                    &mut vec![],
+                );
+                layouts += ctx.fonts(cached) - before;
+            },
+        );
+        out.textures_delta.clear();
+        let last = out.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t)
+                if t.galley.text().starts_with("Answer 63.")
+                    && t.pos.y + t.galley.size().y <= shape.clip_rect.bottom() + 1. =>
+            {
+                Some(t.galley.rows.len())
+            }
+            _ => None,
+        });
+        (layouts, last)
+    };
+    frame(360., false);
+    frame(360., false);
+    // The first passes measure the composer and apply the initial stick-to-bottom offset.
+    let (_, narrow) = frame(360., false);
+    let (layouts, wide) = frame(720., true);
+    assert!(layouts < 32, "laid out {layouts} strings during a drag");
+    assert!(wide.expect("latest reply") < narrow.expect("initial reply"));
+    let (settled, latest) = frame(720., false);
+    assert!(settled > 32, "offscreen turns must reflow on release");
+    assert_eq!(latest, wide, "release must keep the latest answer visible");
+    assert_eq!(frame(720., false).1, wide);
+    // The app paints the chat before applying the latest splitter position.
+    frame(510., true);
+    let (_, released) = frame(280., false);
+    assert!(released.expect("latest reply after narrowing") > wide.expect("wide reply"));
+}
+
+#[test]
+fn narrowing_chat_keeps_the_reader_on_the_same_turn() {
+    let ctx = egui::Context::default();
+    let mut transcript = super::widgets::Transcript::default();
+    let mut frame = |width, dragging: bool, offset| {
+        let mut visible = vec![];
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            visible.clear();
+            if dragging {
+                ctx.set_dragged_id(ui.make_persistent_id("handle-context"));
+            } else {
+                ctx.stop_dragging();
+            }
+            ui.set_width(width);
+            let mut area = egui::ScrollArea::vertical().max_height(220.).animated(false);
+            if let Some(y) = offset {
+                area = area.vertical_scroll_offset(y);
+            }
+            area.show(ui, |ui| {
+                transcript.show(ui, 0, &[(); 64], None, |ui, index, (), _| {
+                    let r = ui.push_id(index, |ui| {
+                        ui.label("Changing the file invalidates the existing entry in the syntax tree cache.");
+                    }).response;
+                    if ui.is_rect_visible(r.rect) {
+                        visible.push(index);
+                    }
+                    r
+                });
+            });
+        });
+        output.textures_delta.clear();
+        visible
+    };
+    frame(600., false, None);
+    let before = frame(600., false, Some(640.));
+    assert!(!before.contains(&63) && !before.contains(&0));
+    let during = frame(180., true, None);
+    assert_eq!(before.first(), during.first());
+    let after = frame(180., false, None);
+    assert_eq!(after.first(), during.first());
+}

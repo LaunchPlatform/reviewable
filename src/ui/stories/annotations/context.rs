@@ -8,7 +8,7 @@ use egui::{Align, Color32, Frame, Layout, RichText, ScrollArea, Ui, vec2};
 
 mod inspection;
 use crate::ui::context::motion::Motion;
-use crate::ui::context::widgets::{Chat, Sessions, Tab, bubble};
+use crate::ui::context::widgets::{Chat, Sessions, Tab, Transcript, bubble};
 
 pub(in crate::ui::stories) fn stories() -> Vec<Story> {
     let story = |name, make| Story {
@@ -27,6 +27,17 @@ pub(in crate::ui::stories) fn stories() -> Vec<Story> {
         story("Dismissed annotation", || {
             let mut preview = Preview::new(Tab::Chat(0));
             preview.inline.dismissed = true;
+            Box::new(preview)
+        }),
+        story("Long chat", || {
+            let mut preview = Preview::new(Tab::Chat(0));
+            for line in 1..=64 {
+                preview.sessions.submit(Message {
+                    question: format!("Would editing line {line} invalidate the cache?"),
+                    model: MODELS[0],
+                    inline: false,
+                });
+            }
             Box::new(preview)
         }),
         story("Expanded chat", || {
@@ -54,6 +65,7 @@ struct Message {
     inline: bool,
 }
 struct Preview {
+    transcript: Transcript,
     sessions: Sessions<Conversation, Message>,
     layout: Pane,
     inline: Conversation,
@@ -66,6 +78,7 @@ struct Preview {
 impl Preview {
     fn new(selected: Tab) -> Self {
         Self {
+            transcript: Transcript::default(),
             sessions: Sessions {
                 selected,
                 active: Some(0),
@@ -139,28 +152,27 @@ impl Preview {
                         self.sessions.submit(message);
                     }
                 });
-            ScrollArea::vertical()
-                .id_salt("messages")
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 20.;
-                    match i {
-                        0 => {
-                            bubble(ui, "Why clone the tree here?");
-                            self.event(ui);
-                        }
-                        1 => {
-                            bubble(ui, "When does the parser run?");
-                            ui.label("A cache miss falls through to parse(id) on line 45.");
-                        }
-                        _ => {}
+            let mut layout = std::mem::take(&mut self.transcript);
+            layout.scroll(ui, |ui, transcript| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 20.;
+                match i {
+                    0 => {
+                        bubble(ui, "Why clone the tree here?");
+                        self.event(ui);
                     }
-                    let chat = &self.sessions.chats[i];
-                    if i >= 2 && chat.messages.is_empty() {
-                        ui.weak("Ask here or use the inline reply.");
+                    1 => {
+                        bubble(ui, "When does the parser run?");
+                        ui.label("A cache miss falls through to parse(id) on line 45.");
                     }
-                    for message in &chat.messages {
+                    _ => {}
+                }
+                let chat = &self.sessions.chats[i];
+                if i >= 2 && chat.messages.is_empty() {
+                    ui.weak("Ask here or use the inline reply.");
+                }
+                transcript.show(ui, i, &chat.messages, None, |ui, index, message, _| {
+                    ui.push_id(index, |ui| {
                         bubble(ui, &message.question);
                         ui.horizontal(|ui| {
                             ui.strong(message.model);
@@ -171,8 +183,11 @@ impl Preview {
                             }
                         });
                         ui.label(ANSWER);
-                    }
+                    })
+                    .response
                 });
+            });
+            self.transcript = layout;
         });
         if self.reveal_code {
             self.layout = Pane::Docked;

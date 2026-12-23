@@ -6,7 +6,7 @@ use crate::ui::{
     review::{self, thread},
     viewer::LineAttachment,
 };
-use egui::{Align, Frame, Key, Layout, Modifiers, RichText, ScrollArea, Ui};
+use egui::{Align, Frame, Key, Layout, Modifiers, RichText, Ui};
 
 fn model(m: &Message) -> &str {
     if m.label.is_empty() {
@@ -119,7 +119,12 @@ enum TurnAction {
     Retry(u64),
     Cite(u64, std::sync::Arc<crate::exploration::LineLink>),
 }
-fn response(ui: &mut Ui, m: &Message, action: &mut Option<TurnAction>) {
+fn response(
+    ui: &mut Ui,
+    m: &Message,
+    action: &mut Option<TurnAction>,
+    layout: Option<(&mut widgets::Rows, widgets::Reflow)>,
+) {
     match m.status {
         Status::Pending => {
             ui.horizontal(|ui| {
@@ -155,7 +160,7 @@ fn response(ui: &mut Ui, m: &Message, action: &mut Option<TurnAction>) {
         }
         Status::Complete => {
             if let Some(md) = &m.rendered
-                && let Some(link) = md.show_answer(ui)
+                && let Some(link) = md.show_answer(ui, layout)
             {
                 *action = Some(TurnAction::Cite(m.id, link));
             }
@@ -302,17 +307,19 @@ impl State {
                 }
             });
         let mut action = None;
-        ScrollArea::vertical()
-            .id_salt("messages")
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 18.;
-                let chat = &self.book.sessions.chats[i];
-                if chat.messages.is_empty() {
-                    ui.weak("Ask a question or select code to attach it.");
-                }
-                for m in &chat.messages {
+        self.transcript.scroll(ui, |ui, transcript| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 18.;
+            let chat = &self.book.sessions.chats[i];
+            if chat.messages.is_empty() {
+                ui.weak("Ask a question or select code to attach it.");
+            }
+            transcript.show(
+                ui,
+                i,
+                &chat.messages,
+                self.reveal_chat,
+                |ui, _, m, layout| {
                     let r = ui
                         .push_id(m.id, |ui| {
                             widgets::bubble(ui, &m.question);
@@ -349,7 +356,7 @@ impl State {
                                             }
                                         });
                                         ui.weak(model(m));
-                                        response(ui, m, &mut action);
+                                        response(ui, m, &mut action, Some(layout));
                                         if restore(ui, note, self.document.as_ref()) {
                                             self.entry =
                                                 Some((key, super::motion::Entry::Restored));
@@ -362,7 +369,7 @@ impl State {
                                     });
                             } else {
                                 ui.strong(model(m));
-                                response(ui, m, &mut action);
+                                response(ui, m, &mut action, Some(layout));
                             }
                         })
                         .response;
@@ -370,8 +377,10 @@ impl State {
                         r.scroll_to_me(Some(Align::Center));
                         self.reveal_chat = None;
                     }
-                }
-            });
+                    r
+                },
+            );
+        });
         if let Some(event) = action {
             self.apply_turn(ui.ctx(), event);
         }
@@ -563,7 +572,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                         {
                             open = Some((*i, m.id));
                         }
-                        ui.push_id(m.id, |ui| response(ui, m, &mut action));
+                        ui.push_id(m.id, |ui| response(ui, m, &mut action, None));
                     }
                     reply_motion = thread::Collapsed(!n.editing).show_body(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 16.;

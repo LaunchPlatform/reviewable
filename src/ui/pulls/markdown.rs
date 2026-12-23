@@ -11,6 +11,7 @@ use super::images::{Images, Source};
 use crate::shell::markdown::{
     Block, Cell, Diagram, DiagramBudget, Drawing, Link, Markdown as Document, Quote, Span, Style,
 };
+use crate::ui::context::widgets::{Reflow, Rows};
 use egui::{RichText, Ui};
 use std::sync::{Arc, atomic::AtomicBool};
 type Clicked = Option<Arc<crate::exploration::LineLink>>;
@@ -129,6 +130,7 @@ impl Markdown {
             ui,
             Some((images, &self.sources)),
             Some((selection, layout)),
+            None,
             &mut None,
         );
     }
@@ -138,7 +140,7 @@ impl Markdown {
             ui.weak("No description provided.");
         }
         self.document
-            .render(ui, Some((images, &self.sources)), None, &mut None);
+            .render(ui, Some((images, &self.sources)), None, None, &mut None);
     }
 }
 
@@ -235,12 +237,16 @@ impl crate::shell::markdown::diagrams::Chart {
 
 impl Document {
     pub(in crate::ui) fn show_body(&self, ui: &mut Ui) {
-        self.render(ui, None, None, &mut None);
+        self.render(ui, None, None, None, &mut None);
     }
 
-    pub(in crate::ui) fn show_answer(&self, ui: &mut Ui) -> Clicked {
+    pub(in crate::ui) fn show_answer(
+        &self,
+        ui: &mut Ui,
+        answer: Option<(&mut Rows, Reflow)>,
+    ) -> Clicked {
         let mut clicked = None;
-        self.render(ui, None, None, &mut clicked);
+        self.render(ui, None, None, answer, &mut clicked);
         clicked
     }
 
@@ -249,31 +255,39 @@ impl Document {
         ui: &mut Ui,
         images: Option<(&Images, &[Source])>,
         preview: Option<(&menu::Selection, &mut Layout)>,
+        answer: Option<(&mut Rows, Reflow)>,
         clicked: &mut Clicked,
     ) {
         let (selection, mut layout) = preview.unzip();
-        for (index, block) in self.0.iter().enumerate() {
-            match block {
-                Block::Plain(source) => {
-                    ui.weak("Large table shown as plain text.");
-                    ui.monospace(source);
-                }
-                Block::Diagram(chart) => diagram(ui, chart),
-                Block::Rule => {
-                    ui.separator();
-                }
-                Block::Line(cell) => {
-                    let size = layout.as_mut().map(|cache| &mut cache.blocks[index]);
-                    layout::show(ui, size, std::slice::from_ref(cell), |ui| {
-                        line(ui, cell, images, selection, clicked);
-                    });
-                }
-                Block::Table(columns, rows) => {
-                    let cache = layout
-                        .as_mut()
-                        .map(|cache| cache.tables.entry(index).or_default());
-                    table::show(ui, columns, rows, images, cache, clicked);
-                }
+        let mut draw = |ui: &mut Ui, index: usize, block: &Block| match block {
+            Block::Plain(source) => {
+                ui.weak("Large table shown as plain text.");
+                ui.monospace(source);
+            }
+            Block::Diagram(chart) => diagram(ui, chart),
+            Block::Rule => {
+                ui.separator();
+            }
+            Block::Line(cell) => {
+                let size = layout.as_mut().map(|cache| &mut cache.blocks[index]);
+                layout::show(ui, size, std::slice::from_ref(cell), |ui| {
+                    line(ui, cell, images, selection, clicked);
+                });
+            }
+            Block::Table(columns, rows) => {
+                let cache = layout
+                    .as_mut()
+                    .map(|cache| cache.tables.entry(index).or_default());
+                table::show(ui, columns, rows, images, cache, clicked);
+            }
+        };
+        if let Some((rows, phase)) = answer {
+            rows.show(ui, &self.0, phase, |ui, index, block, _| {
+                ui.scope(|ui| draw(ui, index, block)).response
+            });
+        } else {
+            for (index, block) in self.0.iter().enumerate() {
+                draw(ui, index, block);
             }
         }
     }
