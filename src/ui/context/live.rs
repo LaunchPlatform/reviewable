@@ -5,6 +5,7 @@ use super::{
     provider::{self, Result},
 };
 use crate::{diff::DiffSide, ui::Center};
+use reviewable_ai::Backend;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -510,22 +511,16 @@ impl State {
         let wake = ctx.clone();
         let model = target.id;
         match Worker::start("ask-ai", ctx.clone(), move |cancel| {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("Cancelled");
-            }
-            let key = target.key(session)?;
-            if cancel.load(Ordering::Relaxed) {
-                return Err("Cancelled");
-            }
-            let text = provider::run(
-                cancel,
-                provider::send(&target, key.as_deref(), &prompt, |chunk| {
-                    if let Ok(mut buffer) = sink.lock() {
-                        buffer.push_str(chunk);
-                    }
-                    wake.request_repaint_after(std::time::Duration::from_millis(40));
-                }),
-            )?;
+            let backend = provider::Direct {
+                target: &target,
+                session_key: session,
+            };
+            let text = backend.answer(&prompt, cancel, |chunk| {
+                if let Ok(mut buffer) = sink.lock() {
+                    buffer.push_str(chunk);
+                }
+                wake.request_repaint_after(std::time::Duration::from_millis(40));
+            })?;
             let body = super::render(&text, cancel);
             Ok((text, body))
         }) {

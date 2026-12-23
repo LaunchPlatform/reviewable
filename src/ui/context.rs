@@ -17,11 +17,9 @@ use crate::shell::{
 };
 use egui::Context;
 pub use history::History;
+use reviewable_ai::{Backend, Simulation};
 use serde::{Deserialize, Serialize};
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Mutex, atomic::AtomicBool};
 use widgets::{Sessions, Tab};
 
 pub(super) const MODELS: [&str; 3] = ["Claude Sonnet 4", "GPT-5", "Gemini 2.5 Pro"];
@@ -251,32 +249,6 @@ impl Book {
     }
 }
 
-trait Provider {
-    fn answer(question: &str, cancel: &AtomicBool) -> Option<String>;
-}
-struct Simulation;
-impl Provider for Simulation {
-    fn answer(question: &str, cancel: &AtomicBool) -> Option<String> {
-        for _ in 0..24 {
-            if cancel.load(Ordering::Relaxed) {
-                return None;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(40));
-        }
-        let q = question.to_lowercase();
-        if q.trim() == "/fail" {
-            return None;
-        }
-        let answer = if q.contains("diagram") || q.contains("flow") {
-            "**Example lookup flow**\n\n```mermaid\nflowchart LR\n A[Lookup] --> B{Hit?}\n B -->|Yes| C[Return]\n B -->|No| D[Parse]\n D --> C\n```"
-        } else if q.contains("code") || q.contains("example") {
-            "**Example** · A cache hit can return early.\n\n```rust\nif let Some(tree) = cache.get(&id) {\n    return tree.clone();\n}\n```"
-        } else {
-            "**Simulated review** · Check what happens on a cache miss. A test with two lookups for the same key can verify that the second call reuses the first result."
-        };
-        Some(answer.to_owned())
-    }
-}
 fn render(text: &str, cancel: &AtomicBool) -> Arc<Markdown> {
     Arc::new(Markdown::parse_cancelable(
         text,
@@ -342,7 +314,7 @@ impl State {
             } else {
                 q
             };
-            let text = Simulation::answer(&request, cancel)?;
+            let text = Simulation.answer(&request, cancel, |_| {}).ok()?;
             let body = render(&text, cancel);
             Some((text, body))
         });

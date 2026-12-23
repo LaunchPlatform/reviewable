@@ -5543,6 +5543,7 @@ dependencies = [
  "regex",
  "reqwest",
  "resvg",
+ "reviewable-ai",
  "reviewable-model",
  "roxmltree",
  "serde",
@@ -5559,6 +5560,10 @@ dependencies = [
  "uuid",
  "webbrowser",
 ]
+
+[[package]]
+name = "reviewable-ai"
+version = "0.2.0"
 
 [[package]]
 name = "reviewable-model"

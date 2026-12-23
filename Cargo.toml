@@ -11,7 +11,7 @@ description = "Desktop prototype for reading a local Git diff and the structure 
 
 [workspace]
 resolver = "3"
-members = [".", "reviewable-model"]
+members = [".", "reviewable-ai", "reviewable-model"]
 
 # Keep dev's incremental builds and assertions, but skip Rust debug info.
 # The Windows linker can still produce a PDB.
@@ -145,5 +145,6 @@ thiserror = "2"
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 tree-sitter = "0.27"
 tree-sitter-rust = "0.24"
+reviewable-ai = { path = "reviewable-ai" }
 reviewable-model = { path = "reviewable-model" }
 pulldown-cmark = { version = "0.13", default-features = false }
