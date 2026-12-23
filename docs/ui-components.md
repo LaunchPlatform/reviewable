@@ -81,7 +81,7 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 
 ## Finding a story
 
-The sidebar groups independent controls under **Components**, combined views under **Integrations**, and shared design values under **Foundations**. Expand a folder to see its children. The preview shows the full path and purpose tags.
+The sidebar groups independent controls under **Components**, combined views under **Integrations**, and shared design values under **Foundations**. Use the buttons beside **Catalog** to expand or collapse all folders in the current results. Right-click a folder to expand or collapse just that branch, including its subfolders. Click a folder normally to toggle only that level. The preview shows the full path and purpose tags.
 
 Try **Branch picker** to filter and select branches, **File icons** to check Seti glyphs in both themes, or **Chat bubble** to edit a question. **Comment composer** simulates posting locally. Hover over **Review thread** to resolve or collapse a discussion.
 

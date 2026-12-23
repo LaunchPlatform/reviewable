@@ -273,6 +273,7 @@ fn group_icon(group: &str) -> &'static str {
 pub struct Browser {
     stories: Vec<Story>,
     tree: tree::Folder,
+    filtered_tree: Option<tree::Folder>,
     tags: Vec<&'static str>,
     tag: Option<&'static str>,
     query: String,
@@ -304,6 +305,7 @@ impl Default for Browser {
         tags.dedup();
         Self {
             tree: tree::Folder::build(&stories, &visible),
+            filtered_tree: None,
             tags,
             tag: None,
             query: String::new(),
@@ -379,14 +381,26 @@ impl Browser {
                 self.visible.push(index);
             }
         }
-        self.tree = tree::Folder::build(&self.stories, &self.visible);
-        self.reveal_selection = query.is_empty() && self.tag.is_none();
+        self.filtered_tree = (!query.is_empty() || self.tag.is_some()).then(|| {
+            let mut tree = tree::Folder::build(&self.stories, &self.visible);
+            tree.set_descendants(tree::Action::Expand);
+            tree
+        });
+        self.reveal_selection = self.filtered_tree.is_none();
     }
 
     fn catalog(&mut self, ui: &mut egui::Ui) -> Option<usize> {
         let mut picked = None;
-        ui.heading("Catalog");
         let mut scroll = egui::ScrollArea::vertical();
+        if self
+            .filtered_tree
+            .as_mut()
+            .unwrap_or(&mut self.tree)
+            .toolbar(ui)
+        {
+            self.reveal_selection = false;
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
         let search = ui.add(
             egui::TextEdit::singleline(&mut self.query)
                 .hint_text("Search stories, folders and tags")
@@ -429,16 +443,17 @@ impl Browser {
             }
             ui.spacing_mut().indent = 12.;
             let path: Vec<_> = self.stories[self.selected].path().collect();
-            let filtered = !self.query.trim().is_empty() || self.tag.is_some();
             let mut view = tree::View {
                 stories: &self.stories,
                 selected: self.selected,
-                expand_matches: changed && filtered,
-                filtered,
+                filtered: self.filtered_tree.is_some(),
                 reveal: self.reveal_selection,
                 picked: None,
             };
-            self.tree.show(ui, &mut view, &path);
+            self.filtered_tree
+                .as_mut()
+                .unwrap_or(&mut self.tree)
+                .show(ui, &mut view, &path);
             self.reveal_selection = view.reveal;
             picked = view.picked;
         });
@@ -499,6 +514,15 @@ impl eframe::App for Browser {
 #[cfg(test)]
 mod tests {
     fn click(ctx: &egui::Context, browser: &mut super::Browser, label: &str) {
+        click_with(ctx, browser, label, egui::PointerButton::Primary);
+    }
+
+    fn click_with(
+        ctx: &egui::Context,
+        browser: &mut super::Browser,
+        label: &str,
+        button: egui::PointerButton,
+    ) {
         use eframe::App as _;
         let mut frame = eframe::Frame::_new_kittest();
         let mut pos = egui::Pos2::ZERO;
@@ -507,7 +531,7 @@ mod tests {
                 3 => vec![egui::Event::PointerMoved(pos)],
                 4 | 5 => vec![egui::Event::PointerButton {
                     pos,
-                    button: egui::PointerButton::Primary,
+                    button,
                     pressed: step == 4,
                     modifiers: egui::Modifiers::NONE,
                 }],
@@ -528,16 +552,67 @@ mod tests {
                     .iter()
                     .find_map(|s| match &s.shape {
                         egui::Shape::Text(t)
-                            if t.galley.text() == label && (t.pos.x < 240. || t.pos.y < 36.) =>
+                            if t.galley.text().ends_with(label)
+                                && (t.pos.x < 240. || t.pos.y < 36.) =>
                         {
                             Some(t.pos + t.galley.size() * 0.5)
                         }
                         _ => None,
                     })
-                    .expect("visible Storybook control");
+                    .unwrap_or_else(|| panic!("missing Storybook control: {label}"));
             }
             output.drop_without_applying_deltas();
         }
+    }
+
+    #[test]
+    fn folder_actions_are_recursive_and_keep_the_preview() {
+        use eframe::App as _;
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.);
+        crate::ui::kit::install_fonts(&ctx);
+        let mut browser = super::Browser {
+            query: "#stack".into(),
+            ..Default::default()
+        };
+        browser.filter();
+        let icon = |name| crate::ui::kit::phosphor_icon(name).unwrap().0.to_string();
+        let visible = |browser: &mut super::Browser| {
+            let mut frame = eframe::Frame::_new_kittest();
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| browser.ui(ui, &mut frame));
+            let labels = ["Open dependencies", "Merged PR stack"].map(|name| {
+                out.shapes.iter().any(|s| {
+                    matches!(&s.shape, egui::Shape::Text(t)
+                        if t.galley.text() == name && t.pos.x < 240.)
+                })
+            });
+            out.drop_without_applying_deltas();
+            labels
+        };
+        click(&ctx, &mut browser, &icon("arrows-in-line-vertical"));
+        assert_eq!(visible(&mut browser), [false, false]);
+        click(&ctx, &mut browser, "Components");
+        assert_eq!(visible(&mut browser), [false, false]);
+        click_with(
+            &ctx,
+            &mut browser,
+            "Components",
+            egui::PointerButton::Secondary,
+        );
+        click(&ctx, &mut browser, "Expand folder and subfolders");
+        assert_eq!(visible(&mut browser), [true, false]);
+        click(&ctx, &mut browser, &icon("arrows-out-line-vertical"));
+        assert_eq!(visible(&mut browser), [true, true]);
+        click_with(
+            &ctx,
+            &mut browser,
+            "Integrations",
+            egui::PointerButton::Secondary,
+        );
+        click(&ctx, &mut browser, "Collapse folder and subfolders");
+        assert_eq!(visible(&mut browser), [true, false]);
+        assert_eq!(browser.selected, 0);
+        assert_eq!(browser.query, "#stack");
     }
 
     #[test]
