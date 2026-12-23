@@ -7,7 +7,7 @@ use crate::ui::{call_path::CallPathView, fixtures};
 use egui::{Align, Color32, Frame, Layout, RichText, ScrollArea, Ui, vec2};
 
 mod inspection;
-use crate::ui::context::motion::Motion;
+use crate::ui::context::motion::{self, Motion};
 use crate::ui::context::widgets::{Chat, Sessions, Tab, bubble};
 
 pub(in crate::ui::stories) fn stories() -> Vec<Story> {
@@ -22,6 +22,12 @@ pub(in crate::ui::stories) fn stories() -> Vec<Story> {
         }),
         story("Caller navigation", || Box::new(Preview::new(Tab::Paths))),
         story("Linked chat", || Box::new(Preview::new(Tab::Chat(0)))),
+        story("Streaming reply", || {
+            let mut preview = Preview::new(Tab::Chat(0));
+            preview.inline.mode = Mode::Read;
+            preview.playback = Some(0.);
+            Box::new(preview)
+        }),
         story("Dismissed annotation", || {
             let mut preview = Preview::new(Tab::Chat(0));
             preview.inline.dismissed = true;
@@ -60,6 +66,7 @@ struct Preview {
     reveal_chat: bool,
     reveal_code: bool,
     restore: Option<(Motion, f32)>,
+    playback: Option<f64>,
 }
 impl Preview {
     fn new(selected: Tab) -> Self {
@@ -80,7 +87,20 @@ impl Preview {
             reveal_chat: false,
             reveal_code: false,
             restore: None,
+            playback: None,
         }
+    }
+
+    fn stream(&self, ui: &Ui) -> Option<&'static str> {
+        let elapsed = ui.input(|i| i.time) - self.playback?;
+        let time = std::time::Duration::from_secs_f64((elapsed - 0.7).max(0.));
+        let end = usize::try_from(time.as_millis() / 25).ok()?;
+        if end >= EXPLANATION.len() {
+            return None;
+        }
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(24));
+        Some(&EXPLANATION[..EXPLANATION.floor_char_boundary(end)])
     }
 
     fn panel(&mut self, ui: &mut Ui) {
@@ -201,7 +221,11 @@ impl Preview {
                         self.reveal_code = true;
                     }
                 });
-                ui.label(EXPLANATION);
+                if let Some(text) = self.stream(ui) {
+                    motion::chat_progress(ui, text);
+                } else {
+                    ui.label(EXPLANATION);
+                }
                 if self.inline.dismissed && ui.link("Restore in code").clicked() {
                     self.inline.dismissed = false;
                     self.restore = Some((Motion::restore(), 0.));
@@ -218,6 +242,12 @@ impl Preview {
 impl StoryState for Preview {
     fn ui(&mut self, ui: &mut Ui) {
         crate::ui::context::widgets::style(ui);
+        if let Some(start) = &mut self.playback {
+            let now = ui.input(|i| i.time);
+            if ui.button("Replay answer").clicked() || *start == 0. {
+                *start = now;
+            }
+        }
         let frame = Frame::new()
             .inner_margin(egui::Margin::symmetric(16, 7))
             .fill(ui.visuals().panel_fill);
@@ -388,7 +418,13 @@ impl Preview {
             }
             Collapsed(self.inline.collapsed).show_body(ui, |ui| {
                 ui.separator();
-                ui.label(EXPLANATION);
+                if self.stream(ui).is_some() {
+                    motion::pending_answer(ui);
+                } else {
+                    motion::reveal_answer(ui, |ui| {
+                        ui.label(EXPLANATION);
+                    });
+                }
                 ui.spacing_mut().item_spacing.y = 18.;
                 ui.add_space(9.);
                 self.inline.show(ui, REVIEW, prev);

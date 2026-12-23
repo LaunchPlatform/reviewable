@@ -90,6 +90,7 @@ Run `cargo run --features storybook --bin storybook -- --component Context`. The
 
 - **Reference filters** and **Caller navigation** use the existing widgets. Toggle Reads or Writes, or click the arrow from helper to target twice to visit both calls.
 - In **Linked chat**, select Parser and then References. The dot stays on Parser. Submitting the inline reply sends it to Parser. The underlined model name returns to the original Cache lookup conversation. Close a chat and reopen it from History to resume its draft.
+- In **Streaming reply**, replay a local response. Chat shows the incoming text while the code annotation waits and reveals the completed answer.
 - In **Dismissed annotation**, the file link visits the source line. Restore in code brings the annotation back.
 - **Expanded chat** fills the story area. Restore the split view with the corners button and drag the divider to change the panel width.
 

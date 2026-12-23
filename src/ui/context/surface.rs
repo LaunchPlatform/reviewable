@@ -142,31 +142,21 @@ fn input(
     (submit, escape, edit.changed() || old != value.model)
 }
 enum TurnAction {
-    Cancel(u64),
     Retry(u64),
     Cite(u64, std::sync::Arc<crate::exploration::LineLink>),
 }
+fn inline_response(ui: &mut Ui, m: &Message, action: &mut Option<TurnAction>) -> bool {
+    match m.status {
+        Status::Pending => super::motion::pending_answer(ui),
+        Status::Complete => return super::motion::reveal_answer(ui, |ui| response(ui, m, action)),
+        Status::Cancelled | Status::Failed => response(ui, m, action),
+    }
+    false
+}
+
 fn response(ui: &mut Ui, m: &Message, action: &mut Option<TurnAction>) {
     match m.status {
-        Status::Pending => {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                if m.partial.is_empty() {
-                    ui.weak("Thinking…");
-                }
-                if ui.button("Cancel").clicked() {
-                    *action = Some(TurnAction::Cancel(m.id));
-                }
-                if !m.partial.is_empty() {
-                    let start = m
-                        .partial
-                        .ceil_char_boundary(m.partial.len().saturating_sub(180));
-                    ui.add(
-                        egui::Label::new(m.partial[start..].replace(['\n', '\r'], " ")).truncate(),
-                    );
-                }
-            });
-        }
+        Status::Pending => super::motion::chat_progress(ui, &m.partial),
         Status::Cancelled => {
             ui.weak("Cancelled");
         }
@@ -256,7 +246,6 @@ pub(in crate::ui) fn header(
 impl State {
     fn apply_turn(&mut self, ctx: &Context, action: TurnAction) {
         match action {
-            TurnAction::Cancel(id) => self.cancel(id),
             TurnAction::Retry(id) => self.retry(ctx, id),
             TurnAction::Cite(id, link) => {
                 if let Some(dest) = self.citation_destination(id, &link) {
@@ -556,6 +545,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
         widgets::style(ui);
         paint_highlight(ui, s.highlight, key);
         let mut reply_motion = false;
+        let mut revealing = false;
         let animating = thread::Annotation::Agent
             .show(ui, |ui| {
                 note_header(ui, n, state, &turns, &mut s.jump, &mut s.focus, &mut open);
@@ -563,13 +553,15 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                 thread::Collapsed(n.collapsed).show_body(ui, |ui| {
                     for (idx, (i, m)) in turns.iter().enumerate() {
                         ui.separator();
-                        if idx > 0 || m.status == Status::Pending {
+                        if idx > 0 {
                             ui.colored_label(thread::accent(ui), format!("You   {}", m.question));
                         }
                         if idx > 0 && ui.link(RichText::new(model(m)).underline()).clicked() {
                             open = Some((*i, m.id));
                         }
-                        ui.push_id(m.id, |ui| response(ui, m, &mut action));
+                        ui.push_id(m.id, |ui| {
+                            revealing |= inline_response(ui, m, &mut action);
+                        });
                     }
                     reply_motion = thread::Collapsed(!n.editing).show_body(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 16.;
@@ -621,7 +613,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
         if let Some((input, intent)) = submit {
             s.send(ui.ctx(), Some(key), input, intent);
         }
-        animating || reply_motion
+        animating || reply_motion || revealing
     })
 }
 
@@ -707,4 +699,56 @@ fn note_header(
             });
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_chat_renders_streaming_text_and_inline_height_is_stable() {
+        let ctx = Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut book = super::super::Book::default();
+        let id = book.submit(None, Input::default());
+        let m = book.message(id).unwrap();
+        let partial = format!("First line\n{}\nLast line", "long response ".repeat(20));
+        let mut height = None;
+        for (time, text) in [(0., ""), (0.5, "First line"), (1., partial.as_str())] {
+            m.partial = text.to_owned();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..egui::RawInput::default()
+                },
+                |ui| {
+                    ui.set_width(265.);
+                    let row = ui.push_id("inline", |ui| inline_response(ui, m, &mut None));
+                    assert_eq!(
+                        height.get_or_insert(row.response.rect.height()),
+                        &row.response.rect.height()
+                    );
+                    ui.push_id("chat", |ui| response(ui, m, &mut None));
+                },
+            );
+            output.textures_delta.clear();
+            let labels: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            assert!(!labels.contains(&"Cancel"));
+            if !text.is_empty() {
+                assert!(labels.iter().any(|t| t.contains("Thinking")));
+                assert_eq!(
+                    labels.iter().filter(|t| t.contains("First line")).count(),
+                    1
+                );
+                assert!(labels.contains(&text));
+            }
+        }
+    }
 }
