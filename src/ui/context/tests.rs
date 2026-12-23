@@ -868,6 +868,12 @@ fn annotation_server(
         let mut bytes = vec![0; size.unwrap()];
         reader.read_exact(&mut bytes).unwrap();
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let system = json["messages"][0]["content"].as_str().unwrap();
+        assert!(!system.contains("items.pop()") && !system.contains("shorter list"));
+        if expected == "?" {
+            assert!(system.contains("plain language"));
+            assert!(!system.contains("reviewable") && !system.contains("JSON"));
+        }
         assert!(
             json["messages"][1]["content"]
                 .as_str()
@@ -893,10 +899,11 @@ fn annotation_server(
     (root, worker)
 }
 
-#[test]
-fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
-    let answer = "Check repeated calls.\n```reviewable\n{\"quote\":\"take()\",\"note\":\"Consumes one value.\"}\n```";
-    let (root, worker) = annotation_server(answer, "Annotate the selection");
+fn ask_selection(
+    root: String,
+    worker: std::thread::JoinHandle<()>,
+    question: &str,
+) -> (egui::Context, u64) {
     let ctx = egui::Context::default();
     let id = super::with(&ctx, |s| {
         let doc = document();
@@ -926,7 +933,7 @@ fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
             Some(key),
             Input {
                 model: s.book.models.items[0].id,
-                draft: "Annotate the selection".into(),
+                draft: question.into(),
             },
             super::live::Intent::Submit,
             Some(crate::shell::Excerpt { start: 8, end: 14 }),
@@ -936,6 +943,40 @@ fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
     });
     wait_for_annotation(&ctx, id);
     worker.join().unwrap();
+    (ctx, id)
+}
+
+#[test]
+fn a_question_mark_accepts_a_plain_explanation() {
+    let answer = "The selection calls take(). Its definition would tell us what it returns.";
+    let (root, worker) = annotation_server(answer, "?");
+    let (ctx, id) = ask_selection(root, worker, "?");
+    super::with(&ctx, |s| {
+        let m = s.book.message(id).unwrap();
+        assert_eq!(m.status, Status::Complete);
+        assert_eq!(m.answer, answer);
+        assert_eq!(m.proposals, []);
+    });
+}
+
+#[test]
+fn a_question_mark_needs_an_explanation_not_a_bare_note() {
+    let answer = r#"{"note":"The code text within the code block is consumed, so subsequent calls see shorter lists."}"#;
+    let (root, worker) = annotation_server(answer, "?");
+    let (ctx, id) = ask_selection(root, worker, "?");
+    super::with(&ctx, |s| {
+        let m = s.book.message(id).unwrap();
+        assert_eq!(m.status, Status::Failed);
+        assert!(m.error.contains("explanation"));
+        assert!(m.answer.is_empty() && m.proposals.is_empty());
+    });
+}
+
+#[test]
+fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
+    let answer = "Check repeated calls.\n```reviewable\n{\"quote\":\"take()\",\"note\":\"Consumes one value.\"}\n```";
+    let (root, worker) = annotation_server(answer, "Annotate the selection");
+    let (ctx, id) = ask_selection(root, worker, "Annotate the selection");
     super::with(&ctx, |s| {
         assert_eq!(s.book.message(id).unwrap().answer, "Check repeated calls.");
         assert_eq!(s.book.notes.len(), 1);
