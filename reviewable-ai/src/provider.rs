@@ -9,6 +9,9 @@ pub type Result<T> = std::result::Result<T, &'static str>;
 /// Default instruction for direct Ask AI requests.
 pub const SYSTEM: &str = include_str!("review-guide.md");
 const MAX: usize = 1024 * 1024;
+// Providers can send a full JSON envelope for every token. Bound that traffic
+// separately from the decoded answer and the line buffered for parsing.
+const MAX_STREAM_BYTES: usize = 64 * 1024 * 1024;
 const INVALID: &str = "Unexpected provider response. Check the model ID and API protocol.";
 const TIMEOUT: &str = "Request timed out. Check the server or try a smaller selection.";
 const NETWORK: &str = "Connection failed. Check the API root, TLS certificate and server.";
@@ -235,12 +238,15 @@ struct Stream {
 }
 impl Stream {
     fn feed(&mut self, chunk: &[u8], protocol: Protocol) -> Result<()> {
-        self.bytes += chunk.len();
-        if self.bytes > MAX {
-            return Err("Stream exceeds 1 MiB.");
+        if chunk.len() > MAX_STREAM_BYTES - self.bytes {
+            return Err("Provider stream exceeds 64 MiB including metadata.");
         }
+        self.bytes += chunk.len();
         for &b in chunk {
             if b != b'\n' {
+                if self.buffer.len() == MAX {
+                    return Err("Provider stream line exceeds 1 MiB.");
+                }
                 self.buffer.push(b);
                 continue;
             }
@@ -291,6 +297,9 @@ impl Stream {
                     delta["content"].as_str()
                 };
                 if let Some(part) = part {
+                    if self.text.len() + part.len() > MAX {
+                        return Err("Decoded reply exceeds 1 MiB.");
+                    }
                     self.text.push_str(part);
                 }
             }
@@ -391,6 +400,57 @@ mod tests {
         let result = run(&AtomicBool::new(true), async { Ok(()) });
         assert_eq!(result, Err("Cancelled"));
     }
+    #[test]
+    fn stream_overhead_does_not_cut_off_a_short_answer() {
+        let mut stream = Stream::default();
+        let frame = concat!(
+            r#"data: {"id":"chatcmpl-local","object":"chat.completion.chunk","model":"qwen2.5:0.5b","#,
+            r#""choices":[{"index":0,"delta":{"content":"λ"},"finish_reason":null}]}"#,
+            "\n\n"
+        );
+        for _ in 0..8_192 {
+            stream.feed(frame.as_bytes(), Protocol::Compatible).unwrap();
+        }
+        stream
+            .feed(b"data: [DONE]\n", Protocol::Compatible)
+            .unwrap();
+        assert!(stream.done);
+        assert_eq!(stream.text, "λ".repeat(8_192));
+    }
+
+    #[test]
+    fn stream_counts_metadata_across_chunks_even_without_text() {
+        let heartbeat = b": ping\n";
+        let mut stream = Stream {
+            bytes: super::MAX_STREAM_BYTES - heartbeat.len(),
+            ..Stream::default()
+        };
+        stream.feed(heartbeat, Protocol::Compatible).unwrap();
+        assert!(stream.feed(b"\n", Protocol::Compatible).is_err());
+    }
+
+    #[test]
+    fn stream_rejects_an_unterminated_line_across_chunks() {
+        let mut stream = Stream::default();
+        stream
+            .feed(&vec![b'x'; super::MAX], Protocol::Compatible)
+            .unwrap();
+        assert!(stream.feed(b"x", Protocol::Compatible).is_err());
+    }
+
+    #[test]
+    fn stream_limits_decoded_text_across_events() {
+        let mut stream = Stream::default();
+        let part = "λ".repeat(32 * 1024);
+        let event = json!({"type":"content_block_delta","delta":{"type":"text_delta","text":part}});
+        let frame = format!("data: {event}\n");
+        for _ in 0..16 {
+            stream.feed(frame.as_bytes(), Protocol::Messages).unwrap();
+        }
+        assert!(stream.feed(frame.as_bytes(), Protocol::Messages).is_err());
+        assert_eq!(stream.text, part.repeat(16));
+    }
+
     #[test]
     fn split_stream_frames_do_not_corrupt_unicode_or_accept_refusals() {
         let mut stream = Stream::default();
