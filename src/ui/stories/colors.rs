@@ -50,6 +50,11 @@ impl StoryState for Colors {
                 ];
                 group(ui, "Context and annotations", &colors);
             });
+            group(
+                ui,
+                "Pull request actions",
+                &crate::ui::pulls::action_colors(ui),
+            );
             group(ui, "Minimap", &minimap::SWATCHES);
             let (add, added) = text_view::line_colors(Some(LineKind::Added), shade);
             let (del, deleted) = text_view::line_colors(Some(LineKind::Removed), shade);

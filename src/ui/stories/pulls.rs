@@ -52,16 +52,13 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Markdown and external images",
             make: || Box::new(Fixture(State::markdown_sample(), Layout::Page)),
         },
-        Story {
-            group: "Pull requests",
-            name: "Checking before merge",
-            make: || Box::new(Fixture(State::merging_sample(), Layout::Page)),
-        },
-        Story {
-            group: "Pull requests",
-            name: "Squash with branch cleanup",
-            make: cleanup_fixture,
-        },
+        pull_story("Checking before merge", || {
+            Box::new(Fixture(State::merging_sample(), Layout::Page))
+        }),
+        pull_story("Background PR actions", || {
+            Box::new(Fixture(State::status_workspace(), Layout::Workspace))
+        }),
+        pull_story("Squash with branch cleanup", cleanup_fixture),
         Story {
             group: "Pull requests",
             name: "Checked out branch cleanup",
@@ -87,16 +84,18 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Merged pull request",
             make: || Box::new(Fixture(State::merged_sample(), Layout::Workspace)),
         },
-        Story {
-            group: "Pull requests",
-            name: "Commit range",
-            make: commit_range_fixture,
-        },
+        pull_story("Commit range", commit_range_fixture),
         Story {
             group: "Pull requests",
             name: "Author approval",
             make: || Box::new(Fixture(State::pending_sample(), Layout::Page)),
         },
+        pull_story("Closed pull request actions", || {
+            Box::new(Fixture(State::closed_sample(), Layout::Page))
+        }),
+        pull_story("Draft pull request actions", || {
+            Box::new(Fixture(State::draft_sample(), Layout::Page))
+        }),
         pull_story("Changed file diff", changed_file_fixture),
         pull_story("Navigating while sending", || {
             Box::new(Fixture(State::sending_sample(), Layout::Workspace))
@@ -199,6 +198,7 @@ impl StoryState for Fixture {
             git.ui(ui);
             return;
         }
+        self.0.tick_status_preview(ui.ctx());
         self.0.poll_viewer(ui.ctx());
         let mut event = None;
         if matches!(self.1, Layout::Connection) {

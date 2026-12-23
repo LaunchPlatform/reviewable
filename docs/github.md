@@ -48,6 +48,14 @@ Existing installations must approve increased permissions. Reading PRs and indiv
 
 Inline comments and replies expand to fit their contents and scroll with the diff. Click **Reply** to open the reply editor. Collapse a thread to hide the conversation. Saved comments render Markdown, including links, code blocks, task lists and tables. Inline reviews show image descriptions without downloading images. The editor shows Markdown source and scrolls independently while you type.
 
+### Change a pull request’s status
+
+On **Overview**, use the card that shows checks and merge status. Authors and users with write access can choose **Convert to draft** or **Ready for review**. To close without merging, choose **Close PR**, check the number, and confirm. The tab stays open so you can choose **Reopen pull request** if GitHub allows it. These actions require **Pull requests** write access for the GitHub App.
+
+You can keep browsing the PR list or open another PR while a status change runs. As with merging, you can cancel during the initial check. Once submission begins, the PR row shows progress until GitHub replies.
+
+To copy the URL, right-click **View on GitHub** and choose **Copy PR link**.
+
 ### After a PR merges or closes
 
 The open PR list omits merged and closed PRs. In a tab that still has the full PR diff, you can use **Comment now** and **Reply now**, edit or delete comments, and resolve or reopen threads when GitHub allows it. If the PR changes while you work, reload it before retrying. You can still edit or delete existing pending comments in **Review**.

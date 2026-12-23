@@ -7,9 +7,10 @@ mod file_comment;
 pub(super) mod file_preview;
 mod github;
 mod images;
+mod lifecycle;
 mod markdown;
-mod merge;
 mod navigation;
+mod operations;
 mod preview;
 mod ranges;
 mod refresh;
@@ -31,6 +32,8 @@ use refresh::ListRefresh;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
+#[cfg(feature = "storybook")]
+pub(super) use view::action_colors;
 pub(super) use view::{
     cleanup_status, column, context_header, page, review_files, review_git, status,
 };
@@ -189,11 +192,13 @@ pub(super) enum Event {
     Step(NavKey),
     Hunk { from: Option<usize>, to: usize },
     Tab(Tab),
+    ConfirmClose,
+    ChangeStatus(lifecycle::Action),
     ChooseMethod(MergeMethod),
     AutoDelete(bool),
     Confirm,
     Cancel,
-    CancelMerge,
+    CancelOperation,
     Merge,
     DeleteBranch,
     SwitchAndRetry(u64),
@@ -215,8 +220,8 @@ pub(super) enum Event {
 
 #[derive(Default)]
 struct MergeChoice {
-    merge_error: Option<String>,
-    merged_at: Option<f64>,
+    operation_error: Option<(&'static str, String)>,
+    finished_at: Option<f64>,
     method: Option<MergeMethod>,
     delete: Option<bool>,
     local_retry: Option<github::Branch>,
@@ -281,11 +286,14 @@ pub(super) struct State {
     images: images::Images,
     error: Option<Failure>,
     writing: bool,
-    merges: Vec<merge::Job>,
+    operations: Vec<operations::Job>,
     catalog_reload: Option<Worker<Option<crate::git::BranchCatalog>>>,
     writes: Vec<reviews::Job>,
     review_stage: reviews::Stage,
     confirm: bool,
+    confirm_close: Option<u64>,
+    #[cfg(feature = "storybook")]
+    preview_closed_status: PullStatus,
     file_comments: file_comment::Policy,
     review_attribution: crate::settings::ReviewAttribution,
     defaults: MergeDefaults,
@@ -572,6 +580,8 @@ impl State {
     }
 
     fn start(&mut self, ctx: &egui::Context, request: Request) {
+        self.confirm_close = None;
+        self.review_stage = reviews::Stage::Sending;
         if let Request::List(root) = &request {
             self.git_root.clone_from(root);
         }
@@ -669,7 +679,7 @@ impl State {
         if let (Some(old), Some(new)) = (&self.repositories, api)
             && old.account_id == new.account_id
         {
-            self.merges.retain(|job| new.allows(&job.repo));
+            self.operations.retain(|job| new.allows(&job.repo));
             if new.allows(&self.repo) {
                 self.repositories = api.cloned();
                 // A late 401 from the previous token cannot revoke the new session.
@@ -677,11 +687,11 @@ impl State {
                 return;
             }
         } else {
-            self.merges.clear();
+            self.operations.clear();
         }
         // Drop the foreground workers when their account or access changes.
         *self = Self {
-            merges: std::mem::take(&mut self.merges),
+            operations: std::mem::take(&mut self.operations),
             repositories: api.cloned(),
             ..Self::default()
         };
@@ -695,7 +705,7 @@ impl State {
     pub(super) fn poll(&mut self, ctx: &egui::Context, grants: &[crate::settings::PrAuthor]) {
         self.poll_viewer(ctx);
         self.poll_review(ctx, grants);
-        self.poll_merges(ctx);
+        self.poll_operations(ctx);
         self.poll_refresh(ctx, grants);
         self.poll_preview();
         self.poll_document(ctx);
@@ -724,7 +734,7 @@ impl State {
         );
         if updated {
             self.catalog_reload = None;
-            for job in &mut self.merges {
+            for job in &mut self.operations {
                 job.catalog_stale = true;
             }
         }
@@ -809,7 +819,7 @@ impl State {
         match result {
             Err(Failure::SignIn) => {
                 *self = Self {
-                    merges: std::mem::take(&mut self.merges),
+                    operations: std::mem::take(&mut self.operations),
                     error: Some(Failure::SignIn),
                     generation: self.generation,
                     repositories: self.repositories.clone(),
@@ -880,7 +890,9 @@ impl State {
                         .into(),
                 ));
             }
-            Ok(Response::Merged(_)) => unreachable!("merges have a dedicated worker"),
+            Ok(Response::Merged(_) | Response::StatusChanged(..)) => {
+                unreachable!("background operation")
+            }
             Ok(Response::Switched(checkout, report)) => {
                 self.checkout = Some(checkout);
                 self.apply_cleanup(report);
@@ -891,6 +903,7 @@ impl State {
                     details.deletable = None;
                 }
             }
+
             Ok(Response::Reviewed) => self.refresh_after_review(ctx),
             Ok(Response::Commented(login, time, body)) => {
                 self.draft.clear();
@@ -899,6 +912,14 @@ impl State {
                 }
             }
         }
+    }
+
+    fn set_status(&mut self, ctx: &egui::Context, index: usize, status: PullStatus) {
+        let pull = &mut self.list[index];
+        pull.status = status;
+        self.list_revision = self.list_revision.wrapping_add(1);
+        self.choices.entry(pull.number).or_default().finished_at =
+            (!status.is_open()).then(|| ctx.input(|i| i.time));
     }
 
     fn mark_review_stale(&mut self) {
@@ -938,7 +959,8 @@ impl State {
         if prior.status != pull.status
             || prior.branch != pull.branch
             || self.details.as_ref().is_some_and(|old| {
-                old.methods != details.methods
+                old.conflict != details.conflict
+                    || old.methods != details.methods
                     || old.source != details.source
                     || old.deletable != details.deletable
             })
@@ -1087,6 +1109,7 @@ impl State {
     }
 
     fn reset_page(&mut self) {
+        self.confirm_close = None;
         self.preview = preview::Preview::default();
         self.browser = context::Browser::default();
         self.context.catalog = Arc::default();
@@ -1215,7 +1238,7 @@ impl State {
 
     pub(super) fn write_blocks(&self, event: &Event) -> bool {
         use reviews::Kind;
-        if !self.writing || *event == Event::CancelMerge {
+        if !self.writing || *event == Event::CancelOperation {
             return false;
         }
         if self.writes.is_empty() {
@@ -1260,10 +1283,12 @@ impl State {
         if self.preview.changes.is_some() && *event == Event::RetryReview {
             return true;
         }
-        if (self.preview.changes.is_some() || self.current_merge().is_some())
+        if (self.preview.changes.is_some() || self.current_operation().is_some())
             && matches!(
                 event,
                 Event::Comment
+                    | Event::ConfirmClose
+                    | Event::ChangeStatus(_)
                     | Event::Merge
                     | Event::Confirm
                     | Event::DeleteBranch
@@ -1471,6 +1496,11 @@ impl State {
         self.start(ctx, self.details_request(i));
     }
 
+    fn cancel_confirmation(&mut self) {
+        self.confirm = false;
+        self.confirm_close = None;
+    }
+
     pub(super) fn handle(&mut self, event: Event, ctx: &egui::Context, root: &Path) {
         if event == Event::Close {
             // A write can outlive its tab. Image permission cannot.
@@ -1535,8 +1565,9 @@ impl State {
             }
             Event::Tab(tab) => self.switch_view(tab, ctx),
             Event::Confirm => self.confirm = true,
-            Event::Cancel => self.confirm = false,
-            Event::CancelMerge => self.cancel_merge(),
+            Event::ConfirmClose => self.confirm_close = self.number(),
+            Event::Cancel => self.cancel_confirmation(),
+            Event::CancelOperation => self.cancel_operation(),
             Event::DeleteBranch => self.delete_branch(ctx, root),
             Event::SwitchAndRetry(n) => self.switch_and_retry(n, ctx, root),
             Event::ChooseMethod(method) => {
@@ -1551,6 +1582,7 @@ impl State {
                     self.choices.entry(n).or_default().delete = Some(delete);
                 }
             }
+            Event::ChangeStatus(action) => self.change_status(ctx, action),
             Event::Merge => self.merge(ctx, root),
             Event::SendLine
             | Event::SubmitReview
@@ -1659,6 +1691,7 @@ impl State {
                 ));
                 self.select_file(0);
             }
+            Event::ChangeStatus(action) => self.preview_status(ctx, action),
             Event::DeleteBranch
             | Event::SwitchAndRetry(_)
             | Event::Merge
@@ -1754,6 +1787,7 @@ impl State {
             title: title.into(),
             author: "fangpenlin".into(),
             branch: format!("feature/pr-{number}"),
+            base: "main".into(),
             commit_total,
             pending_count,
             status: if number == 152 {
@@ -1867,6 +1901,26 @@ impl State {
         state
     }
 
+    #[cfg(feature = "storybook")]
+    pub(super) fn closed_sample() -> Self {
+        let mut state = Self::sample();
+        state.list[0].status = PullStatus::Closed;
+        state
+    }
+    #[cfg(feature = "storybook")]
+    pub(super) fn status_workspace() -> Self {
+        let mut state = Self::draft_sample();
+        state.list.extend(Self::list_sample().list);
+        state
+    }
+
+    #[cfg(feature = "storybook")]
+    pub(super) fn draft_sample() -> Self {
+        let mut state = Self::sample();
+        state.list[0].status = PullStatus::Draft;
+        state
+    }
+
     pub(super) fn merged_sample() -> Self {
         let mut state = Self::sample();
         let p = &mut state.list[0];
@@ -1913,7 +1967,7 @@ impl State {
             });
             changes.add_patch(patch);
         }
-        Self {
+        let mut state = Self {
             repo: "acme/reviewable".into(),
             list: vec![Pull {
                 number: 248,
@@ -1971,7 +2025,13 @@ impl State {
                 ..Details::default()
             })),
             ..Self::default()
+        };
+        if let Some(d) = &mut state.details {
+            use lifecycle::Action;
+            d.actions = vec![Action::Draft, Action::Ready, Action::Close, Action::Reopen];
+            d.review.pull_id = "PR_248".into();
         }
+        state
     }
 
     fn sample_identity(&self) -> crate::settings::PrAuthor {
@@ -2703,8 +2763,8 @@ mod tests {
         app.tabs.active_mut().view = file.snapshot().unwrap();
         // Cancellation must leave the active tab’s file destination intact.
         app.pulls = State::merging_sample();
-        app.apply(Cmd::PullRequest(Event::CancelMerge));
-        assert!(app.pulls.current_merge().is_none());
+        app.apply(Cmd::PullRequest(Event::CancelOperation));
+        assert!(app.pulls.current_operation().is_none());
         assert_eq!(app.tabs.active().view.path, "src/diff.rs");
     }
 
@@ -2729,12 +2789,12 @@ mod tests {
         state.draft = "Keep this".into();
         state.handle(Event::Confirm, &ctx, root);
         state.handle(Event::Merge, &ctx, root);
-        let gate = state.current_merge().unwrap().gate.clone();
-        assert!(state.current_merge().unwrap().worker.is_some());
-        state.handle(Event::CancelMerge, &ctx, root);
+        let gate = state.current_operation().unwrap().gate.clone();
+        assert!(state.current_operation().unwrap().worker.is_some());
+        state.handle(Event::CancelOperation, &ctx, root);
         assert!(!gate.claim(), "worker cannot submit after cancellation");
         assert!(!state.writing && !state.confirm);
-        assert!(state.worker.is_none() && state.current_merge().is_none());
+        assert!(state.worker.is_none() && state.current_operation().is_none());
         assert_eq!(state.draft, "Keep this");
         assert_eq!(state.number(), Some(248));
         assert!(state.current().unwrap().status == super::PullStatus::Open);
@@ -2747,19 +2807,19 @@ mod tests {
         let ctx = egui::Context::default();
         let root = std::path::Path::new(".");
         let (tx, rx) = std::sync::mpsc::channel();
-        state.merges[0].worker = Some(crate::ui::worker::Worker::fixture(
+        state.operations[0].worker = Some(crate::ui::worker::Worker::fixture(
             std::sync::Arc::default(),
             rx,
         ));
-        assert!(state.current_merge().unwrap().gate.claim());
-        state.handle(Event::CancelMerge, &ctx, root);
+        assert!(state.current_operation().unwrap().gate.claim());
+        state.handle(Event::CancelOperation, &ctx, root);
         assert!(
-            state.current_merge().is_some(),
+            state.current_operation().is_some(),
             "late cancellation must keep the result channel"
         );
         assert!(tx.send(Ok(super::Response::Merged(None))).is_ok());
         state.poll(&ctx, &[]);
-        assert!(!state.writing && state.current_merge().is_none());
+        assert!(!state.writing && state.current_operation().is_none());
         assert_eq!(state.number(), Some(248));
         assert!(state.current().unwrap().status == super::PullStatus::Merged);
         assert!(state.details.is_some());
@@ -2783,7 +2843,7 @@ mod tests {
         state.handle(Event::Expand(248), &ctx, root);
         assert!(state.expanded.contains(&248));
         state.handle(Event::Merge, &ctx, root);
-        assert!(state.current_merge().is_none());
+        assert!(state.current_operation().is_none());
         state.handle(Event::Confirm, &ctx, root);
         state.handle(Event::Tab(Tab::Commits), &ctx, root);
         assert!(!state.confirm);
