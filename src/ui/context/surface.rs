@@ -307,14 +307,13 @@ impl State {
                 }
             });
         let mut action = None;
-        self.transcript.scroll_area().show(ui, |ui| {
+        self.transcript.scroll(ui, |ui, transcript| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 18.;
             let chat = &self.book.sessions.chats[i];
             if chat.messages.is_empty() {
                 ui.weak("Ask a question or select code to attach it.");
             }
-            let transcript = &mut self.transcript;
             transcript.show(
                 ui,
                 i,

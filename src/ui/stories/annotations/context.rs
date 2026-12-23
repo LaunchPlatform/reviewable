@@ -152,7 +152,8 @@ impl Preview {
                         self.sessions.submit(message);
                     }
                 });
-            self.transcript.scroll_area().show(ui, |ui| {
+            let mut layout = std::mem::take(&mut self.transcript);
+            layout.scroll(ui, |ui, transcript| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 20.;
                 match i {
@@ -170,23 +171,23 @@ impl Preview {
                 if i >= 2 && chat.messages.is_empty() {
                     ui.weak("Ask here or use the inline reply.");
                 }
-                self.transcript
-                    .show(ui, i, &chat.messages, None, |ui, index, message, _| {
-                        ui.push_id(index, |ui| {
-                            bubble(ui, &message.question);
-                            ui.horizontal(|ui| {
-                                ui.strong(message.model);
-                                if message.inline
-                                    && ui.link(RichText::new("cache.rs:43").underline()).clicked()
-                                {
-                                    self.reveal_code = true;
-                                }
-                            });
-                            ui.label(ANSWER);
-                        })
-                        .response
-                    });
+                transcript.show(ui, i, &chat.messages, None, |ui, index, message, _| {
+                    ui.push_id(index, |ui| {
+                        bubble(ui, &message.question);
+                        ui.horizontal(|ui| {
+                            ui.strong(message.model);
+                            if message.inline
+                                && ui.link(RichText::new("cache.rs:43").underline()).clicked()
+                            {
+                                self.reveal_code = true;
+                            }
+                        });
+                        ui.label(ANSWER);
+                    })
+                    .response
+                });
             });
+            self.transcript = layout;
         });
         if self.reveal_code {
             self.layout = Pane::Docked;

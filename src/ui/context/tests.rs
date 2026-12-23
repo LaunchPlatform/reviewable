@@ -1466,7 +1466,10 @@ fn check_chat_resize(paragraphs: usize) {
         );
         out.textures_delta.clear();
         let last = out.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Text(t) if t.galley.text().starts_with("Answer 63.") => {
+            egui::Shape::Text(t)
+                if t.galley.text().starts_with("Answer 63.")
+                    && t.pos.y + t.galley.size().y <= shape.clip_rect.bottom() + 1. =>
+            {
                 Some(t.galley.rows.len())
             }
             _ => None,
@@ -1484,6 +1487,10 @@ fn check_chat_resize(paragraphs: usize) {
     assert!(settled > 32, "offscreen turns must reflow on release");
     assert_eq!(latest, wide, "release must keep the latest answer visible");
     assert_eq!(frame(720., false).1, wide);
+    // The app paints the chat before applying the latest splitter position.
+    frame(510., true);
+    let (_, released) = frame(280., false);
+    assert!(released.expect("latest reply after narrowing") > wide.expect("wide reply"));
 }
 
 #[test]

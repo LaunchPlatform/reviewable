@@ -78,6 +78,7 @@ pub(in crate::ui) struct Transcript {
     turns: Rows,
     answers: Vec<Rows>,
     dragging: bool,
+    at_bottom: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -94,7 +95,7 @@ pub(in crate::ui) struct Rows {
 }
 
 impl Rows {
-    /// Each row must occupy one scope (or push_id), so skipping it preserves later auto IDs.
+    /// Each row must occupy one scope (or `push_id`), so skipping it preserves later auto IDs.
     pub(in crate::ui) fn show<T>(
         &mut self,
         ui: &mut Ui,
@@ -135,11 +136,14 @@ impl Rows {
 }
 
 impl Transcript {
-    pub(in crate::ui) fn scroll_area(&self) -> ScrollArea {
-        ScrollArea::vertical()
+    pub(in crate::ui) fn scroll(&mut self, ui: &mut Ui, draw: impl FnOnce(&mut Ui, &mut Self)) {
+        let area = ScrollArea::vertical()
             .id_salt("messages")
             .stick_to_bottom(true)
             .animated(!self.dragging)
+            .show(ui, |ui| draw(ui, self));
+        self.at_bottom =
+            area.state.clamped_offset().y + area.inner_rect.height() >= area.content_size.y - 0.5;
     }
 
     pub(in crate::ui) fn show<M>(
@@ -161,7 +165,13 @@ impl Transcript {
             // ScrollArea applies the corrected offset after measuring the content.
             ui.ctx()
                 .request_discard("settle chat scroll position after resize");
-            Reflow::Settle
+            // An explicit scroll delta overrides egui's bottom tracking, including
+            // growth in visible rows when the last drag position arrives on release.
+            if self.at_bottom {
+                Reflow::Measure
+            } else {
+                Reflow::Settle
+            }
         } else {
             Reflow::Measure
         };
