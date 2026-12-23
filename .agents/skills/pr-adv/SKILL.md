@@ -43,10 +43,13 @@ and report the blocker.
 
 Only after confirming the PR exists, start a separate reviewer subagent.
 Give it the original request, repository instructions, PR URL and commit IDs.
+For multiple PRs, map each acceptance criterion to the PRs responsible for
+it. Check that the map covers the full request and share it with the reviewer.
 Use a prompt like this:
 
 > Review the merge-base-to-head diff independently and read the surrounding
-> code. Try to disprove each acceptance criterion. Look for concrete regressions,
+> code. Try to disprove each acceptance criterion assigned to this PR or, for
+> a single PR, the full request. Look for concrete regressions,
 > missed edge cases, unsafe assumptions and missing tests. For each finding,
 > give severity, file and line, a triggering scenario, impact and a way to
 > verify the fix. Report any gaps in coverage and say explicitly if you found
