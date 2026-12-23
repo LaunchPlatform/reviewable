@@ -8,6 +8,7 @@ pub mod provider;
 
 pub mod grok;
 pub mod worker;
+pub mod explore;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// One worker invocation. Only pass confirmed content to a live backend.

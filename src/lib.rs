@@ -4,6 +4,7 @@ mod analysis;
 pub mod cli;
 pub mod diagnostics;
 mod diff;
+pub mod exploration;
 mod git;
 mod github;
 mod graph;
