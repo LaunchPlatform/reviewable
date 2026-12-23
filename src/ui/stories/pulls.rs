@@ -158,9 +158,15 @@ struct StackStory {
     last: String,
 }
 
-fn stack_action(number: u64, new_tab: bool) -> String {
-    let target = if new_tab { " in new tab" } else { "" };
-    format!("Open #{number}{target}")
+fn stack_action(event: &Event) -> Option<String> {
+    let Event::OpenStackPull {
+        number, new_tab, ..
+    } = event
+    else {
+        return None;
+    };
+    let target = if *new_tab { " in new tab" } else { "" };
+    Some(format!("Open #{number}{target}"))
 }
 
 impl StoryState for StackStory {
@@ -168,11 +174,8 @@ impl StoryState for StackStory {
         let width = super::preview_width(ui, &mut self.width, &self.last);
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.set_max_width(width.min(ui.available_width()));
-            if let Some(Event::OpenStackPull {
-                number, new_tab, ..
-            }) = self.state.preview_stack(ui)
-            {
-                self.last = stack_action(number, new_tab);
+            if let Some(action) = self.state.preview_stack(ui).as_ref().and_then(stack_action) {
+                self.last = action;
             }
         });
     }
@@ -366,13 +369,14 @@ impl StoryState for Fixture {
             Some(SidebarEvent::Tab(_) | SidebarEvent::PullRequest(Event::LeaveReview)) => {
                 self.1 = Layout::Git(super::commits::default_branch());
             }
-            Some(SidebarEvent::PullRequest(Event::OpenStackPull {
-                number, new_tab, ..
-            })) => {
-                self.1 = Layout::PageWithAction(stack_action(number, new_tab));
-            }
             Some(SidebarEvent::PullRequest(Event::Connect)) => self.1 = Layout::Connection,
-            Some(SidebarEvent::PullRequest(action)) => self.0.preview(action, ui.ctx()),
+            Some(SidebarEvent::PullRequest(action)) => {
+                if let Some(label) = stack_action(&action) {
+                    self.1 = Layout::PageWithAction(label);
+                } else {
+                    self.0.preview(action, ui.ctx());
+                }
+            }
             _ => {}
         }
     }
