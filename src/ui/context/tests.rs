@@ -955,7 +955,7 @@ fn a_question_mark_accepts_a_plain_explanation() {
         let m = s.book.message(id).unwrap();
         assert_eq!(m.status, Status::Complete);
         assert_eq!(m.answer, answer);
-        assert!(m.proposals.is_empty());
+        assert_eq!(m.proposals, []);
     });
 }
 

@@ -303,12 +303,23 @@ pub(super) enum Response {
 
 fn tool_output(text: &str) -> bool {
     let text = text.trim();
-    text.lines().any(|line| line.trim() == "```reviewable")
-        || (text.starts_with("```json\n") && text.ends_with("```"))
-        || matches!(
-            serde_json::from_str::<serde_json::Value>(text),
-            Ok(serde_json::Value::Object(_) | serde_json::Value::Array(_))
-        )
+    if text.lines().any(|line| line.trim() == "```reviewable") {
+        return true;
+    }
+    let body = text
+        .split_once('\n')
+        .filter(|(first, _)| first.starts_with("```"))
+        .and_then(|(_, rest)| rest.strip_suffix("```"))
+        .map_or(text, str::trim);
+    body.starts_with(['{', '['])
+        && serde_json::Deserializer::from_str(body)
+            .into_iter::<serde_json::Value>()
+            .all(|value| {
+                matches!(
+                    value,
+                    Ok(serde_json::Value::Object(_) | serde_json::Value::Array(_))
+                )
+            })
 }
 
 type Answer = Result<(String, Response)>;
@@ -642,7 +653,9 @@ impl State {
                 } else {
                     after.ok()
                 };
-                let (summary, proposals, replacement) = if let Some(current) = current_note {
+                let (summary, proposals, replacement) = if explain {
+                    (text, vec![], None)
+                } else if let Some(current) = current_note {
                     let (summary, replacement) = super::annotations::replacement(text, &current)
                         .map_or((text, None), |(s, r)| (s, Some(r)));
                     (summary, vec![], replacement)
@@ -754,7 +767,10 @@ impl State {
             }
             if let Ok(mut delta) = job.delta.try_lock() {
                 self.console.chunk(job.id, &delta);
-                if let Some(m) = self.book.message(job.id) {
+                // Wait for validation before showing a shortcut reply outside the console.
+                if let Some(m) = self.book.message(job.id)
+                    && (m.question.trim() != "?" || m.revision.is_some())
+                {
                     m.partial.push_str(&delta);
                 }
                 delta.clear();
@@ -891,6 +907,21 @@ pub(in crate::ui) fn finish_request(ctx: &Context) {
 #[cfg(test)]
 mod tests {
     use super::{Arc, AtomicBool, DiffSide, Range, Source};
+    #[test]
+    fn explanation_checks_distinguish_standalone_data_from_examples_in_prose() {
+        let data = r#"{"note":"unrelated"}"#;
+        for reply in [
+            format!("```\n{data}\n```"),
+            format!("```JSON\r\n{data}\r\n```"),
+            format!("{data}\n{data}"),
+        ] {
+            assert!(super::tool_output(&reply), "{reply}");
+        }
+        assert!(!super::tool_output(&format!(
+            "```json\n{data}\n```\nThe second object omits the note.\n```json\n{{}}\n```"
+        )));
+    }
+
     #[test]
     fn preview_preserves_unicode_offsets_and_the_selected_side() {
         let source = Source::Diff(Arc::new(crate::diff::parse_unified(
