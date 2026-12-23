@@ -399,7 +399,7 @@ fn paint_center_body(
     }
 }
 
-fn before_path(session: &Session) -> Option<&str> {
+pub(super) fn before_path(session: &Session) -> Option<&str> {
     match &session.center {
         Center::Diff { path, .. } => {
             Some(session.source_path(super::context::panel::ContextPane::Before, path))

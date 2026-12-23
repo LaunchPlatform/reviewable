@@ -130,10 +130,10 @@ fn input(
     let submit = clicked.or_else(|| shortcut.then_some(Intent::Submit));
     (submit, escape, edit.changed() || old != value.model)
 }
-#[derive(Clone, Copy)]
 enum TurnAction {
     Cancel(u64),
     Retry(u64),
+    Cite(u64, std::sync::Arc<crate::exploration::LineLink>),
 }
 fn response(ui: &mut Ui, m: &Message, action: &mut Option<TurnAction>) {
     match m.status {
@@ -170,8 +170,10 @@ fn response(ui: &mut Ui, m: &Message, action: &mut Option<TurnAction>) {
             );
         }
         Status::Complete => {
-            if let Some(md) = &m.rendered {
-                md.show_body(ui);
+            if let Some(md) = &m.rendered
+                && let Some(link) = md.show_answer(ui)
+            {
+                *action = Some(TurnAction::Cite(m.id, link));
             }
         }
     }
@@ -245,7 +247,41 @@ impl State {
         match action {
             TurnAction::Cancel(id) => self.cancel(id),
             TurnAction::Retry(id) => self.retry(ctx, id),
+            TurnAction::Cite(id, link) => {
+                if let Some(dest) = self.citation_destination(id, &link) {
+                    self.jump = Some(dest);
+                }
+            }
         }
+    }
+    fn citation_destination(
+        &mut self,
+        id: u64,
+        link: &crate::exploration::LineLink,
+    ) -> Option<Location> {
+        let message = self.book.message(id)?;
+        let thread = message.thread?;
+        let model = message.model;
+        if message.status != Status::Complete || self.book.models.find(model).is_none() {
+            return None;
+        }
+        let note = self.book.notes.iter().find(|n| n.key == thread)?;
+        let doc = self.document.as_ref()?;
+        if !doc.matches(&note.location.document)
+            || doc.before_path != note.location.document.before_path
+        {
+            return None;
+        }
+        let range = Range {
+            base: link.side == reviewable_ai::explore::Side::Before,
+            start: link.line,
+            end: link.line,
+        };
+        let destination = Location {
+            document: doc.clone(),
+            lines: Some(range),
+        };
+        (destination.destination().address == link.address).then_some(destination)
     }
     fn chat(&mut self, ui: &mut Ui, i: usize) {
         let mut submit = None;

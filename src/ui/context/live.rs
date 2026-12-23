@@ -486,8 +486,20 @@ impl State {
 
     fn dispatch(&mut self, ctx: &Context, preview: Preview, prompt: String) {
         let Preview {
-            id, target, side, ..
+            id,
+            target,
+            side,
+            before,
+            after,
+            ..
         } = preview;
+        let thread = self.book.message(id).and_then(|m| m.thread);
+        let location = self
+            .book
+            .notes
+            .iter()
+            .find(|n| Some(n.key) == thread)
+            .map(|n| n.location.clone());
         if let Some(m) = self.book.message(id)
             && let Some(side) = side
         {
@@ -517,7 +529,12 @@ impl State {
                 }
                 wake.request_repaint_after(std::time::Duration::from_millis(40));
             })?;
-            let body = super::render(&text, cancel);
+            let shared = if side == Some(DiffSide::Left) {
+                before.and_then(Result::ok)
+            } else {
+                after.ok()
+            };
+            let body = render_answer(&text, location.as_ref(), side, shared.as_deref(), cancel);
             Ok((text, body))
         }) {
             Ok(worker) => self.live.jobs.push(Job {
@@ -562,6 +579,61 @@ impl State {
         }
     }
 }
+// The preview already checked the visible lines against the exact diff source.
+// Only issue links for the selected range (not surrounding lines or prior chat).
+pub(super) fn render_answer(
+    text: &str,
+    location: Option<&Location>,
+    side: Option<DiffSide>,
+    shared: Option<&str>,
+    cancel: &AtomicBool,
+) -> Arc<crate::shell::markdown::Markdown> {
+    use crate::shell::markdown::{DiagramBudget, Markdown};
+    use reviewable_ai::explore::Side;
+    let (Some(location), Some(shared)) = (location, shared) else {
+        return super::render(text, cancel);
+    };
+    let doc = &location.document;
+    let Some(endpoints) = &doc.view.endpoints else {
+        return super::render(text, cancel);
+    };
+    if doc.view.kind != crate::shell::ViewKind::Diff || doc.view.pull.is_some() {
+        return super::render(text, cancel);
+    }
+    let (original, lines) = if let Some(range) = &location.lines {
+        (range.base, range.start..=range.end)
+    } else {
+        // select() joins source lines with separators, so a final separator
+        // denotes a selected blank line. Empty excerpts confer no line access.
+        let count = if shared.is_empty() {
+            0
+        } else {
+            u32::try_from(shared.split('\n').count()).unwrap_or_default()
+        };
+        (side == Some(DiffSide::Left), 1..=count)
+    };
+    let (oid, path, side) = if original {
+        (
+            &endpoints.before,
+            doc.before_path.as_ref().unwrap_or(&doc.view.path),
+            Side::Before,
+        )
+    } else {
+        (&endpoints.review, &doc.view.path, Side::Review)
+    };
+    let mut remaining = 64usize;
+    Arc::new(Markdown::with_citations(
+        text,
+        |_| None,
+        cancel,
+        &mut DiagramBudget::default(),
+        |url| {
+            remaining = remaining.checked_sub(1)?;
+            crate::exploration::LineLink::resolve(url, oid, path, side, lines.clone()).map(Arc::new)
+        },
+    ))
+}
+
 fn scope(location: &Location) -> String {
     if let Some(r) = &location.lines {
         if r.base {

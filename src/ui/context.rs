@@ -442,7 +442,13 @@ impl super::ReviewApp {
                 Document {
                     repo: session.root.to_string_lossy().into_owned(),
                     view: self.capture(),
-                    before_path: None,
+                    // The editor normally supplies this while painting. Expanded
+                    // Context hides that column but must keep the same citation scope.
+                    before_path: if self.context_ui.expanded {
+                        super::text_view::before_path(session).map(str::to_owned)
+                    } else {
+                        None
+                    },
                     blob,
                 }
             })

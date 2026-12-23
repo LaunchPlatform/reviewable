@@ -137,57 +137,7 @@ fn a_dismissed_location_can_be_visited_without_reviving_it_or_crossing_revisions
         s.book.notes[0].dismissed = true;
         s.book.notes[0].key
     });
-    let click = |label: &str| {
-        let mut pos = egui::Pos2::ZERO;
-        for step in 0..5 {
-            let events = match step {
-                2 => vec![egui::Event::PointerMoved(pos)],
-                3 | 4 => vec![egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: step == 3,
-                    modifiers: egui::Modifiers::NONE,
-                }],
-                _ => vec![],
-            };
-            let mut out = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(500., 640.),
-                    )),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    super::header(
-                        ui,
-                        crate::ui::context::panel::PanelExpansion::Normal,
-                        None,
-                        &mut vec![],
-                    );
-                },
-            );
-            out.textures_delta.clear();
-            if step == 1 {
-                pos = out
-                    .shapes
-                    .iter()
-                    .find_map(|shape| match &shape.shape {
-                        egui::Shape::Text(t) if t.galley.text() == label => Some(
-                            t.pos
-                                + t.galley.rows[0]
-                                    .rect_without_leading_space()
-                                    .center()
-                                    .to_vec2(),
-                        ),
-                        _ => None,
-                    })
-                    .expect("visible conversation link");
-            }
-        }
-    };
-    click("cache.rs · Whole file");
+    click(&ctx, "cache.rs · Whole file");
     super::with(&ctx, |s| {
         assert_eq!(s.jump.take().unwrap().destination().path, "cache.rs");
         assert!(s.reveal_code.is_none());
@@ -196,7 +146,7 @@ fn a_dismissed_location_can_be_visited_without_reviving_it_or_crossing_revisions
             "jump revived dismissed card"
         );
     });
-    click("Restore in code");
+    click(&ctx, "Restore in code");
     super::with(&ctx, |s| {
         assert_eq!(s.reveal_code, Some(key));
         assert_eq!(s.attachments("cache.rs").len(), 1);
@@ -715,4 +665,182 @@ fn explicit_preview_and_whole_diff_wait_for_input() {
             assert!(!s.live.has_preview(id));
         });
     }
+}
+
+fn click(ctx: &egui::Context, label: &str) {
+    let mut pos = egui::Pos2::ZERO;
+    for step in 0..5 {
+        let events = match step {
+            2 => vec![egui::Event::PointerMoved(pos)],
+            3 | 4 => vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: step == 3,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            _ => vec![],
+        };
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(500., 640.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                super::header(
+                    ui,
+                    crate::ui::context::panel::PanelExpansion::Normal,
+                    None,
+                    &mut vec![],
+                );
+            },
+        );
+        out.textures_delta.clear();
+        if step == 1 {
+            pos = out
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(
+                        t.pos
+                            + t.galley.rows[0]
+                                .rect_without_leading_space()
+                                .center()
+                                .to_vec2(),
+                    ),
+                    _ => None,
+                })
+                .expect("visible conversation link");
+        }
+    }
+}
+
+#[test]
+fn answer_links_respect_the_shared_original_lines_and_active_revision() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let mut doc = document();
+    doc.before_path = Some("old file.rs".into());
+    let location = Location {
+        document: doc.clone(),
+        lines: Some(Range {
+            base: true,
+            start: 5,
+            end: 7,
+        }),
+    };
+    let text = "[caller](old%20file.rs#L6) [outside](old%20file.rs#L8) [wrong](cache.rs#L6) [forged](reviewable://worktree/cache.rs#L1)";
+    let body = super::live::render_answer(
+        text,
+        Some(&location),
+        None,
+        Some("a\nb\nc"),
+        &AtomicBool::new(false),
+    );
+    super::with(&ctx, |s| {
+        s.document = Some(doc);
+        let key = s.book.note(location);
+        s.book.models.insert(
+            super::models::Target {
+                name: "Fixture".into(),
+                root: "http://127.0.0.1:1".into(),
+                model: "fake".into(),
+                ..super::models::Target::default()
+            },
+            None,
+        );
+        let id = s
+            .book
+            .submit(Some(key), question(s.book.models.items[0].id));
+        s.complete(id, Some((text.into(), body)));
+        s.book.sessions.select(Tab::Chat(0));
+    });
+    click(&ctx, "caller");
+    super::with(&ctx, |s| {
+        let dest = s.jump.take().unwrap().destination();
+        assert_eq!(
+            dest.address,
+            format!("reviewable://commit/{}/old%20file.rs#L6", "a".repeat(40))
+        );
+        assert_eq!(dest.highlight_side, Some(0));
+        assert_eq!(dest.path, "cache.rs");
+        let md = s.book.sessions.chats[0].messages[0]
+            .rendered
+            .as_ref()
+            .unwrap();
+        let crate::shell::markdown::Block::Line(cell) = &md.0[0] else {
+            panic!("expected a paragraph")
+        };
+        assert_eq!(cell.spans.iter().filter(|s| s.link.is_some()).count(), 1);
+        s.document
+            .as_mut()
+            .unwrap()
+            .view
+            .endpoints
+            .as_mut()
+            .unwrap()
+            .before = "b".repeat(40);
+    });
+    click(&ctx, "caller");
+    super::with(&ctx, |s| {
+        assert!(s.jump.is_none(), "stale answer switched revisions");
+    });
+}
+
+#[test]
+fn expanded_context_keeps_the_original_path_without_painting_the_editor() {
+    use crate::ui::{Center, DiffOrigin, ReviewApp};
+    let ctx = egui::Context::default();
+    let path = "src/ui/tab_bar.rs";
+    let mut app = ReviewApp::new(None);
+    let mut session = fixtures::file_session(
+        "/repo".into(),
+        crate::symbols::SymbolIndex::default(),
+        path,
+        "",
+    );
+    session.changes = fixtures::changes().into();
+    session.center = Center::diff(
+        path.into(),
+        crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new\n"),
+        DiffOrigin::Gitoxide,
+    );
+    app.session = Some(session);
+    app.context_ui.expanded = true;
+    app.prepare_context(&ctx);
+    super::with(&ctx, |s| {
+        assert_eq!(
+            s.document.as_ref().unwrap().before_path.as_deref(),
+            Some("src/ui/history_buttons.rs")
+        );
+    });
+}
+
+#[test]
+fn whole_file_citations_preserve_a_selected_trailing_blank_line() {
+    let location = Location {
+        document: document(),
+        lines: None,
+    };
+    // Source "a\n\n" is sent as "a\n" after joining the selected lines.
+    let body = super::live::render_answer(
+        "[blank](cache.rs#L2) [past](cache.rs#L3)",
+        Some(&location),
+        Some(crate::diff::DiffSide::Left),
+        Some("a\n"),
+        &AtomicBool::new(false),
+    );
+    let crate::shell::markdown::Block::Line(cell) = &body.0[0] else {
+        panic!("expected citation paragraph");
+    };
+    let links: Vec<_> = cell
+        .spans
+        .iter()
+        .filter(|span| span.link.is_some())
+        .map(|span| span.text.as_str())
+        .collect();
+    assert_eq!(links, ["blank"]);
 }

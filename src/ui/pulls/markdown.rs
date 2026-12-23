@@ -9,10 +9,11 @@ mod snippet;
 mod table;
 use super::images::{Images, Source};
 use crate::shell::markdown::{
-    Block, Cell, Diagram, DiagramBudget, Drawing, Markdown as Document, Quote, Span, Style,
+    Block, Cell, Diagram, DiagramBudget, Drawing, Link, Markdown as Document, Quote, Span, Style,
 };
 use egui::{RichText, Ui};
-use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, atomic::AtomicBool};
+type Clicked = Option<Arc<crate::exploration::LineLink>>;
 
 #[derive(Default)]
 pub(super) struct Markdown {
@@ -124,8 +125,12 @@ impl Markdown {
         colors.code_bg_color = code;
         colors.hyperlink_color = link;
         layout.prepare(ui, self.document.0.len());
-        self.document
-            .render(ui, Some((images, &self.sources)), Some((selection, layout)));
+        self.document.render(
+            ui,
+            Some((images, &self.sources)),
+            Some((selection, layout)),
+            &mut None,
+        );
     }
 
     pub(super) fn show(&self, ui: &mut Ui, images: &Images) {
@@ -133,7 +138,7 @@ impl Markdown {
             ui.weak("No description provided.");
         }
         self.document
-            .render(ui, Some((images, &self.sources)), None);
+            .render(ui, Some((images, &self.sources)), None, &mut None);
     }
 }
 
@@ -230,7 +235,13 @@ impl crate::shell::markdown::diagrams::Chart {
 
 impl Document {
     pub(in crate::ui) fn show_body(&self, ui: &mut Ui) {
-        self.render(ui, None, None);
+        self.render(ui, None, None, &mut None);
+    }
+
+    pub(in crate::ui) fn show_answer(&self, ui: &mut Ui) -> Clicked {
+        let mut clicked = None;
+        self.render(ui, None, None, &mut clicked);
+        clicked
     }
 
     fn render(
@@ -238,6 +249,7 @@ impl Document {
         ui: &mut Ui,
         images: Option<(&Images, &[Source])>,
         preview: Option<(&menu::Selection, &mut Layout)>,
+        clicked: &mut Clicked,
     ) {
         let (selection, mut layout) = preview.unzip();
         for (index, block) in self.0.iter().enumerate() {
@@ -253,14 +265,14 @@ impl Document {
                 Block::Line(cell) => {
                     let size = layout.as_mut().map(|cache| &mut cache.blocks[index]);
                     layout::show(ui, size, std::slice::from_ref(cell), |ui| {
-                        line(ui, cell, images, selection);
+                        line(ui, cell, images, selection, clicked);
                     });
                 }
                 Block::Table(columns, rows) => {
                     let cache = layout
                         .as_mut()
                         .map(|cache| cache.tables.entry(index).or_default());
-                    table::show(ui, columns, rows, images, cache);
+                    table::show(ui, columns, rows, images, cache, clicked);
                 }
             }
         }
@@ -272,6 +284,7 @@ fn line(
     cell: &Cell,
     images: Option<(&Images, &[Source])>,
     selection: Option<&menu::Selection>,
+    clicked: &mut Clicked,
 ) {
     let indent = (f32::from(cell.indent) * 18.).min(ui.available_width() * 0.35);
     let margin = if cell.quote.is_some() { 12. } else { 0. };
@@ -286,7 +299,7 @@ fn line(
             } else if selection.is_some() {
                 preview_line(ui, cell, images);
             } else {
-                show_cell(ui, cell, images, egui::Align::Min);
+                show_cell(ui, cell, images, egui::Align::Min, clicked);
             }
         })
         .response
@@ -309,9 +322,9 @@ fn preview_line(ui: &mut Ui, cell: &Cell, images: Option<(&Images, &[Source])>) 
             Style::Marker | Style::Task(_) => {
                 ui.horizontal_top(|ui| {
                     ui.add_space(6.);
-                    run(ui, std::slice::from_ref(first), egui::Align::Min);
+                    run(ui, std::slice::from_ref(first), egui::Align::Min, &mut None);
                     ui.vertical(|ui| {
-                        show_content(ui, rest, images, egui::Align::Min);
+                        show_content(ui, rest, images, egui::Align::Min, &mut None);
                     });
                 });
                 return;
@@ -322,11 +335,17 @@ fn preview_line(ui: &mut Ui, cell: &Cell, images: Option<(&Images, &[Source])>) 
             _ => {}
         }
     }
-    show_cell(ui, cell, images, egui::Align::Min);
+    show_cell(ui, cell, images, egui::Align::Min, &mut None);
 }
 
-fn show_cell(ui: &mut Ui, cell: &Cell, images: Option<(&Images, &[Source])>, align: egui::Align) {
-    show_content(ui, &cell.spans, images, align);
+fn show_cell(
+    ui: &mut Ui,
+    cell: &Cell,
+    images: Option<(&Images, &[Source])>,
+    align: egui::Align,
+    clicked: &mut Clicked,
+) {
+    show_content(ui, &cell.spans, images, align, clicked);
 }
 
 fn show_content(
@@ -334,13 +353,14 @@ fn show_content(
     spans: &[Span],
     images: Option<(&Images, &[Source])>,
     align: egui::Align,
+    clicked: &mut Clicked,
 ) {
     if spans
         .iter()
         .all(|s| s.link.is_none() && !matches!(s.style, Style::Image { .. }))
     {
         if !spans.is_empty() {
-            run(ui, spans, align);
+            run(ui, spans, align, clicked);
         }
         return;
     }
@@ -353,7 +373,7 @@ fn show_content(
         }) {
             let first = &chunk[0];
             let Style::Image { index, width } = first.style else {
-                run(ui, chunk, align);
+                run(ui, chunk, align, clicked);
                 continue;
             };
             if let Some((textures, sources)) = images
@@ -376,11 +396,11 @@ fn show_content(
                         textures.copy(src, ui.ctx());
                         ui.close();
                     }
-                    if let Some(url) = &first.link {
+                    if let Some(Link::Web(url)) = &first.link {
                         copy_link(ui, url);
                     }
                 });
-                if let Some(link) = &first.link {
+                if let Some(Link::Web(link)) = &first.link {
                     if response.clicked() {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(link.to_string()));
                     }
@@ -391,7 +411,7 @@ fn show_content(
                     response.on_hover_text(&first.text);
                 }
             } else {
-                run(ui, chunk, align);
+                run(ui, chunk, align, clicked);
             }
         }
     });
@@ -404,7 +424,7 @@ fn copy_link(ui: &mut Ui, link: &str) {
     }
 }
 
-fn run(ui: &mut Ui, spans: &[Span], align: egui::Align) {
+fn run(ui: &mut Ui, spans: &[Span], align: egui::Align, clicked: &mut Clicked) {
     let mut job = egui::text::LayoutJob::default();
     let mut append = |span: RichText| {
         span.append_to(
@@ -467,11 +487,19 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align) {
     for section in &mut job.sections {
         section.format.line_height = Some(section.format.font_id.size * 1.45);
     }
-    if let Some(link) = spans[0].link.as_deref() {
-        ui.hyperlink_to(job, link)
-            .context_menu(|ui| copy_link(ui, link));
-    } else {
-        menu::label(ui, egui::Label::new(job).wrap().halign(align));
+    match &spans[0].link {
+        Some(Link::Web(link)) => {
+            ui.hyperlink_to(job, link.as_ref())
+                .context_menu(|ui| copy_link(ui, link));
+        }
+        Some(Link::Citation(target)) => {
+            if ui.link(job).on_hover_text(&target.address).clicked() {
+                *clicked = Some(Arc::clone(target));
+            }
+        }
+        None => {
+            menu::label(ui, egui::Label::new(job).wrap().halign(align));
+        }
     }
 }
 
@@ -542,7 +570,10 @@ mod tests {
         let [Block::Line(first), Block::Line(heading), Block::Line(words)] = &doc.0[..] else {
             panic!("expected three paragraphs");
         };
-        assert_eq!(first.spans[0].link.as_deref(), Some("https://example.org"));
+        assert_eq!(
+            first.spans[0].link,
+            Some(Link::Web(Arc::from("https://example.org")))
+        );
         assert_eq!(heading.spans[0].link, None);
         assert_eq!(
             words
