@@ -8,10 +8,23 @@ impl StoryState for Example {
         Settings::example(ui, &mut self.1, &mut self.0);
     }
 }
+use crate::ui::context::subscriptions::Subscriptions;
+impl StoryState for Subscriptions {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        self.example(ui);
+    }
+}
 pub(super) fn stories() -> Vec<Story> {
-    vec![Story {
-        group: "Settings",
-        name: "AI models",
-        make: || Box::new(Example::default()),
-    }]
+    vec![
+        Story {
+            group: "Settings",
+            name: "AI models",
+            make: || Box::new(Example::default()),
+        },
+        Story {
+            group: "Settings",
+            name: "Coding subscriptions",
+            make: || Box::new(Subscriptions::default()),
+        },
+    ]
 }

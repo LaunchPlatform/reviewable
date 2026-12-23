@@ -1,0 +1,387 @@
+//! Codex App Server v2. One isolated process owns sign-in, discovery and a single turn.
+//! Wire fields follow the schema from codex-cli 0.172.0-alpha.2.
+use crate::{Agent, Billing, Capabilities, Session, VerifiedTurn, worker::Process};
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+type Result<T> = std::result::Result<T, &'static str>;
+const INVALID: &str = "Unexpected Codex response. Check the installed version.";
+const AUTH: &str = "Sign in to an eligible ChatGPT subscription in Codex.";
+const QUOTA: &str = "Included ChatGPT usage is unavailable. Check the account and quota.";
+const SCOPE: &str = "Codex changed the model, provider or tool policy. Request stopped.";
+const CHANGED: &str = "Codex account changed. Review the destination again.";
+const MAX: usize = 1024 * 1024;
+
+/// Schema version supported by this adapter.
+pub const VERSION: &str = "0.172.0-alpha.2";
+
+trait Wire {
+    fn cwd(&self) -> Result<&str>;
+    fn send(&mut self, message: &Value, cancel: &AtomicBool) -> Result<()>;
+    fn read(&mut self, cancel: &AtomicBool) -> Result<Value>;
+    fn interrupt(&mut self, message: &Value);
+    fn verified(&self) -> bool;
+}
+impl Wire for Process {
+    fn cwd(&self) -> Result<&str> {
+        self.directory().to_str().ok_or(SCOPE)
+    }
+    fn send(&mut self, message: &Value, cancel: &AtomicBool) -> Result<()> {
+        Self::send(self, message, cancel)
+    }
+    fn read(&mut self, cancel: &AtomicBool) -> Result<Value> {
+        self.receive(cancel)
+    }
+    fn interrupt(&mut self, message: &Value) {
+        Self::interrupt(self, message);
+    }
+    fn verified(&self) -> bool {
+        // No released CLI has passed confinement and billing smoke tests yet.
+        false
+    }
+}
+
+struct Client<W> {
+    wire: W,
+    next: u64,
+    initialized: bool,
+    used: Option<u8>,
+}
+
+/// A connected Codex process. Use only on its synchronous owner thread.
+#[derive(Debug)]
+pub struct Codex(Client<Process>);
+
+impl<W> std::fmt::Debug for Client<W> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client").finish_non_exhaustive()
+    }
+}
+impl Codex {
+    /// Attach a trusted worker after checking the installed CLI version.
+    ///
+    /// # Errors
+    /// Rejects other providers and unsupported versions.
+    pub fn connect(process: Process, version: &str) -> Result<Self> {
+        if process.agent() != Agent::Codex || version != VERSION {
+            return Err(INVALID);
+        }
+        Ok(Self(Client::new(process)))
+    }
+
+    /// Run explicit browser sign-in. The callback receives a temporary URL, never a token file.
+    ///
+    /// # Errors
+    /// Rejects non-OpenAI URLs, stale login IDs and unsuccessful attempts.
+    pub fn login(
+        &mut self,
+        cancel: &AtomicBool,
+        open: impl FnOnce(&str) -> Result<()>,
+    ) -> Result<()> {
+        self.0.login(cancel, open)
+    }
+
+    /// Percentage consumed in the primary included usage window after discovery.
+    #[must_use]
+    pub fn used_percent(&self) -> Option<u8> {
+        self.0.used
+    }
+}
+
+impl Session for Codex {
+    fn discover(&mut self, cancel: &AtomicBool) -> Result<Capabilities> {
+        self.0.discover(cancel)
+    }
+    fn turn(
+        self,
+        request: VerifiedTurn<'_>,
+        cancel: &AtomicBool,
+        update: impl FnMut(&str),
+    ) -> Result<String> {
+        self.0.turn(request, cancel, update)
+    }
+}
+
+fn field(v: &Value, key: &str) -> Result<String> {
+    v[key]
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(char::is_control))
+        .map(str::to_owned)
+        .ok_or(INVALID)
+}
+
+impl<W: Wire> Client<W> {
+    fn new(wire: W) -> Self {
+        Self {
+            wire,
+            next: 0,
+            initialized: false,
+            used: None,
+        }
+    }
+    fn call(&mut self, method: &str, params: &Value, cancel: &AtomicBool) -> Result<Value> {
+        self.next += 1;
+        self.wire.send(
+            &json!({"id":self.next,"method":method,"params":params}),
+            cancel,
+        )?;
+        loop {
+            let msg = self.wire.read(cancel)?;
+            if msg.get("id").is_some() {
+                if msg["id"] != self.next || msg.get("error").is_some() {
+                    return Err(INVALID);
+                }
+                return msg
+                    .get("result")
+                    .filter(|v| v.is_object())
+                    .cloned()
+                    .ok_or(INVALID);
+            }
+            match msg["method"].as_str() {
+                Some("account/updated") => return Err(CHANGED),
+
+                Some("thread/started" | "thread/status/changed") => (),
+                Some("account/rateLimits/updated") => return Err(QUOTA),
+                _ => return Err(INVALID),
+            }
+        }
+    }
+    fn init(&mut self, cancel: &AtomicBool) -> Result<()> {
+        if !self.initialized {
+            self.call(
+                "initialize",
+                &json!({"clientInfo":{"name":"reviewable","version":env!("CARGO_PKG_VERSION")}}),
+                cancel,
+            )?;
+            self.wire.send(&json!({"method":"initialized"}), cancel)?;
+            self.initialized = true;
+        }
+        Ok(())
+    }
+    fn login(&mut self, cancel: &AtomicBool, open: impl FnOnce(&str) -> Result<()>) -> Result<()> {
+        self.init(cancel)?;
+        let reply = self.call("account/login/start", &json!({"type":"chatgpt"}), cancel)?;
+        let id = field(&reply, "loginId")?;
+        let raw = reply["authUrl"].as_str().ok_or(AUTH)?;
+        let url = url::Url::parse(raw).map_err(|_| AUTH)?;
+        if reply["type"] != "chatgpt"
+            || url.scheme() != "https"
+            || url.host_str() != Some("auth.openai.com")
+            || url.port().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.path() != "/oauth/authorize"
+        {
+            return Err(AUTH);
+        }
+        let result = open(url.as_str()).and_then(|()| {
+            loop {
+                let event = self.wire.read(cancel)?;
+                match event["method"].as_str() {
+                    Some("account/login/completed")
+                        if event["params"]["loginId"] == id
+                            && event["params"]["success"] == true =>
+                    {
+                        break Ok(());
+                    }
+                    Some("account/updated" | "account/rateLimits/updated") => (),
+                    _ => break Err(AUTH),
+                }
+            }
+        });
+        if result.is_err() {
+            self.next += 1;
+            self.wire.interrupt(
+                &json!({"id":self.next,"method":"account/login/cancel","params":{"loginId":id}}),
+            );
+        }
+        result
+    }
+    fn identity(&mut self, cancel: &AtomicBool) -> Result<String> {
+        let account = self.call("account/read", &json!({"refreshToken":false}), cancel)?;
+        let plan = &account["account"]["planType"];
+        if account["account"]["type"] != "chatgpt"
+            || !matches!(
+                plan.as_str(),
+                Some("plus" | "pro" | "team" | "business" | "enterprise" | "edu")
+            )
+        {
+            return Err(AUTH);
+        }
+        let user = field(&account, "userId")?;
+        let quota = self.call("account/rateLimits/read", &json!({}), cancel)?;
+        let limits = &quota["rateLimits"];
+        let percentage = limits["primary"]["usedPercent"]
+            .as_u64()
+            .filter(|v| *v < 100)
+            .ok_or(QUOTA)?;
+        if quota["ordinaryUsageAllowed"] != true
+            || limits["planType"] != *plan
+            || !limits["rateLimitReachedType"].is_null()
+            || limits["spendControlReached"] != false
+            || (!limits["secondary"].is_null()
+                && limits["secondary"]["usedPercent"]
+                    .as_u64()
+                    .is_none_or(|v| v >= 100))
+        {
+            return Err(QUOTA);
+        }
+        self.used = u8::try_from(percentage).ok();
+        Ok(json!([user, field(&quota, "accountId")?]).to_string())
+    }
+
+    fn stream(
+        &mut self,
+        thread: &str,
+        turn: &str,
+        cancel: &AtomicBool,
+        mut update: impl FnMut(&str),
+    ) -> Result<String> {
+        let mut answer = String::new();
+        loop {
+            let event = self.wire.read(cancel)?;
+            let p = &event["params"];
+            let method = event["method"].as_str().ok_or(INVALID)?;
+            if method == "account/updated" {
+                return Err(CHANGED);
+            }
+            if matches!(
+                method,
+                "account/rateLimits/updated" | "thread/status/changed"
+            ) {
+                continue;
+            }
+            if p["threadId"] != thread {
+                return Err(INVALID);
+            }
+            match method {
+                "turn/started" if p["turn"]["id"] == turn => (),
+                "turn/completed"
+                    if p["turn"]["id"] == turn
+                        && p["turn"]["status"] == "completed"
+                        && p["turn"]["error"].is_null()
+                        && !answer.trim().is_empty() =>
+                {
+                    return Ok(answer);
+                }
+                "item/agentMessage/delta" if p["turnId"] == turn => {
+                    let text = p["delta"].as_str().ok_or(INVALID)?;
+                    if text.len() + answer.len() > MAX {
+                        return Err("Codex answer too large.");
+                    }
+                    answer.push_str(text);
+                    update(text);
+                }
+                "item/started" | "item/completed"
+                    if p["turnId"] == turn
+                        && matches!(
+                            p["item"]["type"].as_str(),
+                            Some("userMessage" | "agentMessage" | "reasoning")
+                        ) => {}
+                "item/reasoning/summaryTextDelta"
+                | "item/reasoning/summaryPartAdded"
+                | "item/reasoning/textDelta"
+                | "thread/tokenUsage/updated"
+                    if p["turnId"] == turn => {}
+                _ => return Err(SCOPE),
+            }
+        }
+    }
+}
+
+impl<W: Wire> Session for Client<W> {
+    fn discover(&mut self, cancel: &AtomicBool) -> Result<Capabilities> {
+        self.used = None;
+        self.init(cancel)?;
+        let account = self.identity(cancel)?;
+        let mut cursor = None;
+        let mut models = Vec::new();
+        for _ in 0..16 {
+            let page = self.call(
+                "model/list",
+                &json!({"modelProvider":"openai","includeHidden":false,"cursor":cursor,"limit":100}),
+                cancel,
+            )?;
+            for m in page["data"].as_array().ok_or(INVALID)? {
+                if m["hidden"] == false {
+                    let model = field(m, "model")?;
+                    if models.len() >= 512 {
+                        return Err(INVALID);
+                    }
+                    if !models.contains(&model) {
+                        models.push(model);
+                    }
+                }
+            }
+            if page["nextCursor"].is_null() {
+                if models.is_empty() {
+                    return Err(INVALID);
+                }
+                let billing = if self.wire.verified() {
+                    Billing::Subscription
+                } else {
+                    Billing::Unknown
+                };
+                return Ok(Capabilities {
+                    agent: Agent::Codex,
+                    account,
+                    billing,
+                    models,
+                });
+            }
+            cursor = Some(field(&page, "nextCursor")?);
+        }
+        Err(INVALID)
+    }
+
+    fn turn(
+        mut self,
+        request: VerifiedTurn<'_>,
+        cancel: &AtomicBool,
+        update: impl FnMut(&str),
+    ) -> Result<String> {
+        if !self.wire.verified() {
+            return Err(SCOPE);
+        }
+        let cwd = self.wire.cwd()?.to_owned();
+        let params = json!({
+            "cwd":cwd, "model":request.model(), "modelProvider":"openai",
+            "ephemeral":true, "approvalPolicy":"never", "sandbox":"read-only",
+            "config":{"web_search":"disabled","features.shell_tool":false}
+        });
+        let info = self.call("thread/start", &params, cancel)?;
+        if info["model"] != request.model()
+            || info["cwd"] != cwd
+            || info["thread"]["cwd"] != cwd
+            || info["thread"]["cliVersion"] != VERSION
+            || (!info["thread"]["model"].is_null() && info["thread"]["model"] != request.model())
+            || info
+                .get("instructionSources")
+                .is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty()))
+            || info["modelProvider"] != "openai"
+            || info["thread"]["modelProvider"] != "openai"
+            || info["thread"]["ephemeral"] != true
+            || info["approvalPolicy"] != "never"
+            || info["sandbox"]["type"] != "readOnly"
+            || info["sandbox"]["networkAccess"] != false
+        {
+            return Err(SCOPE);
+        }
+        let thread = field(&info["thread"], "id")?;
+        let params = json!({
+            "threadId":thread,"model":request.model(),
+            "input":[{"type":"text","text":request.prompt()}]
+        });
+        let started = self.call("turn/start", &params, cancel)?;
+        let turn = field(&started["turn"], "id")?;
+        let result = self.stream(&thread, &turn, cancel, update);
+        if result.is_err() || cancel.load(Ordering::Relaxed) {
+            self.next += 1;
+            self.wire.interrupt(&json!({"id":self.next,"method":"turn/interrupt","params":{"threadId":thread,"turnId":turn}}));
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests;

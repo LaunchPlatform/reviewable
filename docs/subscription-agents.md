@@ -29,6 +29,14 @@ detached descendants or prevent internal CLI tools, host file access,
 system-wide routing overrides or network calls. Vendor-specific policy
 verification and account integration are still required before activation.
 
+The Codex adapter targets the App Server v2 schema generated locally with
+`codex-cli 0.172.0-alpha.2`. Tests cover browser login correlation, ChatGPT
+identity and quota, paged model discovery, ephemeral threads, text streaming
+and interruption. The app checks standard installation locations without
+executing a binary. Storybook exercises the picker with synthetic accounts.
+Real processes report unverified billing until release testing establishes
+routing, tool confinement and fallback behavior. No account is persisted.
+
 ## Connecting an account
 
 1. In **AI models**, choose **Connect ChatGPT via Codex** or **Connect Grok

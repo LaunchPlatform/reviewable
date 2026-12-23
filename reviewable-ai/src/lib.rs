@@ -1,6 +1,7 @@
 //! Worker-side Ask AI interfaces. Callers own preview, consent and history.
 #[cfg(feature = "bedrock")]
 mod bedrock;
+pub mod codex;
 mod models;
 pub mod openrouter;
 pub mod provider;

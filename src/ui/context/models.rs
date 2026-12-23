@@ -112,6 +112,7 @@ struct Editor {
 }
 #[derive(Default)]
 pub(in crate::ui) struct Settings {
+    subscriptions: super::subscriptions::Subscriptions,
     preview: bool,
     editor: Option<Editor>,
     pub(super) secrets: HashMap<String, String>,
@@ -132,6 +133,7 @@ impl Settings {
         }
     }
     pub(super) fn leave(&mut self) {
+        self.subscriptions = super::subscriptions::Subscriptions::default();
         self.sign_in = None;
         self.discovery = None;
         if self.job.is_none() {
@@ -139,6 +141,7 @@ impl Settings {
         }
     }
     pub(super) fn poll(&mut self, registry: &mut Registry) -> bool {
+        self.subscriptions.poll();
         if let Some(result) = Worker::poll(&mut self.sign_in)
             && let Some(editor) = &mut self.editor
             && editor.draft.root == openrouter::ROOT
@@ -378,6 +381,7 @@ impl Settings {
                 },
                 None,
             );
+            settings.subscriptions.use_fixtures();
             settings.preview = true;
         }
         settings.show(ui, registry);
@@ -441,23 +445,26 @@ impl Settings {
             }
         }
     }
+    fn notices(&self, ui: &mut Ui) {
+        if !self.preview
+            && (self.notice.contains("OpenRouter")
+                || self.editor.as_ref().is_some_and(|e| e.authorized))
+        {
+            ui.hyperlink_to(
+                "Manage or revoke OpenRouter keys ↗",
+                "https://openrouter.ai/settings/keys",
+            );
+        }
+        if !self.notice.is_empty() {
+            ui.label(&self.notice);
+        }
+    }
     fn show(&mut self, ui: &mut Ui, r: &mut Registry) -> bool {
         let mut dirty = false;
         crate::ui::kit::internal_page(ui, crate::shell::InternalPage::Ai, |ui| {
             ui.label("Send shares your question and attached code with the selected model. Use Preview to inspect a request first. A loopback server can forward requests to other providers. Hosted APIs may charge for usage.");
             ui.add_space(12.);
-            if !self.preview
-                && (self.notice.contains("OpenRouter")
-                    || self.editor.as_ref().is_some_and(|e| e.authorized))
-            {
-                ui.hyperlink_to(
-                    "Manage or revoke OpenRouter keys ↗",
-                    "https://openrouter.ai/settings/keys",
-                );
-            }
-            if !self.notice.is_empty() {
-                ui.label(&self.notice);
-            }
+            self.notices(ui);
             if self.job.is_some() {
                 ui.label("Saving…");
                 return;
@@ -483,6 +490,7 @@ impl Settings {
                 return;
             }
             self.choices.clear();
+            self.subscriptions.show(ui);
             if ui.button("Add model").clicked() {
                 self.editor = Some(Editor::default());
                 self.notice.clear();
