@@ -18,8 +18,16 @@ direct providers and subscription sessions. A subscription attempt checks
 the active provider, account, billing mode and model before passing the
 confirmed prompt to the session. Offline tests use a fake session.
 The app still offers only simulation and direct providers. Saved model IDs
-and the on-disk registry format are unchanged. CLI discovery, subprocess
-isolation, permission handling and account setup remain planned.
+and the on-disk registry format are unchanged. The Unix transport runs a caller-verified
+binary in a new private directory with a fresh home and fixed arguments.
+It rejects repository-local paths, denies all client requests, and bounds
+each frame to 1 MiB and each attempt to 8 MiB and 120 seconds. The worker
+kills its process group on teardown. Other platforms fail closed.
+
+The worker is for trusted executables only. A process group cannot contain
+detached descendants or prevent internal CLI tools, host file access,
+system-wide routing overrides or network calls. Vendor-specific policy
+verification and account integration are still required before activation.
 
 ## Connecting an account
 

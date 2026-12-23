@@ -1,0 +1,376 @@
+//! One isolated CLI per attempt. Call only from a dedicated synchronous worker.
+//! A fresh home prevents reuse of user CLI routing, credentials and hooks.
+//! This is transport isolation, not a sandbox for arbitrary executables.
+
+use crate::Agent;
+use serde_json::{Value, json};
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::runtime::Runtime;
+
+type Result<T> = std::result::Result<T, &'static str>;
+const LAUNCH: &str = "Could not start an isolated agent.";
+const STOPPED: &str = "Agent stopped unexpectedly.";
+const INVALID: &str = "Invalid agent message.";
+const LIMIT: &str = "Agent message limit exceeded.";
+const CANCELLED: &str = "Cancelled";
+const TIMEOUT: &str = "Agent timed out.";
+const FRAME: usize = 1024 * 1024;
+const LIFETIME: Duration = Duration::from_secs(120);
+
+/// A single attempt. The only output queue is a buffered OS pipe.
+/// Drop on the worker thread to tear down the process group and private home.
+pub struct Process {
+    runtime: Runtime,
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    home: tempfile::TempDir,
+    agent: Agent,
+    deadline: Instant,
+    bytes_left: usize,
+    denials_left: usize,
+    failure: Option<&'static str>,
+}
+
+impl std::fmt::Debug for Process {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Process").finish_non_exhaustive()
+    }
+}
+
+impl Process {
+    /// Launch a caller-trusted vendor binary using fixed arguments. The caller must
+    /// verify its provenance and supported version independently of the checkout.
+    ///
+    /// # Errors
+    /// Refuses relative and repository-local executables and unsupported platforms.
+    pub fn launch(
+        agent: Agent,
+        executable: &Path,
+        repository: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CANCELLED);
+        }
+        if !cfg!(unix) || !executable.is_absolute() || tokio::runtime::Handle::try_current().is_ok()
+        {
+            return Err(LAUNCH);
+        }
+        let root = repository.canonicalize().map_err(|_| LAUNCH)?;
+        let binary = executable.canonicalize().map_err(|_| LAUNCH)?;
+        if !root.is_dir()
+            || !binary.is_file()
+            || executable.starts_with(&root)
+            || binary.starts_with(&root)
+        {
+            return Err(LAUNCH);
+        }
+        #[cfg(unix)]
+        check_installation(&binary)?;
+        // Ignore TMPDIR from the invoking environment. Never nest in a checkout.
+        let temp = Path::new("/tmp").canonicalize().map_err(|_| LAUNCH)?;
+        if temp.starts_with(&root) {
+            return Err(LAUNCH);
+        }
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let home = builder
+            .prefix("reviewable-agent-")
+            .tempdir_in(temp)
+            .map_err(|_| LAUNCH)?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| LAUNCH)?;
+        let mut command = Command::new(binary);
+        let args: &[&str] = match agent {
+            Agent::Codex => &["app-server"],
+            Agent::GrokBuild => &["agent", "stdio"],
+        };
+        command
+            .args(args)
+            .current_dir(home.path())
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", home.path())
+            .env("CODEX_HOME", home.path())
+            .env("TMPDIR", home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CANCELLED);
+        }
+        let mut child = {
+            let _guard = runtime.enter();
+            command.spawn().map_err(|_| LAUNCH)?
+        };
+        let input = child.stdin.take().ok_or(LAUNCH)?;
+        let output = BufReader::new(child.stdout.take().ok_or(LAUNCH)?);
+        Ok(Self {
+            runtime,
+            child,
+            input,
+            output,
+            home,
+            agent,
+            deadline: Instant::now() + LIFETIME,
+            bytes_left: 8 * FRAME,
+            denials_left: 32,
+            failure: None,
+        })
+    }
+
+    /// Isolated working directory for session setup.
+    pub fn directory(&self) -> &Path {
+        self.home.path()
+    }
+
+    /// CLI used to construct this transport.
+    pub fn agent(&self) -> Agent {
+        self.agent
+    }
+
+    /// Write one bounded JSON object.
+    ///
+    /// # Errors
+    /// An invalid frame, deadline, cancellation or pipe error ends the session.
+    pub fn send(&mut self, message: &Value, cancel: &AtomicBool) -> Result<()> {
+        let result = self.write(message, cancel);
+        self.finish(result, cancel)
+    }
+
+    fn write(&mut self, message: &Value, cancel: &AtomicBool) -> Result<()> {
+        self.ready(cancel)?;
+        let frame = encode(message)?;
+        self.charge(frame.len())?;
+        let write = async { self.input.write_all(&frame).await.map_err(|_| STOPPED) };
+        self.runtime.block_on(guarded(self.deadline, cancel, write))
+    }
+
+    /// Read a response or notification. Deny every inbound request, including
+    /// tool and permission requests, without echoing arguments or trusting paths.
+    ///
+    /// # Errors
+    /// Cancellation, EOF, malformed input or an exhausted budget ends the session.
+    pub fn receive(&mut self, cancel: &AtomicBool) -> Result<Value> {
+        let result = self.next_event(cancel);
+        self.finish(result, cancel)
+    }
+
+    fn next_event(&mut self, cancel: &AtomicBool) -> Result<Value> {
+        loop {
+            self.ready(cancel)?;
+            let read = read_frame(&mut self.output);
+            let bytes = self
+                .runtime
+                .block_on(guarded(self.deadline, cancel, read))?;
+            self.charge(bytes.len())?;
+            let value: Value = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+            validate(&value)?;
+            if value.get("method").is_none() || value.get("id").is_none() {
+                return Ok(value);
+            }
+            self.denials_left = self.denials_left.checked_sub(1).ok_or(LIMIT)?;
+            let mut response = json!({
+                "id": value["id"],
+                "error":{"code":-32601, "message":"Client action denied"}
+            });
+            if value.get("jsonrpc").is_some() {
+                response["jsonrpc"] = json!("2.0");
+            }
+            self.write(&response, cancel)?;
+        }
+    }
+
+    fn charge(&mut self, len: usize) -> Result<()> {
+        self.bytes_left = self.bytes_left.checked_sub(len).ok_or(LIMIT)?;
+        Ok(())
+    }
+
+    fn ready(&self, cancel: &AtomicBool) -> Result<()> {
+        if let Some(reason) = self.failure {
+            Err(reason)
+        } else if cancel.load(Ordering::Relaxed) {
+            Err(CANCELLED)
+        } else if Instant::now() >= self.deadline {
+            Err(TIMEOUT)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn finish<T>(&mut self, result: Result<T>, cancel: &AtomicBool) -> Result<T> {
+        let result = self.ready(cancel).and(result);
+        if let Err(reason) = result {
+            self.failure = Some(reason);
+            // Only cancellation leaves a final write available for the adapter's
+            // protocol interrupt. A failed transport must not keep a child alive.
+            if reason != CANCELLED {
+                self.stop();
+            }
+        }
+        result
+    }
+
+    /// Best-effort protocol interrupt even after cancellation. The adapter
+    /// supplies only its turn/interrupt or session/cancel message.
+    pub fn interrupt(&mut self, message: &Value) {
+        self.failure = Some(CANCELLED);
+        if matches!(
+            message["method"].as_str(),
+            Some("turn/interrupt" | "session/cancel")
+        ) && let Ok(frame) = encode(message)
+        {
+            self.runtime.block_on(async {
+                let _ =
+                    tokio::time::timeout(Duration::from_millis(100), self.input.write_all(&frame))
+                        .await;
+            });
+        }
+        self.stop();
+    }
+
+    fn stop(&mut self) {
+        if self.child.id().is_none() {
+            return;
+        }
+        // Signal before waiting so the group leader's PID cannot be recycled.
+        #[cfg(unix)]
+        if let Some(group) = self
+            .child
+            .id()
+            .and_then(|n| i32::try_from(n).ok())
+            .and_then(rustix::process::Pid::from_raw)
+        {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
+        let _ = self.child.start_kill();
+        self.runtime.block_on(async {
+            let _ = tokio::time::timeout(Duration::from_secs(1), self.child.wait()).await;
+        });
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(unix)]
+fn check_installation(binary: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let uid = rustix::process::geteuid().as_raw();
+    let system_uid = Path::new("/").metadata().map_err(|_| LAUNCH)?.uid();
+    for path in binary.ancestors() {
+        let entry = path.metadata().map_err(|_| LAUNCH)?;
+        if entry.is_dir() && entry.mode() & 0o1000 != 0 && entry.uid() == system_uid {
+            continue;
+        }
+        if (entry.uid() != 0 && entry.uid() != uid && entry.uid() != system_uid)
+            || entry.mode() & 0o022 != 0
+        {
+            return Err(LAUNCH);
+        }
+    }
+    Ok(())
+}
+
+async fn guarded<T>(
+    deadline: Instant,
+    cancel: &AtomicBool,
+    io: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let cancelled = async {
+        while !cancel.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = cancelled => Err(CANCELLED),
+        () = tokio::time::sleep_until(deadline.into()) => Err(TIMEOUT),
+        result = io => result,
+    }
+}
+
+fn encode(message: &Value) -> Result<Vec<u8>> {
+    if !message.is_object() {
+        return Err(INVALID);
+    }
+    let mut bytes = vec![0; FRAME];
+    let mut output = bytes.as_mut_slice();
+    serde_json::to_writer(&mut output, message).map_err(|_| LIMIT)?;
+    let len = FRAME - output.len();
+    if len == FRAME {
+        return Err(LIMIT);
+    }
+    bytes.truncate(len);
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+async fn read_frame(output: &mut BufReader<ChildStdout>) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let limit = u64::try_from(FRAME).map_err(|_| LIMIT)?;
+    output
+        .take(limit)
+        .read_until(b'\n', &mut bytes)
+        .await
+        .map_err(|_| STOPPED)?;
+    if bytes.last() != Some(&b'\n') {
+        return Err(if bytes.len() == FRAME { LIMIT } else { STOPPED });
+    }
+    Ok(bytes)
+}
+
+fn validate(value: &Value) -> Result<()> {
+    if value.get("jsonrpc").is_some_and(|version| version != "2.0") {
+        return Err(INVALID);
+    }
+    let id = value.get("id");
+    if id
+        .is_some_and(|id| !id.is_i64() && !id.is_u64() && id.as_str().is_none_or(|s| s.len() > 256))
+    {
+        return Err(INVALID);
+    }
+    if value
+        .get("error")
+        .is_some_and(|error| !error["code"].is_i64() || !error["message"].is_string())
+    {
+        return Err(INVALID);
+    }
+    // Some CLIs emit null for a method with no arguments.
+    if value
+        .get("params")
+        .is_some_and(|params| !params.is_null() && !params.is_object() && !params.is_array())
+    {
+        return Err(INVALID);
+    }
+    let result = value.get("result").is_some();
+    let error = value.get("error").is_some();
+    match value.get("method") {
+        Some(method) if !result && !error && method.as_str().is_some_and(|s| !s.is_empty()) => {
+            Ok(())
+        }
+        None if id.is_some() && result != error => Ok(()),
+        _ => Err(INVALID),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests;
