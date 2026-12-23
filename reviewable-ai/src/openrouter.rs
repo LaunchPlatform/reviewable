@@ -9,7 +9,8 @@ use tokio::{
 };
 use url::Url;
 
-pub(super) const ROOT: &str = "https://openrouter.ai/api/v1";
+/// API root to which the browser-issued key belongs.
+pub const ROOT: &str = "https://openrouter.ai/api/v1";
 const FAILED: &str = "OpenRouter sign-in failed. Try again or enter a key manually.";
 
 struct Callback {
@@ -72,7 +73,15 @@ impl Callback {
     }
 }
 
-pub(super) async fn connect() -> Result<String> {
+/// Start a browser sign-in and return the issued key to the settings worker.
+///
+/// # Errors
+/// Sign-in was cancelled, unavailable, denied or timed out.
+pub fn connect(cancel: &std::sync::atomic::AtomicBool) -> Result<String> {
+    provider::run(cancel, authorize())
+}
+
+async fn authorize() -> Result<String> {
     let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|_| FAILED)?;
     let port = listener.local_addr().map_err(|_| FAILED)?.port();
     // Reserve both localhost addresses before advertising a port to the browser.

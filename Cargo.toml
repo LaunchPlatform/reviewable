@@ -92,7 +92,7 @@ enum_glob_use = "allow"
 workspace = true
 
 [features]
-bedrock = ["dep:aws-runtime","dep:aws-config", "dep:aws-sdk-bedrockruntime"]
+bedrock = ["reviewable-ai/bedrock"]
 # Component stories in the library (`ui::stories`) and the `storybook` binary.
 storybook = []
 
@@ -102,12 +102,6 @@ required-features = ["storybook"]
 
 [dependencies]
 unicode-segmentation = "1.13"
-oauth2 = { version = "5", default-features = false }
-aws-runtime = { version = "1.12", optional = true }
-aws-config = { version = "1.15", optional = true, default-features = false, features = ["default-https-client", "rt-tokio", "sso"] }
-aws-sdk-bedrockruntime = { version = "1.161", optional = true }
-reqwest = { version = "0.13", default-features = false, features = ["json","rustls","stream"] }
-tokio = { version = "1", features = ["rt","time","macros","net","sync","io-util"] }
 uuid = { version = "1", features = ["v4"] }
 color = "0.3"
 egui_system_font_provider = "0.37"

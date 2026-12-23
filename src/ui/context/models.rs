@@ -5,136 +5,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
-type Result<T> = std::result::Result<T, &'static str>;
-
-#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) enum Protocol {
-    #[default]
-    Compatible,
-    Messages,
-    Bedrock,
-}
-
-#[derive(Clone, Default, Serialize, Deserialize)]
-pub(super) struct Target {
-    #[serde(default)]
-    pub(super) region: String,
-    #[serde(default)]
-    pub(super) profile: String,
-    pub(super) id: usize,
-    pub(super) name: String,
-    pub(super) root: String,
-    pub(super) model: String,
-    pub(super) protocol: Protocol,
-    pub(super) credential: Option<String>,
-    pub(super) disabled: bool,
-    #[serde(default)]
-    pub(super) stream: bool,
-    pub(super) limit: Option<u32>,
-    pub(super) temperature: Option<f32>,
-}
-
-impl Target {
-    pub(super) fn available(&self) -> bool {
-        !self.disabled && (self.protocol != Protocol::Bedrock || cfg!(feature = "bedrock"))
-    }
-    pub(super) fn description(&self) -> String {
-        let mut label = format!("{} · {} · {}", self.name, self.model, self.root);
-        if self.protocol == Protocol::Bedrock {
-            label.push_str(" · ");
-            label.push_str(&self.profile);
-        }
-        label
-    }
-
-    pub(super) fn key(&self, session: Option<String>) -> Result<Option<String>> {
-        if session.is_some() {
-            return Ok(session);
-        }
-        self.credential
-            .as_ref()
-            .map(|id| {
-                self.entry(id)?
-                    .get_password()
-                    .map_err(|_| "Unlock your keyring or re-enter the session key.")
-            })
-            .transpose()
-    }
-    pub(super) fn validate(&mut self) -> Result<()> {
-        self.root = self.root.trim().trim_end_matches('/').to_owned();
-        self.name = self.name.trim().to_owned();
-        self.model = self.model.trim().to_owned();
-        if self.name.is_empty()
-            || self.model.is_empty()
-            || self.name.len() > 100
-            || self.model.len() > 512
-            || self
-                .name
-                .chars()
-                .chain(self.model.chars())
-                .any(char::is_control)
-        {
-            return Err("Enter a display name and provider model ID.");
-        }
-        if self.protocol == Protocol::Bedrock {
-            if self.credential.is_some()
-                || self.region.len() > 40
-                || self.region.contains("-iso")
-                || ![
-                    "af-", "ap-", "ca-", "cn-", "eu-", "il-", "me-", "mx-", "sa-", "us-",
-                ]
-                .iter()
-                .any(|prefix| self.region.starts_with(prefix))
-                || self.region.split('-').count() < 3
-                || !self
-                    .region
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-                || !self.region.ends_with(|c: char| c.is_ascii_digit())
-                || self.profile.is_empty()
-                || self.profile.len() > 128
-                || !self
-                    .profile
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-            {
-                return Err(
-                    "Check AWS profile and region. API keys are not supported for Bedrock.",
-                );
-            }
-            let domain = if self.region.starts_with("cn-") {
-                "amazonaws.com.cn"
-            } else {
-                "amazonaws.com"
-            };
-            self.root = format!("https://bedrock-runtime.{}.{domain}", self.region);
-            return Ok(());
-        }
-        let url = url::Url::parse(&self.root).map_err(|_| "Invalid API root.")?;
-        let local = matches!(url.host(),Some(url::Host::Ipv4(ip)) if ip.is_loopback())
-            || matches!(url.host(),Some(url::Host::Ipv6(ip)) if ip.is_loopback());
-        if !(url.scheme() == "https" || local && url.scheme() == "http")
-            || url.host().is_none()
-            || self.root.contains(['@', '?', '#', '\\'])
-            || self.root.chars().any(char::is_whitespace)
-            || self.root.len() > 2048
-        {
-            return Err(
-                "Use HTTPS or literal HTTP loopback, without credentials, query or fragment.",
-            );
-        }
-        self.root = url.as_str().trim_end_matches('/').into();
-        Ok(())
-    }
-
-    pub(super) fn entry(&self, id: &str) -> Result<keyring::Entry> {
-        keyring::Entry::new(
-            "com.launchplatform.reviewable.ai",
-            &format!("{id}:{}", self.root),
-        )
-        .map_err(|_| "Keyring unavailable. Try session only.")
-    }
-}
+pub(super) use reviewable_ai::provider::{Protocol, Target};
+use reviewable_ai::{
+    openrouter,
+    provider::{self, Result},
+};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(in crate::ui) struct Registry {
@@ -263,7 +138,7 @@ impl Settings {
     pub(super) fn poll(&mut self, registry: &mut Registry) -> bool {
         if let Some(result) = Worker::poll(&mut self.sign_in)
             && let Some(editor) = &mut self.editor
-            && editor.draft.root == super::openrouter::ROOT
+            && editor.draft.root == openrouter::ROOT
         {
             match result.unwrap_or(Err("Sign-in stopped.")) {
                 Ok(key) => {
@@ -314,9 +189,7 @@ impl Settings {
         if self.preview {
             return;
         }
-        let mut target = editor.draft.clone();
-        target.name = "Discovery".into();
-        target.model = "Discovery".into();
+        let target = editor.draft.clone();
         let session = if editor.key.is_empty() {
             target
                 .credential
@@ -329,9 +202,7 @@ impl Settings {
         self.notice.clear();
         self.choices.clear();
         self.discovery = Worker::start("list-ai-models", ctx.clone(), move |cancel| {
-            target.validate()?;
-            let key = target.key(session)?;
-            super::provider::run(cancel, super::provider::list(&target, key.as_deref()))
+            provider::discover(target, session, cancel)
         })
         .ok();
     }
@@ -361,17 +232,11 @@ impl Settings {
         self.notice.clear();
         match Worker::start("save-ai-model", ctx.clone(), move |cancel| {
             model.validate()?;
-            if !key.is_empty()
-                && !session
-                && let Some(id) = &model.credential
-            {
+            if !key.is_empty() && !session {
                 if cancel.load(Ordering::Relaxed) {
                     return Err("Cancelled");
                 }
-                model
-                    .entry(id)?
-                    .set_password(&key)
-                    .map_err(|_| "Cannot store key. Choose session only or unlock your keyring.")?;
+                model.store_key(&key)?;
             }
             Ok(model)
         }) {
@@ -541,7 +406,7 @@ impl Settings {
                         }
                     });
             }
-            let can_connect = editor.draft.root == super::openrouter::ROOT
+            let can_connect = editor.draft.root == openrouter::ROOT
                 && editor.draft.protocol == Protocol::Compatible
                 && !editor.authorized
                 && !self.preview;
@@ -554,9 +419,7 @@ impl Settings {
                     .clicked()
             {
                 self.notice.clear();
-                match Worker::start("openrouter-login", ui.ctx().clone(), |cancel| {
-                    super::provider::run(cancel, super::openrouter::connect())
-                }) {
+                match Worker::start("openrouter-login", ui.ctx().clone(), openrouter::connect) {
                     Ok(job) => self.sign_in = Some(job),
                     Err(_) => self.notice = "Could not start browser sign-in.".into(),
                 }
@@ -765,5 +628,65 @@ mod tests {
         m.root = "http://[::1]:8080/prefix/v1/".into();
         m.validate().unwrap();
         assert_eq!(m.root, "http://[::1]:8080/prefix/v1");
+    }
+    #[test]
+    fn compatible_request_preserves_prefix_and_sends_only_confirmed_text() {
+        use reviewable_ai::{Backend, provider::direct};
+        use serde_json::json;
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            sync::atomic::AtomicBool,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        // Existing registry entries predate streaming and AWS profile fields.
+        let mut registry: Registry = serde_json::from_value(json!({
+            "default": 7, "next": 7,
+            "items": [{
+                "id": 7, "name": "Local", "model": "custom:3", "protocol": "Compatible",
+                "root": format!("http://{}/team/v1", listener.local_addr().unwrap()),
+                "credential": null, "disabled": false
+            }]
+        }))
+        .unwrap();
+        registry.validate().unwrap();
+        let target = registry.find(registry.default).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut bytes = Vec::new();
+            let mut part = [0; 4096];
+            loop {
+                let n = socket.read(&mut part).unwrap();
+                assert_ne!(n, 0);
+                bytes.extend_from_slice(&part[..n]);
+                if let Some(pos) = bytes.windows(4).position(|w| w == b"\r\n\r\n")
+                    && let Some(size) = String::from_utf8_lossy(&bytes[..pos])
+                        .to_lowercase()
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length: ")?.parse::<usize>().ok())
+                    && bytes.len() >= pos + 4 + size
+                {
+                    break;
+                }
+            }
+            let raw = String::from_utf8(bytes).unwrap();
+            let (headers, body) = raw.split_once("\r\n\r\n").unwrap();
+            assert!(headers.starts_with("POST /team/v1/chat/completions HTTP/1.1"));
+            assert!(!headers.to_lowercase().contains("authorization"));
+            let request: serde_json::Value = serde_json::from_str(body).unwrap();
+            assert_eq!(request["model"], "custom:3");
+            assert_eq!(request["messages"][1]["content"], "only this");
+            assert_eq!(request["messages"].as_array().unwrap().len(), 2);
+            let text = r#"{"choices":[{"message":{"role":"assistant","content":"ok"}}]}"#;
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{text}",
+                text.len()
+            )
+            .unwrap();
+        });
+        let result = direct(target, None).answer("only this", &AtomicBool::new(false), |_| {});
+        assert_eq!(result.unwrap(), "ok");
+        server.join().unwrap();
     }
 }

@@ -1,13 +1,9 @@
 //! Local conversations shared by the Context panel and document hosts.
-#[cfg(feature = "bedrock")]
-mod bedrock;
 mod history;
 pub(super) mod live;
 pub(super) mod models;
 pub(super) mod motion;
-mod openrouter;
 pub(super) mod panel;
-mod provider;
 mod surface;
 pub(super) mod widgets;
 use super::worker::Worker;
