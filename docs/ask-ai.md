@@ -101,7 +101,7 @@ models and quotas separately. No ListFoundationModels permission required.
    security or inference changes, including credential replacement. Changing
    models on one gateway can change the downstream vendor. Show any routing
    constraints and disclose when a gateway can choose or change providers.
-   A changed target needs new consent and cannot inherit queued sends or
+   A changed target cannot inherit queued sends or
    transcript selections. Cancel affected jobs on edit. Switching the picker
    affects future submissions only and never redirects an existing request.
 2. **Bind secrets to destinations.** Use a separate keyring service with
@@ -136,12 +136,10 @@ models and quotas separately. No ListFoundationModels permission required.
    file on a worker. Reject missing, stale, binary, invalid or oversized
    snapshots. Never reopen the current worktree by path. Plain chat starts
    question-only. Offer explicit attachments for follow-ups.
-5. **Make disclosure visible.** Show the connection, host, model, scope and
-   byte count beside Submit, with an exact readable preview. Require preview
-   approval before first live send per repository and target, whenever
-   switching targets in a chat, when including history and for every whole
-   file. Invalidate an open preview on any change to the prepared request.
-   Keyboard shortcuts obey the same checks.
+5. **Make disclosure visible.** Send and Retry dispatch directly. Offer an
+   optional Preview showing the destination, model, scope, exact prompt and
+   byte count. Only include history when selected in Preview. For whole diffs,
+   let the user send the original or reviewed version.
    Send the question, delimited untrusted code and a short read-only system
    instruction. Omit absolute paths, hidden files, review comments and unrelated
    tabs. Allow explicit inclusion of selected completed turns from the same
@@ -177,8 +175,8 @@ models and quotas separately. No ListFoundationModels permission required.
    where available. No automatic inference retries, provider fallback or raw
    error logging. Disable protocol retries with `reqwest::retry::never()` and
    set AWS `RetryConfig::standard().with_max_attempts(1)` on the inference
-   client. Retry explicitly with a fresh attempt and renewed preview if
-   anything changed. Preserve the draft or recoverable question on failure.
+   client. Retry explicitly with a fresh attempt on the original model.
+   Preserve the draft or recoverable question on failure.
 
 ## Delivery and verification
 
@@ -189,7 +187,7 @@ source, fake credentials, recorded protocol fixtures and loopback stubs only.
 | Order | Deliverable | Proof required |
 | --- | --- | --- |
 | 1 | Registry, keyring abstraction, settings page, shared picker and migration | Reorder and delete duplicate names across two endpoints. Restart with old drafts, unknown indices, concurrent migration, corrupt v2, failed writes and locked keyring. Check history, new tabs, no checkout, narrow widths and both themes. |
-| 2 | Source capture, preview and simulated request worker | Assert exact bytes for split sides, unified deletion, renamed path, PR revision, Zen hunk, unsaved changes and whole file. Switch tabs during preparation. Ensure shortcuts cannot bypass approval or include another chat. Switch repositories in one chat and models on one gateway. Verify fresh consent and isolated history. |
+| 2 | Source capture, preview and simulated request worker | Assert exact bytes for split sides, unified deletion, renamed path, PR revision, Zen hunk, unsaved changes and whole file. Switch tabs during preparation. Ensure shortcuts send only the current question and selected source. Switch repositories in one chat and models on one gateway. Verify optional preview and isolated history. |
 | 3 | Opt-in compatible HTTP, local presets, OpenAI, Gemini and manual OpenRouter | Assert URL, headers and JSON against two stubs. Reject redirects, oversized/chunked errors, unexpected roles and missing text. Count one inference request on 429/503 for HTTP and AWS. Stall a read, cancel and retry, then deliver a late reply. Verify a unique fake secret and source never appear in logs. |
 | 4 | Anthropic Messages and streaming | Split UTF-8 and SSE frames across reads, test refusal, partial EOF, provider errors, usage-only frames and cancellation under backpressure. Verify one terminal result and no layout shift. |
 | 5 | Bedrock feature | Stub SDK transport and credentials. Cover regional routing, profile isolation, expired SSO, access denial, throttling and event stream exceptions. Compare feature-on/off builds and packages. |
