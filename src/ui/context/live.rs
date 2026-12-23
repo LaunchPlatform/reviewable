@@ -612,7 +612,14 @@ impl State {
         prompt: String,
         render: impl FnOnce(&str, &AtomicBool) -> Response + Send + 'static,
     ) {
-        let body = self.console.begin(id, &target, &system, &prompt);
+        // The user can switch tabs while the preview worker prepares this request.
+        let chat = self
+            .book
+            .sessions
+            .chats
+            .iter()
+            .position(|chat| chat.messages.iter().any(|message| message.id == id));
+        let body = self.console.begin(id, chat, &target, &system, &prompt);
         let session = target
             .credential
             .as_ref()

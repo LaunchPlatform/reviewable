@@ -31,7 +31,7 @@ pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
             folder: "Components/Preferences",
-            tags: &["ai", "diagnostics"],
+            tags: &["ai", "diagnostics", "clipboard"],
             group: "Settings",
             name: "Agent console",
             make: || {
