@@ -401,6 +401,7 @@ pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
             )
         });
         s.poll_live();
+        s.console.poll_export(ctx);
         let mut done = vec![];
         s.jobs.retain_mut(|(id, job)| {
             if let Some(reply) = Worker::poll(job) {
