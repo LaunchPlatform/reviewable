@@ -50,7 +50,9 @@ Inline comments and replies expand to fit their contents and scroll with the dif
 
 ### Change a pull request’s status
 
-On **Overview**, use the card that shows checks and merge status. Authors and users with write access can choose **Convert to draft** or **Ready for review**. To close without merging, choose **Close PR**, check the number, and confirm. The tab stays open so you can choose **Reopen pull request** if GitHub allows it. These actions require **Pull requests** write access for the GitHub App.
+On **Overview**, expand the checks summary in the merge status card to see individual results. Failed checks appear first. Select a linked result to open the CI job or GitHub check summary in your browser. Results without a web link appear as plain text.
+
+On the same card, authors and users with write access can choose **Convert to draft** or **Ready for review**. To close without merging, choose **Close PR**, check the number, and confirm. The tab stays open so you can choose **Reopen pull request** if GitHub allows it. These actions require **Pull requests** write access for the GitHub App.
 
 You can keep browsing the PR list or open another PR while a status change runs. As with merging, you can cancel during the initial check. Once submission begins, the PR row shows progress until GitHub replies.
 

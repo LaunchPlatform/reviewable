@@ -1,4 +1,5 @@
 mod copy_labels;
+use super::github::Check;
 use super::{CommitSelection, Details, Event, Failure, Pull, PullStatus, State, Tab};
 use crate::github::MergeMethod;
 use crate::ui::sidebar::{self, SideTab, SidebarEvent};
@@ -718,7 +719,7 @@ fn discussion(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) {
     });
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Status {
     Passed,
     Pending,
@@ -745,15 +746,58 @@ fn check_status(value: &str) -> Status {
     }
 }
 
-fn check_row(ui: &mut Ui, name: &str, status: &str) {
+fn check_row(ui: &mut Ui, check: &Check) {
+    let mut fallback;
+    let label = match check.status.as_str() {
+        "SUCCESS" => "Passed",
+        "FAILURE" => "Failed",
+        "IN_PROGRESS" => "Running",
+        "ACTION_REQUIRED" => "Action required",
+        "STARTUP_FAILURE" => "Startup failure",
+        "TIMED_OUT" => "Timed out",
+        other => {
+            fallback = other.to_ascii_lowercase();
+            if let Some(first) = fallback.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            &fallback
+        }
+    };
     ui.horizontal_top(|ui| {
-        status_icon(ui, check_status(status));
-        ui.label(format!("{name} · {status}"));
+        status_icon(ui, check_status(&check.status));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            if let Some(url) = &check.url {
+                ui.hyperlink_to(icon_label(ui, "arrow-square-out", label), url);
+            } else {
+                ui.weak(label);
+            }
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.add(egui::Label::new(&check.name).wrap());
+            });
+        });
     });
 }
 
+fn check_rows(ui: &mut Ui, checks: &[Check]) {
+    ui.spacing_mut().item_spacing.y = 4.;
+    ui.separator();
+    for group in [Status::Failed, Status::Pending, Status::Passed] {
+        for check in checks
+            .iter()
+            .filter(|check| check_status(&check.status) == group)
+        {
+            check_row(ui, check);
+        }
+    }
+    ui.separator();
+}
+
 fn checks(ui: &mut Ui, p: &Pull, d: &Details) {
-    let passed = d.checks.iter().filter(|(_, v)| v == "SUCCESS").count();
+    let passed = d
+        .checks
+        .iter()
+        .filter(|check| check.status == "SUCCESS")
+        .count();
     let total = d.checks.len();
     let partial = d.check_total > total;
     let summary = match (passed, total) {
@@ -767,7 +811,8 @@ fn checks(ui: &mut Ui, p: &Pull, d: &Details) {
         _ => format!("{passed} of {total} checks passed"),
     };
     let id = ui.make_persistent_id(("pull-checks", p.number));
-    let expanded = ui.data(|data| data.get_temp::<bool>(id).unwrap_or_default());
+    let mut state =
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
     let row = ui.horizontal(|ui| {
         status_icon(
             ui,
@@ -776,7 +821,7 @@ fn checks(ui: &mut Ui, p: &Pull, d: &Details) {
             } else if d.check_state == "FAILURE"
                 || d.checks
                     .iter()
-                    .any(|(_, status)| matches!(check_status(status), Status::Failed))
+                    .any(|check| check_status(&check.status) == Status::Failed)
             {
                 Status::Failed
             } else {
@@ -788,7 +833,7 @@ fn checks(ui: &mut Ui, p: &Pull, d: &Details) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 kit::icon(
                     ui,
-                    if expanded {
+                    if state.is_open() {
                         "caret-down"
                     } else {
                         "caret-right"
@@ -805,12 +850,10 @@ fn checks(ui: &mut Ui, p: &Pull, d: &Details) {
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
     {
-        ui.data_mut(|data| data.insert_temp(id, !expanded));
+        state.toggle(ui);
     }
-    if expanded {
-        for (name, status) in &d.checks {
-            check_row(ui, name, status);
-        }
+    if total > 0 {
+        state.show_body_unindented(ui, |ui| check_rows(ui, &d.checks));
     }
 }
 
@@ -882,6 +925,12 @@ fn branch_cleanup(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>
 
 #[cfg(feature = "storybook")]
 impl State {
+    pub(in crate::ui) fn preview_checks(&self, ui: &mut Ui) {
+        if let (Some(p), Some(d)) = (self.current(), &self.details) {
+            checks(ui, p, d);
+        }
+    }
+
     pub(in crate::ui) fn preview_actions(&mut self, ui: &mut Ui) {
         let mut event = None;
         if let (Some(p), Some(d)) = (self.current(), &self.details) {
@@ -2216,9 +2265,84 @@ mod tests {
             ("PENDING", "minus-circle"),
         ] {
             let glyph = crate::ui::kit::phosphor_icon(icon).unwrap().0;
-            let rows = labels(320., |ui| super::check_row(ui, "CI", status));
+            let check = super::Check {
+                name: "CI".into(),
+                status: status.into(),
+                url: None,
+            };
+            let rows = labels(320., |ui| super::check_row(ui, &check));
             assert!(rows.iter().any(|s| s.contains(glyph)), "{status}: {rows:?}");
         }
+    }
+
+    #[test]
+    fn failed_check_precedes_success_and_opens_its_own_job() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let checks = [
+            super::Check {
+                name: "Format".into(),
+                status: "SUCCESS".into(),
+                url: None,
+            },
+            super::Check {
+                name: "Test Windows".into(),
+                status: "FAILURE".into(),
+                url: Some("https://ci.example.com/job/7".parse().unwrap()),
+            },
+        ];
+        let paint = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(188., 300.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| super::check_rows(ui, &checks),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let output = paint(vec![]);
+        let position = |label| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text().ends_with(label) => {
+                        Some(t.pos + t.galley.rect.center().to_vec2())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!(position("Test Windows").y < position("Format").y);
+        let click = |pos| {
+            paint(vec![egui::Event::PointerMoved(pos)]);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            };
+            paint(vec![button(true)]);
+            paint(vec![button(false)])
+                .platform_output
+                .commands
+                .into_iter()
+                .find_map(|cmd| match cmd {
+                    egui::OutputCommand::OpenUrl(link) => Some(link.url),
+                    _ => None,
+                })
+        };
+        assert_eq!(
+            click(position("Failed")).as_deref(),
+            Some("https://ci.example.com/job/7")
+        );
+        assert_eq!(click(position("Passed")), None);
     }
 
     #[test]

@@ -283,6 +283,12 @@ impl RuleStatus {
     }
 }
 
+pub(super) struct Check {
+    pub name: String,
+    pub status: String,
+    pub url: Option<url::Url>,
+}
+
 #[derive(Default)]
 pub(super) struct Details {
     pub rules: RuleStatus,
@@ -307,7 +313,7 @@ pub(super) struct Details {
     pub mergeable: bool,
     pub check_total: usize,
     pub check_state: String,
-    pub checks: Vec<(String, String)>,
+    pub checks: Vec<Check>,
     pub review_total: usize,
     pub reviews: Vec<(String, String)>,
     pub changes: Arc<Changes>,
@@ -1152,8 +1158,8 @@ const DETAILS: &str = concat!("query($owner:String!,$name:String!,$number:Int!){
             comments(first:100){totalCount nodes{id viewerCanUpdate lastEditedAt viewerCanDelete fullDatabaseId state createdAt url author{login avatarUrl} body}}}}
         latestReviews(first:100){totalCount nodes{author{login avatarUrl} state}}
         latest:commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount nodes{
-          ... on CheckRun{name conclusion status}
-          ... on StatusContext{context state}
+          ... on CheckRun{name conclusion status detailsUrl permalink}
+          ... on StatusContext{context state targetUrl}
         }}}}}}
       }}}");
 
@@ -1286,7 +1292,7 @@ pub(super) fn inline_comments(
     comments
 }
 
-fn checks(rollup: &Value) -> Vec<(String, String)> {
+fn checks(rollup: &Value) -> Vec<Check> {
     items(&rollup["contexts"]["nodes"])
         .map(|c| {
             let field = |keys: &[&str]| {
@@ -1295,10 +1301,19 @@ fn checks(rollup: &Value) -> Vec<(String, String)> {
                     .unwrap_or("Pending")
                     .to_owned()
             };
-            (
-                field(&["name", "context"]),
-                field(&["conclusion", "state", "status"]),
-            )
+            let url = ["detailsUrl", "targetUrl", "permalink"]
+                .iter()
+                .filter_map(|key| url::Url::parse(c[*key].as_str()?).ok())
+                .find(|url| {
+                    matches!(url.scheme(), "https" | "http")
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                });
+            Check {
+                name: field(&["name", "context"]),
+                status: field(&["conclusion", "state", "status"]),
+                url,
+            }
         })
         .collect()
 }
@@ -3014,7 +3029,7 @@ mod tests {
         };
         assert_eq!(pull.title, "Updated");
         assert_eq!(details.comments[0].0, "maya");
-        assert_eq!(details.checks[0].1, "SUCCESS");
+        assert_eq!(details.checks[0].status, "SUCCESS");
         assert_eq!(details.changes.files[0].path, "changed.rs");
         for (head, base, reuse) in [
             ("abc", "base", true),
@@ -3233,6 +3248,37 @@ fn inline_threads_keep_the_root_and_skip_outdated_ranges() {
         reply.address,
         crate::symbols::line_note_address(Some("base"), "f", 5, 8)
     );
+}
+
+#[test]
+fn check_links_preserve_run_and_status_targets_and_ignore_non_web_urls() {
+    assert!(DETAILS.contains("detailsUrl"));
+    assert!(DETAILS.contains("targetUrl"));
+    let rows = checks(&serde_json::json!({"contexts":{"nodes":[
+        {"name":"Test","conclusion":null,"status":"IN_PROGRESS","detailsUrl":"https://github.com/o/r/actions/runs/42/job/7"},
+        {"context":"Preview","state":"FAILURE","targetUrl":"https://ci.example.com/build?id=42"},
+        {"name":"Summary","detailsUrl":null,"permalink":"https://github.com/o/r/runs/1"},
+        {"name":"Local","detailsUrl":"file:///tmp/run"},
+        {"context":"Missing","targetUrl":null},
+        {"context":"Invalid","targetUrl":"bad link"},
+        {"name":"Credentials","detailsUrl":"https://name:pass@ci.example.com"}
+    ]}}));
+    assert_eq!(rows[0].status, "IN_PROGRESS");
+    assert_eq!(
+        rows[0].url.as_ref().unwrap().as_str(),
+        "https://github.com/o/r/actions/runs/42/job/7"
+    );
+    assert_eq!(rows[1].name, "Preview");
+    assert_eq!(rows[1].status, "FAILURE");
+    assert_eq!(
+        rows[1].url.as_ref().unwrap().as_str(),
+        "https://ci.example.com/build?id=42"
+    );
+    assert_eq!(
+        rows[2].url.as_ref().unwrap().as_str(),
+        "https://github.com/o/r/runs/1"
+    );
+    assert!(rows[3..].iter().all(|row| row.url.is_none()));
 }
 
 #[test]
