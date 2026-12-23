@@ -212,7 +212,7 @@ impl State {
                 })
             }
             NavEffect::SetFileView { view, .. } => {
-viewer.preview().linked = false;
+                viewer.preview().linked = false;
                 viewer.split = view.is_split();
                 viewer.reveal = true;
                 None

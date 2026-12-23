@@ -2,7 +2,7 @@ use super::Cell;
 use crate::ui::{
     appearance::Shade,
     kit,
-    text_view::{CodeWrap, code_job},
+    text_view::{CodeWrap, line_job},
 };
 use egui::{Align, Layout, Ui, UiBuilder};
 
@@ -37,7 +37,9 @@ pub(super) fn show(ui: &mut Ui, cell: &Cell, selection: Option<&super::menu::Sel
             let font = egui::TextStyle::Monospace.resolve(ui.style());
             // Leave room for the hover action without shifting the code.
             let width = (ui.available_width() - 28.).max(1.);
-            let mut job = code_job(
+            let edits = cell.spans[0].edits.as_deref();
+            let mut job = line_job(
+                edits.map(|e| e.kind),
                 body,
                 &cell.highlight,
                 ui.visuals().text_color(),
@@ -48,6 +50,9 @@ pub(super) fn show(ui: &mut Ui, cell: &Cell, selection: Option<&super::menu::Sel
                 &font,
                 Shade::current(ui),
             );
+            if let Some(edits) = edits {
+                super::edits::highlight(ui, &mut job, 0, 0, edits.kind, &edits.bytes);
+            }
             job.wrap.break_anywhere = false;
             ui.set_min_height(22.);
             ui.allocate_ui_with_layout(egui::vec2(width, 0.), Layout::top_down(Align::Min), |ui| {

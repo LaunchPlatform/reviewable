@@ -1154,7 +1154,7 @@ pub(in crate::ui) fn code_job(
     line_job(None, text, tokens, fallback, wrap, font, shade)
 }
 
-pub(super) fn line_job(
+pub(in crate::ui) fn line_job(
     kind: Option<LineKind>,
     text: &str,
     tokens: &[TokenSpan],
