@@ -245,6 +245,7 @@ fn group_icon(group: &str) -> &'static str {
         "PR stack pages" => "browsers",
         "PR changes" => "git-diff",
         "PR actions" => "git-merge",
+        "PR checks" => "list-checks",
         "PR review" => "chat-circle-text",
         "PR review status" => "checks",
         "Mermaid flows" => "flow-arrow",

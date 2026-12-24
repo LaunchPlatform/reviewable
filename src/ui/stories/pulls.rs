@@ -29,6 +29,13 @@ pub(super) fn stories() -> Vec<Story> {
         stack_pages(),
         changes(),
         actions(),
+        vec![pull_story(
+            COMPONENT,
+            &["pull-requests", "checks"],
+            "PR checks",
+            "Mixed results and CI links",
+            || Box::new(Checks(State::checks_sample(), 264.)),
+        )],
         reviews(),
         review_status_stories().to_vec(),
     ]
@@ -473,6 +480,18 @@ fn review_status_stories() -> [Story; 6] {
             },
         },
     ]
+}
+
+struct Checks(State, f32);
+
+impl StoryState for Checks {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.add(egui::Slider::new(&mut self.1, 188. ..=370.).text("Checks width"));
+        ui.vertical(|ui| {
+            ui.set_max_width(self.1.min(ui.available_width()));
+            self.0.preview_checks(ui);
+        });
+    }
 }
 
 struct ReviewStatus(State);

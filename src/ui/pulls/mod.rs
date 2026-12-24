@@ -2069,6 +2069,19 @@ impl State {
         state
     }
 
+    #[cfg(feature = "storybook")]
+    pub(super) fn checks_sample() -> Self {
+        let mut state = Self::sample();
+        if let Some(d) = &mut state.details {
+            d.checks[1].status = "IN_PROGRESS".into();
+            d.checks[3].name = "Integration tests (Windows, stable)".into();
+            d.checks[3].status = "FAILURE".into();
+            d.checks[3].url = "https://ci.example.com/build/42".parse().ok();
+            d.check_state = "FAILURE".into();
+        }
+        state
+    }
+
     pub(super) fn sample() -> Self {
         Self::sample_with_patch("@@ -1,2 +1,3 @@\n-old\n+new\n context\n+next")
     }
@@ -2137,7 +2150,16 @@ impl State {
                 merge_state: "CLEAN".into(),
                 checks: ["Unit tests", "Formatting", "Clippy", "Documentation"]
                     .into_iter()
-                    .map(|name| (name.into(), "SUCCESS".into()))
+                    .enumerate()
+                    .map(|(i, name)| github::Check {
+                        name: name.into(),
+                        status: "SUCCESS".into(),
+                        url: (i != 2).then(|| {
+                            format!("https://github.com/acme/reviewable/actions/runs/1/job/{i}")
+                                .parse()
+                                .expect("fixture job URL")
+                        }),
+                    })
                     .collect(),
                 reviews: vec![("Leo Park".into(), "APPROVED".into())],
                 comments: vec![(
