@@ -37,8 +37,6 @@ impl Posting {
 
 #[derive(Default)]
 pub(super) struct Threads {
-    // An AI question can share a selection with an unsent GitHub review.
-    paused_reviews: Vec<ReviewDraft>,
     paused_replies: std::collections::HashMap<egui::Id, String>,
     pub viewer_handle: Option<String>,
     pub collapsed: std::collections::HashSet<usize>,
@@ -332,7 +330,7 @@ fn mode_header(ui: &mut Ui, draft: &mut ReviewDraft) -> bool {
 
 // Consume the chord before TextEdit. egui's consume_key also matches extra
 // Shift or Alt modifiers, which must never turn into a public post.
-fn take_submission(ui: &Ui) -> Option<Action> {
+fn take_submission(ui: &Ui, mode: ComposerMode) -> Option<Action> {
     let mut action = None;
     ui.input_mut(|input| {
         input.events.retain(|event| {
@@ -346,12 +344,14 @@ fn take_submission(ui: &Ui) -> Option<Action> {
             else {
                 return true;
             };
-            let submission = if modifiers.matches_exact(Modifiers::SHIFT) {
-                Action::Pending
-            } else if modifiers.command_only() && !(modifiers.mac_cmd && modifiers.ctrl) {
-                Action::Direct
-            } else {
-                return true;
+            let command = modifiers.command_only() && !(modifiers.mac_cmd && modifiers.ctrl);
+            let submission = match mode {
+                ComposerMode::Ask if modifiers.is_none() || command => Action::Asked,
+                ComposerMode::Review if modifiers.matches_exact(Modifiers::SHIFT) => {
+                    Action::Pending
+                }
+                ComposerMode::Review if command => Action::Direct,
+                _ => return true,
             };
             if !repeat && action.is_none() {
                 action = Some(submission);
@@ -371,17 +371,16 @@ pub(super) fn composer(
     posting: Posting,
 ) -> Option<Action> {
     let reply = draft.reply_to.is_some();
-    let base = egui::Id::unique(("annotation", draft.editor));
-    let id = base.with(draft.mode == ComposerMode::Ask);
+    let id = egui::Id::unique(("annotation", draft.editor));
     if std::mem::take(focus) {
         ui.memory_mut(|m| m.request_focus(id));
     }
     let focused = ui.is_enabled() && ui.memory(|m| m.has_focus(id));
     let key = |mods, key| focused && ui.input_mut(|i| i.consume_key(mods, key));
     let escape = key(Modifiers::NONE, Key::Escape);
-    let ask_submit = draft.mode == ComposerMode::Ask && key(Modifiers::COMMAND, Key::Enter);
-    let submit = (focused && draft.mode == ComposerMode::Review)
-        .then(|| take_submission(ui))
+    let initial_mode = draft.mode;
+    let submit = focused
+        .then(|| take_submission(ui, initial_mode))
         .flatten()
         .filter(|action| posting == Posting::ReviewOrDirect || !matches!(action, Action::Pending));
     let tab = key(Modifiers::SHIFT, Key::Tab) || key(Modifiers::NONE, Key::Tab);
@@ -402,9 +401,9 @@ pub(super) fn composer(
         })
         .inner;
     let ask = draft.mode == ComposerMode::Ask;
-    let id = base.with(ask);
+    let submit = submit.filter(|_| draft.mode == initial_mode);
     *edit_id = Some(id);
-    if selected || tab {
+    if tab {
         ui.memory_mut(|m| m.request_focus(id));
     }
     let hint = if ask {
@@ -422,6 +421,10 @@ pub(super) fn composer(
         .show(ui, |ui| {
             if ask || draft.delivery != Delivery::Unavailable {
                 text_field(ui, draft, id, hint);
+                // TextEdit drops focus on a click outside its bounds, including the mode buttons.
+                if selected {
+                    ui.memory_mut(|m| m.request_focus(id));
+                }
             }
             ui.horizontal_wrapped(|ui| {
                 if draft.confirming {
@@ -442,7 +445,7 @@ pub(super) fn composer(
                     return None;
                 }
                 if ask {
-                    if super::context::ask(ui, draft, ask_submit.then_some(())) {
+                    if super::context::ask(ui, draft, submit.map(|_| ())) {
                         return Some(Action::Asked);
                     }
                     return None;
@@ -527,19 +530,7 @@ pub(super) fn paint_inline_block(
 }
 
 impl Threads {
-    fn prepare_editor(&mut self, draft: &mut ReviewDraft) -> RangeStatus {
-        if draft.reply_to.is_none()
-            && !draft.has_text()
-            && let Some(i) = self.paused_reviews.iter().position(|saved| {
-                saved.path == draft.path
-                    && saved.address == draft.address
-                    && saved.lines == draft.lines
-                    && saved.start_line == draft.start_line
-                    && saved.end_line == draft.end_line
-            })
-        {
-            draft.body = self.paused_reviews.swap_remove(i).body;
-        }
+    fn editor_status(&self, draft: &ReviewDraft) -> RangeStatus {
         if self.writes.submitting
             || draft
                 .reply_to
@@ -556,7 +547,7 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
     let Some(draft) = state.draft.as_mut() else {
         return;
     };
-    let status = state.threads.prepare_editor(draft);
+    let status = state.threads.editor_status(draft);
     let action = composer(
         ui,
         draft,
@@ -633,9 +624,7 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
     }
     match action {
         Some(Action::Asked) => {
-            if let Some(saved) = state.draft.take().filter(|d| !d.body.is_empty()) {
-                state.threads.paused_reviews.push(saved);
-            }
+            *state.draft = None;
             *state.draft_focus = false;
             *state.draft_scroll = false;
         }
@@ -651,18 +640,12 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
 }
 
 fn text_field(ui: &mut Ui, draft: &mut ReviewDraft, id: egui::Id, hint: &str) {
-    let ask = draft.mode == ComposerMode::Ask;
     egui::ScrollArea::vertical()
         .id_salt(("body", id))
         .max_height(52.)
         .show(ui, |ui| {
-            let text = if ask {
-                &mut draft.question
-            } else {
-                &mut draft.body
-            };
             ui.add(
-                egui::TextEdit::multiline(text)
+                egui::TextEdit::multiline(&mut draft.body)
                     .id(id)
                     .hint_text(hint)
                     .frame(Frame::NONE)
@@ -1493,7 +1476,7 @@ mod tests {
 }
 
 #[test]
-fn editors_keep_separate_undo_histories() {
+fn undo_history_follows_the_draft_across_modes_but_not_reopening() {
     let ctx = egui::Context::default();
     let mut draft = ReviewDraft::from_lines("f", 2, 2, 0, crate::shell::LineOrigin::Review);
     let field = |draft: &mut ReviewDraft| {
@@ -1513,7 +1496,7 @@ fn editors_keep_separate_undo_histories() {
     };
     let review = field(&mut draft);
     draft.mode = ComposerMode::Ask;
-    assert_ne!(review, field(&mut draft));
+    assert_eq!(review, field(&mut draft));
     let mut reopened = ReviewDraft::from_lines("f", 2, 2, 0, crate::shell::LineOrigin::Review);
     assert_ne!(review, field(&mut reopened));
 }

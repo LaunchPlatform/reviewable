@@ -11,7 +11,9 @@ pub(super) mod context;
 mod diagrams;
 mod review;
 
-use crate::ui::review::thread::{self, Anchor, Collapsed, InputMode, composer, green, red};
+use crate::ui::review::thread::{
+    self, Anchor, Collapsed, annotation_question, composer, green, red,
+};
 
 use crate::ui::context::{MODELS, models::Registry};
 const GROUP: &str = "Code annotations";
@@ -25,14 +27,10 @@ struct Question {
 
 impl StoryState for Question {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        let (_, send) = composer(
-            ui,
-            &mut self.draft,
-            InputMode::Agent("Ask a question…"),
-            |ui, ready| {
+        let (_, send) =
+            annotation_question(ui, &mut self.draft, "Ask a question…", |ui, ready| {
                 crate::ui::context::model_actions(ui, &mut self.selected, ready, &self.models)
-            },
-        );
+            });
         if send {
             self.sent = std::mem::take(&mut self.draft);
         }
@@ -792,7 +790,7 @@ impl Conversation {
     }
 
     fn agent_input(&mut self, ui: &mut Ui, hint: &str) -> (egui::Response, bool) {
-        composer(ui, &mut self.draft, InputMode::Agent(hint), |ui, ready| {
+        annotation_question(ui, &mut self.draft, hint, |ui, ready| {
             let mut selected = MODELS
                 .iter()
                 .position(|name| *name == self.model)
@@ -979,7 +977,12 @@ mod tests {
         assert!(start("Revise this note") >= code);
     }
 
-    fn click_in(ctx: &egui::Context, story: &mut impl super::StoryState, hover: &str, text: &str) {
+    pub(super) fn click_in(
+        ctx: &egui::Context,
+        story: &mut impl super::StoryState,
+        hover: &str,
+        text: &str,
+    ) {
         crate::ui::kit::install_fonts(ctx);
         let mut pos = egui::Pos2::ZERO;
         for step in 0..7 {

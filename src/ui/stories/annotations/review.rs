@@ -511,25 +511,39 @@ mod tests {
     use super::{ORIGINAL, REVIEW, Status};
 
     #[test]
-    fn switching_initial_input_keeps_drafts_separate() {
+    fn switching_initial_input_shares_the_draft() {
         let close = |story: &mut Example| click_after_hover(story, "Ask AI", &icon("x"));
         let mut story = Example::new(Format::Combined);
         click(&mut story, "New annotation");
-        click(&mut story, "Ask AI");
-        story.input.as_mut().unwrap().question = "Why clone?".into();
-        click(&mut story, "Review comment");
-        let draft = story.input.as_mut().unwrap();
+        use super::super::{StoryState, tests::click_in};
+        let ctx = egui::Context::default();
+        let type_text = |story: &mut Example, text: &str| {
+            ctx.run_ui(
+                egui::RawInput {
+                    events: vec![egui::Event::Text(text.into())],
+                    ..Default::default()
+                },
+                |ui| story.ui(ui),
+            )
+            .drop_without_applying_deltas();
+        };
+        click_in(&ctx, &mut story, "Ask AI", "Ask AI");
+        type_text(&mut story, "Why clone?");
+        click_in(&ctx, &mut story, "Review comment", "Review comment");
+        let draft = story.input.as_ref().unwrap();
         assert_eq!(draft.mode, crate::shell::ComposerMode::Review);
-        assert_eq!(draft.body, "");
-        draft.body = "Document the cost.".into();
-        click(&mut story, "Ask AI");
+        assert_eq!(draft.body, "Why clone?");
+        type_text(&mut story, " Document the cost.");
+        click_in(&ctx, &mut story, "Ask AI", "Ask AI");
         let draft = story.input.as_ref().unwrap();
         assert_eq!(draft.mode, crate::shell::ComposerMode::Ask);
-        assert_eq!(draft.body, "Document the cost.");
-        assert_eq!(draft.question, "Why clone?");
+        assert_eq!(draft.body, "Why clone? Document the cost.");
         close(&mut story);
         click(&mut story, "Keep editing");
-        assert_eq!(story.input.as_ref().unwrap().question, "Why clone?");
+        assert_eq!(
+            story.input.as_ref().unwrap().body,
+            "Why clone? Document the cost."
+        );
         close(&mut story);
         click(&mut story, "Discard changes");
         assert!(story.input.is_none());

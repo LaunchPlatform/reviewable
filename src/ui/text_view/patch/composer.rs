@@ -302,7 +302,6 @@ impl Book {
             if let (Some(prior), Some(d)) = (retry, self.draft.as_mut()) {
                 d.mode = prior.mode;
                 d.body = prior.body;
-                d.question = prior.question;
                 d.editor = prior.editor;
                 d.source = prior.source;
                 d.delivery = crate::shell::Delivery::Ready;
@@ -563,12 +562,8 @@ impl PatchState {
         let Some(draft) = slot.as_mut() else { return };
         if let Some(status) = status {
             draft.delivery = status;
-        } else if draft.question.is_empty() {
-            *slot = None;
         } else {
-            draft.body.clear();
-            draft.mode = crate::shell::ComposerMode::Ask;
-            draft.delivery = crate::shell::Delivery::Ready;
+            *slot = None;
         }
     }
 
