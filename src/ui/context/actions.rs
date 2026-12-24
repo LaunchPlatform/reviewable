@@ -83,22 +83,22 @@ impl Actions {
                 {
                     return Err(INVALID);
                 }
-                evidence(
+                Ok(evidence(
                     selected
                         .split('\n')
                         .zip(1u64..)
                         .filter(|(_, n)| (start..=end).contains(n)),
-                )
+                ))
             }
             "search_code" => {
                 let query = field(args, "query")?;
-                evidence(
+                Ok(evidence(
                     selected
                         .split('\n')
                         .zip(1u64..)
                         .filter(|(l, _)| l.contains(query))
                         .take(20),
-                )
+                ))
             }
             "annotate" if self.current.is_none() => {
                 let notes = args["notes"].as_array().ok_or(INVALID)?;
@@ -136,7 +136,7 @@ fn field<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
         .filter(|s| !s.trim().is_empty())
         .ok_or(INVALID)
 }
-fn evidence<'a>(lines: impl Iterator<Item = (&'a str, u64)>) -> Result<Outcome> {
+fn evidence<'a>(lines: impl Iterator<Item = (&'a str, u64)>) -> Outcome {
     let mut text = String::new();
     for (line, n) in lines {
         let entry = format!("{n}: {line}\n");
@@ -152,7 +152,7 @@ fn evidence<'a>(lines: impl Iterator<Item = (&'a str, u64)>) -> Result<Outcome> 
     if text.is_empty() {
         text.push_str("No matches.");
     }
-    Ok(Outcome::Evidence(text))
+    Outcome::Evidence(text)
 }
 impl Host for Actions {
     fn definitions(&self) -> Vec<Value> {
