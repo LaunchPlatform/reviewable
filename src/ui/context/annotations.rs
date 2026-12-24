@@ -9,6 +9,44 @@ struct Call {
     note: String,
 }
 
+/// Some models return only the annotation object or repeat it after labeled prose.
+/// Extract display text only. Proposals still require a validated reviewable block.
+pub(super) fn annotation_answer(text: &str) -> Option<String> {
+    let text = text.trim();
+    let (labels, json) = if let Some(fenced) = text.strip_suffix("```") {
+        let (labels, block) = fenced.rsplit_once("```")?;
+        let (language, json) = block.split_once('\n')?;
+        if !language.trim().is_empty() && !language.trim().eq_ignore_ascii_case("json") {
+            return None;
+        }
+        (labels, json)
+    } else if text.starts_with('{') {
+        ("", text)
+    } else {
+        text.split_at(text.rfind("\n{")?)
+    };
+    // Serde also accepts a positional array for a struct. Keep array examples intact.
+    if !json.trim_start().starts_with('{') {
+        return None;
+    }
+    let Call { quote, note } = serde_json::from_str(json).ok()?;
+    if quote.trim().is_empty() || note.trim().is_empty() {
+        return None;
+    }
+    if !labels.is_empty() {
+        let rest = labels
+            .strip_prefix("quote:")?
+            .trim_start()
+            .strip_prefix(&quote)?
+            .trim_start()
+            .strip_prefix("note:")?;
+        if rest.trim() != note {
+            return None;
+        }
+    }
+    Some(format!("{quote}\n\n{note}"))
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub(super) struct Proposal {
     pub(super) lines: Range,
@@ -417,6 +455,28 @@ mod tests {
         assert!(parse(text, "new", &SCOPE, 0).is_none());
         assert!(replacement(&format!("{text}\nunfinished"), "old").is_none());
     }
+    #[test]
+    fn only_matching_json_echoes_are_unwrapped() {
+        let labels = "quote: 東京 note: Calls `x()`.";
+        let data = r#"{"note":"Calls `x()`.","quote":"東京"}"#;
+        for suffix in [data.to_owned(), format!("```JSON\r\n{data}\r\n```")] {
+            let text = format!("{labels}\r\n{suffix}");
+            assert_eq!(
+                super::annotation_answer(&text).as_deref(),
+                Some("東京\n\nCalls `x()`.")
+            );
+        }
+        for suffix in [
+            "```json\n[\"東京\",\"Calls `x()`.\"]\n```".to_owned(),
+            format!("```reviewable\n{data}\n```"),
+            format!("{data}\nMore details."),
+            format!("{data}\n{data}"),
+        ] {
+            assert!(super::annotation_answer(&suffix).is_none());
+            assert!(super::annotation_answer(&format!("{labels}\n{suffix}")).is_none());
+        }
+    }
+
     const SCOPE: Range = Range {
         base: true,
         start: 25,

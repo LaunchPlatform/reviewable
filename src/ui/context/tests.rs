@@ -1063,6 +1063,58 @@ fn a_question_mark_accepts_a_plain_explanation() {
 }
 
 #[test]
+fn annotation_json_leaves_one_readable_explanation() {
+    let repeated = r#"quote: The `name` parameter is an `&str`.
+note: The `make` closure returns a boxed `dyn StoryState`.
+
+```json
+{
+  "quote": "The `name` parameter is an `&str`.",
+  "note": "The `make` closure returns a boxed `dyn StoryState`."
+}
+```"#;
+    let fenced = repeated.split_once("\n\n").unwrap().1;
+    let bare = fenced
+        .strip_prefix("```json\n")
+        .unwrap()
+        .strip_suffix("\n```")
+        .unwrap();
+    for (answer, question) in [
+        (fenced, "Explain the selection"),
+        (bare, "Explain the selection"),
+        (fenced, "?"),
+        (bare, "?"),
+        (repeated, "?"),
+        (repeated, "Explain the selection"),
+    ] {
+        let (root, worker) = annotation_server(answer, question);
+        let (ctx, id) = ask_selection(root, worker, question);
+        super::with(&ctx, |s| {
+            let m = s.book.message(id).unwrap();
+            assert_eq!(m.status, Status::Complete);
+            assert_eq!(
+                m.answer,
+                "The `name` parameter is an `&str`.\n\nThe `make` closure returns a boxed `dyn StoryState`."
+            );
+            assert_eq!(m.rendered.as_ref().unwrap().0.len(), 2);
+            assert_eq!(m.proposals, []);
+        });
+    }
+}
+
+#[test]
+fn a_distinct_json_example_survives_the_explanation() {
+    let answer = "quote: take()\nnote: First call.\n\n```json\n{\"quote\":\"take()\",\"note\":\"Second call.\"}\n```";
+    let (root, worker) = annotation_server(answer, "?");
+    let (ctx, id) = ask_selection(root, worker, "?");
+    super::with(&ctx, |s| {
+        let m = s.book.message(id).unwrap();
+        assert_eq!(m.answer, answer);
+        assert_eq!(m.proposals, []);
+    });
+}
+
+#[test]
 fn a_question_mark_needs_an_explanation_not_a_bare_note() {
     let answer = r#"{"note":"The code text within the code block is consumed, so subsequent calls see shorter lists."}"#;
     let (root, worker) = annotation_server(answer, "?");

@@ -281,7 +281,7 @@ impl PreparedRequest {
 pub(super) struct Rendered {
     replacement: Option<String>,
     body: Arc<crate::shell::markdown::Markdown>,
-    summary_len: usize,
+    summary: String,
     proposals: Vec<super::annotations::Proposal>,
 }
 pub(super) enum Response {
@@ -544,9 +544,6 @@ impl State {
             system.into(),
             prompt,
             move |text, cancel| {
-                if explain && tool_output(text) {
-                    return Response::InvalidExplanation;
-                }
                 let (summary, proposals, replacement) = if explain {
                     (text, vec![], None)
                 } else if let Some(current) = current_note {
@@ -577,16 +574,21 @@ impl State {
                     let (summary, proposals) = parsed.unwrap_or((text, vec![]));
                     (summary, proposals, None)
                 };
+                let summary = super::annotations::annotation_answer(summary)
+                    .unwrap_or_else(|| summary.to_owned());
+                if explain && tool_output(&summary) {
+                    return Response::InvalidExplanation;
+                }
                 Response::Review(Rendered {
                     replacement,
                     body: render_answer(
-                        summary,
+                        &summary,
                         location.as_ref(),
                         side,
                         shared.as_deref(),
                         cancel,
                     ),
-                    summary_len: summary.len(),
+                    summary,
                     proposals,
                 })
             },
@@ -676,17 +678,16 @@ impl State {
                         self.console.record_reply(job.id, text);
                         self.fail_live(job.id, "The model returned structured data instead of an explanation. See Agent console for the reply. Try a more specific question.");
                     }
-                    Ok((mut text, rendered)) => {
+                    Ok((text, rendered)) => {
                         self.console.finish(job.id, Status::Complete, &text);
                         if let Response::Review(rendered) = rendered {
-                            text.truncate(rendered.summary_len);
                             if let Some(m) = self.book.message(job.id) {
                                 m.proposals = rendered.proposals;
                                 if let Some(revision) = &mut m.revision {
                                     revision.replacement = rendered.replacement;
                                 }
                             }
-                            self.complete(job.id, Some((text, rendered.body)));
+                            self.complete(job.id, Some((rendered.summary, rendered.body)));
                         }
                     }
                     Err(reason) => self.fail_live(job.id, reason),
