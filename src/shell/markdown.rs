@@ -157,6 +157,9 @@ fn fenced_answer(source: &str) -> Option<&str> {
     let (body, closing) = rest.rsplit_once('\n')?;
     let marker = opening.chars().next()?;
     let width = opening.chars().take_while(|&c| c == marker).count();
+    if closing.starts_with("    ") {
+        return None;
+    }
     let closing = closing.trim_start_matches(' ');
     if range.end != source.len() || closing.len() < width || !closing.chars().all(|c| c == marker) {
         return None;
@@ -165,11 +168,11 @@ fn fenced_answer(source: &str) -> Option<&str> {
         return Some(body);
     }
     // An unlabeled fence may contain code with # comments. Require a
-    // heading followed by another section or list before treating it as prose.
+    // heading followed by a list before treating it as prose.
     if info.is_empty() {
         let mut events = Parser::new(body);
         if matches!(events.next(), Some(Event::Start(Tag::Heading { .. })))
-            && events.any(|e| matches!(e, Event::Start(Tag::Heading { .. } | Tag::List(_))))
+            && events.any(|e| matches!(e, Event::Start(Tag::List(_))))
         {
             return Some(body);
         }
@@ -420,6 +423,16 @@ mod tests {
     }
 
     #[test]
+    fn agent_review_preserves_nested_code_in_a_longer_fence() {
+        let review = "### Example\n\n```rust\nlet x = 1;\n```";
+        let reply = format!("````markdown\n{review}\n   ````");
+        assert_eq!(
+            Markdown::agent_reply(&reply, &AtomicBool::new(false), |_| None),
+            Markdown::parse(review)
+        );
+    }
+
+    #[test]
     fn agent_review_keeps_code_examples_and_incomplete_fences() {
         for reply in [
             "```rust\n### Code Review\n```",
@@ -428,6 +441,8 @@ mod tests {
             "```markdown\n### Heading\n```\nMore text",
             "```markdown\n### Heading\n```\n```rust\nlet x = 1;\n```",
             "```markdown\n### Heading",
+            "```markdown\n### Heading\n    ```",
+            "```\n# Build\ncargo build\n# Test\ncargo test\n```",
         ] {
             assert_eq!(
                 Markdown::agent_reply(reply, &AtomicBool::new(false), |_| None),
