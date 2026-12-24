@@ -369,6 +369,7 @@ fn paint_span_visuals(
     if let Some(name) = env.occurrence {
         paint_occurrences(painter, ctx.galley, ctx.text_pos, span.text, name);
     }
+    paint_source_flash(ui, painter, ctx, span, env);
     paint_symbol_washes(ui, painter, ctx, span, spans, env);
     if !env.find_hits.is_empty() {
         paint_find_hits(
@@ -396,6 +397,49 @@ fn paint_span_visuals(
         },
         shade,
     );
+}
+
+fn paint_source_flash(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    ctx: &SpanContext<'_>,
+    span: &Span<'_>,
+    env: &PaintEnv<'_>,
+) {
+    let side = if ctx.split {
+        ctx.side
+    } else {
+        u8::from(span.kind != Some(LineKind::Removed))
+    };
+    if let Some(flash) = &env.code.source_flash
+        && let Some(line) = span.no
+        && let Some(cols) = flash.columns(line, side, ctx.galley.end().index.0)
+    {
+        if (!ctx.split || env.wrap.is_wrap()) && flash.start(side) == Some((line, cols.start)) {
+            let mut target = super::cursor::Row {
+                line,
+                rect: ctx.span_rect,
+                origin: ctx.text_pos,
+                galley: ctx.galley,
+            }
+            .block(cols.clone());
+            // Keep the start visible when the selection exceeds the viewport.
+            let width = (ui.clip_rect().width() - 24.).max(1.);
+            target.set_width(target.width().min(width));
+            if !ui.clip_rect().contains_rect(target) {
+                ui.scroll_to_rect(target.expand(8.), None);
+            }
+        }
+        paint_token_wash(
+            painter,
+            ctx.galley,
+            ctx.text_pos,
+            cols.start,
+            cols.end,
+            ui.visuals().selection.bg_fill,
+            None,
+        );
+    }
 }
 
 fn paint_symbol_washes(
@@ -811,8 +855,8 @@ pub(super) fn paint_row(
             span_rect.top() + 1.0
         };
         let text_left = span_rect.left() + env.metrics.gutter_w + span_extra;
-        let offset = if split && !env.wrap.is_wrap() && env.nav_split_focus == Some(side) {
-            super::cursor::split_offset(ui, env, span, &galley, span_rect.right() - text_left)
+        let offset = if split && !env.wrap.is_wrap() {
+            super::cursor::split_offset(ui, env, span, &galley, span_rect.right() - text_left, side)
         } else {
             0.
         };
