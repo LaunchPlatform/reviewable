@@ -81,7 +81,11 @@ pub(super) enum Measurement {
     Unknown,
     Dynamic,
     Fixed(Vec2),
-    Prepared(Vec2, f32),
+    Prepared {
+        extent: Vec2,
+        width: f32,
+        key: f32,
+    },
 }
 
 pub(super) fn show(
@@ -103,7 +107,7 @@ pub(super) fn show(
         // Loading or revoking an image can change its row even offscreen.
         *size = Measurement::Dynamic;
     }
-    if let Measurement::Fixed(extent) | Measurement::Prepared(extent, _) = size {
+    if let Measurement::Fixed(extent) | Measurement::Prepared { extent, .. } = size {
         let rect = Rect::from_min_size(ui.next_widget_position(), *extent);
         if !ui.is_rect_visible(rect) {
             // Like scope, advance by one auto ID so later widgets retain focus and selection.
@@ -181,13 +185,15 @@ impl Layout {
             return (size, None);
         };
         let width = ui.available_width();
-        if let Measurement::Prepared(extent, key) = *size
-            && extent.x.to_bits() == width.to_bits()
+        if let Measurement::Prepared {
+            width: saved, key, ..
+        } = *size
+            && saved.to_bits() == width.to_bits()
         {
             return (size, Some(key));
         }
-        let (height, key) = paragraph.reflow(width);
-        *size = Measurement::Prepared(egui::vec2(width, height), key);
+        let (extent, key) = paragraph.reflow(width);
+        *size = Measurement::Prepared { extent, width, key };
         (size, Some(key))
     }
 }
@@ -385,6 +391,21 @@ mod tests {
             "{:?}",
             out.platform_output.commands
         );
+    }
+
+    #[test]
+    fn overflowing_offscreen_row_keeps_the_following_wrap_width() {
+        let doc = Markdown::parse(&format!(
+            "i {}W\n\n{}",
+            "x".repeat(22),
+            format!("{}\n\n", "a".repeat(24)).repeat(20)
+        ));
+        let ctx = Context::default();
+        let mut layout = Layout::default();
+        paint(&ctx, &doc, &mut layout, 320., 0., 16.);
+        finish(&mut layout);
+        let expected = paint(&ctx, &doc, &mut Layout::default(), 190., 110., 16.);
+        assert_eq!(paint(&ctx, &doc, &mut layout, 190., 110., 16.), expected);
     }
 
     #[test]

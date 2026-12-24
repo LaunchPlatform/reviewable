@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[derive(Debug)]
 struct Bounds {
     left: f32,
-    right: f32,
+    advance: f32,
 }
 
 // One bit per possible break in each of three priority classes. A normal
@@ -66,7 +66,7 @@ impl Paragraph {
             prev = right;
             bounds.push(Bounds {
                 left: glyph.pos.x,
-                right,
+                advance: glyph.advance_width,
             });
             let next = glyphs.get(i + 1).map(|g| g.chr);
             if let Some(rank) = priority(glyph.chr, next) {
@@ -83,19 +83,29 @@ impl Paragraph {
         })
     }
 
-    /// Return height and the widest whole-point cache key preserving all
+    /// Return occupied size and the widest whole-point cache key preserving all
     /// break decisions. Increasing width cannot make a fitting glyph overflow.
     /// Stop before *any* previous overflow would fit, including the initial
     /// whole-paragraph check. This also works for unordered advances.
-    pub(super) fn reflow(&self, width: f32) -> (f32, f32) {
+    pub(super) fn reflow(&self, width: f32) -> (egui::Vec2, f32) {
         // GalleyCache rounds input widths. LayoutJob::effective_wrap_width
         // then tolerates another half point for rounded output.
         let limit = width.round() + 0.5;
+        // epaint clamps small overshoots, but lets a wide glyph expand
+        // the parent. This can change the wrap width of every later block.
+        let size = |occupied: f32, height: f32| {
+            let mut x = occupied.round_ui();
+            if occupied <= width.round() + 1. {
+                x = x.min(width.round());
+            }
+            egui::vec2(x, height.round_ui())
+        };
         let n = self.bounds.len();
         if self.intrinsic <= limit {
-            return (self.row_height.round_ui(), f32::INFINITY);
+            return (size(self.intrinsic, self.row_height), f32::INFINITY);
         }
 
+        let mut occupied = 0.0_f32;
         let mut threshold = self.intrinsic;
         let mut y = 0.;
         let mut origin = 0.0;
@@ -104,29 +114,36 @@ impl Paragraph {
         while probe < n {
             let rest = &self.bounds[probe..];
             let fit = if self.ordered {
-                rest.partition_point(|g| g.right - origin <= limit)
+                rest.partition_point(|g| g.left + g.advance - origin <= limit)
             } else {
                 // Negative spacing and combining marks can invalidate binary search.
                 rest.iter()
-                    .position(|g| g.right - origin > limit)
+                    .position(|g| g.left + g.advance - origin > limit)
                     .unwrap_or(rest.len())
             };
             let overflow = probe + fit;
             if overflow == n {
                 break;
             }
-            threshold = threshold.min(self.bounds[overflow].right - origin);
+            threshold =
+                threshold.min(self.bounds[overflow].left + self.bounds[overflow].advance - origin);
             start = self.choose(start, overflow);
+            // Match epaint's order of operations. Only the final row is
+            // measured before translating its glyphs to the row origin.
+            let end = &self.bounds[start - 1];
+            occupied = occupied.max(end.left - origin + end.advance);
             y = (y + self.row_height).round_to_pixels(self.scale);
             origin = self.bounds[start].left;
             // egui attempts at most one break per glyph. Characters after the
             // chosen break remain eligible, but overflow is never retested.
             probe = overflow + 1;
         }
+        let end = &self.bounds[n - 1];
+        occupied = occupied.max(end.left + end.advance - origin);
         // epaint rounds the next row origin to physical pixels but takes
         // the final extent from the bottom of the last row in GUI points.
         (
-            (y + self.row_height).round_ui(),
+            size(occupied, y + self.row_height),
             (threshold - 0.5).ceil() - 1.,
         )
     }
@@ -217,7 +234,7 @@ mod tests {
     // Losing a break near a mask boundary, or rounding each row in GUI points,
     // shifts all the following blocks when the user resizes a scrolled preview.
     #[test]
-    fn resized_height_matches_native_labels_across_font_scales() {
+    fn resized_extent_matches_native_labels_across_font_scales() {
         let mut fonts = Fonts::new(
             egui::epaint::TextOptions::default(),
             egui::FontDefinitions::default(),
@@ -247,7 +264,7 @@ mod tests {
                 for width in [0., 1., 13., 49.49, 49.5, 99., 431., 730., 2500.] {
                     job.wrap.max_width = width;
                     let expected = view.layout_job(job.clone());
-                    let (height, key) = paragraph.reflow(width);
+                    let (extent, key) = paragraph.reflow(width);
                     assert!(key >= width.round());
                     job.wrap.max_width = key;
                     let reused = view.layout_job(job.clone());
@@ -258,11 +275,7 @@ mod tests {
                             .map(|row| row.glyphs.len())
                             .eq(reused.rows.iter().map(|row| row.glyphs.len()))
                     );
-                    assert_eq!(
-                        height.to_bits(),
-                        expected.size().y.to_bits(),
-                        "{width} at {scale}x, {text}"
-                    );
+                    assert_eq!(extent, expected.size(), "{width} at {scale}x, {text}");
                 }
             }
         }

@@ -375,6 +375,9 @@ mod tests {
     #[test]
     fn resizing_preview_does_not_shape_every_offscreen_paragraph() {
         use std::fmt::Write as _;
+        fn count(fonts: &egui::epaint::FontsView<'_>) -> usize {
+            fonts.num_galleys_in_cache()
+        }
         let mut source = String::new();
         for i in 0..100 {
             writeln!(
@@ -409,9 +412,6 @@ mod tests {
             if preview.ready.is_some() {
                 attempts += 1;
                 width -= 3.;
-                fn count(fonts: &egui::epaint::FontsView<'_>) -> usize {
-                    fonts.num_galleys_in_cache()
-                }
                 let layouts = ctx.fonts(count);
                 if attempts > 2 && layouts < 40 {
                     break;
