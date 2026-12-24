@@ -265,24 +265,27 @@ pub(in crate::ui) struct Controls {
     pub indent_replies: bool,
 }
 
+const ANNOTATION_PADDING: i8 = 10;
+
+/// Put the accent in the gutter so the first content pixel aligns with source text.
+pub(in crate::ui) fn annotation_inset(gutter: f32) -> f32 {
+    (gutter - f32::from(ANNOTATION_PADDING)).max(0.)
+}
+
 /// Inline cards share their geometry regardless of provider or diff side.
 pub(in crate::ui) enum Annotation {
     Review,
     Agent,
-    #[cfg(feature = "storybook")]
     AgentOnDeletedLine,
 }
 
 impl Annotation {
-    pub(in crate::ui) fn frame(self, ui: &Ui) -> Frame {
-        let base = card(ui);
-        let color = match self {
-            Self::Review => return base,
+    fn color(self, ui: &Ui) -> Color32 {
+        match self {
+            Self::Review => accent(ui),
             Self::Agent => green(ui),
-            #[cfg(feature = "storybook")]
             Self::AgentOnDeletedLine => red(ui),
-        };
-        base.stroke(Stroke::new(1., color.gamma_multiply(0.5)))
+        }
     }
 
     pub(in crate::ui) fn show<R>(
@@ -290,13 +293,28 @@ impl Annotation {
         ui: &mut Ui,
         content: impl FnOnce(&mut Ui) -> R,
     ) -> egui::InnerResponse<R> {
-        self.frame(ui)
+        let color = self.color(ui);
+        let block = Frame::new()
+            .inner_margin(ANNOTATION_PADDING)
+            .fill(ui.visuals().faint_bg_color)
             .outer_margin(egui::Margin::symmetric(0, 2))
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
+                let width = match crate::ui::appearance::code_metrics(ui.ctx()).annotation_width {
+                    crate::settings::AnnotationWidth::Reading => ui
+                        .available_width()
+                        .min(800. - 2. * f32::from(ANNOTATION_PADDING)),
+                    crate::settings::AnnotationWidth::Full => ui.available_width(),
+                };
+                ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 8.;
                 content(ui)
-            })
+            });
+        let edge = block.response.rect.shrink2(egui::vec2(0., 2.));
+        ui.painter().line_segment(
+            [edge.left_top(), edge.left_bottom()],
+            Stroke::new(2., color),
+        );
+        block
     }
 }
 

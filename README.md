@@ -87,6 +87,8 @@ See the [provider research and implementation plan](docs/ask-ai.md) for proposed
 
 Submitting replaces the editor with the pending answer. If you also typed a review comment, reselect the same range on the same side to resume it. The minimap shows AI annotations in violet and review comments in amber.
 
+Inline AI notes and review comments align their text with the code and place a slim accent in the gutter. They wrap within 800 points on wide screens. To extend them to the right edge, turn on **Use the full width for inline annotations** under **Settings → Code**.
+
 Click an underlined model to return to its message. Click a source location in chat to find the code. Dismissing an annotation leaves the message in history. **Restore in code** becomes available when the matching source is open.
 
 Reviewable stores chat text, source locations and inline answers in `context-v1.json` in its local application data directory. This file is plain text. Avoid entering secrets. Only one running instance can save chat history at a time. A second instance keeps chats in memory until it exits.

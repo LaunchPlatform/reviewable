@@ -265,7 +265,7 @@ fn long_drafts_leave_room_for_submission() {
 }
 
 #[test]
-fn inline_annotations_share_full_width_and_content_edges() {
+fn inline_annotations_share_reading_width_and_content_edges() {
     use crate::ui::review::thread::Annotation;
     let ctx = egui::Context::default();
     for width in [380., 980.] {
@@ -274,18 +274,20 @@ fn inline_annotations_share_full_width_and_content_edges() {
             let bounds = ui.available_rect_before_wrap();
             let mut measure = |variant: Annotation| {
                 let block = variant.show(ui, |ui| ui.max_rect().x_range());
-                assert_eq!(block.response.rect.x_range(), bounds.x_range());
+                assert_eq!(block.response.rect.left(), bounds.left());
+                assert_eq!(block.response.rect.width(), width.min(800.));
                 block.inner
             };
             let content = measure(Annotation::Agent);
             assert_eq!(measure(Annotation::Review), content);
-            #[cfg(feature = "storybook")]
             assert_eq!(measure(Annotation::AgentOnDeletedLine), content);
             assert!(
-                (content.min - bounds.left() - (bounds.right() - content.max)).abs() < 1.,
+                (content.min - bounds.left() - (bounds.left() + width.min(800.) - content.max))
+                    .abs()
+                    < 1.,
                 "wide cards lose space to an extra left gutter"
             );
-            assert!(content.span() > width - 30.);
+            assert!(content.span() > width.min(800.) - 30.);
         })
         .drop_without_applying_deltas();
     }
@@ -389,6 +391,52 @@ fn asking_on_original_lines_replaces_the_editor_without_losing_review_text() {
 }
 
 #[test]
+fn wide_agent_annotations_wrap_markdown_by_default() {
+    use crate::ui::review;
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let state = review::ReviewUi {
+        threads: &mut review::Threads::default(),
+        mapped: None,
+        avatar: &|_| None,
+        comments: &[],
+        draft: &mut None,
+        edit_id: &mut None,
+        draft_scroll: &mut false,
+        draft_focus: &mut false,
+    };
+    let key = super::with(&ctx, |s| {
+        s.document = Some(document());
+        s.whole();
+        let key = s.focus.take().unwrap();
+        let id = s.book.submit(Some(key), question(0));
+        let answer =
+            "The parent module can use this constant without exposing it outside the module. "
+                .repeat(8);
+        let body = render(&answer, &AtomicBool::new(false));
+        s.complete(id, Some((answer, body)));
+        key
+    });
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        ui.set_width(1800.);
+        super::inline(ui, key, &state);
+    });
+    output.textures_delta.clear();
+    let paragraph = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with("The parent module") => Some(t),
+            _ => None,
+        })
+        .expect("rendered annotation");
+    assert!(
+        paragraph.galley.size().x < 800.,
+        "paragraph spans the monitor"
+    );
+}
+
+#[test]
 fn annotation_collapse_tracks_the_card_edge_across_reply_states() {
     use crate::ui::review;
     let ctx = egui::Context::default();
@@ -469,7 +517,7 @@ fn annotation_collapse_tracks_the_card_edge_across_reply_states() {
                 && toggle.y_range().contains(close.center().y),
             "misaligned actions at {width}: {reply:?} {toggle:?} {close:?}"
         );
-        let gap = width - toggle.right();
+        let gap = width.min(800.) - toggle.right();
         assert!(
             (10.0..26.).contains(&gap),
             "collapse gap at {width} was {gap}"

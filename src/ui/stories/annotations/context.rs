@@ -375,7 +375,9 @@ impl Preview {
                         }
                         if !self.inline.dismissed {
                             ui.add_space(4.);
-                            self.animated_annotation(ui);
+                            ui.scope_builder(super::at_code_start(ui), |ui| {
+                                self.animated_annotation(ui);
+                            });
                             ui.add_space(8.);
                         }
                     }

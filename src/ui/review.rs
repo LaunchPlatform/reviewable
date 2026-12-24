@@ -491,7 +491,8 @@ pub(super) fn paint_inline_block(
             .id_salt(("review", key))
             .max_rect(rect),
     );
-    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    // The two-point accent straddles the left edge of the frame.
+    child.set_clip_rect(rect.expand2(egui::vec2(1., 0.)).intersect(ui.clip_rect()));
     let mut animating = false;
     if super::context::is_note(key) {
         animating = super::context::inline(&mut child, key, state);
@@ -825,7 +826,7 @@ mod tests {
         );
         for transition in [&entering, &leaving] {
             assert!(0 < alpha(transition) && alpha(transition) < alpha(&hovered));
-            let fill = ctx.global_style().visuals.window_fill();
+            let fill = ctx.global_style().visuals.faint_bg_color;
             assert_eq!(painted_rect(transition, fill), painted_rect(&idle, fill));
         }
         settle_reply(&ctx, &mut state);
@@ -875,7 +876,7 @@ mod tests {
         assert!(state.threads.editors.contains_key(&0));
         let out = frame(&ctx, &mut state, vec![]);
         let visuals = &ctx.global_style().visuals;
-        let card = painted_rect(&out, visuals.window_fill());
+        let card = painted_rect(&out, visuals.faint_bg_color);
         let editor = painted_rect(&out, visuals.text_edit_bg_color());
         assert!(
             card.bottom() - editor.bottom() <= editor.left() - card.left(),
@@ -968,7 +969,7 @@ mod tests {
             );
         }
         let height = |out: &egui::FullOutput| {
-            painted_rect(out, ctx.global_style().visuals.window_fill()).height()
+            painted_rect(out, ctx.global_style().visuals.faint_bg_color).height()
         };
         hover(&ctx, &mut state, "File question");
         click(&ctx, &mut state, &icon("arrow-bend-up-left"));
@@ -1086,7 +1087,7 @@ mod tests {
         }
         hover(ctx, state, "@fangpenlin");
         let out = frame(ctx, state, vec![]);
-        let fill = ctx.global_style().visuals.window_fill();
+        let fill = ctx.global_style().visuals.faint_bg_color;
         assert_eq!(painted_rect(&idle, fill), painted_rect(&out, fill));
         let position = |label: &str| {
             out.shapes
@@ -1219,7 +1220,7 @@ mod tests {
         let blocks = inline_attachments("f", state.comments, None, state.threads);
         assert!(blocks[0].collapsed);
         let height = |out: &egui::FullOutput| {
-            painted_rect(out, ctx.global_style().visuals.window_fill()).height()
+            painted_rect(out, ctx.global_style().visuals.faint_bg_color).height()
         };
         let closing = height(&frame(ctx, state, vec![]));
         settle_reply(ctx, state);
@@ -1290,7 +1291,7 @@ mod tests {
             out.shapes
                 .iter()
                 .find_map(|s| match &s.shape {
-                    egui::Shape::Rect(r) if r.fill == ctx.global_style().visuals.window_fill() => {
+                    egui::Shape::Rect(r) if r.fill == ctx.global_style().visuals.faint_bg_color => {
                         Some((r.rect.left_top(), r.rect.right_top()))
                     }
                     _ => None,

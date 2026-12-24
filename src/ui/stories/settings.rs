@@ -76,6 +76,7 @@ pub(super) fn stories() -> Vec<Story> {
                 theme: ThemeChoice::Light,
                 code_size: 22.0,
                 deletion_lines: 6,
+                annotation_width: crate::settings::AnnotationWidth::Full,
                 hover_delay_ms: 0,
                 zen_hud: ZenHud::Hidden,
                 ..UserSettings::default()
@@ -150,6 +151,7 @@ fn apply(settings: &mut UserSettings, event: &SettingsEvent) {
         SettingsEvent::ToggleDiagnostics | SettingsEvent::OpenLogs | SettingsEvent::ClearLogs => {}
         SettingsEvent::Theme(theme) => settings.theme = *theme,
         SettingsEvent::InterfaceSize(size) => settings.interface_size = *size,
+        SettingsEvent::AnnotationWidth(width) => settings.annotation_width = *width,
         SettingsEvent::HoverDelay(ms) => settings.hover_delay_ms = *ms,
         SettingsEvent::DeletionLines(lines) => settings.deletion_lines = *lines,
         SettingsEvent::CodeSize(size) => settings.code_size = *size,

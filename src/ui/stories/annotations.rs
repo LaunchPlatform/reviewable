@@ -46,7 +46,10 @@ impl StoryState for Question {
 struct Suggestion;
 impl StoryState for Suggestion {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        crate::ui::context::annotations::example(ui);
+        crate::ui::context::annotations::example(ui, |ui| {
+            code_line(ui, 8, "let old = cache.take();", None);
+            at_code_start(ui)
+        });
     }
 }
 
@@ -471,7 +474,9 @@ impl StoryState for Example {
                     }
                     for &target in targets {
                         if target.line == line {
-                            ui.push_id(target, |ui| self.annotation(ui, target, start));
+                            ui.scope_builder(at_code_start(ui).id_salt(target), |ui| {
+                                self.annotation(ui, target, start);
+                            });
                         }
                     }
                 }
@@ -568,6 +573,14 @@ pub(super) const SOURCE: [(u8, &str); 8] = [
     (48, "}"),
 ];
 
+const CODE_START: f32 = 28.;
+
+fn at_code_start(ui: &Ui) -> egui::UiBuilder {
+    let mut rect = ui.available_rect_before_wrap();
+    rect.min.x += thread::annotation_inset(CODE_START);
+    egui::UiBuilder::new().max_rect(rect)
+}
+
 pub(super) fn code_line(
     ui: &mut Ui,
     number: u8,
@@ -581,7 +594,7 @@ pub(super) fn code_line(
         Color32::from_rgb(123, 56, 155)
     };
     let mut line = egui::text::LayoutJob::default();
-    line.wrap.max_width = ui.available_width() - 30.;
+    line.wrap.max_width = ui.available_width() - CODE_START - 2.;
     for word in code.split_inclusive(' ') {
         let color = match word.trim() {
             "return" | "fn" | "let" | "if" => keyword,
@@ -611,7 +624,7 @@ pub(super) fn code_line(
         FontId::monospace(12.0),
         highlight.unwrap_or(ui.visuals().text_color()),
     );
-    painter.galley(row.left_top() + vec2(28., 2.), galley, ink);
+    painter.galley(row.left_top() + vec2(CODE_START, 2.), galley, ink);
     row
 }
 
@@ -841,8 +854,88 @@ mod tests {
     }
 
     pub(super) fn click_after_hover(story: &mut impl super::StoryState, hover: &str, text: &str) {
+        click_in(&egui::Context::default(), story, hover, text);
+    }
+
+    #[test]
+    fn review_and_agent_text_aligns_with_unindented_code() {
+        use super::StoryState;
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
+        let mut story = Example::new(Format::Combined);
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(1400.);
+            story.ui(ui);
+        });
+        let code = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("fn load") => Some(t.pos.x),
+                _ => None,
+            })
+            .expect("first code column");
+        let accents: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::LineSegment { points, stroke }
+                    if (stroke.width - 2.).abs() < 0.1
+                        && (points[0].x - points[1].x).abs() < 0.1
+                        && points[0].distance(points[1]) > 40. =>
+                {
+                    Some(points[0].x)
+                }
+                _ => None,
+            })
+            .collect();
+        let bodies: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text().starts_with("Is this a deep copy")
+                        || t.galley.text().starts_with("Cloning gives") =>
+                {
+                    Some(t.pos.x)
+                }
+                _ => None,
+            })
+            .collect();
+        out.drop_without_applying_deltas();
+        assert_eq!(bodies, [code, code]);
+        assert_eq!(accents.len(), 2);
+        assert!(accents.iter().all(|x| *x < code && *x > 0.));
+    }
+
+    #[test]
+    fn pinned_agent_note_uses_the_reading_column() {
+        use super::StoryState;
+        let ctx = egui::Context::default();
+        let mut story = super::Suggestion;
+        click_in(&ctx, &mut story, "Show inline", "Show inline");
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(1400.);
+            story.ui(ui);
+        });
+        out.textures_delta.clear();
+        let start = |label: &str| {
+            out.shapes
+                .iter()
+                .rev()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with(label) => Some(t.pos.x),
+                    _ => None,
+                })
+                .expect("code, pinned note and revision control")
+        };
+        let code = start("let old");
+        assert_eq!(start("cache.take()"), code);
+        assert!(start("Revise this note") >= code);
+    }
+
+    fn click_in(ctx: &egui::Context, story: &mut impl super::StoryState, hover: &str, text: &str) {
+        crate::ui::kit::install_fonts(ctx);
         let mut pos = egui::Pos2::ZERO;
         for step in 0..7 {
             let events = match step {
@@ -1137,17 +1230,30 @@ mod tests {
     }
 
     #[test]
-    fn article_uses_the_active_theme_and_full_width() {
+    fn article_keeps_its_left_edge_across_width_modes() {
         use super::StoryState;
-        for visuals in [egui::Visuals::light(), egui::Visuals::dark()] {
+        use crate::settings::AnnotationWidth::{Full, Reading};
+        for (width, annotation_width, visuals, right) in [
+            (960., Reading, egui::Visuals::light(), 815.0..820.0),
+            (960., Full, egui::Visuals::dark(), 950.0..961.0),
+            (520., Reading, egui::Visuals::dark(), 510.0..521.0),
+        ] {
             let ctx = egui::Context::default();
             crate::ui::kit::install_fonts(&ctx);
             ctx.set_visuals(visuals.clone());
+            let settings = crate::settings::UserSettings {
+                annotation_width,
+                ..Default::default()
+            };
+            crate::ui::appearance::install_code_metrics(
+                &ctx,
+                crate::ui::appearance::CodeMetrics::from_settings(&settings, &[]),
+            );
             let mut example = Example::new(Format::Article);
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(960., 780.),
+                    egui::vec2(width, 780.),
                 )),
                 ..Default::default()
             };
@@ -1168,19 +1274,23 @@ mod tests {
                 .iter()
                 .rev()
                 .find_map(|s| match &s.shape {
-                    egui::Shape::Rect(r) if r.rect.contains(body) && r.fill.is_opaque() => Some(r),
+                    egui::Shape::Rect(r)
+                        if r.rect.contains(body) && r.fill == visuals.faint_bg_color =>
+                    {
+                        Some(r)
+                    }
                     _ => None,
                 })
-                .expect("opaque article background");
-            assert_eq!(
-                card.fill,
-                visuals.window_fill(),
-                "article must match the widget theme"
-            );
+                .expect("article background");
             assert!(
-                card.rect.left() < 10. && card.rect.right() > 950.,
+                right.contains(&card.rect.right()),
                 "unexpected article gutters: {:?}",
                 card.rect
+            );
+            let actual = body.x - card.rect.left();
+            assert!(
+                (8.0..16.0).contains(&actual),
+                "unexpected article inset {actual} at {width}"
             );
             out.drop_without_applying_deltas();
         }

@@ -579,13 +579,17 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
         }
     })
 }
-fn paint_highlight(ui: &Ui, highlight: Option<(u64, f64)>, key: u64) {
+fn paint_highlight(ui: &Ui, rect: egui::Rect, highlight: Option<(u64, f64)>, key: u64) {
     if let Some((target, until)) = highlight
         && target == key
         && ui.input(|i| i.time) < until
     {
-        ui.painter()
-            .rect_filled(ui.max_rect(), 5., thread::accent(ui));
+        ui.painter().rect_stroke(
+            rect,
+            0.,
+            egui::Stroke::new(2., thread::accent(ui)),
+            egui::StrokeKind::Inside,
+        );
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(100));
     }
@@ -614,59 +618,62 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
         let mut open = None;
         let mut submit = None;
         widgets::style(ui);
-        paint_highlight(ui, s.highlight, key);
+        let variant = if n.location.lines.as_ref().is_some_and(|range| range.base) {
+            thread::Annotation::AgentOnDeletedLine
+        } else {
+            thread::Annotation::Agent
+        };
         let mut reply_motion = false;
-        let animating = thread::Annotation::Agent
-            .show(ui, |ui| {
-                note_header(ui, n, state, &turns, &mut s.jump, &mut s.focus, &mut open);
+        let block = variant.show(ui, |ui| {
+            note_header(ui, n, state, &turns, &mut s.jump, &mut s.focus, &mut open);
 
-                thread::Collapsed(n.collapsed).show_body(ui, |ui| {
-                    s.dirty |= n.show_annotation(ui);
-                    for (idx, (i, m)) in turns.iter().enumerate() {
-                        ui.separator();
-                        if n.annotation.is_some() || idx > 0 || m.status == Status::Pending {
-                            ui.colored_label(thread::accent(ui), format!("You   {}", m.question));
-                        }
-                        if (n.annotation.is_some() || idx > 0)
-                            && ui
-                                .link(RichText::new(m.name_and_scope().0).underline())
-                                .clicked()
-                        {
-                            open = Some((*i, m.id));
-                        }
-                        ui.push_id(m.id, |ui| response(ui, m, &mut action, None));
+            thread::Collapsed(n.collapsed).show_body(ui, |ui| {
+                s.dirty |= n.show_annotation(ui);
+                for (idx, (i, m)) in turns.iter().enumerate() {
+                    ui.separator();
+                    if n.annotation.is_some() || idx > 0 || m.status == Status::Pending {
+                        ui.colored_label(thread::accent(ui), format!("You   {}", m.question));
                     }
-                    reply_motion = thread::Collapsed(!n.editing).show_body(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 16.;
-                        let focus = n.editing && !n.collapsed && s.focus == Some(key);
-                        if focus {
-                            s.focus = None;
-                        }
-                        n.revision_option(ui);
-                        let (send, escape, changed) = input(
-                            ui,
-                            &mut n.input,
-                            "Ask about this code…",
-                            focus.then_some(Focus::Resume),
-                        );
-                        s.dirty |= changed;
-                        if send {
-                            submit = Some(Input {
-                                draft: std::mem::take(&mut n.input.draft),
-                                model: n.input.model,
-                            });
-                        }
-                        if escape {
-                            n.revision_target = None;
-                        }
-                        if submit.is_some() || escape {
-                            n.editing = false;
-                            ui.ctx().request_repaint();
-                        }
-                    });
-                })
+                    if (n.annotation.is_some() || idx > 0)
+                        && ui
+                            .link(RichText::new(m.name_and_scope().0).underline())
+                            .clicked()
+                    {
+                        open = Some((*i, m.id));
+                    }
+                    ui.push_id(m.id, |ui| response(ui, m, &mut action, None));
+                }
+                reply_motion = thread::Collapsed(!n.editing).show_body(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 16.;
+                    let focus = n.editing && !n.collapsed && s.focus == Some(key);
+                    if focus {
+                        s.focus = None;
+                    }
+                    n.revision_option(ui);
+                    let (send, escape, changed) = input(
+                        ui,
+                        &mut n.input,
+                        "Ask about this code…",
+                        focus.then_some(Focus::Resume),
+                    );
+                    s.dirty |= changed;
+                    if send {
+                        submit = Some(Input {
+                            draft: std::mem::take(&mut n.input.draft),
+                            model: n.input.model,
+                        });
+                    }
+                    if escape {
+                        n.revision_target = None;
+                    }
+                    if submit.is_some() || escape {
+                        n.editing = false;
+                        ui.ctx().request_repaint();
+                    }
+                });
             })
-            .inner;
+        });
+        paint_highlight(ui, block.response.rect, s.highlight, key);
         if n.annotation.is_none() && turns.is_empty() && n.dismissed {
             n.dismissed = false;
             n.editing = false;
@@ -686,7 +693,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
         if let Some(input) = submit {
             s.send(ui.ctx(), Some(key), input);
         }
-        animating || reply_motion
+        block.inner || reply_motion
     })
 }
 

@@ -20,6 +20,7 @@ pub(in crate::ui) enum SettingsEvent {
     InterfaceSize(f32),
     CodeSize(f32),
     DeletionLines(u16),
+    AnnotationWidth(crate::settings::AnnotationWidth),
     HoverDelay(u16),
     InterfaceFont(String),
     CodeFont(String),
@@ -490,6 +491,18 @@ fn code_section(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<S
     ui.label(egui::RichText::new(CODE_SAMPLE).font(code_sample));
     deletion_height(ui, props.settings.deletion_lines, events);
     hover_delay(ui, props.settings.hover_delay_ms, events);
+    let mut full_width = props.settings.annotation_width == crate::settings::AnnotationWidth::Full;
+    if ui
+        .checkbox(&mut full_width, "Use the full width for inline annotations")
+        .on_hover_text("AI notes and review comments normally wrap at a comfortable reading width.")
+        .changed()
+    {
+        events.push(SettingsEvent::AnnotationWidth(if full_width {
+            crate::settings::AnnotationWidth::Full
+        } else {
+            crate::settings::AnnotationWidth::Reading
+        }));
+    }
 }
 
 fn hover_delay(ui: &mut egui::Ui, mut ms: u16, events: &mut Vec<SettingsEvent>) {
