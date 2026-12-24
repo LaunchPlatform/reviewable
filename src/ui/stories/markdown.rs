@@ -34,6 +34,7 @@ pub(super) fn stories() -> Vec<Story> {
                 Box::new(Fixture {
                     active: true,
                     changes: true,
+                    source: Preview::SAMPLE_AFTER,
                     ..Fixture::default()
                 })
             },

@@ -7,6 +7,7 @@ use crate::{
     ui::{appearance::Shade, text_view::edit_color},
 };
 use std::ops::Range;
+
 /// Only collapse matching prose. Changed links, list markers and formatting
 /// need both originals so no structural change disappears in the merge.
 pub(in crate::ui::pulls) fn revision(before: &Block, after: &Block) -> Option<Cell> {
@@ -92,7 +93,10 @@ pub(in crate::ui::pulls) fn revision(before: &Block, after: &Block) -> Option<Ce
 pub(in crate::ui::pulls) fn compare(before: &mut Block, after: &mut Block) {
     match (before, after) {
         (Block::Line(a), Block::Line(b)) if a.code_block == b.code_block => compare_cells(a, b),
-        (Block::Table(_, a), Block::Table(_, b)) => {
+        // Positional pairing would mark every row following an insertion.
+        (Block::Table(_, a), Block::Table(_, b))
+            if a.len() == b.len() && a.iter().zip(b.iter()).all(|(l, r)| l.len() == r.len()) =>
+        {
             for (old, new) in a.iter_mut().zip(b) {
                 for (left, right) in old.iter_mut().zip(new) {
                     compare_cells(left, right);
@@ -225,7 +229,10 @@ mod tests {
     fn revisions_preserve_structural_changes_as_separate_blocks() {
         for (a, b) in [
             ("**Old**", "New"),
-            ("[Old](a)", "[New](b)"),
+            (
+                "[Old](https://example.org/a)",
+                "[New](https://example.org/b)",
+            ),
             ("- [ ] One", "- [x] Two"),
             (
                 "~~~
@@ -237,6 +244,25 @@ new
             ),
         ] {
             assert!(revision(&Markdown::parse(a).0[0], &Markdown::parse(b).0[0]).is_none());
+        }
+    }
+
+    #[test]
+    fn inserting_table_rows_does_not_rewrite_unchanged_cells() {
+        let mut a = Markdown::parse("| Col |\n| --- |\n| A |\n| B |");
+        let mut b = Markdown::parse("| Col |\n| --- |\n| X |\n| A |\n| B |");
+        compare(&mut a.0[0], &mut b.0[0]);
+        for doc in [a, b] {
+            let Block::Table(_, rows) = &doc.0[0] else {
+                panic!("expected a table")
+            };
+            for cell in rows
+                .iter()
+                .flatten()
+                .filter(|c| matches!(c.spans[0].text.as_str(), "A" | "B"))
+            {
+                assert_eq!(edits_in(cell), Vec::<&str>::new());
+            }
         }
     }
 
