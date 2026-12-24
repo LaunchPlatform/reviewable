@@ -1,39 +1,9 @@
 //! Shared line annotation frame and conversation layout for PRs and Storybook.
-use crate::ui::kit;
-use egui::{Align, Color32, Frame, Layout, RichText, Stroke, Ui};
-
-pub(in crate::ui) fn accent(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(143, 195, 255)
-    } else {
-        Color32::from_rgb(22, 85, 164)
-    }
-}
-
-pub(in crate::ui) fn icon_label(
-    ui: &Ui,
-    name: &str,
-    label: &str,
-    color: Color32,
-) -> egui::WidgetText {
-    if let Some((glyph, font)) = kit::phosphor_icon(name) {
-        let mut job = kit::icon_label(ui, glyph, font, color, label);
-        for section in &mut job.sections {
-            section.format.color = color;
-        }
-        job.into()
-    } else {
-        RichText::new(label).color(color).into()
-    }
-}
-
-pub(in crate::ui) fn card(ui: &Ui) -> Frame {
-    Frame::new()
-        .fill(ui.visuals().window_fill())
-        .stroke(Stroke::new(1., accent(ui).gamma_multiply(0.55)))
-        .corner_radius(5)
-        .inner_margin(10)
-}
+pub(in crate::ui) use crate::ui::kit::annotation_inset;
+use crate::ui::kit::{
+    self, AnnotationKind, HoverActions, Readiness, accent, action_label, primary,
+};
+use egui::{Align, Color32, Frame, Layout, RichText, Ui};
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) enum ReplyRow {
@@ -204,41 +174,6 @@ impl ReplyButton {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(in crate::ui) struct HoverActions(f32);
-
-impl HoverActions {
-    pub(in crate::ui) fn for_rect(ui: &Ui, rect: egui::Rect) -> Self {
-        let id = ui.scope_id().with("annotation-actions");
-        Self(ui.ctx().animate_bool(id, ui.rect_contains_pointer(rect)))
-    }
-
-    pub(in crate::ui) fn for_card(ui: &Ui) -> Self {
-        Self::for_rect(ui, ui.response().rect)
-    }
-
-    // Preserve layout, tab order and the parent card's own opacity.
-    pub(in crate::ui) fn show<R>(self, ui: &mut Ui, button: impl FnOnce(&mut Ui) -> R) -> R {
-        if ui.memory(|m| m.has_focus(ui.next_auto_id())) {
-            return button(ui);
-        }
-        let previous = ui.opacity();
-        ui.multiply_opacity(self.0);
-        let result = button(ui);
-        ui.set_opacity(previous);
-        result
-    }
-
-    pub(in crate::ui) fn discard(self, ui: &mut Ui, tip: &str) -> bool {
-        self.show(ui, |ui| kit::icon_button(ui, "x", tip)).clicked()
-    }
-
-    pub(in crate::ui) fn dismiss(self, ui: &mut Ui) -> bool {
-        self.show(ui, |ui| kit::icon_button(ui, "x", "Dismiss annotation"))
-            .clicked()
-    }
-}
-
 pub(in crate::ui) struct ThreadResponse {
     pub toggle: bool,
     pub animating: bool,
@@ -265,61 +200,8 @@ pub(in crate::ui) struct Controls {
     pub indent_replies: bool,
 }
 
-const ANNOTATION_PADDING: i8 = 10;
-
-/// Put the accent in the gutter so the first content pixel aligns with source text.
-pub(in crate::ui) fn annotation_inset(gutter: f32) -> f32 {
-    (gutter - f32::from(ANNOTATION_PADDING)).max(0.)
-}
-
-/// Inline cards share their geometry regardless of provider or diff side.
-pub(in crate::ui) enum Annotation {
-    Review,
-    Agent,
-    AgentOnDeletedLine,
-}
-
-impl Annotation {
-    fn color(self, ui: &Ui) -> Color32 {
-        match self {
-            Self::Review => accent(ui),
-            Self::Agent => green(ui),
-            Self::AgentOnDeletedLine => red(ui),
-        }
-    }
-
-    pub(in crate::ui) fn show<R>(
-        self,
-        ui: &mut Ui,
-        content: impl FnOnce(&mut Ui) -> R,
-    ) -> egui::InnerResponse<R> {
-        let color = self.color(ui);
-        let block = Frame::new()
-            .inner_margin(ANNOTATION_PADDING)
-            .fill(ui.visuals().faint_bg_color)
-            .outer_margin(egui::Margin::symmetric(0, 2))
-            .show(ui, |ui| {
-                let width = match crate::ui::appearance::code_metrics(ui.ctx()).annotation_width {
-                    crate::settings::AnnotationWidth::Reading => ui
-                        .available_width()
-                        .min(800. - 2. * f32::from(ANNOTATION_PADDING)),
-                    crate::settings::AnnotationWidth::Full => ui.available_width(),
-                };
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing.y = 8.;
-                content(ui)
-            });
-        let edge = block.response.rect.shrink2(egui::vec2(0., 2.));
-        ui.painter().line_segment(
-            [edge.left_top(), edge.left_bottom()],
-            Stroke::new(2., color),
-        );
-        block
-    }
-}
-
 pub(in crate::ui) fn annotation<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
-    Annotation::Review.show(ui, content).inner
+    AnnotationKind::Review.show(ui, content).inner
 }
 
 /// Reserve the same right-aligned space even while the controls are hidden.
@@ -375,10 +257,7 @@ pub(in crate::ui) fn show(
         );
         let comment_actions = HoverActions::for_rect(ui, rect);
         // Thread controls share one hover area, including the open editor.
-        let actions = HoverActions(ui.ctx().animate_bool(
-            ui.scope_id().with("thread-actions"),
-            ui.rect_contains_pointer(ui.response().rect),
-        ));
+        let actions = HoverActions::for_card(ui);
         ui.horizontal_wrapped(|ui| {
             ui.set_row_height(24.);
             content(ui, Part::Header);
@@ -409,9 +288,9 @@ pub(in crate::ui) fn show(
     ThreadResponse { toggle, animating }
 }
 
-pub(in crate::ui) fn provider(ui: &mut Ui, icon: &str, name: &str, kind: &str) {
-    ui.label(icon_label(ui, icon, name, ui.visuals().strong_text_color()));
-    ui.label(kind);
+pub(in crate::ui) fn provider(ui: &mut Ui, kind: AnnotationKind, name: &str, byline: &str) {
+    kind.heading(ui, name);
+    ui.label(byline);
 }
 
 pub(in crate::ui) fn author(
@@ -449,20 +328,6 @@ pub(in crate::ui) fn avatar(ui: &mut Ui, handle: &str, texture: Option<egui::Tex
         response.on_hover_text(handle);
     }
 }
-#[derive(Clone, Copy)]
-pub(in crate::ui) enum Readiness {
-    Empty,
-    Ready,
-}
-
-pub(in crate::ui) fn primary(ui: &mut Ui, icon: &str, label: &str, ready: Readiness) -> bool {
-    let button = egui::Button::new(icon_label(ui, icon, label, ui.visuals().extreme_bg_color))
-        .min_size(egui::vec2(84., 26.))
-        .fill(accent(ui));
-    ui.add_enabled(matches!(ready, Readiness::Ready), button)
-        .clicked()
-}
-
 #[derive(Clone, Copy)]
 pub(in crate::ui) enum InputMode<'a> {
     #[cfg(feature = "storybook")]
@@ -545,16 +410,19 @@ pub(in crate::ui) fn actions(
             } else {
                 Color32::from_rgb(221, 237, 255)
             };
-            let direct = egui::Button::new(icon_label(
+            let direct = egui::Button::new(action_label(
                 ui,
                 "paper-plane-tilt",
                 single,
                 ui.visuals().strong_text_color(),
             ))
-            .min_size(egui::vec2(84., 26.))
-            .fill(fill);
+            .min_size(egui::vec2(84., 26.));
             if ui
-                .add_enabled(matches!(ready, Readiness::Ready), direct)
+                .add_enabled(
+                    matches!(ready, Readiness::Ready),
+                    kit::filled_button(direct, fill),
+                )
+                .accessible_name(single)
                 .clicked()
             {
                 return Some(super::Action::Direct);
@@ -605,7 +473,7 @@ impl Anchor {
 
     pub(in crate::ui) fn link(self, ui: &mut Ui, start: u32, end: u32) -> bool {
         let (label, hint) = self.label(ui, start, end);
-        ui.link(label).on_hover_text(hint).clicked()
+        HoverActions::link(ui, label).on_hover_text(hint).clicked()
     }
 }
 
@@ -666,7 +534,7 @@ fn pressing_a_hidden_dismiss_button_only_reveals_it() {
                 ..Default::default()
             },
             |ui| {
-                clicked = HoverActions::for_card(ui).dismiss(ui);
+                clicked = HoverActions::for_card(ui).discard(ui, "Dismiss annotation");
             },
         )
         .drop_without_applying_deltas();
@@ -684,4 +552,20 @@ fn pressing_a_hidden_dismiss_button_only_reveals_it() {
     assert!(!frame(vec![press(false)]));
     frame(vec![press(true)]);
     assert!(frame(vec![press(false)]));
+}
+
+#[test]
+fn hidden_anchor_keeps_its_tab_stop_without_accepting_a_first_tap() {
+    let ctx = egui::Context::default();
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        for visible in [false, true] {
+            ui.set_opacity(if visible { 1. } else { 0. });
+            let id = ui.next_auto_id();
+            Anchor::Review.link(ui, 2, 3);
+            let response = ui.read_response(id).unwrap();
+            assert!(response.sense.is_focusable());
+            assert_eq!(response.sense.senses_click(), visible);
+        }
+    })
+    .drop_without_applying_deltas();
 }

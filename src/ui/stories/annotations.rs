@@ -2,17 +2,16 @@
 
 use super::{Story, StoryState};
 use crate::ui::DiffMode;
-use crate::ui::kit;
+use crate::ui::kit::{
+    self, AnnotationKind, HoverActions, Readiness, accent, action_label, primary,
+};
 use egui::{Align2, Color32, FontId, RichText, Stroke, Ui, vec2};
 
 pub(super) mod context;
 mod diagrams;
 mod review;
 
-use crate::ui::review::thread::{
-    self, Anchor, Collapsed, HoverActions, InputMode, Readiness, accent, annotation, card,
-    composer, green, icon_label, primary, red,
-};
+use crate::ui::review::thread::{self, Anchor, Collapsed, InputMode, composer, green, red};
 
 use crate::ui::context::{MODELS, models::Registry};
 const GROUP: &str = "Code annotations";
@@ -39,6 +38,28 @@ impl StoryState for Question {
         }
         if !self.sent.is_empty() {
             ui.label(format!("Simulated request · {}", self.sent));
+        }
+    }
+}
+
+struct Identity;
+
+impl StoryState for Identity {
+    fn ui(&mut self, ui: &mut Ui) {
+        for (kind, text) in [
+            (
+                AnnotationKind::Ai,
+                "A cache hit returns the existing tree without parsing the file again.",
+            ),
+            (
+                AnnotationKind::Review,
+                "Can the caller reuse the tree after an edit?",
+            ),
+        ] {
+            kind.show(ui, |ui| {
+                kind.heading(ui, kind.label());
+                ui.label(text);
+            });
         }
     }
 }
@@ -95,6 +116,13 @@ fn inline_examples() -> Vec<Story> {
                     sent: String::new(),
                 })
             },
+        },
+        Story {
+            folder: "Components/Review",
+            tags: &["ai", "comments", "theme"],
+            group: GROUP,
+            name: "Annotation identity",
+            make: || Box::new(Identity),
         },
         Story {
             group: GROUP,
@@ -311,12 +339,12 @@ struct View {
 
 impl View {
     fn provider(ui: &mut Ui, source: Source) {
-        let (icon, name, kind) = match source {
-            Source::Agent => ("sparkle", "Agent", "Annotation by"),
-            Source::GitHub => ("github-logo", "GitHub", "Review by"),
-            Source::GitLab => ("gitlab-logo", "GitLab", "Review by"),
+        let (kind, name, byline) = match source {
+            Source::Agent => (AnnotationKind::Ai, "Agent", "Annotation by"),
+            Source::GitHub => (AnnotationKind::Review, "GitHub", "Review by"),
+            Source::GitLab => (AnnotationKind::Review, "GitLab", "Review by"),
         };
-        crate::ui::review::thread::provider(ui, icon, name, kind);
+        thread::provider(ui, kind, name, byline);
     }
 
     fn line_label(&mut self, ui: &mut Ui, target: Target, start: u8) {
@@ -517,19 +545,18 @@ impl Example {
         ui.horizontal_wrapped(|ui| {
             ui.monospace("src/cache.rs");
             ui.separator();
-            if ui
-                .selectable_value(
-                    &mut self.view.split,
-                    false,
-                    DiffMode::Unified.button_label(ui),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
-                self.view.highlighted = None;
+            for mode in [DiffMode::Unified, DiffMode::Split] {
+                let split = mode == DiffMode::Split;
+                let label = mode.button_label(ui);
+                if crate::ui::kit::choice::toggle(ui, (self.view.split == split).into(), label)
+                    .clicked()
+                {
+                    self.view.split = split;
+                    if !split {
+                        self.view.highlighted = None;
+                    }
+                }
             }
-            ui.selectable_value(&mut self.view.split, true, DiffMode::Split.button_label(ui))
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
             ui.label("Local preview");
             if matches!(self.format, Format::Combined)
                 && self.input.is_none()
@@ -653,7 +680,7 @@ pub(super) fn code_line(
 impl Example {
     fn annotation(&mut self, ui: &mut Ui, target: Target, start: u8) {
         if let Some(draft) = &mut self.input {
-            let action = annotation(ui, |ui| {
+            let action = crate::ui::review::draft_kind(draft.mode).show(ui, |ui| {
                 crate::ui::review::composer(
                     ui,
                     draft,
@@ -663,7 +690,7 @@ impl Example {
                     crate::ui::review::Posting::ReviewOrDirect,
                 )
             });
-            if action.is_some() {
+            if action.inner.is_some() {
                 self.input = None;
             }
         }
@@ -671,13 +698,9 @@ impl Example {
         if conversation.dismissed {
             return;
         }
-        let variant = match target.side {
-            Side::Added => thread::Annotation::Agent,
-            Side::Deleted => thread::Annotation::AgentOnDeletedLine,
-        };
         let previous = conversation.mode;
         let mut reply = None;
-        let block = variant.show(ui, |ui| {
+        let block = AnnotationKind::Ai.show(ui, |ui| {
             reply = conversation.header(ui, &mut self.view, target, start, |ui| {
                 ui.label(MODELS[0]).on_hover_text("Explanation model");
             });
@@ -711,7 +734,7 @@ impl Example {
                 ui.painter().rect_stroke(
                     block.response.rect,
                     5,
-                    Stroke::new(2., accent(ui)),
+                    Stroke::new(2., AnnotationKind::Ai.color(ui)),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -1249,6 +1272,62 @@ mod tests {
         assert_eq!(example.turns[1].model, MODELS[2]);
         assert_eq!(example.turns[0].question, "What if the file changes?");
         assert!(example.draft.is_empty(), "sending should clear the field");
+    }
+
+    #[test]
+    fn annotation_identity_follows_the_author_across_diff_sides() {
+        use super::{DELETED, StoryState};
+
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let ctx = egui::Context::default();
+            crate::ui::kit::install_fonts(&ctx);
+            ctx.set_theme(theme);
+            let markers = |format, name: &str| {
+                let mut story = Example::new(format);
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| story.ui(ui));
+                out.textures_delta.clear();
+                out.shapes
+                    .iter()
+                    .filter_map(|shape| {
+                        let egui::Shape::Text(text) = &shape.shape else {
+                            return None;
+                        };
+                        let label = text.galley.text();
+                        if !label.ends_with(name) {
+                            return None;
+                        }
+                        let border = out
+                            .shapes
+                            .iter()
+                            .rev()
+                            .find_map(|s| match &s.shape {
+                                egui::Shape::LineSegment { points, stroke }
+                                    if points[0].y <= text.pos.y
+                                        && points[1].y >= text.pos.y
+                                        && (points[0].x - points[1].x).abs() < 0.1 =>
+                                {
+                                    Some(stroke.color)
+                                }
+                                _ => None,
+                            })
+                            .expect("annotation card");
+                        Some((
+                            label.chars().next().unwrap(),
+                            text.galley.job.sections[0].format.color,
+                            border,
+                        ))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let ai = markers(Format::Diff(&[DELETED, REVIEW]), "Agent");
+            let review = markers(Format::Combined, "GitHub");
+            assert_eq!(ai.len(), 2);
+            assert_eq!(review.len(), 1);
+            assert_eq!(ai[0], ai[1], "the deleted side must keep its AI identity");
+            assert_ne!(ai[0].0, review[0].0, "distinguish authors without color");
+            assert_ne!(ai[0].1, review[0].1, "distinct header colors");
+            assert_ne!(ai[0].2, review[0].2, "distinct gutter accents");
+        }
     }
 
     #[test]

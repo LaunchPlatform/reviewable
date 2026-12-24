@@ -192,7 +192,7 @@ impl LaidOutHunk {
 /// Builds a [`MinimapData`] off the UI thread, checking `cancel` cooperatively.
 ///
 /// Returns `None` if cancelled before completion.
-#[cfg(any(test, feature = "storybook"))]
+#[cfg(test)]
 pub(in crate::ui) fn build_minimap(
     revision: u64,
     input: &MinimapInput,

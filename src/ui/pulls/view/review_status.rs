@@ -1,5 +1,5 @@
 //! Submitted reviews are separate from the viewer's pending inline comments.
-use super::{Color32, Details, State, Ui, card, icon_label, profile, sidebar, status_badge};
+use super::{Color32, Details, State, Ui, card, kit, profile, sidebar, status_badge};
 
 const MAX_DOTS: usize = 3;
 
@@ -12,7 +12,11 @@ fn decision(ui: &Ui, state: &str) -> (&'static str, &'static str, Color32) {
             "Changes requested",
             ui.visuals().warn_fg_color,
         ),
-        "COMMENTED" => ("chat-circle", "Commented", ui.visuals().hyperlink_color),
+        "COMMENTED" => (
+            kit::AnnotationKind::Review.icon(),
+            "Commented",
+            kit::AnnotationKind::Review.color(ui),
+        ),
         "DISMISSED" => ("minus-circle", "Dismissed", muted),
         _ => ("clock", "Review status unavailable", muted),
     }
@@ -96,11 +100,7 @@ pub(super) fn details(ui: &mut Ui, s: &State, d: &Details) {
             ui.horizontal_wrapped(|ui| {
                 profile(ui, s, login);
                 let (icon, text, color) = decision(ui, state);
-                let mut label = icon_label(ui, icon, text);
-                for section in &mut label.sections {
-                    section.format.color = color;
-                }
-                ui.label(label);
+                ui.label(kit::action_label(ui, icon, text, color));
             });
         }
         if d.review_total > d.reviews.len() {

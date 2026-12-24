@@ -76,12 +76,16 @@ fn panel(ui: &mut Ui, preset: &Preset, setup: &Setup) -> Option<Action> {
                 )
                 .show_ui(ui, |ui| {
                     for model in &account.models {
-                        if ui
-                            .selectable_label(
-                                setup.selected.as_ref().is_some_and(|c| &c.model == model),
-                                model,
-                            )
-                            .clicked()
+                        if crate::ui::kit::choice::toggle(
+                            ui,
+                            setup
+                                .selected
+                                .as_ref()
+                                .is_some_and(|c| &c.model == model)
+                                .into(),
+                            model,
+                        )
+                        .clicked()
                         {
                             action = Some(Action::Select(model.clone()));
                         }
@@ -93,7 +97,7 @@ fn panel(ui: &mut Ui, preset: &Preset, setup: &Setup) -> Option<Action> {
             if ui
                 .add_enabled(
                     cfg!(unix) && setup.checking.is_none(),
-                    egui::Button::new("Check installation"),
+                    crate::ui::kit::button("Check installation"),
                 )
                 .clicked()
             {

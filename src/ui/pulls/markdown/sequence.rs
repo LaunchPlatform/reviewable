@@ -8,7 +8,7 @@ use crate::shell::markdown::{
     LABEL_SIZE,
     sequence::layout::{Panel, Primitive, Scene, Text},
 };
-use crate::ui::{kit, review::thread::accent};
+use crate::ui::kit::{self, accent};
 use egui::{Align, Color32, FontId, Painter, Rect, Response, Sense, Stroke, StrokeKind, Ui, vec2};
 
 pub(super) fn draw(ui: &mut Ui, scene: &Scene) -> Response {

@@ -59,12 +59,14 @@ fn button(ui: &mut egui::Ui, symbol: &str, label: &str, style: ActionStyle) -> e
         ));
     }
     if matches!(style, ActionStyle::Primary) {
-        button = button
-            .min_size(egui::vec2(0., 38.))
-            .corner_radius(6.)
-            .fill(egui::Color32::from_rgb(91, 73, 190));
+        button = button.min_size(egui::vec2(0., 38.)).corner_radius(6.);
+        ui.add(super::kit::filled_button(
+            button.wrap(),
+            egui::Color32::from_rgb(91, 73, 190),
+        ))
+    } else {
+        ui.add(super::kit::animated(button.wrap()))
     }
-    ui.add(button.wrap())
 }
 
 fn identity(ui: &mut egui::Ui, state: &View, login: &str, url: Option<&String>, kind: Identity) {

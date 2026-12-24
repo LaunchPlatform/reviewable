@@ -17,6 +17,7 @@ use super::model::row_for_y;
 use super::model::viewport_band;
 use super::track::Track;
 use crate::ui::appearance::Shade;
+use crate::ui::kit::AnnotationKind;
 
 /// Width of one bar in single-bar mode (unified diff / read-only file).
 const SINGLE_BAR_WIDTH: f32 = 52.0;
@@ -33,11 +34,7 @@ const HUNK_STRIPE_GAP: f32 = 2.0;
 /// Minimum width reserved for the code viewport before hiding the mini-map.
 pub(in crate::ui) const MIN_CODE_WIDTH: f32 = 160.0;
 
-/// Colors for comment markers, hunk stripes and hover/active overlays.
-const COLOR_COMMENT: egui::Color32 = egui::Color32::from_rgb(255, 193, 66);
-const COLOR_COMMENT_HOVER: egui::Color32 = egui::Color32::from_rgb(255, 222, 143);
-const COLOR_AGENT: egui::Color32 = egui::Color32::from_rgb(174, 137, 255);
-const COLOR_AGENT_HOVER: egui::Color32 = egui::Color32::from_rgb(212, 191, 255);
+/// Hunk stripes and hover overlays.
 const COLOR_ADD: egui::Color32 = egui::Color32::from_rgb(56, 186, 98);
 const COLOR_ADD_HOVER: egui::Color32 = egui::Color32::from_rgb(92, 226, 134);
 const COLOR_DELETE: egui::Color32 = egui::Color32::from_rgb(224, 78, 86);
@@ -45,11 +42,7 @@ const COLOR_DELETE_HOVER: egui::Color32 = egui::Color32::from_rgb(252, 118, 124)
 const COLOR_CONTEXT_HUNK: egui::Color32 = egui::Color32::from_rgb(104, 134, 186);
 const COLOR_CONTEXT_HUNK_HOVER: egui::Color32 = egui::Color32::from_rgb(144, 178, 232);
 #[cfg(feature = "storybook")]
-pub(in crate::ui) const SWATCHES: [(&str, egui::Color32); 10] = [
-    ("Review comment", COLOR_COMMENT),
-    ("Review hover", COLOR_COMMENT_HOVER),
-    ("AI annotation", COLOR_AGENT),
-    ("AI hover", COLOR_AGENT_HOVER),
+pub(in crate::ui) const SWATCHES: [(&str, egui::Color32); 6] = [
     ("Addition", COLOR_ADD),
     ("Addition hover", COLOR_ADD_HOVER),
     ("Deletion", COLOR_DELETE),
@@ -363,6 +356,7 @@ fn paint_minimap_content(
 
     if let Some(anchor) = paint_comments(
         painter,
+        shade,
         track,
         props.reveal,
         data.bars.len(),
@@ -402,6 +396,7 @@ fn paint_minimap_content(
 
 fn paint_comments<'a>(
     painter: &egui::Painter,
+    shade: Shade,
     track: Track<'a>,
     reveal: f32,
     bar_count: usize,
@@ -432,29 +427,42 @@ fn paint_comments<'a>(
         }
         let inset = (rect.height() * 0.15).min(1.);
         let card = rect.shrink(inset.min(rect.width() * 0.2));
-        let agent = crate::ui::context::is_note(anchor.key);
-        let color = match (agent, hovered) {
-            (true, false) => COLOR_AGENT,
-            (true, true) => COLOR_AGENT_HOVER,
-            (false, false) => COLOR_COMMENT,
-            (false, true) => COLOR_COMMENT_HOVER,
+        let kind = if crate::ui::context::is_note(anchor.key) {
+            AnnotationKind::Ai
+        } else {
+            AnnotationKind::Review
+        };
+        let color = kind.ink(shade);
+        let ground = rail_ground(shade);
+        let color = if hovered {
+            color.lerp_to_gamma(ground, 0.18)
+        } else {
+            color
         };
         painter.rect_filled(card, 2., color);
+        // These slots can be just six points tall. Use simple ink marks instead
+        // of rasterizing a tiny glyph for every annotation in a long document.
         if card.height() >= 5. && card.width() >= 14. {
-            let ink = egui::Stroke::new(
-                1.,
-                if agent {
-                    egui::Color32::from_rgb(49, 22, 99)
-                } else {
-                    egui::Color32::from_rgb(99, 59, 10)
-                },
-            );
-            for (dy, width) in [(-1.5, 0.8), (1.5, 0.55)] {
-                painter.hline(
-                    card.left() + 3. ..=card.left() + card.width() * width,
-                    card.center().y + dy,
-                    ink,
-                );
+            let ink = egui::Stroke::new(1., ground);
+            let center = card.center();
+            let left = card.left() + 3.;
+            match kind {
+                AnnotationKind::Ai => {
+                    let star = egui::pos2(left + 2., center.y);
+                    for axis in [egui::Vec2::X, egui::Vec2::Y] {
+                        painter.line_segment([star - 2. * axis, star + 2. * axis], ink);
+                    }
+                    painter.hline(left + 6. ..=card.right() - 3., center.y, ink);
+                }
+                AnnotationKind::Review => {
+                    for (dy, width) in [(-1.5, 0.8), (1.5, 0.55)] {
+                        painter.hline(
+                            left..=card.left() + card.width() * width,
+                            center.y + dy,
+                            ink,
+                        );
+                    }
+                }
             }
         }
     }
@@ -1493,7 +1501,8 @@ mod tests {
             .iter()
             .filter_map(|shape| match &shape.shape {
                 egui::Shape::Rect(rect)
-                    if rect.fill == super::COLOR_COMMENT || rect.fill == super::COLOR_AGENT =>
+                    if rect.fill == super::AnnotationKind::Review.ink(super::Shade::Dark)
+                        || rect.fill == super::AnnotationKind::Ai.ink(super::Shade::Dark) =>
                 {
                     Some((rect.fill, rect.rect.center()))
                 }

@@ -1,6 +1,7 @@
 //! Render worker-parsed Markdown. Overview and file previews share the image pipeline.
 mod flowchart;
 mod layout;
+use crate::ui::kit;
 pub(super) use layout::Layout;
 pub(super) mod menu;
 mod selection;
@@ -165,7 +166,7 @@ fn diagram(ui: &mut Ui, chart: &Diagram) {
             .inner;
         response.context_menu(|ui| {
             selection::copy_item(ui, &response);
-            if ui.button("Copy Mermaid source").clicked() {
+            if ui.add(kit::button("Copy Mermaid source")).clicked() {
                 ui.ctx().copy_text(chart.source.clone());
                 ui.close();
             }
@@ -406,7 +407,7 @@ fn show_content(
                     textures.visible(src, ui.ctx());
                 }
                 response.container_context_menu(|ui| {
-                    if ui.button("Copy image").clicked() {
+                    if ui.add(kit::button("Copy image")).clicked() {
                         textures.copy(src, ui.ctx());
                         ui.close();
                     }
@@ -432,7 +433,7 @@ fn show_content(
 }
 
 fn copy_link(ui: &mut Ui, link: &str) {
-    if ui.button("Copy link address").clicked() {
+    if ui.add(kit::button("Copy link address")).clicked() {
         ui.ctx().copy_text(link.to_owned());
         ui.close();
     }

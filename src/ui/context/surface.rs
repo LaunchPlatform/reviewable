@@ -3,6 +3,7 @@ use super::{
 };
 use crate::shell::{LineOrigin, ReviewDraft};
 use crate::ui::{
+    kit::{self, AnnotationKind},
     review::{self, thread},
     viewer::LineAttachment,
 };
@@ -38,7 +39,7 @@ impl Message {
     }
 }
 
-pub(in crate::ui) fn actions(ui: &mut Ui, selected: &mut usize, ready: thread::Readiness) -> bool {
+pub(in crate::ui) fn actions(ui: &mut Ui, selected: &mut usize, ready: kit::Readiness) -> bool {
     let models = ui
         .ctx()
         .data(|d| {
@@ -51,7 +52,7 @@ pub(in crate::ui) fn actions(ui: &mut Ui, selected: &mut usize, ready: thread::R
 pub(in crate::ui) fn model_actions(
     ui: &mut Ui,
     selected: &mut usize,
-    ready: thread::Readiness,
+    ready: kit::Readiness,
     models: &super::models::Registry,
 ) -> bool {
     if ui.available_width() < 238. {
@@ -73,10 +74,10 @@ pub(in crate::ui) fn model_actions(
 fn send_actions(
     ui: &mut Ui,
     target: Option<&super::models::Target>,
-    ready: thread::Readiness,
+    ready: kit::Readiness,
 ) -> bool {
     let label = if target.is_some() { "Send" } else { "Submit" };
-    thread::primary(ui, "paper-plane-tilt", label, ready)
+    kit::primary(ui, "paper-plane-tilt", label, ready)
 }
 
 pub(super) fn model_picker(ui: &mut Ui, selected: &mut usize, models: &super::models::Registry) {
@@ -93,7 +94,7 @@ pub(super) fn model_picker(ui: &mut Ui, selected: &mut usize, models: &super::mo
                 ui.selectable_value(selected, m.id, models.picker_label(m))
                     .on_hover_text(m.description());
             }
-            let manage = ui.button("Manage AI models…");
+            let manage = ui.add(kit::button("Manage AI models…"));
             if manage.clicked() || manage.middle_clicked() {
                 let target = if manage.middle_clicked() {
                     crate::ui::command_panel::TabPlacement::NewTab
@@ -218,10 +219,10 @@ fn response(
                     "Resend the question and matching code to the original model.",
                 )
             };
-            if ui.button(label).on_hover_text(hint).clicked() {
+            if ui.add(kit::button(label)).on_hover_text(hint).clicked() {
                 *action = Some(TurnAction::Retry(m.id));
             }
-            if ui.button("Copy question").clicked() {
+            if ui.add(kit::button("Copy question")).clicked() {
                 ui.ctx().copy_text(m.question.clone());
             }
         });
@@ -371,24 +372,19 @@ impl State {
                                 if widgets::bubble(ui, &m.question, Some(&label)) {
                                     action = Some(TurnAction::Source(key, m.excerpt));
                                 }
-                                thread::card(ui)
+                                AnnotationKind::Ai
+                                    .frame(ui)
                                     .inner_margin(12)
-                                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.spacing_mut().item_spacing.y = 8.;
                                         ui.horizontal_wrapped(|ui| {
-                                            ui.label(thread::icon_label(
-                                                ui,
-                                                "sparkle",
-                                                "Agent annotated",
-                                                ui.visuals().strong_text_color(),
-                                            ));
+                                            AnnotationKind::Ai.heading(ui, "Agent annotated");
                                             if ui
                                                 .link(
                                                     RichText::new(note.location.label())
                                                         .underline()
-                                                        .color(thread::green(ui)),
+                                                        .color(AnnotationKind::Ai.color(ui)),
                                                 )
                                                 .clicked()
                                             {
@@ -542,9 +538,9 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
             ui,
             &mut selected,
             if ready {
-                thread::Readiness::Ready
+                kit::Readiness::Ready
             } else {
-                thread::Readiness::Empty
+                kit::Readiness::Empty
             },
         );
         ui.data_mut(|d| d.insert_temp(id, selected));
@@ -587,7 +583,7 @@ fn paint_highlight(ui: &Ui, rect: egui::Rect, highlight: Option<(u64, f64)>, key
         ui.painter().rect_stroke(
             rect,
             0.,
-            egui::Stroke::new(2., thread::accent(ui)),
+            egui::Stroke::new(2., AnnotationKind::Ai.color(ui)),
             egui::StrokeKind::Inside,
         );
         ui.ctx()
@@ -618,13 +614,8 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
         let mut open = None;
         let mut submit = None;
         widgets::style(ui);
-        let variant = if n.location.lines.as_ref().is_some_and(|range| range.base) {
-            thread::Annotation::AgentOnDeletedLine
-        } else {
-            thread::Annotation::Agent
-        };
         let mut reply_motion = false;
-        let block = variant.show(ui, |ui| {
+        let block = AnnotationKind::Ai.show(ui, |ui| {
             note_header(ui, n, state, &turns, &mut s.jump, &mut s.focus, &mut open);
 
             thread::Collapsed(n.collapsed).show_body(ui, |ui| {
@@ -632,7 +623,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                 for (idx, (i, m)) in turns.iter().enumerate() {
                     ui.separator();
                     if n.annotation.is_some() || idx > 0 || m.status == Status::Pending {
-                        ui.colored_label(thread::accent(ui), format!("You   {}", m.question));
+                        ui.colored_label(kit::accent(ui), format!("You   {}", m.question));
                     }
                     if (n.annotation.is_some() || idx > 0)
                         && ui
@@ -723,13 +714,13 @@ fn note_header(
     focus: &mut Option<u64>,
     open: &mut Option<(usize, u64)>,
 ) {
-    let actions = thread::HoverActions::for_card(ui);
+    let actions = kit::HoverActions::for_card(ui);
     ui.horizontal_wrapped(|ui| {
         ui.set_row_height(24.);
         if n.annotation.is_some() {
-            ui.strong("Agent note");
+            AnnotationKind::Ai.heading(ui, "Agent note");
         } else if let Some((i, m)) = turns.first() {
-            thread::provider(ui, "sparkle", "Agent", "Annotation by");
+            thread::provider(ui, AnnotationKind::Ai, "Agent", "Annotation by");
             if ui
                 .link(
                     RichText::new(m.name_and_scope().0)
@@ -741,12 +732,7 @@ fn note_header(
                 *open = Some((*i, m.id));
             }
         } else {
-            ui.label(thread::icon_label(
-                ui,
-                "sparkle",
-                "Ask AI",
-                thread::accent(ui),
-            ));
+            AnnotationKind::Ai.heading(ui, "Ask AI");
         }
         thread::header_tools(ui, |ui| {
             let label = if n.editing && n.annotation.is_none() && turns.is_empty() {

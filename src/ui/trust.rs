@@ -78,10 +78,10 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, package: SwiftPackage) -> TrustBann
                     ui.label(egui::RichText::new(BANNER_TITLE).strong());
                     ui.label(banner_body(package));
                 });
-                if ui.button(TRUST_PROJECT).clicked() {
+                if ui.add(crate::ui::kit::button(TRUST_PROJECT)).clicked() {
                     event = TrustBannerEvent::Trust;
                 }
-                if ui.button(SYNTAX_ONLY).clicked() {
+                if ui.add(crate::ui::kit::button(SYNTAX_ONLY)).clicked() {
                     event = TrustBannerEvent::Syntax;
                 }
             });

@@ -161,22 +161,13 @@ fn show_use(
         })
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     if ui.is_rect_visible(rect) {
-        let visuals = ui.style().interact_selectable(&response, false);
-        if response.hovered() || response.has_focus() {
-            ui.painter().rect(
-                rect.expand(visuals.expansion),
-                visuals.corner_radius,
-                visuals.bg_fill,
-                visuals.bg_stroke,
-                egui::StrokeKind::Inside,
-            );
-        }
+        let color = super::kit::row::RowState::Idle.paint(ui, &response);
         let pos = egui::pos2(rect.left() + pad.x, rect.center().y - galley.size().y / 2.0);
         let mut code = rect.shrink2(egui::vec2(pad.x, 0.0));
         code.max.x = code.right().min(ui.clip_rect().right() - pad.x);
         let painter = ui.painter().with_clip_rect(code);
         code.min.x += galley.size().x + ui.spacing().item_spacing.x;
-        painter.galley(pos, galley, visuals.text_color());
+        painter.galley(pos, galley, color);
         if code.is_positive() {
             paint_preview(ui, code, site);
         }

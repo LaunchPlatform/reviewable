@@ -59,7 +59,7 @@ pub(super) fn show(ui: &mut Ui, cell: &Cell, selection: Option<&super::menu::Sel
         if let Some(selected) = selection {
             selected.copy_item(ui);
         }
-        if ui.button("Copy code").clicked() {
+        if ui.add(kit::button("Copy code")).clicked() {
             ui.ctx().copy_text(source.clone());
             ui.close();
         }
@@ -72,19 +72,6 @@ pub(super) fn show(ui: &mut Ui, cell: &Cell, selection: Option<&super::menu::Sel
                 .max_rect(frame.shrink(6.))
                 .layout(Layout::right_to_left(Align::Min)),
         );
-        let now = ui.input(|i| i.time);
-        let copied = ui.data(|data| data.get_temp::<f64>(id).is_some_and(|until| now < until));
-        let actions = crate::ui::review::thread::HoverActions::for_rect(&overlay, frame);
-        if actions
-            .show(&mut overlay, |ui| {
-                kit::icon_button(ui, if copied { "check" } else { "copy" }, "Copy code")
-            })
-            .clicked()
-        {
-            ui.ctx().copy_text(source.clone());
-            ui.data_mut(|data| data.insert_temp(id, now + 1.5));
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(1500));
-        }
+        kit::HoverActions::for_rect(&overlay, frame).copy(&mut overlay, source, "Copy code");
     }
 }

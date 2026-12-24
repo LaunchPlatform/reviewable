@@ -144,33 +144,6 @@ fn take_enter(ui: &mut egui::Ui) -> Option<bool> {
     shift
 }
 
-#[derive(Clone, Copy)]
-enum ButtonAvailability {
-    Enabled,
-    Disabled,
-}
-
-fn step_button(
-    ui: &mut egui::Ui,
-    icon: &str,
-    fallback: &str,
-    tip: &str,
-    availability: ButtonAvailability,
-) -> egui::Response {
-    let enabled = matches!(availability, ButtonAvailability::Enabled);
-    let response = if let Some((glyph, font)) = phosphor_icon(icon) {
-        ui.add_enabled(
-            enabled,
-            egui::Button::new(egui::RichText::new(glyph.to_string()).font(font)).small(),
-        )
-    } else {
-        ui.add_enabled(enabled, egui::Button::new(fallback).small())
-    };
-    response
-        .on_hover_text(tip)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
 #[derive(Default)]
 struct BarInteraction {
     query: String,
@@ -232,10 +205,7 @@ fn paint_bar_contents(
                 edit_state.store(ui.ctx(), edit_id);
             }
         }
-        let case = ui
-            .selectable_label(model.case_sensitive, "Aa")
-            .on_hover_text("Match case")
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let case = crate::ui::kit::choice::match_case(ui, model.case_sensitive.into());
         if case.hovered() {
             state.cursor = Some(egui::CursorIcon::PointingHand);
         }
@@ -243,12 +213,11 @@ fn paint_bar_contents(
             state.case_toggled = true;
             refocus = true;
         }
-        let availability = if summary.count == 0 {
-            ButtonAvailability::Disabled
-        } else {
-            ButtonAvailability::Enabled
-        };
-        let previous = step_button(ui, "caret-up", "↑", "Previous match", availability);
+        let previous = ui
+            .add_enabled_ui(summary.count > 0, |ui| {
+                crate::ui::kit::compact_icon_button(ui, "caret-up", "↑", "Previous match")
+            })
+            .inner;
         if previous.hovered() {
             state.cursor = Some(egui::CursorIcon::PointingHand);
         }
@@ -256,7 +225,11 @@ fn paint_bar_contents(
             state.stepped = Some(true);
             refocus = true;
         }
-        let next = step_button(ui, "caret-down", "↓", "Next match", availability);
+        let next = ui
+            .add_enabled_ui(summary.count > 0, |ui| {
+                crate::ui::kit::compact_icon_button(ui, "caret-down", "↓", "Next match")
+            })
+            .inner;
         if next.hovered() {
             state.cursor = Some(egui::CursorIcon::PointingHand);
         }
@@ -284,7 +257,7 @@ fn paint_bar_contents(
             }
         }
         let dismiss = ui
-            .small_button("×")
+            .add(crate::ui::kit::small_button("×"))
             .on_hover_text("Close find")
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if dismiss.hovered() {

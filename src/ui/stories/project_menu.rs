@@ -2,7 +2,8 @@
 use super::{Story, StoryState, annotations};
 use crate::git::{ChangedFile, FileStat};
 use crate::settings::ThemeChoice;
-use crate::ui::review::thread::{accent, green, red};
+use crate::ui::kit::accent;
+use crate::ui::review::thread::{green, red};
 use crate::ui::{DiffMode, NavMode, context::widgets, folder_picker, project_menu};
 use egui::{RichText, Ui};
 use std::path::{Path, PathBuf};

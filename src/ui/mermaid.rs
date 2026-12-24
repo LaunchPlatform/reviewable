@@ -1,7 +1,7 @@
 //! Shared Mermaid controls for rendered Markdown and annotation examples.
 use super::{
-    kit,
-    review::thread::{HoverActions, accent, green, icon_label},
+    kit::{self, HoverActions, accent, action_label},
+    review::thread::green,
 };
 use egui::{FontId, Ui};
 use std::fmt::Write as _;
@@ -9,7 +9,6 @@ use std::fmt::Write as _;
 #[derive(Clone, Default)]
 pub(super) struct Diagram {
     pub(super) source: bool,
-    copied_until: f64,
 }
 
 impl Diagram {
@@ -25,21 +24,7 @@ impl Diagram {
             ui.horizontal(|ui| {
                 ui.strong(title);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let now = ui.input(|i| i.time);
-                    let icon = if now < self.copied_until {
-                        "check"
-                    } else {
-                        "copy"
-                    };
-                    if actions
-                        .show(ui, |ui| kit::icon_button(ui, icon, "Copy Mermaid source"))
-                        .clicked()
-                    {
-                        ui.ctx().copy_text(code.to_owned());
-                        self.copied_until = now + 1.5;
-                        ui.ctx()
-                            .request_repaint_after(std::time::Duration::from_millis(1500));
-                    }
+                    actions.copy(ui, code, "Copy Mermaid source");
                     let (icon, tip) = if self.source {
                         ("eye", "Show diagram")
                     } else {
@@ -71,7 +56,7 @@ fn source_block(ui: &mut Ui, code: &str) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(icon_label(ui, "code", "Mermaid", accent(ui)));
+                ui.label(action_label(ui, "code", "Mermaid", accent(ui)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.monospace(format!("{} lines", code.lines().count()));
                 });

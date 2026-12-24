@@ -8,7 +8,11 @@ use std::collections::HashSet;
 use super::file_icons::EntryKind;
 use super::file_icons::SETI_FAMILY;
 use super::file_icons::file_icon;
-use super::kit::phosphor_icon;
+use super::kit::row::RowState;
+use super::kit::{
+    COMPACT_SIZE as ICON_BUTTON_SIZE, choice, compact_icon_button, describe, icon_control,
+    phosphor_icon,
+};
 use super::progress;
 use crate::search::FileSearchResults;
 use crate::search::MatchCase;
@@ -27,7 +31,6 @@ const EXPAND_ALL_ICON: &str = "arrows-out-line-vertical";
 const PANEL_PAD_X: i8 = 8;
 const PANEL_PAD_TOP: i8 = 4;
 const PANEL_PAD_BOTTOM: i8 = 6;
-const ICON_BUTTON_SIZE: f32 = 22.0;
 const ROW_GAP: f32 = 4.0;
 const ROW_PAD_X: f32 = 6.0;
 
@@ -250,35 +253,24 @@ fn paint_options_row(
             let mut events = Vec::new();
             ui.spacing_mut().item_spacing.x = ROW_GAP;
             ui.spacing_mut().button_padding = egui::vec2(5.0, 2.0);
-            if ui
-                .selectable_label(repo.case == MatchCase::Sensitive, "Aa")
-                .on_hover_text("Match case")
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
+            if choice::match_case(ui, (repo.case == MatchCase::Sensitive).into()).clicked() {
                 events.push(GlobalSearchEvent::ToggleCase);
             }
-            if ui
-                .selectable_label(repo.word == MatchWord::WholeWord, "Word")
-                .on_hover_text("Match whole word")
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
+            if describe(
+                choice::toggle(ui, (repo.word == MatchWord::WholeWord).into(), "Word"),
+                "Match whole word",
+            )
+            .clicked()
             {
                 events.push(GlobalSearchEvent::ToggleWord);
             }
-            let filter_state = if filters_active {
-                ToggleState::Active
-            } else {
-                ToggleState::Inactive
-            };
-            if selectable_icon_button(
-                ui,
-                filter_state,
-                DETAILS_ICON,
-                "…",
-                "Files to include / exclude",
-            )
-            .clicked()
+            ui.spacing_mut().button_padding.x = 2.;
+            let label = icon_control(DETAILS_ICON, "…", 14.);
+            let filter = choice::button(ui, filters_active.into(), label)
+                .min_size(egui::Vec2::splat(ICON_BUTTON_SIZE));
+            if describe(ui.add(filter), "Files to include / exclude")
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
             {
                 events.push(GlobalSearchEvent::ToggleFilters);
             }
@@ -407,7 +399,7 @@ fn paint_summary_row(
                     },
                     |ui| {
                         if ui
-                            .small_button("Cancel")
+                            .add(crate::ui::kit::small_button("Cancel"))
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked()
                         {
@@ -568,11 +560,7 @@ fn paint_results(ui: &mut egui::Ui, repo: &GlobalSearchRepo<'_>, report: &mut Gl
                             &file.path,
                             match_idx,
                             hit,
-                            if selected {
-                                RowState::Selected
-                            } else {
-                                RowState::Idle
-                            },
+                            RowState::from(selected),
                             row_width,
                             &metrics,
                         );
@@ -604,12 +592,6 @@ enum CollapseState {
     Collapsed,
 }
 
-#[derive(Clone, Copy)]
-enum RowState {
-    Idle,
-    Selected,
-}
-
 fn paint_file_header(
     ui: &mut egui::Ui,
     file: &FileSearchResults,
@@ -629,10 +611,7 @@ fn paint_file_header(
         .on_hover_text(&file.path);
 
     if ui.is_rect_visible(rect) {
-        let visuals = ui.style().interact_selectable(&response, false);
-        if response.hovered() || response.has_focus() {
-            ui.painter().rect_filled(rect, 3.0, visuals.bg_fill);
-        }
+        let color = RowState::Idle.paint(ui, &response);
 
         // Paint count pill on the right so it never gets pushed off-screen.
         let count_text = file.matches.len().to_string();
@@ -682,8 +661,7 @@ fn paint_file_header(
             rect.left() + ROW_PAD_X,
             rect.center().y - galley.size().y * 0.5,
         );
-        ui.painter_at(text_clip)
-            .galley(pos, galley, visuals.text_color());
+        ui.painter_at(text_clip).galley(pos, galley, color);
     }
 
     response
@@ -797,7 +775,6 @@ fn paint_match_row(
     row_width: f32,
     metrics: &ResultMetrics,
 ) -> egui::Response {
-    let selected = matches!(state, RowState::Selected);
     let desired = egui::vec2(row_width, metrics.row_h);
     let (_, rect) = ui.allocate_space(desired);
     let response = ui
@@ -810,20 +787,7 @@ fn paint_match_row(
         .on_hover_text(format!("{path}:{}\n{}", hit.line, hit.preview));
 
     if ui.is_rect_visible(rect) {
-        let visuals = ui.style().interact_selectable(&response, selected);
-        if selected || response.hovered() || response.has_focus() {
-            ui.painter().rect(
-                rect,
-                3.0,
-                visuals.bg_fill,
-                if selected {
-                    visuals.bg_stroke
-                } else {
-                    egui::Stroke::NONE
-                },
-                egui::StrokeKind::Inside,
-            );
-        }
+        let color = state.paint(ui, &response);
 
         let job = match_row_job(ui, hit, metrics);
         let galley = ui.painter().layout_job(job);
@@ -837,8 +801,7 @@ fn paint_match_row(
             egui::pos2((rect.right() - ROW_PAD_X).max(rect.left()), rect.bottom()),
         )
         .intersect(ui.clip_rect());
-        ui.painter_at(clip)
-            .galley(pos, galley, visuals.text_color());
+        ui.painter_at(clip).galley(pos, galley, color);
     }
 
     response
@@ -901,63 +864,6 @@ fn match_row_job(
     }
 
     job
-}
-
-fn compact_icon_button(ui: &mut egui::Ui, icon: &str, fallback: &str, tip: &str) -> egui::Response {
-    let response = ui
-        .scope(|ui| {
-            ui.spacing_mut().button_padding = egui::vec2(2.0, 2.0);
-            let button = match phosphor_icon(icon) {
-                Some((glyph, mut font)) => {
-                    font.size = 14.0;
-                    egui::Button::new(egui::RichText::new(glyph.to_string()).font(font))
-                }
-                None => egui::Button::new(fallback),
-            };
-            ui.add_sized(
-                egui::vec2(ICON_BUTTON_SIZE, ICON_BUTTON_SIZE),
-                button.frame_when_inactive(false),
-            )
-        })
-        .inner;
-    response
-        .on_hover_text(tip)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-#[derive(Clone, Copy)]
-enum ToggleState {
-    Inactive,
-    Active,
-}
-
-fn selectable_icon_button(
-    ui: &mut egui::Ui,
-    state: ToggleState,
-    icon: &str,
-    fallback: &str,
-    tip: &str,
-) -> egui::Response {
-    let active = matches!(state, ToggleState::Active);
-    let response = ui
-        .scope(|ui| {
-            ui.spacing_mut().button_padding = egui::vec2(4.0, 2.0);
-            let button = match phosphor_icon(icon) {
-                Some((glyph, mut font)) => {
-                    font.size = 14.0;
-                    egui::Button::selectable(
-                        active,
-                        egui::RichText::new(glyph.to_string()).font(font),
-                    )
-                }
-                None => egui::Button::selectable(active, fallback),
-            };
-            ui.add_sized(egui::vec2(ICON_BUTTON_SIZE, ICON_BUTTON_SIZE), button)
-        })
-        .inner;
-    response
-        .on_hover_text(tip)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 #[cfg(test)]

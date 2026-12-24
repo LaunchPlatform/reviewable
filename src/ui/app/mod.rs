@@ -9,6 +9,7 @@ use super::JumpMotion;
 use super::MenuPick;
 use super::SideTab;
 use crate::ui::hover_toolbar::ToolbarOffer;
+use crate::ui::kit;
 use crate::ui::kit::column_ui;
 use crate::ui::type_hover::Phase;
 use layout::CENTER_MIN;
@@ -395,11 +396,7 @@ impl super::ReviewApp {
             right_cmds.push(cmd);
         }
         if ui
-            .add(
-                egui::Button::new("Agent console")
-                    .small()
-                    .selected(self.console_open),
-            )
+            .add(kit::choice::button(ui, self.console_open.into(), "Agent console").small())
             .on_hover_text("Inspect Ask AI and send raw requests")
             .clicked()
         {
@@ -441,7 +438,7 @@ impl super::ReviewApp {
                         crate::analysis::TrustChoice::Syntax => {
                             super::trust::show_status(ui, trust);
                             if ui
-                                .small_button(super::trust::TRUST_PROJECT)
+                                .add(kit::small_button(super::trust::TRUST_PROJECT))
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .on_hover_text("Switch to trusted analysis.")
                                 .clicked()
@@ -451,7 +448,7 @@ impl super::ReviewApp {
                         }
                         crate::analysis::TrustChoice::Trusted => {
                             if ui
-                                .small_button(super::trust::USE_SYNTAX_ONLY)
+                                .add(kit::small_button(super::trust::USE_SYNTAX_ONLY))
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .on_hover_text("Switch to syntax only. The language server stops.")
                                 .clicked()
@@ -1252,11 +1249,8 @@ impl super::ReviewApp {
         } else {
             rects.left.right()
         };
-        self.context_handle_x = if self.context_ui.open && !self.context_ui.expanded {
-            Some(rects.right.left())
-        } else {
-            None
-        };
+        self.context_handle_x =
+            (self.context_ui.open && !self.context_ui.expanded).then_some(rects.right.left());
         self.global_search.input_focused = false;
         if !hide_sidebar {
             column_ui(ui, rects.left, "col-files", |ui| {
@@ -1312,7 +1306,7 @@ impl super::ReviewApp {
                     editor_symbol.as_deref(),
                     cmds,
                 );
-            } else if ui.button("›").on_hover_text("Show context").clicked() {
+            } else if kit::compact_icon_button(ui, "caret-left", "‹", "Show context").clicked() {
                 self.context_ui.open = true;
             }
         });

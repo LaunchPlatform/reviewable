@@ -1,5 +1,6 @@
 //! Saved model IDs never depend on picker order. A credential belongs to one API root.
 use super::{Context, MODELS, Worker};
+use crate::ui::kit;
 use egui::Ui;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -331,7 +332,7 @@ fn form(ui: &mut Ui, e: &mut Editor) -> bool {
     });
     ui.horizontal_wrapped(|ui| {
         for Preset(name, root, model, _) in presets() {
-            if ui.button(*name).clicked() {
+            if ui.add(kit::button(*name)).clicked() {
                 e.draft = Target {
                     name: (*name).into(),
                     root: (*root).into(),
@@ -400,7 +401,7 @@ fn form(ui: &mut Ui, e: &mut Editor) -> bool {
             ui.add(egui::Slider::new(value, 0.0..=1.0));
         }
     });
-    ui.button("Save model").clicked()
+    ui.add(kit::button("Save model")).clicked()
 }
 
 impl Settings {
@@ -442,7 +443,7 @@ impl Settings {
                 && !self.preview;
             if can_connect
                 && ui
-                    .button("Connect with OpenRouter ↗")
+                    .add(kit::button("Connect with OpenRouter ↗"))
                     .on_hover_text(
                         "Authorize a new API key. Usage is billed to your OpenRouter credits.",
                     )
@@ -460,14 +461,14 @@ impl Settings {
                 self.save(ui.ctx());
             } else if editor.draft.protocol != Protocol::Bedrock
                 && ui
-                    .button("Test connection and list models")
+                    .add(kit::button("Test connection and list models"))
                     .on_hover_text(
                         "Send only credentials to GET /models. Inference permissions may differ.",
                     )
                     .clicked()
             {
                 self.discover(ui.ctx());
-            } else if ui.button("Cancel").clicked() {
+            } else if ui.add(kit::button("Cancel")).clicked() {
                 self.abandon();
             }
         }
@@ -501,13 +502,13 @@ impl Settings {
             }
             if self.sign_in.is_some() {
                 ui.label("Finish signing in with OpenRouter in your browser.");
-                if ui.button("Cancel sign-in").clicked() {
+                if ui.add(kit::button("Cancel sign-in")).clicked() {
                     self.sign_in = None;
                 }
                 return;
             }
             if self.discovery.is_some() {
-                if ui.button("Cancel model lookup").clicked() {
+                if ui.add(kit::button("Cancel model lookup")).clicked() {
                     self.discovery = None;
                 }
                 return;
@@ -518,7 +519,7 @@ impl Settings {
             }
             self.choices.clear();
             self.subscriptions.show(ui);
-            if ui.button("Add model").clicked() {
+            if ui.add(kit::button("Add model")).clicked() {
                 self.editor = Some(Editor::default());
                 self.notice.clear();
             }
@@ -534,25 +535,25 @@ impl Settings {
                     if m.available() {
                         dirty |= ui.radio_value(&mut r.default, m.id, "Default").changed();
                     }
-                    if ui.button("Edit").clicked() {
+                    if ui.add(kit::button("Edit")).clicked() {
                         self.editor = Some(Editor {
                             draft: m.clone(),
                             original: Some(m.id),
                             ..Editor::default()
                         });
                     }
-                    if ui.button("Duplicate").clicked() {
+                    if ui.add(kit::button("Duplicate")).clicked() {
                         self.editor = Some(Editor {
                             draft: m.clone(),
                             ..Editor::default()
                         });
                     }
-                    if i > 0 && ui.button("Move up").clicked() {
+                    if i > 0 && ui.add(kit::button("Move up")).clicked() {
                         r.items.swap(i - 1, i);
                         dirty = true;
                     }
                     if ui
-                        .button(if m.disabled { "Enable" } else { "Disable" })
+                        .add(kit::button(if m.disabled { "Enable" } else { "Disable" }))
                         .clicked()
                     {
                         r.items[i].disabled = !m.disabled;
@@ -561,7 +562,7 @@ impl Settings {
                         }
                         dirty = true;
                     }
-                    if ui.button("Remove").clicked() {
+                    if ui.add(kit::button("Remove")).clicked() {
                         r.items.remove(i);
                         if r.default == m.id {
                             r.default = 0;

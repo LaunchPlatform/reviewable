@@ -1,23 +1,21 @@
 //! Code mini-map stories: unified diff, split two-bar diff, large file with tiny hunks,
 //! read-only file, and async loading state.
 
+use crate::ui::{DocumentMinimap, MinimapSourceKey, appearance::Shade};
 use std::fmt::Write as _;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use super::Story;
 use super::StoryState;
 use crate::diff::DiffLayout;
 use crate::diff::parse_unified;
-use crate::ui::minimap::MinimapData;
+use crate::ui::kit::AnnotationKind;
 use crate::ui::minimap::MinimapEvent;
-use crate::ui::minimap::MinimapInput;
 use crate::ui::minimap::MinimapLoadState;
 use crate::ui::minimap::MinimapMode;
 use crate::ui::minimap::MinimapProps;
 use crate::ui::minimap::MinimapTextureCache;
 use crate::ui::minimap::MinimapViewport;
-use crate::ui::minimap::build_minimap;
 use crate::ui::viewer::BlockSpan;
 use crate::ui::viewer::ReviewAnchor;
 
@@ -78,7 +76,8 @@ enum DiffSize {
 
 struct Fixture {
     mode: MinimapMode,
-    data: Option<MinimapData>,
+    source: Option<MinimapSourceKey>,
+    map: DocumentMinimap,
     load_state: MinimapLoadState,
     cache: MinimapTextureCache,
     scroll_fraction: f32,
@@ -98,24 +97,21 @@ impl Fixture {
             crate::highlight::highlight_source("src/minimap_demo.rs", &new_src).map(Arc::new);
         let old_side =
             crate::highlight::highlight_source("src/minimap_demo.rs", &old_src).map(Arc::new);
-        let cancel = AtomicBool::new(false);
-        let data = build_minimap(
-            1,
-            &MinimapInput::Diff {
-                parsed,
-                layout,
-                new_side,
-                old_side,
-            },
-            &cancel,
-        );
+        let source = MinimapSourceKey::Diff {
+            parsed,
+            layout,
+            new_side,
+            old_side,
+            shade: Shade::Dark,
+        };
         let mode = match layout {
             DiffLayout::Unified => MinimapMode::Single,
             DiffLayout::Split => MinimapMode::Split,
         };
         Self {
             mode,
-            data,
+            source: Some(source),
+            map: DocumentMinimap::default(),
             load_state: MinimapLoadState::Idle,
             cache: MinimapTextureCache::default(),
             scroll_fraction: 0.15,
@@ -134,11 +130,15 @@ impl Fixture {
         }
         let lines: Arc<[String]> = Arc::from(src.lines().map(str::to_owned).collect::<Vec<_>>());
         let colored = crate::highlight::highlight_source("src/handlers.rs", &src).map(Arc::new);
-        let cancel = AtomicBool::new(false);
-        let data = build_minimap(2, &MinimapInput::File { lines, colored }, &cancel);
+        let source = MinimapSourceKey::File {
+            lines,
+            colored,
+            shade: Shade::Dark,
+        };
         Self {
             mode: MinimapMode::Single,
-            data,
+            source: Some(source),
+            map: DocumentMinimap::default(),
             load_state: MinimapLoadState::Idle,
             cache: MinimapTextureCache::default(),
             scroll_fraction: 0.25,
@@ -150,7 +150,8 @@ impl Fixture {
     fn loading() -> Self {
         Self {
             mode: MinimapMode::Split,
-            data: None,
+            source: None,
+            map: DocumentMinimap::default(),
             load_state: MinimapLoadState::Loading,
             cache: MinimapTextureCache::default(),
             scroll_fraction: 0.0,
@@ -162,7 +163,19 @@ impl Fixture {
 
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
+        // Use the viewport's cancellable raster worker, including on theme changes.
+        if let Some(source) = &mut self.source {
+            match source {
+                MinimapSourceKey::Diff { shade, .. } | MinimapSourceKey::File { shade, .. } => {
+                    *shade = Shade::current(ui);
+                }
+            }
+            self.map.sync(Some(source.clone()), ui.ctx());
+            self.map.poll_minimap(ui.ctx());
+            self.load_state = self.map.minimap_load_state();
+        }
         let total_rows = self
+            .map
             .data
             .as_ref()
             .map_or(100, |data| data.total_rows.max(1));
@@ -190,7 +203,7 @@ impl StoryState for Fixture {
                 alternate: None,
                 unified_to_split: None,
                 reveal: self.mode.resting_reveal(),
-                data: self.data.as_ref(),
+                data: self.map.data.as_ref(),
                 load_state: self.load_state,
                 viewport: Some(MinimapViewport {
                     comment_extent: [top_frac, bottom_frac].map(|f| f * 2.),
@@ -230,6 +243,7 @@ impl StoryState for Fixture {
                         self.last_event = format!("Scrubbed to {:.0}%", frac * 100.0);
                     }
                     MinimapEvent::Cancel => {
+                        self.map.cancel_by_user();
                         self.load_state = MinimapLoadState::Idle;
                         "Cancelled mini-map generation.".clone_into(&mut self.last_event);
                     }
@@ -238,6 +252,12 @@ impl StoryState for Fixture {
             ui.advance_cursor_after_rect(frame_rect);
             ui.add_space(16.0);
             ui.vertical(|ui| {
+                if self.source.is_some() {
+                    for kind in [AnnotationKind::Review, AnnotationKind::Ai] {
+                        kind.heading(ui, kind.label());
+                    }
+                    ui.add_space(8.);
+                }
                 ui.label(&self.last_event);
                 ui.label(format!("active hunk line: {}", self.active_hunk_line));
             });

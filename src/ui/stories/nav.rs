@@ -185,7 +185,7 @@ fn diff_and_history() -> Vec<Story> {
         },
         Story {
             folder: "Components/Navigation",
-            tags: &["keyboard", "selection"],
+            tags: &["keyboard", "selection", "annotations"],
             group: GROUP,
             name: "Selection actions",
             make: || {
@@ -193,7 +193,7 @@ fn diff_and_history() -> Vec<Story> {
                     NavLevel::Selection,
                     TargetView::Branches,
                     FileView::SplitRight,
-                    SelectionAction::Idle,
+                    SelectionAction::Ask,
                 );
                 fixture.nav.set_visual_range_for_story(12, 18);
                 Box::new(fixture)

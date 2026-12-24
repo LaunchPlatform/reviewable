@@ -11,6 +11,7 @@ use crate::git::FileStat;
 use super::file_icons::EntryKind;
 use super::file_icons::file_icon;
 use super::file_icons::icon_label;
+use super::kit::row::RowState;
 use super::shortcut::CommandKey;
 use super::sidebar::added_count_color;
 use super::sidebar::removed_count_color;
@@ -1104,9 +1105,8 @@ pub(in crate::ui) fn show_in(
                         selected = step_index(selected, rows.kind.len(), direction);
                     }
                     selected = clamp_index(selected, rows.kind.len());
-                    let marked = RowMark::Current(selected);
                     let mut hover = None;
-                    clicked = paint_list(ui, &rows, marked, &mut hover, reveal, mode, width);
+                    clicked = paint_list(ui, &rows, selected, &mut hover, reveal, mode, width);
                     // A key press this frame wins over a pointer that is sitting on a row.
                     if !rows.stale
                         && keys.movement.is_none()
@@ -1237,10 +1237,7 @@ fn paint_modes(
                 ("Diffs", PanelMode::Diffs),
                 ("Commands", PanelMode::Commands),
             ] {
-                let response = ui
-                    .selectable_label(mode == candidate, label)
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                if response.clicked() {
+                if super::kit::choice::toggle(ui, (mode == candidate).into(), label).clicked() {
                     picked = Some(candidate);
                 }
             }
@@ -1258,12 +1255,6 @@ fn paint_modes(
         }
     });
     picked
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RowMark {
-    None,
-    Current(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1314,7 +1305,7 @@ fn paint_query(
 fn paint_list(
     ui: &mut egui::Ui,
     rows: &Rows<'_>,
-    marked: RowMark,
+    selected: usize,
     hover: &mut Option<usize>,
     reveal: RowReveal,
     mode: PanelMode,
@@ -1339,10 +1330,7 @@ fn paint_list(
                     ui.set_opacity(opacity);
                 }
                 for (index, row) in rows.kind.iter().enumerate() {
-                    let mark = match marked {
-                        RowMark::Current(current) if current == index => RowMark::Current(index),
-                        RowMark::Current(_) | RowMark::None => RowMark::None,
-                    };
+                    let mark = RowState::from(selected == index);
                     if let Some(choice) = paint_row(ui, row, index, mark, reveal, hover) {
                         clicked = Some(choice);
                     }
@@ -1369,11 +1357,10 @@ fn paint_row(
     ui: &mut egui::Ui,
     row: &RowKind<'_>,
     index: usize,
-    mark: RowMark,
+    mark: RowState,
     reveal: RowReveal,
     hover: &mut Option<usize>,
 ) -> Option<PanelChoice> {
-    let marked = matches!(mark, RowMark::Current(_));
     let reveal = reveal == RowReveal::Scroll;
     let mut clicked = None;
     let placement = pointer_placement(ui);
@@ -1383,11 +1370,14 @@ fn paint_row(
             ui.spacing_mut().item_spacing.x = 6.0;
             let side = if alternate.is_some() { 56.0 } else { 0.0 };
             let button_w = (ui.available_width() - side).max(40.0);
-            let label = row_label(ui, row);
-            // `add_sized` forces a centered layout, so a stretched button
-            // paints its label in the middle of the row.
-            let response = paint_selectable_row(ui, button_w, mark, label);
-            if reveal && marked {
+            let name = match row {
+                RowKind::File(file) => file.path,
+                RowKind::Diff(diff) => diff.path,
+                RowKind::Zen(item) => &item.label,
+                RowKind::Command(command) => command.title,
+            };
+            let response = mark.show(ui, button_w, name, |ui| row_label(ui, row));
+            if reveal && mark == RowState::Selected {
                 response.scroll_to_me(Some(egui::Align::Center));
             }
             if response.hovered() {
@@ -1403,7 +1393,7 @@ fn paint_row(
                     RowKind::Command(_) | RowKind::Zen(_) => ("", ""),
                 };
                 let alt = ui
-                    .button(alt_label)
+                    .add(crate::ui::kit::button(alt_label))
                     .on_hover_text(tip)
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 if alt.clicked() {
@@ -1413,44 +1403,6 @@ fn paint_row(
         });
     });
     clicked
-}
-
-/// Full-width row with the label on the left. A selected or hovered row paints the same fill as a selectable.
-fn paint_selectable_row(
-    ui: &mut egui::Ui,
-    width: f32,
-    mark: RowMark,
-    label: egui::WidgetText,
-) -> egui::Response {
-    let selected = matches!(mark, RowMark::Current(_));
-    let padding = ui.spacing().button_padding;
-    let height = ui.spacing().interact_size.y;
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
-    if ui.is_rect_visible(rect) {
-        let visuals = ui.style().interact_selectable(&response, selected);
-        if selected || response.hovered() || response.has_focus() {
-            ui.painter().rect(
-                rect.expand(visuals.expansion),
-                visuals.corner_radius,
-                visuals.bg_fill,
-                visuals.bg_stroke,
-                egui::StrokeKind::Inside,
-            );
-        }
-        let text_width = (width - 2.0 * padding.x).max(0.0);
-        let galley = label.into_galley(
-            ui,
-            Some(egui::TextWrapMode::Truncate),
-            text_width,
-            egui::TextStyle::Button,
-        );
-        let pos = egui::pos2(
-            rect.left() + padding.x,
-            rect.center().y - galley.size().y / 2.0,
-        );
-        ui.painter().galley(pos, galley, visuals.text_color());
-    }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn row_label(ui: &egui::Ui, row: &RowKind<'_>) -> egui::WidgetText {

@@ -1,6 +1,8 @@
 //! Searchable branch selector: a single-line trigger button that opens a
 //! keyboard-navigable, filterable branch list popup.
 
+use super::kit::row::RowState;
+
 pub(in crate::ui) struct BranchPickerProps<'a> {
     pub id_salt: &'a str,
     pub branches: &'a [String],
@@ -211,32 +213,20 @@ fn paint_branch_row(
     highlight: usize,
     width: f32,
 ) -> egui::Response {
-    let highlighted = index == highlight;
     let height = ui.spacing().interact_size.y;
     let (rect, mut response) =
         ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
     let mark = super::branch_mark::BranchMark::of(branch, props.remote_tips);
     response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if let Some(hint) = mark.hover() {
         response = response.on_hover_text(format!("{branch}\n{hint}"));
     }
-    if !ui.is_rect_visible(rect) {
-        return response;
-    }
-
-    let visuals = ui.style().interact_selectable(&response, highlighted);
-    if highlighted || response.hovered() || response.has_focus() {
-        ui.painter().rect(
-            rect.expand(visuals.expansion),
-            visuals.corner_radius,
-            visuals.bg_fill,
-            visuals.bg_stroke,
-            egui::StrokeKind::Inside,
-        );
-    }
 
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let color = visuals.text_color();
+    let color = RowState::from(index == highlight).paint(ui, &response);
     let pad = 8.0;
     let gap = 4.0;
     let current = branch == props.selected;

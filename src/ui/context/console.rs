@@ -4,6 +4,7 @@ use super::{
     Status,
     models::{Registry, Target},
 };
+use crate::ui::kit;
 use egui::Ui;
 use reviewable_ai::provider;
 use std::{
@@ -212,7 +213,7 @@ impl Console {
         }
         ui.horizontal_wrapped(|ui| {
             ui.strong("System");
-            if ui.button("Load review prompt").clicked() {
+            if ui.add(kit::button("Load review prompt")).clicked() {
                 provider::SYSTEM.clone_into(&mut self.system);
             }
         });
@@ -228,13 +229,13 @@ impl Console {
             && size <= super::live::MAX;
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(enabled, egui::Button::new("Send raw request"))
+                .add_enabled(enabled, kit::button("Send raw request"))
                 .clicked()
             {
                 action = Some(Action::Send);
             }
             ui.label(format!("{size} / 65536 bytes"));
-            if ui.button("Reset draft").clicked() {
+            if ui.add(kit::button("Reset draft")).clicked() {
                 self.system.clear();
                 self.prompt.clear();
             }
@@ -255,8 +256,13 @@ impl Console {
             });
         }
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.composing, false, "Requests");
-            ui.selectable_value(&mut self.composing, true, "Raw request");
+            if let Some(mode) = crate::ui::kit::choice::group(
+                ui,
+                self.composing,
+                &[(false, "Requests"), (true, "Raw request")],
+            ) {
+                self.composing = mode;
+            }
         });
         if self.composing {
             let action = scroll("compose")
@@ -281,7 +287,7 @@ impl Console {
     fn copy_menu(&self, ui: &mut Ui, trace: &Trace) {
         ui.menu_button("Copy logs", |ui| {
             let copy = |ui: &mut Ui, label: &str, scope| {
-                if ui.button(label).clicked() {
+                if ui.add(kit::button(label)).clicked() {
                     ui.ctx().copy_text(self.report(scope));
                     ui.close();
                 }
@@ -320,7 +326,7 @@ impl Console {
             ));
             self.session_menu(ui);
             if ui
-                .button("Clear finished")
+                .add(kit::button("Clear finished"))
                 .on_hover_text("Remove finished requests from the list and session export")
                 .clicked()
             {
@@ -349,7 +355,7 @@ impl Console {
                     self.copy_menu(ui, t);
                     ui.label(&t.model);
                     ui.label(format!("{:?}", t.status));
-                    if t.status == Status::Pending && ui.button("Cancel").clicked() {
+                    if t.status == Status::Pending && ui.add(kit::button("Cancel")).clicked() {
                         action = Some(Action::Cancel(t.id));
                     }
                 });
@@ -411,7 +417,7 @@ fn editor(ui: &mut Ui, text: &mut String, hint: &str) {
 fn section(ui: &mut Ui, label: &str, text: &str) {
     ui.horizontal(|ui| {
         ui.strong(label);
-        if !text.is_empty() && ui.small_button("Copy").clicked() {
+        if !text.is_empty() && ui.add(kit::small_button("Copy")).clicked() {
             ui.ctx().copy_text(text.to_owned());
         }
     });
@@ -444,7 +450,7 @@ fn panel(ui: &mut Ui, open: &mut bool, contents: impl FnOnce(&mut Ui)) {
                     ui.strong("Agent console");
                 },
                 |ui| {
-                    close = ui.small_button("Close").clicked();
+                    close = ui.add(kit::small_button("Close")).clicked();
                 },
             );
             ui.separator();

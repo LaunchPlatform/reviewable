@@ -17,7 +17,7 @@ use super::WheelBoundary;
 use super::state::TransitionKind;
 use crate::git::FileListMark;
 use crate::git::FileStat;
-use crate::ui::kit::clamped_u8;
+use crate::ui::kit::{self, AnnotationKind, clamped_u8};
 use crate::ui::sidebar::added_count_color;
 use crate::ui::sidebar::removed_count_color;
 
@@ -684,7 +684,7 @@ fn paint_center_wheel_card(
             rect.min,
             egui::pos2(rect.right(), rect.top() + CENTER_HEADER_HEIGHT),
         );
-        paint_center_view_header(painter, header_rect, stack, tab_flash, &card_palette);
+        paint_center_view_header(ui, header_rect, stack, tab_flash, &card_palette);
         header_rect.bottom() + 2.0
     } else {
         rect.top() + 8.0
@@ -728,16 +728,37 @@ fn animated_list_progress(ui: &egui::Ui, model: &NavMapModel<'_>) -> Option<f32>
     Some(ui.ctx().animate_value_with_time(id, target, duration))
 }
 
+fn paint_annotation_icon(
+    ui: &egui::Ui,
+    kind: AnnotationKind,
+    center: egui::Pos2,
+    color: egui::Color32,
+) {
+    if let Some((glyph, mut font)) = kit::phosphor_icon(kind.icon()) {
+        font.size = 14.;
+        ui.painter()
+            .text(center, egui::Align2::CENTER_CENTER, glyph, font, color);
+    }
+}
+
 fn paint_center_view_header(
-    painter: &egui::Painter,
+    ui: &egui::Ui,
     header_rect: egui::Rect,
     stack: &ViewStack,
     tab_flash: f32,
     palette: &Palette,
 ) {
+    let painter = ui.painter();
     let dot_center = egui::pos2(header_rect.left() + 16.0, header_rect.center().y);
-    painter.circle_filled(dot_center, 3.5 + tab_flash * 1.0, palette.accent);
-    let label_color = lerp_color(palette.accent, palette.text_strong, tab_flash * 0.5);
+    let accent = if let Some(kind) = stack.annotation {
+        let ink = Palette::faded(kind.color(ui), palette.opacity);
+        paint_annotation_icon(ui, kind, dot_center, ink);
+        ink
+    } else {
+        painter.circle_filled(dot_center, 3.5 + tab_flash, palette.accent);
+        palette.accent
+    };
+    let label_color = lerp_color(accent, palette.text_strong, tab_flash * 0.5);
     let title_left = header_rect.left() + 26.0;
     // The view name can include Original or Review plus a short commit id. Give it the header
     // width first. The file and branch context uses whatever space is left.
@@ -1294,7 +1315,7 @@ fn paint_z_tab_card(
         card_rect.min,
         egui::pos2(card_rect.right(), card_rect.top() + STACK_PEEK_STEP_Y),
     );
-    paint_stacked_tab_lip(painter, lip_rect, tab, depth_fade, flash, palette);
+    paint_stacked_tab_lip(ui, lip_rect, tab, depth_fade, flash, palette);
 
     if let Some(idx) = interactive_idx {
         let response = ui.interact(
@@ -1318,13 +1339,14 @@ fn paint_z_tab_card(
 }
 
 fn paint_stacked_tab_lip(
-    painter: &egui::Painter,
+    ui: &egui::Ui,
     lip_rect: egui::Rect,
     tab: &StackedViewTab,
     depth_fade: f32,
     flash: f32,
     palette: &Palette,
 ) {
+    let painter = ui.painter();
     let badge_w = paint_keycap(
         painter,
         egui::pos2(lip_rect.left() + 10.0, lip_rect.center().y),
@@ -1333,12 +1355,18 @@ fn paint_stacked_tab_lip(
         depth_fade,
         flash,
     );
+    let mut left = lip_rect.left() + 18. + badge_w;
+    if let Some(kind) = tab.annotation {
+        let ink = Palette::faded(kind.color(ui), depth_fade * palette.opacity);
+        paint_annotation_icon(ui, kind, egui::pos2(left + 7., lip_rect.center().y), ink);
+        left += 18.;
+    }
     let text_color = lerp_color(
         Palette::faded(palette.text_strong, depth_fade),
         palette.accent,
         flash * 0.5,
     );
-    let max_label_w = (lip_rect.width() - badge_w - 26.0).max(48.0);
+    let max_label_w = (lip_rect.right() - left - 8.).max(48.);
     let galley = layout_single_line(
         painter,
         &tab.label,
@@ -1346,10 +1374,7 @@ fn paint_stacked_tab_lip(
         text_color,
         max_label_w,
     );
-    let text_pos = egui::pos2(
-        lip_rect.left() + 10.0 + badge_w + 8.0,
-        lip_rect.center().y - galley.size().y * 0.5,
-    );
+    let text_pos = egui::pos2(left, lip_rect.center().y - galley.size().y * 0.5);
     painter.galley(text_pos, galley, text_color);
 }
 
@@ -1482,12 +1507,24 @@ fn paint_extra_hint_chip(
     events: &mut Vec<NavMapEvent>,
 ) {
     let id = ui.make_persistent_id(("nav-extra-hint", label));
+    let response = ui
+        .interact(rect, id, egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover = kit::interaction(ui, id, response.hovered().into());
     let reveal = entrance(ui, id.with("entrance"));
     let rect = rect.translate(egui::vec2(0.0, 5.0 * (1.0 - reveal)));
     let palette = &Palette::new(ui, palette.opacity * reveal);
     let flash = flash_strength(key_flash, key);
     let fill = lerp_color(palette.node_bg, palette.visual_bg, flash * 0.7);
-    let border = lerp_color(palette.node_border, palette.visual_border, flash * 0.85);
+    let annotation = match key {
+        NavKey::Ask => Some(AnnotationKind::Ai),
+        NavKey::Comment => Some(AnnotationKind::Review),
+        _ => None,
+    };
+    let accent = annotation.map_or(palette.accent, |kind| {
+        Palette::faded(kind.color(ui), palette.opacity)
+    });
+    let border = lerp_color(palette.node_border, accent, hover.max(flash));
     ui.painter().rect_filled(
         rect.translate(egui::vec2(0.0, 3.0)),
         8.0,
@@ -1502,23 +1539,24 @@ fn paint_extra_hint_chip(
     );
     let badge_w = paint_keycap(
         ui.painter(),
-        egui::pos2(rect.left() + 8.0, rect.center().y),
+        egui::pos2(rect.left() + 6., rect.center().y),
         key.badge(),
         palette,
         0.96,
         flash,
     );
+    let mut left = rect.left() + 14. + badge_w;
+    if let Some(kind) = annotation {
+        paint_annotation_icon(ui, kind, egui::pos2(left + 3., rect.center().y), accent);
+        left += 12.;
+    }
     ui.painter().text(
-        egui::pos2(rect.left() + 8.0 + badge_w + 8.0, rect.center().y),
+        egui::pos2(left, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label,
         egui::FontId::proportional(11.5),
         palette.text_strong,
     );
-    let response = ui.interact(rect, id, egui::Sense::click());
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
     if response.clicked() {
         events.push(NavMapEvent::Key(key));
     }
@@ -1997,6 +2035,7 @@ mod tests {
     fn composer_hints_follow_the_diff_and_dispatch_their_shortcuts() {
         use crate::ui::pulls::{Event, State};
         let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
         let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600., 600.));
         let frame = |state: &State, events| {
             let model = state.map(anchor, 1., 1.5).unwrap();
@@ -2037,14 +2076,22 @@ mod tests {
             }
             frame(&state, vec![]);
             let (labels, _) = frame(&state, vec![]);
-            for (badge, label, key) in [
-                ("C", "Comment", NavKey::Comment),
-                ("A", "Ask AI", NavKey::Ask),
+            for (badge, label, key, icon) in [
+                ("C", "Comment", NavKey::Comment, "chat-circle"),
+                ("A", "Ask AI", NavKey::Ask, "sparkle"),
             ] {
                 assert!(labels.contains_key(badge), "missing {badge} after {step:?}");
                 assert!(labels.contains_key(label));
                 let pos = labels[badge];
                 assert!(anchor.contains(pos));
+                let glyph = crate::ui::kit::phosphor_icon(icon).unwrap().0.to_string();
+                let between = egui::Rect::from_two_pos(pos, labels[label]).expand(3.);
+                assert!(
+                    labels
+                        .get(&glyph)
+                        .is_some_and(|point| between.contains(*point)),
+                    "{label} should be marked by its own icon"
+                );
                 let click = |pressed| {
                     vec![
                         egui::Event::PointerMoved(pos),

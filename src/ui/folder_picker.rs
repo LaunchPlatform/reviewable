@@ -79,16 +79,19 @@ pub(in crate::ui) fn show(
                                 ui.set_width(146.);
                                 ui.label(egui::RichText::new("LOCATIONS").size(11.).strong());
                                 for (label, path) in folder.places {
-                                    let text = super::review::thread::icon_label(
+                                    let text = super::kit::action_label(
                                         ui,
                                         if label == "Home" { "house" } else { "folder" },
                                         label,
                                         ui.visuals().strong_text_color(),
                                     );
-                                    if ui
-                                        .selectable_label(path == folder.current, text)
-                                        .on_hover_text(path.display().to_string())
-                                        .clicked()
+                                    if super::kit::choice::toggle(
+                                        ui,
+                                        (path == folder.current).into(),
+                                        text,
+                                    )
+                                    .on_hover_text(path.display().to_string())
+                                    .clicked()
                                     {
                                         event = Some(FolderPickerEvent::Enter(path.clone()));
                                     }
@@ -144,7 +147,7 @@ fn footer(
     let selected = input.selected.as_deref().unwrap_or(folder.current);
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            use super::review::thread::{Readiness, accent, icon_label, primary};
+            use super::kit::{Readiness, accent, action_label, primary};
             let ready = if folder.listing.is_ok()
                 && input.location.is_none()
                 && (input.filter.is_empty() || input.selected.is_some())
@@ -156,11 +159,11 @@ fn footer(
             if primary(ui, "folder-open", "Open project", ready) {
                 *event = Some(FolderPickerEvent::Choose);
             }
-            if ui.button("Cancel").clicked() {
+            if ui.add(crate::ui::kit::button("Cancel")).clicked() {
                 *event = Some(FolderPickerEvent::Close);
             }
             let repo = folder.repositories.contains_key(selected);
-            let text = icon_label(
+            let text = action_label(
                 ui,
                 if repo { "git-branch" } else { "folder" },
                 &folder_name(selected),
@@ -189,7 +192,7 @@ fn location(
                 egui::TextEdit::singleline(path)
                     .desired_width((ui.available_width() - 54.).max(60.)),
             );
-            if ui.button("Go").clicked()
+            if ui.add(crate::ui::kit::button("Go")).clicked()
                 || (response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
             {
                 if !path.trim().is_empty() {
@@ -239,7 +242,7 @@ fn listing(
     event: &mut Option<FolderPickerEvent>,
     height: f32,
 ) {
-    use super::review::thread::{accent, icon_label};
+    use super::kit::{accent, action_label};
     let dirs = match folder.listing {
         Ok(dirs) => dirs,
         Err(err) => {
@@ -267,7 +270,7 @@ fn listing(
         .show_rows(ui, 32., visible.len(), |ui, range| {
             for &path in &visible[range] {
                 let repo = folder.repositories.get(path);
-                let label = icon_label(
+                let label = action_label(
                     ui,
                     if repo.is_some() {
                         "folder-simple-star"
@@ -278,15 +281,13 @@ fn listing(
                     ui.visuals().strong_text_color(),
                 );
                 let detail = repo.map_or_else(
-                    || icon_label(ui, "caret-right", "", ui.visuals().text_color()),
-                    |branch| icon_label(ui, "git-branch", branch, accent(ui)),
+                    || action_label(ui, "caret-right", "", ui.visuals().text_color()),
+                    |branch| action_label(ui, "git-branch", branch, accent(ui)),
                 );
                 let selected = input.selected.as_ref() == Some(path);
-                let button = egui::Button::new(label)
+                let button = super::kit::choice::button(ui, selected.into(), label)
                     .right_text(detail)
                     .min_size(egui::vec2(ui.available_width(), 32.))
-                    .frame_when_inactive(selected)
-                    .selected(selected)
                     .truncate();
                 let response = ui
                     .add(button)

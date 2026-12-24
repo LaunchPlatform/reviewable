@@ -3,6 +3,7 @@ use super::{
     Center, Markdown, State, Worker,
     images::{Images, Local, MAX_IMAGES, Source},
 };
+use crate::ui::kit;
 use crate::ui::{Session, worker::Priority};
 use std::{
     path::Path,
@@ -347,18 +348,18 @@ fn warning(
         for origin in blocked {
             ui.horizontal_wrapped(|ui| {
                 ui.monospace(origin);
-                if ui.button("Add to allowlist").clicked() {
+                if ui.add(kit::button("Add to allowlist")).clicked() {
                     *action = Some(Action::Trust(origin.clone()));
                 }
             });
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Allow once")
+            if ui.add(kit::button("Allow once"))
                 .on_hover_text("Load all listed sites for this preview only")
                 .clicked() {
                 images.once = true;
             }
-            if ui.button("Open settings").clicked() {
+            if ui.add(kit::button("Open settings")).clicked() {
                 *action = Some(Action::Settings);
             }
         });

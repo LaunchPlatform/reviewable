@@ -5,14 +5,17 @@
 //! [`StoryState`] next to the component's other stories and listing it in [`all`].
 
 mod about;
+mod actions;
 mod ai;
 mod annotations;
 mod call_path;
+mod choices;
 mod cli_install;
 mod colors;
 mod command_panel;
 mod commits;
 mod context;
+mod controls;
 mod drop_overlay;
 mod find;
 mod folder_picker;
@@ -27,6 +30,7 @@ mod progress;
 mod project_menu;
 mod pulls;
 mod references;
+mod rows;
 mod settings;
 mod sidebar;
 mod sticky_scope;
@@ -123,6 +127,10 @@ impl std::fmt::Debug for Story {
 pub fn all() -> Vec<Story> {
     [
         units::stories(),
+        controls::stories(),
+        actions::stories(),
+        choices::stories(),
+        rows::stories(),
         sidebar::stories(),
         project_menu::stories(),
         pulls::stories(),
@@ -232,6 +240,10 @@ pub fn run_story(story: &Story, frames: usize) {
 
 fn group_icon(group: &str) -> &'static str {
     match group {
+        "Buttons" => "hand-pointing",
+        "Resize handle" => "arrows-out-line-horizontal",
+        "Primary button" => "paper-plane-tilt",
+        "Choices" => "toggle-left",
         "Branch picker" => "git-fork",
         "Comment composer" => "pencil-simple",
         "Review thread" => "chats",
@@ -246,6 +258,7 @@ fn group_icon(group: &str) -> &'static str {
         "PR stack pages" => "browsers",
         "PR changes" => "git-diff",
         "PR actions" => "git-merge",
+        "Selectable row" => "rows",
         "PR checks" => "list-checks",
         "PR review" => "chat-circle-text",
         "PR review status" => "checks",
@@ -254,6 +267,7 @@ fn group_icon(group: &str) -> &'static str {
         "Mermaid planning" => "calendar-blank",
         "Mermaid charts" => "chart-bar",
         "Mermaid maps" => "graph",
+        "Action label" => "tag",
         "Type hover" => "text-t",
         "Diff annotations" => "chat-centered-dots",
         "Annotation diagrams" => "shapes",
@@ -264,6 +278,7 @@ fn group_icon(group: &str) -> &'static str {
         "Command panel" => "command",
         "Find bar" => "magnifying-glass",
         "Navigation map" => "compass",
+        "Hover actions" => "cursor-click",
         "Hover toolbar" => "cursor",
         "Sticky scopes" => "push-pin",
         "Symbol inspection" => "brackets-curly",

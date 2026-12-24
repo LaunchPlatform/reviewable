@@ -65,7 +65,7 @@ impl Selection {
     pub(super) fn copy_item(&self, ui: &mut Ui) {
         let selected = self.0.get();
         if ui
-            .add_enabled(selected.is_some(), egui::Button::new("Copy"))
+            .add_enabled(selected.is_some(), crate::ui::kit::button("Copy"))
             .clicked()
             && let Some(text) = selected
         {
@@ -91,7 +91,10 @@ impl Selection {
         }
         area.container_context_menu(|ui| {
             self.copy_item(ui);
-            if ui.button("Copy Markdown source").clicked() {
+            if ui
+                .add(crate::ui::kit::button("Copy Markdown source"))
+                .clicked()
+            {
                 ui.ctx().copy_text(source.to_owned());
                 ui.close();
             }

@@ -5,7 +5,8 @@ A component is a widget that paints from borrowed props and reports what the use
 ## Layout
 
 ```text
-src/ui/kit.rs              install_fonts, phosphor_icon, icon_button, column_ui, drag_handle
+src/ui/kit.rs              fonts, icons, layout, resize handles and shared control exports
+src/ui/kit/                buttons, actions, choices, selectable rows, annotations and motion
 src/ui/sidebar.rs          Git / Files / Search tab switcher, file tree, changed-file row layout
 src/ui/branch_picker.rs    searchable branch dropdown popup
 src/ui/commits.rs          Git sidebar view: searchable branch switcher, commit list, adjustable changed-files split
@@ -49,6 +50,24 @@ The find bar owns its keyboard scope. Enter and Escape go to the bar while its f
 
 Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `id_salt`), never from a global `Id`. Two hosts, two stories, or the two Context panes do not share widget memory. Wrap the call in `ui.push_id(...)` when one window shows a component more than once; Context does this for each pane's diagram.
 
+## Choosing a shared control
+
+| Need | Production API | Storybook group |
+| --- | --- | --- |
+| Ordinary action or enabled/disabled button | `ui.add(kit::button(label))` or `ui.add_enabled(ready, kit::button(label))` | Buttons |
+| Small text or custom layout | `kit::small_button` or `kit::animated(egui::Button::new(label).truncate())` | Buttons |
+| Toolbar action | `kit::icon_button` or `kit::compact_icon_button` with a readable tooltip | Buttons |
+| Icon and text | `kit::action_label` for one color, `kit::icon_label` for a separately tinted glyph | Action label |
+| Primary form action | `kit::primary` with `Readiness` | Primary button |
+| Secondary controls on a card or rectangle | Sample `kit::HoverActions` once per group and reserve the same space throughout the fade | Hover actions |
+| One flag or a mutually exclusive group | `kit::choice::toggle` or `kit::choice::group` | Choices |
+| Truncated list item or custom row | `kit::row::RowState::show` or `paint_over` | Selectable row |
+| Draggable divider | `kit::drag_handle` with a fixed hit rectangle | Resize handle |
+
+Use the ordinary button wrapper for controls with a standard frame. For a custom fill, pass the color separately to `kit::filled_button`. Keep specialized split controls and custom hit regions in their host. To share the hover effect, pass the response ID and hover state to `kit::interaction`. A selected control uses `kit::selection` so it starts in the correct state on first paint.
+
+The new fades use the theme animation duration capped at 140 ms. Setting it to zero applies the final state immediately. The cache drops entries after a missed frame. Only transitions request further frames. Keep changing colors out of text layout jobs where possible and skip clipped text construction after allocating the row. This keeps keyboard navigation and scroll targets available.
+
 ## Components and stories
 
 | Component | Props in | Events out | Stories |
@@ -66,7 +85,7 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | Context inspections (`context::panel::show`) | `ContextUiState`, `ContextProps`, `ContextRepo` | `ContextReport` (`ContextEvent`s, node hover) | Empty; Single; Stacked; Expanded; With graph; Many definitions |
 | Call path (`call_path::show`) | `CallPathProps { view: &CallPathView, editor_symbol }` | `CallPathReport` (`CallPathEvent::{Open, CycleEdge}`, node hover) | One caller; Several paths; Shared edge; Recursive visit; No callers; Scan stopped early |
 | References (`references::show`) | `ReferenceProps { list: &ReferenceList }` | `ReferenceReport` (`ReferenceEvent::{OpenDefinition, OpenSite}`) | Reads and writes; Calls and values |
-| Annotation card (`review::thread::Annotation::show`) | Review or agent variant, content | Code-aligned content with a gutter accent and shared reading width, with optional full width | Agent and review, Both sides annotated |
+| Annotation card (`kit::AnnotationKind::show`) | Review or agent variant, content | Code-aligned content with a gutter accent and shared reading width, with optional full width | Annotation identity, Agent and review, Both sides annotated |
 | Inline annotation (`review::paint_inline_block`) | `ReviewUi` | Updates the draft and requests direct or pending delivery | Agent and review → New annotation |
 | Review thread (`review::thread::show`) | `Controls`, body and replies | Collapse, expand, resolve, reopen | Upstream comments, Pending review |
 | PR stack (`pulls::view::stack`) | `State`, `Pull`, `Details` | Open a sibling PR inside Reviewable, even if absent from the open list. Ctrl/Cmd-click or middle-click opens a new tab. | PR stack → Open dependencies, Merged dependency, After merge, Long titles and draft |
@@ -95,7 +114,15 @@ Each section has a distinct Phosphor icon. When adding a group, choose its icon 
 
 ## Colors
 
-Open **Foundations → Colors** to inspect the active theme. Select a swatch to copy its hex value. The samples use the same color definitions as the application. In the minimap, violet marks AI annotations and amber marks review comments. The **Split diff (two bars)** story shows both markers on the live rail.
+Open **Foundations → Colors** to inspect the active theme. Select a swatch to copy its hex value. The samples use the same color definitions as the application. Use `kit::AnnotationKind` for annotation colors, icons, labels and card frames. The source of the annotation determines its identity even on a deleted line.
+
+| Meaning | Header and actions | Minimap |
+| --- | --- | --- |
+| AI annotation | Violet sparkle | Violet marker with a small cross and a line |
+| Review comment | Amber speech bubble | Amber marker with two text lines |
+| Added or deleted source | Green or red line label | Green or red hunk stripe |
+
+The hue stays the same across themes. The light theme uses darker ink. **Code annotations → Agent and review** shows both kinds in code. **Mini-map → Split diff (two bars)** shows both markers on the live rail. Hover a marker for its name or click to jump.
 
 ## Context
 

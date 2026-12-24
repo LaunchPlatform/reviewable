@@ -368,9 +368,11 @@ impl State {
                 ))
             } else {
                 Some(ViewStack {
+                    annotation: None,
                     current: title.into(),
                     context: Some(self.repo.clone()),
                     behind: vec![StackedViewTab {
+                        annotation: None,
                         label: other.into(),
                         key: NavKey::Tab,
                     }],

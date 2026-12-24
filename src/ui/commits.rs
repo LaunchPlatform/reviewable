@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 
+use super::kit::row::RowState;
 use crate::git::ChangedFile;
 use crate::git::CommitSummary;
 use crate::git::EMPTY_TREE_SHA1;
@@ -320,28 +321,10 @@ pub(super) fn split_handle(
     divider: egui::Rect,
     ratio: f32,
 ) -> Option<f32> {
-    let divider_hovered = ui.rect_contains_pointer(divider);
-    let stroke = if divider_hovered {
-        ui.visuals().widgets.hovered.bg_stroke
-    } else {
-        ui.visuals().widgets.noninteractive.bg_stroke
-    };
-    ui.painter()
-        .hline(divider.x_range(), divider.center().y, stroke);
-    let grip_half = (divider.width() * 0.12).clamp(10.0, 22.0);
-    let grip_y = divider.center().y;
-    let grip_x = divider.center().x;
-    let grip_color = if divider_hovered {
-        ui.visuals().strong_text_color()
-    } else {
-        ui.visuals().weak_text_color().gamma_multiply(0.6)
-    };
-    ui.painter().line_segment(
-        [
-            egui::pos2(grip_x - grip_half, grip_y),
-            egui::pos2(grip_x + grip_half, grip_y),
-        ],
-        egui::Stroke::new(2.0, grip_color),
+    ui.painter().hline(
+        divider.x_range(),
+        divider.center().y,
+        ui.visuals().widgets.noninteractive.bg_stroke,
     );
     if let Some(pos) = super::kit::drag_handle(
         ui,
@@ -369,7 +352,7 @@ fn show_branch_header(
         } else {
             0.0
         };
-        let button = 22.0;
+        let button = super::kit::COMPACT_SIZE;
         let spacing = ui.spacing().item_spacing.x;
         let reserved = button * 3.0 + spacing * 2.0;
         let picker_w = (ui.available_width() - reserved - spacing)
@@ -387,25 +370,29 @@ fn show_branch_header(
         if let Some(branch) = super::branch_picker::show(ui, &picker_props) {
             *event = Some(CommitsEvent::SelectBranch(branch));
         }
-        if compact_icon_button(
+        if super::kit::compact_icon_button(
             ui,
             "arrow-down",
+            "↓",
             "Pull. Fast-forward the checked-out branch from its upstream.",
         )
         .clicked()
         {
             *event = Some(CommitsEvent::Pull);
         }
-        if compact_icon_button(
+        if super::kit::compact_icon_button(
             ui,
             "cloud-arrow-down",
+            "⇩",
             "Fetch remote branches. Does not change local branches or files.",
         )
         .clicked()
         {
             *event = Some(CommitsEvent::Fetch);
         }
-        if compact_icon_button(ui, "arrow-clockwise", "Refresh repository").clicked() {
+        if super::kit::compact_icon_button(ui, "arrow-clockwise", "↻", "Refresh repository")
+            .clicked()
+        {
             *event = Some(CommitsEvent::Refresh);
         }
     });
@@ -446,24 +433,12 @@ fn show_branch_diff_row(
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(tip);
     if ui.is_rect_visible(rect) {
-        let visuals = ui.style().interact_selectable(&response, selected);
-        if selected || response.hovered() || response.has_focus() {
-            ui.painter().rect(
-                rect,
-                visuals.corner_radius,
-                visuals.bg_fill,
-                visuals.bg_stroke,
-                egui::StrokeKind::Inside,
-            );
+        let idle = if ui.visuals().dark_mode {
+            egui::Color32::from_white_alpha(10)
         } else {
-            let idle_fill = if ui.visuals().dark_mode {
-                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 10)
-            } else {
-                egui::Color32::from_rgba_unmultiplied(0, 0, 0, 10)
-            };
-            ui.painter()
-                .rect_filled(rect, visuals.corner_radius, idle_fill);
-        }
+            egui::Color32::from_black_alpha(10)
+        };
+        let color = RowState::from(selected).paint_over(ui, &response, idle);
         let dot_color = if selected {
             review_badge_color(ui)
         } else {
@@ -477,12 +452,12 @@ fn show_branch_diff_row(
         let fitted = truncate_single_line(ui, &label, &font, text_budget);
         let galley = ui
             .ctx()
-            .fonts_mut(|fonts| fonts.layout_no_wrap(fitted, font, visuals.text_color()));
+            .fonts_mut(|fonts| fonts.layout_no_wrap(fitted, font, color));
         let clip = rect.intersect(ui.clip_rect());
         ui.painter_at(clip).galley(
             egui::pos2(text_left, rect.center().y - galley.size().y * 0.5),
             galley,
-            visuals.text_color(),
+            color,
         );
     }
     if response.clicked() && props.selection.is_active() {
@@ -610,9 +585,11 @@ pub(super) fn hunk_buttons(ui: &mut egui::Ui, progress: Progress) -> Option<supe
                     format(face),
                 );
             }
-            egui::Button::new(job)
-                .min_size(egui::vec2(button, 26.))
-                .truncate()
+            super::kit::animated(
+                egui::Button::new(job)
+                    .min_size(egui::vec2(button, 26.))
+                    .truncate(),
+            )
         };
         if ui
             .add_enabled(previous, make("Prev hunk", "caret-up", egui::Align::Min))
@@ -671,36 +648,39 @@ fn show_changes_pane(
         } => format!("{}..{}", short_oid(base_oid), short_oid(review_oid)),
     };
 
-    ui.horizontal(|ui| {
-        let mut right_w = 0.0_f32;
-        let show_clear = props.selection.is_active();
-        let show_swap = matches!(props.selection, CommitSelection::Pair { .. });
-        if show_clear {
-            right_w += 22.0;
-        }
-        if show_swap {
-            right_w += 22.0;
-        }
-        let left_budget = (ui.available_width() - right_w - 4.0).max(0.0);
-        let font = egui::TextStyle::Button.resolve(ui.style());
-        let row_h = ui
-            .ctx()
-            .fonts_mut(|fonts| fonts.row_height(&font))
-            .max(18.0);
-        let (_, rect) = ui.allocate_space(egui::vec2(left_budget, row_h));
-        paint_changes_heading(ui, rect, props.changes, &font);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if show_clear && compact_icon_button(ui, "x", "Return to branch diff").clicked() {
+    // Allocate the actions first. Their padding and spacing are part of
+    // the occupied width, even when the label must shrink to an ellipsis.
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let row_h = ui
+        .ctx()
+        .fonts_mut(|fonts| fonts.row_height(&font))
+        .max(super::kit::COMPACT_SIZE);
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), row_h),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            let show_clear = props.selection.is_active();
+            let show_swap = matches!(props.selection, CommitSelection::Pair { .. });
+            if show_clear
+                && super::kit::compact_icon_button(ui, "x", "×", "Return to branch diff").clicked()
+            {
                 *event = Some(CommitsEvent::ClearSelection);
             }
             if show_swap
-                && compact_icon_button(ui, "arrows-left-right", "Swap base and review commits")
-                    .clicked()
+                && super::kit::compact_icon_button(
+                    ui,
+                    "arrows-left-right",
+                    "⇄",
+                    "Swap base and review commits",
+                )
+                .clicked()
             {
                 *event = Some(CommitsEvent::SwapSelection);
             }
-        });
-    });
+            let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width().max(0.), row_h));
+            paint_changes_heading(ui, rect, props.changes, &font);
+        },
+    );
 
     paint_single_line_weak(ui, &subtitle);
     if let Some(key) = hunk_buttons(
@@ -857,23 +837,6 @@ fn paint_single_line_weak(ui: &mut egui::Ui, text: &str) {
         galley,
         color,
     );
-}
-
-fn compact_icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> egui::Response {
-    let response = match super::kit::phosphor_icon(icon) {
-        Some((glyph, mut font)) => {
-            font.size = 13.0;
-            ui.add(
-                egui::Button::new(egui::RichText::new(glyph.to_string()).font(font))
-                    .frame(false)
-                    .min_size(egui::vec2(18.0, 18.0)),
-            )
-        }
-        None => ui.small_button(icon),
-    };
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tip)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1213,7 +1176,7 @@ fn show_tail_row(
             match tail {
                 HistoryTail::HasMore => {
                     if ui
-                        .button("Load more commits")
+                        .add(crate::ui::kit::button("Load more commits"))
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
                     {
@@ -1303,7 +1266,16 @@ fn show_commit_row(
         return response;
     }
 
-    paint_row_bg(ui, rect, &response, role);
+    let fill = if role == CommitRowRole::InRange {
+        if ui.visuals().dark_mode {
+            egui::Color32::from_rgba_unmultiplied(70, 120, 190, 34)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(35, 100, 200, 24)
+        }
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let title_color = RowState::from(role.is_endpoint()).paint_over(ui, &response, fill);
     let dot_y = rect.top() + 4.0 + paint.metrics.title_h * 0.5;
     paint_graph(ui, rect, dot_y, role, paint.graph_row, paint.accent);
 
@@ -1320,7 +1292,7 @@ fn show_commit_row(
         text_budget,
         commit,
         role,
-        &response,
+        title_color,
         paint.metrics,
     );
     paint_meta_line(
@@ -1333,39 +1305,6 @@ fn show_commit_row(
         paint.remote_tips,
     );
     response
-}
-
-fn paint_row_bg(ui: &egui::Ui, rect: egui::Rect, response: &egui::Response, role: CommitRowRole) {
-    let visuals = ui.style().interact_selectable(response, role.is_endpoint());
-    if role.is_endpoint() {
-        ui.painter().rect(
-            rect,
-            visuals.corner_radius,
-            visuals.bg_fill,
-            visuals.bg_stroke,
-            egui::StrokeKind::Inside,
-        );
-    } else if role == CommitRowRole::InRange {
-        let range_fill = if ui.visuals().dark_mode {
-            egui::Color32::from_rgba_unmultiplied(70, 120, 190, 34)
-        } else {
-            egui::Color32::from_rgba_unmultiplied(35, 100, 200, 24)
-        };
-        let fill = if response.hovered() {
-            visuals.bg_fill
-        } else {
-            range_fill
-        };
-        ui.painter().rect_filled(rect, visuals.corner_radius, fill);
-    } else if response.hovered() || response.has_focus() {
-        ui.painter().rect(
-            rect,
-            visuals.corner_radius,
-            visuals.bg_fill,
-            visuals.bg_stroke,
-            egui::StrokeKind::Inside,
-        );
-    }
 }
 
 fn paint_graph(
@@ -1500,7 +1439,7 @@ fn paint_title_line(
     budget: f32,
     commit: &CommitSummary,
     role: CommitRowRole,
-    response: &egui::Response,
+    color: egui::Color32,
     metrics: &CommitRowMetrics,
 ) {
     let mut x = origin.x;
@@ -1543,14 +1482,13 @@ fn paint_title_line(
         commit.subject.as_str()
     };
     let fitted = truncate_single_line(ui, subject, &metrics.title_font, remaining);
-    let visuals = ui.style().interact_selectable(response, role.is_endpoint());
-    let galley = ui.ctx().fonts_mut(|fonts| {
-        fonts.layout_no_wrap(fitted, metrics.title_font.clone(), visuals.text_color())
-    });
+    let galley = ui
+        .ctx()
+        .fonts_mut(|fonts| fonts.layout_no_wrap(fitted, metrics.title_font.clone(), color));
     painter.galley(
         egui::pos2(x, origin.y + (metrics.title_h - galley.size().y) * 0.5),
         galley,
-        visuals.text_color(),
+        color,
     );
 }
 
@@ -2182,7 +2120,7 @@ mod tests {
             });
             for width in [180.0_f32, 240.0, 320.0] {
                 let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0));
-                let output = ctx.run_ui(
+                let mut output = ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(screen),
                         ..Default::default()
@@ -2190,6 +2128,28 @@ mod tests {
                     |ui| {
                         let _ = super::show(ui, &props);
                     },
+                );
+                output.textures_delta.clear();
+                let label_bounds = |needle: &str| {
+                    output
+                        .shapes
+                        .iter()
+                        .find_map(|shape| match &shape.shape {
+                            egui::Shape::Text(text) if text.galley.text().contains(needle) => {
+                                Some(text.visual_bounding_rect())
+                            }
+                            _ => None,
+                        })
+                        .expect("expected comparison control")
+                };
+                let swap = crate::ui::kit::phosphor_icon("arrows-left-right")
+                    .unwrap()
+                    .0;
+                let counts = label_bounds("+1500");
+                let action = label_bounds(&swap.to_string());
+                assert!(
+                    counts.right() < action.left(),
+                    "totals {counts:?} overlap swap {action:?}"
                 );
                 for clipped in &output.shapes {
                     if let egui::Shape::Text(text) = &clipped.shape {
@@ -2209,7 +2169,6 @@ mod tests {
                         );
                     }
                 }
-                output.drop_without_applying_deltas();
             }
         }
     }

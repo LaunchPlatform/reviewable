@@ -2,6 +2,7 @@
 
 use super::{Cursor, LineMode};
 use crate::git::FileStat;
+use crate::ui::kit::AnnotationKind;
 use crate::ui::kit::narrow_f32;
 
 /// How long the floating map stays at full opacity after the last navigation key.
@@ -152,6 +153,14 @@ fn split_pane_nav_label(name: &str, role: &str, oid: &str) -> String {
 pub(in crate::ui) use crate::shell::ComposerMode as SelectionAction;
 
 impl SelectionAction {
+    const fn annotation(self) -> Option<AnnotationKind> {
+        match self {
+            Self::Idle => None,
+            Self::Ask => Some(AnnotationKind::Ai),
+            Self::Review => Some(AnnotationKind::Review),
+        }
+    }
+
     const ALL: [Self; 3] = [Self::Idle, Self::Ask, Self::Review];
     pub(in crate::ui) const fn subtitle(self) -> &'static str {
         match self {
@@ -385,6 +394,7 @@ pub(in crate::ui) struct NavNodeLabel {
 /// One recessed view card peeking behind the active center card in vertical Z-space.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::ui) struct StackedViewTab {
+    pub(in crate::ui) annotation: Option<AnnotationKind>,
     pub(in crate::ui) label: String,
     pub(in crate::ui) key: NavKey,
 }
@@ -395,6 +405,7 @@ pub(in crate::ui) struct StackedViewTab {
 /// (reached with `Tab`), and `behind[1]` peeks behind that (wrapping with `Shift+Tab`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::ui) struct ViewStack {
+    pub(in crate::ui) annotation: Option<AnnotationKind>,
     pub(in crate::ui) current: String,
     /// Contextual metadata shown beside the active view title (such as active file and branch).
     pub(in crate::ui) context: Option<String>,
@@ -2062,14 +2073,17 @@ impl NavState {
     ) -> ViewStack {
         let label = |view: FileView| view.nav_label(left, right);
         ViewStack {
+            annotation: None,
             current: label(self.file_view),
             context,
             behind: vec![
                 StackedViewTab {
+                    annotation: None,
                     label: label(self.file_view.step(ViewStep::Next)),
                     key: NavKey::Tab,
                 },
                 StackedViewTab {
+                    annotation: None,
                     label: label(self.file_view.step(ViewStep::Prev)),
                     key: NavKey::ShiftTab,
                 },
@@ -2082,14 +2096,17 @@ impl NavState {
         match self.level {
             NavLevel::Project => None,
             NavLevel::Target => Some(ViewStack {
+                annotation: None,
                 current: self.target_view.label().to_owned(),
                 context,
                 behind: vec![StackedViewTab {
+                    annotation: None,
                     label: self.target_view.toggle().label().to_owned(),
                     key: NavKey::Tab,
                 }],
             }),
             NavLevel::File => Some(ViewStack {
+                annotation: None,
                 current: "Files".into(),
                 context,
                 behind: vec![],
@@ -2107,9 +2124,11 @@ impl NavState {
                     ("Lines", "Free-form")
                 };
                 Some(ViewStack {
+                    annotation: None,
                     current: mode.into(),
                     context,
                     behind: vec![StackedViewTab {
+                        annotation: None,
                         label: next.into(),
                         key: NavKey::Tab,
                     }],
@@ -2123,18 +2142,21 @@ impl NavState {
     }
 
     pub(in crate::ui) fn mode_stack(mode: SelectionAction, context: Option<String>) -> ViewStack {
+        let tab = |step, key| {
+            let next = mode.step(step);
+            StackedViewTab {
+                annotation: next.annotation(),
+                label: next.label().to_owned(),
+                key,
+            }
+        };
         ViewStack {
+            annotation: mode.annotation(),
             current: mode.label().to_owned(),
             context,
             behind: vec![
-                StackedViewTab {
-                    label: mode.step(ViewStep::Next).label().to_owned(),
-                    key: NavKey::Tab,
-                },
-                StackedViewTab {
-                    label: mode.step(ViewStep::Prev).label().to_owned(),
-                    key: NavKey::ShiftTab,
-                },
+                tab(ViewStep::Next, NavKey::Tab),
+                tab(ViewStep::Prev, NavKey::ShiftTab),
             ],
         }
     }

@@ -1,7 +1,7 @@
 //! Context is a local interaction study. The story owns all chats and navigation.
 use super::{
-    Collapsed, Conversation, DiffMode, MODELS, Mode, REVIEW, SOURCE, Story, StoryState, View,
-    accent, card, code_line, green,
+    AnnotationKind, Collapsed, Conversation, DiffMode, MODELS, Mode, REVIEW, SOURCE, Story,
+    StoryState, View, accent, code_line, green,
 };
 use crate::ui::{call_path::CallPathView, fixtures};
 use egui::{Align, Color32, Frame, Layout, RichText, ScrollArea, Ui, vec2};
@@ -215,21 +215,18 @@ impl Preview {
     }
 
     fn event(&mut self, ui: &mut Ui) {
-        let frame = card(ui)
-            .inner_margin(14)
-            .stroke(ui.visuals().widgets.noninteractive.bg_stroke);
+        let frame = AnnotationKind::Ai.frame(ui).inner_margin(12);
         let response = frame
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(super::icon_label(
-                        ui,
-                        "sparkle",
-                        "Agent annotated",
-                        ui.visuals().strong_text_color(),
-                    ));
+                    AnnotationKind::Ai.heading(ui, "Agent annotated");
                     if ui
-                        .link(RichText::new("cache.rs:43").color(green(ui)).underline())
+                        .link(
+                            RichText::new("cache.rs:43")
+                                .color(AnnotationKind::Ai.color(ui))
+                                .underline(),
+                        )
                         .clicked()
                     {
                         self.reveal_code = true;
@@ -410,7 +407,7 @@ impl Preview {
     fn annotation(&mut self, ui: &mut Ui) {
         let prev = self.inline.mode;
         let turns = self.inline.turns.len();
-        crate::ui::review::thread::Annotation::Agent.show(ui, |ui| {
+        AnnotationKind::Ai.show(ui, |ui| {
             let mut open_chat = false;
             self.inline.header(ui, &mut self.view, REVIEW, 43, |ui| {
                 open_chat = ui.link(RichText::new(MODELS[0]).underline()).clicked();

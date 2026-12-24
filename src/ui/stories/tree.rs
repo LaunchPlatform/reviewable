@@ -207,19 +207,16 @@ fn story_row(
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     response
         .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, story.name));
-    let visuals = ui.style().interact_selectable(&response, selected);
+    let color = crate::ui::kit::row::RowState::from(selected).paint(ui, &response);
     let painter = ui.painter_at(rect);
-    if selected || response.hovered() || response.has_focus() {
-        painter.rect_filled(rect, 5., visuals.weak_bg_fill);
-    }
     let pos = rect.min + egui::vec2(7., 3.);
     let title = painter.layout_no_wrap(
         story.name.to_owned(),
         egui::TextStyle::Button.resolve(ui.style()),
-        visuals.text_color(),
+        color,
     );
     let mut clipped = title.size().x > rect.width() - 12.;
-    painter.galley(pos, title, visuals.text_color());
+    painter.galley(pos, title, color);
     let bounds = egui::Rect::from_min_max(pos + egui::vec2(0., 19.), rect.max);
     let mut badges = ui.new_child(
         egui::UiBuilder::new()
