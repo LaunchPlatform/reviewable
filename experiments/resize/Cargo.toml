@@ -1,0 +1,13 @@
+[package]
+name = "resize-lab"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+egui = "=0.37.0"
+
+[profile.release]
+debug = false

@@ -1201,3 +1201,7 @@ mod tests {
         output.drop_without_applying_deltas();
     }
 }
+
+#[cfg(test)]
+#[path = "../../../experiments/resize/widget.rs"]
+mod resize_experiment;
