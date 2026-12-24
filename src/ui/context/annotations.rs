@@ -11,44 +11,6 @@ struct Call {
     note: String,
 }
 
-/// Some models return only the annotation object or repeat it after labeled prose.
-/// Extract display text only. Proposals still require a validated reviewable block.
-pub(super) fn annotation_answer(text: &str) -> Option<String> {
-    let text = text.trim();
-    let (labels, json) = if let Some(fenced) = text.strip_suffix("```") {
-        let (labels, block) = fenced.rsplit_once("```")?;
-        let (language, json) = block.split_once('\n')?;
-        if !language.trim().is_empty() && !language.trim().eq_ignore_ascii_case("json") {
-            return None;
-        }
-        (labels, json)
-    } else if text.starts_with('{') {
-        ("", text)
-    } else {
-        text.split_at(text.rfind("\n{")?)
-    };
-    // Serde also accepts a positional array for a struct. Keep array examples intact.
-    if !json.trim_start().starts_with('{') {
-        return None;
-    }
-    let Call { quote, note } = serde_json::from_str(json).ok()?;
-    if quote.trim().is_empty() || note.trim().is_empty() {
-        return None;
-    }
-    if !labels.is_empty() {
-        let rest = labels
-            .strip_prefix("quote:")?
-            .trim_start()
-            .strip_prefix(&quote)?
-            .trim_start()
-            .strip_prefix("note:")?;
-        if rest.trim() != note {
-            return None;
-        }
-    }
-    Some(format!("{quote}\n\n{note}"))
-}
-
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub(super) struct Proposal {
     pub(super) lines: Range,
@@ -134,27 +96,30 @@ impl Proposal {
     }
 }
 
-/// Parse only a complete final tool block. Invalid output remains readable Markdown.
-pub(super) fn parse<'a>(
-    text: &'a str,
+/// Resolve validated native arguments against the exact selection.
+pub(super) fn proposals(
+    args: &serde_json::Value,
     selected: &str,
     scope: &Range,
     column: usize,
-) -> Option<(&'a str, Vec<Proposal>)> {
-    let (summary, block) = tool_block(text)?;
+) -> Option<Vec<Proposal>> {
+    let notes = args["notes"].as_array()?;
+    if !(1..=6).contains(&notes.len()) {
+        return None;
+    }
     let mut proposals = Vec::new();
-    for line in block.lines() {
-        if proposals.len() >= 6 || line.len() > 8192 {
+    for note in notes {
+        if !note.is_object() {
             return None;
         }
-        let call = serde_json::from_str(line).ok()?;
+        let call = serde_json::from_value(note.clone()).ok()?;
         let proposal = Proposal::resolve(call, selected, scope, column)?;
         if proposals.contains(&proposal) {
             return None;
         }
         proposals.push(proposal);
     }
-    (!proposals.is_empty()).then_some((summary, proposals))
+    Some(proposals)
 }
 
 // Only the host determines the note key and base version. Old requests never
@@ -202,29 +167,12 @@ impl Revision {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReplaceCall {
-    replace: String,
-}
 fn valid_note(text: &str) -> bool {
     !text.trim().is_empty() && text.len() <= 1024 && !text.chars().any(char::is_control)
 }
-pub(super) fn replacement<'a>(text: &'a str, current: &str) -> Option<(&'a str, String)> {
-    let (summary, block) = tool_block(text)?;
-    if block.len() > 8192 || block.contains('\n') {
-        return None;
-    }
-    let call: ReplaceCall = serde_json::from_str(block).ok()?;
-    (valid_note(&call.replace) && call.replace != current).then_some((summary, call.replace))
-}
-
-fn tool_block(text: &str) -> Option<(&str, &str)> {
-    let (summary, block) = text
-        .trim_end()
-        .strip_suffix("\n```")?
-        .split_once("```reviewable\n")?;
-    (summary.is_empty() || summary.ends_with('\n')).then_some((summary.trim_end(), block))
+pub(super) fn replacement(args: &serde_json::Value, current: &str) -> Option<String> {
+    let text = args["replace"].as_str()?;
+    (args.as_object()?.len() == 1 && valid_note(text) && text != current).then(|| text.to_owned())
 }
 
 impl super::Note {
@@ -456,42 +404,17 @@ mod tests {
     use super::*;
     #[test]
     fn replace_accepts_only_one_text_change_without_target_fields() {
-        for block in [
-            r#"{"replace":"old"}"#,
-            r#"{"replace":" "}"#,
-            r#"{"replace":"new","id":42}"#,
-            r#"{"replace":"a","replace":"b"}"#,
-            "{\"replace\":\"a\"}\n{\"replace\":\"b\"}",
+        use serde_json::json;
+        for args in [
+            json!({"replace":"old"}),
+            json!({"replace":" "}),
+            json!({"replace":"new","id":42}),
+            json!(["new"]),
         ] {
-            let text = format!("```reviewable\n{block}\n```");
-            assert!(replacement(&text, "old").is_none());
+            assert!(replacement(&args, "old").is_none());
         }
-        let text = "```reviewable\n{\"replace\":\"new\"}\n```";
-        assert!(parse(text, "new", &SCOPE, 0).is_none());
-        assert!(replacement(&format!("{text}\nunfinished"), "old").is_none());
+        assert!(proposals(&json!({"replace":"new"}), "new", &SCOPE, 0).is_none());
     }
-    #[test]
-    fn only_matching_json_echoes_are_unwrapped() {
-        let labels = "quote: 東京 note: Calls `x()`.";
-        let data = r#"{"note":"Calls `x()`.","quote":"東京"}"#;
-        for suffix in [data.to_owned(), format!("```JSON\r\n{data}\r\n```")] {
-            let text = format!("{labels}\r\n{suffix}");
-            assert_eq!(
-                super::annotation_answer(&text).as_deref(),
-                Some("東京\n\nCalls `x()`.")
-            );
-        }
-        for suffix in [
-            "```json\n[\"東京\",\"Calls `x()`.\"]\n```".to_owned(),
-            format!("```reviewable\n{data}\n```"),
-            format!("{data}\nMore details."),
-            format!("{data}\n{data}"),
-        ] {
-            assert!(super::annotation_answer(&suffix).is_none());
-            assert!(super::annotation_answer(&format!("{labels}\n{suffix}")).is_none());
-        }
-    }
-
     const SCOPE: Range = Range {
         base: true,
         start: 25,
@@ -499,9 +422,8 @@ mod tests {
     };
     #[test]
     fn unique_quotes_use_original_unicode_columns_and_line_boundaries() {
-        let text = "Explanation\n\n```reviewable\n{\"quote\":\"x()\",\"note\":\"First call\"}\n{\"quote\":\"y(\\n  2)\",\"note\":\"Another call\"}\n```\n";
-        let (summary, p) = parse(text, "東京 x()\n  y(\n  2)", &SCOPE, 4).unwrap();
-        assert_eq!(summary, "Explanation");
+        let args = serde_json::json!({"notes":[{"quote":"x()","note":"First call"},{"quote":"y(\n  2)","note":"Another call"}]});
+        let p = proposals(&args, "東京 x()\n  y(\n  2)", &SCOPE, 4).unwrap();
         assert_eq!(p[0].column, 7);
         assert_eq!(p[1].column, 2);
         assert_eq!(p[1].excerpt(), crate::shell::Excerpt { start: 2, end: 4 });
@@ -515,20 +437,17 @@ mod tests {
         );
     }
     #[test]
-    fn ambiguous_forged_and_partial_batches_stay_plain_text() {
-        let call = r#"{"quote":"aa","note":"explain"}"#;
-        for (quote, block) in [
-            ("aaa", call.to_owned()),
-            ("different", call.to_owned()),
-            ("aa", format!("{call}\n{{}}")),
-            ("aa", format!("{call}\n{call}")),
-            (
-                "aa",
-                r#"{"quote":"aa","note":"x","path":"unrelated"}"#.into(),
-            ),
+    fn ambiguous_forged_and_partial_batches_are_rejected() {
+        use serde_json::json;
+        let call = json!({"quote":"aa","note":"explain"});
+        for (quote, notes) in [
+            ("aaa", json!([call])),
+            ("different", json!([call])),
+            ("aa", json!([call, {}])),
+            ("aa", json!([call, call])),
+            ("aa", json!([{"quote":"aa","note":"x","path":"unrelated"}])),
         ] {
-            let answer = format!("```reviewable\n{block}\n```");
-            assert!(parse(&answer, quote, &SCOPE, 0).is_none());
+            assert!(proposals(&json!({"notes":notes}), quote, &SCOPE, 0).is_none());
         }
     }
 }

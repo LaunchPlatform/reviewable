@@ -8,9 +8,8 @@ use serde::{Deserialize, Serialize};
 pub enum Protocol {
     /// Chat Completions HTTP endpoint.
     #[default]
+    #[serde(alias = "Messages")]
     Compatible,
-    /// Anthropic Messages.
-    Messages,
     /// AWS Bedrock Converse.
     Bedrock,
 }
@@ -48,9 +47,6 @@ pub struct Target {
     #[serde(default)]
     /// Request incremental responses.
     pub stream: bool,
-    /// Optional bounded tool exchange for Ask AI.
-    #[serde(default)]
-    pub mode: crate::provider::tools::Mode,
     /// Optional maximum output token count.
     pub limit: Option<u32>,
     /// Effective context size in tokens, including the response. None uses automatic detection.
@@ -69,11 +65,6 @@ impl std::fmt::Debug for Target {
 }
 
 impl Target {
-    /// Only Chat Completions currently implements native function calls.
-    pub fn uses_tools(&self) -> bool {
-        self.protocol == Protocol::Compatible && self.mode == crate::provider::tools::Mode::Native
-    }
-
     /// Whether this build and the saved settings permit using the model.
     pub fn available(&self) -> bool {
         !self.disabled && self.protocol.supported()
@@ -241,18 +232,16 @@ mod tests {
     }
 
     #[test]
-    fn saved_tool_preferences_follow_protocol_support() {
+    fn old_profiles_drop_tool_preferences_and_use_chat_completions() {
         let mut saved = serde_json::to_value(target()).unwrap();
-        saved.as_object_mut().unwrap().remove("mode");
-        let load = |v: &serde_json::Value| serde_json::from_value::<Target>(v.clone()).unwrap();
-        assert!(load(&saved).uses_tools());
-        saved["mode"] = "Off".into();
-        assert!(!load(&saved).uses_tools());
-        saved["mode"] = "Json".into();
-        assert!(load(&saved).uses_tools());
-        for protocol in ["Messages", "Bedrock"] {
-            saved["protocol"] = protocol.into();
-            assert!(!load(&saved).uses_tools());
+        saved["protocol"] = "Messages".into();
+        for mode in ["Off", "Json", "Native"] {
+            saved["mode"] = mode.into();
+            let model: Target = serde_json::from_value(saved.clone()).unwrap();
+            assert_eq!(model.protocol, super::Protocol::Compatible);
+            let updated = serde_json::to_value(model).unwrap();
+            assert!(updated.get("mode").is_none());
+            assert_eq!(updated["root"], saved["root"]);
         }
     }
 

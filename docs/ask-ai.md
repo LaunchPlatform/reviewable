@@ -6,18 +6,17 @@ for live Bedrock testing. The original design proposal follows for background.
 
 ## Review tools
 
-**Use review tools** is on by default for Chat Completions models, including
-the Ollama preset. Only native function calls can invoke tools. The model can
-still answer directly. If the endpoint rejects function calling, clear
-**AI models → Edit → Use review tools** for one inference per part. Reviewable
-does not retry automatically. Anthropic Messages and Bedrock use text responses.
-With tools disabled or unavailable, the existing single-response annotation
-format still supports local note suggestions for manual review. It cannot
-invoke a tool or request more code. During a native exchange, only a validated
-tool result can create a proposal.
+Direct review requests always include native tools. Use a model and endpoint
+that support Chat Completions function calling. The model can answer in prose
+or request a tool. Only validated calls can propose or revise notes. Text
+and JSON examples in a reply stay in the answer.
 
-Existing profiles without a saved preference use the new default. A saved Off
-stays off. The former JSON mode migrates to native calls on Chat Completions.
+Saved tool-mode preferences, including Off, are ignored. The Anthropic preset
+and older Messages profiles now use the Chat Completions compatibility route
+at the same API root with bearer authentication. Custom gateways that expose
+only `/messages` need a compatible endpoint. Bedrock supports raw requests
+and quick explanations only in this branch.
+
 Tool turns use up to four
 non-streaming inferences per part and may incur additional charges. Raw console requests
 and the single-character `?` shortcut keep their usual behavior.
@@ -47,9 +46,9 @@ When a shortened view has both source versions, Reviewable can reconstruct
 the changes. A sparse patch without complete source can be explained using
 the displayed hunks alone. It cannot support reliable file-wide note anchors.
 
-For a large whole file with tools enabled, Reviewable first sends the question,
+For a large whole-file review, Reviewable first sends the question,
 file path and line count. The model can request specific lines or search the
-attached text. With tools off, large inputs are split into independent parts.
+attached text. Large diffs and quick explanations can use multiple parts.
 Diff requests prefer hunk boundaries, then line boundaries, then UTF-8
 character boundaries. Each part receives the same question. The answer
 combines the replies and preserves the original coordinates of proposed notes.

@@ -532,20 +532,16 @@ impl Console {
             self.finish(super::FIRST + 1, Status::Failed, "Connection failed.");
             self.begin(RAW, None, target, "", "Hello");
             self.finish(RAW, Status::Cancelled, "");
-            let target = Target {
-                mode: provider::tools::Mode::Native,
-                ..target.clone()
-            };
             let selected = "if items.is_empty() { return; }";
             let prompt = format!("Why is this check needed?\n\nSource excerpt:\n{selected}");
             let actions = super::actions::Actions {
                 selected: Some(selected.into()),
                 ..super::actions::Actions::default()
             };
-            let system = super::actions::GUIDE;
-            let body = self.begin(super::FIRST, Some(0), &target, system, &prompt);
+            let system = provider::SYSTEM;
+            let body = self.begin(super::FIRST, Some(0), target, system, &prompt);
             let _ =
-                body.set(provider::tools::initial(&target, system, &prompt, &actions).to_string());
+                body.set(provider::tools::initial(target, system, &prompt, &actions).to_string());
             let log = actions.log;
             let _ = log[0].set(super::actions::Event {
                 name: "search_code",
@@ -587,8 +583,7 @@ mod tests {
     }
 
     fn check_tool_exchange(prefix: &'static str) {
-        use super::super::tests::{ask_selection_with_mode, read_chat_request};
-        use provider::tools::Mode;
+        use super::super::tests::{ask_selection, read_chat_request};
         use serde_json::json;
         use std::io::Write;
 
@@ -626,12 +621,7 @@ mod tests {
                 .unwrap();
             }
         });
-        let (ctx, id) = ask_selection_with_mode(
-            root,
-            server,
-            "Find and annotate the selected call",
-            Mode::default(),
-        );
+        let (ctx, id) = ask_selection(root, server, "Find and annotate the selected call");
         super::super::with(&ctx, |s| {
             let message = s.book.message(id).unwrap();
             assert_eq!(message.status, Status::Complete);
@@ -793,7 +783,6 @@ mod tests {
         s.book.models.insert(
             Target {
                 name: "Local".into(),
-                mode: provider::tools::Mode::Native,
                 model: "fixture".into(),
                 root: format!("http://{}/v1", listener.local_addr().unwrap()),
                 ..Target::default()

@@ -104,7 +104,7 @@ impl PreparedRequest {
             intro.push_str(current);
         }
         let mut budget = context::input_budget(&self.target).saturating_sub(self.system().len());
-        if let Some((_, host)) = &self.tools {
+        if let Some(host) = &self.tools {
             budget = budget.saturating_sub(serde_json::json!(host.definitions()).to_string().len());
             // Leave room for a read/search result and its call envelope.
             budget -= (budget / 3).min(8192);
@@ -301,7 +301,7 @@ mod tests {
             current_note: None,
             selection: None,
             id: 3,
-            question: "Review".into(),
+            question: "?".into(),
             source: Some(source.to_owned()),
             side: None,
             target: reviewable_ai::provider::Target::default(),

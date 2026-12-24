@@ -1068,6 +1068,12 @@ fn annotation_server(
     )
 }
 
+fn annotation_call(summary: &str, quote: &str, note: &str) -> serde_json::Value {
+    use serde_json::json;
+    let args = json!({"notes":[{"quote":quote,"note":note}]});
+    json!({"finish_reason":"tool_calls","message":{"role":"assistant","content":summary,"tool_calls":[{"id":"note","type":"function","function":{"name":"annotate","arguments":args.to_string()}}]}})
+}
+
 fn annotation_choice(
     choice: serde_json::Value,
     expected: &'static str,
@@ -1080,6 +1086,7 @@ fn annotation_choice(
         let json = read_chat_request(&socket);
         let system = json["messages"][0]["content"].as_str().unwrap();
         assert!(!system.contains("items.pop()") && !system.contains("shorter list"));
+        assert_eq!(json.get("tools").is_some(), expected != "?");
         if expected == "?" {
             assert!(system.contains("plain language"));
             assert!(!system.contains("reviewable") && !system.contains("JSON"));
@@ -1116,24 +1123,10 @@ fn annotation_choice(
     (root, worker)
 }
 
-fn ask_selection(
+pub(super) fn ask_selection(
     root: String,
     worker: std::thread::JoinHandle<()>,
     question: &str,
-) -> (egui::Context, u64) {
-    ask_selection_with_mode(
-        root,
-        worker,
-        question,
-        reviewable_ai::provider::tools::Mode::Off,
-    )
-}
-
-pub(super) fn ask_selection_with_mode(
-    root: String,
-    worker: std::thread::JoinHandle<()>,
-    question: &str,
-    mode: reviewable_ai::provider::tools::Mode,
 ) -> (egui::Context, u64) {
     let ctx = egui::Context::default();
     let id = super::with(&ctx, |s| {
@@ -1147,7 +1140,6 @@ pub(super) fn ask_selection_with_mode(
                 name: "Local".into(),
                 model: "fixture".into(),
                 root,
-                mode,
                 ..super::models::Target::default()
             },
             None,
@@ -1181,12 +1173,7 @@ pub(super) fn ask_selection_with_mode(
 fn native_text_cannot_create_proposals() {
     let answer = "```reviewable\n{\"quote\":\"take()\",\"note\":\"Consumes one value.\"}\n```";
     let (root, server) = annotation_server(answer, "Annotate");
-    let (ctx, id) = ask_selection_with_mode(
-        root,
-        server,
-        "Annotate",
-        reviewable_ai::provider::tools::Mode::default(),
-    );
+    let (ctx, id) = ask_selection(root, server, "Annotate");
     super::with(&ctx, |s| {
         let m = s.book.message(id).unwrap();
         assert_eq!(m.status, Status::Complete);
@@ -1223,43 +1210,15 @@ fn a_question_mark_accepts_a_plain_explanation() {
 }
 
 #[test]
-fn annotation_json_leaves_one_readable_explanation() {
-    let repeated = r#"quote: The `name` parameter is an `&str`.
-note: The `make` closure returns a boxed `dyn StoryState`.
-
-```json
-{
-  "quote": "The `name` parameter is an `&str`.",
-  "note": "The `make` closure returns a boxed `dyn StoryState`."
-}
-```"#;
-    let fenced = repeated.split_once("\n\n").unwrap().1;
-    let bare = fenced
-        .strip_prefix("```json\n")
-        .unwrap()
-        .strip_suffix("\n```")
-        .unwrap();
-    for (answer, question) in [
-        (fenced, "Explain the selection"),
-        (bare, "Explain the selection"),
-        (fenced, "?"),
-        (bare, "?"),
-        (repeated, "?"),
-        (repeated, "Explain the selection"),
-    ] {
-        let (root, worker) = annotation_server(answer, question);
-        let (ctx, id) = ask_selection(root, worker, question);
-        super::with(&ctx, |s| {
-            let m = s.book.message(id).unwrap();
-            assert_eq!(m.status, Status::Complete);
-            assert_eq!(
-                m.answer,
-                "The `name` parameter is an `&str`.\n\nThe `make` closure returns a boxed `dyn StoryState`."
-            );
-            assert_eq!(m.rendered.as_ref().unwrap().0.len(), 2);
-            assert_eq!(m.proposals, []);
-        });
-    }
+fn native_text_keeps_literal_json_examples() {
+    let answer = r#"{"quote":"take()","note":"Example."}"#;
+    let (root, worker) = annotation_server(answer, "Explain");
+    let (ctx, id) = ask_selection(root, worker, "Explain");
+    super::with(&ctx, |s| {
+        let m = s.book.message(id).unwrap();
+        assert_eq!(m.answer, answer);
+        assert_eq!(m.proposals, []);
+    });
 }
 
 #[test]
@@ -1289,8 +1248,10 @@ fn a_question_mark_needs_an_explanation_not_a_bare_note() {
 
 #[test]
 fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
-    let answer = "Check repeated calls.\n```reviewable\n{\"quote\":\"take()\",\"note\":\"Consumes one value.\"}\n```";
-    let (root, worker) = annotation_server(answer, "Annotate the selection");
+    let (root, worker) = annotation_choice(
+        annotation_call("Check repeated calls.", "take()", "Consumes one value."),
+        "Annotate the selection",
+    );
     let (ctx, id) = ask_selection(root, worker, "Annotate the selection");
     super::with(&ctx, |s| {
         assert_eq!(s.book.message(id).unwrap().answer, "Check repeated calls.");
@@ -1354,8 +1315,8 @@ fn start_revision(ctx: &egui::Context, root: String) -> (u64, u64) {
             start: 5,
             end: 5,
         };
-        let (_, mut proposed) = super::annotations::parse(
-            "```reviewable\n{\"quote\":\"take()\",\"note\":\"Consumes one value.\"}\n```",
+        let mut proposed = super::annotations::proposals(
+            &serde_json::json!({"notes":[{"quote":"take()","note":"Consumes one value."}]}),
             "take()",
             &lines,
             8,
@@ -1479,10 +1440,13 @@ fn converging_revisions_do_not_steal_another_notes_restore_link() {
     let id = s
         .book
         .submit(Some(parent), question(s.book.models.items[0].id));
-    let (_,proposals)=super::annotations::parse(
-        "```reviewable\n{\"quote\":\"x\",\"note\":\"First\"}\n{\"quote\":\"x\",\"note\":\"Second\"}\n```",
-        "x",&lines,0
-    ).unwrap();
+    let proposals = super::annotations::proposals(
+        &serde_json::json!({"notes":[{"quote":"x","note":"First"},{"quote":"x","note":"Second"}]}),
+        "x",
+        &lines,
+        0,
+    )
+    .unwrap();
     let m = s.book.message(id).unwrap();
     m.proposals = proposals;
     m.status = Status::Complete;
@@ -2144,7 +2108,6 @@ fn shortened_patch_has_context_without_claiming_complete_source() {
 
 fn ask_large(
     source: super::live::Source,
-    mode: reviewable_ai::provider::tools::Mode,
     reply: impl Fn(usize, &serde_json::Value) -> serde_json::Value + Send + 'static,
 ) -> (egui::Context, u64) {
     use std::io::Write;
@@ -2178,7 +2141,6 @@ fn ask_large(
                 name: "Local".into(),
                 model: "fixture".into(),
                 root,
-                mode,
                 context_tokens: Some(8192),
                 limit: Some(1024),
                 ..Default::default()
@@ -2205,32 +2167,25 @@ fn ask_large(
 
 #[test]
 fn large_file_reads_only_the_requested_lines_and_pins_the_absolute_line() {
-    use reviewable_ai::provider::tools::Mode;
     use serde_json::json;
     let mut lines = vec!["private unrelated contents".to_owned(); 6000];
     lines.push("verify()".into());
-    let (ctx, id) = ask_large(
-        super::live::Source::File(lines.into()),
-        Mode::Native,
-        |part, body| {
-            let text = body["messages"][1]["content"].as_str().unwrap();
-            assert!(
-                text.contains("6001 lines")
-                    && !text.contains("private")
-                    && !text.contains("verify()")
-            );
-            let (name, args) = if part == 0 {
-                ("read_source", json!({"start":6001,"end":6001}))
-            } else {
-                assert_eq!(body["messages"][3]["content"], "6001: verify()\n");
-                (
-                    "annotate",
-                    json!({"notes":[{"quote":"verify()","note":"Checks the result."}]}),
-                )
-            };
-            json!({"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"type":"function","id":format!("id{part}"),"function":{"name":name,"arguments":args.to_string()}}]}})
-        },
-    );
+    let (ctx, id) = ask_large(super::live::Source::File(lines.into()), |part, body| {
+        let text = body["messages"][1]["content"].as_str().unwrap();
+        assert!(
+            text.contains("6001 lines") && !text.contains("private") && !text.contains("verify()")
+        );
+        let (name, args) = if part == 0 {
+            ("read_source", json!({"start":6001,"end":6001}))
+        } else {
+            assert_eq!(body["messages"][3]["content"], "6001: verify()\n");
+            (
+                "annotate",
+                json!({"notes":[{"quote":"verify()","note":"Checks the result."}]}),
+            )
+        };
+        json!({"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"type":"function","id":format!("id{part}"),"function":{"name":name,"arguments":args.to_string()}}]}})
+    });
     super::with(&ctx, |s| {
         let m = s.book.message(id).unwrap();
         assert_eq!(m.status, Status::Complete);
@@ -2240,12 +2195,10 @@ fn large_file_reads_only_the_requested_lines_and_pins_the_absolute_line() {
 
 #[test]
 fn multiple_diff_requests_keep_hunks_and_proposals_in_order() {
-    use serde_json::json;
-    let pad = "x".repeat(2800);
+    let pad = "x".repeat(2600);
     let patch = format!("@@ -1 +1 @@\n-old_a\n+first({pad})\n@@ -2 +2 @@\n-old_b\n+last({pad})\n");
     let (ctx, id) = ask_large(
         super::live::Source::Diff(crate::diff::parse_rows(&patch).into()),
-        reviewable_ai::provider::tools::Mode::Off,
         |part, body| {
             let prompt = body["messages"][1]["content"].as_str().unwrap();
             assert_eq!(body["max_tokens"], 1024);
@@ -2258,8 +2211,7 @@ fn multiple_diff_requests_keep_hunks_and_proposals_in_order() {
             assert!(
                 prompt.contains(&format!("+{quote}(")) && !prompt.contains(&format!("+{other}("))
             );
-            let call = json!({"quote":quote,"note":"Explanation"});
-            json!({"message":{"role":"assistant","content":format!("Explain {quote}\n```reviewable\n{call}\n```")}})
+            annotation_call(&format!("Explain {quote}"), quote, "Explanation")
         },
     );
     super::with(&ctx, |s| {

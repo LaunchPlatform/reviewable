@@ -205,7 +205,7 @@ struct PreparedRequest {
     parts: Parts,
     patch: Option<String>,
     path: Option<String>,
-    tools: Option<(String, Actions)>,
+    tools: Option<Actions>,
     current_note: Option<String>,
     selection: Option<(String, usize)>,
     id: u64,
@@ -222,9 +222,6 @@ impl PreparedRequest {
     }
 
     fn system(&self) -> &str {
-        if let Some((system, _)) = &self.tools {
-            return system;
-        }
         if self.explain_only() {
             EXPLAIN
         } else {
@@ -304,7 +301,6 @@ struct Review {
     side: Option<DiffSide>,
     current_note: Option<String>,
     explain: bool,
-    native: bool,
     next: Option<Cursor>,
     completed: usize,
 }
@@ -319,7 +315,6 @@ impl Review {
             side,
             current_note,
             explain,
-            native,
             next,
             completed,
         } = self;
@@ -332,40 +327,30 @@ impl Review {
             body: Arc::default(),
         };
         for (index, reply) in answers.iter().enumerate() {
-            let (thinking, text) = super::split_thinking(reply.text());
-            let plain = native && matches!(reply, tools::Reply::Text(_));
-            let (summary, proposals, replacement) = if explain || plain {
-                (text, vec![], None)
-            } else if let Some(current) = &current_note {
-                let (summary, replacement) = super::annotations::replacement(text, current)
-                    .map_or((text, None), |(s, r)| (s, Some(r)));
-                (summary, vec![], replacement)
-            } else {
-                let parsed = location
-                    .as_ref()
-                    .zip(shared.as_deref())
-                    .and_then(|(loc, source)| {
-                        let whole = Range {
-                            base: side == Some(DiffSide::Left),
-                            start: 1,
-                            end: u32::MAX,
-                        };
-                        let (selected, col) = selection
-                            .as_ref()
-                            .map_or((source, 0), |(v, c)| (v.as_str(), *c));
-                        super::annotations::parse(
-                            text,
-                            selected,
-                            loc.lines.as_ref().unwrap_or(&whole),
-                            col,
-                        )
-                    });
-                let (summary, proposals) = parsed.unwrap_or((text, vec![]));
-                (summary, proposals, None)
-            };
-            let summary = super::annotations::annotation_answer(summary)
-                .unwrap_or_else(|| summary.to_owned());
-            if explain && tool_output(&summary) {
+            let (thinking, summary) = super::split_thinking(reply.text());
+            let mut proposals = Vec::new();
+            if let tools::Reply::Proposal(_, args) = reply {
+                if let Some(current) = &current_note {
+                    combined.replacement = super::annotations::replacement(args, current);
+                } else if let Some((loc, source)) = location.as_ref().zip(shared.as_deref()) {
+                    let whole = Range {
+                        base: side == Some(DiffSide::Left),
+                        start: 1,
+                        end: u32::MAX,
+                    };
+                    let (selected, col) = selection
+                        .as_ref()
+                        .map_or((source, 0), |(v, c)| (v.as_str(), *c));
+                    proposals = super::annotations::proposals(
+                        args,
+                        selected,
+                        loc.lines.as_ref().unwrap_or(&whole),
+                        col,
+                    )
+                    .unwrap_or_default();
+                }
+            }
+            if explain && tool_output(summary) {
                 return Response::InvalidExplanation;
             }
             if !thinking.is_empty() {
@@ -381,13 +366,12 @@ impl Review {
                     completed + index + 1
                 );
             }
-            combined.summary.push_str(&summary);
+            combined.summary.push_str(summary);
             for proposal in proposals {
                 if !combined.proposals.contains(&proposal) {
                     combined.proposals.push(proposal);
                 }
             }
-            combined.replacement = replacement;
         }
         if next.is_some() {
             combined.summary.insert_str(
@@ -633,7 +617,10 @@ impl State {
             {
                 return Err(STALE);
             }
-            if prepared.target.uses_tools() && !prepared.explain_only() {
+            if !prepared.explain_only() {
+                if prepared.target.protocol != provider::Protocol::Compatible {
+                    return Err("Review requires a provider with native tool support.");
+                }
                 let actions = Actions {
                     selected: prepared
                         .selection
@@ -644,7 +631,7 @@ impl State {
                     ..Actions::default()
                 };
                 prepared.target.stream = false;
-                prepared.tools = Some((super::actions::GUIDE.to_owned(), actions));
+                prepared.tools = Some(actions);
             }
             provider::context::prepare(&mut prepared.target, cancel)?;
             prepared.parts = prepared.plan(cancel)?;
@@ -714,7 +701,6 @@ impl State {
             side,
             current_note,
             explain,
-            native: tools.is_some(),
             next: parts.next,
             completed: prepared.resume.map_or(0, |r| r.completed),
         };
@@ -722,7 +708,7 @@ impl State {
             ctx,
             id,
             target,
-            (system, tools.map(|(_, a)| a)),
+            (system, tools),
             parts,
             move |answers, cancel| review.render(answers, cancel),
         );

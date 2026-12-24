@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 pub(super) use reviewable_ai::provider::{Protocol, Target};
 use reviewable_ai::{
     openrouter,
-    provider::{self, Result, tools::Mode},
+    provider::{self, Result},
 };
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -289,23 +289,11 @@ impl Settings {
 }
 
 fn http_fields(ui: &mut Ui, e: &mut Editor) {
-    ui.label("API root");
+    ui.label("Chat Completions API root");
     if ui.text_edit_singleline(&mut e.draft.root).changed() {
         e.draft.credential = None;
         e.key.clear();
     }
-    ui.horizontal_wrapped(|ui| {
-        ui.radio_value(
-            &mut e.draft.protocol,
-            Protocol::Compatible,
-            "Chat Completions",
-        );
-        ui.radio_value(
-            &mut e.draft.protocol,
-            Protocol::Messages,
-            "Anthropic Messages",
-        );
-    });
     ui.horizontal_wrapped(|ui| {
         ui.label(if e.draft.credential.is_some() {
             "Replace saved API key"
@@ -324,23 +312,17 @@ fn http_fields(ui: &mut Ui, e: &mut Editor) {
     key.state.store(ui.ctx(), key.response.id);
     ui.checkbox(&mut e.temporary, "Keep new key only until exit");
 }
-fn tool_settings(ui: &mut Ui, e: &mut Editor) {
+fn request_settings(ui: &mut Ui, e: &mut Editor) {
     if e.draft.protocol == Protocol::Compatible {
-        let mut enabled = e.draft.uses_tools();
-        if ui.checkbox(&mut enabled, "Use review tools").changed() {
-            e.draft.mode = if enabled { Mode::Native } else { Mode::Off };
-        }
-        if enabled {
-            ui.weak("Requires function calling. The model can search attached code, propose notes and draw diagrams. Up to four non-streaming requests per part.");
-        }
+        ui.weak("Review requires native function calling. The model can search attached code, propose notes and draw diagrams. Up to four requests per part.");
+    } else {
+        ui.weak("This provider supports raw requests and ? explanations only.");
     }
     ui.weak("Large reviews can use up to 8 parts. Each part may incur provider charges.");
-    let label = if e.draft.uses_tools() {
-        "Stream raw requests and ? explanations"
-    } else {
-        "Stream the answer"
-    };
-    ui.checkbox(&mut e.draft.stream, label);
+    ui.checkbox(
+        &mut e.draft.stream,
+        "Stream raw requests and ? explanations",
+    );
 }
 fn form(ui: &mut Ui, e: &mut Editor) -> bool {
     ui.heading(if e.original.is_some() {
@@ -358,8 +340,6 @@ fn form(ui: &mut Ui, e: &mut Editor) -> bool {
                     region: "us-east-1".into(),
                     protocol: if *name == "Bedrock" {
                         Protocol::Bedrock
-                    } else if *name == "Anthropic" {
-                        Protocol::Messages
                     } else {
                         Protocol::Compatible
                     },
@@ -388,7 +368,7 @@ fn form(ui: &mut Ui, e: &mut Editor) -> bool {
     } else {
         http_fields(ui, e);
     }
-    tool_settings(ui, e);
+    request_settings(ui, e);
     ui.label("Provider model ID");
     ui.text_edit_singleline(&mut e.draft.model);
     ui.collapsing("Generation options", |ui| {
@@ -724,7 +704,7 @@ mod tests {
     }
     #[test]
     fn compatible_request_preserves_prefix_and_sends_only_confirmed_text() {
-        use reviewable_ai::{Backend, provider::direct};
+        use reviewable_ai::{Backend, provider};
         use serde_json::json;
         use std::{
             io::{Read, Write},
@@ -778,7 +758,11 @@ mod tests {
             )
             .unwrap();
         });
-        let result = direct(target, None).answer("only this", &AtomicBool::new(false), |_| {});
+        let result = provider::custom(target, None, provider::SYSTEM).answer(
+            "only this",
+            &AtomicBool::new(false),
+            |_| {},
+        );
         assert_eq!(result.unwrap(), "ok");
         server.join().unwrap();
     }

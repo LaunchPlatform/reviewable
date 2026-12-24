@@ -3,28 +3,14 @@ use super::{
     INVALID, REFUSED, Result, Target, answer, authorize, checked_with_hint, client, finish,
     json_body, payload, run,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Maximum number of model calls per part, including the initial request.
 pub const ROUNDS: usize = 4;
 const LIMIT: &str = "Tool call limit reached. Try a smaller question.";
-const REJECTED: &str = "Request rejected. Check the context size. If the model lacks function calling, turn off Use review tools in AI models.";
-const BAD: &str =
-    "Invalid function call. Check model support or turn off Use review tools in AI models.";
-
-/// Saved preference for endpoints with native function calling.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum Mode {
-    /// Ordinary text responses.
-    Off,
-    /// Native function calling. Migrate the former text fallback on load.
-    #[default]
-    #[serde(alias = "Json")]
-    Native,
-}
+const REJECTED: &str = "Request rejected. Check the context size and choose a model that supports native function calling.";
+const BAD: &str = "Invalid function call. Choose a model that supports native review tools.";
 
 /// Host decision after validating a call.
 #[derive(Debug)]
@@ -32,7 +18,9 @@ pub enum Mode {
 pub enum Outcome {
     /// Return limited evidence to the same model.
     Evidence(String),
-    /// Present a local proposal or diagram without another inference.
+    /// The host validated the call arguments as a local note proposal.
+    Proposal,
+    /// Present a diagram without another inference.
     Display(String),
 }
 
@@ -50,7 +38,7 @@ pub trait Host {
 /// Build the actual first request, including the available functions.
 pub fn initial(target: &Target, system: &str, prompt: &str, host: &impl Host) -> Value {
     let mut body = payload(target, system, prompt);
-    if target.uses_tools() {
+    if target.protocol == super::Protocol::Compatible {
         body["tools"] = json!(host.definitions());
         body["parallel_tool_calls"] = json!(false);
     }
@@ -63,6 +51,8 @@ pub fn initial(target: &Target, system: &str, prompt: &str, host: &impl Host) ->
 pub enum Reply {
     /// Plain assistant content.
     Text(String),
+    /// Assistant explanation and validated native arguments.
+    Proposal(String, Value),
     /// Validated result produced by the local tool host.
     Display(String),
 }
@@ -71,7 +61,7 @@ impl Reply {
     /// Text for rendering or console output.
     pub fn text(&self) -> &str {
         match self {
-            Self::Text(s) | Self::Display(s) => s,
+            Self::Text(s) | Self::Display(s) | Self::Proposal(s, _) => s,
         }
     }
 }
@@ -88,7 +78,7 @@ pub fn exchange(
     host: &mut impl Host,
     cancel: &AtomicBool,
 ) -> Result<Reply> {
-    if target.stream || !target.uses_tools() {
+    if target.stream || target.protocol != super::Protocol::Compatible {
         return Err(BAD);
     }
     let key = super::validated_key(target, session, cancel)?;
@@ -103,14 +93,13 @@ pub fn exchange(
                 let req = client()?
                     .post(format!("{}/chat/completions", target.root))
                     .json(&body);
-                let data = json_body(
-                    checked_with_hint(authorize(target, key.as_deref(), req)?, REJECTED).await?,
-                )
-                .await?;
+                let data =
+                    json_body(checked_with_hint(authorize(key.as_deref(), req), REJECTED).await?)
+                        .await?;
                 let choice = &data["choices"][0];
                 let calls = &choice["message"]["tool_calls"];
                 if calls.is_null() || calls.as_array().is_some_and(Vec::is_empty) {
-                    return answer(target.protocol, &data).map(Reply::Text);
+                    return answer(&data).map(Reply::Text);
                 }
                 let call = native(choice, &mut ids)?;
                 let prefix = choice["message"]["content"]
@@ -124,6 +113,7 @@ pub fn exchange(
                 return Err("Cancelled");
             }
             let result = match host.invoke(&call.name, &call.arguments, cancel)? {
+                Outcome::Proposal => return Ok(proposal(prefix, call.arguments)),
                 Outcome::Display(text) => {
                     return display(&prefix, text).map(Reply::Display);
                 }
@@ -204,24 +194,23 @@ fn after_thinking(text: &str) -> Option<&str> {
     Some(body)
 }
 
-fn display(prefix: &str, text: String) -> Result<String> {
-    // Never let a partial reasoning block consume a validated tool result.
-    let Some(prose) = after_thinking(prefix) else {
-        return Ok(text);
+fn proposal(prefix: String, arguments: Value) -> Reply {
+    let summary = match after_thinking(&prefix) {
+        None => "Review the proposed wording below.".to_owned(),
+        Some("") => format!("{prefix}\n\nReview the proposed wording below."),
+        Some(_) => prefix,
     };
-    if prefix.is_empty() {
+    Reply::Proposal(summary, arguments)
+}
+
+fn display(prefix: &str, text: String) -> Result<String> {
+    if prefix.is_empty() || after_thinking(prefix).is_none() {
         return Ok(text);
     }
-    let summary = if prose.is_empty() && text.starts_with("```reviewable") {
-        "\n\nReview the proposed wording below."
-    } else {
-        ""
-    };
-    if prose.contains("```reviewable") || prefix.len() + summary.len() + text.len() + 2 > super::MAX
-    {
+    if prefix.len() + text.len() + 2 > super::MAX {
         return Err(BAD);
     }
-    Ok(format!("{prefix}{summary}\n\n{text}"))
+    Ok(format!("{prefix}\n\n{text}"))
 }
 
 fn native(choice: &Value, ids: &mut Vec<String>) -> Result<Call> {
