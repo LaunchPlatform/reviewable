@@ -4684,3 +4684,42 @@ fn renamed_diff_title_shows_both_paths_even_when_the_filename_is_unchanged() {
         );
     }
 }
+
+#[test]
+fn trailing_marker_is_a_scroll_target_but_not_copied_source() {
+    use crate::ui::{Center, CodeState, DiffMode, DiffOrigin};
+    for (patch, expected) in [
+        ("@@ -1,3 +1 @@\n kept\n-one\n-two\n", "kept"),
+        ("@@ -1,3 +1,2 @@\n kept\n \n-gone\n", "kept\n"),
+    ] {
+        let center = Center::diff(
+            "demo".into(),
+            crate::diff::parse_unified(patch),
+            DiffOrigin::Gitoxide,
+        );
+        let Center::Diff { cache, .. } = &center else {
+            unreachable!()
+        };
+        let mut code = CodeState::default();
+        code.select_all(&center, DiffMode::Unified, 0);
+        let all = code.selection.unwrap();
+        let lines = super::selection::center_lines(&center, DiffMode::Unified, 0);
+        let refs: Vec<_> = lines.iter().map(String::as_str).collect();
+        assert_eq!(range_text(&refs, all.anchor, all.head), expected);
+        let marker = TextLoc {
+            row: cache.unified.rows.len() - 1,
+            col: 0,
+        };
+        assert_eq!(range_text(&refs, all.anchor, marker), expected);
+        assert_eq!(all.head.row + 1, marker.row);
+        assert_eq!(cache.unified_to_split.len(), cache.unified.rows.len());
+        assert_eq!(cache.unified_to_split[marker.row], marker.row);
+    }
+}
+
+#[test]
+fn trailing_marker_skips_unpaired_deletions_from_a_replacement() {
+    let parsed = crate::diff::parse_unified("@@ -1,3 +1 @@\n-a\n-b\n+x\n-c\n");
+    let cache = crate::ui::DiffCache::new(&parsed);
+    assert_eq!(cache.unified_to_split, [0, 2]);
+}

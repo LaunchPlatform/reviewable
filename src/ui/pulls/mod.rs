@@ -2094,6 +2094,15 @@ impl State {
     }
 
     pub(super) fn sample_with_patch(patch: &str) -> Self {
+        let count = |prefix: char| {
+            u32::try_from(
+                patch
+                    .lines()
+                    .filter(|line| line.starts_with(prefix))
+                    .count(),
+            )
+            .unwrap_or(u32::MAX)
+        };
         let mut changes = Changes::default();
         for path in ["src/nav.rs", "src/diff.rs"] {
             changes.files.push(ChangedFile {
@@ -2102,8 +2111,8 @@ impl State {
                 status: "M".into(),
                 old_path: None,
                 stat: crate::git::FileStat::Lines {
-                    added: 2,
-                    removed: 1,
+                    added: count('+'),
+                    removed: count('-'),
                 },
             });
             changes.add_patch(patch);

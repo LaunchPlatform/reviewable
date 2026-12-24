@@ -48,10 +48,14 @@ pub(in crate::ui) fn range_text(lines: &[&str], anchor: TextLoc, head: TextLoc) 
     if lines.is_empty() {
         return String::new();
     }
-    let (start, end) = ordered_locs(anchor, head);
+    let (start, mut end) = ordered_locs(anchor, head);
     let last = lines.len() - 1;
     if start.row > last {
         return String::new();
+    }
+    // A drag onto the trailing deletion marker ends after the last source character.
+    if end.row > last {
+        end.col = lines[last].chars().count();
     }
     let end_row = end.row.min(last);
     if start.row == end_row && start.col == end.col {
@@ -90,7 +94,7 @@ pub(super) fn center_lines(center: &Center, mode: DiffMode, side: u8) -> Vec<Str
             } else {
                 cache
                     .unified
-                    .rows
+                    .source_rows()
                     .iter()
                     .map(|row| row.text.clone())
                     .collect()
@@ -407,7 +411,7 @@ impl crate::ui::CodeState {
             Center::None => return,
             Center::File { lines, .. } => lines.len(),
             Center::Diff { parsed, .. } if mode == DiffMode::Split => parsed.rows.len(),
-            Center::Diff { cache, .. } => cache.unified.rows.len(),
+            Center::Diff { cache, .. } => cache.unified.source_rows().len(),
         };
         self.selection = len.checked_sub(1).map(|row| CodeSelection {
             anchor: TextLoc { row: 0, col: 0 },

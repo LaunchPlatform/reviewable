@@ -205,6 +205,13 @@ fn changes() -> Vec<Story> {
             "Changed file diff",
             changed_file_fixture,
         ),
+        pull_story(
+            INTEGRATION,
+            &["diff", "workspace"],
+            GROUP,
+            "Trailing deletion",
+            || changed_file("@@ -1,3 +1 @@\n-use std::io;\n fn main() {}\n-// end\n"),
+        ),
         pull_story(COMPONENT, &["clipboard"], GROUP, "Copy labels", || {
             Box::new(CopyLabelsStory)
         }),
@@ -513,9 +520,13 @@ fn review_status(tab: Tab, reviewers: &[(&str, &str)]) -> Box<dyn StoryState> {
 }
 
 fn changed_file_fixture() -> Box<dyn StoryState> {
-    let mut state = State::sample_with_patch(
+    changed_file(
         "@@ -1,2 +1,3 @@\n-let jump = navigate(current, Direction::Back, 1);\n+let jump = navigate(current, Direction::Forward, 3);\n render(jump);\n+focus_editor();",
-    );
+    )
+}
+
+fn changed_file(patch: &str) -> Box<dyn StoryState> {
+    let mut state = State::sample_with_patch(patch);
     state.handle(
         Event::File(0),
         &egui::Context::default(),
