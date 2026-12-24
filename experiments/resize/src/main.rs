@@ -63,24 +63,35 @@ fn compare(jobs: &[LayoutJob], widths: &[f32], offset: f32) {
     let prep_ms = start.elapsed().as_secs_f64() * 1e3;
     let bytes: usize = prepared.iter().map(prose::Prepared::bytes).sum();
     println!("  prepare {prep_ms:.2} ms, {bytes} bytes of measurements");
-    let mut reference = Vec::new();
-    for mode in [Mode::Current, Mode::Prepared, Mode::Reuse] {
+    // Separate font caches, rotating who runs first on each frame.
+    let modes = [Mode::Current, Mode::Prepared, Mode::Reuse];
+    let mut trials = modes.map(|mode| {
         let ctx = Context::default();
         let mut preview = Preview::new(jobs, &prepared, mode);
         let (_, cold) = frame(&ctx, &mut preview, widths[0], offset);
-        let mut times = Vec::new();
-        for (i, &width) in widths.iter().enumerate() {
-            let (rendered, elapsed) = frame(&ctx, &mut preview, width, offset);
-            if mode == Mode::Current {
-                assert!(!rendered.labels.is_empty());
-                reference.push(rendered);
-            } else {
-                assert_eq!(rendered, reference[i], "{mode:?} frame {i}, width {width}");
-            }
+        (ctx, preview, cold, Vec::new())
+    });
+    for (i, &width) in widths.iter().enumerate() {
+        let mut results = [None, None, None];
+        for j in 0..3 {
+            let id = (i + j) % 3;
+            let (ctx, preview, _, times) = &mut trials[id];
+            let (rendered, elapsed) = frame(ctx, preview, width, offset);
+            results[id] = Some(rendered);
             if i > 0 {
                 times.push(elapsed);
             }
         }
+        assert!(!results[0].as_ref().unwrap().labels.is_empty());
+        for j in 1..3 {
+            assert_eq!(
+                results[0], results[j],
+                "{:?} frame {i}, width {width}",
+                modes[j]
+            );
+        }
+    }
+    for (mode, (ctx, mut preview, cold, mut times)) in modes.into_iter().zip(trials) {
         let mut fixed = Vec::new();
         for _ in 0..20 {
             fixed.push(frame(&ctx, &mut preview, *widths.last().unwrap(), offset).1);
@@ -235,7 +246,8 @@ fn select_and_copy_a_visible_label_after_resizing_with_hidden_predecessors() {
         paint(412., vec![Event::PointerMoved(start), button(start, true)]);
         paint(412., vec![Event::PointerMoved(end)]);
         paint(412., vec![button(end, false)]);
-        let out = paint(412., vec![Event::Copy]);
+        paint(397., vec![]);
+        let out = paint(397., vec![Event::Copy]);
         assert!(
             out.platform_output
                 .commands

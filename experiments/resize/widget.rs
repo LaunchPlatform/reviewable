@@ -10,6 +10,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn cached_layouts(fonts: &egui::epaint::FontsView<'_>) -> usize {
+    fonts.num_galleys_in_cache()
+}
+
 struct Paint {
     height: f32,
     visible: Vec<(Pos2, Arc<Galley>)>,
@@ -72,7 +76,7 @@ fn paint(
     let elapsed = start.elapsed();
     if !prepared.is_empty() {
         assert!(
-            ctx.fonts(|fonts| fonts.num_galleys_in_cache()) < prepared.len(),
+            ctx.fonts(cached_layouts) < prepared.len(),
             "offscreen blocks were laid out again"
         );
     }
