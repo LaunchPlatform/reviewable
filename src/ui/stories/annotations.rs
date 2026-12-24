@@ -57,8 +57,30 @@ pub(super) fn stories() -> Vec<Story> {
     [inline_examples(), diff_and_diagrams()].concat()
 }
 
+const MARKDOWN_REVIEW: &str = "```markdown
+### Code Review
+
+#### Overview
+The `Markdown` struct stores the parsed review.
+
+#### Suggestions
+1. **Parsing**: Handle empty input.
+2. **Rendering**: Keep inline code distinct from prose.
+
+#### Additional notes
+- Add a test for nested lists.
+- Check narrow windows.
+```";
+
 fn inline_examples() -> Vec<Story> {
     vec![
+        Story {
+            folder: "Components/Review",
+            tags: &["ai", "markdown"],
+            group: GROUP,
+            name: "Markdown review",
+            make: || super::mermaid::agent_reply(MARKDOWN_REVIEW),
+        },
         Story {
             folder: "Components/Review",
             tags: &["ai", "comments", "revision"],
