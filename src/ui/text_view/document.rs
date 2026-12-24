@@ -207,14 +207,15 @@ pub(super) fn paint_block_strip(
 }
 
 fn block_rect(row: egui::Rect, viewport: egui::Rect, gutter: f32) -> egui::Rect {
-    // Pin discussions to the first code column even when long lines scroll sideways.
+    // Pin discussion text to the first code column even when long lines scroll sideways.
     let mut rect = inset_block(egui::Rect::from_x_y_ranges(
         viewport.x_range(),
         row.y_range(),
     ));
     // A large deletion gutter can consume a narrow pane. Keep the editor usable.
     let latest_start = (rect.right() - 200.).max(rect.left());
-    rect.min.x = (viewport.left() + gutter).min(latest_start);
+    let inset = crate::ui::review::thread::annotation_inset(gutter);
+    rect.min.x = (viewport.left() + inset).clamp(rect.left(), latest_start);
     rect
 }
 
@@ -687,7 +688,7 @@ fn long_lines_keep_review_blocks_at_the_code_column_while_scrolling() {
         let row = Rect::from_x_y_ranges((56.0 - offset)..=(6056.0 - offset), -60.0..=120.0);
         assert_eq!(
             block_rect(row, viewport, 64.),
-            Rect::from_x_y_ranges(120.0..=1868.0, -58.0..=118.0)
+            Rect::from_x_y_ranges(110.0..=1868.0, -58.0..=118.0)
         );
     }
 }

@@ -574,7 +574,7 @@ const CODE_START: f32 = 28.;
 
 fn at_code_start(ui: &Ui) -> egui::UiBuilder {
     let mut rect = ui.available_rect_before_wrap();
-    rect.min.x += CODE_START;
+    rect.min.x += thread::annotation_inset(CODE_START);
     egui::UiBuilder::new().max_rect(rect)
 }
 
@@ -855,7 +855,7 @@ mod tests {
     }
 
     #[test]
-    fn review_and_agent_accents_align_with_unindented_code() {
+    fn review_and_agent_text_aligns_with_unindented_code() {
         use super::StoryState;
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
@@ -886,8 +886,23 @@ mod tests {
                 _ => None,
             })
             .collect();
+        let bodies: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text().starts_with("Is this a deep copy")
+                        || t.galley.text().starts_with("Cloning gives") =>
+                {
+                    Some(t.pos.x)
+                }
+                _ => None,
+            })
+            .collect();
         out.drop_without_applying_deltas();
-        assert_eq!(accents, [code, code]);
+        assert_eq!(bodies, [code, code]);
+        assert_eq!(accents.len(), 2);
+        assert!(accents.iter().all(|x| *x < code && *x > 0.));
     }
 
     #[test]
@@ -1218,7 +1233,7 @@ mod tests {
         use super::StoryState;
         use crate::settings::AnnotationWidth::{Full, Reading};
         for (width, annotation_width, visuals, right) in [
-            (960., Reading, egui::Visuals::light(), 820.0..835.0),
+            (960., Reading, egui::Visuals::light(), 815.0..820.0),
             (960., Full, egui::Visuals::dark(), 950.0..961.0),
             (520., Reading, egui::Visuals::dark(), 510.0..521.0),
         ] {
