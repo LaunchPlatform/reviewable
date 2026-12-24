@@ -50,6 +50,7 @@ pub(crate) struct Span {
     pub(crate) text: String,
     pub(crate) style: Style,
     pub(crate) link: Option<Link>,
+    pub(crate) revision: Option<crate::diff::LineKind>,
     pub(crate) edits: Option<Box<Edits>>,
 }
 
@@ -109,6 +110,7 @@ impl Cell {
             text: text.into(),
             style,
             link,
+            revision: None,
             edits: None,
         });
     }
@@ -188,13 +190,9 @@ impl Markdown {
         Self::parse_blocks(source, |_| None, cancel, charts, cite, &mut Vec::new())
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Keep paired Markdown start and end events together"
-    )]
     pub(crate) fn located(
         source: &str,
-        mut image: impl FnMut(&str) -> Option<usize>,
+        image: impl FnMut(&str) -> Option<usize>,
         cancel: &AtomicBool,
         budget: &mut DiagramBudget,
         offsets: &mut Vec<std::ops::Range<usize>>,
@@ -208,6 +206,11 @@ impl Markdown {
             offsets,
         )
     }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep paired Markdown start and end events together"
+    )]
     fn parse_blocks(
         source: &str,
         mut image: impl FnMut(&str) -> Option<usize>,

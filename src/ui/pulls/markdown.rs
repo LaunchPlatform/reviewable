@@ -316,7 +316,7 @@ impl Document {
     }
 }
 
-fn line(
+pub(super) fn line(
     ui: &mut Ui,
     cell: &Cell,
     images: Option<(&Images, &[Source])>,
@@ -518,6 +518,21 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align, clicked: &mut Clicked) {
                     text = RichText::new(" ");
                 }
             }
+        }
+        if let Some(kind) = span.revision {
+            let removed = kind == crate::diff::LineKind::Removed;
+            let color = match (ui.visuals().dark_mode, removed) {
+                (true, true) => egui::Color32::from_rgb(255, 142, 148),
+                (true, false) => egui::Color32::from_rgb(109, 221, 164),
+                (false, true) => egui::Color32::from_rgb(171, 32, 54),
+                (false, false) => egui::Color32::from_rgb(0, 109, 68),
+            };
+            text = if removed {
+                text.strikethrough()
+            } else {
+                text.underline()
+            }
+            .color(color);
         }
         let offset = job.text.len();
         let start = job.sections.len();

@@ -7,6 +7,85 @@ use crate::{
     ui::{appearance::Shade, text_view::edit_color},
 };
 use std::ops::Range;
+/// Only collapse matching prose. Changed links, list markers and formatting
+/// need both originals so no structural change disappears in the merge.
+pub(in crate::ui::pulls) fn revision(before: &Block, after: &Block) -> Option<Cell> {
+    let (Block::Line(a), Block::Line(b)) = (before, after) else {
+        return None;
+    };
+    if a.code_block
+        || b.code_block
+        || a.indent != b.indent
+        || a.quote != b.quote
+        || a.spans.len() != b.spans.len()
+        || a.spans.len() > 128
+    {
+        return None;
+    }
+    let mut cell = Cell {
+        indent: b.indent,
+        quote: b.quote,
+        ..Cell::default()
+    };
+    let mut changed = false;
+    for (old, new) in a.spans.iter().zip(&b.spans) {
+        if old.style != new.style
+            || old.link != new.link
+            || matches!(new.style, Style::Image { .. })
+        {
+            return None;
+        }
+        let mut push = |text: &str, revision| {
+            cell.spans.push(super::Span {
+                text: text.into(),
+                style: new.style.clone(),
+                link: new.link.clone(),
+                revision,
+                edits: None,
+            });
+        };
+        if old.text == new.text {
+            push(&new.text, None);
+            continue;
+        }
+        if new.link.is_some()
+            || !matches!(new.style, Style::Text { strike: false, .. } | Style::Code)
+        {
+            return None;
+        }
+        let pairs = crate::diff::word_pairs(&old.text, &new.text);
+        if pairs.is_empty() {
+            return None;
+        }
+        changed = true;
+        let mut cursor = 0;
+        for ((_, removed), (_, added)) in pairs {
+            if cursor < added.start {
+                push(&new.text[cursor..added.start], None);
+            }
+            let left = &old.text[removed];
+            cursor = added.end;
+            let right = &new.text[added];
+            if !left.is_empty() {
+                push(left, Some(LineKind::Removed));
+            }
+            if !left.is_empty()
+                && !right.is_empty()
+                && !left.ends_with(char::is_whitespace)
+                && !right.starts_with(char::is_whitespace)
+            {
+                push(" ", None);
+            }
+            if !right.is_empty() {
+                push(right, Some(LineKind::Added));
+            }
+        }
+        if cursor < new.text.len() {
+            push(&new.text[cursor..], None);
+        }
+    }
+    changed.then_some(cell)
+}
 
 /// A source row and its corresponding rendered block can have different
 /// character offsets. Only compare compatible blocks and cells.
@@ -123,6 +202,43 @@ pub(in crate::ui::pulls) fn highlight(
 mod tests {
     use super::*;
     use crate::shell::markdown::Markdown;
+
+    #[test]
+    fn revisions_keep_context_once_and_replace_whole_words() {
+        let before = Markdown::parse("Ship **débug** on Tuesday at 10.");
+        let after = Markdown::parse("Ship **release** on Thursday at 20.");
+        let merged = revision(&before.0[0], &after.0[0]).unwrap();
+        let words = |kind| {
+            merged
+                .spans
+                .iter()
+                .filter(|s| s.revision == Some(kind))
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(words(LineKind::Removed), ["débug", "Tuesday", "10"]);
+        assert_eq!(words(LineKind::Added), ["release", "Thursday", "20"]);
+        assert_eq!(merged.spans.iter().filter(|s| s.text == "Ship ").count(), 1);
+    }
+
+    #[test]
+    fn revisions_preserve_structural_changes_as_separate_blocks() {
+        for (a, b) in [
+            ("**Old**", "New"),
+            ("[Old](a)", "[New](b)"),
+            ("- [ ] One", "- [x] Two"),
+            (
+                "~~~
+old
+~~~",
+                "~~~
+new
+~~~",
+            ),
+        ] {
+            assert!(revision(&Markdown::parse(a).0[0], &Markdown::parse(b).0[0]).is_none());
+        }
+    }
 
     fn edits_in(cell: &Cell) -> Vec<&str> {
         cell.spans

@@ -571,12 +571,12 @@ mod tests {
         };
         let wide = paint(&mut preview, 1600.);
         let start = wide["Intro"];
-        assert!((start - wide["Use blue ink."]).abs() < 1.);
-        assert!(wide["− 3"] < start && wide["+ 3"] < start);
+        assert!((start - wide["Use red blue ink."]).abs() < 1.);
+        assert!(wide["3 → 3"] < start);
         assert!(wide["Change 1"] > 800.);
         let narrow = paint(&mut preview, 360.);
-        assert!(narrow["−"] < narrow["Use red ink."]);
-        assert!(narrow["+"] < narrow["Use blue ink."]);
+        assert!(narrow.contains_key("Use red blue ink."));
+        assert!(!narrow.contains_key("3 → 3"));
     }
 
     #[test]

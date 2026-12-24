@@ -15,6 +15,7 @@ use std::{
 
 #[derive(Default)]
 pub(super) struct Row {
+    revision: Option<Box<crate::shell::markdown::Cell>>,
     before: Range<usize>,
     after: Range<usize>,
     hunks: Range<usize>,
@@ -172,6 +173,9 @@ pub(super) fn align(
             {
                 if cancel.load(Ordering::Relaxed) {
                     return None;
+                }
+                if row.before.len() == 1 && row.after.len() == 1 {
+                    row.revision = edits::revision(old_block, new_block).map(Box::new);
                 }
                 edits::compare(old_block, new_block);
             }
@@ -355,6 +359,33 @@ impl View<'_> {
     }
 
     fn unified(&mut self, ui: &mut Ui, row: &Row) {
+        if let Some(cell) = &row.revision {
+            let rect = Frame::NONE
+                .inner_margin(5)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width().max(1.));
+                    super::super::markdown::line(ui, cell, None, Some(self.selection), &mut None);
+                })
+                .response
+                .rect;
+            ui.painter().vline(
+                rect.left() + 1.,
+                rect.y_range(),
+                (2., ui.visuals().hyperlink_color),
+            );
+            if self.gutter >= 100.
+                && let (Some(old), Some(new)) = (row.old_line, row.new_line)
+            {
+                ui.painter().text(
+                    rect.left_top() + egui::vec2(-12., 6.),
+                    egui::Align2::RIGHT_TOP,
+                    format!("{old} → {new}"),
+                    egui::TextStyle::Monospace.resolve(ui.style()),
+                    ui.visuals().weak_text_color(),
+                );
+            }
+            return;
+        }
         if row.changed() {
             self.block(ui, row, LineKind::Removed);
         }
