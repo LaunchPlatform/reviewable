@@ -1092,11 +1092,23 @@ impl DiffCache {
             .or_else(|| (!marks.is_empty()).then_some(0))
     }
 
-    fn new(parsed: &ParsedDiff, cancel: &std::sync::atomic::AtomicBool) -> Self {
-        let hunk_marks = crate::diff::hunk_marks(&parsed.lines);
-        let unified = crate::diff::unified_model(&parsed.lines);
+    fn new(
+        parsed: &ParsedDiff,
+        cancel: &std::sync::atomic::AtomicBool,
+        mut tick: impl FnMut(),
+    ) -> Option<Self> {
+        let active = || (!cancel.load(std::sync::atomic::Ordering::Relaxed)).then_some(());
+        active()?;
+        let hunk_marks = crate::diff::hunk_regions_cancellable(&parsed.lines, cancel, &mut tick)?
+            .into_iter()
+            .map(|region| region.mark)
+            .collect();
+        let unified = crate::diff::unified_model_cancellable(&parsed.lines, cancel, &mut tick)?;
+        active()?;
         let mapped_unified = viewer::map_unified_model(&unified);
+        active()?;
         let mapped_split = viewer::map_split(&parsed.rows);
+        active()?;
         let mut unified_to_split: Vec<_> = parsed
             .rows
             .iter()
@@ -1110,15 +1122,20 @@ impl DiffCache {
             // the final removal run belongs to the unnumbered gutter row.
             unified_to_split.push(parsed.rows.len().saturating_sub(mark.lines.len()));
         }
-        Self {
-            wrap_unified: text_view::WrapLines::Unified(&unified.rows).prepare(cancel),
-            wrap_split: text_view::WrapLines::Split(&parsed.rows).prepare(cancel),
+        active()?;
+        let wrap_unified = text_view::WrapLines::Unified(&unified.rows).prepare(cancel);
+        active()?;
+        let wrap_split = text_view::WrapLines::Split(&parsed.rows).prepare(cancel);
+        active()?;
+        Some(Self {
+            wrap_unified,
+            wrap_split,
             hunk_marks,
             unified,
             mapped_unified,
             mapped_split,
             unified_to_split,
-        }
+        })
     }
 }
 
@@ -1184,7 +1201,10 @@ impl Center {
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Self {
         let parsed = std::sync::Arc::new(parsed);
-        let cache = std::sync::Arc::new(DiffCache::new(&parsed, cancel));
+        let Some(cache) = DiffCache::new(&parsed, cancel, || {}) else {
+            return Self::None;
+        };
+        let cache = std::sync::Arc::new(cache);
         Self::Diff {
             id: Self::next_id(),
             path,
@@ -1194,7 +1214,7 @@ impl Center {
         }
     }
 
-    #[cfg(any(test, feature = "storybook"))]
+    #[cfg(test)]
     fn file(path: String, lines: impl Into<std::sync::Arc<[String]>>, extent: FileExtent) -> Self {
         Self::prepare_file(
             path,
@@ -1210,9 +1230,13 @@ impl Center {
         extent: FileExtent,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Self {
+        let wrap = text_view::WrapLines::File(&lines).prepare(cancel);
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Self::None;
+        }
         let cache = std::sync::Arc::new(FileCache {
             mapped: viewer::map_file(lines.len()),
-            wrap: text_view::WrapLines::File(&lines).prepare(cancel),
+            wrap,
         });
         Self::File {
             id: Self::next_id(),
