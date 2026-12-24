@@ -141,7 +141,11 @@ fn evidence<'a>(lines: impl Iterator<Item = (&'a str, u64)>) -> Result<Outcome> 
     for (line, n) in lines {
         let entry = format!("{n}: {line}\n");
         if text.len() + entry.len() > 8192 {
-            return Err("Tool output too large. Select a smaller range.");
+            const MORE: &str = "\n[Result shortened]";
+            text.push_str(&entry[..entry.floor_char_boundary(8192 - text.len())]);
+            text.truncate(text.floor_char_boundary((8192 - MORE.len()).min(text.len())));
+            text.push_str(MORE);
+            break;
         }
         text.push_str(&entry);
     }
@@ -327,6 +331,21 @@ mod tests {
             tools.call("revise_annotation", &replace),
             Ok(Outcome::Display(_))
         ));
+    }
+
+    #[test]
+    fn large_review_read_returns_numbered_prefix() {
+        let mut tools = Actions {
+            selected: Some("界".repeat(4000)),
+            ..Actions::default()
+        };
+        let Ok(Outcome::Evidence(text)) = tools.call("read_source", &json!({"start":1,"end":1}))
+        else {
+            panic!("missing evidence")
+        };
+        assert!(
+            text.starts_with("1: 界") && text.ends_with("[Result shortened]") && text.len() <= 8192
+        );
     }
 
     #[test]

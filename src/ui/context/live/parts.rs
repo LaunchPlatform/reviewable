@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(in crate::ui::context) const PARTS: usize = 8;
 const SMALL: &str = "Too little model context for this question. Check the context window and output limit in Generation options.";
-const HEADER: usize = 128;
+const HEADER: usize = 192;
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(in crate::ui::context) struct Cursor {
@@ -168,11 +168,52 @@ impl PreparedRequest {
             intro.push_str(body);
             return Ok(intro.into());
         }
-        if self.current_note.is_some() || self.selection.is_some() {
+        if let Some((selected, _)) = &self.selection {
+            // Surrounding lines are optional. Keep the original selection
+            // and column for proposal resolution even when the excerpt is huge.
+            body = selected;
+            if self.resume.is_none() && intro.len() + body.len() <= budget {
+                intro.push_str(body);
+                return Ok(intro.into());
+            }
+        }
+        if self.current_note.is_some() {
             return Err(SMALL);
         }
         split(&intro, body, budget, self.resume, self, cancel)
     }
+}
+
+// Each part is a separate inference. Recover the position from the last
+// generated hunk header, even when resuming halfway through a long line.
+fn position(full: &str, offset: usize) -> Option<String> {
+    let sent = &full[..offset];
+    let start = sent.rfind('\n').map_or(0, |n| n + 1);
+    let op = full.as_bytes()[start];
+    if op == b'@' {
+        return None;
+    }
+    let before = &sent[..start];
+    let header = before.rfind("\n@@ ").map_or(0, |n| n + 1);
+    let mut rows = before[header..].lines();
+    let (old, new) = rows
+        .next()?
+        .strip_prefix("@@ -")?
+        .strip_suffix(" @@")?
+        .split_once(" +")?;
+    let mut old = old.parse::<usize>().ok()?;
+    let mut new = new.parse::<usize>().ok()?;
+    for row in rows {
+        old += usize::from(!row.starts_with('+'));
+        new += usize::from(!row.starts_with('-'));
+    }
+    let kind = match op {
+        b'-' => format!("removed line {old}"),
+        b'+' => format!("added line {new}"),
+        _ => format!("unchanged line {old}/{new}"),
+    };
+    let prefix = if start < offset { "continued " } else { "" };
+    Some(format!("; {prefix}{kind} (old {old}, new {new})"))
 }
 
 fn split(
@@ -220,10 +261,19 @@ fn split(
                 .rfind("\n@@ ")
                 .or_else(|| chunk.rfind('\n'))
                 .map_or(end, |n| n + 1);
+            if chunk.starts_with("@@ ") && chunk[..take].lines().count() == 1 {
+                // Do not send only a hunk header when the first line is huge.
+                take = end;
+            }
         }
         let (part, rest) = body.split_at(take);
+        let location = if request.patch.as_ref().is_some_and(|p| !p.is_empty()) {
+            position(full, full.len() - body.len()).unwrap_or_default()
+        } else {
+            String::new()
+        };
         prompts.push(format!(
-            "{intro}\n[Part {} starting at excerpt row {line}. Review only this part.]\n{part}",
+            "{intro}\n[Part {} starting at excerpt row {line}{location}. Review only this part.]\n{part}",
             cursor.completed + prompts.len() + 1
         ));
         line += part.matches('\n').count();
@@ -244,11 +294,8 @@ fn split(
 mod tests {
     use super::*;
 
-    #[test]
-    fn continuation_survives_a_window_change_without_repeating_or_skipping_unicode() {
-        let cancel = AtomicBool::new(false);
-        let source = "界".repeat(19000);
-        let mut req = PreparedRequest {
+    fn request(source: &str) -> PreparedRequest {
+        PreparedRequest {
             resume: None,
             parts: Parts::default(),
             patch: None,
@@ -258,10 +305,51 @@ mod tests {
             selection: None,
             id: 3,
             question: "Review".into(),
-            source: Some(source.clone()),
+            source: Some(source.to_owned()),
             side: None,
             target: reviewable_ai::provider::Target::default(),
-        };
+        }
+    }
+
+    #[test]
+    fn large_review_preserves_tiny_selection() {
+        let mut req = request(&format!("{}call()", "a".repeat(70000)));
+        req.path = None;
+        req.selection = Some(("call()".into(), 70000));
+        let parts = req.plan(&AtomicBool::new(false)).unwrap();
+        assert_eq!(parts.prompts.len(), 1);
+        assert!(parts.prompts[0].contains("call()") && !parts.prompts[0].contains("aaaa"));
+    }
+
+    #[test]
+    fn large_review_preserves_operations() {
+        let cancel = AtomicBool::new(false);
+        let mut req = request("b");
+        req.patch = Some(format!(
+            "@@ -34 +81 @@\n-{}\n+{}\n",
+            "a".repeat(9000),
+            "b".repeat(9000)
+        ));
+        let split = req.plan(&cancel).unwrap();
+        assert!(
+            split
+                .prompts
+                .iter()
+                .any(|p| p.contains("continued removed line 34") && p.contains("aaaa"))
+        );
+        assert!(
+            split
+                .prompts
+                .iter()
+                .any(|p| p.contains("continued added line 81") && p.contains("bbbb"))
+        );
+    }
+
+    #[test]
+    fn continuation_survives_a_window_change_without_repeating_or_skipping_unicode() {
+        let cancel = AtomicBool::new(false);
+        let source = "界".repeat(19000);
+        let mut req = request(&source);
         let first = req.plan(&cancel).unwrap();
         assert_eq!(first.prompts.len(), 8);
         req.resume = Some(first.next.unwrap());
