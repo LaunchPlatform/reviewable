@@ -936,8 +936,7 @@ impl RowCursor {
         }
     }
 
-    /// Deletions sit on the previous review line, or on a hunk header when
-    /// the file has not reached one yet. Same rule as [`unified_model`].
+    /// At a hunk boundary keep any pending mark in the preceding hunk.
     fn place_on_previous(&mut self) {
         if self.pending_unified.is_empty() {
             return;
@@ -949,7 +948,7 @@ impl RowCursor {
 
     fn finish(&mut self) {
         self.flush_split();
-        self.place_on_previous();
+        // Match the unnumbered trailing row in unified_model_cancellable.
         if self.pending_unified.is_empty() {
             return;
         }
@@ -1028,7 +1027,7 @@ pub(crate) struct DeletedLine {
     pub(crate) text: String,
 }
 
-/// A run of deletions drawn beside one review-side line.
+/// A run of deletions drawn in the unified gutter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DeletionMark {
     /// Index into [`UnifiedModel::rows`].
@@ -1072,8 +1071,8 @@ pub(crate) enum DeletionClick {
 }
 
 /// Unified column for `lines`. Deleted lines are omitted. Each contiguous run
-/// becomes one gutter mark on the review line after the gap, or on the previous
-/// review line when the run ends the file.
+/// becomes one gutter mark on the review line after the gap. At the end
+/// of the diff an unnumbered row holds the trailing mark.
 pub(crate) fn unified_model(lines: &[DiffLine]) -> UnifiedModel {
     let never_cancel = AtomicBool::new(false);
     unified_model_cancellable(lines, &never_cancel, &mut || {}).unwrap_or(UnifiedModel {
@@ -1128,7 +1127,6 @@ pub(crate) fn unified_model_cancellable<T: FnMut()>(
             }
         }
     }
-    place_pending(&mut pending, &mut rows, &mut marks, None);
     if !pending.is_empty() {
         let row = rows.len();
         let index = marks.len();
@@ -1685,7 +1683,21 @@ diff --git a/a.rs b/a.rs
     }
 
     #[test]
-    fn deletion_mark_anchors_after_the_gap_or_on_the_previous_line() {
+    fn trailing_deletion_has_its_own_row_after_the_last_survivor() {
+        let parsed = parse_unified("@@ -1,3 +1 @@\n-use std::io;\n fn main() {}\n-// end\n");
+        let model = unified_model(&parsed.lines);
+        assert_eq!(model.rows.len(), 2);
+        assert_eq!(model.rows[0].marks, [0]);
+        assert_eq!(model.rows[1].marks, [1]);
+        assert_eq!(model.rows[1].new_no, None);
+        assert_eq!(model.rows[1].old_no, None);
+        assert_eq!(model.marks[1].lines[0].text, "// end");
+        let hunks = hunk_marks(&parsed.lines);
+        assert_eq!(hunks.last().unwrap().unified_end_row, 1);
+    }
+
+    #[test]
+    fn deletion_mark_anchors_after_the_gap_or_on_a_trailing_row() {
         let middle = "\
 @@ -1,4 +1,3 @@ fn keep
  before
@@ -1715,8 +1727,9 @@ diff --git a/a.rs b/a.rs
         let parsed_end = parse_unified(end);
         let model_end = unified_model(&parsed_end.lines);
         assert_eq!(model_end.marks.len(), 1);
-        assert_eq!(model_end.rows[model_end.marks[0].row].text, "kept");
-        assert_eq!(model_end.marks[0].anchor, Some(1));
+        assert_eq!(model_end.marks[0].row, 1);
+        assert!(model_end.rows[1].text.is_empty());
+        assert_eq!(model_end.marks[0].anchor, None);
         assert!(
             model_end
                 .rows
