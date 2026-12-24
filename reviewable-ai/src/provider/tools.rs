@@ -83,7 +83,7 @@ pub fn exchange(
             if cancel.load(Ordering::Relaxed) {
                 return Err("Cancelled");
             }
-            let call = if target.mode == Mode::Native {
+            let (call, prefix) = if target.mode == Mode::Native {
                 let req = client()?
                     .post(format!("{}/chat/completions", target.root))
                     .json(&body);
@@ -94,19 +94,35 @@ pub fn exchange(
                 if calls.is_null() || calls.as_array().is_some_and(Vec::is_empty) {
                     return answer(target.protocol, &data);
                 }
-                native(choice, &mut ids)?
+                let call = native(choice, &mut ids)?;
+                let prefix = choice["message"]["content"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                (call, prefix)
             } else {
                 let text = send(target, key.as_deref(), system, &conversation, |_| {}).await?;
-                let Some(raw) = text.trim().strip_prefix("```tool\n") else {
+                let Some(call) = fenced_call(&text)? else {
                     return Ok(text);
                 };
-                serde_json::from_str(raw.strip_suffix("\n```").ok_or(BAD)?).map_err(|_| BAD)?
+                call
             };
             if cancel.load(Ordering::Relaxed) {
                 return Err("Cancelled");
             }
             let result = match host.invoke(&call.name, &call.arguments, cancel)? {
-                Outcome::Display(text) => return Ok(text),
+                Outcome::Display(text) => {
+                    if prefix.is_empty() {
+                        return Ok(text);
+                    }
+                    if prefix.contains("```reviewable")
+                        || prefix.len() + text.len() + 2 > super::MAX
+                    {
+                        return Err(BAD);
+                    }
+                    return Ok(format!("{prefix}\n\n{text}"));
+                }
                 Outcome::Evidence(text) => text,
             };
             if round + 1 == ROUNDS {
@@ -136,6 +152,30 @@ pub fn exchange(
 struct Call {
     name: String,
     arguments: Value,
+}
+
+// Only a standalone call after complete leading reasoning blocks is actionable.
+// Keep the original reasoning on terminal replies for the collapsible thinking view.
+fn fenced_call(text: &str) -> Result<Option<(Call, String)>> {
+    let mut body = text.trim_start();
+    while let Some((_, rest)) = body
+        .strip_prefix("<think>")
+        .and_then(|s| s.split_once("</think>"))
+    {
+        body = rest.trim_start();
+    }
+    let Some(raw) = body.trim_end().strip_prefix("```tool\n") else {
+        return Ok(None);
+    };
+    let object = raw.strip_suffix("\n```").ok_or(BAD)?.trim();
+    if !object.starts_with('{') {
+        return Err(BAD);
+    }
+    let call = serde_json::from_str(object).map_err(|_| BAD)?;
+    Ok(Some((
+        call,
+        text[..text.len() - body.len()].trim().to_owned(),
+    )))
 }
 
 fn native(choice: &Value, ids: &mut Vec<String>) -> Result<Call> {
@@ -172,6 +212,12 @@ fn native(choice: &Value, ids: &mut Vec<String>) -> Result<Call> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fenced_calls_require_objects_and_complete_reasoning() {
+        assert!(fenced_call("```tool\n[\"read_source\",{\"start\":1,\"end\":1}]\n```").is_err());
+        assert!(matches!(fenced_call("<think>\n```tool\n{}\n```"), Ok(None)));
+    }
 
     #[test]
     fn truncated_parallel_and_replayed_calls_never_reach_the_host() {

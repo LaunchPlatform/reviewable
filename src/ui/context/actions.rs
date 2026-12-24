@@ -102,7 +102,7 @@ impl Actions {
             }
             "annotate" if self.current.is_none() => {
                 let notes = args["notes"].as_array().ok_or(INVALID)?;
-                if !(1..=6).contains(&notes.len()) {
+                if !(1..=6).contains(&notes.len()) || notes.iter().any(|note| !note.is_object()) {
                     return Err(INVALID);
                 }
                 let calls = notes
@@ -327,6 +327,19 @@ mod tests {
             tools.call("revise_annotation", &replace),
             Ok(Outcome::Display(_))
         ));
+    }
+
+    #[test]
+    fn tool_annotation_rejects_positional_notes() {
+        let mut tools = Actions {
+            selected: Some("take()".into()),
+            ..Actions::default()
+        };
+        assert!(
+            tools
+                .call("annotate", &json!({"notes":[["take()","note"]]}))
+                .is_err()
+        );
     }
 
     #[test]

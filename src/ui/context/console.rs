@@ -572,86 +572,98 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tool_exchange_returns_only_selected_evidence_and_keeps_it_out_of_logs() {
+    fn tool_exchange_preserves_native_explanations() {
+        check_tool_exchange(provider::tools::Mode::Native);
+    }
+
+    #[test]
+    fn tool_exchange_handles_thinking_before_json() {
+        check_tool_exchange(provider::tools::Mode::Json);
+    }
+
+    fn check_tool_exchange(mode: provider::tools::Mode) {
         use super::super::tests::{ask_selection_with_mode, read_chat_request};
         use provider::tools::Mode;
         use serde_json::json;
         use std::io::Write;
-        for mode in [Mode::Native, Mode::Json] {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let root = format!("http://{}/v1", listener.local_addr().unwrap());
-            let server = std::thread::spawn(move || {
-                for round in 0..2 {
-                    let (mut socket, _) = listener.accept().unwrap();
-                    let body = read_chat_request(&socket);
-                    let choice = if round == 0 {
-                        if mode == Mode::Native {
-                            assert!(
-                                body["tools"]
-                                    .as_array()
-                                    .unwrap()
-                                    .iter()
-                                    .any(|v| v["function"]["name"] == "search_code")
-                            );
-                            json!({"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"search_code","arguments":r#"{"query":"take"}"#}}]}})
-                        } else {
-                            assert!(body.get("tools").is_none());
-                            json!({"message":{"content":"```tool\n{\"name\":\"search_code\",\"arguments\":{\"query\":\"take\"}}\n```"}})
-                        }
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let root = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for round in 0..2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let body = read_chat_request(&socket);
+                let choice = if round == 0 {
+                    if mode == Mode::Native {
+                        assert!(
+                            body["tools"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .any(|v| v["function"]["name"] == "search_code")
+                        );
+                        json!({"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"search_code","arguments":r#"{"query":"take"}"#}}]}})
                     } else {
-                        let last = body["messages"].as_array().unwrap().last().unwrap();
-                        if mode == Mode::Native {
-                            assert_eq!(last["role"], "tool");
-                            assert_eq!(last["tool_call_id"], "c1");
-                        }
-                        assert!(last["content"].as_str().unwrap().contains("1: take()"));
-                        let args =
-                            json!({"notes":[{"quote":"take()","note":"Consumes one value."}]});
-                        if mode == Mode::Native {
-                            json!({"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{
-                                "type":"function","id":"c2","function":{"name":"annotate","arguments":args.to_string()}
-                            }]}})
-                        } else {
-                            let action = json!({"name":"annotate","arguments":args});
-                            json!({"message":{"content":format!("```tool\n{action}\n```")}})
-                        }
-                    };
-                    let reply = json!({"choices":[choice]}).to_string();
-                    write!(
-                        socket,
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                        reply.len()
-                    )
-                    .unwrap();
-                }
-            });
-            let (ctx, id) =
-                ask_selection_with_mode(root, server, "Find and annotate the selected call", mode);
-            super::super::with(&ctx, |s| {
-                let message = s.book.message(id).unwrap();
-                assert_eq!(message.status, Status::Complete);
-                assert_eq!(message.proposals.len(), 1);
-                assert_eq!(s.book.notes.len(), 1);
-                let trace = &s.console.traces[0];
-                assert_eq!(trace.tools[0].get().unwrap().result, "1: take()\n");
-                let snapshot = serde_json::to_value(trace.snapshot()).unwrap();
-                assert_eq!(
-                    snapshot["tools"],
-                    json!([
-                        {"name":"search_code","status":"Result"},
-                        {"name":"annotate","status":"Proposed"}
-                    ])
-                );
-                let report = s.console.report(Scope::Request(trace));
-                assert!(
-                    report.contains("search_code")
-                        && !report.contains("take")
-                        && !report.contains("Consumes")
-                );
-                s.pin(id, 0);
-                assert_eq!(s.book.notes.len(), 2);
-            });
-        }
+                        assert!(body.get("tools").is_none());
+                        json!({"message":{"content":"```tool\n{\"name\":\"search_code\",\"arguments\":{\"query\":\"take\"}}\n```"}})
+                    }
+                } else {
+                    let last = body["messages"].as_array().unwrap().last().unwrap();
+                    if mode == Mode::Native {
+                        assert_eq!(last["role"], "tool");
+                        assert_eq!(last["tool_call_id"], "c1");
+                    }
+                    assert!(last["content"].as_str().unwrap().contains("1: take()"));
+                    let args = json!({"notes":[{"quote":"take()","note":"Consumes one value."}]});
+                    if mode == Mode::Native {
+                        json!({"finish_reason":"tool_calls","message":{"role":"assistant","content":"This consumes a value.","tool_calls":[{
+                            "type":"function","id":"c2","function":{"name":"annotate","arguments":args.to_string()}
+                        }]}})
+                    } else {
+                        let action = json!({"name":"annotate","arguments":args});
+                        json!({"message":{"content":format!("<think>which call?</think>\n```tool\n{action}\n```")}})
+                    }
+                };
+                let reply = json!({"choices":[choice]}).to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
+            }
+        });
+        let (ctx, id) =
+            ask_selection_with_mode(root, server, "Find and annotate the selected call", mode);
+        super::super::with(&ctx, |s| {
+            let message = s.book.message(id).unwrap();
+            assert_eq!(message.status, Status::Complete);
+            if mode == Mode::Native {
+                assert_eq!(message.answer, "This consumes a value.");
+            } else {
+                assert_eq!(message.thinking, "which call?");
+            }
+            assert_eq!(message.proposals.len(), 1);
+            assert_eq!(s.book.notes.len(), 1);
+            let trace = &s.console.traces[0];
+            assert_eq!(trace.tools[0].get().unwrap().result, "1: take()\n");
+            let snapshot = serde_json::to_value(trace.snapshot()).unwrap();
+            assert_eq!(
+                snapshot["tools"],
+                json!([
+                    {"name":"search_code","status":"Result"},
+                    {"name":"annotate","status":"Proposed"}
+                ])
+            );
+            let report = s.console.report(Scope::Request(trace));
+            assert!(
+                report.contains("search_code")
+                    && !report.contains("take")
+                    && !report.contains("Consumes")
+            );
+            s.pin(id, 0);
+            assert_eq!(s.book.notes.len(), 2);
+        });
     }
     #[test]
     fn launch_tracks_the_owning_chat_after_a_tab_switch() {
