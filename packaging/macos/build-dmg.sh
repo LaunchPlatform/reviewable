@@ -93,10 +93,16 @@ mkdir -p "$out_dir"
 out_file="${out_dir}/reviewable-${version}-macos-${arch}.dmg"
 rm -f "$out_file"
 
+# Automatic sizing can leave too little space to copy the signed executable.
+# Round up the staged tree and reserve 64 MiB for filesystem overhead.
+staged_kib="$(du -sk "$staging" | cut -f1)"
+image_mib=$(( (staged_kib + 1023) / 1024 + 64 ))
+
 # Retry hdiutil create to handle transient Spotlight busy errors on macOS runners.
 for attempt in 1 2 3; do
   if hdiutil create \
     -volname "Reviewable ${version}" \
+    -size "${image_mib}m" \
     -srcfolder "$staging" \
     -ov \
     -format UDZO \

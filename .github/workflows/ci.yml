@@ -24,12 +24,22 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  dmg:
+    name: Test macOS packaging
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/test-build-dmg.sh
+
   fmt:
     name: Format
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Test DMG sizing
+        run: bash scripts/test-build-dmg.sh
 
       - name: Test release signing script
         run: bash scripts/test-sign-release.sh
