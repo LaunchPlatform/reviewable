@@ -2535,6 +2535,28 @@ mod tests {
     }
 
     #[test]
+    fn review_edge_capped_placeholder_and_partial_change_are_not_reviewable() {
+        use crate::ui::marks::{Action, Rating};
+        for tail in [" keep", " keep\n-old\n+partial"] {
+            let mut app = mark_app();
+            let session = app.session.as_mut().unwrap();
+            let mut change = session.changes[0].clone();
+            change.hunk_count = 1;
+            session.changes = vec![change].into();
+            session.center = crate::ui::Center::diff(
+                "src/lib.rs".into(),
+                crate::diff::parse_unified(&format!(
+                    "@@ -1,5 +1,5 @@\n{tail}\n\n[diff truncated]\n"
+                )),
+                crate::ui::DiffOrigin::Gitoxide,
+            );
+            app.apply(Cmd::ReviewMark(Action::Advance(Rating::Good)));
+            assert_eq!(app.mark_view().files.unwrap().count("src/lib.rs"), 0);
+            assert_eq!(app.mark_view().current, None);
+        }
+    }
+
+    #[test]
     fn review_edge_incomplete_document_never_reports_all_good() {
         use crate::ui::marks::{Action, Rating};
         let mut app = mark_app();

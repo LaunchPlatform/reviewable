@@ -310,15 +310,17 @@ pub(crate) fn parse_unified_cancellable(diff: &str, cancel: &AtomicBool) -> Pars
     parsed
 }
 
+pub(crate) const SHORTENED: &str = "This diff was shortened.";
+
 /// Review range indexing needs only source coordinates, without text comparisons.
 pub(crate) fn parse_rows(diff: &str) -> ParsedDiff {
     let binary = diff.lines().any(git_binary_marker);
-    let truncated = diff.contains("[diff truncated]");
+    let truncated = diff.ends_with("\n\n[diff truncated]\n");
     let mut note = None;
     if binary {
         note = Some("Binary file. No text diff.");
     } else if truncated {
-        note = Some("This diff was shortened.");
+        note = Some(SHORTENED);
     }
 
     let mut lines = Vec::new();

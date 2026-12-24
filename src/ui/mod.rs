@@ -1102,7 +1102,21 @@ impl DiffCache {
     }
 
     fn new(parsed: &ParsedDiff) -> Self {
-        let hunk_marks = crate::diff::hunk_marks(&parsed.lines);
+        let mut hunk_marks = crate::diff::hunk_marks(&parsed.lines);
+        // At the byte cap a final change may continue off-screen. A section
+        // with only context can also synthesize a target for an unseen edit.
+        if parsed.note == Some(crate::diff::SHORTENED)
+            && let Some(last) = hunk_marks.last()
+            && ((last.added.is_none() && last.removed.is_none())
+                || parsed.lines.last().is_some_and(|line| {
+                    matches!(
+                        line.kind,
+                        crate::diff::LineKind::Added | crate::diff::LineKind::Removed
+                    )
+                }))
+        {
+            hunk_marks.pop();
+        }
         let unified = crate::diff::unified_model(&parsed.lines);
         let mapped_unified = viewer::map_unified_model(&unified);
         let mapped_split = viewer::map_split(&parsed.rows);
