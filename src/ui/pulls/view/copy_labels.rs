@@ -61,7 +61,7 @@ impl CopyLabels {
     pub(in crate::ui) fn branch(&mut self, ui: &mut Ui, name: &str) {
         let color = ui.visuals().hyperlink_color;
         let mut label =
-            LayoutJob::simple_singleline(name.to_owned(), FontId::proportional(12.), color);
+            LayoutJob::simple_singleline(name.to_owned(), FontId::proportional(14.), color);
         let padding = 7.;
         let available = ui.max_rect().width() - 2. * padding;
         label.wrap = egui::text::TextWrapping::truncate_at_width(available.max(1.));
