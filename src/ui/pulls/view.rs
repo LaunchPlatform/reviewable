@@ -1477,8 +1477,8 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
                     (
                         Verdict::Comment,
                         "Comment",
-                        "chat-circle",
-                        ui.visuals().hyperlink_color,
+                        kit::AnnotationKind::Review.icon(),
+                        kit::AnnotationKind::Review.color(ui),
                     ),
                     (
                         Verdict::Approve,

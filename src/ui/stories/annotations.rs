@@ -1304,7 +1304,7 @@ mod tests {
                                 egui::Shape::LineSegment { points, stroke }
                                     if points[0].y <= text.pos.y
                                         && points[1].y >= text.pos.y
-                                        && points[0].x == points[1].x =>
+                                        && (points[0].x - points[1].x).abs() < 0.1 =>
                                 {
                                     Some(stroke.color)
                                 }

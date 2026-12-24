@@ -237,7 +237,9 @@ pub(in crate::ui) fn bubble(ui: &mut Ui, question: &str, source: Option<&str>) -
                     ui.spacing_mut().item_spacing.y = 5.;
                     ui.horizontal_wrapped(|ui| {
                         ui.label(marker);
-                        visit = actions.show(ui, |ui| ui.link(link)).clicked();
+                        visit = actions
+                            .show(ui, |ui| HoverActions::link(ui, link))
+                            .clicked();
                     });
                     ui.label(body);
                 });

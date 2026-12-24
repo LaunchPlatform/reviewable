@@ -12,7 +12,11 @@ fn decision(ui: &Ui, state: &str) -> (&'static str, &'static str, Color32) {
             "Changes requested",
             ui.visuals().warn_fg_color,
         ),
-        "COMMENTED" => ("chat-circle", "Commented", ui.visuals().hyperlink_color),
+        "COMMENTED" => (
+            kit::AnnotationKind::Review.icon(),
+            "Commented",
+            kit::AnnotationKind::Review.color(ui),
+        ),
         "DISMISSED" => ("minus-circle", "Dismissed", muted),
         _ => ("clock", "Review status unavailable", muted),
     }

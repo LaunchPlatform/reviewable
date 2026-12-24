@@ -54,7 +54,7 @@ impl HoverActions {
     }
 
     pub(in crate::ui) fn for_card(ui: &Ui) -> Self {
-        Self::reveal(ui, ui.scope_id().with("card-actions"), ui.response().rect)
+        Self::reveal(ui, ui.unique_id().with("card-actions"), ui.response().rect)
     }
 
     fn reveal(ui: &Ui, id: egui::Id, rect: egui::Rect) -> Self {
@@ -85,6 +85,19 @@ impl HoverActions {
         result
     }
 
+    /// Transparent links reserve their space and tab stop without accepting taps.
+    pub(in crate::ui) fn link(ui: &mut Ui, label: impl Into<egui::WidgetText>) -> egui::Response {
+        if ui.opacity() == 0. {
+            ui.add(
+                egui::Label::new(label)
+                    .selectable(false)
+                    .sense(egui::Sense::focusable_noninteractive()),
+            )
+        } else {
+            ui.link(label)
+        }
+    }
+
     pub(in crate::ui) fn discard(self, ui: &mut Ui, tip: &str) -> bool {
         self.show(ui, |ui| icon_button(ui, "x", tip)).clicked()
     }
@@ -106,4 +119,32 @@ impl HoverActions {
             ui.ctx().request_repaint_after(duration);
         }
     }
+}
+
+#[test]
+fn hovering_one_reply_leaves_siblings_hidden_and_stops_repainting() {
+    let ctx = egui::Context::default();
+    let mut opacity = [0.; 2];
+    for tick in 0..30 {
+        let input = egui::RawInput {
+            time: Some(f64::from(tick) / 60.),
+            events: if tick == 0 {
+                vec![egui::Event::PointerMoved(egui::pos2(20., 15.))]
+            } else {
+                Vec::new()
+            },
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            for amount in &mut opacity {
+                ui.scope(|ui| {
+                    *amount = HoverActions::for_card(ui).opacity(ui);
+                    ui.allocate_space(egui::vec2(100., 30.));
+                });
+            }
+        })
+        .drop_without_applying_deltas();
+    }
+    assert!(opacity[0] > 0.99 && opacity[1] < 0.01, "{opacity:?}");
+    assert!(!ctx.has_requested_repaint());
 }

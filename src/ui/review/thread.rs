@@ -473,7 +473,7 @@ impl Anchor {
 
     pub(in crate::ui) fn link(self, ui: &mut Ui, start: u32, end: u32) -> bool {
         let (label, hint) = self.label(ui, start, end);
-        ui.link(label).on_hover_text(hint).clicked()
+        HoverActions::link(ui, label).on_hover_text(hint).clicked()
     }
 }
 
@@ -552,4 +552,20 @@ fn pressing_a_hidden_dismiss_button_only_reveals_it() {
     assert!(!frame(vec![press(false)]));
     frame(vec![press(true)]);
     assert!(frame(vec![press(false)]));
+}
+
+#[test]
+fn hidden_anchor_keeps_its_tab_stop_without_accepting_a_first_tap() {
+    let ctx = egui::Context::default();
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        for visible in [false, true] {
+            ui.set_opacity(if visible { 1. } else { 0. });
+            let id = ui.next_auto_id();
+            Anchor::Review.link(ui, 2, 3);
+            let response = ui.read_response(id).unwrap();
+            assert!(response.sense.is_focusable());
+            assert_eq!(response.sense.senses_click(), visible);
+        }
+    })
+    .drop_without_applying_deltas();
 }
