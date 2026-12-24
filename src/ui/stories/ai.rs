@@ -70,6 +70,14 @@ pub(super) fn stories() -> Vec<Story> {
             name: "AI models",
             make: || Box::new(Example::default()),
         },
+        #[cfg(feature = "bedrock")]
+        Story {
+            folder: "Components/Preferences",
+            tags: &["configuration", "ai"],
+            group: "Settings",
+            name: "Bedrock review tools",
+            make: || Box::new(Example(Settings::bedrock_example(), Registry::default())),
+        },
         Story {
             folder: "Components/Preferences",
             tags: &["configuration", "ai"],
