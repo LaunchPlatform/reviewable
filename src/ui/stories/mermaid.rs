@@ -48,19 +48,22 @@ pub(super) fn sequences() -> Vec<Story> {
     ]
 }
 
+pub(super) fn missing_header() -> Story {
+    Story {
+        folder: "Components/Markdown",
+        tags: &["diagrams", "markdown", "ai"],
+        group: "Mermaid flows",
+        name: "Missing diagram header",
+        make: || {
+            Box::new(Fixture::Start(Input::AgentReply(
+                "```mermaid\na[Read] --> b[Check]\n```",
+            )))
+        },
+    }
+}
+
 pub(super) fn diagrams() -> Vec<Story> {
     vec![
-        Story {
-            folder: "Components/Markdown",
-            tags: &["diagrams", "markdown", "ai"],
-            group: "Mermaid flows",
-            name: "Missing diagram header",
-            make: || {
-                Box::new(Fixture::Start(Input::AgentReply(
-                    "```mermaid\na[Read] --> b[Check]\n```",
-                )))
-            },
-        },
         example!(
             "Mermaid flows",
             "Flowchart with subgraphs",
