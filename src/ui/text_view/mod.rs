@@ -1182,16 +1182,15 @@ pub(super) fn show_diff(
         |ui, placed| {
             // Capture the painted origin before egui updates the scroll offset for the next frame.
             origin.get_or_insert_with(|| ui.cursor().top() - placed.y);
-            if let Some(anchor) = paint_review_row(
-                &gutter,
-                rail.center().x,
-                ui.cursor().top(),
-                placed,
-                &cache.hunk_marks,
-                diff_layout,
-                review_marks.as_deref(),
-            ) {
-                anchors.push(anchor);
+            if env.chrome != CenterChrome::ReviewFile {
+                anchors.extend(paint_review_row(
+                    &gutter,
+                    egui::pos2(rail.center().x, ui.cursor().top()),
+                    placed,
+                    &cache.hunk_marks,
+                    diff_layout,
+                    review_marks.as_deref(),
+                ));
             }
             paint_diff_strip(
                 ui,
@@ -1247,50 +1246,64 @@ pub(super) fn show_diff(
 
 fn paint_review_row(
     painter: &egui::Painter,
-    x: f32,
-    y: f32,
+    origin: egui::Pos2,
     placed: &super::viewer::PlacedStrip,
     marks: &[crate::diff::HunkMark],
     layout: crate::diff::DiffLayout,
     ratings: Option<&super::marks::Hunks>,
-) -> Option<(usize, egui::Pos2)> {
+) -> impl Iterator<Item = (usize, egui::Pos2)> {
+    let egui::Pos2 { x, y } = origin;
     let super::viewer::Strip::Code {
         row, folded: false, ..
     } = placed.strip
     else {
-        return None;
+        return (0..0).zip(std::iter::repeat(origin));
     };
     let span = |m: &crate::diff::HunkMark| match layout {
         crate::diff::DiffLayout::Split => (m.split_row, m.split_end_row),
         crate::diff::DiffLayout::Unified => (m.unified_row, m.unified_end_row),
     };
     let start = marks.partition_point(|m| span(m).1 < row);
-    let mark = marks.get(start)?;
-    let (top, end) = span(mark);
-    if top > row {
-        return None;
-    }
-    let first = top == row;
-    let continues = end > row;
+    let end = marks.partition_point(|m| span(m).0 <= row);
     let center = egui::pos2(x, y + placed.height.min(18.) * 0.5);
-    let anchor = first.then_some((start, center));
-    let Some(&rating) = ratings.and_then(|m| m.get(start)) else {
-        return anchor;
-    };
-    let color = rating.color(painter.ctx().theme());
-    let bar_start = if first { center.y } else { y };
-    let bar_end = if continues {
-        y + placed.height
-    } else {
-        y + placed.height - 2.
-    };
-    if !first || continues || placed.height > 20. {
-        painter.vline(x, bar_start..=bar_end, egui::Stroke::new(3., color));
+    let first = marks.partition_point(|m| span(m).0 < row);
+    // A deletion before the final context line and one at EOF can share
+    // the same unified anchor. Give each a marker and its own toolbar row.
+    for (i, mark) in marks.iter().enumerate().take(end).skip(start) {
+        let Some(&rating) = ratings.and_then(|m| m.get(i)) else {
+            continue;
+        };
+        let (top, bottom) = span(mark);
+        let crowded = end - start > 1;
+        let cx = if !crowded {
+            x
+        } else if i == start {
+            x - 5.
+        } else {
+            x + 5.
+        };
+        if top < row || bottom > row || placed.height > 20. {
+            let from = if top == row { center.y } else { y };
+            let to = if bottom > row {
+                y + placed.height
+            } else {
+                y + placed.height - 2.
+            };
+            painter.vline(
+                cx,
+                from..=to,
+                egui::Stroke::new(3., rating.color(painter.ctx().theme())),
+            );
+        }
+        if top == row {
+            rating.paint_marker(
+                painter,
+                egui::pos2(cx, center.y),
+                if crowded { 4.7 } else { 7.5 },
+            );
+        }
     }
-    if first {
-        rating.paint_marker(painter, center);
-    }
-    anchor
+    (first..end).zip(std::iter::repeat(center))
 }
 
 fn paint_hunk_frame(

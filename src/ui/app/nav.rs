@@ -1332,17 +1332,35 @@ impl crate::ui::ReviewApp {
             && self.hunk_at == 0
             && let Some(line) = session.highlight_line
         {
-            let left = self.diff_mode == DiffMode::Split && session.highlight_side == Some(0);
+            let Center::Diff { parsed, .. } = &session.center else {
+                return None;
+            };
+            let view = match (self.diff_mode, session.highlight_side) {
+                (DiffMode::Split, Some(0)) => FileView::SplitLeft,
+                (DiffMode::Split, _) => FileView::SplitRight,
+                _ => FileView::Unified,
+            };
             return cache
                 .hunk_marks
                 .iter()
                 .enumerate()
                 .min_by_key(|(_, mark)| {
-                    let range = if left { mark.removed } else { mark.added };
-                    range.map_or_else(
-                        || line.abs_diff(mark.line),
-                        |(start, end)| line.abs_diff(line.clamp(start, end)),
-                    )
+                    let range = if view == FileView::SplitLeft {
+                        mark.removed
+                    } else {
+                        mark.added
+                    };
+                    if let Some((start, end)) = range {
+                        (line.abs_diff(line.clamp(start, end)), false)
+                    } else {
+                        let anchor = super::events::hunk_line_for_view(
+                            parsed,
+                            mark,
+                            view,
+                            Some(&cache.unified),
+                        );
+                        (anchor.map_or(u32::MAX, |n| n.abs_diff(line)), true)
+                    }
                 })
                 .map(|(index, _)| index);
         }
@@ -1404,8 +1422,30 @@ impl crate::ui::ReviewApp {
         }
     }
 
+    fn remember_short_patch(&mut self) {
+        if self.in_review() {
+            return;
+        }
+        let Some(session) = &self.session else {
+            return;
+        };
+        let Center::Diff { path, cache, .. } = &session.center else {
+            return;
+        };
+        let loaded = cache.hunk_marks.len();
+        if session
+            .changes
+            .iter()
+            .any(|f| f.path == *path && loaded < f.hunk_count)
+            && let Some(diff) = self.mark_diff()
+        {
+            self.marks.remember_limit(diff.key, path.clone(), loaded);
+        }
+    }
+
     pub(super) fn review_mark(&mut self, action: marks::Action) {
         use marks::{Action, Rating, Target};
+        self.remember_short_patch();
         let Some(diff) = self.mark_diff() else { return };
         let Some(files) = self.marks.files(&diff.key) else {
             return;
@@ -1461,7 +1501,11 @@ impl crate::ui::ReviewApp {
             let status = match rating {
                 Rating::Clear => "Mark cleared",
                 Rating::Good if next.is_none() && matches!(action, Action::Advance(_)) => {
-                    "✓ All hunks marked good"
+                    if files.limited() {
+                        "✓ Marked good · Some hunks unavailable"
+                    } else {
+                        "✓ All hunks marked good"
+                    }
                 }
                 Rating::Good => "✓ Marked good",
                 Rating::Question => "? Question",
@@ -2119,7 +2163,16 @@ impl crate::ui::ReviewApp {
         match landing {
             FileLanding::Hunk(index) => {
                 self.nav.clear_file_cursor();
-                self.reveal_hunk_index(index);
+                if matches!(self.session.as_ref().map(|s|&s.center),Some(Center::Diff{cache,..}) if index>=cache.hunk_marks.len())
+                {
+                    self.remember_short_patch();
+                    self.marks.notice = Some((
+                        self.frame_time,
+                        format!("Hunk {} unavailable in this diff", index + 1),
+                    ));
+                } else {
+                    self.reveal_hunk_index(index);
+                }
             }
             FileLanding::Keep => {
                 self.nav.clear_file_cursor();
@@ -2462,6 +2515,50 @@ mod tests {
         change.hunk_count = 3;
         app.session.as_mut().unwrap().changes = vec![change].into();
         app
+    }
+
+    #[test]
+    fn review_edge_jump_prefers_the_changed_line_over_a_deletion_on_the_other_side() {
+        use crate::ui::marks::{Action, Rating};
+        let mut app = mark_app();
+        let session = app.session.as_mut().unwrap();
+        session.center = crate::ui::Center::diff(
+            "src/lib.rs".into(),
+            crate::diff::parse_unified("@@ -1,6 +1,3 @@\n-A\n B\n-C\n D\n-E\n-F\n+X\n"),
+            crate::ui::DiffOrigin::Gitoxide,
+        );
+        session.highlight_line = Some(3);
+        app.apply(Cmd::ReviewMark(Action::Toggle(Rating::Bad)));
+        let files = app.mark_view().files.unwrap();
+        assert_eq!(files.rating("src/lib.rs", 2), Rating::Bad);
+        assert_eq!(files.rating("src/lib.rs", 1), Rating::Clear);
+    }
+
+    #[test]
+    fn review_edge_incomplete_document_never_reports_all_good() {
+        use crate::ui::marks::{Action, Rating};
+        let mut app = mark_app();
+        let session = app.session.as_mut().unwrap();
+        session.center = crate::ui::Center::diff(
+            "src/lib.rs".into(),
+            crate::diff::parse_unified("@@ -1,6 +1,6 @@\n-A\n+X\n B\n\n[diff truncated]\n"),
+            crate::ui::DiffOrigin::Gitoxide,
+        );
+        app.apply(Cmd::ReviewMark(Action::Advance(Rating::Good)));
+        assert_eq!(app.mark_view().files.unwrap().count("src/lib.rs"), 1);
+        assert!(!app.marks.notice.as_ref().unwrap().1.contains("All hunks"));
+    }
+
+    #[test]
+    fn review_edge_unavailable_landing_is_reported() {
+        let mut app = mark_app();
+        app.apply_file_landing(crate::ui::nav::FileLanding::Hunk(9));
+        assert!(
+            app.marks
+                .notice
+                .as_ref()
+                .is_some_and(|(_, text)| text.contains("unavailable"))
+        );
     }
 
     #[test]

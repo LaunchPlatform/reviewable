@@ -50,9 +50,9 @@ impl Rating {
             _ => C::from_rgb(0, 116, 97),
         }
     }
-    pub(super) fn paint_marker(self, painter: &egui::Painter, center: egui::Pos2) {
+    pub(super) fn paint_marker(self, painter: &egui::Painter, center: egui::Pos2, radius: f32) {
         let color = self.color(painter.ctx().theme());
-        painter.circle_filled(center, 7.5, color);
+        painter.circle_filled(center, radius, color);
         let ink = if painter.ctx().global_style().visuals.dark_mode {
             egui::Color32::BLACK
         } else {
@@ -62,7 +62,7 @@ impl Rating {
             center,
             egui::Align2::CENTER_CENTER,
             self.symbol(),
-            egui::FontId::proportional(14.),
+            egui::FontId::proportional(radius * 1.9),
             ink,
         );
     }
@@ -158,6 +158,9 @@ pub(super) fn gutter_actions(
     let id = ui.make_persistent_id((salt, "mark-tools"));
     let old = ui.data(|d| d.get_temp::<usize>(id));
     let pointer = ui.ctx().pointer_hover_pos()?;
+    let inside = ui
+        .data(|d| d.get_temp::<egui::Rect>(id))
+        .is_some_and(|rect| rect.contains(pointer));
     let selected = anchors
         .iter()
         .find(|&&(i, p)| {
@@ -165,13 +168,14 @@ pub(super) fn gutter_actions(
             rail.contains(p)
                 && (hit.contains(pointer)
                     || (old == Some(i)
-                        && hit
-                            .expand2(egui::vec2(0., 4.))
-                            .union(egui::Rect::from_center_size(
-                                p + egui::vec2(29., 0.),
-                                egui::vec2(78., 26.),
-                            ))
-                            .contains(pointer)))
+                        && (inside
+                            || hit
+                                .expand2(egui::vec2(0., 4.))
+                                .union(egui::Rect::from_center_size(
+                                    p + egui::vec2(29., 0.),
+                                    egui::vec2(78., 26.),
+                                ))
+                                .contains(pointer))))
         })
         .map(|a| a.0);
     if let Some(i) = selected {
@@ -182,7 +186,8 @@ pub(super) fn gutter_actions(
         ui.data_mut(|d| d.remove::<usize>(id));
         return None;
     }
-    let &(index, pos) = anchors.iter().find(|a| Some(a.0) == selected.or(old))?;
+    let &(_, pos) = anchors.iter().find(|a| Some(a.0) == selected.or(old))?;
+    let shared = anchors.iter().filter(|a| a.1 == pos).count() > 1;
     let area = egui::Area::new(id)
         .order(egui::Order::Foreground)
         .movable(false)
@@ -196,27 +201,33 @@ pub(super) fn gutter_actions(
                 .fill(ui.visuals().panel_fill)
                 .corner_radius(4)
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 1.;
-                        for r in Rating::MARKS {
-                            if ui
-                                .add_sized(
-                                    [24., 24.],
-                                    egui::Button::new(
-                                        egui::RichText::new(r.symbol())
-                                            .color(r.color(ui.ctx().theme()))
-                                            .size(16.),
-                                    ),
-                                )
-                                .on_hover_text(r.label())
-                                .clicked()
-                            {
-                                emit(Action::Hunk(index, r));
+                    for &(h, _) in anchors.iter().filter(|a| a.1 == pos) {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 1.;
+                            if shared {
+                                ui.label(format!("Hunk {}  ", h + 1));
                             }
-                        }
-                    });
+                            for r in Rating::MARKS {
+                                if ui
+                                    .add_sized(
+                                        [24., 24.],
+                                        egui::Button::new(
+                                            egui::RichText::new(r.symbol())
+                                                .color(r.color(ui.ctx().theme()))
+                                                .size(16.),
+                                        ),
+                                    )
+                                    .on_hover_text(r.label())
+                                    .clicked()
+                                {
+                                    emit(Action::Hunk(h, r));
+                                }
+                            }
+                        });
+                    }
                 });
         });
+    ui.data_mut(|d| d.insert_temp(id, area.response.rect));
     selected.map(|_| area.response.rect)
 }
 
@@ -261,7 +272,15 @@ impl FromIterator<(usize, Rating)> for Hunks {
 }
 
 #[derive(Default, Serialize, Deserialize)]
-pub(super) struct Files(#[serde(deserialize_with = "read_files")] HashMap<String, Arc<Hunks>>);
+#[serde(transparent)]
+pub(super) struct Files {
+    #[serde(deserialize_with = "read_files")]
+    rated: HashMap<String, Arc<Hunks>>,
+    // A capped local patch can have fewer reachable hunks than the comparison.
+    // Keep the full file count for progress and forget display limits on restart.
+    #[serde(skip)]
+    limits: HashMap<String, usize>,
+}
 
 // The original good-only history stored an array of indices per file.
 // String keys also work with serde's buffered untagged representation.
@@ -298,7 +317,7 @@ pub(super) enum Target {
 impl Files {
     pub(super) fn totals(&self) -> [usize; 3] {
         let mut sums = [0; 3];
-        for hunks in self.0.values() {
+        for hunks in self.rated.values() {
             for (sum, n) in sums.iter_mut().zip(hunks.counts) {
                 *sum += n;
             }
@@ -326,10 +345,10 @@ impl Files {
     }
 
     pub(super) fn hunks(&self, path: &str) -> Option<Arc<Hunks>> {
-        self.0.get(path).map(Arc::clone)
+        self.rated.get(path).map(Arc::clone)
     }
     pub(super) fn rating(&self, path: &str, i: usize) -> Rating {
-        self.0
+        self.rated
             .get(path)
             .and_then(|m| m.get(i))
             .copied()
@@ -340,7 +359,7 @@ impl Files {
         self.rating(path, i) == Rating::Good
     }
     pub(super) fn count(&self, path: &str) -> usize {
-        self.0.get(path).map_or(0, |m| m.entries.len())
+        self.rated.get(path).map_or(0, |m| m.entries.len())
     }
     #[cfg(any(test, feature = "storybook"))]
     pub(super) fn mark(&mut self, path: &str, i: usize) {
@@ -349,20 +368,24 @@ impl Files {
     pub(super) fn edit(&mut self, path: &str, target: Target, rating: Rating) {
         match target {
             Target::File(n) => {
-                self.0.remove(path);
+                self.rated.remove(path);
                 if rating != Rating::Clear && n > 0 {
-                    self.0
+                    self.rated
                         .insert(path.into(), Arc::new((0..n).map(|i| (i, rating)).collect()));
                 }
             }
             Target::Hunk(i) => {
-                let m = Arc::make_mut(self.0.entry(path.into()).or_default());
+                let m = Arc::make_mut(self.rated.entry(path.into()).or_default());
                 m.set(i, rating);
                 if m.entries.is_empty() {
-                    self.0.remove(path);
+                    self.rated.remove(path);
                 }
             }
         }
+    }
+
+    pub(super) fn limited(&self) -> bool {
+        !self.limits.is_empty()
     }
 
     pub(super) fn next(
@@ -383,7 +406,10 @@ impl Files {
         rating: Rating,
     ) -> Option<(usize, usize)> {
         let search = |i: usize, mut range: std::ops::Range<usize>| {
-            let m = self.0.get(&changes[i].path);
+            if range.is_empty() {
+                return None;
+            }
+            let m = self.rated.get(&changes[i].path);
             if rating != Rating::Clear {
                 return m?
                     .entries
@@ -397,9 +423,15 @@ impl Files {
         };
         search(f, h + 1..loaded)
             .or_else(|| {
-                (f + 1..changes.len())
-                    .chain(0..f)
-                    .find_map(|i| search(i, 0..changes[i].hunk_count))
+                (f + 1..changes.len()).chain(0..f).find_map(|i| {
+                    let file = &changes[i];
+                    let end = self
+                        .limits
+                        .get(&file.path)
+                        .copied()
+                        .unwrap_or(file.hunk_count);
+                    search(i, 0..end)
+                })
             })
             .or_else(|| search(f, 0..h))
     }
@@ -418,7 +450,7 @@ impl Update {
         let position = history.iter().position(|(key, _)| key == &self.key);
         let mut files = position.map(|i| history.remove(i).1).unwrap_or_default();
         files.edit(&self.path, self.target, self.rating);
-        if !files.0.is_empty() {
+        if !files.rated.is_empty() || !files.limits.is_empty() {
             history.push((self.key.clone(), files));
         }
     }
@@ -451,6 +483,8 @@ fn save(path: &Path, updates: impl Iterator<Item = Update>) -> std::io::Result<(
     tmp.persist(path)?;
     Ok(())
 }
+
+pub(super) const NOTICE_FILL: egui::Color32 = egui::Color32::from_rgb(55, 64, 80);
 
 #[derive(Default)]
 pub(super) struct Marks {
@@ -504,7 +538,7 @@ impl Marks {
             area.center_bottom() - egui::vec2(0., 24. + galley.size().y * 0.5),
             galley.size() + egui::vec2(28., 14.),
         );
-        painter.rect_filled(rect, 8., egui::Color32::from_rgb(55, 64, 80));
+        painter.rect_filled(rect, 8., NOTICE_FILL);
         painter.galley(
             rect.center() - galley.size() * 0.5,
             galley,
@@ -565,6 +599,16 @@ impl Marks {
         )
     }
 
+    pub(super) fn remember_limit(&mut self, key: Comparison, path: String, loaded: usize) {
+        let i = if let Some(i) = self.history.iter().position(|(k, _)| k == &key) {
+            i
+        } else {
+            self.history.push((key, Files::default()));
+            self.history.len() - 1
+        };
+        self.history[i].1.limits.insert(path, loaded);
+    }
+
     pub(super) fn set(&mut self, edit: Update) {
         edit.apply(&mut self.history);
         if let Some(tx) = self.worker.as_ref().and_then(|w| w.edits.as_ref()) {
@@ -613,6 +657,20 @@ mod tests {
         restored.edit("a", Target::File(3), Rating::Clear);
         assert!(restored.hunks("a").is_none());
         assert_eq!(restored.rating("b", 1), Rating::Good);
+    }
+
+    #[test]
+    fn skips_unavailable_hunks_only_during_this_session() {
+        let mut changes = crate::ui::fixtures::changes();
+        changes.truncate(3);
+        changes[1].hunk_count = 2;
+        changes[2].hunk_count = 1;
+        let mut files = Files::default();
+        files.mark(&changes[1].path, 0);
+        files.limits.insert(changes[1].path.clone(), 1);
+        assert_eq!(files.next(&changes, (0, 0), 1), Some((2, 0)));
+        let restored: Files = serde_json::from_slice(&serde_json::to_vec(&files).unwrap()).unwrap();
+        assert_eq!(restored.next(&changes, (0, 0), 1), Some((1, 1)));
     }
 
     #[test]

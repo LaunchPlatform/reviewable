@@ -30,7 +30,32 @@ pub(super) fn stories() -> Vec<Story> {
             tags: &["diff", "review", "layout"],
             make: || Box::new(FileList::new()),
         },
+        Story {
+            folder: "Components/Review",
+            group: "Review marks",
+            name: "Mark confirmation",
+            tags: &["review", "feedback"],
+            make: || Box::new(Confirmation::default()),
+        },
     ]
+}
+
+#[derive(Default)]
+struct Confirmation(marks::Marks);
+impl StoryState for Confirmation {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.weak("Choose a rating to preview the two-second confirmation.");
+        let now = ui.input(|i| i.time);
+        if let Some(r) = marks::buttons(ui, Some(Rating::Clear)) {
+            self.0.notice = Some((
+                now,
+                format!("{} {}  ·  main.rs  ·  Hunk 2", r.symbol(), r.label()),
+            ));
+        }
+        let (area, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 180.), egui::Sense::hover());
+        self.0.show_notice(ui, area, now);
+    }
 }
 
 #[derive(Default)]
@@ -112,7 +137,7 @@ impl StoryState for Gutter {
                     egui::Stroke::new(1., ui.visuals().weak_text_color()),
                 );
             } else {
-                rating.paint_marker(ui.painter(), p);
+                rating.paint_marker(ui.painter(), p, 7.5);
             }
             ui.painter().text(
                 p + egui::vec2(85., 0.),

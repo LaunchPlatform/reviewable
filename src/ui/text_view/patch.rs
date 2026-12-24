@@ -1847,6 +1847,105 @@ fn review_file_preserves_split_preference_and_routes_external_references() {
     assert_eq!(viewer.mode(), DiffMode::Split);
 }
 
+#[cfg(test)]
+fn review_edge_frame(
+    viewer: &mut PatchState,
+    ctx: &egui::Context,
+    center: &Center,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    ctx.run_ui(
+        egui::RawInput {
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            viewer.show(ui, center, Some(0), None, ("abc", "def"), &|_| None);
+        },
+    )
+}
+
+#[test]
+fn review_edge_coincident_deletions_have_distinct_gutter_markers() {
+    use crate::ui::marks::Rating;
+    let ctx = egui::Context::default();
+    let center = Center::diff(
+        "lib.rs".into(),
+        crate::diff::parse_unified("@@ -1,3 +1 @@\n-old A\n keep\n-old B\n"),
+        crate::ui::DiffOrigin::GitHub,
+    );
+    let mut viewer = PatchState::default();
+    viewer.diff_mode();
+    viewer.code.review_marks = Some(std::sync::Arc::new(
+        [(0, Rating::Good), (1, Rating::Bad)].into_iter().collect(),
+    ));
+    let mut out = review_edge_frame(&mut viewer, &ctx, &center, vec![]);
+    out.textures_delta.clear();
+    let marker = |r: Rating| {
+        out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Circle(c)
+                if c.fill == r.color(ctx.theme())
+                    && c.center.x < viewer.code.viewport.unwrap().left() =>
+            {
+                Some(c.center)
+            }
+            _ => None,
+        })
+    };
+    let first = marker(Rating::Good).expect("first deletion");
+    let second = marker(Rating::Bad).expect("trailing deletion");
+    assert_ne!(first, second);
+    out.drop_without_applying_deltas();
+    let frame = |viewer: &mut PatchState, event| {
+        review_edge_frame(viewer, &ctx, &center, vec![event]).drop_without_applying_deltas();
+    };
+    for _ in 0..6 {
+        frame(&mut viewer, egui::Event::PointerMoved(first));
+    }
+    let target = viewer.code.mark_toolbar.unwrap().right_bottom() - egui::vec2(12., 12.);
+    frame(&mut viewer, egui::Event::PointerMoved(target));
+    for pressed in [true, false] {
+        frame(
+            &mut viewer,
+            egui::Event::PointerButton {
+                pos: target,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        );
+    }
+    assert_eq!(
+        viewer.mark,
+        Some(crate::ui::marks::Action::Hunk(1, Rating::Bad))
+    );
+    assert!(viewer.deletion.is_none());
+}
+
+#[test]
+fn review_edge_read_only_file_has_no_rating_toolbar() {
+    let ctx = egui::Context::default();
+    let center = Center::diff(
+        "lib.rs".into(),
+        crate::diff::parse_unified("@@ -1 +1 @@\n keep\n"),
+        crate::ui::DiffOrigin::GitHub,
+    );
+    let mut viewer = PatchState::default();
+    viewer.file_mode();
+    review_edge_frame(&mut viewer, &ctx, &center, vec![]).drop_without_applying_deltas();
+    let pos = viewer.code.viewport.unwrap().left_top() + egui::vec2(-10., 9.);
+    for _ in 0..5 {
+        review_edge_frame(
+            &mut viewer,
+            &ctx,
+            &center,
+            vec![egui::Event::PointerMoved(pos)],
+        )
+        .drop_without_applying_deltas();
+    }
+    assert!(viewer.code.mark_toolbar.is_none());
+}
+
 #[test]
 fn pr_gutter_rating_does_not_open_the_deletion_under_it() {
     use egui::{Event, PointerButton};

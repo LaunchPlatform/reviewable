@@ -271,6 +271,7 @@ fn group_icon(group: &str) -> &'static str {
         "Call path" => "path",
         "References" => "link",
         "Code annotations" => "chat-text",
+        "Review marks" => "check-square",
         "Context" => "stack",
         "Folder picker" => "folder-open",
         "Drop overlay" => "download-simple",
