@@ -82,10 +82,12 @@ impl CopyLabels {
         hover: Rect,
         value: CopyValue<'_>,
     ) {
-        let fade = ui
-            .ctx()
-            .animate_bool_with_time(id, ui.rect_contains_pointer(hover), 0.12);
         let (_, target) = hover.split_left_right_at_x((hover.right() - 24.).max(hover.left()));
+        let actions = kit::HoverActions::for_rect(ui, hover);
+        let mut overlay = ui.new_child(egui::UiBuilder::new().max_rect(target).layout(
+            egui::Layout::centered_and_justified(egui::Direction::TopDown),
+        ));
+        let fade = actions.opacity(&overlay);
         if fade > 0. {
             let edge = target.left() + 3. - (rect.center().x - galley.size().x * 0.5);
             if let Some(row) = Arc::make_mut(&mut galley).rows.last_mut() {
@@ -98,8 +100,18 @@ impl CopyLabels {
             }
         }
         ui.place(rect, egui::Label::new(galley));
-        let mut overlay = ui.new_child(egui::UiBuilder::new().max_rect(target));
+        let tip = match value {
+            CopyValue::Branch(_) => "Copy branch name",
+            CopyValue::Number(_) => "Copy PR number",
+        };
         if fade <= 0. {
+            // Keep the keyboard stop without laying out an invisible glyph or
+            // letting a tap on the text activate the hidden copy button.
+            let (_, response) =
+                overlay.allocate_exact_size(target.size(), egui::Sense::focusable_noninteractive());
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, response.enabled(), tip)
+            });
             return;
         }
         let age = self
@@ -118,13 +130,8 @@ impl CopyLabels {
         }
         overlay.multiply_opacity(fade);
         let copy = egui::Button::new(RichText::new(glyph.to_string()).font(font)).frame(false);
-        if overlay
-            .place(target, copy)
+        if kit::describe(overlay.add(copy), tip)
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(match value {
-                CopyValue::Branch(_) => "Copy branch name",
-                CopyValue::Number(_) => "Copy PR number",
-            })
             .clicked()
         {
             let (text, message) = match value {
@@ -184,4 +191,30 @@ impl CopyLabels {
 enum CopyValue<'a> {
     Branch(&'a str),
     Number(&'a str),
+}
+
+#[test]
+fn keyboard_can_copy_a_branch_without_hover() {
+    let ctx = egui::Context::default();
+    kit::install_fonts(&ctx);
+    let frame = |key| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| CopyLabels::new(ui, "keyboard").branch(ui, "feature/search"),
+        );
+        out.textures_delta.clear();
+        out.platform_output.commands
+    };
+    let copied = |cmd: &egui::OutputCommand| matches!(cmd, egui::OutputCommand::CopyText(text) if text == "feature/search");
+    assert!(!frame(egui::Key::Tab).iter().any(copied));
+    assert!(frame(egui::Key::Enter).iter().any(copied));
 }

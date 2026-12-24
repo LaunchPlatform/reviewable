@@ -1,7 +1,19 @@
-//! Shared widget kit: the icon fonts and Phosphor glyphs every component draws with.
-//!
-//! The review window and the storybook both call [`install_fonts`] once, so a
-//! component paints the same glyphs in either host.
+//! Shared controls and layout for the review window and Storybook.
+
+mod actions;
+mod annotation;
+mod button;
+pub(super) mod choice;
+mod motion;
+pub(super) mod row;
+
+pub(super) use actions::{HoverActions, Readiness, accent, action_label, primary};
+pub(super) use annotation::{AnnotationKind, annotation_inset};
+pub(super) use button::{
+    COMPACT_SIZE, animated, button, button_state, compact_icon_button, describe, filled_button,
+    icon_control, small_button,
+};
+pub(super) use motion::{Toggle, interaction, selection};
 
 use iconflow::Pack;
 use iconflow::Size;
@@ -49,11 +61,13 @@ pub fn phosphor_icon(name: &str) -> Option<(char, egui::FontId)> {
 }
 
 pub(super) fn menu_button(ui: &mut egui::Ui, icon: &str, title: &str) -> egui::Response {
-    let label = phosphor_icon(icon).map_or_else(
-        || egui::WidgetText::from(title),
-        |(glyph, font)| icon_label(ui, glyph, font, egui::Color32::PLACEHOLDER, title).into(),
-    );
-    ui.button(label)
+    ui.add(button(action_label(
+        ui,
+        icon,
+        title,
+        egui::Color32::PLACEHOLDER,
+    )))
+    .accessible_name(title)
 }
 
 pub(super) fn menu_item(ui: &mut egui::Ui, icon: &str, title: &str) -> bool {
@@ -103,16 +117,7 @@ pub(super) fn icon_label(
 
 /// A button showing a Phosphor icon, or the icon name when the glyph is missing.
 pub fn icon_button(ui: &mut egui::Ui, name: &str, tip: &str) -> egui::Response {
-    let mut button = match phosphor_icon(name) {
-        Some((glyph, font)) => egui::Button::new(egui::RichText::new(glyph.to_string()).font(font)),
-        None => egui::Button::new(name),
-    };
-    // Hit testing uses the previous frame. A first tap on a transparent
-    // action should reveal it, while Tab must still reach it.
-    if ui.opacity() == 0. {
-        button = button.sense(egui::Sense::focusable_noninteractive());
-    }
-    ui.add(button).on_hover_text(tip)
+    button::icon_button(ui, name, tip)
 }
 
 /// A child Ui that fills `rect`, top down, clipped to it.
@@ -145,6 +150,38 @@ pub(in crate::ui) fn drag_handle(
     let response = ui.interact(rect, ui.make_persistent_id(id), egui::Sense::drag());
     if response.hovered() || response.dragged() {
         ui.ctx().set_cursor_icon(cursor);
+    }
+    let amount = interaction(
+        ui,
+        response.id,
+        (response.hovered() || response.dragged()).into(),
+    );
+    let horizontal = cursor == egui::CursorIcon::ResizeVertical;
+    let axis = if horizontal {
+        egui::Vec2::X
+    } else {
+        egui::Vec2::Y
+    };
+    let center = rect.center();
+    let half = axis * (0.5 * rect.size().dot(axis));
+    let accent = ui.visuals().hyperlink_color;
+    if amount > 0. {
+        ui.painter().line_segment(
+            [center - half, center + half],
+            egui::Stroke::new(1. + amount, accent.gamma_multiply(amount * 0.72)),
+        );
+    }
+    if half.length_sq() >= 24. * 24. {
+        let grip = axis * (14. + 5. * amount);
+        let color = ui
+            .visuals()
+            .weak_text_color()
+            .gamma_multiply(0.6)
+            .lerp_to_gamma(accent, amount);
+        ui.painter().line_segment(
+            [center - grip, center + grip],
+            egui::Stroke::new(2. + amount, color),
+        );
     }
     if response.dragged() {
         response.interact_pointer_pos()

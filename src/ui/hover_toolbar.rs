@@ -413,7 +413,7 @@ fn action_row(
             } else {
                 egui::Button::new(label)
             };
-            let button = button.wrap_mode(egui::TextWrapMode::Extend);
+            let button = super::kit::animated(button.wrap_mode(egui::TextWrapMode::Extend));
             let response = if is_type {
                 let mut child = ui.new_child(egui::UiBuilder::new().id_salt("type-action"));
                 child.multiply_opacity(progress);

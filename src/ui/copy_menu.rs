@@ -332,7 +332,7 @@ pub(super) fn show(ctx: &Context) {
         popup = popup.at_position(pos).open_bool(&mut visible);
     }
     let copied = popup.show(|ui| {
-        let clicked = ui.button("Copy").clicked();
+        let clicked = ui.add(crate::ui::kit::button("Copy")).clicked();
         if clicked {
             ui.ctx().copy_text(text.to_string());
             ui.close();

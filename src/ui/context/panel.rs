@@ -8,6 +8,7 @@ use crate::ui::CursorInfo;
 use crate::ui::call_path::CallPathEvent;
 use crate::ui::call_path::CallPathProps;
 use crate::ui::call_path::CallPathView;
+use crate::ui::kit;
 use crate::ui::references::ReferenceEvent;
 use crate::ui::references::ReferenceProps;
 
@@ -878,7 +879,7 @@ pub(in crate::ui) fn show_cursor(
         if let Some(enclosing) = &best.enclosing {
             ui.label(format!("Inside {enclosing}"));
         }
-        if ui.button("Open definition").clicked() {
+        if ui.add(kit::button("Open definition")).clicked() {
             events.push(ContextEvent::OpenSymbol {
                 path: best.path.clone(),
                 line: best.start_line,
@@ -900,7 +901,7 @@ pub(in crate::ui) fn show_cursor(
                 "Enclosing function: {} ({}:{})",
                 enclosing.name, enclosing.path, enclosing.start_line
             ));
-            if ui.button("Open enclosing function").clicked() {
+            if ui.add(kit::button("Open enclosing function")).clicked() {
                 events.push(ContextEvent::OpenSymbol {
                     path: enclosing.path.clone(),
                     line: enclosing.start_line,
@@ -918,7 +919,7 @@ pub(in crate::ui) fn show_cursor(
                 "{} {} ({}:{})",
                 alt.kind, alt.name, alt.path, alt.start_line
             );
-            if ui.button(label).clicked() {
+            if ui.add(kit::button(label)).clicked() {
                 events.push(ContextEvent::OpenSymbol {
                     path: alt.path.clone(),
                     line: alt.start_line,

@@ -12,6 +12,7 @@ use crate::symbols::NameRole;
 use crate::ui::CodeSelection;
 use crate::ui::IdentHit;
 use crate::ui::RowGeom;
+use crate::ui::kit;
 
 /// Inset of the review column while split is opening or closing.
 ///
@@ -557,13 +558,13 @@ fn deleted_menu(
 ) -> Option<(u32, u32)> {
     let selected = selection.filter(|s| s.anchor != s.head);
     if let Some(sel) = selected
-        && ui.button("Copy").clicked()
+        && ui.add(kit::button("Copy")).clicked()
     {
         copy_deleted(ui.ctx(), mark, sel);
         ui.close();
     }
     if let Some(sel) = selected
-        && ui.button("Quote in chat").clicked()
+        && ui.add(kit::button("Quote in chat")).clicked()
     {
         crate::ui::context::quote(ui.ctx(), &deleted_text(mark, sel));
         ui.close();
@@ -573,7 +574,9 @@ fn deleted_menu(
     });
     if let Some(start) = mark.lines.get(first).and_then(|l| l.old_no)
         && let Some(end) = mark.lines.get(last).and_then(|l| l.old_no)
-        && ui.button("Ask AI").clicked()
+        && ui
+            .add(kit::button(kit::AnnotationKind::Ai.marker(ui, "Ask AI")))
+            .clicked()
     {
         ui.close();
         return Some((start, end));

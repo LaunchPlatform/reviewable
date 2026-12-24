@@ -1,5 +1,6 @@
 //! Live swatches from the same visual roles as the application.
 use super::{Story, StoryState};
+use crate::ui::kit::AnnotationKind;
 use crate::ui::{appearance, context::widgets, minimap, review::thread, text_view};
 use crate::{diff::LineKind, highlight::TokenKind};
 use egui::{Color32, RichText, Ui, vec2};
@@ -34,6 +35,7 @@ impl StoryState for Colors {
                 ("Error", v.error_fg_color),
             ];
             group(ui, "Interface", &interface);
+            controls(ui);
             ui.scope(|ui| {
                 widgets::style(ui);
                 let v = ui.visuals();
@@ -42,14 +44,13 @@ impl StoryState for Colors {
                     ("Agent card", v.window_fill()),
                     ("Message", v.widgets.inactive.bg_fill),
                     ("Text", v.text_color()),
-                    ("Active tab", thread::accent(ui)),
+                    ("Active tab", crate::ui::kit::accent(ui)),
                     ("Active chat", thread::green(ui)),
                     ("Deleted line", thread::red(ui)),
                     ("Annotation background", v.faint_bg_color),
-                    ("Review accent", thread::accent(ui)),
-                    ("Agent accent", thread::green(ui)),
+                    ("Added line", thread::green(ui)),
                 ];
-                group(ui, "Context and annotations", &colors);
+                group(ui, "Context", &colors);
             });
             group(
                 ui,
@@ -104,6 +105,23 @@ impl StoryState for Colors {
             );
         });
     }
+}
+
+fn controls(ui: &mut Ui) {
+    group(
+        ui,
+        "Annotations · code, Context and minimap",
+        &[AnnotationKind::Ai, AnnotationKind::Review].map(|kind| (kind.label(), kind.color(ui))),
+    );
+    group(
+        ui,
+        "Buttons",
+        &[
+            ("Resting", ui.visuals().widgets.inactive.weak_bg_fill),
+            ("Hovered", ui.visuals().widgets.hovered.weak_bg_fill),
+            ("Primary", crate::ui::kit::accent(ui)),
+        ],
+    );
 }
 
 fn group(ui: &mut Ui, title: &str, colors: &[(&str, Color32)]) {

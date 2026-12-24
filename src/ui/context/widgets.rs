@@ -1,8 +1,8 @@
 use crate::ui::{
     DiffMode,
     context::panel::ContextEvent,
-    kit,
-    review::thread::{HoverActions, ReplyButton, accent, collapse_button, green, icon_label},
+    kit::{self, AnnotationKind, HoverActions, accent, action_label},
+    review::thread::{ReplyButton, collapse_button, green},
 };
 use egui::{Align, Frame, Layout, RichText, ScrollArea, Stroke, Ui, vec2};
 #[derive(Clone, Copy, PartialEq, Debug, serde::Deserialize, serde::Serialize, Default)]
@@ -223,8 +223,13 @@ pub(in crate::ui) fn bubble(ui: &mut Ui, question: &str, source: Option<&str>) -
                     )
                 };
                 let body = layout(question.into());
-                let marker = layout(icon_label(ui, "code", "Asked in code", accent(ui)));
-                let link = layout(RichText::new(source).underline().color(green(ui)).into());
+                let marker = layout(AnnotationKind::Ai.marker(ui, "Asked in code").into());
+                let link = layout(
+                    RichText::new(source)
+                        .underline()
+                        .color(AnnotationKind::Ai.color(ui))
+                        .into(),
+                );
                 let header = marker.size().x + ui.spacing().item_spacing.x + link.size().x;
                 let width = body.size().x.max(header).min(available);
                 let actions = HoverActions::for_card(ui);
@@ -278,7 +283,7 @@ impl<I: Default, M> Sessions<I, M> {
                 }
                 ui.menu_button("History", |ui| {
                     for i in (0..self.chats.len()).rev() {
-                        if ui.button(&self.chats[i].title).clicked() {
+                        if ui.add(kit::button(&self.chats[i].title)).clicked() {
                             self.select(Tab::Chat(i));
                             ui.close();
                         }
@@ -371,9 +376,9 @@ impl<I: Default, M> Sessions<I, M> {
         } else {
             ui.visuals().text_color()
         };
-        let title = match tab {
-            Tab::Paths => icon_label(ui, "path", title, color),
-            Tab::References => icon_label(ui, "list-magnifying-glass", title, color),
+        let title: egui::WidgetText = match tab {
+            Tab::Paths => action_label(ui, "path", title, color).into(),
+            Tab::References => action_label(ui, "list-magnifying-glass", title, color).into(),
             Tab::Chat(_) => RichText::new(title).size(14.).color(color).into(),
         };
         let button = egui::Button::new(title)
@@ -563,7 +568,8 @@ pub(in crate::ui) fn document_toolbar(
                 "Ask AI"
             };
             let clicked = ui
-                .button(icon_label(ui, "sparkle", ask, accent(ui)))
+                .add(kit::button(AnnotationKind::Ai.marker(ui, ask)))
+                .accessible_name("Ask AI")
                 .on_hover_text("Ask AI")
                 .clicked();
             if let Some(active) = preview.as_deref_mut() {
@@ -574,11 +580,7 @@ pub(in crate::ui) fn document_toolbar(
                     mode_label(ui, "eye", "Preview")
                 };
                 if ui
-                    .add(
-                        egui::Button::new(label)
-                            .selected(*active)
-                            .min_size(vec2(0., 30.)),
-                    )
+                    .add(kit::choice::button(ui, (*active).into(), label).min_size(vec2(0., 30.)))
                     .clicked()
                 {
                     *active = !*active;
@@ -632,32 +634,25 @@ fn mode_buttons(ui: &mut Ui, current: &mut DiffMode, mut preview: Option<&mut bo
     let room = ui.available_width();
     for mode in [DiffMode::Split, DiffMode::Unified] {
         let split = mode == DiffMode::Split;
-        let selected = *current == mode && !preview.as_deref().copied().unwrap_or_default();
+        let selected =
+            (*current == mode && !preview.as_deref().copied().unwrap_or_default()).into();
         let label = if split { "Split" } else { "Unified" };
         let button = if room < 170. {
             let icon = if split { "columns" } else { "rectangle" };
-            egui::Button::new(icon_label(ui, icon, "", ui.visuals().strong_text_color()))
+            kit::choice::button(ui, selected, kit::icon_control(icon, label, 16.))
                 .min_size(vec2(30., 30.))
         } else if room < 255. {
-            egui::Button::new(label).min_size(vec2(0., 30.))
+            kit::choice::button(ui, selected, label).min_size(vec2(0., 30.))
         } else {
-            egui::Button::new(mode.button_label(ui))
+            kit::choice::button(ui, selected, mode.button_label(ui))
                 .min_size(vec2(if split { 66. } else { 84. }, 30.))
-        }
-        .frame(selected);
-        let response = ui.add(button).on_hover_text(label);
+        };
+        let response = kit::describe(ui.add(button), label);
         if response.clicked() {
             *current = mode;
             if let Some(active) = preview.as_deref_mut() {
                 *active = false;
             }
-        }
-        if selected {
-            ui.painter().hline(
-                response.rect.shrink(3.).x_range(),
-                response.rect.bottom() - 1.,
-                Stroke::new(2., accent(ui)),
-            );
         }
     }
 }
@@ -700,7 +695,7 @@ pub(in crate::ui) fn agent_buttons(
 ) -> (egui::Response, bool) {
     let buttons = |ui: &mut Ui, collapsed: &mut bool| {
         let reply = label.show(ui, actions);
-        let dismiss = actions.dismiss(ui);
+        let dismiss = actions.discard(ui, "Dismiss annotation");
         actions.show(ui, |ui| collapse_button(ui, collapsed));
         (reply, dismiss)
     };

@@ -204,7 +204,15 @@ impl StoryState for Thread {
         use thread::Part;
         ui.weak("Hover over the thread to collapse it or change its resolution.");
         let response = thread::show(ui, &mut self.0, |ui, part| match part {
-            Part::Header => thread::author(ui, "maya", None, None),
+            Part::Header => {
+                thread::provider(
+                    ui,
+                    crate::ui::kit::AnnotationKind::Review,
+                    "GitHub",
+                    "Review by",
+                );
+                thread::author(ui, "maya", None, None);
+            }
             Part::Body => {
                 ui.label("Can we reuse the cached tree here?");
             }

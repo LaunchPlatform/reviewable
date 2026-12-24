@@ -3,6 +3,7 @@
 //! Draws the current [`CliStatus`] computed off the UI thread by the host and
 //! returns the button action the user clicked without performing I/O during paint.
 
+use crate::ui::kit;
 use std::path::Path;
 
 use crate::cli::COMMAND_NAME;
@@ -88,13 +89,13 @@ pub(in crate::ui) fn show(
                 ui.label(egui::RichText::new(err).color(ui.visuals().error_fg_color));
                 ui.add_space(6.0);
                 if ui
-                    .add_enabled(controls.is_enabled(), egui::Button::new("Re-check"))
+                    .add_enabled(controls.is_enabled(), kit::button("Re-check"))
                     .clicked()
                 {
                     event = Some(CliInstallEvent::Refresh);
                 }
             }
-            None if props.busy.is_none() && ui.button("Re-check").clicked() => {
+            None if props.busy.is_none() && ui.add(kit::button("Re-check")).clicked() => {
                 event = Some(CliInstallEvent::Refresh);
             }
             None => {}
@@ -217,14 +218,14 @@ fn paint_not_installed(
         if ui
             .add_enabled(
                 controls.is_enabled(),
-                egui::Button::new(format!("Install '{COMMAND_NAME}'")),
+                kit::button(format!("Install '{COMMAND_NAME}'")),
             )
             .clicked()
         {
             *event = Some(CliInstallEvent::Install);
         }
         if ui
-            .add_enabled(controls.is_enabled(), egui::Button::new("Re-check"))
+            .add_enabled(controls.is_enabled(), kit::button("Re-check"))
             .clicked()
         {
             *event = Some(CliInstallEvent::Refresh);
@@ -259,14 +260,14 @@ fn paint_installed(
         if ui
             .add_enabled(
                 controls.is_enabled(),
-                egui::Button::new(format!("Uninstall '{COMMAND_NAME}'")),
+                kit::button(format!("Uninstall '{COMMAND_NAME}'")),
             )
             .clicked()
         {
             *event = Some(CliInstallEvent::Uninstall);
         }
         if ui
-            .add_enabled(controls.is_enabled(), egui::Button::new("Re-check"))
+            .add_enabled(controls.is_enabled(), kit::button("Re-check"))
             .clicked()
         {
             *event = Some(CliInstallEvent::Refresh);
@@ -319,20 +320,20 @@ fn paint_outdated(
         if ui
             .add_enabled(
                 controls.is_enabled(),
-                egui::Button::new(format!("Update '{COMMAND_NAME}'")),
+                kit::button(format!("Update '{COMMAND_NAME}'")),
             )
             .clicked()
         {
             *event = Some(CliInstallEvent::Install);
         }
         if ui
-            .add_enabled(controls.is_enabled(), egui::Button::new("Uninstall"))
+            .add_enabled(controls.is_enabled(), kit::button("Uninstall"))
             .clicked()
         {
             *event = Some(CliInstallEvent::Uninstall);
         }
         if ui
-            .add_enabled(controls.is_enabled(), egui::Button::new("Re-check"))
+            .add_enabled(controls.is_enabled(), kit::button("Re-check"))
             .clicked()
         {
             *event = Some(CliInstallEvent::Refresh);
@@ -360,7 +361,7 @@ fn paint_conflict(
     ));
     ui.add_space(8.0);
     if ui
-        .add_enabled(controls.is_enabled(), egui::Button::new("Re-check"))
+        .add_enabled(controls.is_enabled(), kit::button("Re-check"))
         .clicked()
     {
         *event = Some(CliInstallEvent::Refresh);
@@ -391,7 +392,7 @@ fn paint_path_hint(ui: &mut egui::Ui, path_hint: Option<&str>) {
     if let Some(hint) = path_hint {
         ui.horizontal_wrapped(|ui| {
             ui.monospace(hint);
-            if ui.button("Copy").clicked() {
+            if ui.add(kit::button("Copy")).clicked() {
                 ui.ctx().copy_text(hint.to_owned());
             }
         });

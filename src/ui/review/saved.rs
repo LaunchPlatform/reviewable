@@ -1,6 +1,7 @@
 //! A GitHub thread occupies one inline block, including its reply editor.
 use super::{CommentEditor, EditAction, ReviewComment, ReviewDraft, ReviewUi, thread};
 use crate::shell::ReviewSubject;
+use crate::ui::kit::{AnnotationKind, HoverActions, accent};
 use egui::Ui;
 use thread::{Anchor, ReplyTransition};
 
@@ -17,7 +18,7 @@ fn identity(ui: &mut Ui, handle: &str, avatar: Option<egui::TextureId>) {
 
 fn comment_tools(
     ui: &mut Ui,
-    actions: thread::HoverActions,
+    actions: HoverActions,
     index: usize,
     comment: &ReviewComment,
     state: &mut ReviewUi<'_>,
@@ -60,7 +61,7 @@ fn byline(ui: &mut Ui, comment: &ReviewComment, state: &ReviewUi<'_>) {
         (state.avatar)(comment.author.trim_start_matches('@')),
     );
     if !comment.submitted {
-        ui.colored_label(thread::accent(ui), "Pending")
+        ui.colored_label(accent(ui), "Pending")
             .on_hover_text("Only you can see this comment until the review is submitted.");
     }
 }
@@ -92,25 +93,24 @@ pub(in crate::ui) fn anchor(
 }
 
 pub(super) fn sending(ui: &mut Ui, draft: &ReviewDraft, state: &ReviewUi<'_>) {
-    let hovered = ui.response().contains_pointer();
+    let actions = HoverActions::for_card(ui);
     ui.horizontal_wrapped(|ui| {
         if draft.reply_to.is_none() {
-            thread::provider(ui, "github-logo", "GitHub", "Review by");
+            thread::provider(ui, AnnotationKind::Review, "GitHub", "Review by");
         }
         identity(
             ui,
             state.threads.viewer_handle.as_deref().unwrap_or("You"),
             (state.avatar)(""),
         );
-        ui.add(egui::Spinner::new().size(14.).color(thread::accent(ui)))
+        ui.add(egui::Spinner::new().size(14.).color(accent(ui)))
             .on_hover_text("Sending to GitHub…");
         if draft.reply_to.is_none() {
             thread::header_tools(ui, |ui| {
-                if !hovered {
-                    ui.set_invisible();
-                }
-                let range = anchor(state, draft.lines, draft.end_line);
-                ui.label(range.label(ui, draft.start_line, draft.end_line).0);
+                actions.show(ui, |ui| {
+                    let range = anchor(state, draft.lines, draft.end_line);
+                    ui.label(range.label(ui, draft.start_line, draft.end_line).0);
+                });
             });
         }
     });
@@ -119,7 +119,7 @@ pub(super) fn sending(ui: &mut Ui, draft: &ReviewDraft, state: &ReviewUi<'_>) {
 
 fn root_tools(
     ui: &mut Ui,
-    actions: thread::HoverActions,
+    actions: HoverActions,
     index: usize,
     c: &ReviewComment,
     state: &mut ReviewUi<'_>,
@@ -197,7 +197,7 @@ fn replies(
             let rect = ui.response().rect;
             ui.horizontal_wrapped(|ui| {
                 byline(ui, reply, state);
-                let actions = thread::HoverActions::for_rect(ui, rect);
+                let actions = HoverActions::for_rect(ui, rect);
                 thread::header_tools(ui, |ui| comment_tools(ui, actions, i, reply, state));
             });
             body(ui, i, reply, state);
@@ -229,7 +229,7 @@ fn replies(
 
 fn reply_button(
     ui: &mut Ui,
-    actions: thread::HoverActions,
+    actions: HoverActions,
     state: &ReviewUi<'_>,
     index: usize,
     button: thread::ReplyButton,
@@ -301,7 +301,7 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) -> Reply
     let mut transition = ReplyTransition::Stable;
     let response = thread::show(ui, &mut controls, |ui, part| match part {
         thread::Part::Header => {
-            thread::provider(ui, "github-logo", "GitHub", "Review by");
+            thread::provider(ui, AnnotationKind::Review, "GitHub", "Review by");
             byline(ui, c, state);
         }
         thread::Part::Details(actions) => root_tools(ui, actions, index, c, state),

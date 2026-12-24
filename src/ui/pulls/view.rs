@@ -95,7 +95,7 @@ fn prompt_body(ui: &mut Ui, error: &Failure) -> Option<SidebarEvent> {
                 format!("Select {name} in your GitHub App installation to review pull requests."),
             );
             ui.add_space(14.);
-            if ui.button("Manage repository selection").clicked() {
+            if ui.add(kit::button("Manage repository selection")).clicked() {
                 event = Some(SidebarEvent::PullRequest(Event::Connect));
             }
         }
@@ -103,7 +103,7 @@ fn prompt_body(ui: &mut Ui, error: &Failure) -> Option<SidebarEvent> {
             ui.label(msg);
         }
     }
-    if !sign_in && ui.button("Refresh").clicked() {
+    if !sign_in && ui.add(kit::button("Refresh")).clicked() {
         event = Some(SidebarEvent::PullRequest(Event::Refresh));
     }
     ui.add_space(18.);
@@ -131,17 +131,7 @@ fn prompt_body(ui: &mut Ui, error: &Failure) -> Option<SidebarEvent> {
 }
 
 fn icon_label(ui: &Ui, icon: &str, text: &str) -> egui::text::LayoutJob {
-    let mut job = egui::text::LayoutJob::default();
-    let format = |font| egui::TextFormat::simple(font, Color32::PLACEHOLDER);
-    if let Some((glyph, font)) = kit::phosphor_icon(icon) {
-        job.append(&glyph.to_string(), 0., format(font));
-    }
-    job.append(
-        text,
-        5.,
-        format(egui::TextStyle::Button.resolve(ui.style())),
-    );
-    job
+    kit::action_label(ui, icon, text, Color32::PLACEHOLDER)
 }
 
 fn commit_rows(ui: &mut Ui, s: &State, p: &Pull, index: usize) -> Option<Event> {
@@ -264,12 +254,9 @@ fn loading_changes(ui: &mut Ui, s: &State) -> Option<Event> {
         row(-offset, area.width()),
         egui::Label::new(RichText::new(label).weak()).truncate(),
     );
-    ui.put(
-        row(offset, area.width().min(80.)),
-        egui::Button::new("Cancel"),
-    )
-    .clicked()
-    .then_some(Event::CancelChanges(s.generation))
+    ui.put(row(offset, area.width().min(80.)), kit::button("Cancel"))
+        .clicked()
+        .then_some(Event::CancelChanges(s.generation))
 }
 
 fn predict_row(ui: &Ui, s: &State, hovered: Option<usize>) -> Option<Event> {
@@ -308,7 +295,7 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
         let rect =
             egui::Rect::from_center_size(area.center(), egui::vec2(area.width().min(160.), 24.));
         return ui
-            .put(rect, egui::Button::new("Retry loading files"))
+            .put(rect, kit::button("Retry loading files"))
             .clicked()
             .then_some(Event::RetryReview);
     }
@@ -400,7 +387,7 @@ pub(in crate::ui) fn status(ui: &mut Ui, s: &State, n: u64) -> Option<Event> {
     if ui
         .add_enabled(
             active && !s.write_blocks(&Event::Tab(Tab::Overview)),
-            egui::Button::new(format!("PR #{n}")).small(),
+            kit::small_button(format!("PR #{n}")),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Return to the pull request overview")
@@ -409,7 +396,7 @@ pub(in crate::ui) fn status(ui: &mut Ui, s: &State, n: u64) -> Option<Event> {
         event = Some(Event::Tab(Tab::Overview));
     }
     if ui
-        .add_enabled(!s.writing, egui::Button::new("Worktree").small())
+        .add_enabled(!s.writing, kit::small_button("Worktree"))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Leave this review and return to local files")
         .clicked()
@@ -432,7 +419,7 @@ pub(in crate::ui) fn context_header(ui: &mut Ui, s: &State) -> Option<SidebarEve
         if let Some(id) = s.reviewed_oid() {
             ui.monospace(crate::git::short_oid(id)).on_hover_text(id);
         }
-        ui.small_button("Working tree")
+        ui.add(kit::small_button("Working tree"))
             .on_hover_text("Leave this review and return to local files")
             .clicked()
             .then_some(SidebarEvent::PullRequest(Event::LeaveReview))
@@ -446,10 +433,13 @@ pub(in crate::ui) fn review_git(ui: &mut Ui, s: &State, ratio: f32) -> Option<Si
     let [upper, divider, lower] = commits::split_rects(area, ratio);
     let mut event = None;
     kit::column_ui(ui, upper, "review-commits", |ui| {
-        if ui
-            .selectable_label(s.commit.is_none(), format!("{} → {}", p.branch, p.base))
-            .on_hover_text("Show all PR changes")
-            .clicked()
+        if kit::choice::toggle(
+            ui,
+            s.commit.is_none().into(),
+            format!("{} → {}", p.branch, p.base),
+        )
+        .on_hover_text("Show all PR changes")
+        .clicked()
         {
             event = Some(SidebarEvent::PullRequest(Event::Tab(Tab::Overview)));
         }
@@ -483,7 +473,7 @@ pub(in crate::ui) fn review_files(ui: &mut Ui, s: &State) -> Option<SidebarEvent
     if let Some(error) = s.context.error {
         ui.weak(error);
         return ui
-            .button("Retry")
+            .add(kit::button("Retry"))
             .clicked()
             .then_some(SidebarEvent::PullRequest(Event::RetryTree));
     }
@@ -710,10 +700,7 @@ fn discussion(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add_enabled(
-                        !s.draft.trim().is_empty(),
-                        egui::Button::new("Comment on GitHub"),
-                    )
+                    .add_enabled(!s.draft.trim().is_empty(), kit::button("Comment on GitHub"))
                     .clicked()
                 {
                     *event = Some(Event::Comment);
@@ -873,7 +860,10 @@ pub(in crate::ui) fn cleanup_status(ui: &mut Ui, state: &State, number: u64) -> 
             "Switch to default branch and retry"
         };
         if ui
-            .add_enabled(!state.writing, egui::Button::new(label).small().truncate())
+            .add_enabled(
+                !state.writing,
+                kit::animated(egui::Button::new(label).small().truncate()),
+            )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(format!(
                 "Switch this checkout to {} and retry deleting local branch {}.",
@@ -908,18 +898,18 @@ fn branch_cleanup(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>
                 ));
                 local_notice(ui, s);
             }
-            if ui.button("Confirm deletion").clicked() {
+            if ui.add(kit::button("Confirm deletion")).clicked() {
                 *event = Some(Event::DeleteBranch);
             }
-            if ui.button("Cancel").clicked() {
+            if ui.add(kit::button("Cancel")).clicked() {
                 *event = Some(Event::Cancel);
             }
         } else if ui
-            .button(if retry.is_some() {
+            .add(kit::button(if retry.is_some() {
                 "Retry local cleanup"
             } else {
                 "Delete branch"
-            })
+            }))
             .clicked()
         {
             *event = Some(Event::Confirm);
@@ -1073,7 +1063,7 @@ fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Opt
     use super::github::MergePlan;
     if let Some(reason) = merge_blocker(s, p, d) {
         ui.label(reason);
-        if ui.button("Reload PR").clicked() {
+        if ui.add(kit::button("Reload PR")).clicked() {
             *event = Some(Event::ReloadReview);
         }
         return;
@@ -1119,7 +1109,7 @@ fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Opt
             local_notice(ui, s);
         }
         confirm_merge(ui, s, d, event);
-        if ui.button("Cancel").clicked() {
+        if ui.add(kit::button("Cancel")).clicked() {
             *event = Some(Event::Cancel);
         }
         return;
@@ -1170,7 +1160,7 @@ fn confirm_merge(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>)
         (true, false) => "Confirm queue request",
         (false, false) => "Confirm merge",
     };
-    if ui.button(label).clicked() {
+    if ui.add(kit::button(label)).clicked() {
         *event = Some(Event::Merge);
     }
 }
@@ -1195,9 +1185,10 @@ fn merge_button(
         if ui
             .add_sized(
                 [width, 34.],
-                actions::button("git-merge", action, Color32::WHITE, 16.)
-                    .corner_radius(radius)
-                    .fill(green),
+                kit::filled_button(
+                    actions::button("git-merge", action, Color32::WHITE, 16.).corner_radius(radius),
+                    green,
+                ),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
@@ -1208,29 +1199,32 @@ fn merge_button(
             let menu = ui
                 .add_sized(
                     [34., 34.],
-                    egui::Button::new(RichText::new("▼").color(Color32::WHITE))
-                        .corner_radius(egui::CornerRadius {
-                            nw: 0,
-                            sw: 0,
-                            ne: 6,
-                            se: 6,
-                        })
-                        .fill(green),
+                    kit::filled_button(
+                        egui::Button::new(RichText::new("▼").color(Color32::WHITE)).corner_radius(
+                            egui::CornerRadius {
+                                nw: 0,
+                                sw: 0,
+                                ne: 6,
+                                se: 6,
+                            },
+                        ),
+                        green,
+                    ),
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text("Choose merge method");
             egui::Popup::menu(&menu).show(|ui| {
                 for &option in &d.methods {
-                    if ui
-                        .selectable_label(
-                            method == option,
-                            if option == MergeMethod::Merge {
-                                "Create a merge commit"
-                            } else {
-                                method_label(option)
-                            },
-                        )
-                        .clicked()
+                    if kit::choice::toggle(
+                        ui,
+                        (method == option).into(),
+                        if option == MergeMethod::Merge {
+                            "Create a merge commit"
+                        } else {
+                            method_label(option)
+                        },
+                    )
+                    .clicked()
                     {
                         *event = Some(Event::ChooseMethod(option));
                         ui.close();
@@ -1279,7 +1273,7 @@ fn pending_comments(
                     ui.separator();
                     ui.push_id(&comment.id, |ui| {
                         ui.set_width(ui.available_width());
-                        let actions = crate::ui::review::thread::HoverActions::for_card(ui);
+                        let actions = kit::HoverActions::for_card(ui);
                         ui.horizontal_wrapped(|ui| {
                             if let Some(location) = s
                                 .details
@@ -1469,7 +1463,7 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
             badge(
                 ui,
                 &format!("{} pending", review.comments.len()),
-                ui.visuals().hyperlink_color,
+                kit::AnnotationKind::Review.color(ui),
             );
         });
         pending_comments(ui, s, review, event);
@@ -1538,8 +1532,11 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
             } else if ui
                 .add_enabled(
                     review.can_submit() && !s.batch_busy(),
-                    egui::Button::new(icon_label(ui, "paper-plane-tilt", "Submit review"))
-                        .selected(true),
+                    kit::choice::button(
+                        ui,
+                        kit::Toggle::On,
+                        icon_label(ui, "paper-plane-tilt", "Submit review"),
+                    ),
                 )
                 .clicked()
             {
@@ -1562,7 +1559,7 @@ fn overview(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Ev
             ui.weak(d.external_hosts(&s.images));
             ui.label("Image hosts can see your IP address and when you view this PR. This includes images in comments.");
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Allow for this PR").on_hover_text("Until you leave this PR").clicked() {
+                if ui.add(kit::button("Allow for this PR")).on_hover_text("Until you leave this PR").clicked() {
                     *event = Some(Event::AllowImages);
                 }
                 if let Some(repo) = s.image_repo() {
@@ -1692,11 +1689,7 @@ fn status_badge(ui: &mut Ui, icon: &str, status: &str, color: Color32) {
         .corner_radius(12.)
         .inner_margin(egui::Margin::symmetric(8, 3))
         .show(ui, |ui| {
-            let mut label = icon_label(ui, icon, status);
-            for section in &mut label.sections {
-                section.format.color = color;
-            }
-            ui.label(label);
+            ui.label(kit::action_label(ui, icon, status, color));
         });
 }
 
@@ -1767,7 +1760,7 @@ fn page_tabs(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
                 }
             }
             if tab == Tab::Review && p.pending_count > 0 {
-                let color = ui.visuals().warn_fg_color;
+                let color = kit::AnnotationKind::Review.color(ui);
                 let count = if compact {
                     format!(" {} ", p.pending_count)
                 } else {
@@ -1857,10 +1850,10 @@ fn review_prompt(ui: &mut Ui, s: &State, p: &Pull) -> Option<Event> {
                     }
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button(icon_label(ui, "eye", "Review once")).clicked() {
+                    if ui.add(kit::button(icon_label(ui, "eye", "Review once"))).clicked() {
                         event = Some(Event::ReviewOnce);
                     }
-                    if ui.button(icon_label(ui, "arrow-left", "Back")).clicked() {
+                    if ui.add(kit::button(icon_label(ui, "arrow-left", "Back"))).clicked() {
                         event = Some(Event::Back);
                     }
                 });
@@ -1890,7 +1883,7 @@ fn pending_file(ui: &mut Ui, path: &str, started: Option<std::time::Instant>) {
 fn reload_review(ui: &mut Ui, event: &mut Option<Event>) {
     ui.horizontal_wrapped(|ui| {
         ui.label("Saved on GitHub. Reload to see the changes.");
-        if ui.button("Reload PR").clicked() {
+        if ui.add(kit::button("Reload PR")).clicked() {
             *event = Some(Event::ReloadReview);
         }
     });
@@ -1952,7 +1945,7 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
             pending_file(ui, &changes.files[i].path, s.document.started_for(i));
             if let Some(message) = &s.document.error {
                 ui.weak(message);
-                if ui.button("Retry").clicked() {
+                if ui.add(kit::button("Retry")).clicked() {
                     event = Some(Event::File(i));
                 }
             }
@@ -2039,7 +2032,7 @@ fn operation_progress(ui: &Ui, page: egui::Rect, job: &super::operations::Job) -
                     if job.gate.available() {
                         ui.strong("Checking pull request…");
                         ui.add_space(6.);
-                        if ui.button("Cancel").clicked() {
+                        if ui.add(kit::button("Cancel")).clicked() {
                             event = Some(Event::CancelOperation);
                         }
                     } else {
@@ -2064,7 +2057,7 @@ fn page_errors(ui: &mut Ui, s: &State, p: &Pull, limit: f32, event: &mut Option<
     if let Some(Failure::Message(message)) = &s.error {
         page_column(ui, limit, |ui| {
             ui.colored_label(ui.visuals().error_fg_color, message);
-            if s.details.is_none() && ui.button("Retry").clicked() {
+            if s.details.is_none() && ui.add(kit::button("Retry")).clicked() {
                 *event = Some(Event::RetryReview);
             }
         });
@@ -2096,7 +2089,10 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
                 && let Some(Failure::Message(msg)) = &s.error
             {
                 ui.weak(msg);
-                return ui.button("Retry").clicked().then_some(Event::RetryReview);
+                return ui
+                    .add(kit::button("Retry"))
+                    .clicked()
+                    .then_some(Event::RetryReview);
             }
             if let Some(error) = s.browser.error.or(s.context.error) {
                 ui.weak(error);
@@ -2108,7 +2104,10 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
         pending_file(ui, &view.path, s.started.filter(|_| s.worker.is_some()));
         if let Some(Failure::Message(msg)) = &s.error {
             ui.weak(msg);
-            return ui.button("Retry").clicked().then_some(Event::RetryReview);
+            return ui
+                .add(kit::button("Retry"))
+                .clicked()
+                .then_some(Event::RetryReview);
         }
         return None;
     }
@@ -2116,10 +2115,10 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
         return file_page(ui, s, i);
     }
     if s.commit.is_some() {
-        let back = ui.button("Back to commits").clicked();
+        let back = ui.add(kit::button("Back to commits")).clicked();
         if let Some(Failure::Message(msg)) = &s.error {
             ui.colored_label(ui.visuals().error_fg_color, msg);
-            if ui.button("Retry").clicked() {
+            if ui.add(kit::button("Retry")).clicked() {
                 return Some(Event::RetryReview);
             }
         } else if s.worker.is_some() {

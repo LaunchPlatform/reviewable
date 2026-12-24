@@ -1,5 +1,7 @@
 //! The model can propose text. The host alone supplies paths, revisions and offsets.
 use super::{Location, Range, State, Status, motion};
+use crate::ui::kit;
+use crate::ui::kit::AnnotationKind;
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -119,10 +121,12 @@ impl Proposal {
         ui.label(&self.note);
     }
     pub(super) fn card(&self, ui: &mut egui::Ui) -> bool {
-        egui::Frame::group(ui.style())
+        AnnotationKind::Ai
+            .frame(ui)
             .show(ui, |ui| {
+                AnnotationKind::Ai.heading(ui, "Proposed note");
                 self.show(ui);
-                ui.button("Show inline")
+                ui.add(kit::button("Show inline"))
                     .on_hover_text("Keep this note locally on the matching source")
                     .clicked()
             })
@@ -174,18 +178,22 @@ impl Revision {
         let Some(text) = &self.replacement else {
             return false;
         };
-        egui::Frame::group(ui.style())
+        AnnotationKind::Ai
+            .frame(ui)
             .show(ui, |ui| {
-                ui.weak(format!(
-                    "Proposed revision of version {}",
-                    self.version.saturating_add(1)
-                ));
+                AnnotationKind::Ai.heading(
+                    ui,
+                    &format!(
+                        "Proposed revision of version {}",
+                        self.version.saturating_add(1)
+                    ),
+                );
                 ui.label(text);
                 if self.applied {
                     ui.weak("Applied");
                     false
                 } else {
-                    ui.button("Replace note")
+                    ui.add(kit::button("Replace note"))
                         .on_hover_text("Keep the previous wording in version history")
                         .clicked()
                 }
@@ -269,7 +277,7 @@ impl super::Note {
                     ui.separator();
                     ui.weak(format!("Version {}", i + 1));
                     ui.label(old);
-                    if old != &p.note && ui.small_button("Restore").clicked() {
+                    if old != &p.note && ui.add(kit::small_button("Restore")).clicked() {
                         restore = Some(i);
                     }
                 });
@@ -420,7 +428,8 @@ pub(in crate::ui) fn example(
         ui.separator();
         let column = source(ui);
         ui.scope_builder(column, |ui| {
-            super::super::review::thread::Annotation::Agent.show(ui, |ui| {
+            AnnotationKind::Ai.show(ui, |ui| {
+                AnnotationKind::Ai.heading(ui, "Agent note");
                 note.show_annotation(ui);
                 if note.versions.is_empty() {
                     note.revision_option(ui);

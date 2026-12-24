@@ -182,11 +182,14 @@ fn export_actions(ui: &mut Ui) -> Option<(Content, Destination)> {
                 ui.label("All chats and raw requests may contain private code.");
             }
         }
-        if ui.button("Copy entire session").clicked() {
+        if ui
+            .add(crate::ui::kit::button("Copy entire session"))
+            .clicked()
+        {
             choice = Some((content, Destination::Clipboard));
         }
         if ui
-            .button("Save session as JSON")
+            .add(crate::ui::kit::button("Save session as JSON"))
             .on_hover_text("Save in Downloads, or your home folder if unavailable")
             .clicked()
         {

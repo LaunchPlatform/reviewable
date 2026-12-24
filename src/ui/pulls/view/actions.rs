@@ -49,14 +49,7 @@ fn outlined(
     color: Color32,
     fill: Color32,
 ) -> egui::Response {
-    let id = ui.next_auto_id();
-    let hovered = ui.is_enabled() && ui.ctx().read_response(id).is_some_and(|r| r.hovered());
-    let progress = ui.ctx().animate_bool_with_time_and_easing(
-        id.with("outline_hover"),
-        hovered,
-        0.15,
-        egui::emath::easing::quadratic_in_out,
-    );
+    let progress = kit::button_state(ui).hover;
     let tint = fill.lerp_to_gamma(color.gamma_multiply(0.20), progress);
 
     // Set the stroke before egui computes padding. Button::stroke overrides it
@@ -80,7 +73,7 @@ fn control(ui: &mut Ui, action: Action, width: f32) -> bool {
     let response = match action {
         Action::Ready => ui.add_sized(
             [width, 34.],
-            button("paper-plane-tilt", text, Color32::WHITE, 19.).fill(READY),
+            kit::filled_button(button("paper-plane-tilt", text, Color32::WHITE, 19.), READY),
         ),
         Action::Reopen => ui.add_sized([width, 34.], |ui: &mut Ui| {
             let color = reopen(ui);
@@ -119,13 +112,10 @@ pub(super) fn show(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Op
         ui.horizontal_wrapped(|ui| {
             let close =
                 RichText::new(Action::Close.label()).color(sidebar::removed_count_color(ui));
-            if ui
-                .add_enabled(available, egui::Button::new(close))
-                .clicked()
-            {
+            if ui.add_enabled(available, kit::button(close)).clicked() {
                 *event = Some(Event::ChangeStatus(Action::Close));
             }
-            if ui.button("Cancel").clicked() {
+            if ui.add(kit::button("Cancel")).clicked() {
                 *event = Some(Event::Cancel);
             }
         });

@@ -1,4 +1,5 @@
 //! Inline annotations shared by local files, PRs and the input stories.
+use super::kit::{self, AnnotationKind};
 use super::viewer::{DRAFT_KEY, LineAttachment, comment_text_rows};
 use crate::shell::{ComposerMode, Delivery, ReviewComment, ReviewDraft};
 use egui::{Frame, Key, Modifiers, Ui};
@@ -90,7 +91,7 @@ pub(super) enum EditAction {
 impl CommentEditor {
     pub(super) fn start(
         ui: &mut Ui,
-        actions: thread::HoverActions,
+        actions: kit::HoverActions,
         id: &str,
         body: &str,
     ) -> Option<Self> {
@@ -129,10 +130,10 @@ impl CommentEditor {
             ui.with_layout(
                 egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
                 |ui| {
-                    let save = thread::primary(ui, "check", "Save changes", ready);
-                    if ui.button("Cancel").clicked() || escape {
+                    let save = kit::primary(ui, "check", "Save changes", ready);
+                    if ui.add(kit::button("Cancel")).clicked() || escape {
                         Some(EditAction::Cancel)
-                    } else if save || (submit && matches!(ready, thread::Readiness::Ready)) {
+                    } else if save || (submit && matches!(ready, kit::Readiness::Ready)) {
                         Some(EditAction::Save)
                     } else {
                         None
@@ -153,7 +154,7 @@ fn delete_popup_id(ui: &Ui, id: &str) -> egui::Id {
     ui.make_persistent_id(("delete-comment", id))
 }
 
-pub(super) fn confirm_delete(ui: &mut Ui, actions: thread::HoverActions, id: &str) -> bool {
+pub(super) fn confirm_delete(ui: &mut Ui, actions: kit::HoverActions, id: &str) -> bool {
     let popup = delete_popup_id(ui, id);
     let trash = |ui: &mut Ui| super::kit::icon_button(ui, "trash", "Delete comment");
     // Moving into the confirmation must keep its anchor visible.
@@ -166,11 +167,13 @@ pub(super) fn confirm_delete(ui: &mut Ui, actions: thread::HoverActions, id: &st
     egui::Popup::menu(&button).id(popup).show(|ui| {
         ui.label("Delete this comment from GitHub? This cannot be undone.");
         ui.horizontal(|ui| {
-            if ui.button("Cancel").clicked() {
+            if ui.add(kit::button("Cancel")).clicked() {
                 ui.close();
             }
             if ui
-                .button(egui::RichText::new("Delete comment").color(ui.visuals().error_fg_color))
+                .add(kit::button(
+                    egui::RichText::new("Delete comment").color(ui.visuals().error_fg_color),
+                ))
                 .clicked()
             {
                 confirmed = true;
@@ -284,11 +287,10 @@ pub(super) enum Action {
     Direct,
 }
 
-fn mode_label(ui: &Ui, icon: &str, label: &str) -> egui::WidgetText {
-    if let Some((glyph, font)) = super::kit::phosphor_icon(icon) {
-        super::kit::icon_label(ui, glyph, font, ui.visuals().strong_text_color(), label).into()
-    } else {
-        label.into()
+pub(in crate::ui) fn draft_kind(mode: ComposerMode) -> AnnotationKind {
+    match mode {
+        ComposerMode::Ask => AnnotationKind::Ai,
+        ComposerMode::Idle | ComposerMode::Review => AnnotationKind::Review,
     }
 }
 
@@ -296,15 +298,17 @@ fn mode_header(ui: &mut Ui, draft: &mut ReviewDraft) -> bool {
     let mut selected = false;
     ui.horizontal_wrapped(|ui| {
         if draft.reply_to.is_some() {
-            ui.strong("Reply");
+            AnnotationKind::Review.heading(ui, "Reply");
         } else {
-            for (mode, icon) in [
-                (ComposerMode::Ask, "sparkle"),
-                (ComposerMode::Review, "chat-circle"),
-            ] {
-                selected |= ui
-                    .selectable_value(&mut draft.mode, mode, mode_label(ui, icon, mode.label()))
-                    .clicked();
+            for mode in [ComposerMode::Ask, ComposerMode::Review] {
+                let label = draft_kind(mode).marker(ui, mode.label());
+                if kit::choice::toggle(ui, (draft.mode == mode).into(), label)
+                    .accessible_name(mode.label())
+                    .clicked()
+                {
+                    draft.mode = mode;
+                    selected = true;
+                }
             }
         }
         if draft.end_line == 0 {
@@ -389,7 +393,7 @@ pub(super) fn composer(
         };
     }
     // Reserve the top-right corner before the mode labels wrap in narrow panes.
-    let actions = thread::HoverActions::for_card(ui);
+    let actions = kit::HoverActions::for_card(ui);
     let (selected, discard) = ui
         .with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
             let discard = actions.discard(ui, "Discard draft");
@@ -422,10 +426,10 @@ pub(super) fn composer(
             ui.horizontal_wrapped(|ui| {
                 if draft.confirming {
                     ui.strong("Discard draft?");
-                    if ui.button("Keep editing").clicked() || escape {
+                    if ui.add(kit::button("Keep editing")).clicked() || escape {
                         draft.confirming = false;
                         *focus = true;
-                    } else if ui.button("Discard changes").clicked() {
+                    } else if ui.add(kit::button("Discard changes")).clicked() {
                         return Some(Action::Discard);
                     }
                     return None;
@@ -450,13 +454,13 @@ pub(super) fn composer(
                 let ready = if !matches!(status, RangeStatus::Inline | RangeStatus::File)
                     || draft.body.trim().is_empty()
                 {
-                    thread::Readiness::Empty
+                    kit::Readiness::Empty
                 } else {
-                    thread::Readiness::Ready
+                    kit::Readiness::Ready
                 };
                 let label = if reply { "Reply now" } else { "Comment now" };
                 let action = thread::actions(ui, label, ready, posting);
-                if matches!(ready, thread::Readiness::Ready) {
+                if matches!(ready, kit::Readiness::Ready) {
                     submit.or(action)
                 } else {
                     action
@@ -497,7 +501,9 @@ pub(super) fn paint_inline_block(
     if super::context::is_note(key) {
         animating = super::context::inline(&mut child, key, state);
     } else if key == DRAFT_KEY {
-        thread::annotation(&mut child, |ui| edit(ui, state));
+        if let Some(draft) = state.draft.as_ref() {
+            draft_kind(draft.mode).show(&mut child, |ui| edit(ui, state));
+        }
     } else if let Some(editor) = key.checked_sub(FIRST_SEND) {
         if let Some(draft) = visible_drafts(state.draft.as_ref(), state.threads)
             .find(|d| d.editor == editor && d.delivery == Delivery::Sending)
@@ -570,7 +576,7 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
             RangeStatus::Unavailable => {
                 ui.horizontal_wrapped(|ui| {
                     ui.weak("Comment ranges unavailable. Reopen the PR if it changed.");
-                    if ui.button("Retry ranges").clicked() {
+                    if ui.add(kit::button("Retry ranges")).clicked() {
                         state.threads.retry_ranges = true;
                     }
                 });
@@ -600,12 +606,11 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
                 "Outside the diff · Narrow selection",
             );
             if ui
-                .add(
-                    egui::Button::new(
-                        egui::RichText::new(format!("Use {}", range(start, end))).strong(),
-                    )
-                    .selected(true),
-                )
+                .add(kit::choice::button(
+                    ui,
+                    kit::Toggle::On,
+                    egui::RichText::new(format!("Use {}", range(start, end))).strong(),
+                ))
                 .clicked()
             {
                 state.threads.use_suggestion = true;
@@ -613,7 +618,7 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
         });
     }
     if let Delivery::Failed(message) = &draft.delivery {
-        ui.label(thread::icon_label(
+        ui.label(kit::action_label(
             ui,
             "warning-circle",
             message,
@@ -763,7 +768,7 @@ mod tests {
         frame(ctx, state, vec![Event::PointerMoved(Pos2::ZERO)]);
     }
 
-    fn settle_reply(ctx: &egui::Context, state: &mut ReviewUi<'_>) {
+    fn settle_motion(ctx: &egui::Context, state: &mut ReviewUi<'_>) {
         let end = ctx.input(|i| i.time) + f64::from(ctx.global_style().animation_time);
         while ctx.input(|i| i.time) < end {
             frame(ctx, state, vec![]);
@@ -817,7 +822,7 @@ mod tests {
             &mut state,
             vec![Event::PointerMoved(egui::pos2(30., 40.))],
         );
-        settle_reply(&ctx, &mut state);
+        settle_motion(&ctx, &mut state);
         let hovered = frame(&ctx, &mut state, vec![]);
         let leaving = frame(
             &ctx,
@@ -829,7 +834,7 @@ mod tests {
             let fill = ctx.global_style().visuals.faint_bg_color;
             assert_eq!(painted_rect(transition, fill), painted_rect(&idle, fill));
         }
-        settle_reply(&ctx, &mut state);
+        settle_motion(&ctx, &mut state);
         assert_eq!(alpha(&frame(&ctx, &mut state, vec![])), 0);
     }
 
@@ -842,7 +847,7 @@ mod tests {
             .0
             .to_string();
         let paint = |ui: &mut egui::Ui| {
-            super::thread::HoverActions::for_card(ui).show(ui, |ui| {
+            super::kit::HoverActions::for_card(ui).show(ui, |ui| {
                 crate::ui::kit::icon_button(ui, "pencil-simple", "Edit comment").request_focus();
             });
         };
@@ -912,6 +917,8 @@ mod tests {
             draft.mode = mode;
             let expect_shortcut = delivery == Delivery::Ready;
             draft.delivery = delivery;
+            // The selected fill cross-fades when switching between Ask and Review.
+            settle_motion(&ctx, &mut state);
             let out = frame(&ctx, &mut state, vec![]);
             let selected = painted_rect(&out, visuals.selection.bg_fill);
             let editor = painted_rect(&out, visuals.text_edit_bg_color());
@@ -974,7 +981,7 @@ mod tests {
         hover(&ctx, &mut state, "File question");
         click(&ctx, &mut state, &icon("arrow-bend-up-left"));
         let opening = height(&frame(&ctx, &mut state, vec![]));
-        settle_reply(&ctx, &mut state);
+        settle_motion(&ctx, &mut state);
         let out = frame(&ctx, &mut state, vec![]);
         assert!(height(&initial) < opening && opening < height(&out));
         let labels: Vec<_> = out
@@ -999,7 +1006,7 @@ mod tests {
         click(&ctx, &mut state, &icon("x-circle"));
         let closing = height(&frame(&ctx, &mut state, vec![]));
         assert!(height(&initial) < closing && closing < height(&out));
-        settle_reply(&ctx, &mut state);
+        settle_motion(&ctx, &mut state);
         assert_eq!(height(&frame(&ctx, &mut state, vec![])), height(&initial));
     }
 
@@ -1038,7 +1045,7 @@ mod tests {
         hover(&ctx, &mut state, "Original");
         click(&ctx, &mut state, &icon("arrow-bend-up-left"));
         frame(&ctx, &mut state, vec![Event::Text("Draft".into())]);
-        settle_reply(&ctx, &mut state);
+        settle_motion(&ctx, &mut state);
         hover(&ctx, &mut state, "Draft");
         let idle = frame(&ctx, &mut state, vec![]);
         assert_eq!(count(&idle, &pencil), 0);
@@ -1049,11 +1056,11 @@ mod tests {
         hover(&ctx, &mut state, "Original");
         click(&ctx, &mut state, &icon("x-circle"));
         assert!(state.draft.is_none());
-        settle_reply(&ctx, &mut state);
+        settle_motion(&ctx, &mut state);
         hover(&ctx, &mut state, "Original");
         click(&ctx, &mut state, &icon("arrow-bend-up-left"));
         assert_eq!(state.draft.as_ref().unwrap().body, "Draft");
-        settle_reply(&ctx, &mut state);
+        settle_motion(&ctx, &mut state);
         hover(&ctx, &mut state, "Original");
         let hovered = frame(&ctx, &mut state, vec![]);
         assert_eq!(count(&hovered, &pencil), 1);
@@ -1062,7 +1069,7 @@ mod tests {
         click(&ctx, &mut state, "Cancel");
         assert_eq!(state.threads.delete, None);
         hover(&ctx, &mut state, "Follow-up");
-        settle_reply(&ctx, &mut state);
+        settle_motion(&ctx, &mut state);
         let nested = frame(&ctx, &mut state, vec![]);
         assert_eq!(count(&nested, &pencil), 1);
         assert_eq!(count(&nested, &trash), 0);
@@ -1223,13 +1230,13 @@ mod tests {
             painted_rect(out, ctx.global_style().visuals.faint_bg_color).height()
         };
         let closing = height(&frame(ctx, state, vec![]));
-        settle_reply(ctx, state);
+        settle_motion(ctx, state);
         let out = frame(ctx, state, vec![]);
         let closed = height(&out);
         assert!(closing > closed);
         state.threads.collapsed.remove(&0);
         let opening = height(&frame(ctx, state, vec![]));
-        settle_reply(ctx, state);
+        settle_motion(ctx, state);
         let open = height(&frame(ctx, state, vec![]));
         assert!(closed < opening && opening < open && closing < open);
         assert!(
@@ -1391,7 +1398,7 @@ mod tests {
                 super::thread::actions(
                     ui,
                     "Comment now",
-                    super::thread::Readiness::Ready,
+                    super::kit::Readiness::Ready,
                     super::Posting::ReviewOrDirect,
                 );
             });
@@ -1477,7 +1484,7 @@ mod tests {
             );
         }
         state.draft.as_mut().unwrap().delivery = crate::shell::Delivery::Failed("Try again".into());
-        settle_reply(&ctx, &mut state);
+        settle_motion(&ctx, &mut state);
         click(&ctx, &mut state, "Reply now");
         let retry = state.draft.as_ref().unwrap();
         assert_eq!(retry.delivery, crate::shell::Delivery::Publish);
@@ -1573,10 +1580,10 @@ pub(super) fn timestamp(ui: &mut Ui, time: &crate::shell::ReviewTime) {
     let now = jiff::Timestamp::now();
     let label = time_label(time.created, now);
     let response = if time.url.starts_with("https://github.com/") {
-        let link = thread::icon_label(ui, "clock", &label, ui.visuals().hyperlink_color);
+        let link = kit::action_label(ui, "clock", &label, ui.visuals().hyperlink_color);
         ui.hyperlink_to(link, &time.url)
     } else {
-        ui.label(thread::icon_label(
+        ui.label(kit::action_label(
             ui,
             "clock",
             &label,

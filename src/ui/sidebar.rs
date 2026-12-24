@@ -11,6 +11,8 @@ use super::file_icons::file_icon;
 use super::file_icons::icon_label;
 use super::global_search::GlobalSearchProps;
 use super::global_search::GlobalSearchReport;
+use super::kit::AnnotationKind;
+use super::kit::row::RowState;
 use crate::git::ChangedFile;
 use crate::git::CommitSummary;
 use crate::git::FileListMark;
@@ -123,7 +125,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Sideba
     let pulls = props.pulls;
     if props.review && !pulls.visible() && tab != SideTab::Pulls {
         ui.weak("Review unavailable. Check the PRs list.");
-        if ui.button("Working tree").clicked() {
+        if ui.add(crate::ui::kit::button("Working tree")).clicked() {
             event = Some(SidebarEvent::PullRequest(super::pulls::Event::LeaveReview));
         }
         return SidebarReport { event, search };
@@ -207,55 +209,29 @@ fn show_tabs(ui: &mut egui::Ui, tab: &mut SideTab) {
     for (candidate, label) in tabs.into_iter().zip(labels) {
         let text: egui::WidgetText = if !compact {
             label.into()
-        } else if minimal
-            && candidate != SideTab::Pulls
-            && let Some((icon, mut icon_font)) = super::kit::phosphor_icon(candidate.icon_name())
-        {
-            icon_font.size = font.size;
-            egui::RichText::new(icon.to_string()).font(icon_font).into()
+        } else if minimal && candidate != SideTab::Pulls {
+            super::kit::icon_control(candidate.icon_name(), candidate.title(), font.size).into()
         } else {
             egui::RichText::new(candidate.title())
                 .font(font.clone())
                 .into()
         };
-        ui.selectable_value(tab, candidate, text)
-            .on_hover_text(candidate.title())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let response = super::kit::choice::toggle(ui, (*tab == candidate).into(), text);
+        if super::kit::describe(response, candidate.title()).clicked() {
+            *tab = candidate;
+        }
     }
 }
 
 fn side_tab_label(ui: &egui::Ui, tab: SideTab) -> egui::text::LayoutJob {
     let text_font = egui::TextStyle::Button.resolve(ui.style());
-    let row_height = ui.ctx().fonts_mut(|fonts| fonts.row_height(&text_font));
-    let mut job = egui::text::LayoutJob::default();
-    let mut leading_space = 0.0;
+    let color = egui::Color32::PLACEHOLDER;
     if let Some((glyph, mut icon_font)) = super::kit::phosphor_icon(tab.icon_name()) {
         icon_font.size = text_font.size;
-        job.append(
-            &glyph.to_string(),
-            0.0,
-            egui::TextFormat {
-                font_id: icon_font,
-                color: egui::Color32::PLACEHOLDER,
-                valign: egui::Align::Center,
-                line_height: Some(row_height),
-                ..Default::default()
-            },
-        );
-        leading_space = 4.0;
+        super::kit::icon_label(ui, glyph, icon_font, color, tab.title())
+    } else {
+        egui::text::LayoutJob::simple(tab.title().into(), text_font, color, f32::INFINITY)
     }
-    job.append(
-        tab.title(),
-        leading_space,
-        egui::TextFormat {
-            font_id: text_font,
-            color: egui::Color32::PLACEHOLDER,
-            valign: egui::Align::Center,
-            line_height: Some(row_height),
-            ..Default::default()
-        },
-    );
-    job
 }
 
 fn show_git(
@@ -324,41 +300,31 @@ pub(in crate::ui) fn show_change_rows(
         true
     });
     let row_width = ui.available_width().max(0.0);
-    let text_budget = (row_width - 2.0 * ui.spacing().button_padding.x).max(0.0);
-    let metrics = ChangeRowMetrics::new(ui, changes);
+    let mut metrics = ChangeRowMetrics::new(ui, changes);
+    // Every run in change_job uses this line height. Allocate first so
+    // keyboard focus and scroll-to-selection still work outside the clip,
+    // without fitting paths or laying out hidden text on each repaint.
+    let padding = ui.spacing().button_padding;
+    let height = (metrics.row_height + 2. * padding.y).max(ui.spacing().interact_size.y);
     for (index, file) in changes.iter().enumerate() {
-        let state = if selected == Some(file.path.as_str()) {
-            RowState::Selected
-        } else {
-            RowState::Idle
-        };
-        let count = comment_counts
-            .and_then(|counts| counts.get(&file.path))
-            .copied()
-            .unwrap_or_default();
-        let (job, shortened) = change_job(ui, file, text_budget, state, &metrics, count);
-        let mut response = show_change_row(
-            ui,
-            (id_prefix, index, file.path.as_str()),
-            job,
-            state,
-            row_width,
-        )
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let state = RowState::from(selected == Some(file.path.as_str()));
+        let (_, rect) = ui.allocate_space(egui::vec2(row_width, height));
+        let id = ui.make_persistent_id((id_prefix, index, file.path.as_str()));
+        let response = ui
+            .interact(rect, id, egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
         if response.hovered() && matches!(state, RowState::Idle) {
             hover(index);
         }
         if reveal_selection && matches!(state, RowState::Selected) {
             response.scroll_to_me(None);
         }
-        if count > 0 {
-            let suffix = if count == 1 { "" } else { "s" };
-            response = response.on_hover_text(format!(
-                "{}\n{count} review comment{suffix}",
-                full_change_path(file)
-            ));
-        } else if shortened {
-            response = response.on_hover_text(full_change_path(file));
+        if ui.is_rect_visible(rect) {
+            let count = comment_counts
+                .and_then(|counts| counts.get(&file.path))
+                .copied()
+                .unwrap_or_default();
+            paint_change_row(ui, &response, file, state, &mut metrics, count);
         }
         if response.clicked() || response.middle_clicked() {
             picked = Some((
@@ -400,11 +366,7 @@ fn show_tree(
                 .default_open(depth == 0)
                 .show(ui, |ui| show_tree(ui, child, depth + 1, selected, event));
         } else {
-            let state = if selected == Some(child.rel.as_str()) {
-                RowState::Selected
-            } else {
-                RowState::Idle
-            };
+            let state = RowState::from(selected == Some(child.rel.as_str()));
             if show_file_row(ui, &child.rel, label, state)
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
@@ -418,12 +380,6 @@ fn show_tree(
     }
 }
 
-#[derive(Clone, Copy)]
-enum RowState {
-    Idle,
-    Selected,
-}
-
 /// File row aligned with a collapsing header: the glyph starts at `indent`.
 fn show_file_row(
     ui: &mut egui::Ui,
@@ -431,7 +387,6 @@ fn show_file_row(
     text: egui::text::LayoutJob,
     state: RowState,
 ) -> egui::Response {
-    let selected = matches!(state, RowState::Selected);
     let button_padding = ui.spacing().button_padding;
     let available = ui.available_rect_before_wrap();
     let text_pos = available.min + egui::vec2(ui.spacing().indent, 0.0);
@@ -450,18 +405,9 @@ fn show_file_row(
     let (_, rect) = ui.allocate_space(desired_size);
     let response = ui.interact(rect, ui.make_persistent_id(id_salt), egui::Sense::click());
     if ui.is_rect_visible(rect) {
-        let visuals = ui.style().interact_selectable(&response, selected);
-        if selected || response.hovered() || response.has_focus() {
-            ui.painter().rect(
-                rect.expand(visuals.expansion),
-                visuals.corner_radius,
-                visuals.bg_fill,
-                visuals.bg_stroke,
-                egui::StrokeKind::Inside,
-            );
-        }
+        let color = state.paint(ui, &response);
         let pos = egui::pos2(text_pos.x, response.rect.center().y - galley.size().y / 2.0);
-        ui.painter().galley(pos, galley, visuals.text_color());
+        ui.painter().galley(pos, galley, color);
     }
     response
 }
@@ -476,6 +422,9 @@ struct ChangeRowMetrics {
     icon_width: f32,
     row_height: f32,
     removed_width: f32,
+    // Fitting tests many abbreviations of the same names. Measure a glyph
+    // only once across all visible paths, scoped to this font and frame.
+    widths: HashMap<char, f32>,
 }
 
 impl ChangeRowMetrics {
@@ -511,6 +460,7 @@ impl ChangeRowMetrics {
         });
         Self {
             removed_width,
+            widths: HashMap::new(),
             text_font,
             icon_font,
             icon_glyph: icon_char.to_string(),
@@ -520,51 +470,34 @@ impl ChangeRowMetrics {
     }
 }
 
-/// Single-line selectable row for a changed file. Never wraps; clips only if
-/// `max_width` is narrower than the row's irreducible minimum.
-fn show_change_row(
-    ui: &mut egui::Ui,
-    id_salt: impl std::hash::Hash + std::fmt::Debug,
-    text: egui::text::LayoutJob,
+/// Paint one visible changed file. Clip only below the irreducible width.
+fn paint_change_row(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    file: &ChangedFile,
     state: RowState,
-    max_width: f32,
-) -> egui::Response {
-    let selected = matches!(state, RowState::Selected);
-    let button_padding = ui.spacing().button_padding;
-    let available = ui.available_rect_before_wrap();
-    let row_width = max_width.min(available.width()).max(0.0);
-    let galley = egui::WidgetText::from(text).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Extend),
-        f32::INFINITY,
-        egui::TextStyle::Body,
-    );
-    let desired_size = egui::vec2(
-        row_width,
-        (galley.size().y + 2.0 * button_padding.y).max(ui.spacing().interact_size.y),
-    );
-    let (_, rect) = ui.allocate_space(desired_size);
-    let response = ui.interact(rect, ui.make_persistent_id(id_salt), egui::Sense::click());
-    if ui.is_rect_visible(rect) {
-        let visuals = ui.style().interact_selectable(&response, selected);
-        if selected || response.hovered() || response.has_focus() {
-            ui.painter().rect(
-                rect.expand(visuals.expansion),
-                visuals.corner_radius,
-                visuals.bg_fill,
-                visuals.bg_stroke,
-                egui::StrokeKind::Inside,
-            );
-        }
-        let pos = egui::pos2(
-            rect.left() + button_padding.x,
-            rect.center().y - galley.size().y / 2.0,
-        );
-        let clip = rect.intersect(ui.clip_rect());
-        ui.painter_at(clip)
-            .galley(pos, galley, visuals.text_color());
+    metrics: &mut ChangeRowMetrics,
+    count: usize,
+) {
+    let rect = response.rect;
+    let inset = ui.spacing().button_padding.x;
+    let width = (rect.width() - 2. * inset).max(0.);
+    let (job, shortened) = change_job(ui, file, width, state, metrics, count);
+    let galley = ui.painter().layout_job(job);
+    let color = state.paint(ui, response);
+    let pos = egui::pos2(rect.left() + inset, rect.center().y - galley.size().y / 2.);
+    ui.painter_at(rect).galley(pos, galley, color);
+    if count > 0 || shortened {
+        egui::Tooltip::for_enabled(response).show(|ui| {
+            let path = full_change_path(file);
+            if count == 0 {
+                ui.label(path);
+            } else {
+                let suffix = if count == 1 { "" } else { "s" };
+                ui.label(format!("{path}\n{count} review comment{suffix}"));
+            }
+        });
     }
-    response
 }
 
 fn full_change_path(file: &ChangedFile) -> String {
@@ -997,7 +930,7 @@ struct CommentBadge {
 impl CommentBadge {
     fn new(ui: &egui::Ui, metrics: &ChangeRowMetrics, count: usize) -> Option<Self> {
         (count > 0).then(|| {
-            let (icon, mut font) = super::kit::phosphor_icon("chat-circle")
+            let (icon, mut font) = super::kit::phosphor_icon(AnnotationKind::Review.icon())
                 .unwrap_or_else(|| ('#', metrics.text_font.clone()));
             font.size = metrics.text_font.size;
             let number = format!(" {count}");
@@ -1019,21 +952,22 @@ impl CommentBadge {
     }
 }
 
-fn change_job(
+fn fit_change_row(
     ui: &egui::Ui,
     file: &ChangedFile,
     max_width: f32,
-    state: RowState,
-    metrics: &ChangeRowMetrics,
-    count: usize,
-) -> (egui::text::LayoutJob, bool) {
-    let badge = CommentBadge::new(ui, metrics, count);
-    let max_width = max_width - badge.as_ref().map_or(0., |b| b.width);
-    let (mut fitted, mut gap, removed_pad) = ui.ctx().fonts_mut(|fonts| {
+    metrics: &mut ChangeRowMetrics,
+) -> (FittedPath, f32, f32) {
+    ui.ctx().fonts_mut(|fonts| {
         let mut measure = Measure {
             text: |text: &str| {
                 text.chars()
-                    .map(|ch| fonts.glyph_width(&metrics.text_font, ch))
+                    .map(|ch| {
+                        *metrics
+                            .widths
+                            .entry(ch)
+                            .or_insert_with(|| fonts.glyph_width(&metrics.text_font, ch))
+                    })
                     .sum::<f32>()
             },
             icon_width: metrics.icon_width,
@@ -1049,8 +983,20 @@ fn change_job(
         let fitted = fit_change_parts(file, max_width - removed_pad, &mut measure);
         let used = (measure.text)("M  ") + parts_width(&fitted.parts, &mut measure) + stat_width;
         (fitted, (max_width - used).max(0.), removed_pad)
-    });
+    })
+}
 
+fn change_job(
+    ui: &egui::Ui,
+    file: &ChangedFile,
+    max_width: f32,
+    state: RowState,
+    metrics: &mut ChangeRowMetrics,
+    count: usize,
+) -> (egui::text::LayoutJob, bool) {
+    let badge = CommentBadge::new(ui, metrics, count);
+    let max_width = max_width - badge.as_ref().map_or(0., |b| b.width);
+    let (mut fitted, mut gap, removed_pad) = fit_change_row(ui, file, max_width, metrics);
     let mut job = egui::text::LayoutJob::default();
     let text_format = |color: egui::Color32| egui::TextFormat {
         font_id: metrics.text_font.clone(),
@@ -1094,7 +1040,7 @@ fn change_job(
         }
     }
     if let Some(badge) = badge {
-        let color = ui.visuals().hyperlink_color;
+        let color = AnnotationKind::Review.color(ui);
         job.append(
             &badge.icon.to_string(),
             gap + 6.,
@@ -1390,7 +1336,7 @@ mod tests {
                 egui::Visuals::light()
             });
             let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                let metrics = ChangeRowMetrics::new(ui, &files);
+                let mut metrics = ChangeRowMetrics::new(ui, &files);
                 assert!(metrics.icon_width > 0.0);
                 // Verify shorthand icon color clears both normal and selected row backgrounds.
                 let idle_icon = shorthand_icon_color(ui, RowState::Idle);
@@ -1404,7 +1350,7 @@ mod tests {
                     let budget = width - 2.0 * ui.spacing().button_padding.x;
                     for (file, count) in files.iter().flat_map(|file| [(file, 0), (file, 12)]) {
                         let (job, _) =
-                            change_job(ui, file, budget, RowState::Idle, &metrics, count);
+                            change_job(ui, file, budget, RowState::Idle, &mut metrics, count);
                         assert_eq!(job.text.contains(" 12"), count > 0);
                         if width > 350. && file.path.starts_with("beanhub/") {
                             assert!(job.text.starts_with("M  access_token.py"));
@@ -1432,6 +1378,35 @@ mod tests {
             });
             output.drop_without_applying_deltas();
         }
+    }
+
+    #[test]
+    fn selecting_a_clipped_file_scrolls_its_row_into_view() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        ctx.all_styles_mut(|s| s.scroll_animation = egui::style::ScrollAnimation::none());
+        let files = crate::ui::fixtures::changes();
+        let last = files.last().unwrap().path.as_str();
+        let frame = |selected| {
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::ScrollArea::vertical().max_height(60.).show(ui, |ui| {
+                    super::show_change_rows(ui, "test", &files, selected, None, |_| {});
+                });
+            });
+            let visible = output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text)
+                    if text.galley.text().contains(last)
+                    && shape.clip_rect.contains(text.visual_bounding_rect().center()))
+            });
+            output.drop_without_applying_deltas();
+            visible
+        };
+        assert!(!frame(None));
+        // The scroll area collects the target, then applies the offset before painting.
+        assert!(
+            (0..4).any(|_| frame(Some(last))),
+            "the selected file should scroll into view"
+        );
     }
 
     #[test]

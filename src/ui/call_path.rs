@@ -348,7 +348,7 @@ fn paint_path_list(
                         if step > 0 {
                             let from = &chain[step - 1];
                             let arrow = ui
-                                .small_button("→")
+                                .add(crate::ui::kit::small_button("→"))
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .on_hover_text("Cycle through call sites");
                             arrows.push(PathArrow {
@@ -364,7 +364,7 @@ fn paint_path_list(
                             }
                         }
                         let clicked = ui
-                            .small_button(step_label(chain, node))
+                            .add(crate::ui::kit::small_button(step_label(chain, node)))
                             .on_hover_text(format!("{}:{}", node.path, node.line))
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked();

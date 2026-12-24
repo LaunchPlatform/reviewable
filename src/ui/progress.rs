@@ -6,6 +6,7 @@
 //!   hidden (such as Zen Fullscreen).
 //! - [`show`] — framed banner for the folder picker and CLI page.
 
+use crate::ui::kit;
 use std::time::Duration;
 
 use super::kit::narrow_f32;
@@ -56,7 +57,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &ProgressProps<'_>) -> Optio
                 let mut clicked = None;
                 if let Some(label) = props.cancel_label
                     && ui
-                        .button(label)
+                        .add(kit::button(label))
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
                 {
@@ -95,7 +96,7 @@ pub(in crate::ui) fn show_status(
     if ui.layout().main_dir() == egui::Direction::RightToLeft {
         if let Some(label) = props.cancel_label {
             let response = ui
-                .small_button(label)
+                .add(kit::small_button(label))
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if response.clicked() {
                 event = Some(ProgressEvent::Cancel);
@@ -117,7 +118,7 @@ pub(in crate::ui) fn show_status(
             paint_bar_sized(ui, BAR_WIDTH, BAR_HEIGHT, props.fraction);
             if let Some(label) = props.cancel_label {
                 let response = ui
-                    .small_button(label)
+                    .add(kit::small_button(label))
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 if response.clicked() {
                     event = Some(ProgressEvent::Cancel);
@@ -181,7 +182,7 @@ pub(in crate::ui) fn show_overlay(
                         paint_bar_sized(ui, BAR_WIDTH, BAR_HEIGHT, props.fraction);
                         if let Some(label) = props.cancel_label {
                             let response = ui
-                                .small_button(label)
+                                .add(kit::small_button(label))
                                 .on_hover_cursor(egui::CursorIcon::PointingHand);
                             if response.clicked() {
                                 event = Some(ProgressEvent::Cancel);

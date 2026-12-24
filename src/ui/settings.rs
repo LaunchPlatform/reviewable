@@ -2,6 +2,7 @@
 //!
 //! The page fills the editor tab. It is not a floating window.
 
+use super::kit::{self, choice};
 use crate::settings::Face;
 use crate::settings::MAX_CODE_SIZE;
 use crate::settings::MAX_INTERFACE_SIZE;
@@ -58,7 +59,7 @@ const INTERFACE_SAMPLE: &str = "Interface font preview";
 /// Draws the settings page into the editor tab. `events` are applied by the host.
 pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SettingsProps<'_>) -> Vec<SettingsEvent> {
     let mut events = Vec::new();
-    super::kit::internal_page(ui, crate::shell::InternalPage::Settings, |ui| {
+    kit::internal_page(ui, crate::shell::InternalPage::Settings, |ui| {
         paint_body(ui, props, &mut events);
     });
     events
@@ -115,15 +116,7 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
     diagnostics(ui, events, props.pending_action, props.diagnostic_status);
     image_settings(ui, props.settings, events);
     ui.separator();
-    let mut restore = egui::Button::new("Restore defaults");
-    if let Some((glyph, font)) = super::kit::phosphor_icon("arrow-counter-clockwise") {
-        restore = restore.left_text(egui::RichText::new(glyph.to_string()).font(font));
-    }
-    if ui
-        .add(restore)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
-    {
+    if kit::menu_button(ui, "arrow-counter-clockwise", "Restore defaults").clicked() {
         events.push(SettingsEvent::RestoreDefaults);
     }
 }
@@ -147,37 +140,37 @@ pub(in crate::ui) fn diagnostics(
     let confirming = ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
     ui.horizontal_wrapped(|ui| {
         if ui
-            .button(if diagnostics::verbose() {
+            .add(kit::button(if diagnostics::verbose() {
                 "Restore startup level"
             } else {
                 "Enable debug until exit"
-            })
+            }))
             .clicked()
         {
             events.push(SettingsEvent::ToggleDiagnostics);
         }
         if ui
-            .add_enabled(pending.is_none(), egui::Button::new("Open logs folder"))
+            .add_enabled(pending.is_none(), kit::button("Open logs folder"))
             .clicked()
         {
             events.push(SettingsEvent::OpenLogs);
         }
-        if ui.button("Copy diagnostic info").clicked() {
+        if ui.add(kit::button("Copy diagnostic info")).clicked() {
             ui.ctx().copy_text(summary);
         }
         if confirming {
             if ui
-                .add_enabled(pending.is_none(), egui::Button::new("Delete all logs now"))
+                .add_enabled(pending.is_none(), kit::button("Delete all logs now"))
                 .clicked()
             {
                 events.push(SettingsEvent::ClearLogs);
                 ui.data_mut(|d| d.remove::<bool>(id));
             }
-            if ui.button("Cancel").clicked() {
+            if ui.add(kit::button("Cancel")).clicked() {
                 ui.data_mut(|d| d.remove::<bool>(id));
             }
         } else if ui
-            .add_enabled(pending.is_none(), egui::Button::new("Clear logs…"))
+            .add_enabled(pending.is_none(), kit::button("Clear logs…"))
             .clicked()
         {
             ui.data_mut(|d| d.insert_temp(id, true));
@@ -236,9 +229,9 @@ fn permission_row(
                 size,
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
-                    let button = ui
-                        .add(egui::Button::new(action).min_size(egui::vec2(80., 0.)))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let button = ui.add(kit::animated(
+                        egui::Button::new(action).min_size(egui::vec2(80., 0.)),
+                    ));
                     if button.hovered() || button.has_focus() {
                         ui.visuals_mut().override_text_color =
                             Some(ui.visuals().strong_text_color());
@@ -252,8 +245,14 @@ fn permission_row(
                 },
             )
             .inner;
-        if button.hovered() || button.has_focus() {
-            row.frame.fill = ui.visuals().selection.bg_fill.gamma_multiply(0.55);
+        if ui.is_rect_visible(button.rect) {
+            let highlight =
+                kit::interaction(ui, id, (button.hovered() || button.has_focus()).into());
+            row.frame.fill = ui
+                .visuals()
+                .selection
+                .bg_fill
+                .gamma_multiply(0.55 * highlight);
         }
         row.end(ui);
         button
@@ -293,7 +292,7 @@ fn image_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<S
         );
         let rule = crate::settings::resource_rule(&input);
         if ui
-            .add_enabled(rule.is_some(), egui::Button::new("Add site"))
+            .add_enabled(rule.is_some(), kit::button("Add site"))
             .clicked()
             && let Some(origin) = rule
         {
@@ -343,18 +342,17 @@ pub(super) fn pull_width(
     let mut mode = settings.pull_page_width;
     ui.horizontal_wrapped(|ui| {
         ui.label("Page width");
-        for (choice, label) in [
-            (PullPageWidth::Auto, "Auto"),
-            (PullPageWidth::Custom, "Custom"),
-            (PullPageWidth::Full, "Full width"),
-        ] {
-            if ui
-                .selectable_value(&mut mode, choice, label)
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .changed()
-            {
-                events.push(SettingsEvent::PullPageWidth(mode));
-            }
+        if let Some(width) = choice::group(
+            ui,
+            mode,
+            &[
+                (PullPageWidth::Auto, "Auto"),
+                (PullPageWidth::Custom, "Custom"),
+                (PullPageWidth::Full, "Full width"),
+            ],
+        ) {
+            mode = width;
+            events.push(SettingsEvent::PullPageWidth(width));
         }
     });
     ui.add_enabled_ui(mode == PullPageWidth::Custom, |ui| {
@@ -437,33 +435,26 @@ fn pull_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<Se
 
 fn section(ui: &mut egui::Ui, symbol: &str, title: &str, detail: &str) {
     ui.horizontal_wrapped(|ui| {
-        super::kit::icon(ui, symbol, 18.);
-        ui.strong(egui::RichText::new(title).size(super::kit::section_size(ui)));
+        kit::icon(ui, symbol, 18.);
+        ui.strong(egui::RichText::new(title).size(kit::section_size(ui)));
     });
     ui.label(egui::RichText::new(detail).weak());
 }
 
 fn theme_row(ui: &mut egui::Ui, current: ThemeChoice, events: &mut Vec<SettingsEvent>) {
     ui.horizontal_wrapped(|ui| {
-        theme_button(ui, current, ThemeChoice::Dark, "Dark", events);
-        theme_button(ui, current, ThemeChoice::Light, "Light", events);
-        theme_button(ui, current, ThemeChoice::System, "Match system", events);
+        if let Some(theme) = choice::group(
+            ui,
+            current,
+            &[
+                (ThemeChoice::Dark, "Dark"),
+                (ThemeChoice::Light, "Light"),
+                (ThemeChoice::System, "Match system"),
+            ],
+        ) {
+            events.push(SettingsEvent::Theme(theme));
+        }
     });
-}
-
-fn theme_button(
-    ui: &mut egui::Ui,
-    current: ThemeChoice,
-    choice: ThemeChoice,
-    label: &str,
-    events: &mut Vec<SettingsEvent>,
-) {
-    let response = ui
-        .selectable_label(current == choice, label)
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if response.clicked() && current != choice {
-        events.push(SettingsEvent::Theme(choice));
-    }
 }
 
 fn code_section(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<SettingsEvent>) {
@@ -570,9 +561,7 @@ fn font_combo(
             .truncate()
             .show_ui(ui, |ui| {
                 for face in choices {
-                    let response = ui
-                        .selectable_label(face.id == selected, &face.label)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let response = choice::toggle(ui, (face.id == selected).into(), &face.label);
                     if response.clicked() && face.id != selected {
                         events.push(choose(face.id.clone()));
                     }
@@ -591,24 +580,14 @@ fn choice_label(id: &str, choices: &[Face]) -> String {
 fn zen_row(ui: &mut egui::Ui, current: ZenHud, events: &mut Vec<SettingsEvent>) {
     ui.horizontal_wrapped(|ui| {
         ui.label("Navigation map");
-        hud_button(ui, current, ZenHud::Shown, "Show", events);
-        hud_button(ui, current, ZenHud::Hidden, "Hide", events);
+        if let Some(hud) = choice::group(
+            ui,
+            current,
+            &[(ZenHud::Shown, "Show"), (ZenHud::Hidden, "Hide")],
+        ) {
+            events.push(SettingsEvent::ZenHud(hud));
+        }
     });
-}
-
-fn hud_button(
-    ui: &mut egui::Ui,
-    current: ZenHud,
-    choice: ZenHud,
-    label: &str,
-    events: &mut Vec<SettingsEvent>,
-) {
-    let response = ui
-        .selectable_label(current == choice, label)
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if response.clicked() && current != choice {
-        events.push(SettingsEvent::ZenHud(choice));
-    }
 }
 
 #[test]

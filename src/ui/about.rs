@@ -1,6 +1,7 @@
 //! The "About Reviewable" dialog and the bottom-bar version button that opens it.
 
 use super::kit::phosphor_icon;
+use crate::ui::kit;
 
 /// Application copyright notice matching `LICENSE`.
 pub(in crate::ui) const COPYRIGHT: &str = "Copyright (c) 2026 Launch Platform LLC";
@@ -189,7 +190,7 @@ fn paint_details_grid(ui: &mut egui::Ui, props: &AboutProps<'_>, author: &str, p
                 ui.hyperlink(props.repository)
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 if ui
-                    .small_button("Copy")
+                    .add(kit::small_button("Copy"))
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text("Copy repository URL")
                     .clicked()
@@ -253,7 +254,7 @@ fn paint_footer(
 ) {
     ui.horizontal(|ui| {
         if ui
-            .button("Copy info")
+            .add(kit::button("Copy info"))
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text("Copy version and app details to clipboard")
             .clicked()
@@ -263,7 +264,7 @@ fn paint_footer(
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
-                .button("Close")
+                .add(kit::button("Close"))
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
             {

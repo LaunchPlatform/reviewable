@@ -3,8 +3,8 @@ mod avatar;
 use crate::ui::review::thread::{self, Part};
 
 use super::{
-    REVIEW, Readiness, Side, Source, Target, View, accent, composer, green, icon_label, kit,
-    primary,
+    AnnotationKind, REVIEW, Readiness, Side, Source, Target, View, accent, action_label, composer,
+    green, kit, primary,
 };
 use avatar::Portrait;
 use egui::{Align, Align2, FontId, Layout, Rect, Ui, vec2};
@@ -139,14 +139,11 @@ impl Thread {
             Part::Replies => {
                 for (author, body) in self.replies {
                     ui.scope(|ui| {
-                        let hovered = ui.response().contains_pointer();
+                        let actions = kit::HoverActions::for_card(ui);
                         ui.horizontal(|ui| {
                             author.identity(ui);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if !hovered {
-                                    ui.set_invisible();
-                                }
-                                author.timestamp(ui);
+                                actions.show(ui, |ui| author.timestamp(ui));
                             });
                         });
                         ui.label(*body);
@@ -215,7 +212,7 @@ struct Post {
 
 impl Post {
     fn show(&self, ui: &mut Ui, view: &mut View, provider: Source) {
-        let hovered = ui.response().contains_pointer();
+        let actions = kit::HoverActions::for_card(ui);
         ui.horizontal_wrapped(|ui| {
             if self.kind == Kind::Comment {
                 View::provider(ui, provider);
@@ -227,10 +224,7 @@ impl Post {
             };
             if self.kind == Kind::Comment {
                 thread::header_tools(ui, |ui| {
-                    if !hovered {
-                        ui.set_invisible();
-                    }
-                    view.line_label(ui, self.target, self.target.line);
+                    actions.show(ui, |ui| view.line_label(ui, self.target, self.target.line));
                 });
             }
         });
@@ -381,7 +375,7 @@ impl Review {
     pub(super) fn toolbar(&mut self, ui: &mut Ui, view: &mut View) {
         let count = self.pending();
         ui.horizontal_wrapped(|ui| {
-            ui.label(icon_label(
+            ui.label(action_label(
                 ui,
                 "github-logo",
                 "GitHub review",
@@ -402,7 +396,7 @@ impl Review {
         ui.scope_builder(super::at_code_start(ui), |ui| {
             thread::annotation(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.strong("Pending review");
+                    AnnotationKind::Review.heading(ui, "Pending review");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if primary(
                             ui,
@@ -423,7 +417,7 @@ impl Review {
                     row += 1;
                     ui.push_id(("pending", row), |ui| {
                         let mut keep = true;
-                        let actions = thread::HoverActions::for_card(ui);
+                        let actions = kit::HoverActions::for_card(ui);
                         ui.horizontal(|ui| {
                             Author::current(Source::GitHub).identity(ui);
                             view.line_label(ui, post.target, post.target.line);
@@ -484,7 +478,7 @@ impl Review {
                 let mut close = false;
                 thread::annotation(ui, |ui| {
                     ui.horizontal(|ui| {
-                        thread::provider(ui, "github-logo", "GitHub", "Review");
+                        thread::provider(ui, AnnotationKind::Review, "GitHub", "Review");
                         view.line_label(ui, target, target.line);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             close = kit::icon_button(ui, "x", "Cancel comment").clicked();

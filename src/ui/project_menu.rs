@@ -2,7 +2,7 @@
 use std::path::{Path, PathBuf};
 
 use super::command_panel::{TabPlacement, pointer_placement};
-use super::review::thread::{accent, icon_label};
+use super::kit::{self, AnnotationKind, accent, action_label};
 use super::shortcut::CommandKey;
 use crate::settings::ThemeChoice;
 use crate::shell::InternalPage;
@@ -58,7 +58,7 @@ pub(super) fn show(ui: &mut Ui, props: &Header<'_>, initial: Option<Menu>) -> Op
                     .file_name()
                     .unwrap_or(root.as_os_str())
                     .to_string_lossy();
-                let label = icon_label(ui, "git-branch", &name, accent(ui));
+                let label = action_label(ui, "git-branch", &name, accent(ui));
                 ui.allocate_ui(egui::vec2(room, 24.), |ui| {
                     ui.horizontal(|ui| {
                         ui.add(egui::Label::new(label).truncate())
@@ -95,8 +95,8 @@ pub(super) fn show(ui: &mut Ui, props: &Header<'_>, initial: Option<Menu>) -> Op
             } else {
                 ui.visuals().strong_text_color()
             };
-            if ui
-                .add(Button::new(icon_label(ui, "frame-corners", "", color)).selected(zen))
+            if kit::choice::toggle(ui, zen.into(), action_label(ui, "frame-corners", "", color))
+                .accessible_name("Zen mode")
                 .on_hover_text(format!("Zen mode ({key})"))
                 .clicked()
             {
@@ -214,8 +214,8 @@ fn theme_choices(ui: &mut Ui, current: ThemeChoice) -> Option<ThemeChoice> {
     for choice in [System, Light, Dark] {
         let (icon, title) = appearance(choice);
         let active = current == choice;
-        let label = icon_label(ui, icon, title, ui.visuals().strong_text_color());
-        let mut button = Button::new(label).selected(active);
+        let label = action_label(ui, icon, title, ui.visuals().strong_text_color());
+        let mut button = kit::choice::button(ui, active.into(), label);
         if active {
             button = button.shortcut_text("✓");
         }
@@ -246,7 +246,7 @@ fn menu(ui: &mut Ui, props: &Header<'_>) -> Option<Event> {
         return Some(Event::Reload);
     }
     if props.recent.iter().any(|p| Some(p.as_path()) != props.root) {
-        let label = icon_label(
+        let label = action_label(
             ui,
             "clock-counter-clockwise",
             "Recent projects",
@@ -323,9 +323,9 @@ fn recent_menu(ui: &mut Ui, props: &Header<'_>) -> Option<Event> {
         ))
         .direction(egui::Direction::TopDown)
         .gap(0.);
-        let icon = icon_label(ui, "git-branch", "", accent(ui));
+        let icon = action_label(ui, "git-branch", "", accent(ui));
         let button = Button::new((icon, lines.atom_shrink(true))).min_size(egui::vec2(0., 44.));
-        let response = ui.add(button);
+        let response = ui.add(kit::animated(button));
         // Nested text atoms aren't included in egui's automatic button label.
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_label(name.as_ref());
@@ -520,14 +520,21 @@ fn setup(ui: &mut Ui) {
     ui.spacing_mut().interact_size.y = 30.;
 }
 
-fn item(ui: &Ui, icon: &str, label: &str, hint: &'static str) -> Button<'static> {
-    Button::new(icon_label(
-        ui,
-        icon,
-        label,
-        ui.visuals().strong_text_color(),
-    ))
-    .shortcut_text(hint)
+fn item<H: egui::IntoAtoms<'static>>(
+    ui: &Ui,
+    icon: &str,
+    label: &str,
+    hint: H,
+) -> impl egui::Widget + use<H> {
+    kit::animated(
+        Button::new(action_label(
+            ui,
+            icon,
+            label,
+            ui.visuals().strong_text_color(),
+        ))
+        .shortcut_text(hint),
+    )
 }
 
 fn edit(ui: &mut Ui, props: &Header<'_>, editor: Option<Editor>) -> Option<Event> {
@@ -566,7 +573,7 @@ fn edit(ui: &mut Ui, props: &Header<'_>, editor: Option<Editor>) -> Option<Event
         if action == Edit::Cut {
             ui.separator();
         }
-        let button = item(ui, icon, title, "").shortcut_text(format!("{}+{hint}", key.name()));
+        let button = item(ui, icon, title, format!("{}+{hint}", key.name()));
         if ui.add_enabled(enabled, button).clicked() {
             return Some(Event::Edit(action, editor));
         }
@@ -617,17 +624,14 @@ fn edit(ui: &mut Ui, props: &Header<'_>, editor: Option<Editor>) -> Option<Event
     if props.nav == super::NavMode::Zen {
         ui.separator();
         let compose = source && code.is_some_and(|d| d.compose);
-        if ui
-            .add_enabled(compose, item(ui, "chat-circle", "Comment…", "C"))
-            .clicked()
-        {
-            return Some(Event::Comment);
-        }
-        if ui
-            .add_enabled(compose, item(ui, "sparkle", "Ask AI…", "A"))
-            .clicked()
-        {
-            return Some(Event::Ask);
+        for (kind, title, shortcut, event) in [
+            (AnnotationKind::Review, "Comment…", "C", Event::Comment),
+            (AnnotationKind::Ai, "Ask AI…", "A", Event::Ask),
+        ] {
+            let button = Button::new(kind.marker(ui, title)).shortcut_text(shortcut);
+            if ui.add_enabled(compose, kit::animated(button)).clicked() {
+                return Some(event);
+            }
         }
     }
     None
@@ -644,7 +648,7 @@ fn view(ui: &mut Ui, props: &Header<'_>) -> Option<Event> {
         });
         (
             mark,
-            icon_label(ui, icon, title, ui.visuals().strong_text_color()),
+            action_label(ui, icon, title, ui.visuals().strong_text_color()),
         )
     };
     let mode = props.document.and_then(|d| d.mode);
@@ -693,13 +697,15 @@ fn view(ui: &mut Ui, props: &Header<'_>) -> Option<Event> {
             ui.separator();
         }
         let button = Button::new(label(ui, icon, title, active)).shortcut_text(action.binding().1);
-        if ui.add_enabled(enabled, button).clicked() {
+        if ui.add_enabled(enabled, kit::animated(button)).clicked() {
             return Some(Event::View(action));
         }
     }
     ui.separator();
     if ui
-        .add(Button::new(label(ui, "frame-corners", "Zen mode", zen)).shortcut_text("Alt+Z"))
+        .add(kit::animated(
+            Button::new(label(ui, "frame-corners", "Zen mode", zen)).shortcut_text("Alt+Z"),
+        ))
         .clicked()
     {
         return Some(Event::Zen);
@@ -707,7 +713,9 @@ fn view(ui: &mut Ui, props: &Header<'_>) -> Option<Event> {
     if ui
         .add_enabled(
             zen,
-            Button::new(label(ui, "corners-out", "Zen fullscreen", false)).shortcut_text("F"),
+            kit::animated(
+                Button::new(label(ui, "corners-out", "Zen fullscreen", false)).shortcut_text("F"),
+            ),
         )
         .clicked()
     {

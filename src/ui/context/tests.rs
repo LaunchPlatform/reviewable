@@ -266,21 +266,20 @@ fn long_drafts_leave_room_for_submission() {
 
 #[test]
 fn inline_annotations_share_reading_width_and_content_edges() {
-    use crate::ui::review::thread::Annotation;
+    use crate::ui::kit::AnnotationKind;
     let ctx = egui::Context::default();
     for width in [380., 980.] {
         ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_width(width);
             let bounds = ui.available_rect_before_wrap();
-            let mut measure = |variant: Annotation| {
+            let mut measure = |variant: AnnotationKind| {
                 let block = variant.show(ui, |ui| ui.max_rect().x_range());
                 assert_eq!(block.response.rect.left(), bounds.left());
                 assert_eq!(block.response.rect.width(), width.min(800.));
                 block.inner
             };
-            let content = measure(Annotation::Agent);
-            assert_eq!(measure(Annotation::Review), content);
-            assert_eq!(measure(Annotation::AgentOnDeletedLine), content);
+            let content = measure(AnnotationKind::Ai);
+            assert_eq!(measure(AnnotationKind::Review), content);
             assert!(
                 (content.min - bounds.left() - (bounds.left() + width.min(800.) - content.max))
                     .abs()
@@ -543,7 +542,7 @@ fn tab_focuses_reply_before_the_other_annotation_actions() {
                 ..Default::default()
             },
             |ui| {
-                let actions = crate::ui::review::thread::HoverActions::for_card(ui);
+                let actions = crate::ui::kit::HoverActions::for_card(ui);
                 ui.horizontal_wrapped(|ui| {
                     reply = super::widgets::agent_actions(
                         ui,
@@ -624,7 +623,7 @@ fn configured_question_actions_show_send_without_preview() {
                 super::surface::model_actions(
                     ui,
                     &mut model,
-                    crate::ui::review::thread::Readiness::Ready,
+                    crate::ui::kit::Readiness::Ready,
                     &registry,
                 )
             });

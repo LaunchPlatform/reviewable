@@ -50,6 +50,7 @@ use crate::ui::RowGeom;
 use crate::ui::SymbolPin;
 use crate::ui::TextLoc;
 use crate::ui::context::panel::ContextPane;
+use crate::ui::kit;
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
@@ -632,14 +633,11 @@ fn inspect_span_ident(
 
 fn selection_menu(ui: &mut egui::Ui, code: &mut crate::ui::CodeState) {
     let can_copy = selection_nonempty(code.selection);
-    if ui
-        .add_enabled(can_copy, egui::Button::new("Copy"))
-        .clicked()
-    {
+    if ui.add_enabled(can_copy, kit::button("Copy")).clicked() {
         code.copy_menu = true;
         ui.close();
     }
-    if can_copy && ui.button("Quote in chat").clicked() {
+    if can_copy && ui.add(kit::button("Quote in chat")).clicked() {
         code.quote_menu = code.selection;
         ui.close();
     }
@@ -663,7 +661,7 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
             // diff path and translate it once when applied.
             let (index, file) = env.source(ident.context_pane, &ident.file);
             if menu_offers_call_path(index, file, &ident)
-                && ui.button("Call path to here").clicked()
+                && ui.add(kit::button("Call path to here")).clicked()
             {
                 env.code.menu_pick = Some(MenuPick::CallPath {
                     name: ident.name.clone(),
@@ -675,7 +673,9 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
                 });
                 ui.close();
             }
-            if menu_offers_references(index, file, &ident) && ui.button("References").clicked() {
+            if menu_offers_references(index, file, &ident)
+                && ui.add(kit::button("References")).clicked()
+            {
                 env.code.menu_pick = Some(MenuPick::References {
                     name: ident.name.clone(),
                     file: ident.file.clone(),
@@ -686,7 +686,7 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
                 });
                 ui.close();
             }
-            if ui.button("Open definition").clicked() {
+            if ui.add(kit::button("Open definition")).clicked() {
                 env.code.menu_pick = Some(MenuPick::Open {
                     name: ident.name.clone(),
                     file: ident.file.clone(),
@@ -698,7 +698,7 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
                 });
                 ui.close();
             }
-            if ui.button("Open in new tab").clicked() {
+            if ui.add(kit::button("Open in new tab")).clicked() {
                 env.code.menu_pick = Some(MenuPick::Open {
                     name: ident.name.clone(),
                     file: ident.file.clone(),
@@ -734,7 +734,7 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
             if !showed_colors {
                 ui.separator();
             }
-            if ui.button("Clear highlights").clicked() {
+            if ui.add(kit::button("Clear highlights")).clicked() {
                 env.code.menu_pick = Some(MenuPick::ClearPins);
                 ui.close();
             }
