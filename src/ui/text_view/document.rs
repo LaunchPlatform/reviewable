@@ -12,7 +12,7 @@ pub(super) fn review_layout(
     kind: crate::ui::LayoutKind,
     path: &str,
     mapped: &crate::ui::viewer::MappedRows,
-    lines: super::wrap::WrapLines<'_>,
+    lines: super::wrap::Source<'_>,
     env: &mut PaintEnv<'_>,
 ) -> std::sync::Arc<crate::ui::viewer::ViewerLayout> {
     if env
@@ -95,7 +95,7 @@ pub(super) fn review_layout(
     let layout = std::sync::Arc::new(crate::ui::viewer::layout_rows(
         mapped,
         &key.attachments,
-        |row| plan.row_height(lines, row),
+        lines.heights(plan),
         crate::ui::viewer::review_block_height,
     ));
     env.code.viewer_layout = Some(crate::ui::CachedViewerLayout {

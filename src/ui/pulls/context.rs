@@ -299,7 +299,12 @@ impl State {
                         new: Some(Arc::clone(&blob)),
                         old: Some(blob),
                     });
-                    Some(Center::diff(path, parsed, super::DiffOrigin::GitHub))
+                    Some(Center::prepare_diff(
+                        path,
+                        parsed,
+                        super::DiffOrigin::GitHub,
+                        cancel,
+                    ))
                 },
             )
             .ok();
