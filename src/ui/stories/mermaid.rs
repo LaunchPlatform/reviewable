@@ -111,6 +111,10 @@ enum Input {
     AgentReply(&'static str),
 }
 
+pub(super) fn agent_reply(source: &'static str) -> Box<dyn StoryState> {
+    Box::new(Fixture::Start(Input::AgentReply(source)))
+}
+
 enum Fixture {
     Start(Input),
     Loading(Option<Worker<Markdown>>),

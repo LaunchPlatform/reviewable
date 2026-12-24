@@ -58,6 +58,30 @@ fn inline_examples() -> Vec<Story> {
     vec![
         Story {
             folder: "Components/Review",
+            tags: &["ai", "markdown"],
+            group: GROUP,
+            name: "Markdown review",
+            make: || {
+                super::mermaid::agent_reply(
+                    "```markdown
+### Code Review
+
+#### Overview
+The `Markdown` struct stores the parsed review.
+
+#### Suggestions
+1. **Parsing**: Handle empty input.
+2. **Rendering**: Keep inline code distinct from prose.
+
+#### Additional notes
+- Add a test for nested lists.
+- Check narrow windows.
+```",
+                )
+            },
+        },
+        Story {
+            folder: "Components/Review",
             tags: &["ai", "comments", "revision"],
             group: GROUP,
             name: "Ask AI question",
