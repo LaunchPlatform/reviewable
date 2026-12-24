@@ -25,6 +25,7 @@ mod github;
 mod global_search;
 mod hover_toolbar;
 pub mod kit;
+mod marks;
 mod mermaid;
 mod minimap;
 mod nav;
@@ -104,7 +105,7 @@ pub struct ReviewApp {
     pending_edit: Option<(project_menu::Edit, project_menu::Editor)>,
     sidebar_hidden: bool,
     console_open: bool,
-    sidebar_width: f32,
+    sidebar_width: Option<f32>,
     git_split_ratio: f32,
     context_width: f32,
     split_ratio: f32,
@@ -129,6 +130,7 @@ pub struct ReviewApp {
     restoring: bool,
     hunk_at: u32,
     hunk_index: Option<usize>,
+    marks: marks::Marks,
     local_reviews: app::LocalReviews,
     #[cfg(test)]
     comments: Vec<crate::shell::ReviewComment>,
@@ -1100,7 +1102,21 @@ impl DiffCache {
     }
 
     fn new(parsed: &ParsedDiff) -> Self {
-        let hunk_marks = crate::diff::hunk_marks(&parsed.lines);
+        let mut hunk_marks = crate::diff::hunk_marks(&parsed.lines);
+        // At the byte cap a final change may continue off-screen. A section
+        // with only context can also synthesize a target for an unseen edit.
+        if parsed.capped
+            && let Some(last) = hunk_marks.last()
+            && ((last.added.is_none() && last.removed.is_none())
+                || parsed.lines.last().is_some_and(|line| {
+                    matches!(
+                        line.kind,
+                        crate::diff::LineKind::Added | crate::diff::LineKind::Removed
+                    )
+                }))
+        {
+            hunk_marks.pop();
+        }
         let unified = crate::diff::unified_model(&parsed.lines);
         let mapped_unified = viewer::map_unified_model(&unified);
         let mapped_split = viewer::map_split(&parsed.rows);
@@ -1470,6 +1486,8 @@ enum PendingMinimapScroll {
 
 #[derive(Default)]
 struct CodeState {
+    mark_toolbar: Option<egui::Rect>,
+    review_marks: Option<std::sync::Arc<marks::Hunks>>,
     preview: pulls::file_preview::Preview,
     agent_blocks: Vec<viewer::LineAttachment>,
     source_flash: Option<context::SourceFlash>,
@@ -1739,6 +1757,7 @@ enum Cmd {
     TabMenu(u64, tab_bar::TabAction),
     CloseTab(usize),
     PullRequest(pulls::Event),
+    ReviewMark(marks::Action),
     StepHunk(nav::NavKey),
     SideTab(SideTab),
     ClickCommit {

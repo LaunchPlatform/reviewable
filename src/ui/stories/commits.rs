@@ -124,6 +124,7 @@ pub(super) fn stories() -> Vec<Story> {
 }
 
 struct Fixture {
+    marks: crate::ui::marks::Files,
     branches: Vec<String>,
     remote_tips: Vec<crate::git::RemoteTip>,
     current_branch: String,
@@ -166,6 +167,7 @@ impl Fixture {
                 },
             ],
             current_branch: "feature/commits".to_owned(),
+            marks: crate::ui::marks::Files::default(),
             commits,
             tail,
             selection,
@@ -190,6 +192,7 @@ impl Fixture {
 
     fn empty() -> Self {
         Self {
+            marks: crate::ui::marks::Files::default(),
             branches: vec!["main".to_owned()],
             remote_tips: Vec::new(),
             current_branch: "main".to_owned(),
@@ -211,6 +214,13 @@ impl StoryState for Fixture {
         let branch_diff_range = (self.current_branch != "main" && self.commits.len() >= 3)
             .then(|| (self.commits[2].oid.as_str(), self.commits[0].oid.as_str()));
         let props = CommitsProps {
+            marks: crate::ui::marks::View {
+                files: Some(&self.marks),
+                current: self
+                    .selected_path
+                    .as_ref()
+                    .map(|path| self.marks.rating(path, 0)),
+            },
             branches: &self.branches,
             remote_tips: &self.remote_tips,
             current_branch: &self.current_branch,
@@ -239,6 +249,14 @@ impl StoryState for Fixture {
             CommitsEvent::SelectBranch(branch) => {
                 self.current_branch = branch;
                 self.selection = CommitSelection::None;
+            }
+            CommitsEvent::Mark(a) => {
+                let current = self
+                    .changes
+                    .iter()
+                    .position(|f| Some(&f.path) == self.selected_path.as_ref())
+                    .map(|i| (i, 0));
+                self.marks.preview(&self.changes, current, a);
             }
             CommitsEvent::StepHunk(key) => {
                 // Each changed file in this fixture represents one hunk.

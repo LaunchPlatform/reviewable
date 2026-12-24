@@ -665,6 +665,7 @@ fn reset_code_for_view(code: &mut CodeState, drawn: String, open_deletion: &mut 
     if code.view_key == drawn {
         return;
     }
+    code.mark_toolbar = None;
     code.view_key = drawn;
     code.selection = None;
     code.focused = false;
@@ -948,7 +949,16 @@ pub(super) struct DiffHighlights<'a> {
     old_side: Option<&'a Highlighted>,
 }
 
+fn code_pane(ui: &mut egui::Ui, salt: &str, rect: egui::Rect) -> egui::Ui {
+    ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("code-pane", salt))
+            .max_rect(rect),
+    )
+}
+
 struct MinimapRailGeometry<'a> {
+    marks: Option<&'a super::marks::Hunks>,
     unified_to_split: Option<&'a [usize]>,
     map_rect: egui::Rect,
     reveal: f32,
@@ -1032,6 +1042,8 @@ fn wrap_pane_width(available: egui::Rect, layout: crate::diff::DiffLayout, live_
         .width()
 }
 
+const REVIEW_RAIL: f32 = 20.;
+
 fn diff_code_rects<'a>(
     ui: &egui::Ui,
     env: &mut PaintEnv<'_>,
@@ -1044,7 +1056,9 @@ fn diff_code_rects<'a>(
     Option<egui::Rect>,
     wrap::WrapLines<'a>,
 ) {
-    let available = ui.available_rect_before_wrap();
+    let mut available = ui.available_rect_before_wrap();
+    // Reserve the gutter even when nothing is marked so reviewing never rewraps code.
+    available.min.x = (available.min.x + REVIEW_RAIL).min(available.max.x);
     let (full_rect, code_rect, map_rect) = diff_rail(available, env.split_reveal);
     let pane = wrap_pane_width(available, layout, code_rect.width());
     let lines = diff_wrap_lines(ui, env, layout, parsed, cache, pane);
@@ -1082,22 +1096,16 @@ fn diff_wrap_lines<'a>(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "borrows the precomputed diff cache, highlight sides, and mutable paint environment"
-)]
-pub(super) fn show_diff(
-    ui: &mut egui::Ui,
-    center_id: u64,
-    path: &str,
-    parsed: &ParsedDiff,
-    cache: &super::DiffCache,
+fn prepare_diff_layout<'a>(
+    ui: &egui::Ui,
+    cache: &'a super::DiffCache,
     diff_layout: crate::diff::DiffLayout,
-    highlights: DiffHighlights<'_>,
-    scopes: &crate::scope_headers::SideScopes,
-    cmds: &mut Vec<Cmd>,
     env: &mut PaintEnv<'_>,
-) -> Option<IdentHit> {
+) -> (
+    Option<&'a crate::diff::UnifiedModel>,
+    super::LayoutKind,
+    &'a super::viewer::MappedRows,
+) {
     let split = diff_layout == crate::diff::DiffLayout::Split;
     let unified = (!split).then_some(&cache.unified);
     if let Some(model) = unified {
@@ -1117,6 +1125,27 @@ pub(super) fn show_diff(
     } else {
         (super::LayoutKind::Unified, &cache.mapped_unified)
     };
+    (unified, layout_kind, mapped)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "borrows the precomputed diff cache, highlight sides, and mutable paint environment"
+)]
+pub(super) fn show_diff(
+    ui: &mut egui::Ui,
+    center_id: u64,
+    path: &str,
+    parsed: &ParsedDiff,
+    cache: &super::DiffCache,
+    diff_layout: crate::diff::DiffLayout,
+    highlights: DiffHighlights<'_>,
+    scopes: &crate::scope_headers::SideScopes,
+    cmds: &mut Vec<Cmd>,
+    env: &mut PaintEnv<'_>,
+) -> Option<IdentHit> {
+    let (unified, layout_kind, mapped) = prepare_diff_layout(ui, cache, diff_layout, env);
+    let split = unified.is_none();
     let total_rows = mapped.rows.len();
     let salt = format!("diff:{}:{path}:{split}", env.tab_id);
     let (full_rect, code_rect, map_rect, lines) =
@@ -1125,11 +1154,14 @@ pub(super) fn show_diff(
     let scroll = env.scroll;
     let scroll_target = review_target(&layout, env);
     let minimap_scroll = env.code.pending_minimap_scroll.take();
-    let mut code_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt(("code-pane", &salt))
-            .max_rect(code_rect),
+    let mut code_ui = code_pane(ui, &salt, code_rect);
+    let rail = egui::Rect::from_min_max(
+        code_rect.left_top() - egui::vec2(REVIEW_RAIL, 0.),
+        code_rect.left_bottom(),
     );
+    let gutter = ui.painter_at(rail);
+    let review_marks = env.code.review_marks.take();
+    let mut anchors = Vec::new();
     let mut origin = None;
     let (hit, viewport, offset) = scroll_document(
         &mut code_ui,
@@ -1150,6 +1182,16 @@ pub(super) fn show_diff(
         |ui, placed| {
             // Capture the painted origin before egui updates the scroll offset for the next frame.
             origin.get_or_insert_with(|| ui.cursor().top() - placed.y);
+            if env.chrome != CenterChrome::ReviewFile {
+                anchors.extend(paint_review_row(
+                    &gutter,
+                    egui::pos2(rail.center().x, ui.cursor().top()),
+                    placed,
+                    &cache.hunk_marks,
+                    diff_layout,
+                    review_marks.as_deref(),
+                ));
+            }
             paint_diff_strip(
                 ui,
                 path,
@@ -1163,6 +1205,7 @@ pub(super) fn show_diff(
         },
     );
     remember_scroll(env.code, viewport, offset);
+    env.code.mark_toolbar = super::app::events::gutter_actions(ui, rail, &anchors, &salt, cmds);
     paint_hunk_frame(ui, &layout, viewport, origin, diff_layout, env);
     env.code.sticky_rects = pinned_diff_rect(
         ui,
@@ -1181,6 +1224,7 @@ pub(super) fn show_diff(
         paint_minimap_rail(
             ui,
             &MinimapRailGeometry {
+                marks: review_marks.as_deref(),
                 unified_to_split: split.then_some(&cache.unified_to_split),
                 map_rect,
                 reveal: env.split_reveal,
@@ -1198,6 +1242,68 @@ pub(super) fn show_diff(
         return Some(deleted);
     }
     hit
+}
+
+fn paint_review_row(
+    painter: &egui::Painter,
+    origin: egui::Pos2,
+    placed: &super::viewer::PlacedStrip,
+    marks: &[crate::diff::HunkMark],
+    layout: crate::diff::DiffLayout,
+    ratings: Option<&super::marks::Hunks>,
+) -> impl Iterator<Item = (usize, egui::Pos2)> {
+    let egui::Pos2 { x, y } = origin;
+    let super::viewer::Strip::Code {
+        row, folded: false, ..
+    } = placed.strip
+    else {
+        return (0..0).zip(std::iter::repeat(origin));
+    };
+    let span = |m: &crate::diff::HunkMark| match layout {
+        crate::diff::DiffLayout::Split => (m.split_row, m.split_end_row),
+        crate::diff::DiffLayout::Unified => (m.unified_row, m.unified_end_row),
+    };
+    let start = marks.partition_point(|m| span(m).1 < row);
+    let end = marks.partition_point(|m| span(m).0 <= row);
+    let center = egui::pos2(x, y + placed.height.min(18.) * 0.5);
+    let first = marks.partition_point(|m| span(m).0 < row);
+    // A deletion before the final context line and one at EOF can share
+    // the same unified anchor. Give each a marker and its own toolbar row.
+    for (i, mark) in marks.iter().enumerate().take(end).skip(start) {
+        let Some(&rating) = ratings.and_then(|m| m.get(i)) else {
+            continue;
+        };
+        let (top, bottom) = span(mark);
+        let crowded = end - start > 1;
+        let cx = if !crowded {
+            x
+        } else if i == start {
+            x - 5.
+        } else {
+            x + 5.
+        };
+        if top < row || bottom > row || placed.height > 20. {
+            let from = if top == row { center.y } else { y };
+            let to = if bottom > row {
+                y + placed.height
+            } else {
+                y + placed.height - 2.
+            };
+            painter.vline(
+                cx,
+                from..=to,
+                egui::Stroke::new(3., rating.color(painter.ctx().theme())),
+            );
+        }
+        if top == row {
+            rating.paint_marker(
+                painter,
+                egui::pos2(cx, center.y),
+                if crowded { 4.7 } else { 7.5 },
+            );
+        }
+    }
+    (first..end).zip(std::iter::repeat(center))
 }
 
 fn paint_hunk_frame(
@@ -1366,11 +1472,7 @@ pub(super) fn show_file(
     let scroll = env.scroll;
     let scroll_target = review_target(&layout, env);
     let minimap_scroll = env.code.pending_minimap_scroll.take();
-    let mut code_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt(("code-pane", &salt))
-            .max_rect(code_rect),
-    );
+    let mut code_ui = code_pane(ui, &salt, code_rect);
     let (hit, viewport, offset) = scroll_document(
         &mut code_ui,
         &salt,
@@ -1431,6 +1533,7 @@ pub(super) fn show_file(
         paint_minimap_rail(
             ui,
             &MinimapRailGeometry {
+                marks: None,
                 unified_to_split: None,
                 map_rect,
                 reveal: 0.0,
@@ -1541,6 +1644,7 @@ fn paint_minimap_rail(
         }
     });
     let props = super::minimap::MinimapProps {
+        marks: geom.marks,
         comments: &geom.layout.review_anchors,
         reveal: geom.reveal,
         data: env.code.minimap.data.as_ref(),

@@ -20,6 +20,7 @@ mod github;
 mod global_search;
 mod hover_toolbar;
 mod markdown;
+mod marks;
 mod mermaid;
 mod minimap;
 mod nav;
@@ -130,6 +131,7 @@ pub fn all() -> Vec<Story> {
         mermaid::sequences(),
         mermaid::diagrams(),
         commits::stories(),
+        marks::stories(),
         global_search::stories(),
         tab_bar::stories(),
         minimap::stories(),
@@ -269,6 +271,7 @@ fn group_icon(group: &str) -> &'static str {
         "Call path" => "path",
         "References" => "link",
         "Code annotations" => "chat-text",
+        "Review marks" => "check-square",
         "Context" => "stack",
         "Folder picker" => "folder-open",
         "Drop overlay" => "download-simple",

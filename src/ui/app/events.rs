@@ -54,6 +54,18 @@ use crate::ui::sidebar::SidebarRepo;
 use crate::ui::tab_bar::TabBarEvent;
 use crate::ui::tab_bar::TabBarLabels;
 
+pub(in crate::ui) fn gutter_actions(
+    ui: &mut egui::Ui,
+    rail: egui::Rect,
+    anchors: &[(usize, egui::Pos2)],
+    salt: &str,
+    cmds: &mut Vec<Cmd>,
+) -> Option<egui::Rect> {
+    crate::ui::marks::gutter_actions(ui, rail, anchors, salt, |action| {
+        cmds.push(Cmd::ReviewMark(action));
+    })
+}
+
 /// Draws the code mini-map rail and queues the jump, scroll, scrub, or cancel command.
 pub(in crate::ui) fn minimap(
     ui: &mut egui::Ui,
@@ -274,6 +286,7 @@ pub(in crate::ui) fn sidebar(
     let session = app.session.as_ref();
     let search = &app.global_search;
     let props = SidebarProps {
+        marks: app.mark_view(),
         pulls: &app.pulls,
         review: app.in_review(),
         tab: app.side_tab,
@@ -298,9 +311,7 @@ pub(in crate::ui) fn sidebar(
             selected: super::selected_path(session),
             hunks: match &session.center {
                 Center::Diff { cache, .. } => Some((
-                    cache
-                        .active_hunk_index(app.hunk_index, app.hunk_at)
-                        .map_or(0, |i| i + 1),
+                    app.review_hunk(session, cache).map_or(0, |i| i + 1),
                     cache.hunk_marks.len(),
                 )),
                 _ => None,
@@ -385,6 +396,7 @@ pub(super) fn pull_status(
 
 pub(super) fn pull_page(ui: &mut egui::Ui, state: &crate::ui::pulls::State, cmds: &mut Vec<Cmd>) {
     match crate::ui::pulls::page(ui, state) {
+        Some(crate::ui::pulls::Event::Mark(a)) => cmds.push(Cmd::ReviewMark(a)),
         Some(crate::ui::pulls::Event::Settings) => cmds.push(Cmd::OpenSettings),
         Some(event) => cmds.push(Cmd::PullRequest(event)),
         None => {}
@@ -393,6 +405,9 @@ pub(super) fn pull_page(ui: &mut egui::Ui, state: &crate::ui::pulls::State, cmds
 
 fn sidebar_event_to_cmd(event: SidebarEvent) -> Cmd {
     match event {
+        SidebarEvent::Mark(a) | SidebarEvent::PullRequest(crate::ui::pulls::Event::Mark(a)) => {
+            Cmd::ReviewMark(a)
+        }
         SidebarEvent::StepHunk(key) => Cmd::StepHunk(key),
         SidebarEvent::PullRequest(event) => Cmd::PullRequest(event),
         SidebarEvent::Tab(tab) => Cmd::SideTab(tab),

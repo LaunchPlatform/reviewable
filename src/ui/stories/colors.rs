@@ -1,6 +1,6 @@
 //! Live swatches from the same visual roles as the application.
 use super::{Story, StoryState};
-use crate::ui::{appearance, context::widgets, minimap, review::thread, text_view};
+use crate::ui::{appearance, context::widgets, marks, minimap, review::thread, text_view};
 use crate::{diff::LineKind, highlight::TokenKind};
 use egui::{Color32, RichText, Ui, vec2};
 
@@ -34,6 +34,13 @@ impl StoryState for Colors {
                 ("Error", v.error_fg_color),
             ];
             group(ui, "Interface", &interface);
+            let [good, question, bad] =
+                marks::Rating::MARKS.map(|r| (r.label(), r.color(ui.ctx().theme())));
+            group(
+                ui,
+                "Review marks",
+                &[good, question, bad, ("Confirmation", marks::NOTICE_FILL)],
+            );
             ui.scope(|ui| {
                 widgets::style(ui);
                 let v = ui.visuals();

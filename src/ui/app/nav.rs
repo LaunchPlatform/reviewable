@@ -13,6 +13,7 @@ use crate::ui::OsFullscreenSync;
 use crate::ui::ZenFullscreen;
 use crate::ui::commits::CommitClick;
 use crate::ui::commits::CommitSelection;
+use crate::ui::marks;
 use crate::ui::nav::BranchItem;
 use crate::ui::nav::CommitItem;
 use crate::ui::nav::DEFAULT_PAGE_LINES;
@@ -876,7 +877,13 @@ impl crate::ui::ReviewApp {
         if !local_diff && !self.follows_zen_line() {
             return None;
         }
-        self.code.scroll_input(ui, self.nav.last_key_at())
+        let last_key = self
+            .nav
+            .last_key_at()
+            .into_iter()
+            .chain(self.marks.advanced_at)
+            .max_by(f64::total_cmp);
+        self.code.scroll_input(ui, last_key)
     }
 
     /// Update progress without revealing the hunk or changing normal-mode selection.
@@ -1141,6 +1148,13 @@ impl crate::ui::ReviewApp {
             return;
         }
 
+        if self.can_mark_hunk()
+            && let Some(action) = ctx.input_mut(marks::take_shortcut)
+        {
+            cmds.push(Cmd::ReviewMark(action));
+            return;
+        }
+
         if take_zen_toggle_shortcut(ctx) {
             cmds.push(Cmd::ToggleZen);
             return;
@@ -1284,6 +1298,244 @@ impl crate::ui::ReviewApp {
                 } else {
                     self.apply_pending_file_landing(pending);
                 }
+            }
+        }
+    }
+
+    fn can_mark_hunk(&self) -> bool {
+        if self.context_ui.open && self.context_ui.expanded {
+            return false;
+        }
+        if self.nav_mode == NavMode::Zen {
+            let at_hunk = if self.in_review() {
+                self.pulls
+                    .diff_controls()
+                    .is_some_and(|p| p.level == NavLevel::Hunk)
+            } else {
+                self.nav.level() == NavLevel::Hunk && !self.pull_navigation()
+            };
+            if !at_hunk {
+                return false;
+            }
+        }
+        self.mark_view().current.is_some()
+    }
+
+    pub(super) fn review_hunk(
+        &self,
+        session: &crate::ui::Session,
+        cache: &crate::ui::DiffCache,
+    ) -> Option<usize> {
+        // Symbol and history jumps may carry only a source line. Prefer the
+        // closest changed range on that side over the initial hunk fallback.
+        if self.hunk_index.is_none()
+            && self.hunk_at == 0
+            && let Some(line) = session.highlight_line
+        {
+            let Center::Diff { parsed, .. } = &session.center else {
+                return None;
+            };
+            let view = match (self.diff_mode, session.highlight_side) {
+                (DiffMode::Split, Some(0)) => FileView::SplitLeft,
+                (DiffMode::Split, _) => FileView::SplitRight,
+                _ => FileView::Unified,
+            };
+            return cache
+                .hunk_marks
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, mark)| {
+                    let range = if view == FileView::SplitLeft {
+                        mark.removed
+                    } else {
+                        mark.added
+                    };
+                    if let Some((start, end)) = range {
+                        (line.abs_diff(line.clamp(start, end)), false)
+                    } else {
+                        let anchor = super::events::hunk_line_for_view(
+                            parsed,
+                            mark,
+                            view,
+                            Some(&cache.unified),
+                        );
+                        (anchor.map_or(u32::MAX, |n| n.abs_diff(line)), true)
+                    }
+                })
+                .map(|(index, _)| index);
+        }
+        cache.active_hunk_index(self.hunk_index, self.hunk_at)
+    }
+
+    fn mark_diff(&self) -> Option<marks::Diff<'_>> {
+        let session = self.session.as_ref()?;
+        if self.in_review() {
+            return self.pulls.mark_diff(&session.root);
+        }
+        if self.internal_page().is_some() {
+            return None;
+        }
+        let key = marks::Comparison {
+            root: session.root.clone(),
+            pull: None,
+            base: session.before_oid().unwrap_or(&session.base_oid).to_owned(),
+            head: session.review_oid.clone(),
+        };
+        let (current, loaded) = if let Center::Diff { path, cache, .. } = &session.center
+            && self.view_wait.is_none()
+            && self.deferred_nav.is_none()
+        {
+            let file = session.changes.iter().position(|f| f.path == *path);
+            (
+                file.zip(self.review_hunk(session, cache)),
+                cache.hunk_marks.len(),
+            )
+        } else {
+            (None, 0)
+        };
+        Some(marks::Diff {
+            key,
+            changes: &session.changes,
+            current,
+            loaded,
+        })
+    }
+
+    pub(super) fn mark_view(&self) -> marks::View<'_> {
+        let Some(diff) = self.mark_diff() else {
+            return marks::View::default();
+        };
+        let files = self.marks.files(&diff.key);
+        let current = files.and_then(|m| {
+            diff.current
+                .map(|(f, h)| m.rating(&diff.changes[f].path, h))
+        });
+        marks::View { files, current }
+    }
+
+    pub(super) fn sync_review_marks(&mut self, path: Option<&str>) {
+        let files = self.mark_view().files;
+        if self.in_review() {
+            self.pulls.show_marks(files);
+        } else {
+            self.code.review_marks = path.and_then(|p| files?.hunks(p));
+        }
+    }
+
+    fn remember_short_patch(&mut self) {
+        if self.in_review() {
+            return;
+        }
+        let Some(session) = &self.session else {
+            return;
+        };
+        let Center::Diff { path, cache, .. } = &session.center else {
+            return;
+        };
+        let loaded = cache.hunk_marks.len();
+        if session
+            .changes
+            .iter()
+            .any(|f| f.path == *path && loaded < f.hunk_count)
+            && let Some(diff) = self.mark_diff()
+        {
+            self.marks.remember_limit(diff.key, path.clone(), loaded);
+        }
+    }
+
+    pub(super) fn review_mark(&mut self, action: marks::Action) {
+        use marks::{Action, Rating, Target};
+        self.remember_short_patch();
+        let Some(diff) = self.mark_diff() else { return };
+        let Some(files) = self.marks.files(&diff.key) else {
+            return;
+        };
+        if let Action::File(i, rating) = action {
+            let Some(change) = diff.changes.get(i).filter(|c| c.hunk_count > 0) else {
+                return;
+            };
+            let path = change.path.clone();
+            let name = path.rsplit('/').next().unwrap_or(&path);
+            let status = match rating {
+                Rating::Good => "✓ All good",
+                Rating::Bad => "× All bad",
+                Rating::Question => "? All marked as questions",
+                Rating::Clear => "Marks cleared",
+            };
+            let notice = format!("{status} · {name}");
+            self.marks.set(marks::Update {
+                key: diff.key,
+                path,
+                target: Target::File(change.hunk_count),
+                rating,
+            });
+            self.marks.notice = Some((self.frame_time, notice));
+            return;
+        }
+        let Some((file, mut hunk)) = diff.current else {
+            return;
+        };
+        let path = diff.changes[file].path.clone();
+        let next = match action {
+            Action::Jump(r) => files.find(diff.changes, (file, hunk), diff.loaded, r),
+            Action::Advance(_) => files.next(diff.changes, (file, hunk), diff.loaded),
+            _ => None,
+        }
+        .map(|(f, h)| (f, h, diff.changes[f].path.clone()));
+        if let Action::Jump(r) = action {
+            if next.is_none() {
+                self.marks.notice =
+                    Some((self.frame_time, format!("No other {} hunks", r.label())));
+            }
+        } else {
+            let rating = match action {
+                Action::Hunk(i, r) if i < diff.loaded => {
+                    hunk = i;
+                    files.rating(&path, i).toggle(r)
+                }
+                Action::Toggle(r) => files.rating(&path, hunk).toggle(r),
+                Action::Advance(r) => r,
+                _ => return,
+            };
+            let name = path.rsplit('/').next().unwrap_or(&path);
+            let status = match rating {
+                Rating::Clear => "Mark cleared",
+                Rating::Good if next.is_none() && matches!(action, Action::Advance(_)) => {
+                    if files.limited() {
+                        "✓ Marked good · Some hunks unavailable"
+                    } else {
+                        "✓ All hunks marked good"
+                    }
+                }
+                Rating::Good => "✓ Marked good",
+                Rating::Question => "? Question",
+                Rating::Bad => "× Marked bad",
+            };
+            let notice = format!("{status}  ·  {name}  ·  Hunk {}", hunk + 1);
+            self.marks.set(marks::Update {
+                key: diff.key,
+                path,
+                target: Target::Hunk(hunk),
+                rating,
+            });
+            self.marks.notice = Some((self.frame_time, notice));
+        }
+        if matches!(action, Action::Advance(_) | Action::Jump(_)) {
+            self.marks.advanced_at = Some(self.frame_time);
+        }
+        let Some((f, h, target)) = next else { return };
+        if self.in_review() {
+            self.apply(Cmd::PullRequest(crate::ui::pulls::Event::JumpHunk(f, h)));
+        } else {
+            let side = self.session.as_ref().and_then(|s| s.highlight_side);
+            self.nav_sync_hunk(side);
+            if file == f {
+                self.reveal_hunk_index(h);
+            } else {
+                self.follow_nav_load(DeferredNavLoad::File {
+                    path: target,
+                    landing: FileLanding::Hunk(h),
+                });
             }
         }
     }
@@ -1909,6 +2161,19 @@ impl crate::ui::ReviewApp {
 
     pub(super) fn apply_file_landing(&mut self, landing: FileLanding) {
         match landing {
+            FileLanding::Hunk(index) => {
+                self.nav.clear_file_cursor();
+                if matches!(self.session.as_ref().map(|s|&s.center),Some(Center::Diff{cache,..}) if index>=cache.hunk_marks.len())
+                {
+                    self.remember_short_patch();
+                    self.marks.notice = Some((
+                        self.frame_time,
+                        format!("Hunk {} unavailable in this diff", index + 1),
+                    ));
+                } else {
+                    self.reveal_hunk_index(index);
+                }
+            }
             FileLanding::Keep => {
                 self.nav.clear_file_cursor();
             }
@@ -2240,6 +2505,279 @@ mod tests {
             merge_base_oid: Some("merge-base"),
         });
         assert_eq!(file, (String::new(), String::new()));
+    }
+
+    fn mark_app() -> ReviewApp {
+        let mut app = test_app();
+        app.nav_mode = NavMode::Off;
+        let mut change = crate::ui::fixtures::changes().remove(0);
+        change.path = "src/lib.rs".into();
+        change.hunk_count = 3;
+        app.session.as_mut().unwrap().changes = vec![change].into();
+        app
+    }
+
+    #[test]
+    fn review_edge_jump_prefers_the_changed_line_over_a_deletion_on_the_other_side() {
+        use crate::ui::marks::{Action, Rating};
+        let mut app = mark_app();
+        let session = app.session.as_mut().unwrap();
+        session.center = crate::ui::Center::diff(
+            "src/lib.rs".into(),
+            crate::diff::parse_unified("@@ -1,6 +1,3 @@\n-A\n B\n-C\n D\n-E\n-F\n+X\n"),
+            crate::ui::DiffOrigin::Gitoxide,
+        );
+        session.highlight_line = Some(3);
+        app.apply(Cmd::ReviewMark(Action::Toggle(Rating::Bad)));
+        let files = app.mark_view().files.unwrap();
+        assert_eq!(files.rating("src/lib.rs", 2), Rating::Bad);
+        assert_eq!(files.rating("src/lib.rs", 1), Rating::Clear);
+    }
+
+    #[test]
+    fn review_edge_capped_placeholder_and_partial_change_are_not_reviewable() {
+        use crate::ui::marks::{Action, Rating};
+        for tail in [" keep", " keep\n-old\n+partial"] {
+            let mut app = mark_app();
+            let session = app.session.as_mut().unwrap();
+            let mut change = session.changes[0].clone();
+            change.hunk_count = 1;
+            session.changes = vec![change].into();
+            session.center = crate::ui::Center::diff(
+                "src/lib.rs".into(),
+                crate::diff::parse_unified(&format!(
+                    "@@ -1,5 +1,5 @@\n{tail}\n\n[diff truncated]\n"
+                )),
+                crate::ui::DiffOrigin::Gitoxide,
+            );
+            app.apply(Cmd::ReviewMark(Action::Advance(Rating::Good)));
+            assert_eq!(app.mark_view().files.unwrap().count("src/lib.rs"), 0);
+            assert_eq!(app.mark_view().current, None);
+        }
+    }
+
+    #[test]
+    fn review_edge_incomplete_document_never_reports_all_good() {
+        use crate::ui::marks::{Action, Rating};
+        let mut app = mark_app();
+        let session = app.session.as_mut().unwrap();
+        session.center = crate::ui::Center::diff(
+            "src/lib.rs".into(),
+            crate::diff::parse_unified("@@ -1,6 +1,6 @@\n-A\n+X\n B\n\n[diff truncated]\n"),
+            crate::ui::DiffOrigin::Gitoxide,
+        );
+        app.apply(Cmd::ReviewMark(Action::Advance(Rating::Good)));
+        assert_eq!(app.mark_view().files.unwrap().count("src/lib.rs"), 1);
+        assert!(!app.marks.notice.as_ref().unwrap().1.contains("All hunks"));
+    }
+
+    #[test]
+    fn review_edge_unavailable_landing_is_reported() {
+        let mut app = mark_app();
+        app.apply_file_landing(crate::ui::nav::FileLanding::Hunk(9));
+        assert!(
+            app.marks
+                .notice
+                .as_ref()
+                .is_some_and(|(_, text)| text.contains("unavailable"))
+        );
+    }
+
+    #[test]
+    fn flags_advance_to_gaps_then_bad_then_questions_and_clear_in_place() {
+        use crate::ui::marks::Rating;
+        use egui::{Key, Modifiers};
+        let ctx = egui::Context::default();
+        let mut app = mark_app();
+        app.reveal_hunk_index(0);
+        let mut press = |key, mods| {
+            let mut input = egui::RawInput {
+                events: vec![
+                    key_event(key, mods),
+                    egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: false,
+                        modifiers: mods,
+                        repeat: false,
+                    },
+                ],
+                ..Default::default()
+            };
+            if mods.shift {
+                input.events.insert(0, key_event(Key::ShiftLeft, mods));
+            }
+            ctx.run_ui(input, |ui| {
+                let mut cmds = Vec::new();
+                app.take_nav_shortcuts(ui.ctx(), &mut cmds);
+                for cmd in cmds {
+                    app.apply(cmd);
+                }
+            })
+            .drop_without_applying_deltas();
+            (app.hunk_index.unwrap(), app.mark_view().current.unwrap())
+        };
+        assert_eq!(press(Key::Q, Modifiers::NONE), (1, Rating::Clear));
+        assert_eq!(press(Key::X, Modifiers::NONE), (2, Rating::Clear));
+        assert_eq!(press(Key::Space, Modifiers::NONE), (1, Rating::Bad));
+        assert_eq!(press(Key::Q, Modifiers::SHIFT), (0, Rating::Question));
+        assert_eq!(press(Key::X, Modifiers::SHIFT), (1, Rating::Bad));
+        assert_eq!(press(Key::Space, Modifiers::NONE), (0, Rating::Question));
+        assert_eq!(press(Key::Backspace, Modifiers::NONE), (0, Rating::Clear));
+    }
+
+    #[test]
+    fn feedback_stays_beside_the_reviewed_hunk_after_space_advances() {
+        let ctx = egui::Context::default();
+        let mut app = mark_app();
+        let paint = |app: &mut ReviewApp, time, events| {
+            let input = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280., 800.),
+                )),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+            let viewport = app.code.viewport.unwrap();
+            let check = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Circle(c)
+                    if c.center.x < viewport.left() && c.center.x > viewport.left() - 20. =>
+                {
+                    Some(c.center.y)
+                }
+                _ => None,
+            });
+            let labels = painted_text(&output);
+            output.drop_without_applying_deltas();
+            (viewport, check, labels)
+        };
+        let (before, empty, _) = paint(&mut app, 1., vec![]);
+        assert!(empty.is_none());
+        let (after, check, labels) = paint(
+            &mut app,
+            1.1,
+            vec![key_event(egui::Key::Space, egui::Modifiers::NONE)],
+        );
+        assert_eq!(before, after);
+        assert_eq!(app.hunk_index, Some(1));
+        assert!(
+            labels
+                .iter()
+                .any(|s| s.contains("Marked good") && s.contains("lib.rs") && s.contains("Hunk 1"))
+        );
+        let first = app
+            .code
+            .geoms
+            .iter()
+            .find(|row| row.line_no == Some(2))
+            .unwrap();
+        assert!(first.rect.y_range().contains(check.unwrap()));
+        let (_, later, labels) = paint(&mut app, 4., vec![]);
+        assert_eq!(later, check);
+        assert!(!labels.iter().any(|s| s.contains("Marked good")));
+        app.reveal_hunk_index(0);
+        app.apply(Cmd::ReviewMark(crate::ui::marks::Action::Toggle(
+            crate::ui::marks::Rating::Good,
+        )));
+        assert!(paint(&mut app, 4.1, vec![]).1.is_none());
+    }
+
+    #[test]
+    fn marks_follow_a_jump_to_a_later_change() {
+        let mut app = mark_app();
+        app.session.as_mut().unwrap().highlight_line = Some(4);
+        app.apply(Cmd::ReviewMark(crate::ui::marks::Action::Advance(
+            crate::ui::marks::Rating::Good,
+        )));
+        let files = app.mark_view().files.unwrap();
+        assert!(files.contains("src/lib.rs", 1));
+        assert!(!files.contains("src/lib.rs", 0));
+        assert_eq!(app.hunk_index, Some(2));
+    }
+
+    #[test]
+    fn marks_yield_to_an_earlier_zen_comment_key() {
+        let mut app = mark_app();
+        app.nav_mode = NavMode::Zen;
+        app.nav_sync_hunk(None);
+        let input = egui::RawInput {
+            events: vec![
+                key_event(egui::Key::C, egui::Modifiers::NONE),
+                key_event(egui::Key::Space, egui::Modifiers::NONE),
+            ],
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        ctx.run_ui(input, |ui| {
+            let mut cmds = Vec::new();
+            app.take_nav_shortcuts(ui.ctx(), &mut cmds);
+            assert!(matches!(cmds.first(), Some(Cmd::NavKey(NavKey::Comment))));
+        })
+        .textures_delta
+        .clear();
+    }
+
+    #[test]
+    fn marks_ignore_space_when_context_covers_the_diff() {
+        let mut app = mark_app();
+        app.context_ui.open = true;
+        app.context_ui.expanded = true;
+        assert!(!app.can_mark_hunk());
+    }
+
+    #[test]
+    fn space_skips_marked_hunks_and_stops_when_finished() {
+        let ctx = egui::Context::default();
+        let mut app = mark_app();
+        app.reveal_hunk_index(1);
+        app.apply(Cmd::ReviewMark(crate::ui::marks::Action::Toggle(
+            crate::ui::marks::Rating::Good,
+        )));
+        app.reveal_hunk_index(0);
+        let space = |app: &mut ReviewApp, repeat| {
+            let mut event = key_event(egui::Key::Space, egui::Modifiers::NONE);
+            if let egui::Event::Key { repeat: r, .. } = &mut event {
+                *r = repeat;
+            }
+            let input = egui::RawInput {
+                events: vec![event],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                let mut cmds = Vec::new();
+                app.take_nav_shortcuts(ui.ctx(), &mut cmds);
+                for cmd in cmds {
+                    app.apply(cmd);
+                }
+            })
+            .textures_delta
+            .clear();
+        };
+        space(&mut app, false);
+        assert_eq!(app.hunk_index, Some(2));
+        space(&mut app, true);
+        assert_eq!(
+            app.mark_view().current,
+            Some(crate::ui::marks::Rating::Clear)
+        );
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
+        app.apply(Cmd::ReviewMark(crate::ui::marks::Action::Advance(
+            crate::ui::marks::Rating::Good,
+        )));
+        assert_eq!(app.hunk_index, Some(2));
+        assert_eq!(app.mark_view().files.unwrap().count("src/lib.rs"), 3);
+        app.apply(Cmd::ReviewMark(crate::ui::marks::Action::Toggle(
+            crate::ui::marks::Rating::Good,
+        )));
+        assert_eq!(
+            app.mark_view().current,
+            Some(crate::ui::marks::Rating::Clear)
+        );
     }
 
     fn test_app() -> ReviewApp {
@@ -4108,7 +4646,7 @@ mod tests {
     fn zen_fullscreen_hides_top_bar_and_sidebars_while_preserving_panel_state() {
         let mut app = test_app();
         app.context_ui.open = true;
-        app.sidebar_width = 290.0;
+        app.sidebar_width = Some(290.0);
         app.context_width = 370.0;
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
@@ -4168,7 +4706,7 @@ mod tests {
             .expect("Context title is painted");
         assert_exit_pill_sits_in_the_code_corner(chip, context_label, context_x, screen);
         assert!(app.context_ui.open, "Context open state preserved");
-        assert!((app.sidebar_width - 290.0).abs() < f32::EPSILON);
+        assert!((app.sidebar_width.unwrap() - 290.0).abs() < f32::EPSILON);
         assert!((app.context_width - 370.0).abs() < f32::EPSILON);
 
         // Clicking the pill exits. The next frame restores the three columns.

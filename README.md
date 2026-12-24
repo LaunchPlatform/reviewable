@@ -37,6 +37,18 @@ The badge beside the PR state summarizes submitted reviews. Hover over a dot bes
 
 The PR list shows your pending comment count. Select it to open **Review**. Choose **Comment**, **Approve**, or **Request changes**, add a summary if required, then choose **Submit review** to publish. If GitHub declines a submission, the text stays available to edit and retry.
 
+### Mark changes while reviewing
+
+In a local or pull request diff, press **Space** for Good, **Q** for Question or **X** for Bad. Each key moves to the next unmarked hunk across files, wrapping to catch earlier gaps. Once there are no gaps, navigation revisits other Bad hunks first, then Questions. **Shift+X** and **Shift+Q** jump directly to the next matching flag. **Backspace** clears the current mark in place. In Zen, use these keys at hunk level.
+
+To stay in place, click a rating below the navigation buttons or hover over the left edge of a hunk and choose a symbol. Click the same rating again to clear it. Right-click a changed file to mark or clear the entire file.
+
+The gutter and minimap show review marks separately from additions and deletions. File rows show partial progress and flags. A check means every hunk is Good. Hover for the full path, line stats and mark counts.
+
+Marks are private to this machine and shared across tabs for the same repository, PR (if any), and pair of revisions. Reopening that comparison restores them. A different base or head starts fresh. Marks never submit a GitHub review or resolve comments.
+
+### Zen navigation
+
 In Zen, press **C** on a hunk for **Review comment** or **A** for **Ask AI**. Both select all changed lines on the active side and focus the editor when available. After submitting or dismissing the editor, press **J** or **K** to move directly to the next or previous hunk. Review comments still require a writable PR diff. For an addition or deletion, Zen switches to the side with the change if needed.
 
 Press **L** on a hunk to enter lines. The rounded hunk outline becomes a horizontal band with a solid leading edge. Press **V** and extend a line selection with **J/K**. **L** on a visual line selection opens its actions.

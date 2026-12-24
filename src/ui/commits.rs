@@ -213,6 +213,7 @@ fn order_older_to_newer(
 }
 
 pub(in crate::ui) struct CommitsProps<'a> {
+    pub marks: super::marks::View<'a>,
     pub branches: &'a [String],
     /// Remote-tracking names with the fetch host used to pick the branch icon.
     pub remote_tips: &'a [crate::git::RemoteTip],
@@ -236,6 +237,7 @@ pub(in crate::ui) struct CommitsProps<'a> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) enum CommitsEvent {
+    Mark(crate::ui::marks::Action),
     StepHunk(super::nav::NavKey),
     SelectBranch(String),
     Refresh,
@@ -308,7 +310,9 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CommitsProps<'_>) -> Option
         event = Some(CommitsEvent::SplitRatio(ratio));
     }
     super::kit::column_ui(ui, lower, "git-lower", |ui| {
-        show_changes_pane(ui, props, &mut event);
+        egui::Frame::NONE
+            .inner_margin(6)
+            .show(ui, |ui| show_changes_pane(ui, props, &mut event));
     });
     ui.advance_cursor_after_rect(area);
     event
@@ -556,7 +560,56 @@ fn count(n: usize) -> f32 {
     super::kit::narrow_f32(f64::from(u32::try_from(n).unwrap_or(u32::MAX)))
 }
 
-pub(super) fn hunk_buttons(ui: &mut egui::Ui, progress: Progress) -> Option<super::nav::NavKey> {
+pub(super) enum HunkEvent {
+    Step(super::nav::NavKey),
+    Mark(crate::ui::marks::Action),
+}
+
+fn hunk_counter(
+    ui: &mut egui::Ui,
+    middle: f32,
+    current: usize,
+    total: usize,
+    counter_font: egui::FontId,
+    files: Option<&super::marks::Files>,
+) {
+    let color = ui.visuals().strong_text_color();
+    let fraction = count(current) / count(total.max(1));
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(middle, 26.), egui::Sense::hover());
+    let label = format!("{current} / {total}");
+    let galley = ui.painter().layout_no_wrap(label, counter_font, color);
+    let center = rect.center_top() + egui::vec2(0., 8.);
+    ui.painter()
+        .galley(center - galley.size() * 0.5, galley, color);
+    let track = egui::Rect::from_center_size(
+        rect.center_bottom() - egui::vec2(0., 4.),
+        egui::vec2(middle, 4.),
+    );
+    ui.painter().rect_filled(
+        track,
+        2.,
+        ui.visuals().widgets.noninteractive.bg_stroke.color,
+    );
+    if current > 0 {
+        let mut filled = track;
+        filled.set_width(middle * fraction);
+        ui.painter()
+            .rect_filled(filled, 2., ui.visuals().hyperlink_color);
+    }
+    response.on_hover_ui(|ui| {
+        ui.label(format!("Hunk {current} of {total}"));
+        if let Some(files) = files {
+            let [good, questions, bad] = files.totals();
+            ui.label(format!("{good} good · {questions} questions · {bad} bad"));
+        }
+    });
+}
+
+pub(super) fn hunk_buttons(
+    ui: &mut egui::Ui,
+    progress: Progress,
+    marks: super::marks::View<'_>,
+) -> Option<HunkEvent> {
     use super::nav::NavKey;
     let mut step = None;
     let Progress {
@@ -565,9 +618,9 @@ pub(super) fn hunk_buttons(ui: &mut egui::Ui, progress: Progress) -> Option<supe
         previous,
         next,
     } = progress;
-    let fraction = count(current) / count(total.max(1));
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.;
+        let gap = if ui.available_width() < 230. { 3. } else { 6. };
+        ui.spacing_mut().item_spacing.x = gap;
         ui.spacing_mut().button_padding.x = 2.;
         let width = ui.available_width();
         // Reserve the widest count up front so buttons stay put at digit boundaries.
@@ -578,11 +631,17 @@ pub(super) fn hunk_buttons(ui: &mut egui::Ui, progress: Progress) -> Option<supe
             .layout_no_wrap(format!("{total} / {total}"), counter_font.clone(), color)
             .size()
             .x
-            .max(52.);
-        let button = ((width - reserve - 12.) * 0.5).clamp(25., 94.);
-        let compact = button < 56.;
+            .max(38.);
+        let button = ((width - reserve - 2. * gap) * 0.5).clamp(25., 94.);
+        let compact = button < 49.;
         let mut font = egui::TextStyle::Button.resolve(ui.style());
-        font.size = font.size.min(if button < 80. { 11. } else { 13. });
+        font.size = font.size.min(if button < 56. {
+            10.
+        } else if button < 80. {
+            11.
+        } else {
+            13.
+        });
         let make = |label: &str, icon: &str, side: egui::Align| {
             let mut job = egui::text::LayoutJob::default();
             let format = |font| egui::TextFormat::simple(font, egui::Color32::PLACEHOLDER);
@@ -619,40 +678,23 @@ pub(super) fn hunk_buttons(ui: &mut egui::Ui, progress: Progress) -> Option<supe
             .on_hover_text("Prev hunk")
             .clicked()
         {
-            step = Some(NavKey::K);
+            step = Some(HunkEvent::Step(NavKey::K));
         }
-        let middle = (width - 2. * button - 12.).max(1.);
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(middle, 26.), egui::Sense::hover());
-        let label = format!("{current} / {total}");
-        let galley = ui.painter().layout_no_wrap(label, counter_font, color);
-        let center = rect.center_top() + egui::vec2(0., 8.);
-        ui.painter()
-            .galley(center - galley.size() * 0.5, galley, color);
-        let track = egui::Rect::from_center_size(
-            rect.center_bottom() - egui::vec2(0., 4.),
-            egui::vec2(middle, 4.),
-        );
-        ui.painter().rect_filled(
-            track,
-            2.,
-            ui.visuals().widgets.noninteractive.bg_stroke.color,
-        );
-        if current > 0 {
-            let mut filled = track;
-            filled.set_width(middle * fraction);
-            ui.painter()
-                .rect_filled(filled, 2., ui.visuals().hyperlink_color);
-        }
-        response.on_hover_text(format!("Hunk {current} of {total}"));
+        let middle = (width - 2. * button - 2. * gap).max(1.);
+        hunk_counter(ui, middle, current, total, counter_font, marks.files);
         if ui
             .add_enabled(next, make("Next hunk", "caret-down", egui::Align::Max))
             .on_hover_text("Next hunk")
             .clicked()
         {
-            step = Some(NavKey::J);
+            step = Some(HunkEvent::Step(NavKey::J));
         }
     });
+    if total > 0
+        && let Some(r) = super::marks::buttons(ui, marks.current)
+    {
+        step = Some(HunkEvent::Mark(super::marks::Action::Toggle(r)));
+    }
     step
 }
 
@@ -706,8 +748,12 @@ fn show_changes_pane(
     if let Some(key) = hunk_buttons(
         ui,
         Progress::git(props.changes, props.selected_path, props.hunks),
+        props.marks,
     ) {
-        *event = Some(CommitsEvent::StepHunk(key));
+        *event = Some(match key {
+            HunkEvent::Step(key) => CommitsEvent::StepHunk(key),
+            HunkEvent::Mark(a) => CommitsEvent::Mark(a),
+        });
     }
     ui.add_space(2.0);
 
@@ -722,15 +768,22 @@ fn show_changes_pane(
                     CommitSelection::Pair { .. } => "No changed files between these commits.",
                 };
                 paint_single_line_weak(ui, empty);
-            } else if let Some((path, command)) = super::sidebar::show_change_rows(
+            } else if let Some(choice) = super::sidebar::show_change_rows(
                 ui,
                 "change",
+                props.marks.files,
                 props.changes,
                 props.selected_path,
                 None,
                 |_| {},
             ) {
-                *event = Some(CommitsEvent::Change { path, command });
+                *event = Some(match choice {
+                    super::sidebar::Choice::Open(i, command) => CommitsEvent::Change {
+                        path: props.changes[i].path.clone(),
+                        command,
+                    },
+                    super::sidebar::Choice::Mark(a) => CommitsEvent::Mark(a),
+                });
             }
         });
 }
@@ -811,6 +864,11 @@ pub(super) fn paint_changes_heading(
         ui.painter().layout_job(job).size().x
     });
     let label_budget = (rect.width() - stat_width).max(0.0);
+    let label = if (54.0..100.0).contains(&label_budget) {
+        format!("Files ({})", changes.len())
+    } else {
+        label
+    };
     let fitted = truncate_single_line(ui, &label, font, label_budget);
     let mut job = egui::text::LayoutJob::default();
     if !fitted.is_empty() {
@@ -2030,6 +2088,7 @@ mod tests {
             tail: HistoryTail::HasMore,
             selection: &selection,
             changes: &[],
+            marks: crate::ui::marks::View::default(),
             hunks: None,
             selected_path: None,
             split_ratio: 0.5,
@@ -2121,6 +2180,7 @@ mod tests {
                 tail: HistoryTail::Complete,
                 selection: &selection,
                 changes: &changes,
+                marks: crate::ui::marks::View::default(),
                 hunks: None,
                 selected_path: None,
                 split_ratio: ratio,
@@ -2169,6 +2229,7 @@ mod tests {
             tail: HistoryTail::HasMore,
             selection: &selection,
             changes: &changes,
+            marks: crate::ui::marks::View::default(),
             hunks: None,
             selected_path: Some("src/ui/sidebar.rs"),
             split_ratio: 0.5,
@@ -2235,6 +2296,7 @@ mod tests {
             tail: HistoryTail::Complete,
             selection: &selection,
             changes: &changes,
+            marks: crate::ui::marks::View::default(),
             hunks: None,
             selected_path: None,
             split_ratio: 0.5,
@@ -2338,6 +2400,7 @@ mod tests {
             tail: HistoryTail::Complete,
             selection: &selection,
             changes: &changes,
+            marks: crate::ui::marks::View::default(),
             hunks: None,
             selected_path: None,
             split_ratio: 0.5,
@@ -2436,6 +2499,7 @@ mod tests {
             tail: HistoryTail::Complete,
             selection: &selection,
             changes: &changes,
+            marks: crate::ui::marks::View::default(),
             hunks: None,
             selected_path: None,
             split_ratio: 0.45,
@@ -2632,6 +2696,7 @@ mod tests {
             tail: HistoryTail::Complete,
             selection: &selection,
             changes: &[],
+            marks: crate::ui::marks::View::default(),
             hunks: None,
             selected_path: None,
             split_ratio: 0.62,

@@ -52,6 +52,7 @@ impl crate::ui::ReviewApp {
                 .apply(event, &self.repaint_ctx.get().cloned().unwrap_or_default()),
             Cmd::CloseAbout => self.about = crate::ui::AboutState::Closed,
             Cmd::Cli(action) => self.apply_cli(action),
+            Cmd::ReviewMark(action) => self.review_mark(action),
             Cmd::StepHunk(key) => self.step_changed_hunk(key),
             Cmd::PullRequest(event) => self.apply_pull_request(event),
             Cmd::SideTab(tab) => self.select_side_tab(tab),
@@ -309,6 +310,7 @@ impl crate::ui::ReviewApp {
             | Event::Open(_)
             | Event::Tab(_)
             | Event::Commit(..)
+            | Event::JumpHunk(..)
             | Event::Step(_)
             | Event::File(_) => Some(TabTarget::Current),
             _ => None,

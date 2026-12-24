@@ -50,6 +50,7 @@ impl SideTab {
 }
 
 pub(in crate::ui) struct SidebarProps<'a> {
+    pub marks: super::marks::View<'a>,
     pub review: bool,
     pub pulls: &'a super::pulls::State,
     pub tab: SideTab,
@@ -83,6 +84,7 @@ pub(in crate::ui) struct SidebarRepo<'a> {
 /// `command` is Ctrl or Cmd held on the click. The host decides what it means.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) enum SidebarEvent {
+    Mark(crate::ui::marks::Action),
     StepHunk(super::nav::NavKey),
     PullRequest(super::pulls::Event),
     Tab(SideTab),
@@ -136,7 +138,8 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Sideba
     }
     match tab {
         SideTab::Git if props.review => {
-            event = super::pulls::review_git(ui, pulls, props.git_split_ratio).or(event);
+            event =
+                super::pulls::review_git(ui, pulls, props.git_split_ratio, props.marks).or(event);
         }
         SideTab::Files if props.review => {
             if let Some(tree) = pulls.reviewed_tree() {
@@ -150,14 +153,27 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Sideba
         SideTab::Pulls => {
             if props.repo.is_none() {
                 ui.label("Open a repository to view pull requests.");
-            } else if let Some(action) =
-                super::pulls::column(ui, props.pulls, props.git_split_ratio)
-            {
+            } else if let Some(action) = super::pulls::column(
+                ui,
+                props.pulls,
+                props.git_split_ratio,
+                if props.review {
+                    props.marks
+                } else {
+                    super::marks::View::default()
+                },
+            ) {
                 event = Some(action);
             }
         }
         SideTab::Git => {
-            show_git(ui, props.repo.as_ref(), props.git_split_ratio, &mut event);
+            show_git(
+                ui,
+                props.repo.as_ref(),
+                props.git_split_ratio,
+                props.marks,
+                &mut event,
+            );
         }
         SideTab::Files => {
             egui::ScrollArea::both()
@@ -262,6 +278,7 @@ fn show_git(
     ui: &mut egui::Ui,
     repo: Option<&SidebarRepo<'_>>,
     split_ratio: f32,
+    marks: super::marks::View<'_>,
     event: &mut Option<SidebarEvent>,
 ) {
     let Some(repo) = repo else {
@@ -269,6 +286,7 @@ fn show_git(
         return;
     };
     let commits_props = CommitsProps {
+        marks,
         branches: repo.branches,
         remote_tips: repo.remote_tips,
         current_branch: repo.review,
@@ -287,6 +305,7 @@ fn show_git(
     if let Some(commits_event) = super::commits::show(ui, &commits_props) {
         *event = Some(match commits_event {
             CommitsEvent::SelectBranch(branch) => SidebarEvent::SelectBranch(branch),
+            CommitsEvent::Mark(a) => SidebarEvent::Mark(a),
             CommitsEvent::StepHunk(key) => SidebarEvent::StepHunk(key),
             CommitsEvent::Refresh => SidebarEvent::Refresh,
             CommitsEvent::Pull => SidebarEvent::Pull,
@@ -301,14 +320,108 @@ fn show_git(
     }
 }
 
+pub(super) enum Choice {
+    Open(usize, bool),
+    Mark(super::marks::Action),
+}
+
+fn review_row(
+    ui: &egui::Ui,
+    file: &ChangedFile,
+    width: f32,
+    state: RowState,
+    metrics: &ChangeRowMetrics,
+    comments: usize,
+    files: Option<&super::marks::Files>,
+) -> (egui::text::LayoutJob, String) {
+    use super::marks::Rating;
+    use std::fmt::Write as _;
+    let path = full_change_path(file);
+    let mut tip = match file.stat.list_mark() {
+        Some(FileListMark::Counts { added, removed }) => format!("{path}  {added}  {removed}"),
+        Some(FileListMark::Marker(m)) => format!("{path}  {m}"),
+        None => path,
+    };
+    if comments > 0 {
+        let _ = write!(
+            tip,
+            "\n{comments} review comment{}",
+            if comments == 1 { "" } else { "s" }
+        );
+    }
+    let mut badge = String::new();
+    let mut color = ui.visuals().strong_text_color();
+    if let Some(m) = files.and_then(|m| m.hunks(&file.path)) {
+        let total = file.hunk_count;
+        let [good, q, bad] = m.counts;
+        let marked = good + q + bad;
+        let _ = write!(
+            tip,
+            "\n{good} good · {q} questions · {bad} bad · {total} total"
+        );
+        let r = if bad > 0 {
+            Rating::Bad
+        } else if q > 0 {
+            Rating::Question
+        } else {
+            Rating::Good
+        };
+        color = r.color(ui.ctx().theme());
+        if bad + q > 0 || good == total {
+            badge.push_str(r.symbol());
+        }
+        if bad > 0 && q > 0 {
+            badge.push('?');
+        }
+        if marked != total {
+            if !badge.is_empty() {
+                badge.push(' ');
+            }
+            let _ = write!(badge, "{marked}/{total}");
+        }
+    }
+    let badge_width = ui
+        .painter()
+        .layout_no_wrap(badge.clone(), metrics.text_font.clone(), color)
+        .size()
+        .x;
+    let slot = if files.is_some() {
+        metrics.review_width.max(badge_width + 10.)
+    } else {
+        0.
+    };
+    let compact;
+    let display = if width - slot < 214. && matches!(file.stat, crate::git::FileStat::Lines { .. })
+    {
+        compact = ChangedFile {
+            stat: crate::git::FileStat::Unknown,
+            ..file.clone()
+        };
+        &compact
+    } else {
+        file
+    };
+    let (mut job, _) = change_job(ui, display, width - slot, state, metrics, comments);
+    if !badge.is_empty() {
+        let used = ui.painter().layout_job(job.clone()).size().x;
+        job.append(
+            &badge,
+            (width - badge_width - used - 2.).max(6.),
+            egui::TextFormat::simple(metrics.text_font.clone(), color),
+        );
+    }
+    (job, tip)
+}
+
 pub(in crate::ui) fn show_change_rows(
     ui: &mut egui::Ui,
     id_prefix: &'static str,
+    marks: Option<&super::marks::Files>,
     changes: &[ChangedFile],
     selected: Option<&str>,
     comment_counts: Option<&std::collections::HashMap<String, usize>>,
     mut hover: impl FnMut(usize),
-) -> Option<(String, bool)> {
+) -> Option<Choice> {
     let mut picked = None;
     let selection_id = ui.make_persistent_id((id_prefix, "selected-file"));
     let reveal_selection = ui.data_mut(|data| {
@@ -336,7 +449,7 @@ pub(in crate::ui) fn show_change_rows(
             .and_then(|counts| counts.get(&file.path))
             .copied()
             .unwrap_or_default();
-        let (job, shortened) = change_job(ui, file, text_budget, state, &metrics, count);
+        let (job, tip) = review_row(ui, file, text_budget, state, &metrics, count, marks);
         let mut response = show_change_row(
             ui,
             (id_prefix, index, file.path.as_str()),
@@ -345,24 +458,39 @@ pub(in crate::ui) fn show_change_rows(
             row_width,
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if response.hovered() && matches!(state, RowState::Idle) {
+        if response.hovered()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && matches!(state, RowState::Idle)
+        {
             hover(index);
         }
         if reveal_selection && matches!(state, RowState::Selected) {
             response.scroll_to_me(None);
         }
-        if count > 0 {
-            let suffix = if count == 1 { "" } else { "s" };
-            response = response.on_hover_text(format!(
-                "{}\n{count} review comment{suffix}",
-                full_change_path(file)
-            ));
-        } else if shortened {
-            response = response.on_hover_text(full_change_path(file));
+        if marks.is_some() && file.hunk_count > 0 {
+            response.context_menu(|ui| {
+                use super::marks::{Action, Rating};
+                ui.strong(file.path.rsplit('/').next().unwrap_or(&file.path));
+                ui.separator();
+                for (r, label) in [
+                    (Rating::Good, "Mark all good"),
+                    (Rating::Question, "Mark all as questions"),
+                    (Rating::Bad, "Mark all bad"),
+                    (Rating::Clear, "Clear all marks"),
+                ] {
+                    let enabled =
+                        r != Rating::Clear || marks.is_some_and(|m| m.count(&file.path) > 0);
+                    if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                        picked = Some(Choice::Mark(Action::File(index, r)));
+                        ui.close();
+                    }
+                }
+            });
         }
+        response = response.on_hover_text(tip);
         if response.clicked() || response.middle_clicked() {
-            picked = Some((
-                file.path.clone(),
+            picked = Some(Choice::Open(
+                index,
                 response.middle_clicked() || super::text_view::ctrl_or_cmd(ui),
             ));
         }
@@ -476,6 +604,7 @@ struct ChangeRowMetrics {
     icon_width: f32,
     row_height: f32,
     removed_width: f32,
+    review_width: f32,
 }
 
 impl ChangeRowMetrics {
@@ -511,6 +640,11 @@ impl ChangeRowMetrics {
         });
         Self {
             removed_width,
+            review_width: if changes.iter().any(|c| c.hunk_count > 1) {
+                52.
+            } else {
+                22.
+            },
             text_font,
             icon_font,
             icon_glyph: icon_char.to_string(),
@@ -541,7 +675,7 @@ fn show_change_row(
     );
     let desired_size = egui::vec2(
         row_width,
-        (galley.size().y + 2.0 * button_padding.y).max(ui.spacing().interact_size.y),
+        (galley.size().y + 2.0 * button_padding.y).max(25.),
     );
     let (_, rect) = ui.allocate_space(desired_size);
     let response = ui.interact(rect, ui.make_persistent_id(id_salt), egui::Sense::click());
@@ -1445,6 +1579,7 @@ mod tests {
         let branches = vec!["feature/narrow".to_owned(), "master".to_owned()];
         let selection = super::CommitSelection::None;
         let props = super::SidebarProps {
+            marks: crate::ui::marks::View::default(),
             review: false,
             pulls: &crate::ui::pulls::State::default(),
             tab: super::SideTab::Git,
@@ -1556,6 +1691,7 @@ mod tests {
         .collect();
 
         let props = super::SidebarProps {
+            marks: crate::ui::marks::View::default(),
             review: false,
             pulls: &crate::ui::pulls::State::default(),
             tab: super::SideTab::Git,

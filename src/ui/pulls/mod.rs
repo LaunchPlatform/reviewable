@@ -194,6 +194,8 @@ pub(super) enum Event {
     Predict(usize),
     File(usize),
     FileTab(usize),
+    Mark(crate::ui::marks::Action),
+    JumpHunk(usize, usize),
     Step(NavKey),
     Hunk {
         from: Option<usize>,
@@ -435,6 +437,47 @@ impl State {
     fn current(&self) -> Option<&Pull> {
         self.list.get(self.selected?)
     }
+    pub(super) fn show_marks(&self, files: Option<&super::marks::Files>) {
+        self.viewer.borrow_mut().code.review_marks = self.file.and_then(|i| {
+            let file = self.changes()?.files.get(i)?;
+            if self.browser.target.is_some() {
+                return None;
+            }
+            files?.hunks(&file.path)
+        });
+    }
+
+    pub(super) fn mark_diff(&self, root: &std::path::Path) -> Option<super::marks::Diff<'_>> {
+        let changes = self.changes()?;
+        let key = super::marks::Comparison {
+            root: root.into(),
+            pull: Some(self.number()?),
+            base: changes.revisions.base.clone(),
+            head: changes.revisions.head.clone(),
+        };
+        let loaded = match self.review_document() {
+            Some(Center::Diff { cache, .. })
+                if self.browser.target.is_none()
+                    && self.preview.changes.is_none()
+                    && !self.unavailable() =>
+            {
+                cache.hunk_marks.len()
+            }
+            _ => 0,
+        };
+        let current = self
+            .hunk
+            .and_then(|i| changes.hunks.get(i))
+            .copied()
+            .filter(|&(file, h)| Some(file) == self.file && h < loaded);
+        Some(super::marks::Diff {
+            key,
+            changes: &changes.files,
+            current,
+            loaded,
+        })
+    }
+
     fn changes(&self) -> Option<&Changes> {
         if self.pending_review.is_some() {
             return None;
@@ -471,13 +514,7 @@ impl State {
             let last = key == NavKey::K
                 && self.file != Some(file)
                 && matches!(changes.patches.get(file), Some(Center::None));
-            if self.file != Some(file) {
-                self.select_file(file);
-                self.visit.requested_hunk = last.then_some(usize::MAX);
-            }
-            self.hunk = Some(i);
-            self.viewer.get_mut().reset_navigation();
-            self.viewer.get_mut().reveal = true;
+            self.reveal_hunk(file, i, last.then_some(usize::MAX));
         }
     }
 
@@ -488,6 +525,37 @@ impl State {
         }
         let file = self.changes()?.files.get(self.file?)?;
         Some(file.old_path.as_deref().unwrap_or(&file.path))
+    }
+
+    fn sync_visible_hunk(&mut self, from: Option<usize>, to: usize) {
+        // A key queued before this paint may already have changed files.
+        if self.hunk == from
+            && self
+                .changes()
+                .and_then(|c| c.hunks.get(to))
+                .is_some_and(|&(file, _)| self.file == Some(file))
+        {
+            self.hunk = Some(to);
+        }
+    }
+
+    fn jump_hunk(&mut self, file: usize, local: usize) {
+        if let Some(i) = self
+            .changes()
+            .and_then(|c| c.hunks.binary_search(&(file, local)).ok())
+        {
+            self.reveal_hunk(file, i, Some(local));
+        }
+    }
+
+    fn reveal_hunk(&mut self, file: usize, index: usize, requested: Option<usize>) {
+        if self.file != Some(file) {
+            self.select_file(file);
+            self.visit.requested_hunk = requested;
+        }
+        self.hunk = Some(index);
+        self.viewer.get_mut().reset_navigation();
+        self.viewer.get_mut().reveal = true;
     }
 
     pub(super) fn review_document(&self) -> Option<&Center> {
@@ -1285,6 +1353,8 @@ impl State {
             | Event::DeleteInline(_)
             | Event::ToggleThread(_)
             | Event::File(_)
+            | Event::Mark(_)
+            | Event::JumpHunk(..)
             | Event::Step(_)
             | Event::Predict(_)
             | Event::Hunk { .. }
@@ -1583,18 +1653,9 @@ impl State {
             Event::Anchor => self.anchor = self.anchor.is_none().then_some(self.cursor),
             Event::Predict(i) => self.predict_file(i, ctx),
             Event::File(i) | Event::FileTab(i) => self.select_file(i),
+            Event::JumpHunk(file, local) => self.jump_hunk(file, local),
             Event::Step(key) => self.step(key),
-            Event::Hunk { from, to } => {
-                // A key queued before this paint may already have changed files.
-                if self.hunk == from
-                    && self
-                        .changes()
-                        .and_then(|c| c.hunks.get(to))
-                        .is_some_and(|&(file, _)| self.file == Some(file))
-                {
-                    self.hunk = Some(to);
-                }
-            }
+            Event::Hunk { from, to } => self.sync_visible_hunk(from, to),
             Event::Tab(tab) => self.switch_view(tab, ctx),
             Event::Confirm => self.confirm = Some(MergeRules::Enforce),
             Event::SetMergeRules(rules) => self.set_merge_rules(rules),
@@ -1627,7 +1688,8 @@ impl State {
             Event::Summary(_) | Event::SetVerdict(_) | Event::SetAttribution(_) => {
                 self.edit_review(event);
             }
-            Event::AllowRepoImages
+            Event::Mark(_)
+            | Event::AllowRepoImages
             | Event::OpenStackPull { .. }
             | Event::LeaveReview
             | Event::Connect
@@ -2805,6 +2867,38 @@ mod tests {
         .textures_delta
         .clear();
         assert!(app.context_handle_x.is_some());
+    }
+
+    #[test]
+    fn mark_good_crosses_pr_files_and_skips_the_first_marked_hunk() {
+        use crate::ui::{Cmd, ReviewApp, fixtures, marks::Action};
+        let mut app = ReviewApp::new(None);
+        let _ = app.repaint_ctx.set(egui::Context::default());
+        app.session = Some(fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "local",
+        ));
+        app.pulls = State::sample();
+        app.pulls.generation = 1;
+        app.apply(Cmd::PullRequest(Event::File(1)));
+        app.apply(Cmd::ReviewMark(Action::Toggle(
+            crate::ui::marks::Rating::Good,
+        )));
+        app.apply(Cmd::PullRequest(Event::File(0)));
+        app.apply(Cmd::ReviewMark(Action::Advance(
+            crate::ui::marks::Rating::Good,
+        )));
+        assert_eq!(app.pulls.hunk, Some(1));
+        app.apply(Cmd::ReviewMark(Action::Advance(
+            crate::ui::marks::Rating::Good,
+        )));
+        assert_eq!((app.pulls.file, app.pulls.hunk), (Some(1), Some(3)));
+        app.apply(Cmd::ReviewMark(Action::Advance(
+            crate::ui::marks::Rating::Good,
+        )));
+        assert_eq!((app.pulls.file, app.pulls.hunk), (Some(1), Some(3)));
     }
 
     #[test]

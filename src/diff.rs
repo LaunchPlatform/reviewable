@@ -273,6 +273,8 @@ pub(crate) struct ParsedDiff {
     pub(crate) rows: Vec<SplitRow>,
     pub(crate) binary: bool,
     pub(crate) note: Option<&'static str>,
+    /// A standalone truncation marker, distinct from source text mentioning it.
+    pub(crate) capped: bool,
 }
 
 /// Sentence shown when the center has nothing to draw. `None` when text lines exist.
@@ -412,6 +414,7 @@ pub(crate) fn parse_rows(diff: &str) -> ParsedDiff {
         rows,
         binary,
         note,
+        capped: truncated && diff.lines().any(|line| line == "[diff truncated]"),
     }
 }
 
