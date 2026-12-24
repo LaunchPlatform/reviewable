@@ -273,6 +273,8 @@ pub(crate) struct ParsedDiff {
     pub(crate) rows: Vec<SplitRow>,
     pub(crate) binary: bool,
     pub(crate) note: Option<&'static str>,
+    /// A standalone truncation marker, distinct from source text mentioning it.
+    pub(crate) capped: bool,
 }
 
 /// Sentence shown when the center has nothing to draw. `None` when text lines exist.
@@ -310,17 +312,15 @@ pub(crate) fn parse_unified_cancellable(diff: &str, cancel: &AtomicBool) -> Pars
     parsed
 }
 
-pub(crate) const SHORTENED: &str = "This diff was shortened.";
-
 /// Review range indexing needs only source coordinates, without text comparisons.
 pub(crate) fn parse_rows(diff: &str) -> ParsedDiff {
     let binary = diff.lines().any(git_binary_marker);
-    let truncated = diff.ends_with("\n\n[diff truncated]\n");
+    let truncated = diff.contains("[diff truncated]");
     let mut note = None;
     if binary {
         note = Some("Binary file. No text diff.");
     } else if truncated {
-        note = Some(SHORTENED);
+        note = Some("This diff was shortened.");
     }
 
     let mut lines = Vec::new();
@@ -414,6 +414,7 @@ pub(crate) fn parse_rows(diff: &str) -> ParsedDiff {
         rows,
         binary,
         note,
+        capped: truncated && diff.lines().any(|line| line == "[diff truncated]"),
     }
 }
 

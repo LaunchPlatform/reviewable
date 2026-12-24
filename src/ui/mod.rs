@@ -1105,7 +1105,7 @@ impl DiffCache {
         let mut hunk_marks = crate::diff::hunk_marks(&parsed.lines);
         // At the byte cap a final change may continue off-screen. A section
         // with only context can also synthesize a target for an unseen edit.
-        if parsed.note == Some(crate::diff::SHORTENED)
+        if parsed.capped
             && let Some(last) = hunk_marks.last()
             && ((last.added.is_none() && last.removed.is_none())
                 || parsed.lines.last().is_some_and(|line| {
