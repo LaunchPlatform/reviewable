@@ -5517,7 +5517,7 @@ dependencies = [
 
 [[package]]
 name = "reviewable"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cap-std",
  "color",
@@ -5557,7 +5557,7 @@ dependencies = [
 
 [[package]]
 name = "reviewable-ai"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aws-config",
  "aws-runtime",
@@ -5578,7 +5578,7 @@ dependencies = [
 
 [[package]]
 name = "reviewable-model"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "directories",
  "rkyv",
