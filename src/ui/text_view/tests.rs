@@ -3524,7 +3524,7 @@ fn split_focus_skips_pinned_code_and_review_blocks() {
         }],
         height: 400.,
         review_anchors: vec![],
-        slots: vec![],
+        slots: std::collections::BTreeMap::new(),
     };
     for (side, reveal) in [(0, 1.), (1, 1.), (1, 0.04)] {
         let output = egui::Context::default().run_ui(

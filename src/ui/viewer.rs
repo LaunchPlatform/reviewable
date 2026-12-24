@@ -4,10 +4,8 @@
 //! window on top of that list. It is a block in the same flow, under the end
 //! line of the range, and the following lines continue after it.
 //!
-//! Each code row has slots for that block, for a later gutter bookmark, and
-//! for a later fold. This module does not collapse rows and it does not draw
-//! bookmarks. It records the empty slots so those can attach to a line without
-//! a second layout.
+//! Only annotated rows need slots. Walk them in source order alongside the
+//! code so reflow does not allocate empty vectors for every source line.
 
 #[cfg(test)]
 use crate::diff::DiffLine;
@@ -93,6 +91,7 @@ struct BlockSpec {
     height: f32,
 }
 
+#[derive(Default)]
 pub(super) struct LineSlots {
     below: Vec<BlockSpec>,
     /// Reserved for a gutter bookmark on this line.
@@ -120,7 +119,7 @@ pub(super) struct ViewerLayout {
         not(test),
         expect(dead_code, reason = "read by tests and by a later bookmark or fold")
     )]
-    pub(super) slots: Vec<LineSlots>,
+    pub(super) slots: std::collections::BTreeMap<usize, LineSlots>,
 }
 
 impl ViewerLayout {
@@ -254,18 +253,13 @@ pub(super) fn layout_rows(
     mut row_height: impl FnMut(usize) -> f32,
     block_height: impl Fn(&LineAttachment) -> f32,
 ) -> ViewerLayout {
-    let mut slots = Vec::new();
-    slots.resize_with(mapped.rows.len(), || LineSlots {
-        below: Vec::new(),
-        gutter: Vec::new(),
-        fold: None,
-    });
+    let mut slots = std::collections::BTreeMap::<usize, LineSlots>::new();
     let mut leading = Vec::new();
     for comment in attachments {
         let blocks = if comment.end_line == 0 {
             &mut leading
         } else if let Some(row) = find_row(mapped, comment) {
-            &mut slots[row].below
+            &mut slots.entry(row).or_default().below
         } else {
             continue;
         };
@@ -276,27 +270,31 @@ pub(super) fn layout_rows(
             height: block_height(comment),
         });
     }
-    let mut strips = Vec::new();
-    let mut review_anchors = Vec::new();
+    let mut strips = Vec::with_capacity(mapped.rows.len() + attachments.len());
+    let mut review_anchors = Vec::with_capacity(attachments.len());
     let mut y = 0.0;
-    let groups = std::iter::once(None).chain(slots.iter_mut().map(Some));
-    for (rows_before, slot) in groups.enumerate() {
-        let blocks = if let Some(slot) = slot {
+    let mut annotated = slots.iter_mut().peekable();
+    for rows_before in 0..=mapped.rows.len() {
+        let blocks = if rows_before == 0 {
+            &mut leading
+        } else {
             let row = rows_before - 1;
             let height = row_height(row);
+            let slot = annotated
+                .next_if(|(index, _)| **index == row)
+                .map(|(_, slot)| slot);
             strips.push(PlacedStrip {
                 strip: Strip::Code {
                     row,
-                    folded: slot.fold.is_some(),
-                    bookmarks: slot.gutter.len(),
+                    folded: slot.as_ref().is_some_and(|slot| slot.fold.is_some()),
+                    bookmarks: slot.as_ref().map_or(0, |slot| slot.gutter.len()),
                 },
                 y,
                 height,
             });
             y += height;
+            let Some(slot) = slot else { continue };
             &mut slot.below
-        } else {
-            &mut leading
         };
         blocks.sort_by_key(|block| block.order);
         for block in blocks {
@@ -445,6 +443,20 @@ mod tests {
     }
 
     #[test]
+    fn resize_allocates_attachment_slots_only_for_annotated_rows() {
+        let mapped = map_file(10_000);
+        let notes = [note(7, 0, 9010, 0, crate::shell::LineOrigin::Review)];
+        let layout = super::layout_rows(
+            &mapped,
+            &notes,
+            |row| if row < 9000 { 36. } else { 18. },
+            |_| 64.,
+        );
+        assert_eq!(layout.strip_for_key(7).expect("note").y, 324_180.);
+        assert_eq!(layout.slots.len(), 1, "empty rows must not allocate slots");
+    }
+
+    #[test]
     fn a_range_note_is_a_block_after_that_range() {
         let mapped = map_file(110);
         let notes = [note(7, 0, 101, 0, crate::shell::LineOrigin::Review)];
@@ -471,17 +483,17 @@ mod tests {
         // A floating window would leave the two code rows one row apart.
         assert_eq!(layout.strips[at + 2].y - layout.strips[at].y, 18.0 + 64.0);
         assert!(layout.strips[at + 1].y + layout.strips[at + 1].height <= layout.height);
-        assert!(layout.slots[97].below.is_empty());
+        assert!(!layout.slots.contains_key(&97));
         assert_eq!(
-            layout.slots[100]
+            layout.slots[&100]
                 .below
                 .iter()
                 .map(|block| block.key)
                 .collect::<Vec<_>>(),
             vec![7]
         );
-        assert_eq!(layout.slots[100].gutter, Vec::<u64>::new());
-        assert!(layout.slots[100].fold.is_none());
+        assert_eq!(layout.slots[&100].gutter, Vec::<u64>::new());
+        assert!(layout.slots[&100].fold.is_none());
     }
 
     #[test]
@@ -706,7 +718,7 @@ mod tests {
                 code(2, 160.0, 18.0),
             ],
             height: 178.0,
-            slots: Vec::new(),
+            slots: std::collections::BTreeMap::new(),
         };
         let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240.0, 178.0));
         let count = crate::ui::text_view::visible_line_count(Some(viewport), Some((&layout, 0.0)))

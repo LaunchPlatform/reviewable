@@ -335,6 +335,11 @@ pub(super) fn visual_rows(text: &str, columns: u32) -> u32 {
     if columns == 0 || text.is_empty() {
         return 1;
     }
+    // Ordinary source uses one cell per byte. Tabs and wide characters
+    // can straddle a break, so keep the exact packing walk for those.
+    if text.is_ascii() && !text.as_bytes().contains(&b'\t') {
+        return u32::try_from(text.len().div_ceil(crate::idx(columns))).unwrap_or(u32::MAX);
+    }
     let mut col = 0u32;
     let mut rows = 1u32;
     for ch in text.chars() {
