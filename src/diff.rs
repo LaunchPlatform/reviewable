@@ -1059,6 +1059,23 @@ pub(crate) struct UnifiedModel {
     pub(crate) max_deleted_run: usize,
 }
 
+impl UnifiedModel {
+    /// A trailing deletion has a gutter target but contributes no source text.
+    pub(crate) fn source_rows(&self) -> &[UnifiedRow] {
+        match self.rows.as_slice() {
+            [source @ .., last]
+                if last.kind == LineKind::Context
+                    && last.new_no.is_none()
+                    && last.old_no.is_none()
+                    && !last.marks.is_empty() =>
+            {
+                source
+            }
+            rows => rows,
+        }
+    }
+}
+
 /// Where a pointer press landed relative to the open deletion frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DeletionClick {

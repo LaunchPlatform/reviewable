@@ -1104,17 +1104,22 @@ impl DiffCache {
         let unified = crate::diff::unified_model(&parsed.lines);
         let mapped_unified = viewer::map_unified_model(&unified);
         let mapped_split = viewer::map_split(&parsed.rows);
+        let mut unified_to_split: Vec<_> = parsed
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| row.right_kind.map(|_| i))
+            .collect();
+        if unified.source_rows().len() < unified.rows.len() {
+            // The unnumbered gutter row represents the first trailing removal in split view.
+            unified_to_split.push(unified_to_split.last().map_or(0, |row| row + 1));
+        }
         Self {
             hunk_marks,
             unified,
             mapped_unified,
             mapped_split,
-            unified_to_split: parsed
-                .rows
-                .iter()
-                .enumerate()
-                .filter_map(|(i, row)| row.right_kind.map(|_| i))
-                .collect(),
+            unified_to_split,
         }
     }
 }
