@@ -1040,6 +1040,41 @@ mod tests {
     }
 
     #[test]
+    fn agent_mermaid_warning_keeps_source_and_skips_valid_diagrams_and_code() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let edge = "a[Read] --> b[Check]";
+        for (language, source, expected, warns) in [
+            ("mermaid", edge, edge, true),
+            (
+                "Mermaid",
+                "flowchart LR\nA -->",
+                "flowchart LR\nA -->",
+                true,
+            ),
+            ("text", edge, edge, false),
+            ("", edge, edge, false),
+            (
+                "mermaid",
+                "flowchart TD\na[Read] --> b[Check]",
+                "Read",
+                false,
+            ),
+        ] {
+            let fence = format!("```{language}\n{source}\n```");
+            let doc = Document::agent_reply(&fence, &AtomicBool::new(false), |_| None);
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| doc.show_body(ui));
+            let visible = position(&output, expected).is_some();
+            let warned = output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text().contains("Could not render Mermaid"))
+            });
+            output.drop_without_applying_deltas();
+            assert!(visible, "{fence}");
+            assert_eq!(warned, warns, "{fence}");
+        }
+    }
+
+    #[test]
     fn unsupported_mermaid_and_non_mermaid_fences_preserve_the_code() {
         for (language, source) in [
             ("text", "flowchart LR\nA --> B"),
