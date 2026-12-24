@@ -212,7 +212,6 @@ enum Side {
     New,
 }
 
-const MARKDOWN: &str = "# Review checklist\n\nCheck the **release build** before merging.";
 impl StoryState for Fixture {
     fn logic(&mut self, ctx: &egui::Context) {
         if self.markdown == Some(true) {
@@ -362,7 +361,7 @@ impl Fixture {
         if self.markdown == Some(true) {
             self.preview.show(ui, self.preview.layout(self.mode), None);
         } else if self.markdown.is_some() {
-            ui.monospace(MARKDOWN);
+            ui.monospace(crate::ui::pulls::file_preview::Preview::SAMPLE_AFTER);
         } else if self.mode == DiffMode::Split {
             ui.columns(2, |cols| {
                 code(&mut cols[0], Side::Old);
