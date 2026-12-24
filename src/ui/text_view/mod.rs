@@ -1206,7 +1206,7 @@ pub(super) fn show_diff(
         },
     );
     remember_scroll(env.code, viewport, offset);
-    env.code.mark_toolbar = gutter_actions(ui, rail, &anchors, &salt, cmds);
+    env.code.mark_toolbar = super::app::events::gutter_actions(ui, rail, &anchors, &salt, cmds);
     paint_hunk_frame(ui, &layout, viewport, origin, diff_layout, env);
     env.code.sticky_rects = pinned_diff_rect(
         ui,
@@ -1288,94 +1288,9 @@ fn paint_review_row(
         painter.vline(x, bar_start..=bar_end, egui::Stroke::new(3., color));
     }
     if first {
-        painter.circle_filled(center, 7.5, color);
-        let ink = if painter.ctx().global_style().visuals.dark_mode {
-            egui::Color32::BLACK
-        } else {
-            egui::Color32::WHITE
-        };
-        painter.text(
-            center,
-            egui::Align2::CENTER_CENTER,
-            rating.symbol(),
-            egui::FontId::proportional(14.),
-            ink,
-        );
+        rating.paint_marker(painter, center);
     }
     anchor
-}
-
-fn gutter_actions(
-    ui: &mut egui::Ui,
-    rail: egui::Rect,
-    anchors: &[(usize, egui::Pos2)],
-    salt: &str,
-    cmds: &mut Vec<Cmd>,
-) -> Option<egui::Rect> {
-    use super::marks::{Action, Rating};
-    let id = ui.make_persistent_id((salt, "mark-tools"));
-    let old = ui.data(|d| d.get_temp::<usize>(id));
-    let pointer = ui.ctx().pointer_hover_pos()?;
-    let selected = anchors
-        .iter()
-        .find(|&&(i, p)| {
-            let hit = egui::Rect::from_center_size(p, egui::vec2(rail.width(), 18.));
-            rail.contains(p)
-                && (hit.contains(pointer)
-                    || (old == Some(i)
-                        && hit
-                            .expand2(egui::vec2(0., 4.))
-                            .union(egui::Rect::from_center_size(
-                                p + egui::vec2(29., 0.),
-                                egui::vec2(78., 26.),
-                            ))
-                            .contains(pointer)))
-        })
-        .map(|a| a.0);
-    if let Some(i) = selected {
-        ui.data_mut(|d| d.insert_temp(id, i));
-    }
-    let opacity = ui.ctx().animate_bool(id.with("open"), selected.is_some());
-    if opacity <= 0. {
-        ui.data_mut(|d| d.remove::<usize>(id));
-        return None;
-    }
-    let &(index, pos) = anchors.iter().find(|a| Some(a.0) == selected.or(old))?;
-    let area = egui::Area::new(id)
-        .order(egui::Order::Foreground)
-        .movable(false)
-        .fixed_pos(egui::pos2(rail.left(), (pos.y - 12.).max(rail.top())))
-        .show(ui.ctx(), |ui| {
-            ui.multiply_opacity(opacity);
-            if selected.is_none() {
-                ui.disable();
-            }
-            egui::Frame::NONE
-                .fill(ui.visuals().panel_fill)
-                .corner_radius(4)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 1.;
-                        for r in Rating::MARKS {
-                            if ui
-                                .add_sized(
-                                    [24., 24.],
-                                    egui::Button::new(
-                                        egui::RichText::new(r.symbol())
-                                            .color(r.color(ui.ctx().theme()))
-                                            .size(16.),
-                                    ),
-                                )
-                                .on_hover_text(r.label())
-                                .clicked()
-                            {
-                                cmds.push(Cmd::ReviewMark(Action::Hunk(index, r)));
-                            }
-                        }
-                    });
-                });
-        });
-    selected.map(|_| area.response.rect)
 }
 
 fn paint_hunk_frame(

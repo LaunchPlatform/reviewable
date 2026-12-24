@@ -401,40 +401,6 @@ pub(in crate::ui) fn center_metrics(
     }
 }
 
-fn take_mark(input: &mut egui::InputState) -> Option<marks::Action> {
-    use egui::{Key, Modifiers};
-    use marks::{Action, Rating};
-    // Some backends deliver Shift and the letter in the same frame.
-    // Skip only Shift so a preceding composer shortcut still wins.
-    let (key, m, repeat) = input.events.iter().find_map(|e| match e {
-        egui::Event::Key {
-            key: Key::ShiftLeft | Key::ShiftRight,
-            ..
-        } => None,
-        egui::Event::Key {
-            key,
-            pressed: true,
-            repeat,
-            modifiers,
-            ..
-        } => Some((*key, *modifiers, *repeat)),
-        _ => None,
-    })?;
-    if repeat {
-        return None;
-    }
-    let action = match (key, m) {
-        (Key::Space, Modifiers::NONE) => Action::Advance(Rating::Good),
-        (Key::Q, Modifiers::NONE) => Action::Advance(Rating::Question),
-        (Key::X, Modifiers::NONE) => Action::Advance(Rating::Bad),
-        (Key::Backspace, Modifiers::NONE) => Action::Toggle(Rating::Clear),
-        (Key::Q, Modifiers::SHIFT) => Action::Jump(Rating::Question),
-        (Key::X, Modifiers::SHIFT) => Action::Jump(Rating::Bad),
-        _ => return None,
-    };
-    input.consume_key(m, key).then_some(action)
-}
-
 /// Consumes `Alt+Z` or `Ctrl/Cmd+Shift+Z` to toggle Zen navigation mode.
 fn take_zen_toggle_shortcut(ctx: &egui::Context) -> bool {
     ctx.input_mut(|input| {
@@ -1183,7 +1149,7 @@ impl crate::ui::ReviewApp {
         }
 
         if self.can_mark_hunk()
-            && let Some(action) = ctx.input_mut(take_mark)
+            && let Some(action) = ctx.input_mut(marks::take_shortcut)
         {
             cmds.push(Cmd::ReviewMark(action));
             return;

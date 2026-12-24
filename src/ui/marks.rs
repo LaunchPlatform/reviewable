@@ -50,6 +50,22 @@ impl Rating {
             _ => C::from_rgb(0, 116, 97),
         }
     }
+    pub(super) fn paint_marker(self, painter: &egui::Painter, center: egui::Pos2) {
+        let color = self.color(painter.ctx().theme());
+        painter.circle_filled(center, 7.5, color);
+        let ink = if painter.ctx().global_style().visuals.dark_mode {
+            egui::Color32::BLACK
+        } else {
+            egui::Color32::WHITE
+        };
+        painter.text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            self.symbol(),
+            egui::FontId::proportional(14.),
+            ink,
+        );
+    }
     pub(super) fn toggle(self, requested: Self) -> Self {
         if self == requested {
             Self::Clear
@@ -97,6 +113,111 @@ pub(super) fn buttons(ui: &mut egui::Ui, current: Option<Rating>) -> Option<Rati
         }
     });
     result
+}
+
+pub(super) fn take_shortcut(input: &mut egui::InputState) -> Option<Action> {
+    use egui::{Key, Modifiers};
+    // Some backends deliver Shift and the letter in the same frame.
+    // Skip only Shift so a preceding composer shortcut still wins.
+    let (key, m, repeat) = input.events.iter().find_map(|e| match e {
+        egui::Event::Key {
+            key: Key::ShiftLeft | Key::ShiftRight,
+            ..
+        } => None,
+        egui::Event::Key {
+            key,
+            pressed: true,
+            repeat,
+            modifiers,
+            ..
+        } => Some((*key, *modifiers, *repeat)),
+        _ => None,
+    })?;
+    if repeat {
+        return None;
+    }
+    let action = match (key, m) {
+        (Key::Space, Modifiers::NONE) => Action::Advance(Rating::Good),
+        (Key::Q, Modifiers::NONE) => Action::Advance(Rating::Question),
+        (Key::X, Modifiers::NONE) => Action::Advance(Rating::Bad),
+        (Key::Backspace, Modifiers::NONE) => Action::Toggle(Rating::Clear),
+        (Key::Q, Modifiers::SHIFT) => Action::Jump(Rating::Question),
+        (Key::X, Modifiers::SHIFT) => Action::Jump(Rating::Bad),
+        _ => return None,
+    };
+    input.consume_key(m, key).then_some(action)
+}
+
+pub(super) fn gutter_actions(
+    ui: &mut egui::Ui,
+    rail: egui::Rect,
+    anchors: &[(usize, egui::Pos2)],
+    salt: &str,
+    mut emit: impl FnMut(Action),
+) -> Option<egui::Rect> {
+    let id = ui.make_persistent_id((salt, "mark-tools"));
+    let old = ui.data(|d| d.get_temp::<usize>(id));
+    let pointer = ui.ctx().pointer_hover_pos()?;
+    let selected = anchors
+        .iter()
+        .find(|&&(i, p)| {
+            let hit = egui::Rect::from_center_size(p, egui::vec2(rail.width(), 18.));
+            rail.contains(p)
+                && (hit.contains(pointer)
+                    || (old == Some(i)
+                        && hit
+                            .expand2(egui::vec2(0., 4.))
+                            .union(egui::Rect::from_center_size(
+                                p + egui::vec2(29., 0.),
+                                egui::vec2(78., 26.),
+                            ))
+                            .contains(pointer)))
+        })
+        .map(|a| a.0);
+    if let Some(i) = selected {
+        ui.data_mut(|d| d.insert_temp(id, i));
+    }
+    let opacity = ui.ctx().animate_bool(id.with("open"), selected.is_some());
+    if opacity <= 0. {
+        ui.data_mut(|d| d.remove::<usize>(id));
+        return None;
+    }
+    let &(index, pos) = anchors.iter().find(|a| Some(a.0) == selected.or(old))?;
+    let area = egui::Area::new(id)
+        .order(egui::Order::Foreground)
+        .movable(false)
+        .fixed_pos(egui::pos2(rail.left(), (pos.y - 12.).max(rail.top())))
+        .show(ui.ctx(), |ui| {
+            ui.multiply_opacity(opacity);
+            if selected.is_none() {
+                ui.disable();
+            }
+            egui::Frame::NONE
+                .fill(ui.visuals().panel_fill)
+                .corner_radius(4)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 1.;
+                        for r in Rating::MARKS {
+                            if ui
+                                .add_sized(
+                                    [24., 24.],
+                                    egui::Button::new(
+                                        egui::RichText::new(r.symbol())
+                                            .color(r.color(ui.ctx().theme()))
+                                            .size(16.),
+                                    ),
+                                )
+                                .on_hover_text(r.label())
+                                .clicked()
+                            {
+                                emit(Action::Hunk(index, r));
+                            }
+                        }
+                    });
+                });
+        });
+    selected.map(|_| area.response.rect)
 }
 
 type Entries = std::collections::BTreeMap<usize, Rating>;

@@ -54,6 +54,18 @@ use crate::ui::sidebar::SidebarRepo;
 use crate::ui::tab_bar::TabBarEvent;
 use crate::ui::tab_bar::TabBarLabels;
 
+pub(in crate::ui) fn gutter_actions(
+    ui: &mut egui::Ui,
+    rail: egui::Rect,
+    anchors: &[(usize, egui::Pos2)],
+    salt: &str,
+    cmds: &mut Vec<Cmd>,
+) -> Option<egui::Rect> {
+    crate::ui::marks::gutter_actions(ui, rail, anchors, salt, |action| {
+        cmds.push(Cmd::ReviewMark(action));
+    })
+}
+
 /// Draws the code mini-map rail and queues the jump, scroll, scrub, or cancel command.
 pub(in crate::ui) fn minimap(
     ui: &mut egui::Ui,
