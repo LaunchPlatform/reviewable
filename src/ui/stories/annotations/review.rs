@@ -3,7 +3,7 @@ mod avatar;
 use crate::ui::review::thread::{self, Part};
 
 use super::{
-    REVIEW, Readiness, Side, Source, Target, View, accent, card, composer, green, icon_label, kit,
+    REVIEW, Readiness, Side, Source, Target, View, accent, composer, green, icon_label, kit,
     primary,
 };
 use avatar::Portrait;
@@ -399,46 +399,48 @@ impl Review {
         if count == 0 || !self.preview {
             return;
         }
-        card(ui).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.strong("Pending review");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if primary(
-                        ui,
-                        "paper-plane-tilt",
-                        &format!("Submit review ({count})"),
-                        Readiness::Ready,
-                    ) {
-                        self.submit();
-                    }
-                });
-            });
-            let mut row = 0;
-            self.posts.retain(|post| {
-                if post.status != Status::Pending {
-                    return true;
-                }
-                ui.separator();
-                row += 1;
-                ui.push_id(("pending", row), |ui| {
-                    let mut keep = true;
-                    let actions = thread::HoverActions::for_card(ui);
-                    ui.horizontal(|ui| {
-                        Author::current(Source::GitHub).identity(ui);
-                        view.line_label(ui, post.target, post.target.line);
-                        ui.label(if post.kind == Kind::Reply {
-                            "Reply"
-                        } else {
-                            "Comment"
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            keep = !actions.discard(ui, "Discard pending comment");
-                        });
+        ui.scope_builder(super::at_code_start(ui), |ui| {
+            thread::annotation(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong("Pending review");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if primary(
+                            ui,
+                            "paper-plane-tilt",
+                            &format!("Submit review ({count})"),
+                            Readiness::Ready,
+                        ) {
+                            self.submit();
+                        }
                     });
-                    ui.label(&post.body);
-                    keep
-                })
-                .inner
+                });
+                let mut row = 0;
+                self.posts.retain(|post| {
+                    if post.status != Status::Pending {
+                        return true;
+                    }
+                    ui.separator();
+                    row += 1;
+                    ui.push_id(("pending", row), |ui| {
+                        let mut keep = true;
+                        let actions = thread::HoverActions::for_card(ui);
+                        ui.horizontal(|ui| {
+                            Author::current(Source::GitHub).identity(ui);
+                            view.line_label(ui, post.target, post.target.line);
+                            ui.label(if post.kind == Kind::Reply {
+                                "Reply"
+                            } else {
+                                "Comment"
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                keep = !actions.discard(ui, "Discard pending comment");
+                            });
+                        });
+                        ui.label(&post.body);
+                        keep
+                    })
+                    .inner
+                });
             });
         });
     }
@@ -465,7 +467,7 @@ impl Review {
     }
 
     pub(super) fn show_line(&mut self, ui: &mut Ui, target: Target, view: &mut View) {
-        ui.push_id(target, |ui| {
+        ui.scope_builder(super::at_code_start(ui).id_salt(target), |ui| {
             for thread in self.threads.iter_mut().filter(|t| t.target == target) {
                 ui.push_id("upstream", |ui| thread.show(ui, &mut self.posts, view));
             }

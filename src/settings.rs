@@ -123,7 +123,7 @@ pub(crate) enum ReviewAttribution {
     Omit,
 }
 
-/// How much of the code pane an inline AI conversation uses.
+/// How much of the code pane an inline annotation uses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AnnotationWidth {
@@ -163,8 +163,8 @@ pub(crate) struct UserSettings {
     pub(crate) code_size: f32,
     #[serde(default = "default_deletion_lines")]
     pub(crate) deletion_lines: u16,
-    #[serde(default)]
-    pub(crate) ai_annotation_width: AnnotationWidth,
+    #[serde(default, alias = "ai_annotation_width")]
+    pub(crate) annotation_width: AnnotationWidth,
     #[serde(default = "default_hover_delay_ms")]
     pub(crate) hover_delay_ms: u16,
     #[serde(default = "default_interface_font")]
@@ -259,7 +259,7 @@ impl Default for UserSettings {
             interface_size: DEFAULT_INTERFACE_SIZE,
             code_size: DEFAULT_CODE_SIZE,
             deletion_lines: default_deletion_lines(),
-            ai_annotation_width: AnnotationWidth::default(),
+            annotation_width: AnnotationWidth::default(),
             hover_delay_ms: default_hover_delay_ms(),
             interface_font: default_interface_font(),
             code_font: default_code_font(),
@@ -851,7 +851,7 @@ mod tests {
             theme: ThemeChoice::System,
             code_size: 16.5,
             deletion_lines: 7,
-            ai_annotation_width: super::AnnotationWidth::Full,
+            annotation_width: super::AnnotationWidth::Full,
             hover_delay_ms: 725,
             code_font: "jetbrains-mono".to_owned(),
             zen_hud: ZenHud::Hidden,

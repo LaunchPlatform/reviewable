@@ -110,21 +110,6 @@ struct BodyMotion {
 pub(in crate::ui) struct Collapsed(pub bool);
 
 impl Collapsed {
-    /// Keep the frame and header actions at the code edges while centering the conversation.
-    pub(in crate::ui) fn show_agent_body(self, ui: &mut Ui, body: impl FnOnce(&mut Ui)) -> bool {
-        self.show_body(ui, |ui| {
-            let mut column = ui.available_rect_before_wrap();
-            if crate::ui::appearance::code_metrics(ui.ctx()).ai_annotation_width
-                == crate::settings::AnnotationWidth::Reading
-            {
-                let width = egui::TextStyle::Body.resolve(ui.style()).size * kit::READING_WIDTH_EM;
-                let gutter = ((column.width() - width) * 0.5).max(0.);
-                column = column.shrink2(egui::vec2(gutter, 0.));
-            }
-            ui.scope_builder(egui::UiBuilder::new().max_rect(column), body);
-        })
-    }
-
     /// Clip the whole discussion, including the gap under the header. Report
     /// intermediate measurements to the document without starting a second resize.
     pub(in crate::ui) fn show_body(self, ui: &mut Ui, body: impl FnOnce(&mut Ui)) -> bool {
@@ -284,20 +269,16 @@ pub(in crate::ui) struct Controls {
 pub(in crate::ui) enum Annotation {
     Review,
     Agent,
-    #[cfg(feature = "storybook")]
     AgentOnDeletedLine,
 }
 
 impl Annotation {
-    pub(in crate::ui) fn frame(self, ui: &Ui) -> Frame {
-        let base = card(ui);
-        let color = match self {
-            Self::Review => return base,
+    fn color(self, ui: &Ui) -> Color32 {
+        match self {
+            Self::Review => accent(ui),
             Self::Agent => green(ui),
-            #[cfg(feature = "storybook")]
             Self::AgentOnDeletedLine => red(ui),
-        };
-        base.stroke(Stroke::new(1., color.gamma_multiply(0.5)))
+        }
     }
 
     pub(in crate::ui) fn show<R>(
@@ -305,13 +286,26 @@ impl Annotation {
         ui: &mut Ui,
         content: impl FnOnce(&mut Ui) -> R,
     ) -> egui::InnerResponse<R> {
-        self.frame(ui)
+        let color = self.color(ui);
+        let block = Frame::new()
+            .inner_margin(10)
+            .fill(ui.visuals().faint_bg_color)
             .outer_margin(egui::Margin::symmetric(0, 2))
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
+                let width = match crate::ui::appearance::code_metrics(ui.ctx()).annotation_width {
+                    crate::settings::AnnotationWidth::Reading => ui.available_width().min(780.),
+                    crate::settings::AnnotationWidth::Full => ui.available_width(),
+                };
+                ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 8.;
                 content(ui)
-            })
+            });
+        let edge = block.response.rect.shrink2(egui::vec2(0., 2.));
+        ui.painter().line_segment(
+            [edge.left_top(), edge.left_bottom()],
+            Stroke::new(2., color),
+        );
+        block
     }
 }
 

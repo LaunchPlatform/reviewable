@@ -161,7 +161,11 @@ pub(super) fn paint_block_strip(
 ) {
     let width = ui.available_width().max(1.0);
     let (_, rect) = ui.allocate_space(egui::vec2(width, placed.height));
-    let visual = block_rect(rect, ui.clip_rect());
+    let visual = block_rect(
+        rect,
+        ui.clip_rect(),
+        env.metrics.gutter_w + env.gutter_extra,
+    );
     let opacity = ui.opacity();
     ui.multiply_opacity(motion::opacity(ui.ctx(), env.code, key));
     let focusing_reply = key != crate::ui::viewer::DRAFT_KEY && *env.review.draft_focus;
@@ -202,12 +206,16 @@ pub(super) fn paint_block_strip(
     }
 }
 
-fn block_rect(row: egui::Rect, viewport: egui::Rect) -> egui::Rect {
-    // Only the code scrolls sideways. Discussions span the visible editor.
-    inset_block(egui::Rect::from_x_y_ranges(
+fn block_rect(row: egui::Rect, viewport: egui::Rect, gutter: f32) -> egui::Rect {
+    // Pin discussions to the first code column even when long lines scroll sideways.
+    let mut rect = inset_block(egui::Rect::from_x_y_ranges(
         viewport.x_range(),
         row.y_range(),
-    ))
+    ));
+    // A large deletion gutter can consume a narrow pane. Keep the editor usable.
+    let latest_start = (rect.right() - 200.).max(rect.left());
+    rect.min.x = (viewport.left() + gutter).min(latest_start);
+    rect
 }
 
 fn inset_block(rect: egui::Rect) -> egui::Rect {
@@ -672,14 +680,22 @@ pub(super) fn review_line_band(row: egui::Rect, text_x: f32) -> egui::Rect {
 }
 
 #[test]
-fn long_lines_keep_review_blocks_at_full_viewport_width_while_scrolling() {
+fn long_lines_keep_review_blocks_at_the_code_column_while_scrolling() {
     use egui::Rect;
     let viewport = Rect::from_x_y_ranges(56.0..=1870.0, 0.0..=600.0);
     for offset in [0.0, 1030.0, 4186.0] {
         let row = Rect::from_x_y_ranges((56.0 - offset)..=(6056.0 - offset), -60.0..=120.0);
         assert_eq!(
-            block_rect(row, viewport),
-            Rect::from_x_y_ranges(58.0..=1868.0, -58.0..=118.0)
+            block_rect(row, viewport, 64.),
+            Rect::from_x_y_ranges(120.0..=1868.0, -58.0..=118.0)
         );
     }
+}
+
+#[test]
+fn oversized_deletion_gutter_keeps_the_annotation_editor_visible() {
+    let viewport = egui::Rect::from_x_y_ranges(100.0..=460.0, 0.0..=600.0);
+    let block = block_rect(viewport, viewport, 400.);
+    assert!(viewport.contains_rect(block));
+    assert!(block.width() >= 200.);
 }

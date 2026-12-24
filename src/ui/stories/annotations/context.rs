@@ -375,7 +375,9 @@ impl Preview {
                         }
                         if !self.inline.dismissed {
                             ui.add_space(4.);
-                            self.animated_annotation(ui);
+                            ui.scope_builder(super::at_code_start(ui), |ui| {
+                                self.animated_annotation(ui);
+                            });
                             ui.add_space(8.);
                         }
                     }
@@ -421,7 +423,7 @@ impl Preview {
                 self.layout = Pane::Docked;
                 self.reveal_chat = true;
             }
-            Collapsed(self.inline.collapsed).show_agent_body(ui, |ui| {
+            Collapsed(self.inline.collapsed).show_body(ui, |ui| {
                 ui.separator();
                 crate::ui::context::widgets::thinking(ui, THINKING);
                 ui.label(EXPLANATION);

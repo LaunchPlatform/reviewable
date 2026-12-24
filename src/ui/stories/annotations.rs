@@ -471,7 +471,9 @@ impl StoryState for Example {
                     }
                     for &target in targets {
                         if target.line == line {
-                            ui.push_id(target, |ui| self.annotation(ui, target, start));
+                            ui.scope_builder(at_code_start(ui).id_salt(target), |ui| {
+                                self.annotation(ui, target, start);
+                            });
                         }
                     }
                 }
@@ -568,6 +570,14 @@ pub(super) const SOURCE: [(u8, &str); 8] = [
     (48, "}"),
 ];
 
+const CODE_START: f32 = 28.;
+
+fn at_code_start(ui: &Ui) -> egui::UiBuilder {
+    let mut rect = ui.available_rect_before_wrap();
+    rect.min.x += CODE_START;
+    egui::UiBuilder::new().max_rect(rect)
+}
+
 pub(super) fn code_line(
     ui: &mut Ui,
     number: u8,
@@ -581,7 +591,7 @@ pub(super) fn code_line(
         Color32::from_rgb(123, 56, 155)
     };
     let mut line = egui::text::LayoutJob::default();
-    line.wrap.max_width = ui.available_width() - 30.;
+    line.wrap.max_width = ui.available_width() - CODE_START - 2.;
     for word in code.split_inclusive(' ') {
         let color = match word.trim() {
             "return" | "fn" | "let" | "if" => keyword,
@@ -611,7 +621,7 @@ pub(super) fn code_line(
         FontId::monospace(12.0),
         highlight.unwrap_or(ui.visuals().text_color()),
     );
-    painter.galley(row.left_top() + vec2(28., 2.), galley, ink);
+    painter.galley(row.left_top() + vec2(CODE_START, 2.), galley, ink);
     row
 }
 
@@ -646,7 +656,7 @@ impl Example {
             reply = conversation.header(ui, &mut self.view, target, start, |ui| {
                 ui.label(MODELS[0]).on_hover_text("Explanation model");
             });
-            Collapsed(conversation.collapsed).show_agent_body(ui, |ui| {
+            Collapsed(conversation.collapsed).show_body(ui, |ui| {
                 match target.side {
                     Side::Deleted => {
                         ui.label("The old lookup removed the tree, so this return moves it straight to the caller. There’s no tree left in the cache.");
@@ -845,6 +855,42 @@ mod tests {
     }
 
     #[test]
+    fn review_and_agent_accents_align_with_unindented_code() {
+        use super::StoryState;
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut story = Example::new(Format::Combined);
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(1400.);
+            story.ui(ui);
+        });
+        let code = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("fn load") => Some(t.pos.x),
+                _ => None,
+            })
+            .expect("first code column");
+        let accents: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::LineSegment { points, stroke }
+                    if (stroke.width - 2.).abs() < 0.1
+                        && (points[0].x - points[1].x).abs() < 0.1
+                        && points[0].distance(points[1]) > 40. =>
+                {
+                    Some(points[0].x)
+                }
+                _ => None,
+            })
+            .collect();
+        out.drop_without_applying_deltas();
+        assert_eq!(accents, [code, code]);
+    }
+
+    #[test]
     fn pinned_agent_note_uses_the_reading_column() {
         use super::StoryState;
         let ctx = egui::Context::default();
@@ -866,7 +912,7 @@ mod tests {
                 })
                 .expect("pinned note and revision control");
             assert!(
-                (300.0..460.0).contains(&x),
+                (8.0..45.0).contains(&x),
                 "{label} at {x} outside the reading column"
             );
         }
@@ -1168,19 +1214,19 @@ mod tests {
     }
 
     #[test]
-    fn article_keeps_the_full_card_and_respects_the_reading_width() {
+    fn article_keeps_its_left_edge_across_width_modes() {
         use super::StoryState;
         use crate::settings::AnnotationWidth::{Full, Reading};
-        for (width, ai_annotation_width, visuals, inset) in [
-            (960., Reading, egui::Visuals::light(), 150.0..165.0),
-            (960., Full, egui::Visuals::dark(), 8.0..16.0),
-            (520., Reading, egui::Visuals::dark(), 8.0..16.0),
+        for (width, annotation_width, visuals, right) in [
+            (960., Reading, egui::Visuals::light(), 820.0..835.0),
+            (960., Full, egui::Visuals::dark(), 950.0..961.0),
+            (520., Reading, egui::Visuals::dark(), 510.0..521.0),
         ] {
             let ctx = egui::Context::default();
             crate::ui::kit::install_fonts(&ctx);
             ctx.set_visuals(visuals.clone());
             let settings = crate::settings::UserSettings {
-                ai_annotation_width,
+                annotation_width,
                 ..Default::default()
             };
             crate::ui::appearance::install_code_metrics(
@@ -1212,23 +1258,22 @@ mod tests {
                 .iter()
                 .rev()
                 .find_map(|s| match &s.shape {
-                    egui::Shape::Rect(r) if r.rect.contains(body) && r.fill.is_opaque() => Some(r),
+                    egui::Shape::Rect(r)
+                        if r.rect.contains(body) && r.fill == visuals.faint_bg_color =>
+                    {
+                        Some(r)
+                    }
                     _ => None,
                 })
-                .expect("opaque article background");
-            assert_eq!(
-                card.fill,
-                visuals.window_fill(),
-                "article must match the widget theme"
-            );
+                .expect("article background");
             assert!(
-                card.rect.left() < 10. && card.rect.right() > width - 10.,
+                right.contains(&card.rect.right()),
                 "unexpected article gutters: {:?}",
                 card.rect
             );
             let actual = body.x - card.rect.left();
             assert!(
-                inset.contains(&actual),
+                (8.0..16.0).contains(&actual),
                 "unexpected article inset {actual} at {width}"
             );
             out.drop_without_applying_deltas();

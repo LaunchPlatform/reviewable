@@ -9,9 +9,6 @@ use iconflow::Style;
 use iconflow::fonts;
 use iconflow::try_icon;
 
-/// Keep Markdown prose to a comfortable line length as the font scales.
-pub(in crate::ui) const READING_WIDTH_EM: f32 = 46.;
-
 /// Phosphor and file-type fonts, before any machine faces are added.
 pub(in crate::ui) fn base_font_definitions() -> egui::FontDefinitions {
     let mut definitions = egui::FontDefinitions::default();

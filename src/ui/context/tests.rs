@@ -265,7 +265,7 @@ fn long_drafts_leave_room_for_submission() {
 }
 
 #[test]
-fn inline_annotations_share_full_width_and_content_edges() {
+fn inline_annotations_share_reading_width_and_content_edges() {
     use crate::ui::review::thread::Annotation;
     let ctx = egui::Context::default();
     for width in [380., 980.] {
@@ -274,18 +274,20 @@ fn inline_annotations_share_full_width_and_content_edges() {
             let bounds = ui.available_rect_before_wrap();
             let mut measure = |variant: Annotation| {
                 let block = variant.show(ui, |ui| ui.max_rect().x_range());
-                assert_eq!(block.response.rect.x_range(), bounds.x_range());
+                assert_eq!(block.response.rect.left(), bounds.left());
+                assert_eq!(block.response.rect.width(), width.min(800.));
                 block.inner
             };
             let content = measure(Annotation::Agent);
             assert_eq!(measure(Annotation::Review), content);
-            #[cfg(feature = "storybook")]
             assert_eq!(measure(Annotation::AgentOnDeletedLine), content);
             assert!(
-                (content.min - bounds.left() - (bounds.right() - content.max)).abs() < 1.,
+                (content.min - bounds.left() - (bounds.left() + width.min(800.) - content.max))
+                    .abs()
+                    < 1.,
                 "wide cards lose space to an extra left gutter"
             );
-            assert!(content.span() > width - 30.);
+            assert!(content.span() > width.min(800.) - 30.);
         })
         .drop_without_applying_deltas();
     }
@@ -515,7 +517,7 @@ fn annotation_collapse_tracks_the_card_edge_across_reply_states() {
                 && toggle.y_range().contains(close.center().y),
             "misaligned actions at {width}: {reply:?} {toggle:?} {close:?}"
         );
-        let gap = width - toggle.right();
+        let gap = width.min(800.) - toggle.right();
         assert!(
             (10.0..26.).contains(&gap),
             "collapse gap at {width} was {gap}"
