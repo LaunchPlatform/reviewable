@@ -345,10 +345,17 @@ fn recent_menu(ui: &mut Ui, props: &Header<'_>) -> Option<Event> {
     None
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MarkdownView {
+    Source,
+    Rendered,
+    Linked,
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Document {
     pub mode: Option<super::DiffMode>,
-    pub preview: Option<bool>,
+    pub preview: Option<MarkdownView>,
     pub compose: bool,
     pub selection: bool,
     pub matches: bool,
@@ -456,6 +463,7 @@ impl Edit {
 pub(super) enum View {
     Layout(super::DiffMode),
     Preview,
+    Linked,
     Wrap,
     Sidebar,
     Context,
@@ -469,6 +477,7 @@ impl View {
             Self::Layout(DiffMode::Unified) => (Key::Num1, "Alt+1"),
             Self::Layout(DiffMode::Split) => (Key::Num2, "Alt+2"),
             Self::Preview => (Key::Num3, "Alt+3"),
+            Self::Linked => (Key::Num4, "Alt+4"),
             Self::Wrap => (Key::W, "Alt+W"),
             Self::Sidebar => (Key::S, "Alt+S"),
             Self::Context => (Key::C, "Alt+C"),
@@ -481,6 +490,7 @@ impl View {
             Self::Layout(DiffMode::Unified),
             Self::Layout(DiffMode::Split),
             Self::Preview,
+            Self::Linked,
             Self::Wrap,
             Self::Sidebar,
             Self::Context,
@@ -538,7 +548,7 @@ fn edit(ui: &mut Ui, props: &Header<'_>, editor: Option<Editor>) -> Option<Event
         .is_some_and(|range| !range.is_empty());
     let editing = editor.is_some();
     let code = props.document;
-    let source = code.is_some_and(|d| d.preview != Some(true));
+    let source = code.is_some_and(|d| !d.previewing());
     for (action, icon, title, hint, enabled) in [
         (Edit::Undo, "arrow-u-up-left", "Undo", "Z", editing),
         (Edit::Redo, "arrow-u-up-right", "Redo", "Y", editing),
@@ -649,24 +659,32 @@ fn view(ui: &mut Ui, props: &Header<'_>) -> Option<Event> {
     };
     let mode = props.document.and_then(|d| d.mode);
     let preview = props.document.and_then(|d| d.preview);
-    let source = preview != Some(true);
+    let source = !props.document.is_some_and(Document::previewing);
+    let linked = preview == Some(MarkdownView::Linked);
     let zen = props.nav == super::NavMode::Zen;
     for (action, icon, title, active, enabled) in [
         (
             View::Layout(DiffMode::Unified),
             "rows",
             "Unified diff",
-            source && mode == Some(DiffMode::Unified),
+            !linked && mode == Some(DiffMode::Unified),
             mode.is_some(),
         ),
         (
             View::Layout(DiffMode::Split),
             "columns",
             "Split diff",
-            source && mode == Some(DiffMode::Split),
+            !linked && mode == Some(DiffMode::Split),
             mode.is_some(),
         ),
         (View::Preview, "eye", "Preview", !source, preview.is_some()),
+        (
+            View::Linked,
+            "code",
+            "Source + Preview",
+            linked,
+            mode.is_some() && preview.is_some(),
+        ),
         (
             View::Wrap,
             "arrow-bend-down-left",
@@ -689,6 +707,9 @@ fn view(ui: &mut Ui, props: &Header<'_>) -> Option<Event> {
             props.context.is_some(),
         ),
     ] {
+        if action == View::Linked && !enabled {
+            continue;
+        }
         if action == View::Wrap {
             ui.separator();
         }
@@ -722,6 +743,13 @@ fn view(ui: &mut Ui, props: &Header<'_>) -> Option<Event> {
     .map(Event::Theme)
 }
 impl Document {
+    pub(super) fn previewing(self) -> bool {
+        matches!(
+            self.preview,
+            Some(MarkdownView::Linked | MarkdownView::Rendered)
+        )
+    }
+
     pub(super) fn capture(
         center: &super::Center,
         mode: super::DiffMode,
@@ -735,7 +763,13 @@ impl Document {
         }
         let active = code.preview.active(center);
         Some(Self {
-            preview: super::pulls::file_preview::Preview::supported(center).then_some(active),
+            preview: super::pulls::file_preview::Preview::supported(center).then_some(if !active {
+                MarkdownView::Source
+            } else if code.preview.linked {
+                MarkdownView::Linked
+            } else {
+                MarkdownView::Rendered
+            }),
             compose: false,
             mode: matches!(center, super::Center::Diff { .. }).then_some(mode),
             selection: !active && code.selection.is_some_and(|s| s.anchor != s.head),

@@ -56,7 +56,7 @@ impl Intraline {
 const MAX_DIFF_BYTES: usize = 16 * 1024;
 const MAX_EDITS: usize = 128;
 
-fn changes(left: &str, right: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+pub(crate) fn changes(left: &str, right: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
     let mut removed = Vec::new();
     let mut added = Vec::new();
     let mut record = |old: Range<usize>, new: Range<usize>| {
@@ -71,34 +71,52 @@ fn changes(left: &str, right: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
         let (old, new) = trim(left, right);
         record(old, new);
     } else {
-        let mut input = InternedInput::default();
-        let mut before = vec![(0, 0)];
-        let mut after = vec![(0, 0)];
-        input.update_before(words(left, &mut before));
-        input.update_after(words(right, &mut after));
-        let diff = Diff::compute(Algorithm::Myers, &input);
-        let mut hunks = diff.hunks().peekable();
-        let mut index = 0;
-        while let Some(mut hunk) = hunks.next() {
-            // Don't break a phrase into individual highlights at every space.
-            while let Some(next) = hunks.next_if(|next| {
-                let gap = hunk.before.end..next.before.start;
-                slice(left, &before, gap).1.trim().is_empty()
-            }) {
-                hunk.before.end = next.before.end;
-                hunk.after.end = next.after.end;
-            }
-            if index == MAX_EDITS {
-                return (Vec::new(), Vec::new());
-            }
-            index += 1;
-            let (a, old) = slice(left, &before, hunk.before);
-            let (b, new) = slice(right, &after, hunk.after);
-            let (del, add) = trim(old, new);
+        for ((a, old), (b, new)) in word_pairs(left, right) {
+            let (del, add) = trim(&left[old.clone()], &right[new.clone()]);
             record(a + del.start..a + del.end, b + add.start..b + add.end);
         }
     }
     (removed, added)
+}
+
+type WordRange = (usize, Range<usize>);
+
+/// Starting character column and whole words in UTF-8 bytes, retaining empty sides for insertions and deletions.
+pub(crate) fn word_pairs(left: &str, right: &str) -> Vec<(WordRange, WordRange)> {
+    if left.len() + right.len() > MAX_DIFF_BYTES {
+        return Vec::new();
+    }
+    let mut pairs = Vec::new();
+    let mut input = InternedInput::default();
+    let mut before = vec![(0, 0)];
+    let mut after = vec![(0, 0)];
+    input.update_before(words(left, &mut before));
+    input.update_after(words(right, &mut after));
+    let diff = Diff::compute(Algorithm::Myers, &input);
+    let mut hunks = diff.hunks().peekable();
+
+    while let Some(mut hunk) = hunks.next() {
+        // Don't break a phrase into individual highlights at every space.
+        while let Some(next) = hunks.next_if(|next| {
+            let gap = hunk.before.end..next.before.start;
+            slice(left, &before, gap).1.trim().is_empty()
+        }) {
+            hunk.before.end = next.before.end;
+            hunk.after.end = next.after.end;
+        }
+        if pairs.len() == MAX_EDITS {
+            return Vec::new();
+        }
+
+        let bytes = |offsets: &[(usize, usize)], range: Range<u32>| {
+            (
+                offsets[crate::idx(range.start)].1,
+                offsets[crate::idx(range.start)].0..offsets[crate::idx(range.end)].0,
+            )
+        };
+        pairs.push((bytes(&before, hunk.before), bytes(&after, hunk.after)));
+    }
+    pairs
 }
 
 fn words<'a>(text: &'a str, offsets: &mut Vec<(usize, usize)>) -> impl Iterator<Item = &'a str> {

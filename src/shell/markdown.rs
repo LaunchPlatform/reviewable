@@ -50,6 +50,14 @@ pub(crate) struct Span {
     pub(crate) text: String,
     pub(crate) style: Style,
     pub(crate) link: Option<Link>,
+    pub(crate) revision: Option<crate::diff::LineKind>,
+    pub(crate) edits: Option<Box<Edits>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Edits {
+    pub(crate) kind: crate::diff::LineKind,
+    pub(crate) bytes: Vec<std::ops::Range<usize>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -102,6 +110,8 @@ impl Cell {
             text: text.into(),
             style,
             link,
+            revision: None,
+            edits: None,
         });
     }
 }
@@ -166,7 +176,7 @@ impl Markdown {
         budget: &mut DiagramBudget,
     ) -> Self {
         let charts = mermaid::Charts::new(budget);
-        Self::parse_blocks(source, image, cancel, charts, |_| None)
+        Self::parse_blocks(source, image, cancel, charts, |_| None, &mut Vec::new())
     }
 
     pub(crate) fn agent_reply(
@@ -177,7 +187,24 @@ impl Markdown {
         let mut budget = DiagramBudget::default();
         let mut charts = mermaid::Charts::new(&mut budget);
         charts.agent = true;
-        Self::parse_blocks(source, |_| None, cancel, charts, cite)
+        Self::parse_blocks(source, |_| None, cancel, charts, cite, &mut Vec::new())
+    }
+
+    pub(crate) fn located(
+        source: &str,
+        image: impl FnMut(&str) -> Option<usize>,
+        cancel: &AtomicBool,
+        budget: &mut DiagramBudget,
+        offsets: &mut Vec<std::ops::Range<usize>>,
+    ) -> Self {
+        Self::parse_blocks(
+            source,
+            image,
+            cancel,
+            mermaid::Charts::new(budget),
+            |_| None,
+            offsets,
+        )
     }
 
     #[expect(
@@ -190,7 +217,9 @@ impl Markdown {
         cancel: &AtomicBool,
         mut charts: mermaid::Charts<'_>,
         mut cite: impl FnMut(&str) -> Option<Arc<crate::exploration::LineLink>>,
+        offsets: &mut Vec<std::ops::Range<usize>>,
     ) -> Self {
+        let mut start = None;
         let (mut blocks, mut lists, mut row) = (Vec::new(), Vec::new(), Vec::new());
         let mut cells = 0;
         let mut header = false;
@@ -241,6 +270,9 @@ impl Markdown {
                     strike,
                 }
             };
+            let opening = matches!(event, Event::Start(_));
+            let count = blocks.len();
+            let bytes = range.clone();
             match event {
                 Event::Rule => {
                     cell.finish(&mut blocks, None, cancel);
@@ -274,6 +306,8 @@ impl Markdown {
                 Event::Start(Tag::TableCell) => {
                     cells += 1;
                     if cells > 1024 {
+                        offsets.clear();
+                        offsets.push(0..source.len());
                         return Self(vec![Block::Plain(source.to_owned())]);
                     }
                 }
@@ -356,8 +390,29 @@ impl Markdown {
                 }
                 _ => {}
             }
+            // Container starts span their entire subtree. A list marker or
+            // paragraph can finish before a nested list, fence or hard break.
+            if blocks.len() > count {
+                if let Some(first) = start.take() {
+                    let end =
+                        if matches!(blocks.last(), Some(Block::Rule)) || cell.code_block || opening
+                        {
+                            bytes.start
+                        } else {
+                            bytes.end
+                        };
+                    offsets.push(first..end.max(first + 1));
+                }
+                offsets.resize(blocks.len(), bytes.clone());
+            }
+            if cell.code_block || !cell.spans.is_empty() || !html.is_empty() {
+                start.get_or_insert(bytes.start);
+            } else {
+                start = None;
+            }
         }
         cell.finish(&mut blocks, None, cancel);
+        offsets.resize(blocks.len(), start.unwrap_or(0)..source.len());
         code::highlight_blocks(&mut blocks, cancel);
         Self(blocks)
     }

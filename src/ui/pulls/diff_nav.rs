@@ -212,11 +212,13 @@ impl State {
                 })
             }
             NavEffect::SetFileView { view, .. } => {
+                viewer.preview().linked = false;
                 viewer.split = view.is_split();
                 viewer.reveal = true;
                 None
             }
             NavEffect::FocusLine(line) => {
+                *viewer.preview() = crate::ui::pulls::file_preview::Preview::default();
                 let target = if let Center::Diff { parsed, .. } = center {
                     use crate::diff::LineStepDir;
                     let dir = match line.cmp(&previous) {
@@ -241,6 +243,7 @@ impl State {
                 None
             }
             NavEffect::FocusComposer => {
+                *viewer.preview() = crate::ui::pulls::file_preview::Preview::default();
                 viewer.split = viewer.nav.file_view().is_split();
                 viewer.compose_selection =
                     Some((viewer.nav.selection_action(), viewer.nav.excerpt(center)));

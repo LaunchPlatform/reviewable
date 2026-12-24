@@ -20,6 +20,18 @@ pub(in crate::ui::pulls) struct Layout {
 }
 
 impl Layout {
+    /// Immutable, image-free rows can use the same offscreen fast path as prose.
+    pub(in crate::ui::pulls) fn static_row(
+        &mut self,
+        ui: &mut Ui,
+        count: usize,
+        index: usize,
+        draw: impl FnOnce(&mut Ui),
+    ) {
+        self.prepare(ui, count);
+        show(ui, Some(&mut self.blocks[index]), &[], draw);
+    }
+
     pub(super) fn prepare(&mut self, ui: &Ui, blocks: usize) {
         let metrics = Metrics {
             width: ui.available_width(),

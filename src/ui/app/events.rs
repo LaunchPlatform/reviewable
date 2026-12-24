@@ -844,7 +844,7 @@ impl crate::ui::ReviewApp {
             }
             Event::Next
             | Event::Previous
-            | Event::View(View::Layout(_) | View::Preview)
+            | Event::View(View::Layout(_) | View::Preview | View::Linked)
             | Event::Edit(_, None)
                 if self.in_review() =>
             {
@@ -855,6 +855,18 @@ impl crate::ui::ReviewApp {
                     backward: matches!(event, Event::Previous),
                 });
             }
+            Event::View(View::Linked) => {
+                if self
+                    .menu_document()
+                    .is_some_and(|d| d.mode.is_some() && d.preview.is_some())
+                    && let Some(session) = &self.session
+                {
+                    self.code.preview.link(&session.center);
+                    if self.diff_mode != crate::ui::DiffMode::Unified {
+                        self.preserve_position_after_mode_button(crate::ui::DiffMode::Unified);
+                    }
+                }
+            }
             Event::View(View::Preview) => {
                 if self.menu_document().is_some_and(|d| d.preview.is_some())
                     && let Some(session) = &self.session
@@ -864,7 +876,7 @@ impl crate::ui::ReviewApp {
             }
             Event::View(View::Layout(mode)) => {
                 if let Some(old) = self.menu_document().and_then(|d| d.mode) {
-                    self.code.preview = crate::ui::pulls::file_preview::Preview::default();
+                    self.code.preview.linked = false;
                     if old != mode {
                         self.preserve_position_after_mode_button(mode);
                     }
@@ -1032,7 +1044,7 @@ impl crate::ui::ReviewApp {
             return;
         }
         let document = self.menu_document();
-        let preview = document.is_some_and(|doc| doc.preview == Some(true));
+        let preview = document.is_some_and(crate::ui::project_menu::Document::previewing);
         let event = if !preview && take_key(ctx, Modifiers::SHIFT, Key::F3) {
             Event::Previous
         } else if !preview && take_key(ctx, Modifiers::NONE, Key::F3) {
@@ -1041,8 +1053,9 @@ impl crate::ui::ReviewApp {
             return;
         } else if !preview && document.is_some() && take_key(ctx, Modifiers::COMMAND, Key::A) {
             Event::Edit(Edit::SelectAll, None)
-        } else if !self.is_zen_fullscreen()
-            && let Some(action) = View::shortcut(ctx)
+        } else if let Some(action) = View::shortcut(ctx)
+            && (!self.is_zen_fullscreen()
+                || matches!(action, View::Layout(_) | View::Preview | View::Linked))
             && !(preview && action == View::Wrap)
         {
             Event::View(action)
