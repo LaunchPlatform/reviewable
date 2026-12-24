@@ -343,7 +343,7 @@ fn prepared_label(ui: &mut Ui, cell: &Cell, key: f32) {
     menu::label(ui, egui::Label::new(galley));
 }
 
-fn line(
+pub(super) fn line(
     ui: &mut Ui,
     cell: &Cell,
     images: Option<(&Images, &[Source])>,
@@ -547,11 +547,26 @@ fn text_job(
                 }
             }
         }
+        if let Some(kind) = span.revision {
+            let removed = kind == crate::diff::LineKind::Removed;
+            let color = match (style.visuals.dark_mode, removed) {
+                (true, true) => egui::Color32::from_rgb(255, 142, 148),
+                (true, false) => egui::Color32::from_rgb(109, 221, 164),
+                (false, true) => egui::Color32::from_rgb(171, 32, 54),
+                (false, false) => egui::Color32::from_rgb(0, 109, 68),
+            };
+            text = if removed {
+                text.strikethrough()
+            } else {
+                text.underline()
+            }
+            .color(color);
+        }
         let offset = job.text.len();
         let start = job.sections.len();
         append(&mut job, text);
         if let Some(edits) = &span.edits {
-            edits::highlight(ui, &mut job, start, offset, edits.kind, &edits.bytes);
+            edits::highlight(style, &mut job, start, offset, edits.kind, &edits.bytes);
         }
     }
     for section in &mut job.sections {

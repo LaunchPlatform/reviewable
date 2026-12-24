@@ -51,7 +51,7 @@ pub(super) fn show(ui: &mut Ui, cell: &Cell, selection: Option<&super::menu::Sel
                 Shade::current(ui),
             );
             if let Some(edits) = edits {
-                super::edits::highlight(ui, &mut job, 0, 0, edits.kind, &edits.bytes);
+                super::edits::highlight(ui.style(), &mut job, 0, 0, edits.kind, &edits.bytes);
             }
             job.wrap.break_anywhere = false;
             ui.set_min_height(22.);
