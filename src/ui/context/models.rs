@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 pub(super) use reviewable_ai::provider::{Protocol, Target};
 use reviewable_ai::{
     openrouter,
-    provider::{self, Result},
+    provider::{self, Result, tools::Mode},
 };
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -324,6 +324,30 @@ fn http_fields(ui: &mut Ui, e: &mut Editor) {
     key.state.store(ui.ctx(), key.response.id);
     ui.checkbox(&mut e.temporary, "Keep new key only until exit");
 }
+fn tool_settings(ui: &mut Ui, e: &mut Editor) {
+    if e.draft.protocol != Protocol::Compatible && e.draft.mode == Mode::Native {
+        e.draft.mode = Mode::Off;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Review tools");
+        ui.selectable_value(&mut e.draft.mode, Mode::Off, "Off");
+        if e.draft.protocol == Protocol::Compatible {
+            ui.selectable_value(&mut e.draft.mode, Mode::Native, "Native")
+                .on_hover_text("Requires Chat Completions function calling");
+        }
+        ui.selectable_value(&mut e.draft.mode, Mode::Json, "JSON")
+            .on_hover_text("For models without function calling");
+    });
+    if e.draft.mode != Mode::Off {
+        ui.weak("Tools can read and search attached code, propose notes and draw diagrams. Up to four non-streaming requests per question. Provider charges may apply.");
+    }
+    let label = if e.draft.mode == Mode::Off {
+        "Stream the answer"
+    } else {
+        "Stream raw requests and ? explanations"
+    };
+    ui.checkbox(&mut e.draft.stream, label);
+}
 fn form(ui: &mut Ui, e: &mut Editor) -> bool {
     ui.heading(if e.original.is_some() {
         "Edit model"
@@ -370,7 +394,7 @@ fn form(ui: &mut Ui, e: &mut Editor) -> bool {
     } else {
         http_fields(ui, e);
     }
-    ui.checkbox(&mut e.draft.stream, "Stream the answer");
+    tool_settings(ui, e);
     ui.label("Provider model ID");
     ui.text_edit_singleline(&mut e.draft.model);
     ui.collapsing("Generation options", |ui| {

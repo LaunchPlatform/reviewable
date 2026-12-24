@@ -1,4 +1,5 @@
 //! Local conversations shared by the Context panel and document hosts.
+mod actions;
 pub(super) mod annotations;
 pub(super) mod console;
 mod history;

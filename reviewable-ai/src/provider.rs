@@ -1,4 +1,5 @@
-//! Text-only inference. All I/O and response parsing stays on a cancellable worker.
+//! Direct inference. All I/O and response parsing stays on a cancellable worker.
+pub mod tools;
 pub use super::models::{Protocol, Target};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -46,26 +47,33 @@ struct Direct<'a> {
 
 impl crate::Backend for Direct<'_> {
     fn answer(self, prompt: &str, cancel: &AtomicBool, update: impl FnMut(&str)) -> Result<String> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("Cancelled");
-        }
-        let mut target = self.target.clone();
-        target.validate()?;
-        if !target.available()
-            || target.root != self.target.root
-            || target.model != self.target.model
-        {
-            return Err("Model disabled or destination changed. Select a model again.");
-        }
-        let key = target.key(self.session_key)?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err("Cancelled");
-        }
+        let target = self.target;
+        let key = validated_key(target, self.session_key, cancel)?;
         run(
             cancel,
-            send(&target, key.as_deref(), self.system, prompt, update),
+            send(target, key.as_deref(), self.system, prompt, update),
         )
     }
+}
+
+fn validated_key(
+    original: &Target,
+    session_key: Option<String>,
+    cancel: &AtomicBool,
+) -> Result<Option<String>> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled");
+    }
+    let mut target = original.clone();
+    target.validate()?;
+    if !target.available() || target.root != original.root || target.model != original.model {
+        return Err("Model disabled or destination changed. Select a model again.");
+    }
+    let key = target.key(session_key)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled");
+    }
+    Ok(key)
 }
 
 pub(super) fn run<T>(cancel: &AtomicBool, task: impl Future<Output = Result<T>>) -> Result<T> {
@@ -499,4 +507,12 @@ mod request_tests {
             );
         }
     }
+}
+
+#[test]
+fn ordinary_prompt_does_not_seed_the_placeholder_graph() {
+    assert!(
+        !SYSTEM.contains("A[Read] --> B[Check]"),
+        "The model echoed this sample when asked to annotate a script"
+    );
 }

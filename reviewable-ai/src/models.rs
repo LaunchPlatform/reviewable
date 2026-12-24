@@ -48,6 +48,9 @@ pub struct Target {
     #[serde(default)]
     /// Request incremental responses.
     pub stream: bool,
+    /// Optional bounded tool exchange for Ask AI.
+    #[serde(default)]
+    pub mode: crate::provider::tools::Mode,
     /// Optional maximum output token count.
     pub limit: Option<u32>,
     /// Optional sampling temperature.

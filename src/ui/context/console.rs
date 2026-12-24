@@ -28,6 +28,7 @@ pub(in crate::ui) struct Console {
 }
 
 struct Trace {
+    tools: super::actions::Log,
     id: u64,
     serial: u64,
     chat: Option<usize>,
@@ -78,6 +79,9 @@ impl Trace {
             self.system.len() + self.prompt.len(),
             self.answer.len()
         );
+        for event in self.tools.iter().filter_map(OnceLock::get) {
+            let _ = writeln!(out, "Tool {} · {}", event.name, event.status);
+        }
         if let Some(first) = self.first {
             let _ = writeln!(out, "{} ms  First text observed", first.as_millis());
         }
@@ -133,6 +137,7 @@ impl Console {
         self.serial += 1;
         let body = Arc::new(OnceLock::new());
         self.traces.push(Trace {
+            tools: Arc::default(),
             id,
             serial: self.serial,
             chat,
@@ -157,6 +162,12 @@ impl Console {
             error: String::new(),
         });
         body
+    }
+
+    pub(super) fn attach_tools(&mut self, id: u64, log: super::actions::Log) {
+        if let Some(t) = self.pending(id) {
+            t.tools = log;
+        }
     }
 
     pub(super) fn chunk(&mut self, id: u64, delta: &str) {
@@ -365,6 +376,17 @@ impl Console {
                     t.prompt.len() + t.system.len(),
                     t.answer.len()
                 ));
+                for (index, event) in t.tools.iter().filter_map(OnceLock::get).enumerate() {
+                    ui.push_id(index, |ui| {
+                        ui.collapsing(
+                            format!("Tool {} · {} · {}", index + 1, event.name, event.status),
+                            |ui| {
+                                section(ui, "Arguments", &event.arguments);
+                                section(ui, "Result", &event.result);
+                            },
+                        );
+                    });
+                }
                 ui.collapsing("Dialogue", |ui| {
                     section(ui, "System", &t.system);
                     section(ui, "User", &t.prompt);
@@ -471,7 +493,7 @@ pub(in crate::ui) fn drawer(ui: &mut Ui, open: &mut bool) {
                             ui.ctx(),
                             RAW,
                             target,
-                            s.console.system.clone(),
+                            (s.console.system.clone(), None),
                             s.console.prompt.clone(),
                             |_, _| super::live::Response::Raw,
                         );
@@ -510,9 +532,28 @@ impl Console {
             self.finish(super::FIRST + 1, Status::Failed, "Connection failed.");
             self.begin(RAW, None, target, "", "Hello");
             self.finish(RAW, Status::Cancelled, "");
-            let prompt = "Why is this check needed?";
-            let body = self.begin(super::FIRST, Some(0), target, provider::SYSTEM, prompt);
-            let _ = body.set(provider::payload(target, provider::SYSTEM, prompt).to_string());
+            let target = Target {
+                mode: provider::tools::Mode::Native,
+                ..target.clone()
+            };
+            let selected = "if items.is_empty() { return; }";
+            let prompt = format!("Why is this check needed?\n\nSource excerpt:\n{selected}");
+            let actions = super::actions::Actions {
+                selected: Some(selected.into()),
+                ..super::actions::Actions::default()
+            };
+            let system = actions.system(target.mode);
+            let body = self.begin(super::FIRST, Some(0), &target, &system, &prompt);
+            let _ =
+                body.set(provider::tools::initial(&target, &system, &prompt, &actions).to_string());
+            let log = actions.log;
+            let _ = log[0].set(super::actions::Event {
+                name: "search_code",
+                arguments: r#"{"query":"is_empty"}"#.into(),
+                status: "Result",
+                result: "1: if items.is_empty() { return; }".into(),
+            });
+            self.attach_tools(super::FIRST, log);
             self.finish(
                 super::FIRST,
                 Status::Complete,
@@ -531,6 +572,88 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tool_exchange_returns_only_selected_evidence_and_keeps_it_out_of_logs() {
+        use super::super::tests::{ask_selection_with_mode, read_chat_request};
+        use provider::tools::Mode;
+        use serde_json::json;
+        use std::io::Write;
+        for mode in [Mode::Native, Mode::Json] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let root = format!("http://{}/v1", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                for round in 0..2 {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    let body = read_chat_request(&socket);
+                    let choice = if round == 0 {
+                        if mode == Mode::Native {
+                            assert!(
+                                body["tools"]
+                                    .as_array()
+                                    .unwrap()
+                                    .iter()
+                                    .any(|v| v["function"]["name"] == "search_code")
+                            );
+                            json!({"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"search_code","arguments":r#"{"query":"take"}"#}}]}})
+                        } else {
+                            assert!(body.get("tools").is_none());
+                            json!({"message":{"content":"```tool\n{\"name\":\"search_code\",\"arguments\":{\"query\":\"take\"}}\n```"}})
+                        }
+                    } else {
+                        let last = body["messages"].as_array().unwrap().last().unwrap();
+                        if mode == Mode::Native {
+                            assert_eq!(last["role"], "tool");
+                            assert_eq!(last["tool_call_id"], "c1");
+                        }
+                        assert!(last["content"].as_str().unwrap().contains("1: take()"));
+                        let args =
+                            json!({"notes":[{"quote":"take()","note":"Consumes one value."}]});
+                        if mode == Mode::Native {
+                            json!({"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{
+                                "type":"function","id":"c2","function":{"name":"annotate","arguments":args.to_string()}
+                            }]}})
+                        } else {
+                            let action = json!({"name":"annotate","arguments":args});
+                            json!({"message":{"content":format!("```tool\n{action}\n```")}})
+                        }
+                    };
+                    let reply = json!({"choices":[choice]}).to_string();
+                    write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    )
+                    .unwrap();
+                }
+            });
+            let (ctx, id) =
+                ask_selection_with_mode(root, server, "Find and annotate the selected call", mode);
+            super::super::with(&ctx, |s| {
+                let message = s.book.message(id).unwrap();
+                assert_eq!(message.status, Status::Complete);
+                assert_eq!(message.proposals.len(), 1);
+                assert_eq!(s.book.notes.len(), 1);
+                let trace = &s.console.traces[0];
+                assert_eq!(trace.tools[0].get().unwrap().result, "1: take()\n");
+                let snapshot = serde_json::to_value(trace.snapshot()).unwrap();
+                assert_eq!(
+                    snapshot["tools"],
+                    json!([
+                        {"name":"search_code","status":"Result"},
+                        {"name":"annotate","status":"Proposed"}
+                    ])
+                );
+                let report = s.console.report(Scope::Request(trace));
+                assert!(
+                    report.contains("search_code")
+                        && !report.contains("take")
+                        && !report.contains("Consumes")
+                );
+                s.pin(id, 0);
+                assert_eq!(s.book.notes.len(), 2);
+            });
+        }
+    }
+    #[test]
     fn launch_tracks_the_owning_chat_after_a_tab_switch() {
         let mut state = super::super::State::default();
         let id = state.book.submit(None, super::super::Input::default());
@@ -540,7 +663,7 @@ mod tests {
             &egui::Context::default(),
             id,
             Target::default(),
-            String::new(),
+            (String::new(), None),
             "question".into(),
             |_, _| super::super::live::Response::Raw,
         );
@@ -657,6 +780,7 @@ mod tests {
         s.book.models.insert(
             Target {
                 name: "Local".into(),
+                mode: provider::tools::Mode::Native,
                 model: "fixture".into(),
                 root: format!("http://{}/v1", listener.local_addr().unwrap()),
                 ..Target::default()
@@ -676,6 +800,7 @@ mod tests {
                     break;
                 }
             }
+            assert!(!String::from_utf8_lossy(&request).contains("\"tools\""));
             let result = r#"{"choices":[{"message":{"role":"assistant","content":"received"}}]}"#;
             write!(
                 socket,
@@ -694,7 +819,7 @@ mod tests {
             &egui::Context::default(),
             RAW,
             target,
-            String::new(),
+            (String::new(), None),
             "only this".into(),
             |_, _| super::super::live::Response::Raw,
         );

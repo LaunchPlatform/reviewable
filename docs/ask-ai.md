@@ -4,6 +4,30 @@ Direct providers and offline simulation are available. See the [user guide](../R
 for sending and debugging requests, and [agent instructions](../AGENTS.md)
 for live Bedrock testing. The original design proposal follows for background.
 
+## Review tools
+
+Edit a saved model under **AI models**. Leave **Review tools** off for the original
+single request. Choose **Native** for a Chat Completions endpoint that supports
+function calling, or **JSON** for a model that follows fenced JSON instructions.
+There is no automatic retry or switch between modes. Tool turns use up to four
+non-streaming inferences and may incur additional charges. Raw console requests
+and the single-character `?` shortcut keep their usual behavior.
+
+Use **Ask AI** on the relevant code. The model can read numbered lines or search
+for literal text within that selection. A search returns at most 20 matches.
+No file paths, surrounding files or prior conversations become available.
+A chat question without an attachment cannot read or annotate earlier code.
+
+The model can propose up to six inline notes in one call, or propose a single
+replacement when you explicitly choose **Revise this note**. Review the proposal
+before applying it. A diagram call uses the local Mermaid renderer. No tool
+executes commands, writes files or posts a review.
+
+Expand a tool row in **Agent console** to inspect its arguments, result or
+rejection. These can contain private code. The request JSON shows the initial
+request. The byte counts describe the initial prompt and final answer, not
+provider billing. Copied diagnostic logs disclose only tool names and statuses.
+
 ## What to ship first
 
 Let someone save **Laptop** (Ollama) and **Team** (an HTTPS gateway), select

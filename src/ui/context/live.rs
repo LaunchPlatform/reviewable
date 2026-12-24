@@ -1,6 +1,8 @@
 //! Prepare questions from the displayed source and send them to the selected model.
+use super::actions::Actions;
 use super::{Context, Location, Range, State, Status, Worker, models::Target};
 use crate::{diff::DiffSide, ui::Center};
+use reviewable_ai::provider::tools::{self, Mode};
 use reviewable_ai::{
     Backend,
     provider::{self, Result},
@@ -196,6 +198,7 @@ fn select<'a>(
 }
 
 struct PreparedRequest {
+    tools: Option<(String, Actions)>,
     current_note: Option<String>,
     selection: Option<(String, usize)>,
     id: u64,
@@ -211,7 +214,10 @@ impl PreparedRequest {
         self.current_note.is_none() && self.question.trim() == "?"
     }
 
-    fn system(&self) -> &'static str {
+    fn system(&self) -> &str {
+        if let Some((system, _)) = &self.tools {
+            return system;
+        }
         if self.explain_only() {
             EXPLAIN
         } else {
@@ -464,6 +470,7 @@ impl State {
                 return Err(LARGE);
             }
             let mut prepared = PreparedRequest {
+                tools: None,
                 current_note: current_note.as_ref().map(|n| n.note.clone()),
                 selection: None,
                 id,
@@ -488,6 +495,19 @@ impl State {
             {
                 return Err(STALE);
             }
+            if prepared.target.mode != Mode::Off && !prepared.explain_only() {
+                let actions = Actions {
+                    selected: prepared
+                        .selection
+                        .as_ref()
+                        .map(|(s, _)| s.clone())
+                        .or_else(|| prepared.source.clone()),
+                    current: prepared.current_note.clone(),
+                    ..Actions::default()
+                };
+                prepared.target.stream = false;
+                prepared.tools = Some((actions.system(prepared.target.mode), actions));
+            }
             Ok(prepared)
         }) {
             Ok(worker) => {
@@ -500,8 +520,9 @@ impl State {
 
     fn dispatch(&mut self, ctx: &Context, prepared: PreparedRequest, prompt: String) {
         let explain = prepared.explain_only();
-        let system = prepared.system();
+        let system = prepared.system().to_owned();
         let PreparedRequest {
+            tools,
             current_note,
             selection,
             id,
@@ -545,7 +566,7 @@ impl State {
             ctx,
             id,
             target,
-            system.into(),
+            (system, tools.map(|(_, a)| a)),
             prompt,
             move |text, cancel| {
                 let (thinking, text) = super::split_thinking(text);
@@ -616,7 +637,7 @@ impl State {
         ctx: &Context,
         id: u64,
         target: Target,
-        system: String,
+        (system, actions): (String, Option<Actions>),
         prompt: String,
         render: impl FnOnce(&str, &AtomicBool) -> Response + Send + 'static,
     ) {
@@ -628,6 +649,9 @@ impl State {
             .iter()
             .position(|chat| chat.messages.iter().any(|message| message.id == id));
         let body = self.console.begin(id, chat, &target, &system, &prompt);
+        if let Some(actions) = &actions {
+            self.console.attach_tools(id, Arc::clone(&actions.log));
+        }
         let session = target
             .credential
             .as_ref()
@@ -638,14 +662,20 @@ impl State {
         let wake = ctx.clone();
         let model = target.id;
         match Worker::start("ask-ai", ctx.clone(), move |cancel| {
-            let _ = body.set(provider::payload(&target, &system, &prompt).to_string());
-            let backend = provider::custom(&target, session, &system);
-            let text = backend.answer(&prompt, cancel, |chunk| {
-                if let Ok(mut buffer) = sink.lock() {
-                    buffer.push_str(chunk);
-                }
-                wake.request_repaint_after(std::time::Duration::from_millis(40));
-            })?;
+            let text = if let Some(mut host) = actions {
+                host.wake = Some(wake);
+                let _ = body.set(tools::initial(&target, &system, &prompt, &host).to_string());
+                tools::exchange(&target, session, &system, &prompt, &mut host, cancel)?
+            } else {
+                let _ = body.set(provider::payload(&target, &system, &prompt).to_string());
+                let backend = provider::custom(&target, session, &system);
+                backend.answer(&prompt, cancel, |chunk| {
+                    if let Ok(mut buffer) = sink.lock() {
+                        buffer.push_str(chunk);
+                    }
+                    wake.request_repaint_after(std::time::Duration::from_millis(40));
+                })?
+            };
             let body = render(&text, cancel);
             Ok((text, body))
         }) {

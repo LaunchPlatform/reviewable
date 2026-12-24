@@ -1041,7 +1041,7 @@ fn whole_file_citations_preserve_a_selected_trailing_blank_line() {
     assert_eq!(links, ["blank"]);
 }
 
-fn read_chat_request(socket: &std::net::TcpStream) -> serde_json::Value {
+pub(super) fn read_chat_request(socket: &std::net::TcpStream) -> serde_json::Value {
     use std::io::{BufRead, BufReader, Read};
     let mut reader = BufReader::new(socket);
     let mut request = String::new();
@@ -1108,6 +1108,20 @@ fn ask_selection(
     worker: std::thread::JoinHandle<()>,
     question: &str,
 ) -> (egui::Context, u64) {
+    ask_selection_with_mode(
+        root,
+        worker,
+        question,
+        reviewable_ai::provider::tools::Mode::Off,
+    )
+}
+
+pub(super) fn ask_selection_with_mode(
+    root: String,
+    worker: std::thread::JoinHandle<()>,
+    question: &str,
+    mode: reviewable_ai::provider::tools::Mode,
+) -> (egui::Context, u64) {
     let ctx = egui::Context::default();
     let id = super::with(&ctx, |s| {
         let doc = document();
@@ -1120,6 +1134,7 @@ fn ask_selection(
                 name: "Local".into(),
                 model: "fixture".into(),
                 root,
+                mode,
                 ..super::models::Target::default()
             },
             None,
