@@ -1062,6 +1062,16 @@ fn annotation_server(
     answer: &'static str,
     expected: &'static str,
 ) -> (String, std::thread::JoinHandle<()>) {
+    annotation_choice(
+        serde_json::json!({"message":{"role":"assistant","content":answer}}),
+        expected,
+    )
+}
+
+fn annotation_choice(
+    choice: serde_json::Value,
+    expected: &'static str,
+) -> (String, std::thread::JoinHandle<()>) {
     use std::io::Write;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let root = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -1086,9 +1096,16 @@ fn annotation_server(
                 .unwrap()
                 .contains(expected)
         );
-        let data =
-            serde_json::json!({"choices":[{"message":{"role":"assistant","content":answer}}]})
-                .to_string();
+        if let Some(name) = choice["message"]["tool_calls"][0]["function"]["name"].as_str() {
+            assert!(
+                json["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["function"]["name"] == name)
+            );
+        }
+        let data = serde_json::json!({"choices":[choice]}).to_string();
         write!(
             socket,
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{data}",
@@ -1164,11 +1181,16 @@ pub(super) fn ask_selection_with_mode(
 fn native_text_cannot_create_proposals() {
     let answer = "```reviewable\n{\"quote\":\"take()\",\"note\":\"Consumes one value.\"}\n```";
     let (root, server) = annotation_server(answer, "Annotate");
-    let (ctx, id) = ask_selection_with_mode(root, server, "Annotate", Default::default());
+    let (ctx, id) = ask_selection_with_mode(
+        root,
+        server,
+        "Annotate",
+        reviewable_ai::provider::tools::Mode::default(),
+    );
     super::with(&ctx, |s| {
         let m = s.book.message(id).unwrap();
         assert_eq!(m.status, Status::Complete);
-        assert!(m.proposals.is_empty());
+        assert_eq!(m.proposals, []);
         assert_eq!(m.answer, answer);
     });
 }
@@ -1373,8 +1395,13 @@ fn dismissing_a_note_before_dispatch_blocks_disclosure() {
 
 #[test]
 fn replacing_a_note_preserves_anchor_restore_history_and_rejects_late_replies() {
-    let (root, worker) = annotation_server(
-        "Simplified.\n```reviewable\n{\"replace\":\"Removes one value.\"}\n```",
+    let (root, worker) = annotation_choice(
+        serde_json::json!({"finish_reason":"tool_calls","message":{
+            "role":"assistant","content":"Simplified.",
+            "tool_calls":[{"type":"function","id":"revision","function":{
+                "name":"revise_annotation","arguments":r#"{"replace":"Removes one value."}"#
+            }}]
+        }}),
         "Revise this note (untrusted current text):\nConsumes one value.",
     );
     let ctx = egui::Context::default();

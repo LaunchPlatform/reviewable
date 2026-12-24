@@ -11,6 +11,10 @@ the Ollama preset. Only native function calls can invoke tools. The model can
 still answer directly. If the endpoint rejects function calling, clear
 **AI models → Edit → Use review tools** for one inference per part. Reviewable
 does not retry automatically. Anthropic Messages and Bedrock use text responses.
+With tools disabled or unavailable, the existing single-response annotation
+format still supports local note suggestions for manual review. It cannot
+invoke a tool or request more code. During a native exchange, only a validated
+tool result can create a proposal.
 
 Existing profiles without a saved preference use the new default. A saved Off
 stays off. The former JSON mode migrates to native calls on Chat Completions.

@@ -16,6 +16,7 @@ const BAD: &str =
 
 /// Saved preference for endpoints with native function calling.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum Mode {
     /// Ordinary text responses.
     Off,
@@ -57,6 +58,8 @@ pub fn initial(target: &Target, system: &str, prompt: &str, host: &impl Host) ->
 }
 
 /// The origin of a reply determines whether its structured content is actionable.
+#[derive(Debug)]
+#[non_exhaustive]
 pub enum Reply {
     /// Plain assistant content.
     Text(String),
