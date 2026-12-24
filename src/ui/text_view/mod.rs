@@ -431,6 +431,14 @@ impl CenterPaint<'_> {
         (cursor, line)
     }
 
+    fn hunk_focus<'a>(
+        &self,
+        center: &'a Center,
+    ) -> (Option<usize>, Option<&'a crate::diff::HunkMark>) {
+        let (index, mark) = self.focused_hunk(center).unzip();
+        (index.or(self.hunk_index), mark)
+    }
+
     fn focused_hunk<'a>(&self, center: &'a Center) -> Option<(usize, &'a crate::diff::HunkMark)> {
         if self.zen_level != Some(super::nav::NavLevel::Hunk)
             && !(self.chrome == CenterChrome::Patch
@@ -509,8 +517,7 @@ fn paint_document(
     change: Option<&crate::git::ChangedFile>,
     view: CenterPaint<'_>,
 ) -> Option<IdentHit> {
-    let (focused_index, nav_hunk) = view.focused_hunk(center).unzip();
-    let focus = focused_index.or(view.hunk_index);
+    let (focus, nav_hunk) = view.hunk_focus(center);
     let (zen_cursor, line) = view.line_focus();
     let CenterPaint {
         session,

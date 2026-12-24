@@ -344,12 +344,15 @@ impl State {
 
 impl Preview {
     #[cfg(feature = "storybook")]
+    pub(in crate::ui) const SAMPLE_AFTER: &'static str = "# Review checklist\n\nCheck the **release build** before merging. Wait 20 minutes for the smoke tests.\n\n- [x] Run tests\n- [x] Inspect the diagram\n- [ ] Tag the release\n\n## Release\n\n```rust\nlet batch = 25;\n// Wait between batches.\nlet delay = 30;\n```";
+
+    #[cfg(feature = "storybook")]
     pub(in crate::ui) fn sample_diff(&mut self, ctx: &egui::Context) {
         if self.started.is_none() {
             self.started = Some(Instant::now());
             self.pending = Worker::queued(Priority::Visible, ctx.clone(), move |cancel| {
                 let before = "# Review checklist\n\nCheck the **debug build** before merging. Wait 10 minutes for the smoke tests.\n\n- [x] Run tests\n- [ ] Inspect the diagram\n\n## Release\n\n```rust\nlet batch = 10;\n// Wait between batches.\nlet delay = 60;\n```";
-                let after = "# Review checklist\n\nCheck the **release build** before merging. Wait 20 minutes for the smoke tests.\n\n- [x] Run tests\n- [x] Inspect the diagram\n- [ ] Tag the release\n\n## Release\n\n```rust\nlet batch = 25;\n// Wait between batches.\nlet delay = 30;\n```";
+                let after = Self::SAMPLE_AFTER;
                 let patch = crate::git::full_file_diff(Some(before), Some(after)).ok()?;
                 let mut parsed = crate::diff::parse_unified(&patch);
                 let blob = |s: &str| Some(crate::highlight::Blob::new("release.md", s.into(), crate::git::review::Retention::Session));

@@ -279,8 +279,9 @@ impl Document {
         clicked: &mut Clicked,
     ) {
         let (preview, blocks) = preview
-            .map(|(s, l, b)| (Some((s, l)), b))
-            .unwrap_or((None, 0..self.0.len()));
+            .map_or((None, 0..self.0.len()), |(selection, layout, blocks)| {
+                (Some((selection, layout)), blocks)
+            });
         let (selection, mut layout) = preview.unzip();
         let mut draw = |ui: &mut Ui, index: usize, block: &Block| match block {
             Block::Plain(source) => {

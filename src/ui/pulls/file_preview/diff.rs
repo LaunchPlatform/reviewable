@@ -227,6 +227,8 @@ impl Preview {
 // width independent so alternating edits and context retain measurements.
 #[derive(Default)]
 pub(super) struct Measurements {
+    revisions: super::super::markdown::Layout,
+    source: super::super::markdown::Layout,
     before: super::super::markdown::Layout,
     before_context: super::super::markdown::Layout,
     after: super::super::markdown::Layout,
@@ -251,7 +253,7 @@ impl View<'_> {
         let gap = 16.;
         let column = ((width - gap) * 0.5).max(1.);
         self.column_titles(ui, gap, column);
-        for row in rows {
+        for (index, row) in rows.iter().enumerate() {
             if self.layout != Layout::Linked
                 && row.before.is_empty()
                 && row.after.is_empty()
@@ -280,7 +282,7 @@ impl View<'_> {
                                     ui.spacing_mut().item_spacing.x = 8.;
                                     match (self.layout, side) {
                                         (Layout::Linked, 0) => {
-                                            target = row.code(ui, active);
+                                            target = self.source(ui, rows, index, active);
                                         }
                                         (Layout::Linked, _) => self.unified(ui, row),
                                         (Layout::Split, 0) => {
@@ -340,6 +342,25 @@ impl View<'_> {
         }
     }
 
+    fn source(
+        &mut self,
+        ui: &mut Ui,
+        rows: &[Row],
+        index: usize,
+        active: Option<usize>,
+    ) -> Option<egui::Rect> {
+        let row = &rows[index];
+        if active.is_some() {
+            return row.code(ui, active);
+        }
+        self.measurements
+            .source
+            .static_row(ui, rows.len(), index, |ui| {
+                row.code(ui, None);
+            });
+        None
+    }
+
     fn column_titles(&self, ui: &mut Ui, gap: f32, column: f32) {
         if self.layout != Layout::Unified {
             ui.horizontal(|ui| {
@@ -364,7 +385,20 @@ impl View<'_> {
                 .inner_margin(5)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width().max(1.));
-                    super::super::markdown::line(ui, cell, None, Some(self.selection), &mut None);
+                    self.measurements.revisions.static_row(
+                        ui,
+                        self.after.document.0.len(),
+                        row.after.start,
+                        |ui| {
+                            super::super::markdown::line(
+                                ui,
+                                cell,
+                                None,
+                                Some(self.selection),
+                                &mut None,
+                            );
+                        },
+                    );
                 })
                 .response
                 .rect;
@@ -599,10 +633,8 @@ impl Row {
         }
         if target.is_positive() && self.hunks.len() > 1 {
             outline(ui, target);
-            Some(target)
-        } else {
-            None
         }
+        target.is_positive().then_some(target)
     }
 }
 
@@ -684,6 +716,57 @@ mod tests {
             .map(|run| run.text.as_str())
             .collect();
         assert_eq!(source.join("\n"), "  A\n  \n− B\n+ C");
+    }
+
+    #[test]
+    fn linked_target_reveals_one_late_edit_in_a_long_fence() {
+        let prefix = "same\n".repeat(150);
+        let rows = compare(
+            &format!("```\n{prefix}old\n```"),
+            &format!("```\n{prefix}new\n```"),
+        );
+        egui::Context::default()
+            .run_ui(egui::RawInput::default(), |ui| {
+                let rect = rows[0].code(ui, Some(0)).expect("late edit target");
+                assert!(rect.top() > 1000. && rect.height() < 100.);
+            })
+            .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn warm_revisions_skip_offscreen_paragraphs() {
+        use std::fmt::Write as _;
+        let mut old = String::new();
+        for i in 0..500 {
+            writeln!(old, "Item {i} old.\n").unwrap();
+        }
+        let new = old.replace("old", "new");
+        for mode in [Layout::Unified, Layout::Linked] {
+            let mut doc = super::super::Prepared::from(Markdown::parse(&new));
+            doc.comparison = Some((Markdown::parse(&old), compare(&old, &new)));
+            let mut preview = Preview {
+                ready: Some(doc),
+                ..Preview::default()
+            };
+            let ctx = egui::Context::default();
+            for _ in 0..4 {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(480., 300.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| preview.show(ui, mode, None),
+                )
+                .drop_without_applying_deltas();
+            }
+            ctx.fonts(|fonts| {
+                let count = fonts.num_galleys_in_cache();
+                assert!(count < 100, "preview retained {count} layouts");
+            });
+        }
     }
 
     #[test]
