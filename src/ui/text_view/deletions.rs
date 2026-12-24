@@ -562,6 +562,12 @@ fn deleted_menu(
         copy_deleted(ui.ctx(), mark, sel);
         ui.close();
     }
+    if let Some(sel) = selected
+        && ui.button("Quote in chat").clicked()
+    {
+        crate::ui::context::quote(ui.ctx(), &deleted_text(mark, sel));
+        ui.close();
+    }
     let (first, last) = selected.map_or((row, row), |s| {
         (s.anchor.row.min(s.head.row), s.anchor.row.max(s.head.row))
     });
@@ -576,8 +582,12 @@ fn deleted_menu(
 }
 
 fn copy_deleted(ctx: &egui::Context, mark: &DeletionMark, sel: CodeSelection) {
+    ctx.copy_text(deleted_text(mark, sel));
+}
+
+fn deleted_text(mark: &DeletionMark, sel: CodeSelection) -> String {
     let lines: Vec<_> = mark.lines.iter().map(|line| line.text.as_str()).collect();
-    ctx.copy_text(selection::range_text(&lines, sel.anchor, sel.head));
+    selection::range_text(&lines, sel.anchor, sel.head)
 }
 
 struct DeletedRows<'a> {

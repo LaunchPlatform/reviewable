@@ -99,6 +99,32 @@ pub(super) fn center_lines(center: &Center, mode: DiffMode, side: u8) -> Vec<Str
     }
 }
 
+impl crate::ui::CodeState {
+    pub(in crate::ui) fn quote_selection(
+        &mut self,
+        ctx: &egui::Context,
+        center: &Center,
+        mode: DiffMode,
+    ) {
+        let Some(selection) = self.quote_menu.take() else {
+            return;
+        };
+        let (start, end) = ordered_locs(selection.anchor, selection.head);
+        let lines = (start.row..=end.row)
+            .map(|row| super::line_at(center, mode, row, selection.side))
+            .collect::<Vec<_>>();
+        let text = range_text(
+            &lines,
+            TextLoc { row: 0, ..start },
+            TextLoc {
+                row: end.row - start.row,
+                ..end
+            },
+        );
+        crate::ui::context::quote(ctx, &text);
+    }
+}
+
 pub(in crate::ui) fn selected_text(
     session: &Session,
     mode: DiffMode,

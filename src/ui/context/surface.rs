@@ -8,13 +8,36 @@ use crate::ui::{
 };
 use egui::{Align, Frame, Key, Layout, Modifiers, RichText, Ui};
 
-fn model(m: &Message) -> &str {
-    if m.label.is_empty() {
-        MODELS.get(m.model).copied().unwrap_or("Unavailable")
-    } else {
-        &m.label
+impl Message {
+    fn name_and_scope(&self) -> (&str, &str) {
+        if self.label.is_empty() {
+            return (MODELS.get(self.model).copied().unwrap_or("Unavailable"), "");
+        }
+        let (label, scope) = [
+            " · Original side",
+            " · Reviewed side",
+            " · Question only",
+            " · Original file",
+            " · Reviewed file",
+        ]
+        .into_iter()
+        .find_map(|suffix| self.label.strip_suffix(suffix).map(|name| (name, suffix)))
+        .unwrap_or((&self.label, ""));
+        // Earlier histories stored "name · model ID · URL" with an optional profile.
+        let name = label
+            .rsplit_once(" · https://")
+            .or_else(|| label.rsplit_once(" · http://"))
+            .and_then(|(prefix, _)| prefix.rsplit_once(" · "))
+            .map_or(label, |(name, _)| name);
+        (name, scope)
+    }
+
+    fn chat_label(&self) -> String {
+        let (name, scope) = self.name_and_scope();
+        format!("{name}{scope}")
     }
 }
+
 pub(in crate::ui) fn actions(ui: &mut Ui, selected: &mut usize, ready: thread::Readiness) -> bool {
     let models = ui
         .ctx()
@@ -67,8 +90,8 @@ pub(super) fn model_picker(ui: &mut Ui, selected: &mut usize, models: &super::mo
         .truncate()
         .show_ui(ui, |ui| {
             for m in models.items.iter().filter(|m| m.available()) {
-                ui.selectable_value(selected, m.id, m.description())
-                    .on_hover_text(&m.root);
+                ui.selectable_value(selected, m.id, models.picker_label(m))
+                    .on_hover_text(m.description());
             }
             let manage = ui.button("Manage AI models…");
             if manage.clicked() || manage.middle_clicked() {
@@ -93,7 +116,13 @@ pub(super) fn model_picker(ui: &mut Ui, selected: &mut usize, models: &super::mo
             super::models::Target::description,
         ));
 }
-fn input(ui: &mut Ui, value: &mut Input, hint: &str, focus: Option<u64>) -> (bool, bool, bool) {
+#[derive(Clone, Copy)]
+enum Focus {
+    Resume,
+    AfterQuote,
+}
+
+fn input(ui: &mut Ui, value: &mut Input, hint: &str, focus: Option<Focus>) -> (bool, bool, bool) {
     let old = value.model;
     let (edit, clicked) = thread::composer(
         ui,
@@ -103,6 +132,15 @@ fn input(ui: &mut Ui, value: &mut Input, hint: &str, focus: Option<u64>) -> (boo
     );
     if focus.is_some() {
         edit.request_focus();
+        if matches!(focus, Some(Focus::AfterQuote))
+            && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), edit.id)
+        {
+            let end = egui::text::CCursor::new(value.draft.chars().count());
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(end)));
+            state.store(ui.ctx(), edit.id);
+        }
     }
     let focused = ui.is_enabled() && ui.memory(|m| m.had_focus_last_frame(edit.id));
     let escape = focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
@@ -141,6 +179,12 @@ fn response(
             );
         }
         Status::Complete => {
+            if !m.thinking.is_empty() {
+                widgets::thinking(ui, &m.thinking);
+                if m.answer.trim().is_empty() {
+                    ui.weak("No final answer received.");
+                }
+            }
             if let Some(md) = &m.rendered
                 && let Some(link) = md.show_answer(ui, layout)
             {
@@ -296,7 +340,8 @@ impl State {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 16.;
                 let value = &mut self.book.sessions.chats[i].input;
-                let (send, _, changed) = input(ui, value, "Ask a follow-up…", None);
+                let focus = (self.focus_chat.take() == Some(i)).then_some(Focus::AfterQuote);
+                let (send, _, changed) = input(ui, value, "Ask a follow-up…", focus);
                 self.dirty |= changed;
                 if send {
                     submit = Some(std::mem::take(value));
@@ -354,7 +399,7 @@ impl State {
                                                 }
                                             }
                                         });
-                                        ui.weak(model(m));
+                                        ui.weak(m.chat_label());
                                         response(ui, m, &mut action, Some(layout));
                                         if restore(ui, note, self.document.as_ref()) {
                                             self.entry =
@@ -368,7 +413,7 @@ impl State {
                                     });
                             } else {
                                 widgets::bubble(ui, &m.question, None);
-                                ui.strong(model(m));
+                                ui.strong(m.chat_label());
                                 response(ui, m, &mut action, Some(layout));
                             }
                         })
@@ -583,7 +628,9 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                             ui.colored_label(thread::accent(ui), format!("You   {}", m.question));
                         }
                         if (n.annotation.is_some() || idx > 0)
-                            && ui.link(RichText::new(model(m)).underline()).clicked()
+                            && ui
+                                .link(RichText::new(m.name_and_scope().0).underline())
+                                .clicked()
                         {
                             open = Some((*i, m.id));
                         }
@@ -600,7 +647,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                             ui,
                             &mut n.input,
                             "Ask about this code…",
-                            focus.then_some(key),
+                            focus.then_some(Focus::Resume),
                         );
                         s.dirty |= changed;
                         if send {
@@ -678,7 +725,7 @@ fn note_header(
             thread::provider(ui, "sparkle", "Agent", "Annotation by");
             if ui
                 .link(
-                    RichText::new(model(m))
+                    RichText::new(m.name_and_scope().0)
                         .underline()
                         .color(ui.visuals().text_color()),
                 )

@@ -53,6 +53,25 @@ impl Registry {
     pub(super) fn find(&self, id: usize) -> Option<&Target> {
         self.items.iter().find(|m| m.id == id && m.available())
     }
+    pub(super) fn picker_label(&self, target: &Target) -> String {
+        if !self
+            .items
+            .iter()
+            .any(|other| other.id != target.id && other.available() && other.name == target.name)
+        {
+            return target.name.clone();
+        }
+        if self.items.iter().any(|other| {
+            other.id != target.id
+                && other.available()
+                && other.name == target.name
+                && other.model == target.model
+        }) {
+            target.description()
+        } else {
+            format!("{} · {}", target.name, target.model)
+        }
+    }
     pub(super) fn label(&self, id: usize) -> &str {
         MODELS.get(id).copied().unwrap_or_else(|| {
             self.find(id)
@@ -608,6 +627,25 @@ mod tests {
         settings.poll(&mut Registry::default());
         assert_eq!(settings.editor.unwrap().key, "");
     }
+    #[test]
+    fn identical_picker_names_identify_the_destination_without_hovering() {
+        let mut registry = Registry::default();
+        for root in ["https://one.test", "https://two.test"] {
+            registry.insert(
+                Target {
+                    name: "shared".into(),
+                    model: "same".into(),
+                    root: root.into(),
+                    ..Target::default()
+                },
+                None,
+            );
+        }
+        for target in &registry.items {
+            assert!(registry.picker_label(target).contains(&target.root));
+        }
+    }
+
     #[test]
     fn edits_retire_the_old_destination_even_for_duplicate_names() {
         let mut r = Registry::default();

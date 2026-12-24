@@ -280,6 +280,12 @@ impl crate::ui::ReviewApp {
     }
 
     pub(in crate::ui) fn copy_selection(&mut self, ctx: &egui::Context) {
+        if self.code.quote_menu.is_some()
+            && let Some(session) = &self.session
+        {
+            self.code
+                .quote_selection(ctx, &session.center, self.painted_diff_mode());
+        }
         let from_menu = self.code.copy_menu;
         self.code.copy_menu = false;
         // eframe turns Ctrl+C and Cmd+C into Event::Copy before a Key event exists.

@@ -23,6 +23,7 @@ pub(in crate::ui::stories) fn stories() -> Vec<Story> {
             Box::new(Preview::new(Tab::References))
         }),
         story("Caller navigation", || Box::new(Preview::new(Tab::Paths))),
+        story("Thinking", || Box::new(Thinking)),
         story("Linked chat", || Box::new(Preview::new(Tab::Chat(0)))),
         story("Dismissed annotation", || {
             let mut preview = Preview::new(Tab::Chat(0));
@@ -53,6 +54,17 @@ enum Pane {
     Docked,
     Expanded,
     Hidden,
+}
+
+const THINKING: &str = "Check whether the cached tree is reused after this lookup.";
+
+struct Thinking;
+
+impl StoryState for Thinking {
+    fn ui(&mut self, ui: &mut Ui) {
+        crate::ui::context::widgets::thinking(ui, THINKING);
+        ui.label(EXPLANATION);
+    }
 }
 
 const EXPLANATION: &str = "Cloning gives the caller its own tree while keeping the cached tree available for the next lookup.";
@@ -223,6 +235,7 @@ impl Preview {
                         self.reveal_code = true;
                     }
                 });
+                crate::ui::context::widgets::thinking(ui, THINKING);
                 ui.label(EXPLANATION);
                 if self.inline.dismissed && ui.link("Restore in code").clicked() {
                     self.inline.dismissed = false;
@@ -410,6 +423,7 @@ impl Preview {
             }
             Collapsed(self.inline.collapsed).show_body(ui, |ui| {
                 ui.separator();
+                crate::ui::context::widgets::thinking(ui, THINKING);
                 ui.label(EXPLANATION);
                 ui.spacing_mut().item_spacing.y = 18.;
                 ui.add_space(9.);

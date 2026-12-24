@@ -85,7 +85,10 @@ impl Source {
         };
         let context = self.extract(Some(&around), side, cancel).unwrap_or(source);
         Ok((
-            format!("Selected text\n{selected}\n\nSurrounding lines\n{context}"),
+            format!(
+                "Selected text\n{}\n\nSurrounding lines\n{context}",
+                super::quoted(&selected)
+            ),
             selected,
         ))
     }
@@ -279,6 +282,7 @@ impl PreparedRequest {
 }
 
 pub(super) struct Rendered {
+    thinking: String,
     replacement: Option<String>,
     body: Arc<crate::shell::markdown::Markdown>,
     summary: String,
@@ -544,6 +548,7 @@ impl State {
             system.into(),
             prompt,
             move |text, cancel| {
+                let (thinking, text) = super::split_thinking(text);
                 let (summary, proposals, replacement) = if explain {
                     (text, vec![], None)
                 } else if let Some(current) = current_note {
@@ -580,6 +585,7 @@ impl State {
                     return Response::InvalidExplanation;
                 }
                 Response::Review(Rendered {
+                    thinking,
                     replacement,
                     body: render_answer(
                         &summary,
@@ -682,6 +688,7 @@ impl State {
                         self.console.finish(job.id, Status::Complete, &text);
                         if let Response::Review(rendered) = rendered {
                             if let Some(m) = self.book.message(job.id) {
+                                m.thinking = rendered.thinking;
                                 m.proposals = rendered.proposals;
                                 if let Some(revision) = &mut m.revision {
                                     revision.replacement = rendered.replacement;
@@ -841,7 +848,7 @@ mod tests {
             source
                 .excerpt(&range, excerpt, &AtomicBool::new(false))
                 .unwrap(),
-            "Selected text\n東京\na\n\nSurrounding lines\nold 東京\nabc"
+            "Selected text\n> 東京\n> a\n\nSurrounding lines\nold 東京\nabc"
         );
     }
 
