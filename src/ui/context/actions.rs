@@ -18,7 +18,7 @@ pub(super) struct Event {
     pub status: &'static str,
     pub result: String,
 }
-pub(super) type Log = Arc<[OnceLock<Event>; ROUNDS]>;
+pub(super) type Log = Arc<[OnceLock<Event>; ROUNDS * super::live::PARTS]>;
 
 #[derive(Default)]
 pub(super) struct Actions {

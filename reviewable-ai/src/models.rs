@@ -53,6 +53,9 @@ pub struct Target {
     pub mode: crate::provider::tools::Mode,
     /// Optional maximum output token count.
     pub limit: Option<u32>,
+    /// Effective context size in tokens, including the response. None uses automatic detection.
+    #[serde(default)]
+    pub context_tokens: Option<u32>,
     /// Optional sampling temperature.
     pub temperature: Option<f32>,
 }

@@ -800,7 +800,7 @@ fn ask_whole(source: Option<super::live::Source>) -> String {
 }
 
 #[test]
-fn whole_diff_sends_reviewed_text_or_the_deleted_original_directly() {
+fn whole_diff_preserves_removed_and_added_lines_and_the_annotation_side() {
     use crate::git::review::Retention::Session;
     use crate::highlight::Blob;
     let mut diff = crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new\n");
@@ -808,15 +808,11 @@ fn whole_diff_sends_reviewed_text_or_the_deleted_original_directly() {
         old: Some(Blob::new("cache.rs", "old".into(), Session)),
         new: Some(Blob::new("cache.rs", "new".into(), Session)),
     });
-    assert_eq!(
-        ask_whole(Some(super::live::Source::Diff(diff.into()))),
-        "why?\n\nSource excerpt:\nnew"
-    );
+    let prompt = ask_whole(Some(super::live::Source::Diff(diff.into())));
+    assert!(prompt.contains("reviewed line count 1") && prompt.contains("-old\n+new"));
     let deleted = crate::diff::parse_unified("@@ -1 +0,0 @@\n-old\n");
-    assert_eq!(
-        ask_whole(Some(super::live::Source::Diff(deleted.into()))),
-        "why?\n\nSource excerpt:\nold"
-    );
+    let prompt = ask_whole(Some(super::live::Source::Diff(deleted.into())));
+    assert!(prompt.contains("original line count 1") && prompt.contains("-old"));
 }
 
 #[test]
@@ -2078,4 +2074,164 @@ fn inline_links_show_each_turns_display_name_only() {
             .iter()
             .any(|s| s.contains("11434") || s.contains("qwen") || s.contains("Open chat"))
     );
+}
+
+#[test]
+fn large_whole_diff_sends_the_edit_without_unrelated_file_contents() {
+    use crate::git::review::Retention::Session;
+    use crate::highlight::Blob;
+    let padding = "unrelated();\n".repeat(6000);
+    let mut diff = crate::diff::parse_rows("@@ -6001 +6001 @@\n-old();\n+new();\n");
+    diff.sources = Some(crate::diff::RevisionText {
+        old: Some(Blob::new("cache.rs", format!("{padding}old();"), Session)),
+        new: Some(Blob::new("cache.rs", format!("{padding}new();"), Session)),
+    });
+    let prompt = ask_whole(Some(super::live::Source::Diff(diff.into())));
+    assert!(
+        prompt.contains("cache.rs") && prompt.contains("-old();") && prompt.contains("+new();")
+    );
+    assert!(prompt.contains("6001") && prompt.len() < 2048);
+}
+
+#[test]
+fn shortened_patch_has_context_without_claiming_complete_source() {
+    let diff = crate::diff::parse_rows("@@ -507 +507 @@\n-old()\n+new()\n[diff truncated]\n");
+    let prompt = ask_whole(Some(super::live::Source::Diff(diff.into())));
+    assert!(
+        prompt.contains("visible patch only") && prompt.contains("@@ -507 +507 @@\n-old()\n+new()")
+    );
+}
+
+fn ask_large(
+    source: super::live::Source,
+    mode: reviewable_ai::provider::tools::Mode,
+    reply: impl Fn(usize, &serde_json::Value) -> serde_json::Value + Send + 'static,
+) -> (egui::Context, u64) {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let root = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        for part in 0..2 {
+            let mut socket = loop {
+                if let Ok((socket, _)) = listener.accept() {
+                    break socket;
+                }
+                assert!(std::time::Instant::now() < deadline, "missing part {part}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            };
+            let body = read_chat_request(&socket);
+            let answer = serde_json::json!({"choices":[reply(part,&body)]}).to_string();
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            )
+            .unwrap();
+        }
+    });
+    let ctx = egui::Context::default();
+    let id = super::with(&ctx, |s| {
+        s.book.models.insert(
+            super::models::Target {
+                name: "Local".into(),
+                model: "fixture".into(),
+                root,
+                mode,
+                context_tokens: Some(8192),
+                limit: Some(1024),
+                ..Default::default()
+            },
+            None,
+        );
+        s.document = Some(document());
+        s.live.source = Some(source);
+        s.whole();
+        s.send(
+            &ctx,
+            s.focus,
+            Input {
+                model: s.book.models.items[0].id,
+                draft: "Annotate changes".into(),
+            },
+        );
+        s.book.sessions.chats[0].messages[0].id
+    });
+    wait_for_annotation(&ctx, id);
+    server.join().unwrap();
+    (ctx, id)
+}
+
+#[test]
+fn large_file_reads_only_the_requested_lines_and_pins_the_absolute_line() {
+    use reviewable_ai::provider::tools::Mode;
+    use serde_json::json;
+    let mut lines = vec!["private unrelated contents".to_owned(); 6000];
+    lines.push("verify()".into());
+    let (ctx, id) = ask_large(
+        super::live::Source::File(lines.into()),
+        Mode::Native,
+        |part, body| {
+            let text = body["messages"][1]["content"].as_str().unwrap();
+            assert!(
+                text.contains("6001 lines")
+                    && !text.contains("private")
+                    && !text.contains("verify()")
+            );
+            let (name, args) = if part == 0 {
+                ("read_source", json!({"start":6001,"end":6001}))
+            } else {
+                assert_eq!(body["messages"][3]["content"], "6001: verify()\n");
+                (
+                    "annotate",
+                    json!({"notes":[{"quote":"verify()","note":"Checks the result."}]}),
+                )
+            };
+            json!({"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"type":"function","id":format!("id{part}"),"function":{"name":name,"arguments":args.to_string()}}]}})
+        },
+    );
+    super::with(&ctx, |s| {
+        let m = s.book.message(id).unwrap();
+        assert_eq!(m.status, Status::Complete);
+        assert_eq!(m.proposals[0].lines.start, 6001);
+    });
+}
+
+#[test]
+fn multiple_diff_requests_keep_hunks_and_proposals_in_order() {
+    use serde_json::json;
+    let pad = "x".repeat(2800);
+    let patch = format!("@@ -1 +1 @@\n-old_a\n+first({pad})\n@@ -2 +2 @@\n-old_b\n+last({pad})\n");
+    let (ctx, id) = ask_large(
+        super::live::Source::Diff(crate::diff::parse_rows(&patch).into()),
+        reviewable_ai::provider::tools::Mode::Off,
+        |part, body| {
+            let prompt = body["messages"][1]["content"].as_str().unwrap();
+            assert_eq!(body["max_tokens"], 1024);
+            assert_eq!(body["messages"].as_array().unwrap().len(), 2);
+            let (quote, other) = if part == 0 {
+                ("first", "last")
+            } else {
+                ("last", "first")
+            };
+            assert!(
+                prompt.contains(&format!("+{quote}(")) && !prompt.contains(&format!("+{other}("))
+            );
+            let call = json!({"quote":quote,"note":"Explanation"});
+            json!({"message":{"role":"assistant","content":format!("Explain {quote}\n```reviewable\n{call}\n```")}})
+        },
+    );
+    super::with(&ctx, |s| {
+        let m = s.book.message(id).unwrap();
+        assert_eq!(m.status, Status::Complete);
+        assert!(m.answer.contains("Explain first") && m.answer.contains("Explain last"));
+        assert_eq!(
+            m.proposals
+                .iter()
+                .map(|p| p.lines.start)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+    });
 }

@@ -339,8 +339,9 @@ fn tool_settings(ui: &mut Ui, e: &mut Editor) {
             .on_hover_text("For models without function calling");
     });
     if e.draft.mode != Mode::Off {
-        ui.weak("Tools can read and search attached code, propose notes and draw diagrams. Up to four non-streaming requests per question. Provider charges may apply.");
+        ui.weak("Tools can read and search attached code, propose notes and draw diagrams. Up to four non-streaming requests per part. Provider charges may apply.");
     }
+    ui.weak("Large reviews can use up to 8 parts. Each part may incur provider charges.");
     let label = if e.draft.mode == Mode::Off {
         "Stream the answer"
     } else {
@@ -398,6 +399,14 @@ fn form(ui: &mut Ui, e: &mut Editor) -> bool {
     ui.label("Provider model ID");
     ui.text_edit_singleline(&mut e.draft.model);
     ui.collapsing("Generation options", |ui| {
+        if ui.checkbox(&mut e.draft.context_tokens.is_some(),"Set context window in tokens")
+            .on_hover_text("Use the server's active context size, including output. Automatic uses local Ollama's loaded window or an 8,192-token estimate.")
+            .changed(){
+            e.draft.context_tokens=if e.draft.context_tokens.is_none(){Some(8192)}else{None};
+        }
+        if let Some(value)=&mut e.draft.context_tokens{
+            ui.add(egui::DragValue::new(value).range(1024..=4_194_304));
+        }
         if ui
             .checkbox(&mut e.draft.limit.is_some(), "Set output token limit")
             .changed()

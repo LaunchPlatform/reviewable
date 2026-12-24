@@ -494,7 +494,7 @@ pub(in crate::ui) fn drawer(ui: &mut Ui, open: &mut bool) {
                             RAW,
                             target,
                             (s.console.system.clone(), None),
-                            s.console.prompt.clone(),
+                            s.console.prompt.clone().into(),
                             |_, _| super::live::Response::Raw,
                         );
                     }
@@ -685,7 +685,7 @@ mod tests {
             id,
             Target::default(),
             (String::new(), None),
-            "question".into(),
+            String::from("question").into(),
             |_, _| super::super::live::Response::Raw,
         );
         assert!(state.console.report(Scope::Chat(0)).contains("#1 Chat 1"));
@@ -841,7 +841,7 @@ mod tests {
             RAW,
             target,
             (String::new(), None),
-            "only this".into(),
+            String::from("only this").into(),
             |_, _| super::super::live::Response::Raw,
         );
         let start = Instant::now();

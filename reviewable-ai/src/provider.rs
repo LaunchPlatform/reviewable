@@ -1,4 +1,5 @@
 //! Direct inference. All I/O and response parsing stays on a cancellable worker.
+pub mod context;
 pub mod tools;
 pub use super::models::{Protocol, Target};
 use serde_json::{Value, json};

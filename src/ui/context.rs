@@ -154,6 +154,10 @@ enum Status {
 #[derive(Serialize, Deserialize, Clone)]
 struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    next: Option<live::Cursor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resume: Option<live::Cursor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     revision: Option<annotations::Revision>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     proposals: Vec<annotations::Proposal>,
@@ -261,6 +265,8 @@ impl Book {
         self.next += 1;
         let model = input.model;
         self.sessions.submit(Message {
+            next: None,
+            resume: None,
             revision: None,
             proposals: vec![],
             annotation_notice: None,
@@ -384,10 +390,22 @@ impl State {
         excerpt: Option<crate::shell::Excerpt>,
         version: Option<usize>,
     ) {
+        self.send_at(ctx, thread, input, excerpt, version, None);
+    }
+    fn send_at(
+        &mut self,
+        ctx: &Context,
+        thread: Option<u64>,
+        input: Input,
+        excerpt: Option<crate::shell::Excerpt>,
+        version: Option<usize>,
+        resume: Option<live::Cursor>,
+    ) {
         let model = input.model;
         let q = input.draft.clone();
         let id = self.book.submit(thread, input);
         if let Some(message) = self.book.message(id) {
+            message.resume = resume;
             message.excerpt = excerpt;
             message.revision = version.map(annotations::Revision::new);
         }
@@ -500,7 +518,7 @@ pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
     });
 }
 #[cfg(feature = "storybook")]
-pub(super) use surface::{actions, model_actions};
+pub(super) use surface::{actions, continue_review, model_actions};
 pub(super) use surface::{ask, blocks, header, inline, whole};
 fn quoted(text: &str) -> String {
     format!("> {}", text.replace('\n', "\n> "))

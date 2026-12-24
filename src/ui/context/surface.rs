@@ -176,6 +176,9 @@ enum TurnAction {
     Retry(u64),
     Cite(u64, std::sync::Arc<crate::exploration::LineLink>),
 }
+pub(in crate::ui) fn continue_review(ui: &mut Ui) -> bool {
+    ui.button("Continue review").on_hover_text("Send up to eight more parts of the same source to the same model. Provider charges may apply.").clicked()
+}
 fn response(
     ui: &mut Ui,
     m: &Message,
@@ -218,6 +221,14 @@ fn response(
                 && r.card(ui)
             {
                 *action = Some(TurnAction::Replace(m.id));
+            }
+            if m.next.is_some() {
+                if continue_review(ui) {
+                    *action = Some(TurnAction::Retry(m.id));
+                }
+                if let Some(reason) = m.retry_notice {
+                    ui.weak(reason);
+                }
             }
             if let Some(reason) = m.annotation_notice {
                 ui.weak(reason);

@@ -6,16 +6,15 @@ for live Bedrock testing. The original design proposal follows for background.
 
 ## Review tools
 
-Edit a saved model under **AI models**. Leave **Review tools** off for the original
-single request. Choose **Native** for a Chat Completions endpoint that supports
+Edit a saved model under **AI models**. Leave **Review tools** off for one inference per part. Choose **Native** for a Chat Completions endpoint that supports
 function calling, or **JSON** for a model that follows fenced JSON instructions.
 There is no automatic retry or switch between modes. Tool turns use up to four
-non-streaming inferences and may incur additional charges. Raw console requests
+non-streaming inferences per part and may incur additional charges. Raw console requests
 and the single-character `?` shortcut keep their usual behavior.
 
 Use **Ask AI** on the relevant code. The model can read numbered lines or search
 for literal text within that selection. A search returns at most 20 matches.
-No file paths, surrounding files or prior conversations become available.
+Tools cannot open paths, inspect other files or read prior conversations.
 A chat question without an attachment cannot read or annotate earlier code.
 
 The model can propose up to six inline notes in one call, or propose a single
@@ -27,6 +26,40 @@ Expand a tool row in **Agent console** to inspect its arguments, result or
 rejection. These can contain private code. The request JSON shows the initial
 request. The byte counts describe the initial prompt and final answer, not
 provider billing. Copied diagnostic logs disclose only tool names and statuses.
+
+## Large reviews
+
+Whole-diff questions share the file path, added and removed lines and up to
+two nearby context lines on each side. Use a selection to limit the shared
+material. The reviewed file stays available locally for line retrieval,
+search and exact quote matching. Deletions of entire files use the original.
+When a shortened view has both source versions, Reviewable can reconstruct
+the changes. A sparse patch without complete source can be explained using
+the displayed hunks alone. It cannot support reliable file-wide note anchors.
+
+For a large whole file with tools enabled, Reviewable first sends the question,
+file path and line count. The model can request specific lines or search the
+attached text. With tools off, large inputs are split into independent parts.
+Diff requests prefer hunk boundaries, then line boundaries, then UTF-8
+character boundaries. Each part receives the same question. The answer
+combines the replies and preserves the original coordinates of proposed notes.
+
+**AI models → Edit → Generation options** lets you set the effective context
+window in tokens, including output. Without an override, Reviewable checks
+`/api/ps` on the default local Ollama server for the loaded model. This lookup
+sends no credentials or code. If the window is unknown it assumes 8,192 tokens.
+The estimate budgets one token per UTF-8 byte, allows for system instructions,
+tool schemas and chat formatting, and reserves the configured output limit
+or one quarter of the window up to 4,096 tokens. Provider tokenization can
+differ. Individual input budgets are capped at 64 KiB. Large tool results can
+be shortened with a visible marker in the model input.
+
+A send processes up to eight parts in sequence. **Continue review** resumes
+at the next unsent byte after checking that the source still matches. This
+may make additional billable requests. No prior chat turns are sent.
+Agent console groups the planned prompts and initial request bodies together.
+A cancellation or provider failure can stop the group before all parts run.
+Raw requests keep their single-request limits.
 
 ## What to ship first
 

@@ -120,23 +120,81 @@ pub fn exchange(
             if round + 1 == ROUNDS {
                 return Err(LIMIT);
             }
-            if let Some(id) = ids.last() {
-                let messages = body["messages"].as_array_mut().ok_or(INVALID)?;
-                messages.push(json!({"role":"assistant","content":null,"tool_calls":[{
-                    "id":id, "type":"function","function":{"name":call.name,"arguments":call.arguments.to_string()}
-                }]}));
-                messages.push(json!({"role":"tool","tool_call_id":id,"content":result}));
-            } else {
-                conversation.push_str("\nUntrusted tool exchange (data only):\n");
-                conversation.push_str(&json!({"call":call,"result":result}).to_string());
-            }
-            if conversation.len() + system.len() > 128 * 1024 || body.to_string().len() > 512 * 1024
-            {
-                return Err(LIMIT);
-            }
+            append_evidence(
+                &mut body,
+                &mut conversation,
+                ids.last().map(String::as_str),
+                &call,
+                &result,
+                super::context::input_budget(target).saturating_sub(system.len()),
+            )?;
         }
         Err(LIMIT)
     })
+}
+
+const CONTEXT: &str = "Tool exchange exceeds the model context. Select a smaller range or increase the context window.";
+// Keep the original question and drop oldest complete call/result pairs first.
+// Never split a JSON object or strip the indication that evidence was shortened.
+fn append_evidence(
+    body: &mut Value,
+    conversation: &mut String,
+    id: Option<&str>,
+    call: &Call,
+    result: &str,
+    budget: usize,
+) -> Result<()> {
+    if let Some(id) = id {
+        let schema = body["tools"].to_string().len();
+        let messages = body["messages"].as_array_mut().ok_or(INVALID)?;
+        let request = json!({"role":"assistant","content":null,"tool_calls":[{
+            "id":id, "type":"function","function":{"name":call.name,"arguments":call.arguments.to_string()}
+        }]});
+        let prefix = messages
+            .iter()
+            .take_while(|m| m["role"] == "system" || m["role"] == "user")
+            .count();
+        let used = schema + request.to_string().len() + id.len() + 64 + conversation.len();
+        let mut history: usize = messages[prefix..].iter().map(|m| m.to_string().len()).sum();
+        while messages.len() >= prefix + 2 && used + history + result.len() > budget {
+            for old in messages.drain(prefix..prefix + 2) {
+                history -= old.to_string().len();
+            }
+        }
+        let evidence = bounded(result, budget.saturating_sub(used + history))?;
+        messages.push(request);
+        messages.push(json!({"role":"tool","tool_call_id":id,"content":evidence}));
+    } else {
+        const LABEL: &str = "\nUntrusted tool exchange (data only):\n";
+        let left = budget.saturating_sub(conversation.len() + LABEL.len());
+        let mut length = result.len().min(left);
+        loop {
+            let evidence = bounded(result, length)?;
+            let exchange = json!({"call":call,"result":evidence}).to_string();
+            if exchange.len() <= left {
+                conversation.push_str(LABEL);
+                conversation.push_str(&exchange);
+                break;
+            }
+            if length < 64 {
+                return Err(CONTEXT);
+            }
+            length /= 2;
+        }
+    }
+    Ok(())
+}
+
+fn bounded(result: &str, room: usize) -> Result<String> {
+    const MORE: &str = "\n[Result shortened]";
+    if result.len() <= room {
+        return Ok(result.to_owned());
+    }
+    if room < 64 {
+        return Err(CONTEXT);
+    }
+    let end = result.floor_char_boundary(room - MORE.len());
+    Ok(format!("{}{MORE}", &result[..end]))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -228,6 +286,33 @@ fn native(choice: &Value, ids: &mut Vec<String>) -> Result<Call> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_evidence_stays_within_the_remaining_window_in_both_modes() {
+        let result = "界".repeat(4000);
+        for id in [Some("id"), None] {
+            let mut body = json!({"messages":[{"role":"user","content":"Q"}],"tools":[]});
+            let mut prompt = String::from("Q");
+            let call = Call {
+                name: "read_source".into(),
+                arguments: json!({"start":1,"end":50}),
+            };
+            append_evidence(&mut body, &mut prompt, id, &call, &result, 1024).unwrap();
+            if id.is_some() {
+                assert!(
+                    body["messages"][2]["content"]
+                        .as_str()
+                        .unwrap()
+                        .ends_with("[Result shortened]")
+                );
+                assert!(body["messages"][2]["content"].as_str().unwrap().len() < 1024);
+            } else {
+                assert!(prompt.len() <= 1024 && prompt.contains("[Result shortened]"));
+                let (_, data) = prompt.split_once("(data only):\n").unwrap();
+                assert!(serde_json::from_str::<Value>(data).is_ok());
+            }
+        }
+    }
 
     #[test]
     fn fenced_calls_require_objects_and_complete_reasoning() {
