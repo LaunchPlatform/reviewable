@@ -301,23 +301,43 @@ pub(in crate::ui) fn show_change_rows(
     });
     let row_width = ui.available_width().max(0.0);
     let mut metrics = ChangeRowMetrics::new(ui, changes);
-    // Every run in change_job uses this line height. Allocate first so
-    // keyboard focus and scroll-to-selection still work outside the clip,
-    // without fitting paths or laying out hidden text on each repaint.
-    let padding = ui.spacing().button_padding;
-    let height = (metrics.row_height + 2. * padding.y).max(ui.spacing().interact_size.y);
-    for (index, file) in changes.iter().enumerate() {
+    // The shared Git and PR list is single-line. Reserve its full scroll
+    // extent, but only fit paths and shape text for rows in the clip.
+    if changes.is_empty() {
+        return None;
+    }
+    let height =
+        (metrics.row_height + 2. * ui.spacing().button_padding.y).max(ui.spacing().interact_size.y);
+    let stride = height + ui.spacing().item_spacing.y;
+    let offset =
+        |i: usize| super::kit::narrow_f32(f64::from(u32::try_from(i).unwrap_or(u32::MAX))) * stride;
+    let (_, list) = ui.allocate_space(egui::vec2(row_width, offset(changes.len() - 1) + height));
+    let row_rect = |i| {
+        egui::Rect::from_min_size(
+            list.min + egui::vec2(0., offset(i)),
+            egui::vec2(row_width, height),
+        )
+    };
+    if reveal_selection
+        && let Some(path) = selected
+        && let Some(index) = changes.iter().position(|file| file.path == path)
+    {
+        ui.scroll_to_rect(row_rect(index), None);
+    }
+    let row_at = |y| super::kit::clamped_usize((y - list.top()) / stride);
+    let first = row_at(ui.clip_rect().top());
+    let end = row_at(ui.clip_rect().bottom())
+        .saturating_add(1)
+        .min(changes.len());
+    for (index, file) in changes.iter().enumerate().take(end).skip(first) {
         let state = RowState::from(selected == Some(file.path.as_str()));
-        let (_, rect) = ui.allocate_space(egui::vec2(row_width, height));
+        let rect = row_rect(index);
         let id = ui.make_persistent_id((id_prefix, index, file.path.as_str()));
         let response = ui
             .interact(rect, id, egui::Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if response.hovered() && matches!(state, RowState::Idle) {
             hover(index);
-        }
-        if reveal_selection && matches!(state, RowState::Selected) {
-            response.scroll_to_me(None);
         }
         if ui.is_rect_visible(rect) {
             let count = comment_counts
@@ -1407,6 +1427,66 @@ mod tests {
             (0..4).any(|_| frame(Some(last))),
             "the selected file should scroll into view"
         );
+    }
+
+    #[test]
+    fn resize_limits_change_layouts_and_reveals_a_distant_selection() {
+        fn cached(fonts: &egui::epaint::FontsView<'_>) -> usize {
+            fonts.num_galleys_in_cache()
+        }
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let files: Vec<_> = (0..1000)
+            .map(|index| ChangedFile {
+                path: format!("src/modules/feature/file_{index}.rs"),
+                status: "M".into(),
+                hunk_count: 1,
+                old_path: None,
+                stat: FileStat::Lines {
+                    added: 1,
+                    removed: 2,
+                },
+            })
+            .collect();
+        let frame = |width, selected: Option<&str>| {
+            let mut layouts = 0;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 180.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let before = ctx.fonts(cached);
+                    egui::ScrollArea::vertical().animated(false).show(ui, |ui| {
+                        super::show_change_rows(ui, "change", &files, selected, None, |_| {});
+                    });
+                    layouts += ctx.fonts(cached) - before;
+                },
+            );
+            let visible = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if shape.clip_rect.contains(t.pos) => {
+                        Some(t.galley.text().to_owned())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            output.drop_without_applying_deltas();
+            (layouts, visible)
+        };
+        frame(400., None);
+        let (layouts, first) = frame(280., None);
+        assert!(first.iter().any(|s| s.contains("file_0.rs")));
+        assert!(layouts < 32, "laid out {layouts} strings on resize");
+        let last = Some(files[999].path.as_str());
+        frame(280., last);
+        let (_, end) = frame(280., last);
+        assert!(end.iter().any(|s| s.contains("file_999.rs")), "{end:?}");
     }
 
     #[test]
