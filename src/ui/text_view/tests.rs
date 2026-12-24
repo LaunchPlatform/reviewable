@@ -4716,3 +4716,10 @@ fn trailing_marker_is_a_scroll_target_but_not_copied_source() {
         assert_eq!(cache.unified_to_split[marker.row], marker.row);
     }
 }
+
+#[test]
+fn trailing_marker_skips_unpaired_deletions_from_a_replacement() {
+    let parsed = crate::diff::parse_unified("@@ -1,3 +1 @@\n-a\n-b\n+x\n-c\n");
+    let cache = crate::ui::DiffCache::new(&parsed);
+    assert_eq!(cache.unified_to_split, [0, 2]);
+}

@@ -1110,9 +1110,12 @@ impl DiffCache {
             .enumerate()
             .filter_map(|(i, row)| row.right_kind.map(|_| i))
             .collect();
-        if unified.source_rows().len() < unified.rows.len() {
-            // The unnumbered gutter row represents the first trailing removal in split view.
-            unified_to_split.push(unified_to_split.last().map_or(0, |row| row + 1));
+        if unified.source_rows().len() < unified.rows.len()
+            && let Some(mark) = unified.marks.last()
+        {
+            // Earlier replacements may also have unpaired split rows. Only
+            // the final removal run belongs to the unnumbered gutter row.
+            unified_to_split.push(parsed.rows.len().saturating_sub(mark.lines.len()));
         }
         Self {
             hunk_marks,
