@@ -113,15 +113,7 @@ pub fn exchange(
             }
             let result = match host.invoke(&call.name, &call.arguments, cancel)? {
                 Outcome::Display(text) => {
-                    if prefix.is_empty() {
-                        return Ok(text);
-                    }
-                    if prefix.contains("```reviewable")
-                        || prefix.len() + text.len() + 2 > super::MAX
-                    {
-                        return Err(BAD);
-                    }
-                    return Ok(format!("{prefix}\n\n{text}"));
+                    return display(&prefix, text);
                 }
                 Outcome::Evidence(text) => text,
             };
@@ -154,16 +146,40 @@ struct Call {
     arguments: Value,
 }
 
-// Only a standalone call after complete leading reasoning blocks is actionable.
-// Keep the original reasoning on terminal replies for the collapsible thinking view.
-fn fenced_call(text: &str) -> Result<Option<(Call, String)>> {
+// Match the leading reasoning blocks that the conversation UI separates.
+fn after_thinking(text: &str) -> Option<&str> {
     let mut body = text.trim_start();
-    while let Some((_, rest)) = body
-        .strip_prefix("<think>")
-        .and_then(|s| s.split_once("</think>"))
-    {
-        body = rest.trim_start();
+    while let Some(reasoning) = body.strip_prefix("<think>") {
+        body = reasoning.split_once("</think>")?.1.trim_start();
     }
+    Some(body)
+}
+
+fn display(prefix: &str, text: String) -> Result<String> {
+    // Never let a partial reasoning block consume a validated tool result.
+    let Some(prose) = after_thinking(prefix) else {
+        return Ok(text);
+    };
+    if prefix.is_empty() {
+        return Ok(text);
+    }
+    let summary = if prose.is_empty() && text.starts_with("```reviewable") {
+        "\n\nReview the proposed wording below."
+    } else {
+        ""
+    };
+    if prose.contains("```reviewable") || prefix.len() + summary.len() + text.len() + 2 > super::MAX
+    {
+        return Err(BAD);
+    }
+    Ok(format!("{prefix}{summary}\n\n{text}"))
+}
+
+// Only a standalone call after complete leading reasoning blocks is actionable.
+fn fenced_call(text: &str) -> Result<Option<(Call, String)>> {
+    let Some(body) = after_thinking(text) else {
+        return Ok(None);
+    };
     let Some(raw) = body.trim_end().strip_prefix("```tool\n") else {
         return Ok(None);
     };

@@ -573,15 +573,20 @@ mod tests {
 
     #[test]
     fn tool_exchange_preserves_native_explanations() {
-        check_tool_exchange(provider::tools::Mode::Native);
+        check_tool_exchange(provider::tools::Mode::Native, "This consumes a value.");
     }
 
     #[test]
     fn tool_exchange_handles_thinking_before_json() {
-        check_tool_exchange(provider::tools::Mode::Json);
+        check_tool_exchange(provider::tools::Mode::Json, "<think>which call?</think>");
     }
 
-    fn check_tool_exchange(mode: provider::tools::Mode) {
+    #[test]
+    fn tool_exchange_keeps_proposals_after_incomplete_thinking() {
+        check_tool_exchange(provider::tools::Mode::Native, "<think>incomplete");
+    }
+
+    fn check_tool_exchange(mode: provider::tools::Mode, prefix: &'static str) {
         use super::super::tests::{ask_selection_with_mode, read_chat_request};
         use provider::tools::Mode;
         use serde_json::json;
@@ -616,12 +621,12 @@ mod tests {
                     assert!(last["content"].as_str().unwrap().contains("1: take()"));
                     let args = json!({"notes":[{"quote":"take()","note":"Consumes one value."}]});
                     if mode == Mode::Native {
-                        json!({"finish_reason":"tool_calls","message":{"role":"assistant","content":"This consumes a value.","tool_calls":[{
+                        json!({"finish_reason":"tool_calls","message":{"role":"assistant","content":prefix,"tool_calls":[{
                             "type":"function","id":"c2","function":{"name":"annotate","arguments":args.to_string()}
                         }]}})
                     } else {
                         let action = json!({"name":"annotate","arguments":args});
-                        json!({"message":{"content":format!("<think>which call?</think>\n```tool\n{action}\n```")}})
+                        json!({"message":{"content":format!("{prefix}\n```tool\n{action}\n```")}})
                     }
                 };
                 let reply = json!({"choices":[choice]}).to_string();
@@ -638,9 +643,13 @@ mod tests {
         super::super::with(&ctx, |s| {
             let message = s.book.message(id).unwrap();
             assert_eq!(message.status, Status::Complete);
-            if mode == Mode::Native {
-                assert_eq!(message.answer, "This consumes a value.");
-            } else {
+            if !prefix.starts_with("<think>") {
+                assert_eq!(message.answer, prefix);
+            } else if mode == Mode::Json {
+                assert!(
+                    !message.answer.is_empty(),
+                    "A proposal with thinking must not show a missing answer warning"
+                );
                 assert_eq!(message.thinking, "which call?");
             }
             assert_eq!(message.proposals.len(), 1);
