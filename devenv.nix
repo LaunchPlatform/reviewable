@@ -1,5 +1,21 @@
-{ pkgs, ... }:
-
+{ pkgs, lib, ... }:
+let
+  linuxGuiLibs = lib.makeLibraryPath (
+    with pkgs;
+    [
+      fontconfig
+      libdecor
+      libglvnd
+      libx11
+      libxcursor
+      libxi
+      libxkbcommon
+      libxrandr
+      vulkan-loader
+      wayland
+    ]
+  );
+in
 {
   packages = [
     pkgs.gh
@@ -13,6 +29,20 @@
   languages.rust = {
     enable = true;
     toolchainFile = ./rust-toolchain.toml;
+  };
+
+  scripts.run = {
+    description = "Build and launch Reviewable";
+    exec = ''
+      ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+        gui_libs="${linuxGuiLibs}"
+        if [ -d /run/opengl-driver/lib ]; then
+          gui_libs="$gui_libs:/run/opengl-driver/lib"
+        fi
+        export LD_LIBRARY_PATH="$gui_libs''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+      ''}
+      exec cargo run --bin reviewable -- "$@"
+    '';
   };
 
   scripts.release = {
@@ -34,6 +64,7 @@
     echo "cargo $(cargo --version)"
     echo "cc $(cc --version | head -n 1)"
     echo "git $(git --version)"
+    echo "run: run /path/to/repo"
     echo "release tools: release, sign-release"
   '';
 }

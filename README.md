@@ -203,10 +203,12 @@ to test switching against a disposable local remote.
 
 ```bash
 devenv shell
-cargo run -- /path/to/repo
+run /path/to/repo
 ```
 
-With [direnv](https://direnv.net/), `direnv allow` once, then `cargo run -- /path/to/repo` from the repo directory.
+`run` builds Reviewable and opens it. On Linux it also puts the Wayland, keyboard, and graphics libraries on the loader path. `devenv shell -- run /path/to/repo` does the same without staying in the shell.
+
+With [direnv](https://direnv.net/), `direnv allow` once, then `run /path/to/repo` from the repo directory.
 
 Without devenv, a system install of Rust 1.99.1, a C compiler, and git is enough:
 
