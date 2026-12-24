@@ -6,9 +6,15 @@ for live Bedrock testing. The original design proposal follows for background.
 
 ## Review tools
 
-Edit a saved model under **AI models**. Leave **Review tools** off for one inference per part. Choose **Native** for a Chat Completions endpoint that supports
-function calling, or **JSON** for a model that follows fenced JSON instructions.
-There is no automatic retry or switch between modes. Tool turns use up to four
+**Use review tools** is on by default for Chat Completions models, including
+the Ollama preset. Only native function calls can invoke tools. The model can
+still answer directly. If the endpoint rejects function calling, clear
+**AI models → Edit → Use review tools** for one inference per part. Reviewable
+does not retry automatically. Anthropic Messages and Bedrock use text responses.
+
+Existing profiles without a saved preference use the new default. A saved Off
+stays off. The former JSON mode migrates to native calls on Chat Completions.
+Tool turns use up to four
 non-streaming inferences per part and may incur additional charges. Raw console requests
 and the single-character `?` shortcut keep their usual behavior.
 

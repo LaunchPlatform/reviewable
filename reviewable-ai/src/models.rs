@@ -69,6 +69,11 @@ impl std::fmt::Debug for Target {
 }
 
 impl Target {
+    /// Only Chat Completions currently implements native function calls.
+    pub fn uses_tools(&self) -> bool {
+        self.protocol == Protocol::Compatible && self.mode == crate::provider::tools::Mode::Native
+    }
+
     /// Whether this build and the saved settings permit using the model.
     pub fn available(&self) -> bool {
         !self.disabled && self.protocol.supported()
@@ -232,6 +237,22 @@ mod tests {
             root: "https://two.test".into(),
             credential: Some("legacy-id".into()),
             ..Target::default()
+        }
+    }
+
+    #[test]
+    fn saved_tool_preferences_follow_protocol_support() {
+        let mut saved = serde_json::to_value(target()).unwrap();
+        saved.as_object_mut().unwrap().remove("mode");
+        let load = |v: &serde_json::Value| serde_json::from_value::<Target>(v.clone()).unwrap();
+        assert!(load(&saved).uses_tools());
+        saved["mode"] = "Off".into();
+        assert!(!load(&saved).uses_tools());
+        saved["mode"] = "Json".into();
+        assert!(load(&saved).uses_tools());
+        for protocol in ["Messages", "Bedrock"] {
+            saved["protocol"] = protocol.into();
+            assert!(!load(&saved).uses_tools());
         }
     }
 

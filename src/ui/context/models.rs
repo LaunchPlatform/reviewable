@@ -325,27 +325,20 @@ fn http_fields(ui: &mut Ui, e: &mut Editor) {
     ui.checkbox(&mut e.temporary, "Keep new key only until exit");
 }
 fn tool_settings(ui: &mut Ui, e: &mut Editor) {
-    if e.draft.protocol != Protocol::Compatible && e.draft.mode == Mode::Native {
-        e.draft.mode = Mode::Off;
-    }
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Review tools");
-        ui.selectable_value(&mut e.draft.mode, Mode::Off, "Off");
-        if e.draft.protocol == Protocol::Compatible {
-            ui.selectable_value(&mut e.draft.mode, Mode::Native, "Native")
-                .on_hover_text("Requires Chat Completions function calling");
+    if e.draft.protocol == Protocol::Compatible {
+        let mut enabled = e.draft.uses_tools();
+        if ui.checkbox(&mut enabled, "Use review tools").changed() {
+            e.draft.mode = if enabled { Mode::Native } else { Mode::Off };
         }
-        ui.selectable_value(&mut e.draft.mode, Mode::Json, "JSON")
-            .on_hover_text("For models without function calling");
-    });
-    if e.draft.mode != Mode::Off {
-        ui.weak("Tools can read and search attached code, propose notes and draw diagrams. Up to four non-streaming requests per part. Provider charges may apply.");
+        if enabled {
+            ui.weak("Requires function calling. The model can search attached code, propose notes and draw diagrams. Up to four non-streaming requests per part.");
+        }
     }
     ui.weak("Large reviews can use up to 8 parts. Each part may incur provider charges.");
-    let label = if e.draft.mode == Mode::Off {
-        "Stream the answer"
-    } else {
+    let label = if e.draft.uses_tools() {
         "Stream raw requests and ? explanations"
+    } else {
+        "Stream the answer"
     };
     ui.checkbox(&mut e.draft.stream, label);
 }

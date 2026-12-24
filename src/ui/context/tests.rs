@@ -1161,6 +1161,19 @@ pub(super) fn ask_selection_with_mode(
 }
 
 #[test]
+fn native_text_cannot_create_proposals() {
+    let answer = "```reviewable\n{\"quote\":\"take()\",\"note\":\"Consumes one value.\"}\n```";
+    let (root, server) = annotation_server(answer, "Annotate");
+    let (ctx, id) = ask_selection_with_mode(root, server, "Annotate", Default::default());
+    super::with(&ctx, |s| {
+        let m = s.book.message(id).unwrap();
+        assert_eq!(m.status, Status::Complete);
+        assert!(m.proposals.is_empty());
+        assert_eq!(m.answer, answer);
+    });
+}
+
+#[test]
 fn thinking_is_separate_from_the_explanation() {
     let (root, worker) = annotation_server(
         "<think>first</think>\n<think>second</think>\nAnswer with a literal <think> tag",

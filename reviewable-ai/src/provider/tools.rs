@@ -1,7 +1,7 @@
 //! Bounded, request-local tool exchange. Only the caller can execute a tool.
 use super::{
-    INVALID, Protocol, REFUSED, Result, Target, answer, authorize, checked, client, finish,
-    json_body, payload, run, send,
+    INVALID, REFUSED, Result, Target, answer, authorize, checked_with_hint, client, finish,
+    json_body, payload, run,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -10,19 +10,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Maximum number of model calls per part, including the initial request.
 pub const ROUNDS: usize = 4;
 const LIMIT: &str = "Tool call limit reached. Try a smaller question.";
-const BAD: &str = "Invalid tool request. Check the tool mode in AI models.";
+const REJECTED: &str = "Request rejected. Check the context size. If the model lacks function calling, turn off Use review tools in AI models.";
+const BAD: &str =
+    "Invalid function call. Check model support or turn off Use review tools in AI models.";
 
-/// Saved choice. Existing models keep their single-request behavior.
+/// Saved preference for endpoints with native function calling.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub enum Mode {
     /// Ordinary text responses.
-    #[default]
     Off,
-    /// Chat Completions function calls.
+    /// Native function calling. Migrate the former text fallback on load.
+    #[default]
+    #[serde(alias = "Json")]
     Native,
-    /// One explicitly fenced JSON call per response.
-    Json,
 }
 
 /// Host decision after validating a call.
@@ -46,14 +46,31 @@ pub trait Host {
     fn invoke(&mut self, name: &str, args: &Value, cancel: &AtomicBool) -> Result<Outcome>;
 }
 
-/// Build the actual first request, including the fallback contract when needed.
+/// Build the actual first request, including the available functions.
 pub fn initial(target: &Target, system: &str, prompt: &str, host: &impl Host) -> Value {
     let mut body = payload(target, system, prompt);
-    if target.mode == Mode::Native {
+    if target.uses_tools() {
         body["tools"] = json!(host.definitions());
         body["parallel_tool_calls"] = json!(false);
     }
     body
+}
+
+/// The origin of a reply determines whether its structured content is actionable.
+pub enum Reply {
+    /// Plain assistant content.
+    Text(String),
+    /// Validated result produced by the local tool host.
+    Display(String),
+}
+
+impl Reply {
+    /// Text for rendering or console output.
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Text(s) | Self::Display(s) => s,
+        }
+    }
 }
 
 /// Run a bounded exchange. Call only on a background worker.
@@ -67,32 +84,30 @@ pub fn exchange(
     prompt: &str,
     host: &mut impl Host,
     cancel: &AtomicBool,
-) -> Result<String> {
-    if target.stream
-        || target.mode == Mode::Off
-        || (target.mode == Mode::Native && target.protocol != Protocol::Compatible)
-    {
+) -> Result<Reply> {
+    if target.stream || !target.uses_tools() {
         return Err(BAD);
     }
     let key = super::validated_key(target, session, cancel)?;
     run(cancel, async {
-        let mut conversation = prompt.to_owned();
         let mut body = initial(target, system, prompt, host);
         let mut ids = Vec::new();
         for round in 0..ROUNDS {
             if cancel.load(Ordering::Relaxed) {
                 return Err("Cancelled");
             }
-            let (call, prefix) = if target.mode == Mode::Native {
+            let (call, prefix) = {
                 let req = client()?
                     .post(format!("{}/chat/completions", target.root))
                     .json(&body);
-                let data =
-                    json_body(checked(authorize(target, key.as_deref(), req)?).await?).await?;
+                let data = json_body(
+                    checked_with_hint(authorize(target, key.as_deref(), req)?, REJECTED).await?,
+                )
+                .await?;
                 let choice = &data["choices"][0];
                 let calls = &choice["message"]["tool_calls"];
                 if calls.is_null() || calls.as_array().is_some_and(Vec::is_empty) {
-                    return answer(target.protocol, &data);
+                    return answer(target.protocol, &data).map(Reply::Text);
                 }
                 let call = native(choice, &mut ids)?;
                 let prefix = choice["message"]["content"]
@@ -101,19 +116,13 @@ pub fn exchange(
                     .trim()
                     .to_owned();
                 (call, prefix)
-            } else {
-                let text = send(target, key.as_deref(), system, &conversation, |_| {}).await?;
-                let Some(call) = fenced_call(&text)? else {
-                    return Ok(text);
-                };
-                call
             };
             if cancel.load(Ordering::Relaxed) {
                 return Err("Cancelled");
             }
             let result = match host.invoke(&call.name, &call.arguments, cancel)? {
                 Outcome::Display(text) => {
-                    return display(&prefix, text);
+                    return display(&prefix, text).map(Reply::Display);
                 }
                 Outcome::Evidence(text) => text,
             };
@@ -122,9 +131,8 @@ pub fn exchange(
             }
             append_evidence(
                 &mut body,
-                &mut conversation,
                 prompt.len(),
-                ids.last().map(String::as_str),
+                ids.last().ok_or(BAD)?,
                 &call,
                 &result,
                 super::context::input_budget(target).saturating_sub(system.len()),
@@ -139,56 +147,31 @@ const CONTEXT: &str = "Tool exchange exceeds the model context. Select a smaller
 // Never split a JSON object or strip the indication that evidence was shortened.
 fn append_evidence(
     body: &mut Value,
-    conversation: &mut String,
     prompt_len: usize,
-    id: Option<&str>,
+    id: &str,
     call: &Call,
     result: &str,
     budget: usize,
 ) -> Result<()> {
-    if let Some(id) = id {
-        let schema = body["tools"].to_string().len();
-        let messages = body["messages"].as_array_mut().ok_or(INVALID)?;
-        let request = json!({"role":"assistant","content":null,"tool_calls":[{
-            "id":id, "type":"function","function":{"name":call.name,"arguments":call.arguments.to_string()}
-        }]});
-        let prefix = messages
-            .iter()
-            .take_while(|m| m["role"] == "system" || m["role"] == "user")
-            .count();
-        let used = schema + request.to_string().len() + id.len() + 64 + conversation.len();
-        let mut history: usize = messages[prefix..].iter().map(|m| m.to_string().len()).sum();
-        while messages.len() >= prefix + 2 && used + history + result.len() > budget {
-            for old in messages.drain(prefix..prefix + 2) {
-                history -= old.to_string().len();
-            }
-        }
-        let evidence = bounded(result, budget.saturating_sub(used + history))?;
-        messages.push(request);
-        messages.push(json!({"role":"tool","tool_call_id":id,"content":evidence}));
-    } else {
-        const LABEL: &str = "\nUntrusted tool exchange (data only):\n";
-        let size = json!({"call":call,"result":result}).to_string().len();
-        if conversation.len() + LABEL.len() + size > budget {
-            // Preserve only the original user input before fitting the latest pair.
-            conversation.truncate(prompt_len);
-        }
-        let left = budget.saturating_sub(conversation.len() + LABEL.len());
-        let mut length = result.len().min(left);
-        loop {
-            let evidence = bounded(result, length)?;
-            let exchange = json!({"call":call,"result":evidence}).to_string();
-            if exchange.len() <= left {
-                conversation.push_str(LABEL);
-                conversation.push_str(&exchange);
-                break;
-            }
-            if length < 64 {
-                return Err(CONTEXT);
-            }
-            length /= 2;
+    let schema = body["tools"].to_string().len();
+    let messages = body["messages"].as_array_mut().ok_or(INVALID)?;
+    let request = json!({"role":"assistant","content":null,"tool_calls":[{
+        "id":id, "type":"function","function":{"name":call.name,"arguments":call.arguments.to_string()}
+    }]});
+    let prefix = messages
+        .iter()
+        .take_while(|m| m["role"] == "system" || m["role"] == "user")
+        .count();
+    let used = schema + request.to_string().len() + id.len() + 64 + prompt_len;
+    let mut history: usize = messages[prefix..].iter().map(|m| m.to_string().len()).sum();
+    while messages.len() >= prefix + 2 && used + history + result.len() > budget {
+        for old in messages.drain(prefix..prefix + 2) {
+            history -= old.to_string().len();
         }
     }
+    let evidence = bounded(result, budget.saturating_sub(used + history))?;
+    messages.push(request);
+    messages.push(json!({"role":"tool","tool_call_id":id,"content":evidence}));
     Ok(())
 }
 
@@ -204,8 +187,6 @@ fn bounded(result: &str, room: usize) -> Result<String> {
     Ok(format!("{}{MORE}", &result[..end]))
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Call {
     name: String,
     arguments: Value,
@@ -238,25 +219,6 @@ fn display(prefix: &str, text: String) -> Result<String> {
         return Err(BAD);
     }
     Ok(format!("{prefix}{summary}\n\n{text}"))
-}
-
-// Only a standalone call after complete leading reasoning blocks is actionable.
-fn fenced_call(text: &str) -> Result<Option<(Call, String)>> {
-    let Some(body) = after_thinking(text) else {
-        return Ok(None);
-    };
-    let Some(raw) = body.trim_end().strip_prefix("```tool\n") else {
-        return Ok(None);
-    };
-    let object = raw.strip_suffix("\n```").ok_or(BAD)?.trim();
-    if !object.starts_with('{') {
-        return Err(BAD);
-    }
-    let call = serde_json::from_str(object).map_err(|_| BAD)?;
-    Ok(Some((
-        call,
-        text[..text.len() - body.len()].trim().to_owned(),
-    )))
 }
 
 fn native(choice: &Value, ids: &mut Vec<String>) -> Result<Call> {
@@ -295,66 +257,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn oversized_evidence_stays_within_the_remaining_window_in_both_modes() {
-        let result = "界".repeat(4000);
-        for id in [Some("id"), None] {
-            let mut body = json!({"messages":[{"role":"user","content":"Q"}],"tools":[]});
-            let mut prompt = String::from("Q");
+    fn large_review_repeated_reads_keep_latest() {
+        let mut body = json!({"messages":[{"role":"user","content":"Q"}],"tools":[]});
+        for n in 1..=2 {
             let call = Call {
                 name: "read_source".into(),
-                arguments: json!({"start":1,"end":50}),
+                arguments: json!({"start":n,"end":n}),
             };
-            append_evidence(&mut body, &mut prompt, 1, id, &call, &result, 1024).unwrap();
-            if id.is_some() {
-                assert!(
-                    body["messages"][2]["content"]
-                        .as_str()
-                        .unwrap()
-                        .ends_with("[Result shortened]")
-                );
-                assert!(body["messages"][2]["content"].as_str().unwrap().len() < 1024);
-            } else {
-                assert!(prompt.len() <= 1024 && prompt.contains("[Result shortened]"));
-                let (_, data) = prompt.split_once("(data only):\n").unwrap();
-                assert!(serde_json::from_str::<Value>(data).is_ok());
-            }
+            append_evidence(
+                &mut body,
+                1,
+                &n.to_string(),
+                &call,
+                &format!("{n}: {}", "界".repeat(4000)),
+                1024,
+            )
+            .unwrap();
         }
-    }
-
-    #[test]
-    fn large_review_repeated_reads_keep_latest() {
-        for id in [Some("id"), None] {
-            let mut body = json!({"messages":[{"role":"user","content":"Q"}],"tools":[]});
-            let mut prompt = String::from("Q");
-            for n in 1..=2 {
-                let call = Call {
-                    name: "read_source".into(),
-                    arguments: json!({"start":n,"end":n}),
-                };
-                append_evidence(
-                    &mut body,
-                    &mut prompt,
-                    1,
-                    id,
-                    &call,
-                    &format!("{n}: {}", "界".repeat(4000)),
-                    1024,
-                )
-                .unwrap();
-            }
-            let data = if id.is_some() {
-                body["messages"].to_string()
-            } else {
-                prompt
-            };
-            assert!(data.contains('Q') && data.contains("2: 界") && !data.contains("1: 界"));
-        }
-    }
-
-    #[test]
-    fn fenced_calls_require_objects_and_complete_reasoning() {
-        assert!(fenced_call("```tool\n[\"read_source\",{\"start\":1,\"end\":1}]\n```").is_err());
-        assert!(matches!(fenced_call("<think>\n```tool\n{}\n```"), Ok(None)));
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0]["content"], "Q");
+        assert_eq!(messages[2]["tool_call_id"], "2");
+        let data = messages[2]["content"].as_str().unwrap();
+        assert!(
+            data.starts_with("2: 界") && data.ends_with("[Result shortened]") && data.len() < 1024
+        );
     }
 
     #[test]

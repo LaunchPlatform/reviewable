@@ -542,10 +542,10 @@ impl Console {
                 selected: Some(selected.into()),
                 ..super::actions::Actions::default()
             };
-            let system = actions.system(target.mode);
-            let body = self.begin(super::FIRST, Some(0), &target, &system, &prompt);
+            let system = super::actions::GUIDE;
+            let body = self.begin(super::FIRST, Some(0), &target, system, &prompt);
             let _ =
-                body.set(provider::tools::initial(&target, &system, &prompt, &actions).to_string());
+                body.set(provider::tools::initial(&target, system, &prompt, &actions).to_string());
             let log = actions.log;
             let _ = log[0].set(super::actions::Event {
                 name: "search_code",
@@ -573,20 +573,20 @@ mod tests {
 
     #[test]
     fn tool_exchange_preserves_native_explanations() {
-        check_tool_exchange(provider::tools::Mode::Native, "This consumes a value.");
+        check_tool_exchange("This consumes a value.");
     }
 
     #[test]
-    fn tool_exchange_handles_thinking_before_json() {
-        check_tool_exchange(provider::tools::Mode::Json, "<think>which call?</think>");
+    fn tool_exchange_handles_thinking_before_native_proposal() {
+        check_tool_exchange("<think>which call?</think>");
     }
 
     #[test]
     fn tool_exchange_keeps_proposals_after_incomplete_thinking() {
-        check_tool_exchange(provider::tools::Mode::Native, "<think>incomplete");
+        check_tool_exchange("<think>incomplete");
     }
 
-    fn check_tool_exchange(mode: provider::tools::Mode, prefix: &'static str) {
+    fn check_tool_exchange(prefix: &'static str) {
         use super::super::tests::{ask_selection_with_mode, read_chat_request};
         use provider::tools::Mode;
         use serde_json::json;
@@ -599,35 +599,23 @@ mod tests {
                 let (mut socket, _) = listener.accept().unwrap();
                 let body = read_chat_request(&socket);
                 let choice = if round == 0 {
-                    if mode == Mode::Native {
-                        assert!(
-                            body["tools"]
-                                .as_array()
-                                .unwrap()
-                                .iter()
-                                .any(|v| v["function"]["name"] == "search_code")
-                        );
-                        json!({"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"search_code","arguments":r#"{"query":"take"}"#}}]}})
-                    } else {
-                        assert!(body.get("tools").is_none());
-                        json!({"message":{"content":"```tool\n{\"name\":\"search_code\",\"arguments\":{\"query\":\"take\"}}\n```"}})
-                    }
+                    assert!(
+                        body["tools"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|v| v["function"]["name"] == "search_code")
+                    );
+                    json!({"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"search_code","arguments":r#"{"query":"take"}"#}}]}})
                 } else {
                     let last = body["messages"].as_array().unwrap().last().unwrap();
-                    if mode == Mode::Native {
-                        assert_eq!(last["role"], "tool");
-                        assert_eq!(last["tool_call_id"], "c1");
-                    }
+                    assert_eq!(last["role"], "tool");
+                    assert_eq!(last["tool_call_id"], "c1");
                     assert!(last["content"].as_str().unwrap().contains("1: take()"));
                     let args = json!({"notes":[{"quote":"take()","note":"Consumes one value."}]});
-                    if mode == Mode::Native {
-                        json!({"finish_reason":"tool_calls","message":{"role":"assistant","content":prefix,"tool_calls":[{
-                            "type":"function","id":"c2","function":{"name":"annotate","arguments":args.to_string()}
-                        }]}})
-                    } else {
-                        let action = json!({"name":"annotate","arguments":args});
-                        json!({"message":{"content":format!("{prefix}\n```tool\n{action}\n```")}})
-                    }
+                    json!({"finish_reason":"tool_calls","message":{"role":"assistant","content":prefix,"tool_calls":[{
+                        "type":"function","id":"c2","function":{"name":"annotate","arguments":args.to_string()}
+                    }]}})
                 };
                 let reply = json!({"choices":[choice]}).to_string();
                 write!(
@@ -638,14 +626,18 @@ mod tests {
                 .unwrap();
             }
         });
-        let (ctx, id) =
-            ask_selection_with_mode(root, server, "Find and annotate the selected call", mode);
+        let (ctx, id) = ask_selection_with_mode(
+            root,
+            server,
+            "Find and annotate the selected call",
+            Mode::default(),
+        );
         super::super::with(&ctx, |s| {
             let message = s.book.message(id).unwrap();
             assert_eq!(message.status, Status::Complete);
             if !prefix.starts_with("<think>") {
                 assert_eq!(message.answer, prefix);
-            } else if mode == Mode::Json {
+            } else if prefix.ends_with("</think>") {
                 assert!(
                     !message.answer.is_empty(),
                     "A proposal with thinking must not show a missing answer warning"

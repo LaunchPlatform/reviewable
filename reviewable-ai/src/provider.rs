@@ -114,6 +114,17 @@ fn network(error: &reqwest::Error) -> &'static str {
 }
 
 pub(super) async fn checked(request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+    checked_with_hint(
+        request,
+        "Request rejected. Check model options and context size.",
+    )
+    .await
+}
+
+async fn checked_with_hint(
+    request: reqwest::RequestBuilder,
+    rejection: &'static str,
+) -> Result<reqwest::Response> {
     let res = request.send().await.map_err(|e| network(&e))?;
     match res.status().as_u16() {
         200..=299 => Ok(res),
@@ -122,7 +133,7 @@ pub(super) async fn checked(request: reqwest::RequestBuilder) -> Result<reqwest:
         403 => Err("Access denied. Check your model permissions."),
         404 => Err("API route or model not found."),
         429 => Err("Rate limit exceeded. Wait before retrying."),
-        400 | 413 | 422 => Err("Request rejected. Check model options and context size."),
+        400 | 413 | 422 => Err(rejection),
         _ => Err("Provider unavailable. Try again later."),
     }
 }

@@ -5,7 +5,7 @@ use super::{Context, Location, Range, State, Status, Worker, models::Target};
 use crate::{diff::DiffSide, ui::Center};
 pub(super) use parts::Parts;
 pub(super) use parts::{Cursor, PARTS};
-use reviewable_ai::provider::tools::{self, Mode};
+use reviewable_ai::provider::tools;
 use reviewable_ai::{
     Backend,
     provider::{self, Result},
@@ -304,12 +304,13 @@ struct Review {
     side: Option<DiffSide>,
     current_note: Option<String>,
     explain: bool,
+    native: bool,
     next: Option<Cursor>,
     completed: usize,
 }
 
 impl Review {
-    fn render(self, answers: &[String], cancel: &AtomicBool) -> Response {
+    fn render(self, answers: &[tools::Reply], cancel: &AtomicBool) -> Response {
         use std::fmt::Write as _;
         let Self {
             location,
@@ -318,6 +319,7 @@ impl Review {
             side,
             current_note,
             explain,
+            native,
             next,
             completed,
         } = self;
@@ -329,9 +331,10 @@ impl Review {
             proposals: vec![],
             body: Arc::default(),
         };
-        for (index, text) in answers.iter().enumerate() {
-            let (thinking, text) = super::split_thinking(text);
-            let (summary, proposals, replacement) = if explain {
+        for (index, reply) in answers.iter().enumerate() {
+            let (thinking, text) = super::split_thinking(reply.text());
+            let plain = native && matches!(reply, tools::Reply::Text(_));
+            let (summary, proposals, replacement) = if explain || plain {
                 (text, vec![], None)
             } else if let Some(current) = &current_note {
                 let (summary, replacement) = super::annotations::replacement(text, current)
@@ -630,7 +633,7 @@ impl State {
             {
                 return Err(STALE);
             }
-            if prepared.target.mode != Mode::Off && !prepared.explain_only() {
+            if prepared.target.uses_tools() && !prepared.explain_only() {
                 let actions = Actions {
                     selected: prepared
                         .selection
@@ -641,7 +644,7 @@ impl State {
                     ..Actions::default()
                 };
                 prepared.target.stream = false;
-                prepared.tools = Some((actions.system(prepared.target.mode), actions));
+                prepared.tools = Some((super::actions::GUIDE.to_owned(), actions));
             }
             provider::context::prepare(&mut prepared.target, cancel)?;
             prepared.parts = prepared.plan(cancel)?;
@@ -711,6 +714,7 @@ impl State {
             side,
             current_note,
             explain,
+            native: tools.is_some(),
             next: parts.next,
             completed: prepared.resume.map_or(0, |r| r.completed),
         };
@@ -741,7 +745,7 @@ impl State {
         target: Target,
         (system, actions): (String, Option<Actions>),
         parts: Parts,
-        render: impl FnOnce(&[String], &AtomicBool) -> Response + Send + 'static,
+        render: impl FnOnce(&[tools::Reply], &AtomicBool) -> Response + Send + 'static,
     ) {
         // The user can switch tabs while the preview worker prepares this request.
         let chat = self
@@ -788,25 +792,32 @@ impl State {
                 if cancel.load(Ordering::Relaxed) {
                     return Err("Cancelled");
                 }
-                let text = if let Some(host) = &mut actions {
+                let reply = if let Some(host) = &mut actions {
                     tools::exchange(&target, session.clone(), &system, prompt, host, cancel)?
                 } else {
                     let backend = provider::custom(&target, session.clone(), &system);
-                    backend.answer(prompt, cancel, |chunk| {
+                    tools::Reply::Text(backend.answer(prompt, cancel, |chunk| {
                         if let Ok(mut buffer) = sink.lock() {
                             buffer.push_str(chunk);
                         }
                         wake.request_repaint_after(std::time::Duration::from_millis(40));
-                    })?
+                    })?)
                 };
-                total += text.len();
+                total += reply.text().len();
                 if total > 1024 * 1024 {
                     return Err("Combined response exceeds 1 MiB. Select fewer lines.");
                 }
-                answers.push(text);
+                answers.push(reply);
             }
             let response = render(&answers, cancel);
-            Ok((answers.join("\n\n"), response))
+            Ok((
+                answers
+                    .iter()
+                    .map(tools::Reply::text)
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+                response,
+            ))
         }) {
             Ok(worker) => self.live.jobs.push(Job {
                 id,
