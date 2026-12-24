@@ -920,6 +920,16 @@ fn shorten_filename<F: FnMut(&str) -> f32>(
     parts
 }
 
+// Git paths can contain line breaks. Fit the same escaped label we paint,
+// leaving selection, hover and click targets on the original path.
+fn single_line_path(path: &str) -> std::borrow::Cow<'_, str> {
+    if path.contains(['\n', '\r']) {
+        path.replace('\n', "\\n").replace('\r', "\\r").into()
+    } else {
+        path.into()
+    }
+}
+
 fn fit_change_parts<F: FnMut(&str) -> f32>(
     file: &ChangedFile,
     max_width: f32,
@@ -934,9 +944,10 @@ fn fit_change_parts<F: FnMut(&str) -> f32>(
     };
     let reserved = (measure.text)(&prefix) + (measure.text)(&stat_text);
     let path_budget = (max_width - reserved).max(0.0);
+    let path = single_line_path(&file.path);
     match &file.old_path {
-        Some(old) => fit_rename_path(old, &file.path, path_budget, measure),
-        None => fit_path(&file.path, path_budget, measure),
+        Some(old) => fit_rename_path(&single_line_path(old), &path, path_budget, measure),
+        None => fit_path(&path, path_budget, measure),
     }
 }
 
@@ -1310,6 +1321,13 @@ mod tests {
             "missing phosphor icon {SHORTHAND_ICON_NAME}"
         );
         let files = [
+            ChangedFile {
+                hunk_count: 0,
+                status: "M".to_owned(),
+                path: "a\nb\nc.rs".to_owned(),
+                old_path: None,
+                stat: FileStat::Lines { added: 1, removed: 2 },
+            },
             ChangedFile {
                 hunk_count: 0,
                 status: "M".to_owned(),
