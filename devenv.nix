@@ -60,11 +60,14 @@ in
   };
 
   enterShell = ''
-    echo "rustc $(rustc --version)"
-    echo "cargo $(cargo --version)"
-    echo "cc $(cc --version | head -n 1)"
-    echo "git $(git --version)"
-    echo "run: run /path/to/repo"
-    echo "release tools: release, sign-release"
+    # devenv evaluates stdout as shell code during zsh reloads.
+    {
+      echo "rustc $(rustc --version)"
+      echo "cargo $(cargo --version)"
+      echo "cc $(cc --version | head -n 1)"
+      echo "git $(git --version)"
+      echo "run: run /path/to/repo"
+      echo "release tools: release, sign-release"
+    } >&2
   '';
 }
