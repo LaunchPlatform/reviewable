@@ -1728,7 +1728,7 @@ diff --git a/a.rs b/a.rs
         let model_end = unified_model(&parsed_end.lines);
         assert_eq!(model_end.marks.len(), 1);
         assert_eq!(model_end.marks[0].row, 1);
-        assert!(model_end.rows[1].text.is_empty());
+        assert_eq!(model_end.rows[1].text, "");
         assert_eq!(model_end.marks[0].anchor, None);
         assert!(
             model_end
