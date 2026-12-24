@@ -32,7 +32,11 @@ pub(super) fn sequences() -> Vec<Story> {
             tags: &["diagrams", "markdown", "ai"],
             group: GROUP,
             name: "Agent sequence reply",
-            make: || Box::new(Fixture::Start(Input::AgentReply)),
+            make: || {
+                Box::new(Fixture::Start(Input::AgentReply(
+                    "```\nseqDiagram\n    client[Client] --> server[Server]\n    request[request] --> make\n    make[make] --> story\n```",
+                )))
+            },
         },
         example!(GROUP, "Cache hit or miss", "sequences/cache"),
         example!(GROUP, "Replicate a review", "sequences/replication"),
@@ -42,6 +46,20 @@ pub(super) fn sequences() -> Vec<Story> {
             "sequences/boundaries"
         ),
     ]
+}
+
+pub(super) fn missing_header() -> Story {
+    Story {
+        folder: "Components/Markdown",
+        tags: &["diagrams", "markdown", "ai"],
+        group: "Mermaid flows",
+        name: "Missing diagram header",
+        make: || {
+            Box::new(Fixture::Start(Input::AgentReply(
+                "```mermaid\na[Read] --> b[Check]\n```",
+            )))
+        },
+    }
 }
 
 pub(super) fn diagrams() -> Vec<Story> {
@@ -90,7 +108,7 @@ pub(super) fn diagrams() -> Vec<Story> {
 #[derive(Clone, Copy)]
 enum Input {
     Mermaid(&'static str),
-    AgentReply,
+    AgentReply(&'static str),
 }
 
 enum Fixture {
@@ -104,12 +122,11 @@ impl StoryState for Fixture {
     fn logic(&mut self, ctx: &egui::Context) {
         if let Self::Start(input) = *self {
             *self = match Worker::queued(Priority::Visible, ctx.clone(), move |cancel| {
-                let Input::Mermaid(source) = input else {
-                    return Markdown::agent_reply(
-                        "```\nseqDiagram\n    client[Client] --> server[Server]\n    request[request] --> make\n    make[make] --> story\n```",
-                        cancel,
-                        |_| None,
-                    );
+                let source = match input {
+                    Input::AgentReply(reply) => {
+                        return Markdown::agent_reply(reply, cancel, |_| None);
+                    }
+                    Input::Mermaid(source) => source,
                 };
                 Markdown::parse_cancelable(
                     &format!("```mermaid\n{source}```"),

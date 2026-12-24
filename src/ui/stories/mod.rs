@@ -129,6 +129,7 @@ pub fn all() -> Vec<Story> {
         markdown::stories(),
         mermaid::sequences(),
         mermaid::diagrams(),
+        vec![mermaid::missing_header()],
         commits::stories(),
         global_search::stories(),
         tab_bar::stories(),

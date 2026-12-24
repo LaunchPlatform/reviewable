@@ -7,6 +7,21 @@ use crate::ui::{
 use egui::{Align, Layout, Ui, UiBuilder};
 
 pub(super) fn show(ui: &mut Ui, cell: &Cell, selection: Option<&super::menu::Selection>) {
+    if cell.language.eq_ignore_ascii_case("mermaid") {
+        let warning =
+            "Could not render Mermaid diagram. Check syntax, diagram type, or rendering limits.";
+        if let Some((glyph, font)) = kit::phosphor_icon("warning-circle") {
+            ui.label(kit::icon_label(
+                ui,
+                glyph,
+                font,
+                ui.visuals().warn_fg_color,
+                warning,
+            ));
+        } else {
+            ui.label(warning);
+        }
+    }
     let source = &cell.spans[0].text;
     let id = ui.auto_id_with("copy-code");
     let frame = egui::Frame::NONE
