@@ -491,7 +491,7 @@ pub(super) fn paint_inline_block(
             .id_salt(("review", key))
             .max_rect(rect),
     );
-    // The two-point accent straddles the first code column.
+    // The two-point accent straddles the left edge of the frame.
     child.set_clip_rect(rect.expand2(egui::vec2(1., 0.)).intersect(ui.clip_rect()));
     let mut animating = false;
     if super::context::is_note(key) {

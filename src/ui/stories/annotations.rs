@@ -46,7 +46,10 @@ impl StoryState for Question {
 struct Suggestion;
 impl StoryState for Suggestion {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        crate::ui::context::annotations::example(ui);
+        crate::ui::context::annotations::example(ui, |ui| {
+            code_line(ui, 8, "let old = cache.take();", None);
+            at_code_start(ui)
+        });
     }
 }
 
@@ -916,21 +919,19 @@ mod tests {
             story.ui(ui);
         });
         out.textures_delta.clear();
-        for label in ["cache.take()", "Revise this note"] {
-            let x = out
-                .shapes
+        let start = |label: &str| {
+            out.shapes
                 .iter()
                 .rev()
                 .find_map(|s| match &s.shape {
                     egui::Shape::Text(t) if t.galley.text().starts_with(label) => Some(t.pos.x),
                     _ => None,
                 })
-                .expect("pinned note and revision control");
-            assert!(
-                (8.0..45.0).contains(&x),
-                "{label} at {x} outside the reading column"
-            );
-        }
+                .expect("code, pinned note and revision control")
+        };
+        let code = start("let old");
+        assert_eq!(start("cache.take()"), code);
+        assert!(start("Revise this note") >= code);
     }
 
     fn click_in(ctx: &egui::Context, story: &mut impl super::StoryState, hover: &str, text: &str) {
