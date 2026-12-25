@@ -7,6 +7,7 @@ pub(super) mod live;
 pub(super) mod models;
 pub(super) mod motion;
 pub(super) mod panel;
+pub(super) mod quotes;
 pub(super) mod subscriptions;
 mod surface;
 pub(super) mod widgets;
@@ -23,6 +24,8 @@ pub(super) const MODELS: [&str; 3] = ["Claude Sonnet 4", "GPT-5", "Gemini 2.5 Pr
 pub(super) const FIRST: u64 = 1 << 62;
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct Input {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    quotes: Vec<quotes::Quote>,
     draft: String,
     model: usize,
 }
@@ -170,6 +173,8 @@ enum Intent {
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Message {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    quotes: Vec<quotes::Quote>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     next: Option<live::Cursor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -296,6 +301,7 @@ impl Book {
             id,
             thread,
             question: input.draft,
+            quotes: input.quotes,
             repo: None,
             error: String::new(),
             retry_notice: None,
@@ -370,6 +376,9 @@ impl SourceFlash {
 
 #[derive(Default)]
 struct State {
+    page: Option<Document>,
+    preview_y: Option<f32>,
+    restore_preview: Option<(Document, Option<f32>)>,
     transcript: widgets::Transcript,
     book: Book,
     settings: models::Settings,
@@ -564,33 +573,6 @@ fn quoted(text: &str) -> String {
     format!("> {}", text.replace('\n', "\n> "))
 }
 
-pub(super) fn quote(ctx: &Context, text: &str) {
-    if text.is_empty() {
-        return;
-    }
-    with(ctx, |s| {
-        let sessions = &mut s.book.sessions;
-        let i = if let Some(i) = sessions.active {
-            sessions.select(Tab::Chat(i));
-            i
-        } else {
-            let i = sessions.create();
-            sessions.chats[i].input.model = s.book.models.default;
-            i
-        };
-        let draft = &mut sessions.chats[i].input.draft;
-        if !draft.is_empty() && !draft.ends_with('\n') {
-            draft.push('\n');
-        }
-        draft.push_str(&quoted(text));
-        draft.push_str("\n\n");
-        s.focus_chat = Some(i);
-        s.open = true;
-        s.dirty = true;
-    });
-    ctx.request_repaint();
-}
-
 pub(super) fn take_settings(ctx: &Context) -> Option<super::command_panel::TabPlacement> {
     ctx.data_mut(|d| d.remove_temp(egui::Id::unique("manage-ai")).flatten())
 }
@@ -599,20 +581,30 @@ pub(super) fn is_note(key: u64) -> bool {
 }
 impl super::ReviewApp {
     pub(super) fn prepare_context(&self, ctx: &Context) {
+        let page = self
+            .internal_page()
+            .and_then(|page| {
+                if let crate::shell::InternalPage::PullRequest(n) = page {
+                    self.pulls.snapshot().filter(|view| {
+                        view.kind.workspace() == Some(crate::shell::InternalPage::PullRequest(n))
+                    })
+                } else {
+                    None
+                }
+            })
+            .map(|view| Document {
+                repo: view
+                    .pull
+                    .as_ref()
+                    .map(|p| p.repository.clone())
+                    .unwrap_or_default(),
+                view,
+                blob: None,
+                before_path: self.pulls.original_path().map(str::to_owned),
+            });
         let document = if self.internal_page().is_some() {
-            self.pulls
-                .snapshot()
-                .filter(|v| matches!(v.kind, ViewKind::PullDiff(_)))
-                .map(|view| Document {
-                    repo: view
-                        .pull
-                        .as_ref()
-                        .map(|p| p.repository.clone())
-                        .unwrap_or_default(),
-                    view,
-                    blob: None,
-                    before_path: self.pulls.original_path().map(str::to_owned),
-                })
+            page.clone()
+                .filter(|d| matches!(d.view.kind, ViewKind::PullDiff(_)))
         } else {
             self.session.as_ref().map(|session| {
                 let blob = match &session.center {
@@ -661,6 +653,8 @@ impl super::ReviewApp {
                 };
                 live::Source::capture(center, &doc.view.path)
             });
+            s.page = page.filter(|p| !matches!(p.view.kind, ViewKind::PullDiff(_)));
+            s.preview_y = None;
             s.document = document;
         });
     }
@@ -673,7 +667,11 @@ impl super::ReviewApp {
         }
         if let Some(location) = jump {
             self.context_ui.expanded = false;
-            let mut dest = location.destination();
+            let mut dest = if location.lines.is_none() {
+                location.document.view.clone()
+            } else {
+                location.destination()
+            };
             if let Some(view) = with(ctx, |s| {
                 s.document
                     .as_ref()
@@ -701,6 +699,7 @@ impl super::ReviewApp {
                 with(ctx, |s| {
                     s.reveal_code = None;
                     s.source_flash = None;
+                    s.restore_preview = None;
                 });
                 self.error = Some("Open the original repository to visit this annotation.".into());
             }
@@ -749,6 +748,7 @@ pub(super) fn explain(
             ctx,
             Some(key),
             Input {
+                quotes: vec![],
                 model: s.book.model(),
                 draft: format!("Explain the {} `{}` here.", target.kind, hover.name),
             },

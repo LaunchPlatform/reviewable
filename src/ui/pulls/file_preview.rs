@@ -141,6 +141,7 @@ pub(in crate::ui) enum Action {
 
 #[derive(Default)]
 pub(in crate::ui) struct Preview {
+    pub(in crate::ui) restore_y: Option<f32>,
     id: Option<u64>,
     started: Option<Instant>,
     pending: Option<Worker<Option<Markdown>>>,
@@ -308,32 +309,36 @@ impl Preview {
             }
             return;
         };
-        let scroll = egui::ScrollArea::vertical()
+        let mut scroll = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .id_salt(("markdown", self.id))
-            .show(ui, |ui| {
-                let size = egui::TextStyle::Body.resolve(ui.style()).size.max(16.);
-                let width = (ui.available_width() - 32.).clamp(0., size * 46.);
-                let gutter = (ui.available_width() - width) * 0.5;
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.;
-                    ui.add_space(gutter);
-                    ui.vertical(|ui| {
-                        ui.set_width(width);
-                        ui.add_space(18.);
-                        ui.spacing_mut().item_spacing = egui::vec2(8., 12.);
-                        let blocked = self.images.blocked_origins(&doc.sources);
-                        if !blocked.is_empty() {
-                            warning(ui, &blocked, &mut self.images, &mut self.action);
-                        }
-                        if doc.sources.len() > MAX_IMAGES {
-                            ui.weak("Only the first 12 images are eligible to load.");
-                        }
-                        doc.show_preview(ui, &self.images, size, &self.selection, &mut self.layout);
-                        ui.add_space(24.);
-                    });
+            .id_salt(("markdown", self.id));
+        if let Some(y) = self.restore_y.take() {
+            scroll = scroll.vertical_scroll_offset(y);
+        }
+        let scroll = scroll.show(ui, |ui| {
+            let size = egui::TextStyle::Body.resolve(ui.style()).size.max(16.);
+            let width = (ui.available_width() - 32.).clamp(0., size * 46.);
+            let gutter = (ui.available_width() - width) * 0.5;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.;
+                ui.add_space(gutter);
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    ui.add_space(18.);
+                    ui.spacing_mut().item_spacing = egui::vec2(8., 12.);
+                    let blocked = self.images.blocked_origins(&doc.sources);
+                    if !blocked.is_empty() {
+                        warning(ui, &blocked, &mut self.images, &mut self.action);
+                    }
+                    if doc.sources.len() > MAX_IMAGES {
+                        ui.weak("Only the first 12 images are eligible to load.");
+                    }
+                    doc.show_preview(ui, &self.images, size, &self.selection, &mut self.layout);
+                    ui.add_space(24.);
                 });
             });
+        });
+        crate::ui::context::quotes::preview_position(ui.ctx(), scroll.state.clamped_offset().y);
         self.selection.menu(ui, scroll.inner_rect, &doc.source);
     }
 }

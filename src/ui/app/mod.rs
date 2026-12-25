@@ -1231,7 +1231,9 @@ impl super::ReviewApp {
         if reviewing_file && self.pulls.take_context_request() {
             self.context_ui.open = true;
         }
-        let context_column = if page.is_some() && !reviewing_file {
+        let page_only =
+            page.is_some() && !reviewing_file && !super::context::quotes::chat_selected(ui.ctx());
+        let context_column = if page_only {
             layout::ContextColumn::Collapsed
         } else {
             self.context_column()
@@ -1248,6 +1250,7 @@ impl super::ReviewApp {
             )
         };
         let rects = column_rects(area, &widths);
+        super::context::quotes::page_bounds(ui, rects.center, page_only.then_some(area.right()));
         self.left_handle_x = if hide_sidebar {
             area.left()
         } else {
@@ -1267,7 +1270,7 @@ impl super::ReviewApp {
         }
         let (hit, editor_symbol) = if let Some(page) = page {
             let mut content = rects.center;
-            if !reviewing_file {
+            if page_only {
                 self.context_handle_x = None;
                 content.set_right(area.right());
                 if !hide_sidebar {
@@ -1289,7 +1292,7 @@ impl super::ReviewApp {
                     events::internal_page(ui, page, self, cmds);
                 });
             });
-            if !reviewing_file {
+            if page_only {
                 ui.advance_cursor_after_rect(area);
                 return None;
             }
@@ -1306,7 +1309,7 @@ impl super::ReviewApp {
                     ui,
                     &mut self.context_ui,
                     self.index_wait.as_ref(),
-                    self.session.as_ref(),
+                    self.session.as_ref().filter(|_| page.is_none()),
                     editor_symbol.as_deref(),
                     cmds,
                 );
@@ -1982,6 +1985,7 @@ impl eframe::App for super::ReviewApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.paint_ui(ui);
         super::copy_menu::show(ui.ctx());
+        super::context::quotes::finish(ui.ctx());
     }
 
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {

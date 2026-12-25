@@ -476,6 +476,16 @@ fn preview_header(
     change: Option<&crate::git::ChangedFile>,
     code: &mut CodeState,
 ) -> bool {
+    if chrome != CenterChrome::Code
+        && let Some(super::context::quotes::Restore { y }) =
+            super::context::quotes::take_preview(ui.ctx())
+    {
+        if y.is_some() != code.preview.active(center) {
+            code.preview.toggle(center);
+        }
+        code.preview.restore_y = y;
+        ui.ctx().request_repaint();
+    }
     let mut active = code.preview.active(center);
     let toggle = super::pulls::file_preview::Preview::supported(center).then_some(&mut active);
     if chrome != CenterChrome::Code

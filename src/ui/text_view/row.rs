@@ -652,9 +652,8 @@ fn selection_menu(ui: &mut egui::Ui, code: &mut crate::ui::CodeState) {
         code.copy_menu = true;
         ui.close();
     }
-    if can_copy && ui.add(kit::button("Quote in chat")).clicked() {
-        code.quote_menu = code.selection;
-        ui.close();
+    if can_copy && let Some(action) = crate::ui::context::quotes::actions(ui) {
+        code.quote_menu = code.selection.map(|selection| (selection, action));
     }
 }
 

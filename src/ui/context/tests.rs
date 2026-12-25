@@ -20,6 +20,7 @@ fn document() -> Document {
 }
 fn question(model: usize) -> Input {
     Input {
+        quotes: vec![],
         model,
         draft: "why?".into(),
     }
@@ -633,6 +634,7 @@ fn retry_preserves_the_chat_draft_and_original_model() {
     let first = state.book.submit(None, question(model));
     state.cancel(first);
     state.book.sessions.chats[0].input = Input {
+        quotes: vec![],
         draft: "unfinished".into(),
         model: 2,
     };
@@ -717,6 +719,7 @@ fn configured_model_sends_on_first_submit_without_a_second_click() {
         let prior = s.book.submit(
             None,
             Input {
+                quotes: vec![],
                 draft: "private question".into(),
                 model,
             },
@@ -971,13 +974,17 @@ fn click(ctx: &egui::Context, label: &str) {
                 .shapes
                 .iter()
                 .find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(t) if t.galley.text() == label => Some(
-                        t.pos
-                            + t.galley.rows[0]
-                                .rect_without_leading_space()
-                                .center()
-                                .to_vec2(),
-                    ),
+                    egui::Shape::Text(t)
+                        if t.galley.text() == label && (label != "×" || t.pos.y > 250.) =>
+                    {
+                        Some(
+                            t.pos
+                                + t.galley.rows[0]
+                                    .rect_without_leading_space()
+                                    .center()
+                                    .to_vec2(),
+                        )
+                    }
                     _ => None,
                 })
                 .expect("visible conversation link");
@@ -1231,6 +1238,7 @@ pub(super) fn ask_selection(
             &ctx,
             Some(key),
             Input {
+                quotes: vec![],
                 model: s.book.models.items[0].id,
                 draft: question.into(),
             },
@@ -2113,19 +2121,23 @@ fn mouse_quote_preserves_draft_and_reversed_unicode_selection() {
         DiffOrigin::Gitoxide,
     );
     let mut code = crate::ui::CodeState {
-        quote_menu: Some(CodeSelection {
-            anchor: TextLoc { row: 1, col: 1 },
-            head: TextLoc { row: 0, col: 4 },
-            side: 0,
-            dragging: false,
-        }),
+        quote_menu: Some((
+            CodeSelection {
+                anchor: TextLoc { row: 1, col: 1 },
+                head: TextLoc { row: 0, col: 4 },
+                side: 0,
+                dragging: false,
+            },
+            super::quotes::Action::Add,
+        )),
         ..Default::default()
     };
     code.quote_selection(&ctx, &center, DiffMode::Split);
     super::with(&ctx, |s| {
         assert_eq!(s.book.sessions.selected, Tab::Chat(0));
         let chat = &s.book.sessions.chats[0];
-        assert_eq!(chat.input.draft, "why?\n> 東京\n> a\n\n");
+        assert_eq!(chat.input.draft, "why?");
+        assert_eq!(chat.input.quotes[0].text, "東京\na");
         assert_eq!(chat.input.model, 1);
         assert!(chat.messages.is_empty());
     });
@@ -2147,17 +2159,14 @@ fn typing_after_quoting_appends_below_the_new_quote() {
         )
         .drop_without_applying_deltas();
     };
-    super::quote(&ctx, "first");
+    super::quotes::code(&ctx, "first".into(), super::quotes::Action::Add, None);
     paint(vec![]);
     paint(vec![egui::Event::Text("why?".into())]);
-    super::quote(&ctx, "東京");
+    super::quotes::code(&ctx, "東京".into(), super::quotes::Action::Add, None);
     paint(vec![]);
     paint(vec![egui::Event::Text("explain".into())]);
     super::with(&ctx, |s| {
-        assert_eq!(
-            s.book.sessions.chats[0].input.draft,
-            "> first\n\nwhy?\n> 東京\n\nexplain"
-        );
+        assert_eq!(s.book.sessions.chats[0].input.draft, "why?explain");
     });
 }
 
@@ -2294,6 +2303,7 @@ fn ask_large(
             &ctx,
             s.focus,
             Input {
+                quotes: vec![],
                 model: s.book.models.items[0].id,
                 draft: "Annotate changes".into(),
             },
@@ -2365,5 +2375,114 @@ fn multiple_diff_requests_keep_hunks_and_proposals_in_order() {
                 .collect::<Vec<_>>(),
             [1, 2]
         );
+    });
+}
+
+#[test]
+fn quoted_sources_survive_history_and_retry_without_sending_navigation_state() {
+    use super::quotes::{Action, code};
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    super::with(&ctx, |s| {
+        s.document = Some(document());
+        s.book.models.insert(
+            super::models::Target {
+                name: "Local".into(),
+                model: "fixture".into(),
+                root: format!("http://{}/v1", listener.local_addr().unwrap()),
+                ..Default::default()
+            },
+            None,
+        );
+        let chat = s.book.sessions.create();
+        s.book.sessions.chats[chat].input = question(s.book.models.items[0].id);
+    });
+    code(&ctx, "old 東京".into(), Action::Add, Some((true, 4, 4)));
+    super::with(&ctx, |s| {
+        s.document.as_mut().unwrap().view.path = "next.rs".into();
+    });
+    code(&ctx, "new value".into(), Action::Add, Some((false, 7, 8)));
+    super::with(&ctx, |s| {
+        let json = serde_json::to_string(&s.book).unwrap();
+        s.book = serde_json::from_str(&json).unwrap();
+        let chat = &mut s.book.sessions.chats[0];
+        assert!(chat.messages.is_empty());
+        let input = std::mem::take(&mut chat.input);
+        s.send(&ctx, None, input);
+    });
+    let request = receive_question(&ctx, &listener);
+    assert!(request.contains("why?"));
+    assert!(
+        request.contains("cache.rs:4 (original)\n> old 東京"),
+        "{request}"
+    );
+    assert!(request.contains("next.rs:7–8 (reviewed)\n> new value"));
+    assert!(!request.contains("/repo") && !request.contains("reviewable://"));
+    super::with(&ctx, |s| {
+        let chat = &s.book.sessions.chats[0];
+        assert!(chat.input.quotes.is_empty());
+        let id = chat.messages[0].id;
+        s.cancel(id);
+        s.retry(&ctx, id);
+    });
+    assert_eq!(receive_question(&ctx, &listener), request);
+}
+
+#[test]
+fn explain_selection_keeps_the_unsent_draft_and_jumps_to_the_original_side() {
+    use super::quotes::{Action, code};
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    super::with(&ctx, |s| {
+        s.document = Some(document());
+        let chat = s.book.sessions.create();
+        s.book.sessions.chats[chat].input = question(0);
+    });
+    code(&ctx, "keep me".into(), Action::Add, Some((false, 5, 5)));
+    code(
+        &ctx,
+        "return previous;".into(),
+        Action::Explain,
+        Some((true, 9, 9)),
+    );
+    super::with(&ctx, |s| {
+        let chat = &s.book.sessions.chats[0];
+        assert_eq!(chat.input.draft, "why?");
+        assert_eq!(chat.input.quotes[0].text, "keep me");
+        assert_eq!(chat.messages[0].quotes.len(), 1);
+        assert_eq!(chat.messages[0].quotes[0].text, "return previous;");
+        assert!(chat.messages[0].hover.is_some());
+        s.document.as_mut().unwrap().view.path = "other.rs".into();
+    });
+    click(&ctx, "cache.rs:9 (original)");
+    super::with(&ctx, |s| {
+        let dest = s.jump.take().unwrap().destination();
+        assert_eq!(dest.path, "cache.rs");
+        assert_eq!(dest.line, 9);
+        assert_eq!(dest.highlight_side, Some(0));
+    });
+}
+
+#[test]
+fn removing_a_quote_keeps_the_typed_question() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    super::with(&ctx, |s| {
+        let chat = s.book.sessions.create();
+        s.book.sessions.chats[chat].input = question(0);
+    });
+    super::quotes::code(
+        &ctx,
+        "quoted words".into(),
+        super::quotes::Action::Add,
+        None,
+    );
+    click(&ctx, "×");
+    super::with(&ctx, |s| {
+        let input = &s.book.sessions.chats[0].input;
+        assert_eq!(input.draft, "why?");
+        assert!(input.quotes.is_empty());
     });
 }

@@ -61,7 +61,9 @@ Under **Settings → Pull requests**, you can check the cleanup box by default a
 
 Use **Call paths** and **References** to revisit inspections. The blue underline follows the visible tab. A green dot marks the conversation that receives inline questions. Select **+** to start another chat, or use **History** to reopen a conversation with its draft.
 
-To quote code in a chat draft, drag to select text, right-click and choose **Quote in chat**. Type your question below the quote. If the model includes a separate thinking block in its answer, expand **Thinking** to read it.
+Select text in code, a pull request, or a Markdown preview and right-click. Choose **Explain** to send the selection and its source to the current model. Choose **Add to chat** to attach a read-only quote to your draft. You can add more quotes, remove one with **×**, and type your question below them. Submit sends the question, the quoted text and the source labels. Click a linked source in the conversation to return to it. Retry uses the saved quotes even if you have moved to another page.
+
+If the model includes a separate thinking block in its answer, expand **Thinking** to read it.
 
 Use **Ask AI** in the toolbar for a whole file. For a line or range, click or drag the line numbers and choose **Ask AI**. In Unified, open a deletion marker and right-click the deleted text to ask about the original lines. Switching between **Ask AI** and **Review comment** keeps the same draft. In **Ask AI**, press **Enter** to send or **Shift+Enter** to insert a line break. **Send** and **Ctrl/Cmd+Enter** also send immediately. The default is offline simulation. Choose **Project → AI models…**, open **Manage AI models** in the picker, or search for **AI models** in the command panel. Add a preset or enter a Chat Completions API root, for example `http://127.0.0.1:11434/v1` for Ollama. Enter an installed model ID or use **Test connection and list models**. Hosted presets link to provider key pages. Choose session-only storage if the OS keyring is unavailable. Duplicate a saved model to reuse its connection.
 

@@ -565,15 +565,20 @@ fn deleted_menu(
         copy_deleted(ui.ctx(), mark, sel);
         ui.close();
     }
-    if let Some(sel) = selected
-        && ui.add(kit::button("Quote in chat")).clicked()
-    {
-        crate::ui::context::quote(ui.ctx(), &deleted_text(mark, sel));
-        ui.close();
-    }
     let (first, last) = selected.map_or((row, row), |s| {
         (s.anchor.row.min(s.head.row), s.anchor.row.max(s.head.row))
     });
+    if let Some(sel) = selected
+        && let Some(action) = crate::ui::context::quotes::actions(ui)
+    {
+        let lines = mark
+            .lines
+            .get(first)
+            .and_then(|l| l.old_no)
+            .zip(mark.lines.get(last).and_then(|l| l.old_no))
+            .map(|(start, end)| (true, start, end));
+        crate::ui::context::quotes::code(ui.ctx(), deleted_text(mark, sel), action, lines);
+    }
     if let Some(start) = mark.lines.get(first).and_then(|l| l.old_no)
         && let Some(end) = mark.lines.get(last).and_then(|l| l.old_no)
         && ui

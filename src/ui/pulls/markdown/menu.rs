@@ -72,6 +72,9 @@ impl Selection {
             ui.ctx().copy_text(text.clone());
             ui.close();
         }
+        if let Some(text) = selected {
+            crate::ui::context::quotes::menu(ui, text, crate::ui::context::quotes::Origin::Page);
+        }
     }
 
     pub(in crate::ui::pulls) fn menu(&mut self, ui: &mut Ui, rect: egui::Rect, source: &str) {

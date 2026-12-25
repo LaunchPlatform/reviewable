@@ -1,0 +1,417 @@
+//! A quote owns the selected text. Only its human-readable citation goes to a model.
+use super::{Context, Input, Intent, Location, Range, State, Tab, ViewKind, with};
+use crate::ui::kit;
+use egui::{Id, Ui};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy)]
+pub(in crate::ui) enum Action {
+    Explain,
+    Add,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(in crate::ui) struct Quote {
+    pub(super) text: String,
+    pub(super) source: String,
+    target: Option<Box<Location>>,
+    preview: Option<f32>,
+}
+
+pub(super) fn citation(location: &Location, columns: Option<crate::shell::Excerpt>) -> String {
+    let view = &location.document.view;
+    let mut label = if location.lines.is_some() {
+        location.source_label(columns)
+    } else if !view.path.is_empty() {
+        view.path.clone()
+    } else {
+        crate::shell::history_label(view)
+    };
+    if let Some(lines) = &location.lines
+        && matches!(view.kind, ViewKind::Diff | ViewKind::PullDiff(_))
+    {
+        label.push_str(if lines.base {
+            " (original)"
+        } else {
+            " (reviewed)"
+        });
+    }
+    if let Some(pull) = &view.pull {
+        if let Some(crate::shell::InternalPage::PullRequest(number)) = view.kind.workspace()
+            && !view.path.is_empty()
+        {
+            label = format!("PR #{number} · {label}");
+        }
+        label = format!("{} · {label}", pull.repository);
+    }
+    label
+}
+
+impl Quote {
+    fn new(text: String, target: Option<Location>, preview: Option<f32>) -> Self {
+        let mut source = target
+            .as_ref()
+            .map_or_else(|| "Selected text".into(), |loc| citation(loc, None));
+        if preview.is_some() {
+            source.push_str(" · Markdown preview");
+        }
+        Self {
+            text,
+            source,
+            target: target.map(Box::new),
+            preview,
+        }
+    }
+}
+
+pub(in crate::ui) fn actions(ui: &mut Ui) -> Option<Action> {
+    let result = if ui
+        .add(kit::button(kit::AnnotationKind::Ai.marker(ui, "Explain")))
+        .accessible_name("Explain")
+        .clicked()
+    {
+        Action::Explain
+    } else if ui.add(kit::button("Add to chat")).clicked() {
+        Action::Add
+    } else {
+        return None;
+    };
+    ui.close();
+    Some(result)
+}
+
+// Markdown can be painted inside an answer while the context state is locked.
+// Deliver menu actions after all columns finish painting.
+#[derive(Clone, Copy, Default)]
+pub(in crate::ui) enum Origin {
+    Page,
+    Sidebar,
+    ContextPanel,
+    #[default]
+    Interface,
+}
+
+pub(in crate::ui) fn page_bounds(ui: &Ui, mut rect: egui::Rect, right: Option<f32>) {
+    if let Some(end) = right {
+        rect.set_right(end);
+    }
+    ui.data_mut(|d| d.insert_temp(Id::unique("quote-page"), rect));
+}
+
+impl Origin {
+    pub(in crate::ui) fn at(ctx: &Context, response: &egui::Response) -> Self {
+        let pos = response.interact_rect.center();
+        match ctx.data(|d| d.get_temp::<egui::Rect>(Id::unique("quote-page"))) {
+            Some(r) if r.contains(pos) => Self::Page,
+            Some(r) if pos.x < r.left() => Self::Sidebar,
+            Some(r) if pos.x > r.right() => Self::ContextPanel,
+            _ => Self::Interface,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Pending {
+    text: String,
+    action: Action,
+    origin: Origin,
+}
+
+pub(in crate::ui) fn menu(ui: &mut Ui, text: &str, origin: Origin) {
+    if !text.is_empty()
+        && let Some(action) = actions(ui)
+    {
+        let pending = Pending {
+            text: text.to_owned(),
+            action,
+            origin,
+        };
+        ui.data_mut(|d| d.insert_temp(Id::unique("quote-selection"), Some(pending)));
+        ui.ctx().request_repaint();
+    }
+}
+
+pub(in crate::ui) fn finish(ctx: &Context) {
+    if let Some(pending) = ctx.data_mut(|d| {
+        d.remove_temp::<Option<Pending>>(Id::unique("quote-selection"))
+            .flatten()
+    }) {
+        with(ctx, |s| {
+            let page = matches!(pending.origin, Origin::Page);
+            let target = page
+                .then(|| s.page.clone().or_else(|| s.document.clone()))
+                .flatten()
+                .map(|document| Location {
+                    document,
+                    lines: None,
+                });
+            let preview = page.then_some(s.preview_y).flatten();
+            let mut quote = Quote::new(pending.text, target, preview);
+            if quote.target.is_none() {
+                quote.source = match pending.origin {
+                    Origin::Sidebar => "Sidebar",
+                    Origin::ContextPanel => "Context panel",
+                    Origin::Page => "Reviewable page",
+                    Origin::Interface => "Reviewable",
+                }
+                .into();
+            }
+            s.add_quote(ctx, quote, pending.action);
+        });
+    }
+}
+
+pub(in crate::ui) fn code(
+    ctx: &Context,
+    text: String,
+    action: Action,
+    lines: Option<(bool, u32, u32)>,
+) {
+    if text.is_empty() {
+        return;
+    }
+    with(ctx, |s| {
+        let target = s.document.clone().map(|document| Location {
+            document,
+            lines: lines.map(|(base, start, end)| Range { base, start, end }),
+        });
+        s.add_quote(ctx, Quote::new(text, target, None), action);
+    });
+}
+
+impl State {
+    fn add_quote(&mut self, ctx: &Context, quote: Quote, action: Action) {
+        let model = self.book.model();
+        match action {
+            Action::Explain => self.send_with_excerpt(
+                ctx,
+                None,
+                Input {
+                    draft: "Explain this selection.".into(),
+                    model,
+                    quotes: vec![quote],
+                },
+                None,
+                Intent::Explain(super::HoverContext { definition: None }),
+            ),
+            Action::Add => {
+                let sessions = &mut self.book.sessions;
+                let i = sessions.active.unwrap_or_else(|| sessions.create());
+                sessions.select(Tab::Chat(i));
+                let input = &mut sessions.chats[i].input;
+                input.model = model;
+                input.quotes.push(quote);
+                self.focus_chat = Some(i);
+                self.open = true;
+                self.dirty = true;
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    pub(super) fn visit_quote(&mut self, quote: Quote) {
+        if let Some(target) = quote.target {
+            self.restore_preview = Some((target.document.clone(), quote.preview));
+            self.jump = Some(*target);
+        }
+    }
+}
+
+pub(in crate::ui) fn chat_selected(ctx: &Context) -> bool {
+    with(ctx, |s| matches!(s.book.sessions.selected, Tab::Chat(_)))
+}
+
+pub(in crate::ui) fn preview_position(ctx: &Context, y: f32) {
+    with(ctx, |s| s.preview_y = Some(y));
+}
+
+#[derive(Debug, PartialEq)]
+pub(in crate::ui) struct Restore {
+    pub y: Option<f32>,
+}
+
+pub(in crate::ui) fn take_preview(ctx: &Context) -> Option<Restore> {
+    with(ctx, |s| {
+        let (doc, _) = s.restore_preview.as_ref()?;
+        if !s.document.as_ref()?.matches(doc) {
+            return None;
+        }
+        s.restore_preview.take().map(|(_, y)| Restore { y })
+    })
+}
+
+/// The quoted text is a separate widget, never part of the editable buffer.
+pub(in crate::ui) fn pills(ui: &mut Ui, quotes: &mut Vec<Quote>) -> bool {
+    if quotes.is_empty() {
+        return false;
+    }
+    let mut remove = None;
+    egui::ScrollArea::vertical()
+        .id_salt("quotes")
+        .max_height(108.)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.;
+            for (i, q) in quotes.iter().enumerate() {
+                ui.push_id(i, |ui| {
+                    egui::Frame::new()
+                        .fill(ui.visuals().selection.bg_fill.gamma_multiply(0.27))
+                        .corner_radius(12)
+                        .inner_margin(egui::Margin::symmetric(8, 3))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let width = (ui.available_width() - 28.).max(24.);
+                                let sample: String = q.text.chars().take(80).collect();
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(width, 20.),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&q.source).small().strong(),
+                                            )
+                                            .truncate(),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(sample.replace('\n', " ")).truncate(),
+                                        );
+                                    },
+                                )
+                                .response
+                                .on_hover_text(&q.text);
+                                if ui
+                                    .add(egui::Button::new("×").frame(false))
+                                    .accessible_name("Remove quote")
+                                    .on_hover_text("Remove quote")
+                                    .clicked()
+                                {
+                                    remove = Some(i);
+                                }
+                            });
+                        });
+                });
+            }
+        });
+    if let Some(i) = remove {
+        quotes.remove(i);
+    }
+    remove.is_some()
+}
+
+pub(super) fn sent(ui: &mut Ui, quotes: &[Quote]) -> Option<Quote> {
+    let mut jump = None;
+    for quote in quotes {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.;
+            if quote.target.is_some() {
+                if ui
+                    .link(&quote.source)
+                    .on_hover_text("Go to source")
+                    .clicked()
+                {
+                    jump = Some(quote.clone());
+                }
+            } else {
+                ui.weak(&quote.source);
+            }
+            ui.add(egui::Label::new(&quote.text).wrap());
+        });
+    }
+    jump
+}
+
+#[cfg(feature = "storybook")]
+pub(in crate::ui) fn samples() -> Vec<Quote> {
+    [
+        (
+            "example/review · PR #42",
+            "Keep the previous entry until the new one is ready.",
+        ),
+        (
+            "README.md · Markdown preview",
+            "A cache hit returns immediately.",
+        ),
+    ]
+    .into_iter()
+    .map(|(source, text)| Quote {
+        source: source.into(),
+        text: text.into(),
+        target: None,
+        preview: None,
+    })
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pr_overview_quote_can_reopen_the_pr_after_leaving_it() {
+        let ctx = Context::default();
+        let mut app = crate::ui::ReviewApp::new(None);
+        app.pulls = crate::ui::pulls::State::sample();
+        let overview = app.pulls.snapshot().unwrap();
+        app.tabs.active_mut().view = overview.clone();
+        app.prepare_context(&ctx);
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                Id::unique("quote-selection"),
+                Some(Pending {
+                    text: "Move between changes".into(),
+                    action: Action::Add,
+                    origin: Origin::Page,
+                }),
+            )
+        });
+        finish(&ctx);
+        app.tabs.active_mut().view = crate::shell::InternalPage::Settings.snapshot();
+        app.prepare_context(&ctx);
+        with(&ctx, |s| {
+            let q = s.book.sessions.chats[0].input.quotes[0].clone();
+            assert!(
+                q.source.contains("acme/reviewable") && q.source.contains("#248"),
+                "{}",
+                q.source
+            );
+            s.visit_quote(q);
+        });
+        app.finish_context(&ctx);
+        assert_eq!(app.tabs.active().view.address, overview.address);
+    }
+
+    #[test]
+    fn markdown_quote_restores_only_the_matching_preview() {
+        let ctx = Context::default();
+        let mut app = crate::ui::ReviewApp::new(None);
+        app.session = Some(crate::ui::fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "README.md",
+            "## Cache",
+        ));
+        app.prepare_context(&ctx);
+        preview_position(&ctx, 144.);
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                Id::unique("quote-selection"),
+                Some(Pending {
+                    text: "Cache".into(),
+                    action: Action::Explain,
+                    origin: Origin::Page,
+                }),
+            )
+        });
+        finish(&ctx);
+        with(&ctx, |s| {
+            let q = s.book.sessions.chats[0].messages[0].quotes[0].clone();
+            assert_eq!(q.source, "README.md · Markdown preview");
+            s.visit_quote(q);
+            s.document.as_mut().unwrap().view.path = "other.md".into();
+        });
+        assert_eq!(take_preview(&ctx), None);
+        app.prepare_context(&ctx);
+        assert_eq!(take_preview(&ctx), Some(Restore { y: Some(144.) }));
+        assert_eq!(take_preview(&ctx), None);
+    }
+}

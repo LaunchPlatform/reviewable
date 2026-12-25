@@ -22,11 +22,13 @@ pub(super) fn copy_item(ui: &mut Ui, canvas: &Response) {
     if selection.pass == ui.ctx().cumulative_pass_nr()
         && let Some(range) = selection.cursor.char_range()
         && !range.is_empty()
-        && ui.add(crate::ui::kit::button("Copy")).clicked()
     {
-        ui.ctx()
-            .copy_text(range.slice_str(&selection.job.text).to_owned());
-        ui.close();
+        let text = range.slice_str(&selection.job.text);
+        if ui.add(crate::ui::kit::button("Copy")).clicked() {
+            ui.ctx().copy_text(text.to_owned());
+            ui.close();
+        }
+        crate::ui::context::quotes::menu(ui, text, crate::ui::context::quotes::Origin::Page);
     }
 }
 

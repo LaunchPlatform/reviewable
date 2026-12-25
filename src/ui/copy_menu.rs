@@ -12,6 +12,7 @@ struct Selection {
     secondary_press: Option<(egui::Event, f64)>,
     restore: Option<Highlight>,
     text: Option<Arc<str>>,
+    origin: super::context::quotes::Origin,
 }
 
 enum Highlight {
@@ -324,6 +325,10 @@ pub(super) fn show(ctx: &Context) {
         }
         state.nested = ctx.pointer_interact_pos();
     }
+    if !open {
+        state.origin = super::context::quotes::Origin::at(ctx, &response);
+    }
+    let origin = state.origin;
     let nested = state.nested;
     drop(state);
     let mut popup = Popup::context_menu(&response).id(menu_id());
@@ -337,6 +342,7 @@ pub(super) fn show(ctx: &Context) {
             ui.ctx().copy_text(text.to_string());
             ui.close();
         }
+        super::context::quotes::menu(ui, &text, origin);
         clicked
     });
     if nested.is_some() {
