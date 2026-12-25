@@ -1,4 +1,4 @@
-//! Back and Forward history buttons, then one tab per open file.
+//! The tab strip and the active tab’s document history controls.
 //!
 //! The active tab uses the page color and has no bottom edge, so it reads as
 //! the page itself. Inactive tabs stay in the strip above that edge.
@@ -7,24 +7,18 @@ use super::kit::{interaction, menu_button, menu_item};
 use super::page_icon::PageIcon;
 use crate::shell::ViewSnapshot;
 
-/// What the strip shows. History rows are formatted when their menu opens.
+/// What the strip shows.
 pub(in crate::ui) struct TabBarProps<'a> {
     pub entries: &'a [crate::shell::TabState],
     pub tabs: &'a [String],
     pub icons: &'a [Option<PageIcon>],
     pub active: usize,
-    /// Earlier views in this tab, newest first, for the Back menu.
-    pub earlier: &'a [ViewSnapshot],
-    /// Later views in this tab, for the Forward menu.
-    pub later: &'a [ViewSnapshot],
 }
 
-/// Tab labels and history snapshots for a strip, owned so the props can borrow them.
+/// Tab labels for a strip, owned so the props can borrow them.
 pub(in crate::ui) struct TabBarLabels {
     tabs: Vec<String>,
     icons: Vec<Option<PageIcon>>,
-    earlier: Vec<ViewSnapshot>,
-    later: Vec<ViewSnapshot>,
 }
 
 impl TabBarLabels {
@@ -40,8 +34,6 @@ impl TabBarLabels {
                 .iter()
                 .map(|tab| crate::shell::tab_label(&tab.view))
                 .collect(),
-            earlier: strip.earlier(),
-            later: strip.later(),
         }
     }
 
@@ -51,8 +43,6 @@ impl TabBarLabels {
             tabs: &self.tabs,
             icons: &self.icons,
             active: strip.active_index(),
-            earlier: &self.earlier,
-            later: &self.later,
         }
     }
 }
@@ -138,7 +128,7 @@ const CLOSE_GAP: f32 = 8.0;
 const CLOSE_INSET: f32 = 8.0;
 const STRIP_PAD_X: f32 = 10.0;
 const TAB_RADIUS: u8 = 10;
-const HISTORY_H: f32 = 32.;
+const HISTORY_H: f32 = 30.;
 
 pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<TabBarEvent> {
     let mut event = None;
@@ -148,7 +138,6 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
     ui.add_space(-ui.spacing().item_spacing.y);
     ui.painter().rect_filled(strip, 0.0, strip_fill(ui));
 
-    let history_right = show_history(ui, strip, props, &mut event);
     let mut font = tab_font(ui);
     font.size = font.size.max(14.);
     let text_widths = measure_tabs(ui, props, &font);
@@ -157,7 +146,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
     } else {
         CloseButton::Hidden
     };
-    let slots = place_tabs(strip, history_right, &text_widths, close_button);
+    let slots = place_tabs(strip, &text_widths, close_button);
     let hits = collect_tab_hits(ui, &slots, props.entries, &mut event);
 
     for (index, slot) in slots.iter().enumerate() {
@@ -280,39 +269,88 @@ fn measure_tabs(ui: &egui::Ui, props: &TabBarProps<'_>, font: &egui::FontId) -> 
         .collect()
 }
 
-fn show_history(
-    ui: &mut egui::Ui,
-    strip: egui::Rect,
-    props: &TabBarProps<'_>,
-    event: &mut Option<TabBarEvent>,
-) -> f32 {
-    let back = egui::Rect::from_center_size(
-        egui::pos2(
-            strip.left() + STRIP_PAD_X + HISTORY_H * 0.5,
-            strip.center().y,
-        ),
-        egui::Vec2::splat(HISTORY_H),
-    );
-    let forward = back.translate(egui::vec2(HISTORY_H + 4., 0.));
-    let active = props.entries.get(props.active).map(|tab| tab.id);
-    let mut history = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt(("tab-history", active))
-            .max_rect(strip),
-    );
-    history.set_clip_rect(strip.intersect(ui.clip_rect()));
-    history_button(&mut history, back, HistorySide::Back, props.earlier, event);
-    history_button(
-        &mut history,
-        forward,
-        HistorySide::Forward,
-        props.later,
-        event,
-    );
-    let divider = forward.right() + 10.;
-    ui.painter()
-        .vline(divider, strip.y_range().shrink(12.), seam_stroke(ui));
-    divider
+/// One frame of history controls, shared by file, diff and page headers.
+/// Standalone document previews without a tab strip omit the controls.
+#[derive(Default)]
+pub(in crate::ui) struct HistoryControls<'a> {
+    tabs: Option<&'a crate::shell::TabStrip>,
+    pub event: Option<TabBarEvent>,
+}
+
+impl<'a> HistoryControls<'a> {
+    pub(in crate::ui) fn new(tabs: &'a crate::shell::TabStrip) -> Self {
+        Self {
+            tabs: Some(tabs),
+            event: None,
+        }
+    }
+
+    pub(in crate::ui) fn show(&mut self, ui: &mut egui::Ui) {
+        if self.tabs.is_some() {
+            self.buttons(ui);
+            ui.separator();
+        }
+    }
+
+    fn buttons(&mut self, ui: &mut egui::Ui) {
+        let Some(tabs) = self.tabs else { return };
+        let width = if ui.available_width() < 320. {
+            25.
+        } else {
+            32.
+        };
+        let (_, rect) = ui.allocate_space(egui::vec2(width * 2. + 4., HISTORY_H));
+        let back = egui::Rect::from_min_size(rect.min, egui::vec2(width, HISTORY_H));
+        let forward = back.translate(egui::vec2(width + 4., 0.));
+        let mut buttons = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("tab-history", tabs.active().id))
+                .max_rect(rect),
+        );
+        history_button(
+            &mut buttons,
+            back,
+            HistorySide::Back,
+            &tabs.earlier(),
+            &mut self.event,
+        );
+        history_button(
+            &mut buttons,
+            forward,
+            HistorySide::Forward,
+            &tabs.later(),
+            &mut self.event,
+        );
+    }
+
+    // Match the file toolbar's inset (including its stroke) while loading
+    // or showing an empty view so the arrows stay under the pointer.
+    pub(in crate::ui) fn placeholder(
+        &mut self,
+        ui: &mut egui::Ui,
+        content: impl FnOnce(&mut egui::Ui),
+    ) {
+        Self::inset(ui, |ui| {
+            self.show(ui);
+            content(ui);
+        });
+    }
+
+    fn inset(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(9, 5))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(content);
+            });
+    }
+
+    /// Non-document pages have no file toolbar. Keep history accessible
+    /// directly below their tabs, even while a destination is loading.
+    pub(in crate::ui) fn page(&mut self, ui: &mut egui::Ui) {
+        if self.tabs.is_some() {
+            Self::inset(ui, |ui| self.buttons(ui));
+        }
+    }
 }
 
 fn active_review(entries: &[crate::shell::TabState], active: usize, index: usize) -> bool {
@@ -477,19 +515,14 @@ fn tab_radius(rect: egui::Rect) -> egui::CornerRadius {
 ///
 /// Widths stay at the label size when the row has room. A narrow row shrinks them
 /// together so the last tab still ends inside the strip.
-fn place_tabs(
-    strip: egui::Rect,
-    after_x: f32,
-    text_widths: &[f32],
-    close_button: CloseButton,
-) -> Vec<TabSlot> {
+fn place_tabs(strip: egui::Rect, text_widths: &[f32], close_button: CloseButton) -> Vec<TabSlot> {
     let show_close = matches!(close_button, CloseButton::Shown);
     let count = text_widths.len();
     if count == 0 {
         return Vec::new();
     }
     let right_limit = strip.right() - STRIP_PAD_X;
-    let left = (after_x + 12.).min(right_limit);
+    let left = (strip.left() + STRIP_PAD_X).min(right_limit);
     let available = (right_limit - left).max(0.0);
     let close_extra = if show_close { CLOSE_GAP + CLOSE_W } else { 0.0 };
     let preferred: Vec<f32> = text_widths
@@ -1012,8 +1045,55 @@ mod tests {
     }
 
     #[test]
+    fn arrows_share_the_file_header_and_leave_the_tab_strip_free() {
+        use crate::shell::{TabStrip, ViewKind};
+        use crate::ui::{context::widgets, fixtures::view, kit};
+        let ctx = egui::Context::default();
+        kit::install_fonts(&ctx);
+        let mut strip = TabStrip::new(view("src/main.rs", ViewKind::File, 0, ""));
+        strip.record_jump(view("src/cache.rs", ViewKind::File, 0, ""));
+        let labels = super::TabBarLabels::of(&strip);
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(500.);
+            let _ = super::show(ui, &labels.props(&strip));
+            widgets::document_header(
+                ui,
+                &widgets::Title {
+                    path: "src/cache.rs",
+                    notice: "Read only",
+                    change: None,
+                },
+                &mut super::HistoryControls::new(&strip),
+                None,
+                None,
+            );
+        });
+        let mut text = Vec::new();
+        for shape in &out.shapes {
+            visit_tab_shapes(&shape.shape, &mut |s| {
+                if let egui::Shape::Text(t) = s {
+                    text.push((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5));
+                }
+            });
+        }
+        out.drop_without_applying_deltas();
+        let center = |name: &str| {
+            let mut matches = text.iter().filter(|(label, _)| label == name);
+            let point = matches.next().unwrap_or_else(|| panic!("missing {name}")).1;
+            assert!(matches.next().is_none(), "duplicate {name}");
+            point
+        };
+        let back = center(&kit::phosphor_icon("arrow-left").unwrap().0.to_string());
+        let forward = center(&kit::phosphor_icon("arrow-right").unwrap().0.to_string());
+        let file = center("src/cache.rs");
+        assert!(back.x < forward.x && forward.x < file.x);
+        assert!(center("cache.rs").y < back.y);
+        assert!((back.y - file.y).abs() <= 1. && (forward.y - file.y).abs() <= 1.);
+    }
+
+    #[test]
     fn history_arrows_step_on_click_and_offer_the_correct_stack_on_right_click() {
-        use super::{TabBarEvent, TabBarLabels};
+        use super::{HistoryControls, TabBarEvent};
         use crate::shell::{InternalPage, TabStrip};
         use egui::PointerButton::{Primary, Secondary};
 
@@ -1035,7 +1115,7 @@ mod tests {
             strip.record_jump(InternalPage::Cli.snapshot());
             strip.record_jump(InternalPage::GitHub.snapshot());
             let _ = strip.go_back();
-            let labels = TabBarLabels::of(&strip);
+
             let ctx = egui::Context::default();
             crate::ui::kit::install_fonts(&ctx);
             let frame = |events, needle: &str| {
@@ -1047,7 +1127,9 @@ mod tests {
                         ..Default::default()
                     },
                     |ui| {
-                        event = super::show(ui, &labels.props(&strip));
+                        let mut history = HistoryControls::new(&strip);
+                        history.page(ui);
+                        event = history.event;
                     },
                 );
                 for shape in &out.shapes {
@@ -1087,7 +1169,7 @@ mod tests {
     #[test]
     fn crowded_tabs_keep_middle_clicks_inside_the_target_tab() {
         let strip = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., super::TAB_H));
-        let slots = super::place_tabs(strip, 120., &[90.; 40], super::CloseButton::Shown);
+        let slots = super::place_tabs(strip, &[90.; 40], super::CloseButton::Shown);
         let pos = slots[0].rect.center();
         let press = |pressed| egui::Event::PointerButton {
             pos,
@@ -1123,7 +1205,7 @@ mod tests {
     fn tabs_share_the_strip_bottom_and_the_close_stays_inside() {
         let strip =
             egui::Rect::from_min_size(egui::pos2(0.0, 10.0), egui::vec2(800.0, super::TAB_H));
-        let slots = super::place_tabs(strip, 120.0, &[90.0, 70.0], super::CloseButton::Shown);
+        let slots = super::place_tabs(strip, &[90.0, 70.0], super::CloseButton::Shown);
         assert_eq!(slots.len(), 2);
         assert!(slots[0].rect.right() < slots[1].rect.left());
         for slot in &slots {
@@ -1136,9 +1218,9 @@ mod tests {
         }
         let tight =
             egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(220.0, super::TAB_H));
-        let shrunk = super::place_tabs(tight, 80.0, &[200.0, 200.0], super::CloseButton::Shown);
+        let shrunk = super::place_tabs(tight, &[200.0, 200.0], super::CloseButton::Shown);
         assert!(shrunk.last().unwrap().rect.right() <= tight.right() + 0.1);
-        let one = super::place_tabs(strip, 0.0, &[40.0], super::CloseButton::Hidden);
+        let one = super::place_tabs(strip, &[40.0], super::CloseButton::Hidden);
         assert!(one[0].close.is_none());
         assert!((one[0].rect.bottom() - strip.bottom()).abs() < 0.1);
     }
@@ -1152,8 +1234,6 @@ mod tests {
             tabs: &tabs,
             icons: &[],
             active: 1,
-            earlier: &[],
-            later: &[],
         };
         let mut cursor_gap = 0.0;
         let output = ctx.run_ui(

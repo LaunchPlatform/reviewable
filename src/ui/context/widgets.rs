@@ -593,17 +593,48 @@ pub(in crate::ui) fn toolbar(
     props: &Title<'_>,
     mode: Option<&mut DiffMode>,
 ) -> Option<ToolbarEvent> {
-    document_toolbar(ui, props, mode, None)
+    document_toolbar(
+        ui,
+        props,
+        &mut crate::ui::tab_bar::HistoryControls::default(),
+        mode,
+        None,
+    )
+}
+
+pub(in crate::ui) fn document_header(
+    ui: &mut Ui,
+    props: &Title<'_>,
+    history: &mut crate::ui::tab_bar::HistoryControls<'_>,
+    mode: Option<&mut DiffMode>,
+    preview: Option<&mut bool>,
+) -> Option<ToolbarEvent> {
+    ui.scope(|ui| {
+        style(ui);
+        egui::Frame::new()
+            .fill(ui.visuals().panel_fill)
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .corner_radius(6)
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                document_toolbar(ui, props, history, mode, preview)
+            })
+            .inner
+    })
+    .inner
 }
 
 pub(in crate::ui) fn document_toolbar(
     ui: &mut Ui,
     props: &Title<'_>,
+    history: &mut crate::ui::tab_bar::HistoryControls<'_>,
     mode: Option<&mut DiffMode>,
     mut preview: Option<&mut bool>,
 ) -> Option<ToolbarEvent> {
     ui.horizontal(|ui| {
         ui.set_min_height(30.);
+        history.show(ui);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.;
             ui.spacing_mut().button_padding.x = 6.;

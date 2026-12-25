@@ -3,6 +3,7 @@ use super::github::Check;
 use super::{CommitSelection, Details, Event, Failure, Pull, PullStatus, State, Tab};
 use crate::github::MergeMethod;
 use crate::ui::sidebar::{self, SideTab, SidebarEvent};
+use crate::ui::tab_bar::HistoryControls;
 use crate::ui::text_view::ReviewAccess;
 use crate::ui::{commits, kit};
 pub(in crate::ui) use copy_labels::CopyLabels;
@@ -1870,8 +1871,13 @@ fn review_prompt(ui: &mut Ui, s: &State, p: &Pull) -> Option<Event> {
     event
 }
 
-fn pending_file(ui: &mut Ui, path: &str, started: Option<std::time::Instant>) {
-    ui.horizontal_wrapped(|ui| {
+fn pending_file(
+    ui: &mut Ui,
+    history: &mut HistoryControls<'_>,
+    path: &str,
+    started: Option<std::time::Instant>,
+) {
+    history.placeholder(ui, |ui| {
         ui.monospace(path);
         ui.label("diff");
         if started.is_some_and(|t| t.elapsed() >= crate::ui::app::PROGRESS_SHOW_DELAY) {
@@ -1920,12 +1926,13 @@ fn project_viewer(s: &State) -> std::cell::RefMut<'_, crate::ui::text_view::Patc
     viewer
 }
 
-fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
+fn file_page(ui: &mut Ui, s: &State, i: usize, history: &mut HistoryControls<'_>) -> Option<Event> {
     let mut event = None;
     let stale = s.details.as_ref().is_some_and(|d| d.review.stale);
     if stale || matches!(s.error, Some(Failure::Message(_))) {
         egui::Area::new(egui::Id::unique("review-error"))
-            .fixed_pos(ui.cursor().min)
+            // Leave the document toolbar accessible while the notice is visible.
+            .fixed_pos(ui.cursor().min + egui::vec2(0., 40.))
             .show(ui.ctx(), |ui| {
                 Frame::popup(ui.style()).show(ui, |ui| {
                     if stale {
@@ -1942,7 +1949,12 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
         && let Some(center) = changes.patches.get(i)
     {
         if matches!(center, super::Center::None) {
-            pending_file(ui, &changes.files[i].path, s.document.started_for(i));
+            pending_file(
+                ui,
+                history,
+                &changes.files[i].path,
+                s.document.started_for(i),
+            );
             if let Some(message) = &s.document.error {
                 ui.weak(message);
                 if ui.add(kit::button("Retry")).clicked() {
@@ -1967,11 +1979,11 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
             _ => ReviewAccess::Pull,
         };
 
-        if let Some(target) = viewer.show(
+        if let Some(target) = viewer.show_with_history(
             ui,
-            center,
+            history,
+            (center, Some(&changes.files[i])),
             local,
-            Some(&changes.files[i]),
             (&changes.revisions.base, &changes.revisions.head),
             &|login| {
                 let url = s.details.as_ref()?.avatars.get(login)?;
@@ -2012,6 +2024,8 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
             },
         );
         event = review_event(&mut viewer).or(event);
+    } else {
+        history.page(ui);
     }
     event
 }
@@ -2064,9 +2078,22 @@ fn page_errors(ui: &mut Ui, s: &State, p: &Pull, limit: f32, event: &mut Option<
     }
 }
 
+#[cfg(any(test, feature = "storybook"))]
 pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
-    let p = s.current()?;
+    page_with_history(ui, s, &mut HistoryControls::default())
+}
+
+pub(in crate::ui) fn page_with_history(
+    ui: &mut Ui,
+    s: &State,
+    history: &mut HistoryControls<'_>,
+) -> Option<Event> {
+    let Some(p) = s.current() else {
+        history.page(ui);
+        return None;
+    };
     if s.pending_review.is_some() {
+        history.page(ui);
         return ScrollArea::vertical()
             .show(ui, |ui| review_prompt(ui, s, p))
             .inner;
@@ -2082,9 +2109,11 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
             let change = s
                 .changes()
                 .and_then(|changes| changes.files.iter().find(|file| file.path == target.path));
-            viewer.show(ui, center, None, change, (oid, oid), &|_| None);
+            viewer.show_with_history(ui, history, (center, change), None, (oid, oid), &|_| None);
         } else {
-            ui.monospace(&target.path);
+            history.placeholder(ui, |ui| {
+                ui.monospace(&target.path);
+            });
             if s.needs_changes()
                 && let Some(Failure::Message(msg)) = &s.error
             {
@@ -2101,7 +2130,12 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
         return None;
     }
     if let Some(view) = &s.visit.pending {
-        pending_file(ui, &view.path, s.started.filter(|_| s.worker.is_some()));
+        pending_file(
+            ui,
+            history,
+            &view.path,
+            s.started.filter(|_| s.worker.is_some()),
+        );
         if let Some(Failure::Message(msg)) = &s.error {
             ui.weak(msg);
             return ui
@@ -2112,8 +2146,9 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
         return None;
     }
     if let Some(i) = s.file {
-        return file_page(ui, s, i);
+        return file_page(ui, s, i, history);
     }
+    history.page(ui);
     if s.commit.is_some() {
         let back = ui.add(kit::button("Back to commits")).clicked();
         if let Some(Failure::Message(msg)) = &s.error {
@@ -2677,6 +2712,35 @@ mod tests {
     }
 
     #[test]
+    fn reload_notice_leaves_file_history_accessible() {
+        use crate::shell::{TabStrip, ViewKind};
+        let mut state = State::sample();
+        state.select_file(1);
+        state.details.as_mut().unwrap().review.stale = true;
+        let tabs = TabStrip::new(crate::ui::fixtures::view(
+            "src/lib.rs",
+            ViewKind::File,
+            0,
+            "",
+        ));
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut top = 0.;
+        for _ in 0..2 {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                top = ui.cursor().top();
+                let mut history = super::HistoryControls::new(&tabs);
+                super::file_page(ui, &state, 1, &mut history);
+            })
+            .drop_without_applying_deltas();
+        }
+        let notice = ctx
+            .memory(|m| m.area_rect(egui::Id::unique("review-error")))
+            .unwrap();
+        assert!(notice.top() >= top + 40., "{notice:?}");
+    }
+
+    #[test]
     fn changed_files_scroll_tracks_global_pull_hunk_without_revealing_it() {
         let mut s = State::sample();
         let changes = std::sync::Arc::get_mut(&mut s.details.as_mut().unwrap().changes).unwrap();
@@ -2719,7 +2783,12 @@ mod tests {
                 });
             }
             ctx.run_ui(input, |ui| {
-                if let Some(event) = super::file_page(ui, &s, 1) {
+                if let Some(event) = super::file_page(
+                    ui,
+                    &s,
+                    1,
+                    &mut crate::ui::tab_bar::HistoryControls::default(),
+                ) {
                     s.handle(event, &ctx, std::path::Path::new("."));
                     assert!(!s.viewer.borrow().reveal);
                 }

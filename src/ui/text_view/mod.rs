@@ -265,6 +265,7 @@ impl DiffMode {
 
 fn paint_center_header(
     ui: &mut egui::Ui,
+    history: &mut super::tab_bar::HistoryControls<'_>,
     center: &Center,
     mode: &mut DiffMode,
     chrome: CenterChrome,
@@ -273,7 +274,9 @@ fn paint_center_header(
 ) -> Option<super::context::widgets::ToolbarEvent> {
     let (path, diff, notice) = match center {
         Center::None => {
-            ui.label("No file selected");
+            history.placeholder(ui, |ui| {
+                ui.label("No file selected");
+            });
             return None;
         }
         Center::Diff { path, parsed, .. }
@@ -299,29 +302,17 @@ fn paint_center_header(
             },
         ),
     };
-    ui.scope(|ui| {
-        super::context::widgets::style(ui);
-        egui::Frame::new()
-            .fill(ui.visuals().panel_fill)
-            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-            .corner_radius(6)
-            .inner_margin(egui::Margin::symmetric(8, 4))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                super::context::widgets::document_toolbar(
-                    ui,
-                    &super::context::widgets::Title {
-                        path,
-                        notice,
-                        change,
-                    },
-                    diff.then_some(mode),
-                    preview,
-                )
-            })
-            .inner
-    })
-    .inner
+    super::context::widgets::document_header(
+        ui,
+        &super::context::widgets::Title {
+            path,
+            notice,
+            change,
+        },
+        history,
+        diff.then_some(mode),
+        preview,
+    )
 }
 
 fn paint_center_body(
@@ -447,8 +438,15 @@ impl CenterPaint<'_> {
     }
 }
 
-pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<IdentHit> {
+pub(super) fn paint_center(
+    ui: &mut egui::Ui,
+    history: &mut super::tab_bar::HistoryControls<'_>,
+    view: CenterPaint<'_>,
+) -> Option<IdentHit> {
     let Some(session) = view.session else {
+        if view.chrome == CenterChrome::Full {
+            history.page(ui);
+        }
         clear_closed_center(ui, view.code);
         return None;
     };
@@ -460,6 +458,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
     };
     paint_document(
         ui,
+        history,
         &session.center,
         session.highlights.as_ref(),
         None,
@@ -470,6 +469,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
 
 fn preview_header(
     ui: &mut egui::Ui,
+    history: &mut super::tab_bar::HistoryControls<'_>,
     center: &Center,
     mode: &mut DiffMode,
     chrome: CenterChrome,
@@ -480,7 +480,7 @@ fn preview_header(
     let toggle = super::pulls::file_preview::Preview::supported(center).then_some(&mut active);
     if chrome != CenterChrome::Code
         && let Some(super::context::widgets::ToolbarEvent::Ask) =
-            paint_center_header(ui, center, mode, chrome, toggle, change)
+            paint_center_header(ui, history, center, mode, chrome, toggle, change)
     {
         super::context::whole(ui.ctx());
     }
@@ -501,6 +501,7 @@ fn preview_header(
 // Both local and remote documents use the same editor and review controls.
 fn paint_document(
     ui: &mut egui::Ui,
+    history: &mut super::tab_bar::HistoryControls<'_>,
     center: &Center,
     highlights: Option<&FileHighlights>,
     reviewed: Option<&patch::Reviewed>,
@@ -538,7 +539,7 @@ fn paint_document(
     // left pane, or close it, while the scroll lands on the same row.
     let paint_mode = code.begin_layout(ui.ctx(), *view.mode);
     let reveal = code.split_reveal.shown();
-    if preview_header(ui, center, view.mode, chrome, change, code) {
+    if preview_header(ui, history, center, view.mode, chrome, change, code) {
         *open_deletion = None;
         *search = super::app::find_bar::DocumentFind::default();
         return None;

@@ -46,6 +46,8 @@ pub(super) fn stories() -> Vec<Story> {
                 strip.open_new(view("src/ui/tabs.rs", ViewKind::File, 0, ""));
                 strip.open_new(view("README.md", ViewKind::File, 0, ""));
                 let _ = strip.select(1);
+                strip.record_jump(view("src/ui/app.rs", ViewKind::File, 18, ""));
+                strip.record_jump(view("src/ui/tabs.rs", ViewKind::File, 25, ""));
                 Box::new(Fixture::new(strip))
             },
         },
@@ -132,7 +134,26 @@ impl Fixture {
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
         let labels = TabBarLabels::of(&self.strip);
-        let event = crate::ui::tab_bar::show(ui, &labels.props(&self.strip)).or_else(|| {
+        let mut history = crate::ui::tab_bar::HistoryControls::new(&self.strip);
+        let tab_event = crate::ui::tab_bar::show(ui, &labels.props(&self.strip));
+        let current = &self.strip.active().view;
+        if current.path.is_empty() {
+            history.page(ui);
+        } else {
+            use crate::ui::context::widgets;
+            widgets::document_header(
+                ui,
+                &widgets::Title {
+                    path: &current.path,
+                    notice: "Read only",
+                    change: None,
+                },
+                &mut history,
+                None,
+                None,
+            );
+        }
+        let event = tab_event.or(history.event).or_else(|| {
             ui.input_mut(|input| {
                 if input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft) {
                     Some(TabBarEvent::Back)

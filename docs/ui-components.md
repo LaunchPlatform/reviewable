@@ -17,7 +17,7 @@ src/ui/sidebar.rs          Git / Files / Search tab switcher, file tree, changed
 src/ui/branch_picker.rs    searchable branch dropdown popup
 src/ui/commits.rs          Git sidebar view: searchable branch switcher, commit list, adjustable changed-files split
 src/ui/global_search.rs    VSCode-style project-wide search sidebar view with virtualized grouped results
-src/ui/tab_bar.rs          Back and Forward arrows with history context menus, tabs
+src/ui/tab_bar.rs          Tabs and the document toolbar’s Back and Forward controls
 src/ui/minimap/            async code mini-map rail (single or dual split bars) with clickable hunks
 src/ui/find/               find bar: search engine, FindState reducer, bar widget
 src/ui/command_panel.rs    command panel: files, git diffs, and window commands

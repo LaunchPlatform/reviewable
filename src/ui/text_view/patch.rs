@@ -257,12 +257,32 @@ impl PatchState {
         }
     }
 
+    #[cfg(any(test, feature = "storybook"))]
     pub(in crate::ui) fn show(
         &mut self,
         ui: &mut egui::Ui,
         center: &Center,
         index: Option<usize>,
         change: Option<&crate::git::ChangedFile>,
+        (base, head): (&str, &str),
+        avatar: &dyn Fn(&str) -> Option<egui::TextureId>,
+    ) -> Option<usize> {
+        self.show_with_history(
+            ui,
+            &mut crate::ui::tab_bar::HistoryControls::default(),
+            (center, change),
+            index,
+            (base, head),
+            avatar,
+        )
+    }
+
+    pub(in crate::ui) fn show_with_history(
+        &mut self,
+        ui: &mut egui::Ui,
+        history: &mut crate::ui::tab_bar::HistoryControls<'_>,
+        (center, change): (&Center, Option<&crate::git::ChangedFile>),
+        index: Option<usize>,
         (base, head): (&str, &str),
         avatar: &dyn Fn(&str) -> Option<egui::TextureId>,
     ) -> Option<usize> {
@@ -276,7 +296,7 @@ impl PatchState {
         else {
             return None;
         };
-        if !self.has_rows(ui, parsed, path, change) {
+        if !self.has_rows(ui, history, parsed, path, change) {
             return None;
         }
         let source = self.annotation_source(path, change, base, head);
@@ -310,6 +330,7 @@ impl PatchState {
         });
         let hit = paint_document(
             ui,
+            history,
             center,
             self.colors.as_ref(),
             Some(&self.reviewed),
@@ -406,6 +427,7 @@ impl PatchState {
     fn has_rows(
         &mut self,
         ui: &mut egui::Ui,
+        history: &mut crate::ui::tab_bar::HistoryControls<'_>,
         parsed: &crate::diff::ParsedDiff,
         path: &str,
         change: Option<&crate::git::ChangedFile>,
@@ -425,7 +447,7 @@ impl PatchState {
             self.clear_document();
         }
         if self.chrome != super::CenterChrome::Code {
-            ui.horizontal(|ui| {
+            history.placeholder(ui, |ui| {
                 crate::ui::context::widgets::title(
                     ui,
                     &crate::ui::context::widgets::Title {
@@ -2358,7 +2380,13 @@ fn empty_document_finishes_without_cancellation() {
     viewer.start_timing(std::time::Instant::now());
     let parsed = crate::diff::parse_unified("");
     let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
-        assert!(!viewer.has_rows(ui, &parsed, "empty.rs", None));
+        assert!(!viewer.has_rows(
+            ui,
+            &mut crate::ui::tab_bar::HistoryControls::default(),
+            &parsed,
+            "empty.rs",
+            None
+        ));
     });
     output.textures_delta.clear();
     assert!(viewer.complete.is_none());
