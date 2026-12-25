@@ -63,11 +63,34 @@ impl Language for Python {
         syntax::is_write_node(kind) || kind == "for_statement"
     }
 
+    fn is_binding_write(&self, node: Node<'_>) -> bool {
+        is_with_alias(node)
+    }
+
     fn define<'a>(&self, node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
         match node.kind() {
             "function_definition" => named_container(KIND_FN, ROLE_ITEM, node),
             "class_definition" => named_container(KIND_CLASS, ROLE_ITEM, node),
             "assignment" | "annotated_assignment" => assignment(node, scope),
+            "as_pattern_target" => {
+                let name = with_alias(node)?;
+                if scope.container_kind == Some(KIND_CLASS) {
+                    return Some(Definition::Binding(Binding::FieldAlias {
+                        name,
+                        parent: scope.container,
+                    }));
+                }
+                if already_bound(scope, name) {
+                    return None;
+                }
+                // A scoped pattern keeps the alias visible after the suite but
+                // prevents same-file fallback in unrelated functions.
+                let end = syntax::end_byte(name);
+                Some(Definition::Binding(Binding::Pattern {
+                    names: vec![(name, end)],
+                    scope: end..scope.scope_end,
+                }))
+            }
             "parameters" => {
                 let mut names = Vec::new();
                 syntax::parameter_list_names(node, &mut names);
@@ -100,6 +123,27 @@ impl Language for Python {
     fn ignored_binding(&self, name: &str) -> bool {
         name == "self" || name == "cls"
     }
+}
+
+/// Only a plain name in a with item. Exception aliases have a shorter
+/// lifetime, and storing through an attribute does not bind its receiver.
+fn with_alias(target: Node<'_>) -> Option<Node<'_>> {
+    if target.kind() != "as_pattern_target" || target.parent()?.parent()?.kind() != "with_item" {
+        return None;
+    }
+    let mut name = target.named_child(0)?;
+    while name.kind() == "parenthesized_expression" {
+        name = name.named_child(0)?;
+    }
+    (name.kind() == "identifier").then_some(name)
+}
+
+fn is_with_alias(node: Node<'_>) -> bool {
+    let mut parent = node.parent();
+    while let Some(wrapper) = parent.filter(|p| p.kind() == "parenthesized_expression") {
+        parent = wrapper.parent();
+    }
+    parent.and_then(with_alias) == Some(node)
 }
 
 fn assignment<'a>(node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {

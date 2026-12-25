@@ -116,6 +116,13 @@ pub enum Binding<'a> {
         /// Target parent container symbol id.
         parent: u32,
     },
+    /// Bind an alias to a field, reusing its address for later stores.
+    FieldAlias {
+        /// Identifier introduced by the alias.
+        name: Node<'a>,
+        /// Container that owns the field.
+        parent: u32,
+    },
     /// Individual variable or function-value declarators inside one declaration.
     Declarators {
         /// Symbol kind tag from [`crate::model`] (`KIND_*`).
@@ -297,6 +304,11 @@ pub trait Language: Send + Sync {
     /// Returns whether a Tree-sitter node kind represents an assignment or mutation target.
     fn is_write_node(&self, kind: &str) -> bool {
         syntax::is_write_node(kind)
+    }
+
+    /// A store without a left-hand side, such as a context manager alias.
+    fn is_binding_write(&self, _node: Node<'_>) -> bool {
+        false
     }
 
     /// Returns whether a Tree-sitter node kind represents a type identifier token.

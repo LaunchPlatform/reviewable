@@ -87,6 +87,7 @@ struct Ctx<'a> {
     field_spans: Vec<(u32, u32)>,
     method_spans: Vec<(u32, u32)>,
     def_bytes: HashSet<u32>,
+    field_aliases: HashSet<(u32, u32)>,
     container: u32,
     scope_end: u32,
     stack: Vec<u8>,
@@ -122,6 +123,7 @@ pub fn extract_tree(tree: &tree_sitter::Tree, lang: &dyn Language, src: &str) ->
         field_spans: Vec::new(),
         method_spans: Vec::new(),
         def_bytes: HashSet::new(),
+        field_aliases: HashSet::new(),
         container: NONE,
         scope_end: u32::try_from(src.len()).unwrap_or(u32::MAX),
         stack: Vec::new(),
@@ -458,8 +460,25 @@ fn emit_container(
 
 fn apply_binding(node: Node<'_>, ctx: &mut Ctx<'_>, binding: Binding<'_>) -> bool {
     match binding {
-        Binding::Field { name, parent } => {
-            emit_named_field(ctx, name, parent);
+        Binding::Field { name, parent } | Binding::FieldAlias { name, parent } => {
+            let alias = matches!(binding, Binding::FieldAlias { .. });
+            let key = intern(ctx, node_text(name, ctx.src).unwrap_or("_"));
+            let reuse = if alias {
+                ctx.field_aliases.insert((parent, key));
+                ctx.symbols
+                    .iter()
+                    .any(|s| s.kind == KIND_FIELD && s.parent == parent && s.name == key)
+            } else {
+                ctx.field_aliases.contains(&(parent, key))
+            };
+            if reuse {
+                // Attribute stores already get a field span from name_use.
+                if ctx.lang.name_use(name).is_none() {
+                    ctx.field_spans.push((start_byte(name), end_byte(name)));
+                }
+            } else {
+                emit_named_field(ctx, name, parent);
+            }
             walk_children(node, ctx);
             true
         }
@@ -913,7 +932,7 @@ fn has_import_ancestor(lang: &dyn Language, node: Node<'_>) -> bool {
 /// reads `local`. Parentheses do not change the place: `(local) = 1` writes
 /// `local`, and `(self.field) = 1` writes `field`.
 fn is_write_target(lang: &dyn Language, node: Node<'_>) -> bool {
-    if is_struct_field_init(node) {
+    if is_struct_field_init(node) || lang.is_binding_write(node) {
         return true;
     }
     let mut cursor = node;
@@ -1733,6 +1752,141 @@ def create(items):
         assert_eq!(site.ref_kind, REF_WRITE);
         assert_eq!(site.target, create);
         assert_eq!(site_named(&file, src, "return name", "name").target, create);
+    }
+
+    #[test]
+    fn python_class_alias_stays_unique_after_later_assignments() {
+        let src = "\
+class C:
+    with resource as x:
+        pass
+    x = None
+    def update(self):
+        self.x = 2
+        return self.x
+";
+        let file = published(src);
+        let fields: Vec<_> = file
+            .symbols
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.kind == crate::model::KIND_FIELD && file.strings[idx(s.name)] == "x")
+            .collect();
+        assert_eq!(fields.len(), 1);
+        let field = u32::try_from(fields[0].0).expect("field id");
+        assert_eq!(fields[0].1.name_byte, at(src, "x:"));
+        for needle in ["x = None", "self.x = 2"] {
+            let write = site_named(&file, src, needle, "x");
+            assert_eq!(write.ref_kind, REF_WRITE);
+            assert_eq!(write.target, field);
+        }
+        assert_eq!(site_named(&file, src, "return self.x", "x").target, field);
+    }
+
+    #[test]
+    fn python_with_alias_does_not_capture_sibling_or_import() {
+        let src = "\
+from shared import handle
+def load(resource):
+    with resource as handle:
+        return handle  # local
+def sibling():
+    return handle  # external
+";
+        let file = published(src);
+        let local = var_id(&file, "handle", "load");
+        assert_eq!(
+            site_named(&file, src, "handle  # local", "handle").target,
+            local
+        );
+        for needle in ["import handle", "handle  # external"] {
+            let site = site_named(&file, src, needle, "handle");
+            assert_ne!(site.target, local);
+            assert_ne!(
+                crate::resolve_kept(&file, site.name, site.start, |_| true).unique(),
+                Some(local)
+            );
+        }
+    }
+
+    #[test]
+    fn python_with_alias_reuses_class_field() {
+        let src = "\
+class C:
+    x = None
+    with resource as x:
+        pass
+    def read(self):
+        return self.x
+";
+        let file = published(src);
+        let fields: Vec<_> = file
+            .symbols
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.kind == crate::model::KIND_FIELD && file.strings[idx(s.name)] == "x")
+            .collect();
+        assert_eq!(fields.len(), 1);
+        let field = u32::try_from(fields[0].0).expect("field id");
+        let alias = site_named(&file, src, "as x:", "x");
+        assert_eq!(alias.ref_kind, REF_WRITE);
+        assert_eq!(alias.target, field);
+        assert_eq!(site_named(&file, src, "self.x", "x").target, field);
+    }
+
+    #[test]
+    fn python_with_alias_unwraps_only_plain_names() {
+        let src = "\
+async def load(resource, existing):
+    async with resource as ((existing)), resource as (local):
+        consume(local)
+    with resource as obj.field, resource as (left, right):
+        pass
+";
+        let file = published(src);
+        let alias = site_named(&file, src, "((existing))", "existing");
+        assert_eq!(alias.ref_kind, REF_WRITE);
+        assert_eq!(alias.target, var_id(&file, "existing", "load"));
+        assert_eq!(
+            site_named(&file, src, "consume(local)", "local").target,
+            var_id(&file, "local", "load")
+        );
+        for name in ["obj", "field", "left", "right"] {
+            assert_eq!(vars_named(&file, name), 0);
+        }
+    }
+
+    #[test]
+    fn python_with_alias_belongs_to_the_function() {
+        let src = "\
+def other(fo):
+    return fo
+
+def load(resource):
+    with resource as fo:
+        consume(fo)
+    return fo  # after
+";
+        let file = published(src);
+        assert_eq!(vars_named(&file, "fo"), 2);
+        let local = var_id(&file, "fo", "load");
+        assert_ne!(local, var_id(&file, "fo", "other"));
+        assert_eq!(file.symbols[idx(local)].name_byte, at(src, "fo:"));
+        for needle in ["consume(fo)", "return fo  # after"] {
+            assert_eq!(site_named(&file, src, needle, "fo").target, local);
+        }
+    }
+
+    #[test]
+    fn python_with_alias_reuses_a_parameter_as_a_write() {
+        let src = "def load(resource, fo):\n    with resource as fo:\n        return fo\n";
+        let file = published(src);
+        assert_eq!(vars_named(&file, "fo"), 1);
+        let param = var_id(&file, "fo", "load");
+        let alias = site_named(&file, src, "as fo:", "fo");
+        assert_eq!(alias.target, param);
+        assert_eq!(alias.ref_kind, REF_WRITE);
+        assert_eq!(site_named(&file, src, "return fo", "fo").target, param);
     }
 
     fn published(src: &str) -> crate::model::PackedFile {

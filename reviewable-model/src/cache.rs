@@ -19,8 +19,8 @@ use crate::tree::TreeModel;
 
 /// On-disk cache format generation embedded in cache paths.
 ///
-/// `v15` recognizes calls inside Rust expression macros.
-pub const FORMAT_VERSION: &str = "v15";
+/// `v16` records Python context manager aliases.
+pub const FORMAT_VERSION: &str = "v16";
 
 /// Disk-backed cache storing archived [`PackedFile`] and [`TreeModel`] payloads.
 #[derive(Debug)]
