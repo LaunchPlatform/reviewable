@@ -635,6 +635,15 @@ mod tests {
                 assert_eq!(message.thinking, "which call?");
             }
             assert_eq!(message.proposals.len(), 1);
+            let calls = message.activity.as_ref().unwrap();
+            assert_eq!(calls[0].get().unwrap().name, "search_code");
+            assert_eq!(calls[1].get().unwrap().name, "annotate");
+            assert!(
+                serde_json::to_value(&*message)
+                    .unwrap()
+                    .get("activity")
+                    .is_none()
+            );
             assert_eq!(s.book.notes.len(), 1);
             let trace = &s.console.traces[0];
             assert_eq!(trace.tools[0].get().unwrap().result, "1: take()\n");

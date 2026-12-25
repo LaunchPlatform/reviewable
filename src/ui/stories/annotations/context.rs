@@ -23,7 +23,7 @@ pub(in crate::ui::stories) fn stories() -> Vec<Story> {
             Box::new(Preview::new(Tab::References))
         }),
         story("Caller navigation", || Box::new(Preview::new(Tab::Paths))),
-        story("Thinking", || Box::new(Thinking)),
+        story("Thinking", || Box::new(Thinking(2))),
         story("Linked chat", || Box::new(Preview::new(Tab::Chat(0)))),
         story("Dismissed annotation", || {
             let mut preview = Preview::new(Tab::Chat(0));
@@ -58,12 +58,53 @@ enum Pane {
 
 const THINKING: &str = "Check whether the cached tree is reused after this lookup.";
 
-struct Thinking;
+struct Thinking(usize);
+
+fn activity(ui: &mut Ui, stage: usize) {
+    use crate::ui::context::{Status, ToolCall, widgets::thinking};
+    use std::sync::OnceLock;
+    let calls = [
+        OnceLock::from(ToolCall {
+            name: "search_code",
+            status: OnceLock::from("Result"),
+        }),
+        OnceLock::from(ToolCall {
+            name: "read_source",
+            status: if stage == 2 {
+                OnceLock::new()
+            } else {
+                OnceLock::from("Result")
+            },
+        }),
+    ];
+    let details = if stage == 3 { THINKING } else { "" };
+    thinking(
+        ui,
+        details,
+        &calls[..stage.min(2)],
+        if stage < 3 {
+            Status::Pending
+        } else {
+            Status::Complete
+        },
+    );
+}
 
 impl StoryState for Thinking {
     fn ui(&mut self, ui: &mut Ui) {
-        crate::ui::context::widgets::thinking(ui, THINKING);
-        ui.label(EXPLANATION);
+        ui.horizontal_wrapped(|ui| {
+            for (i, label) in ["Waiting", "Searched", "Reading", "Answered"]
+                .into_iter()
+                .enumerate()
+            {
+                ui.selectable_value(&mut self.0, i, label);
+            }
+        });
+        ui.separator();
+        activity(ui, self.0);
+        if self.0 == 3 {
+            ui.label(EXPLANATION);
+        }
     }
 }
 
@@ -232,7 +273,7 @@ impl Preview {
                         self.reveal_code = true;
                     }
                 });
-                crate::ui::context::widgets::thinking(ui, THINKING);
+                activity(ui, 3);
                 ui.label(EXPLANATION);
                 if self.inline.dismissed && ui.link("Restore in code").clicked() {
                     self.inline.dismissed = false;
@@ -422,7 +463,7 @@ impl Preview {
             }
             Collapsed(self.inline.collapsed).show_body(ui, |ui| {
                 ui.separator();
-                crate::ui::context::widgets::thinking(ui, THINKING);
+                activity(ui, 3);
                 ui.label(EXPLANATION);
                 ui.spacing_mut().item_spacing.y = 18.;
                 ui.add_space(9.);

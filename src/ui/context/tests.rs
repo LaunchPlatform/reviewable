@@ -1183,6 +1183,71 @@ fn native_text_cannot_create_proposals() {
 }
 
 #[test]
+fn chat_keeps_tool_history_open_across_calls_and_completion() {
+    use reviewable_ai::provider::tools::Host;
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    ctx.global_style_mut(|style| style.animation_time = 0.);
+    let mut host = super::actions::Actions {
+        selected: Some("private_code()".into()),
+        ..Default::default()
+    };
+    let id = super::with(&ctx, |s| {
+        let id = s.book.submit(None, question(0));
+        s.book.message(id).unwrap().activity = Some(std::sync::Arc::clone(&host.activity));
+        id
+    });
+    let labels = || {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            super::header(ui, super::panel::PanelExpansion::Normal, None, &mut vec![]);
+        });
+        out.textures_delta.clear();
+        out.shapes
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let cancel = AtomicBool::new(false);
+    assert!(
+        host.invoke(
+            "search_code",
+            &serde_json::json!({"query":"private_code"}),
+            &cancel
+        )
+        .is_ok()
+    );
+    click(&ctx, "Thinking · search_code");
+    assert!(
+        host.invoke(
+            "read_source",
+            &serde_json::json!({"start":1,"end":1}),
+            &cancel
+        )
+        .is_ok()
+    );
+    let active = labels();
+    assert!(active.contains("Thinking · read_source"), "{active}");
+    assert!(
+        active.contains("search_code") && !active.contains("private_code"),
+        "{active}"
+    );
+    super::with(&ctx, |s| {
+        s.book.message(id).unwrap().status = Status::Complete;
+    });
+    let done = labels();
+    assert!(done.contains("Thinking · 2 tool calls"), "{done}");
+    assert!(
+        done.contains("search_code") && done.contains("read_source"),
+        "{done}"
+    );
+    assert!(!done.contains("private_code"));
+}
+
+#[test]
 fn thinking_is_separate_from_the_explanation() {
     let (root, worker) = annotation_server(
         "<think>first</think>\n<think>second</think>\nAnswer with a literal <think> tag",

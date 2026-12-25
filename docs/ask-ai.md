@@ -31,6 +31,10 @@ replacement when you explicitly choose **Revise this note**. Review the proposal
 before applying it. A diagram call uses the local Mermaid renderer. No tool
 executes commands, writes files or posts a review.
 
+In chat, **Thinking** shows the latest tool while the model works. Expand it
+to see calls in order and their status. The list stays available on that turn
+until you close the app. Saved chat history omits tool activity.
+
 Expand a tool row in **Agent console** to inspect its arguments, result or
 rejection. These can contain private code. The request JSON shows the initial
 request. The byte counts describe the initial prompt and final answer, not

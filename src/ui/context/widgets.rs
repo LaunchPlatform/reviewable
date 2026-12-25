@@ -186,9 +186,53 @@ impl Transcript {
     }
 }
 
-pub(in crate::ui) fn thinking(ui: &mut Ui, details: &str) {
-    ui.collapsing("Thinking", |ui| {
-        ui.label(details);
+pub(in crate::ui) fn thinking(
+    ui: &mut Ui,
+    details: &str,
+    calls: &[std::sync::OnceLock<super::ToolCall>],
+    status: super::Status,
+) {
+    let pending = status == super::Status::Pending;
+    let calls = &calls[..calls.partition_point(|slot| slot.get().is_some())];
+    if calls.is_empty() && details.is_empty() {
+        if pending {
+            pending_reply(ui);
+        }
+        return;
+    }
+    let title = match calls.last().and_then(std::sync::OnceLock::get) {
+        None => "Thinking".into(),
+        Some(last) if pending => format!("Thinking · {}", last.name),
+        Some(_) if calls.len() == 1 => "Thinking · 1 tool call".into(),
+        Some(_) => format!("Thinking · {} tool calls", calls.len()),
+    };
+    ui.horizontal_top(|ui| {
+        if pending {
+            ui.spinner();
+        }
+        // Each turn has its own UI scope. Keep it open as the latest tool changes.
+        egui::CollapsingHeader::new(title)
+            .id_salt("thinking")
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.;
+                for call in calls.iter().filter_map(std::sync::OnceLock::get) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.monospace(call.name);
+                        match call.status.get().copied() {
+                            Some("Rejected") => {
+                                ui.colored_label(ui.visuals().error_fg_color, "Rejected")
+                            }
+                            Some("Result") => ui.weak("Done"),
+                            Some(status) => ui.weak(status),
+                            None if pending => ui.weak("Running…"),
+                            None => ui.weak("Stopped"),
+                        };
+                    });
+                }
+                if !details.is_empty() {
+                    ui.label(details);
+                }
+            });
     });
 }
 

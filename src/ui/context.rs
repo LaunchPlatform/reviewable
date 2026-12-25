@@ -145,12 +145,17 @@ impl Location {
     }
 }
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
-enum Status {
+pub(in crate::ui) enum Status {
     Pending,
     Complete,
     Cancelled,
     Failed,
 }
+pub(in crate::ui) struct ToolCall {
+    pub name: &'static str,
+    pub status: std::sync::OnceLock<&'static str>,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -180,6 +185,8 @@ struct Message {
     status: Status,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     thinking: String,
+    #[serde(skip)]
+    activity: Option<actions::Activity>,
     answer: String,
     #[serde(skip)]
     rendered: Option<Arc<Markdown>>,
@@ -281,6 +288,7 @@ impl Book {
             model,
             status: Status::Pending,
             thinking: String::new(),
+            activity: None,
             answer: String::new(),
             rendered: None,
         });

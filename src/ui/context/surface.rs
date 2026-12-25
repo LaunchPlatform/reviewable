@@ -185,8 +185,10 @@ fn response(
     action: &mut Option<TurnAction>,
     layout: Option<(&mut widgets::Rows, widgets::Reflow)>,
 ) {
+    let calls = m.activity.as_ref().map_or(&[][..], |a| a.as_slice());
+    widgets::thinking(ui, &m.thinking, calls, m.status);
     match m.status {
-        Status::Pending => widgets::pending_reply(ui),
+        Status::Pending => {}
         Status::Cancelled => {
             ui.weak("Cancelled");
         }
@@ -201,11 +203,8 @@ fn response(
             );
         }
         Status::Complete => {
-            if !m.thinking.is_empty() {
-                widgets::thinking(ui, &m.thinking);
-                if m.answer.trim().is_empty() {
-                    ui.weak("No final answer received.");
-                }
+            if !m.thinking.is_empty() && m.answer.trim().is_empty() {
+                ui.weak("No final answer received.");
             }
             if let Some(md) = &m.rendered
                 && let Some(link) = md.show_answer(ui, layout)

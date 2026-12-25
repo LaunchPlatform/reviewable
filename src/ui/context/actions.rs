@@ -19,11 +19,16 @@ pub(super) struct Event {
 }
 pub(super) type Log = Arc<[OnceLock<Event>; ROUNDS * super::live::PARTS]>;
 
+// Keep the chat's bounded, session-only activity independent of console eviction.
+// Neither arguments nor results should be retained by the transcript.
+pub(super) type Activity = Arc<[OnceLock<super::ToolCall>; ROUNDS * super::live::PARTS]>;
+
 #[derive(Default)]
 pub(super) struct Actions {
     pub selected: Option<String>,
     pub current: Option<String>,
     pub log: Log,
+    pub activity: Activity,
     pub wake: Option<egui::Context>,
 }
 
@@ -188,6 +193,21 @@ impl Host for Actions {
         ]
         .into_iter()
         .find(|n| *n == name);
+        let name = known.unwrap_or("unknown");
+        let call = self
+            .activity
+            .iter()
+            .find(|v| v.get().is_none())
+            .map(|slot| {
+                let call = slot.get_or_init(|| super::ToolCall {
+                    name,
+                    status: OnceLock::new(),
+                });
+                if let Some(ctx) = &self.wake {
+                    ctx.request_repaint();
+                }
+                call
+            });
         let count = if name == "read_source" { 2 } else { 1 };
         let outcome = if known.is_none() {
             Err(DENIED)
@@ -203,9 +223,12 @@ impl Host for Actions {
             Ok(_) => return Err(DENIED),
             Err(reason) => ("Rejected", (*reason).into()),
         };
+        if let Some(call) = call {
+            let _ = call.status.set(status);
+        }
         if let Some(slot) = self.log.iter().find(|v| v.get().is_none()) {
             let _ = slot.set(Event {
-                name: known.unwrap_or("unknown"),
+                name,
                 arguments: if arguments.len() > 16384 {
                     "Oversized arguments".into()
                 } else {

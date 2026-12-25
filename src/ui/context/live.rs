@@ -744,6 +744,9 @@ impl State {
         let body = self.console.begin(id, chat, &target, &system, &prompt);
         if let Some(actions) = &actions {
             self.console.attach_tools(id, Arc::clone(&actions.log));
+            if let Some(message) = self.book.message(id) {
+                message.activity = Some(Arc::clone(&actions.activity));
+            }
         }
         let session = target
             .credential
