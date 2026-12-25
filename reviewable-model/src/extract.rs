@@ -1736,6 +1736,79 @@ def create(items):
     }
 
     #[test]
+    fn python_with_alias_does_not_capture_sibling_or_import() {
+        let src = "\
+from shared import handle
+def load(resource):
+    with resource as handle:
+        return handle  # local
+def sibling():
+    return handle  # external
+";
+        let file = published(src);
+        let local = var_id(&file, "handle", "load");
+        assert_eq!(
+            site_named(&file, src, "handle  # local", "handle").target,
+            local
+        );
+        for needle in ["import handle", "handle  # external"] {
+            let site = site_named(&file, src, needle, "handle");
+            assert_ne!(site.target, local);
+            assert_ne!(
+                crate::resolve_kept(&file, site.name, site.start, |_| true).unique(),
+                Some(local)
+            );
+        }
+    }
+
+    #[test]
+    fn python_with_alias_reuses_class_field() {
+        let src = "\
+class C:
+    x = None
+    with resource as x:
+        pass
+    def read(self):
+        return self.x
+";
+        let file = published(src);
+        let fields: Vec<_> = file
+            .symbols
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.kind == crate::model::KIND_FIELD && file.strings[idx(s.name)] == "x")
+            .collect();
+        assert_eq!(fields.len(), 1);
+        let field = u32::try_from(fields[0].0).expect("field id");
+        let alias = site_named(&file, src, "as x:", "x");
+        assert_eq!(alias.ref_kind, REF_WRITE);
+        assert_eq!(alias.target, field);
+        assert_eq!(site_named(&file, src, "self.x", "x").target, field);
+    }
+
+    #[test]
+    fn python_with_alias_unwraps_only_plain_names() {
+        let src = "\
+async def load(resource, existing):
+    async with resource as ((existing)), resource as (local):
+        consume(local)
+    with resource as obj.field, resource as (left, right):
+        pass
+";
+        let file = published(src);
+        let alias = site_named(&file, src, "((existing))", "existing");
+        assert_eq!(alias.ref_kind, REF_WRITE);
+        assert_eq!(alias.target, var_id(&file, "existing", "load"));
+        assert_eq!(
+            site_named(&file, src, "consume(local)", "local").target,
+            var_id(&file, "local", "load")
+        );
+        for name in ["obj", "field", "left", "right"] {
+            assert_eq!(vars_named(&file, name), 0);
+        }
+    }
+
+    #[test]
     fn python_with_alias_belongs_to_the_function() {
         let src = "\
 def other(fo):
