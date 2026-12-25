@@ -105,7 +105,6 @@ impl super::ReviewApp {
         reason = "the constructor names every review-app field, including the mini-map worker"
     )]
     fn build(path: Option<String>, repaint_ctx: Option<egui::Context>) -> Self {
-        metrics::init();
         let path_input = path.unwrap_or_default();
         let repaint_lock = std::sync::Arc::new(std::sync::OnceLock::new());
         if let Some(ctx) = repaint_ctx {
@@ -1882,7 +1881,7 @@ impl super::ReviewApp {
     }
 
     pub(super) fn paint_ui(&mut self, ui: &mut egui::Ui) {
-        let mut metrics = metrics::Pass::begin();
+        let mut metrics = self.preferences.metrics.begin();
         let _ = self.repaint_ctx.set(ui.ctx().clone());
         self.sync_appearance(ui.ctx());
         // egui constructed the root Ui before we applied the current preferences.
@@ -1971,7 +1970,7 @@ impl super::ReviewApp {
         self.sync_zen_fullscreen_viewport(ui.ctx());
         self.sync_tab();
         self.github.sync_pages(&self.tabs);
-        metrics.finish(ui.ctx());
+        metrics.finish(ui.ctx(), &self.preferences.metrics);
     }
 
     fn project_shortcuts(&self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {

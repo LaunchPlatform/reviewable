@@ -1,24 +1,59 @@
 //! Opt-in, local UI timings. Only the worker aggregates samples and writes stderr.
 use std::io::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{OnceLock, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-static SENDER: OnceLock<Option<mpsc::SyncSender<Sample>>> = OnceLock::new();
-static DROPPED: AtomicUsize = AtomicUsize::new(0);
+#[derive(Default)]
+struct Summary {
+    latest: Mutex<Option<String>>,
+    dropped: AtomicUsize,
+}
 
-pub(super) fn init() {
-    SENDER.get_or_init(|| {
-        if std::env::var("REVIEWABLE_UI_METRICS").as_deref() != Ok("1") {
-            return None;
+#[derive(Clone)]
+struct Sender {
+    queue: mpsc::SyncSender<Sample>,
+    summary: Arc<Summary>,
+}
+
+/// Each recording owns its channel. Dropping it stops the worker without
+/// waiting for stderr, and a restart gets a fresh summary and drop count.
+#[derive(Default)]
+pub(super) struct Recorder {
+    sender: Option<Sender>,
+    summary: Arc<Summary>,
+}
+
+impl Recorder {
+    pub(super) fn enabled(&self) -> bool {
+        self.sender.is_some()
+    }
+
+    pub(super) fn latest(&self) -> Option<String> {
+        self.summary.latest.try_lock().ok()?.clone()
+    }
+
+    pub(super) fn toggle(&mut self) -> std::io::Result<()> {
+        if self.sender.take().is_some() {
+            return Ok(());
         }
-        let (tx, rx) = mpsc::sync_channel(256);
+        let (queue, rx) = mpsc::sync_channel(256);
+        let summary = Arc::new(Summary::default());
+        let worker = Arc::clone(&summary);
         std::thread::Builder::new()
             .name("ui-metrics".into())
-            .spawn(move || report(&rx))
-            .ok()?;
-        Some(tx)
-    });
+            .spawn(move || report(&rx, &worker))?;
+        self.summary = Arc::clone(&summary);
+        self.sender = Some(Sender { queue, summary });
+        Ok(())
+    }
+
+    pub(super) fn begin(&self) -> Pass {
+        Pass {
+            start: self.sender.as_ref().map(|_| Instant::now()),
+            ..Pass::default()
+        }
+    }
 }
 
 #[derive(Default)]
@@ -48,27 +83,17 @@ impl Clock {
 }
 
 impl Pass {
-    pub(super) fn begin() -> Self {
-        Self {
-            start: SENDER
-                .get()
-                .and_then(Option::as_ref)
-                .map(|_| Instant::now()),
-            ..Self::default()
-        }
-    }
-
     pub(super) fn clock(&self) -> Clock {
         Clock(self.start.map(|_| Instant::now()))
     }
 
-    pub(super) fn finish(self, ctx: &egui::Context) {
-        if let Some(Some(tx)) = SENDER.get() {
+    pub(super) fn finish(self, ctx: &egui::Context, recorder: &Recorder) {
+        if let Some(tx) = &recorder.sender {
             self.submit(ctx, tx);
         }
     }
 
-    fn submit(self, ctx: &egui::Context, tx: &mpsc::SyncSender<Sample>) {
+    fn submit(self, ctx: &egui::Context, tx: &Sender) {
         let Some(start) = self.start else { return };
         let sample = Sample {
             total: start.elapsed(),
@@ -83,7 +108,7 @@ impl Pass {
 // A plugin such as the copy menu can request a retry after paint_ui returns.
 // Keep the original timings but wait for egui's final pass decision.
 #[derive(Default)]
-struct Pending(Option<(Sample, mpsc::SyncSender<Sample>)>);
+struct Pending(Option<(Sample, Sender)>);
 
 impl egui::Plugin for Pending {
     fn debug_name(&self) -> &'static str {
@@ -97,8 +122,8 @@ impl egui::Plugin for Pending {
         let platform = &output.platform_output;
         sample.pass.retry = platform.requested_discard()
             && platform.num_completed_passes < ctx.options(|o| o.max_passes.get());
-        if tx.try_send(sample).is_err() {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
+        if tx.queue.try_send(sample).is_err() {
+            tx.summary.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -196,13 +221,17 @@ impl Window {
     }
 }
 
-fn print_window(window: &Window) {
+fn print_window(window: &Window, shared: &Summary) {
     let summary = window.summary(Duration::from_secs(1));
-    let dropped = DROPPED.swap(0, Ordering::Relaxed);
-    let _ = writeln!(std::io::stderr().lock(), "{summary} | dropped {dropped}");
+    let dropped = shared.dropped.swap(0, Ordering::Relaxed);
+    let line = format!("{summary} | dropped {dropped}");
+    if let Ok(mut latest) = shared.latest.lock() {
+        *latest = Some(line.clone());
+    }
+    let _ = writeln!(std::io::stderr().lock(), "{line}");
 }
 
-fn report(rx: &mpsc::Receiver<Sample>) {
+fn report(rx: &mpsc::Receiver<Sample>, shared: &Summary) {
     let mut window = Window::default();
     loop {
         // A discarded pass is incomplete. Wait for its retry even when
@@ -213,7 +242,7 @@ fn report(rx: &mpsc::Receiver<Sample>) {
             match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
                 Ok(sample) => sample,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    print_window(&window);
+                    print_window(&window, shared);
                     window = Window::default();
                     continue;
                 }
@@ -224,7 +253,7 @@ fn report(rx: &mpsc::Receiver<Sample>) {
             sample
         };
         if let Some(previous) = window.add(sample) {
-            print_window(&previous);
+            print_window(&previous, shared);
         }
     }
 }
@@ -235,7 +264,11 @@ mod tests {
 
     #[test]
     fn discard_after_paint_keeps_the_worker_waiting_for_the_retry() {
-        let (tx, rx) = mpsc::sync_channel(4);
+        let (queue, rx) = mpsc::sync_channel(4);
+        let tx = Sender {
+            queue,
+            summary: Arc::default(),
+        };
         let ctx = egui::Context::default();
         ctx.on_end_pass(
             "late discard",

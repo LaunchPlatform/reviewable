@@ -29,6 +29,7 @@ struct SaveFailure {
 
 /// Background save of `settings.json`, and the font files found on this machine.
 pub(in crate::ui) struct Preferences {
+    pub(super) metrics: super::metrics::Recorder,
     settings: UserSettings,
     notice: Option<String>,
     save_generation: u64,
@@ -50,7 +51,8 @@ impl Preferences {
         } else {
             crate::settings::load_startup()
         };
-        Self {
+        let mut prefs = Self {
+            metrics: super::metrics::Recorder::default(),
             settings: started.settings,
             notice: started.warning,
             save_generation: 0,
@@ -68,7 +70,11 @@ impl Preferences {
             } else {
                 FontProbe::spawn(notify)
             },
+        };
+        if std::env::var("REVIEWABLE_UI_METRICS").as_deref() == Ok("1") {
+            prefs.apply_event(SettingsEvent::ToggleUiMetrics);
         }
+        prefs
     }
 
     pub(super) fn remember_project(&mut self, root: &std::path::Path) {
@@ -111,6 +117,14 @@ impl Preferences {
 
     pub(super) fn apply_event(&mut self, event: SettingsEvent) {
         match event {
+            SettingsEvent::ToggleUiMetrics => {
+                self.diagnostic_status = self
+                    .metrics
+                    .toggle()
+                    .err()
+                    .map(|_| "Could not start UI metrics.");
+                return;
+            }
             SettingsEvent::ToggleDiagnostics => return crate::diagnostics::toggle(),
             SettingsEvent::OpenLogs => return self.manage(Action::Open),
             SettingsEvent::ClearLogs => return self.manage(Action::Clear),
@@ -222,7 +236,12 @@ impl Preferences {
     pub(super) fn page(&self, ui: &mut egui::Ui) -> Vec<SettingsEvent> {
         let interface_fonts = interface_choices(self.probe.faces());
         let code_fonts = code_choices(self.probe.faces());
+        let latest = self.metrics.latest();
         let props = SettingsProps {
+            metrics: crate::ui::settings::UiMetrics {
+                enabled: self.metrics.enabled(),
+                latest: latest.as_deref(),
+            },
             settings: &self.settings,
             interface_fonts: &interface_fonts,
             code_fonts: &code_fonts,
@@ -453,6 +472,40 @@ mod tests {
         };
         let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn toggling_metrics_records_only_this_session_without_saving_settings() {
+        use crate::ui::settings::SettingsEvent::ToggleUiMetrics;
+        use std::time::{Duration, Instant};
+
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        if app.preferences.metrics.enabled() {
+            app.apply_settings_event(ToggleUiMetrics);
+        }
+        let generation = app.preferences.save_generation;
+        app.apply_settings_event(ToggleUiMetrics);
+        paint(&ctx, &mut app);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let summary = loop {
+            if let Some(line) = app.preferences.metrics.latest() {
+                break line;
+            }
+            assert!(Instant::now() < deadline, "no UI timings after enabling");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(summary.contains("p95 ms total"), "{summary}");
+        app.apply_settings_event(ToggleUiMetrics);
+        paint(&ctx, &mut app);
+        assert!(!app.preferences.metrics.enabled());
+        assert_eq!(app.preferences.metrics.latest().as_ref(), Some(&summary));
+        app.apply_settings_event(ToggleUiMetrics);
+        assert!(
+            app.preferences.metrics.latest().is_none(),
+            "stale measurement after restart"
+        );
+        assert_eq!(app.preferences.save_generation, generation);
     }
 
     #[test]

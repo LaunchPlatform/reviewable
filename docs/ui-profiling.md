@@ -70,13 +70,17 @@ The [FlameGraph](https://github.com/brendangregg/FlameGraph) example above focus
 
 ## Live readout
 
-From the repository root, run this in a shell with Rust 1.99.1.
+Open **Settings → Diagnostics** and check **Record UI metrics for this session**. Exercise the view for a few seconds. Return to Diagnostics and use **Copy latest metrics** to copy the most recent completed one-second summary. The button becomes available on the next UI pass after the first summary. For a continuous record, follow stderr while you interact. Navigating back to Settings can itself contribute frames.
+
+Uncheck the box to stop recording without restarting. The worker disconnects and the last completed summary stays available until you start again or exit. An unfinished window can be lost. Starting again clears the previous summary. The checkbox is independent of the log level and never saved to disk. With recording off there are no timer reads, repaint-cause copies or sample sends. After the first recording, an idle egui output hook remains registered.
+
+To include startup frames, set `REVIEWABLE_UI_METRICS=1` before launching. The checkbox can still stop recording. Unset the variable for future launches to start with recording off. From the repository root, run this in a shell with Rust 1.99.1.
 
 ```sh
 REVIEWABLE_UI_METRICS=1 cargo run --release --locked --bin reviewable -- /path/to/checkout
 ```
 
-In PowerShell, use a build with a console attached. Reviewable uses the Windows GUI subsystem in release mode. The fast profile retains debug assertions, so use it for investigation and confirm presentation timing on a release build with PresentMon.
+On Windows, **Copy latest metrics** works without a console. For live terminal output in PowerShell, use a build with a console attached. Reviewable uses the Windows GUI subsystem in release mode. The fast profile retains debug assertions, so use it for investigation and confirm presentation timing on a release build with PresentMon.
 
 ```powershell
 $env:REVIEWABLE_UI_METRICS = '1'

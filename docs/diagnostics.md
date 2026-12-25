@@ -1,5 +1,7 @@
 # Troubleshooting Reviewable
 
+For frame timings, enable **Record UI metrics for this session** in **Settings → Diagnostics**. Use **Copy latest metrics** for a one-second summary. Uncheck the box to stop. This works independently of file logging. See [Profiling Reviewable’s UI](ui-profiling.md).
+
 ## Reproduce and collect
 
 1. Open **Settings → Diagnostics**. Use **Copy diagnostic info** to capture the version, build revision, debug or release profile, platform, effective level, storage availability and dropped count. The copy contains no log entries or local path. A source archive without Git metadata may show `unknown`. Packagers can supply a full Git object ID through `REVIEWABLE_REVISION` at build time.
