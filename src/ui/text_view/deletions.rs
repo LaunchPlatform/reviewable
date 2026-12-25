@@ -529,10 +529,8 @@ fn deleted_hit(file: &str, line: &DeletedLine, token: egui::Rect) -> Option<Iden
     let byte = line.text.find(&name);
     let start = byte.map_or(0, |byte| line.text[..byte].chars().count());
     Some(IdentHit {
-        explain: line
-            .old_no
-            .and(byte)
-            .map(|_| crate::ui::hover_toolbar::ExplainTarget::SYMBOL),
+        // This click selects a row, not a hovered occurrence.
+        explain: None,
         name: name.clone(),
         file: file.to_owned(),
         line: line.old_no,

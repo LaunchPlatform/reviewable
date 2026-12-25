@@ -439,7 +439,7 @@ impl State {
             match intent {
                 Intent::Question => {}
                 Intent::Revise(version) => {
-                    message.revision = Some(annotations::Revision::new(version))
+                    message.revision = Some(annotations::Revision::new(version));
                 }
                 Intent::Explain(hover) => message.hover = Some(hover),
             }

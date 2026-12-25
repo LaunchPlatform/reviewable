@@ -462,6 +462,7 @@ fn action_row(
             } else {
                 ui.add(button)
             }
+            .accessible_name(label)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
             if response.clicked() {
                 clicked = Some(action);
@@ -925,6 +926,7 @@ mod tests {
     #[test]
     fn narrow_hover_keeps_actions_on_one_row() {
         let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         crate::ui::kit::install_fonts(&ctx);
         let mut props = HoverToolbarProps {
             token: egui::Rect::from_min_size(egui::pos2(130., 150.), egui::vec2(30., 18.)),
@@ -936,7 +938,7 @@ mod tests {
                 explain: Some(super::ExplainTarget::SYMBOL),
             },
         };
-        for _ in 0..4 {
+        for frame in 0..4 {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -944,10 +946,23 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            ctx.run_ui(input, |ui| {
+            let output = ctx.run_ui(input, |ui| {
                 props.previous = Some(super::show(ui, &props, None).rect);
-            })
-            .drop_without_applying_deltas();
+            });
+            if frame == 3 {
+                let nodes = &output
+                    .platform_output
+                    .accesskit_update
+                    .as_ref()
+                    .unwrap()
+                    .nodes;
+                assert!(
+                    nodes
+                        .iter()
+                        .any(|(_, node)| node.label() == Some("Explain with AI"))
+                );
+            }
+            output.drop_without_applying_deltas();
         }
         let bar = props.previous.unwrap();
         assert!(

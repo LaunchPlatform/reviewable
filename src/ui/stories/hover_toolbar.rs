@@ -45,15 +45,7 @@ pub(super) fn stories() -> Vec<Story> {
             tags: &["inspection", "hover"],
             group: GROUP,
             name: "Explain without navigation",
-            make: || {
-                Box::new(Fixture {
-                    offer: ToolbarOffer {
-                        explain: Some(crate::ui::hover_toolbar::ExplainTarget::SYMBOL),
-                        ..Default::default()
-                    },
-                    ..Fixture::new(Placement::Inline)
-                })
-            },
+            make: || Box::new(Fixture::explain_only()),
         },
         Story {
             folder: "Components/Code",
@@ -199,6 +191,16 @@ impl Fixture {
             ui.add_space(200.);
         } else {
             ui.add_space(64.);
+        }
+    }
+
+    fn explain_only() -> Self {
+        Self {
+            offer: ToolbarOffer {
+                explain: Some(crate::ui::hover_toolbar::ExplainTarget::SYMBOL),
+                ..Default::default()
+            },
+            ..Self::new(Placement::Inline)
         }
     }
 

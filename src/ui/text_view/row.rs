@@ -523,6 +523,28 @@ fn span_activation(
     symbol_activation(modifiers, click, definition)
 }
 
+fn hover_target(
+    index: Option<&SymbolIndex>,
+    file: &str,
+    name: &str,
+    line: Option<u32>,
+    byte: u32,
+    role: NameRole,
+) -> (crate::shell::LocalDefinition, Option<ExplainTarget>) {
+    use crate::shell::LocalDefinition;
+    let Some(line) = line else {
+        return (LocalDefinition::Missing, None);
+    };
+    let symbol = index.and_then(|i| i.resolve_at_column(name, file, Some(line), Some(byte), role));
+    match symbol.filter(|r| r.unique) {
+        Some(r) => (
+            LocalDefinition::Present,
+            Some(ExplainTarget::resolved(r.best, file)),
+        ),
+        None => (LocalDefinition::Missing, Some(ExplainTarget::SYMBOL)),
+    }
+}
+
 fn inspect_span_ident(
     ui: &egui::Ui,
     response: &egui::Response,
@@ -579,22 +601,10 @@ fn inspect_span_ident(
     let role = span.nav_line.map_or(NameRole::Value, |line_no| {
         index.map_or(NameRole::Value, |index| index.role_at(file, line_no, byte))
     });
-    let code = !in_string_or_comment(span.text, span.tokens, start, end);
-    let resolved = span.nav_line.filter(|_| code).and_then(|line| {
-        index?
-            .resolve_at_byte(&name, file, line, byte)
-            .filter(|r| r.unique)
-    });
-    let explain = span.nav_line.filter(|_| code).map(|_| {
-        resolved.as_ref().map_or(ExplainTarget::SYMBOL, |r| {
-            ExplainTarget::resolved(r.best, file)
-        })
-    });
-    let definition = if resolved.is_some() {
-        crate::shell::LocalDefinition::Present
-    } else {
-        crate::shell::LocalDefinition::Missing
-    };
+    let code_line = span
+        .nav_line
+        .filter(|_| !in_string_or_comment(span.text, span.tokens, start, end));
+    let (definition, explain) = hover_target(index, file, &name, code_line, byte, role);
     let activation = span_activation(env.pointer, definition);
     let column = span.nav_line.map(|_| byte);
     if response.secondary_clicked() {

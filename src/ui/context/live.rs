@@ -88,7 +88,32 @@ impl Source {
             start: r.start.saturating_sub(2).max(1),
             end: r.end.saturating_add(2),
         };
-        let context = self.extract(Some(&around), side, cancel).unwrap_or(source);
+        let context = match self.extract(Some(&around), side, cancel) {
+            Ok(context) => context,
+            Err(STALE) => {
+                // A file edge or a patch gap can cut either side short.
+                // Grow from the selection so we never jump across a gap.
+                let mut available = r.clone();
+                let mut context = source;
+                while available.start > around.start {
+                    available.start -= 1;
+                    let Ok(text) = self.extract(Some(&available), side, cancel) else {
+                        available.start += 1;
+                        break;
+                    };
+                    context = text;
+                }
+                while available.end < around.end {
+                    available.end += 1;
+                    let Ok(text) = self.extract(Some(&available), side, cancel) else {
+                        break;
+                    };
+                    context = text;
+                }
+                context
+            }
+            Err(_) => source,
+        };
         Ok((
             format!(
                 "Selected text\n{}\n\nSurrounding lines\n{context}",
@@ -1056,6 +1081,36 @@ mod tests {
                 .unwrap(),
             "Selected text\n> 東京\n> a\n\nSurrounding lines\nold 東京\nabc"
         );
+    }
+
+    #[test]
+    fn hover_context_stops_at_gaps_and_keeps_neighbors_at_file_edges() {
+        let cancel = AtomicBool::new(false);
+        let file = Source::File(Arc::from([
+            "total = price + fee".into(),
+            "return total".into(),
+        ]));
+        let patch = Source::Diff(Arc::new(crate::diff::parse_unified(
+            "@@ -1 +1 @@\n-secret\n+other\n@@ -5,2 +5,2 @@\n-total = price + fee\n-return total\n+new\n+replacement\n",
+        )));
+        for (source, base, line) in [(file, false, 2), (patch, true, 6)] {
+            let body = source
+                .excerpt(
+                    &Range {
+                        base,
+                        start: line,
+                        end: line,
+                    },
+                    crate::shell::Excerpt { start: 7, end: 12 },
+                    &cancel,
+                )
+                .unwrap();
+            assert!(
+                body.ends_with("total = price + fee\nreturn total"),
+                "{body}"
+            );
+            assert!(!body.contains("secret") && !body.contains("replacement"));
+        }
     }
 
     #[test]
