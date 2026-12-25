@@ -44,8 +44,8 @@ pub(super) fn stories() -> Vec<Story> {
             folder: "Components/Code",
             tags: &["inspection", "hover"],
             group: GROUP,
-            name: "Explain without navigation",
-            make: || Box::new(Fixture::explain_only()),
+            name: "References and Explain",
+            make: || Box::new(Fixture::references_and_explain()),
         },
         Story {
             folder: "Components/Code",
@@ -194,9 +194,10 @@ impl Fixture {
         }
     }
 
-    fn explain_only() -> Self {
+    fn references_and_explain() -> Self {
         Self {
             offer: ToolbarOffer {
+                references: true,
                 explain: Some(crate::ui::hover_toolbar::ExplainTarget::SYMBOL),
                 ..Default::default()
             },

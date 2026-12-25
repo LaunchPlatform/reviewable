@@ -717,7 +717,10 @@ pub(super) fn update_hover_toolbar(
         .or_else(|| source.header(current.as_ref()));
     let toolbar = if !ready
         || matches!(drag, super::text_view::DragState::Dragging)
-        || (signature.is_none() && current.as_ref().is_some_and(|hover| hover.offer.is_empty()))
+        || (signature.is_none()
+            && current
+                .as_ref()
+                .is_some_and(|hover| !hover.offer.has_navigation()))
     {
         None
     } else {
@@ -734,7 +737,7 @@ pub(super) fn update_hover_toolbar(
     *current =
         super::text_view::finish_hover(current.take(), pointer, toolbar.map(|r| r.rect), scroll);
     if let Some(hover) = current.as_ref() {
-        let state = if hover.offer.is_empty() || hover.bar.is_none() {
+        let state = if !hover.offer.has_navigation() || hover.bar.is_none() {
             super::text_view::ToolbarState::Closed
         } else {
             super::text_view::ToolbarState::Open
@@ -2004,6 +2007,42 @@ mod occurrence_hover_tests {
     use super::paint_washes;
 
     const PATH: &str = "src/resolve.rs";
+
+    #[test]
+    fn markdown_prose_does_not_open_a_hover_toolbar() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut app = crate::ui::ReviewApp::new(None);
+        let text = "A cache hit returns the saved value.";
+        app.session = Some(crate::ui::fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "README.md",
+            text,
+        ));
+        let paint = |app: &mut crate::ui::ReviewApp, time, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1120., 740.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.paint_ui(ui),
+            )
+            .drop_without_applying_deltas();
+        };
+        paint(&mut app, 0., vec![]);
+        let pointer = identifier_point(&app, 1, text, "cache");
+        paint(&mut app, 0.1, vec![egui::Event::PointerMoved(pointer)]);
+        paint(&mut app, 1., vec![]);
+        let hover = app.hover.as_ref().expect("pointer over the Markdown word");
+        assert_eq!(hover.name, "cache");
+        assert!(hover.bar.is_none(), "ordinary prose opened a toolbar");
+    }
 
     #[test]
     fn toolbar_waits_on_each_symbol_unless_ctrl_is_pressed() {

@@ -41,8 +41,13 @@ pub(in crate::ui) struct ToolbarOffer {
 }
 
 impl ToolbarOffer {
-    pub(super) fn is_empty(self) -> bool {
-        !self.calls && !self.references && !self.definition && self.explain.is_none()
+    // Explain can join an existing navigation or type hover, but cannot open one.
+    pub(super) fn has_navigation(self) -> bool {
+        self.calls || self.references || self.definition
+    }
+
+    fn has_actions(self) -> bool {
+        self.has_navigation() || self.explain.is_some()
     }
 }
 
@@ -123,7 +128,7 @@ pub(in crate::ui) fn show(
         signature.and_then(Header::action),
         Some(HoverToolbarEvent::TypeDefinition(_))
     );
-    let duration = if linked && props.previous.is_some() && !props.offer.is_empty() {
+    let duration = if linked && props.previous.is_some() && props.offer.has_actions() {
         ui.style().animation_time
     } else {
         0.
@@ -199,7 +204,7 @@ fn contents(
     let mut event = None;
     let frame = egui::Frame::popup(ui.style());
     frame.show(ui, |ui| {
-        let actions = type_action.is_some() || !props.offer.is_empty();
+        let actions = type_action.is_some() || props.offer.has_actions();
         let mut divider = None;
         if progress > 0. && progress < 1. {
             let mut clip = ui.clip_rect();
@@ -1082,23 +1087,24 @@ mod tests {
     }
 
     #[test]
-    fn references_and_definition_can_each_be_the_only_button() {
+    fn explain_follows_references_and_navigation_actions_work_alone() {
         use super::ToolbarOffer;
-        assert_single_action(
+        assert_last_action(
             ToolbarOffer {
+                references: true,
                 explain: Some(super::ExplainTarget::SYMBOL),
                 ..Default::default()
             },
             HoverToolbarEvent::Explain(super::ExplainTarget::SYMBOL),
         );
-        assert_single_action(
+        assert_last_action(
             ToolbarOffer {
                 references: true,
                 ..Default::default()
             },
             HoverToolbarEvent::References,
         );
-        assert_single_action(
+        assert_last_action(
             ToolbarOffer {
                 definition: true,
                 ..Default::default()
@@ -1107,7 +1113,7 @@ mod tests {
         );
     }
 
-    fn assert_single_action(offer: super::ToolbarOffer, expected: HoverToolbarEvent) {
+    fn assert_last_action(offer: super::ToolbarOffer, expected: HoverToolbarEvent) {
         let ctx = egui::Context::default();
         let token = egui::Rect::from_min_size(egui::pos2(200.0, 300.0), egui::vec2(60.0, 18.0));
         let mut props = HoverToolbarProps {
@@ -1118,7 +1124,7 @@ mod tests {
         let _ = frame(&ctx, 0.0, Vec::new(), &props);
         let first = frame(&ctx, 0.05, Vec::new(), &props);
         props.previous = Some(first.rect);
-        let at = egui::pos2(first.rect.left() + 24.0, first.rect.center().y);
+        let at = egui::pos2(first.rect.right() - 24.0, first.rect.center().y);
         let press = |pressed| egui::Event::PointerButton {
             pos: at,
             button: egui::PointerButton::Primary,
