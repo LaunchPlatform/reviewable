@@ -91,6 +91,9 @@ impl Fixture {
             TabBarEvent::Forward => drop(self.strip.go_forward()),
             TabBarEvent::Earlier(index) => drop(self.strip.select_earlier(index)),
             TabBarEvent::Later(index) => drop(self.strip.select_later(index)),
+            TabBarEvent::Move(id, target) => {
+                let _ = self.strip.move_tab(id, target);
+            }
             TabBarEvent::Select(index) => drop(self.strip.select(index)),
             TabBarEvent::Close(index) => drop(self.strip.close(index)),
             TabBarEvent::Menu(id, action) => {
@@ -135,6 +138,9 @@ impl StoryState for Fixture {
             self.apply(event);
         }
         ui.add_space(12.0);
+        if self.strip.tabs().len() > 1 {
+            ui.label("Drag a tab to rearrange it. Release outside the strip to cancel.");
+        }
         ui.label(format!("Last event: {}", self.last));
         ui.label(format!(
             "Showing: {}",

@@ -774,6 +774,22 @@ impl super::ReviewApp {
         }
     }
 
+    pub(super) fn move_tab(&mut self, id: u64, target: u64) {
+        let reorder = |tabs: &mut crate::shell::TabStrip,
+                       selections: &mut Vec<Option<CodeSelection>>| {
+            if let Some((from, to)) = tabs.move_tab(id, target) {
+                let selection = selections.remove(from);
+                selections.insert(to, selection);
+            }
+        };
+        reorder(&mut self.tabs, &mut self.selections);
+        // Cancelling a pending load should undo navigation only. The saved
+        // strip may have different indices, so resolve both IDs again.
+        if let Some(saved) = &mut self.pending_tabs_rollback {
+            reorder(&mut saved.tabs, &mut saved.selections);
+        }
+    }
+
     pub(super) fn close_other_tabs(&mut self) {
         self.close_except(self.tabs.active().id);
     }
@@ -1011,6 +1027,35 @@ mod tests {
             ),
             Some(2)
         );
+    }
+
+    #[test]
+    fn moving_tabs_preserves_selection_history_and_order_on_cancel() {
+        use crate::shell::InternalPage;
+        let mut app = crate::ui::ReviewApp::new(None);
+        let first = app.tabs.active().id;
+        app.tabs.open_new(InternalPage::Settings.snapshot());
+        let second = app.tabs.active().id;
+        app.tabs.record_jump(InternalPage::GitHub.snapshot());
+        let selection = crate::ui::CodeSelection {
+            anchor: crate::ui::TextLoc { row: 0, col: 0 },
+            head: crate::ui::TextLoc { row: 0, col: 5 },
+            side: 0,
+            dragging: false,
+        };
+        app.selections.push(Some(selection));
+        app.ensure_tabs_rollback();
+        app.tabs.open_new(InternalPage::Cli.snapshot());
+        app.selections.push(None);
+        let third = app.tabs.active().id;
+        app.apply(crate::ui::Cmd::MoveTab(first, second));
+        assert_eq!(app.tabs.active().id, third);
+        assert_eq!(app.selections, [Some(selection), None, None]);
+        app.rollback_pending_tabs();
+        assert_eq!(app.tabs.active_index(), 0);
+        assert_eq!(app.tabs.active().id, second);
+        assert_eq!(app.selections, [Some(selection), None]);
+        assert_eq!(app.tabs.go_back(), Some(InternalPage::Settings.snapshot()));
     }
 
     #[test]

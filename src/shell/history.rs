@@ -413,6 +413,25 @@ impl TabStrip {
         self.active = self.tabs.len() - 1;
     }
 
+    /// Move a tab to the target's position without navigating. Return the
+    /// permutation for the host's parallel selection list.
+    pub(crate) fn move_tab(&mut self, id: u64, target: u64) -> Option<(usize, usize)> {
+        let from = self.tabs.iter().position(|tab| tab.id == id)?;
+        let to = self.tabs.iter().position(|tab| tab.id == target)?;
+        if from == to {
+            return None;
+        }
+        let active = self.active().id;
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = self
+            .tabs
+            .iter()
+            .position(|tab| tab.id == active)
+            .expect("moving a tab preserves the active tab");
+        Some((from, to))
+    }
+
     pub(crate) fn select(&mut self, index: usize) -> Option<ViewSnapshot> {
         if index >= self.tabs.len() {
             return None;

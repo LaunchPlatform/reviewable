@@ -67,6 +67,7 @@ pub(in crate::ui) enum TabBarEvent {
     Forward,
     Earlier(usize),
     Later(usize),
+    Move(u64, u64),
     Select(usize),
     Close(usize),
     Menu(u64, TabAction),
@@ -133,13 +134,15 @@ fn tab_menu(
 
 const ICON_SPACE: f32 = 26.;
 const MIN_TEXT_WITH_ICON: f32 = 12.;
-const TAB_H: f32 = 28.0;
+const TAB_H: f32 = 46.0;
 const TAB_GAP: f32 = 4.0;
-const TAB_PAD_X: f32 = 10.0;
-const CLOSE_W: f32 = 16.0;
-const CLOSE_GAP: f32 = 4.0;
-const STRIP_PAD_X: f32 = 4.0;
-const TAB_RADIUS: u8 = 8;
+const TAB_PAD_X: f32 = 14.0;
+const CLOSE_W: f32 = 22.0;
+const CLOSE_GAP: f32 = 8.0;
+const CLOSE_INSET: f32 = 8.0;
+const STRIP_PAD_X: f32 = 10.0;
+const TAB_RADIUS: u8 = 10;
+const HISTORY_H: f32 = 30.;
 
 pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<TabBarEvent> {
     let mut event = None;
@@ -149,31 +152,15 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
     ui.add_space(-ui.spacing().item_spacing.y);
     ui.painter().rect_filled(strip, 0.0, strip_fill(ui));
 
-    let history_h = ui.spacing().interact_size.y;
-    let history_top = strip.center().y - history_h * 0.5;
+    let history_top = strip.center().y - HISTORY_H * 0.5;
     let history_rect = egui::Rect::from_min_max(
         egui::pos2(strip.left() + STRIP_PAD_X, history_top),
-        egui::pos2(strip.right(), history_top + history_h),
+        egui::pos2(strip.right(), history_top + HISTORY_H),
     );
     let history_right = show_history(ui, history_rect, props, &mut event);
-    let font = tab_font(ui);
-    let text_widths: Vec<f32> = props
-        .tabs
-        .iter()
-        .enumerate()
-        .map(|(index, label)| {
-            let width = ui
-                .painter()
-                .layout_no_wrap(label.clone(), font.clone(), egui::Color32::WHITE)
-                .rect
-                .width();
-            if props.icons.get(index).is_some_and(Option::is_some) {
-                ICON_SPACE + width.max(MIN_TEXT_WITH_ICON)
-            } else {
-                width
-            }
-        })
-        .collect();
+    let mut font = tab_font(ui);
+    font.size = font.size.max(14.);
+    let text_widths = measure_tabs(ui, props, &font);
     let close_button = if props.tabs.len() > 1 {
         CloseButton::Shown
     } else {
@@ -182,14 +169,14 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
     let slots = place_tabs(strip, history_right, &text_widths, close_button);
     let hits = collect_tab_hits(ui, &slots, props.entries, &mut event);
 
-    let stroke = seam_stroke(ui);
-    ui.painter()
-        .hline(strip.x_range(), strip.bottom() - stroke.width * 0.5, stroke);
     for (index, slot) in slots.iter().enumerate() {
         if index != props.active && slot.rect.width() >= 1.0 {
             paint_inactive_tab(ui, slot.rect, hits[index].tab.hover);
         }
     }
+    let stroke = seam_stroke(ui);
+    ui.painter()
+        .hline(strip.x_range(), strip.bottom() - stroke.width * 0.5, stroke);
     if props.active < slots.len() && slots[props.active].rect.width() >= 1.0 {
         paint_active_tab(ui, slots[props.active].rect);
     }
@@ -199,11 +186,11 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
         }
         let label_color = |hover| {
             if index == props.active {
-                ui.visuals().text_color()
+                ui.visuals().strong_text_color()
             } else {
                 ui.visuals()
                     .weak_text_color()
-                    .lerp_to_gamma(ui.visuals().text_color(), hover)
+                    .lerp_to_gamma(ui.visuals().text_color(), 0.65 + 0.35 * hover)
             }
         };
         let color = label_color(hits[index].tab.hover);
@@ -227,8 +214,20 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
                 ui.painter()
                     .rect_filled(close, 4., color.gamma_multiply(0.14 * hover));
             }
-            paint_mark(ui, close, "x", "×", 12.0, color);
+            paint_mark(ui, close, "x", "×", 14.0, color);
         }
+    }
+    if let Some(from) = hits.iter().position(|hit| hit.dragging || hit.dropped) {
+        let (to, marker) = drop_target(ui, strip, &slots, from)?;
+        if hits[from].dropped {
+            return Some(TabBarEvent::Move(
+                props.entries.get(from)?.id,
+                props.entries.get(to)?.id,
+            ));
+        }
+        let accent = ui.visuals().hyperlink_color;
+        ui.painter()
+            .vline(marker, strip.y_range().shrink(5.), (3., accent));
     }
     for (index, hit) in hits.iter().enumerate() {
         if hit.close.clicked {
@@ -238,6 +237,56 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
         }
     }
     event
+}
+
+/// Keep targets stationary until release. Crossing a neighbor's midpoint
+/// inserts on its far side, including when dragging across unequal widths.
+fn drop_target(
+    ui: &egui::Ui,
+    strip: egui::Rect,
+    slots: &[TabSlot],
+    from: usize,
+) -> Option<(usize, f32)> {
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    let source = slots[from].rect;
+    ui.painter().rect_filled(
+        source,
+        tab_radius(source),
+        ui.visuals().hyperlink_color.gamma_multiply(0.14),
+    );
+    let pos = ui.input(|i| i.pointer.interact_pos())?;
+    if !strip.contains(pos) || pos.x < slots[0].rect.left() - TAB_GAP {
+        return None;
+    }
+    let boundary = slots.partition_point(|s| s.rect.center().x < pos.x);
+    if boundary < from {
+        Some((boundary, slots[boundary].rect.left() - TAB_GAP * 0.5))
+    } else if boundary > from + 1 {
+        let to = boundary - 1;
+        Some((to, slots[to].rect.right() + TAB_GAP * 0.5))
+    } else {
+        None
+    }
+}
+
+fn measure_tabs(ui: &egui::Ui, props: &TabBarProps<'_>, font: &egui::FontId) -> Vec<f32> {
+    props
+        .tabs
+        .iter()
+        .enumerate()
+        .map(|(index, label)| {
+            let width = ui
+                .painter()
+                .layout_no_wrap(label.clone(), font.clone(), egui::Color32::WHITE)
+                .rect
+                .width();
+            if props.icons.get(index).is_some_and(Option::is_some) {
+                ICON_SPACE + width.max(MIN_TEXT_WITH_ICON)
+            } else {
+                width
+            }
+        })
+        .collect()
 }
 
 fn show_history(
@@ -281,8 +330,12 @@ fn collect_tab_hits(
         let tab = ui
             .interact(
                 slot.rect,
-                ui.make_persistent_id(("tab", entry.map(|e| e.id), index)),
-                egui::Sense::click(),
+                ui.make_persistent_id(("tab", entry.map(|e| e.id).ok_or(index))),
+                if slots.len() > 1 {
+                    egui::Sense::click_and_drag()
+                } else {
+                    egui::Sense::click()
+                },
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let tab = if let Some(entry) = entry {
@@ -321,6 +374,8 @@ fn collect_tab_hits(
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
         });
         hits.push(TabHit {
+            dragging: tab.dragged_by(egui::PointerButton::Primary),
+            dropped: tab.drag_stopped_by(egui::PointerButton::Primary),
             tab: ButtonHit {
                 hover: interaction(
                     ui,
@@ -352,6 +407,8 @@ struct ButtonHit {
 }
 
 struct TabHit {
+    dragging: bool,
+    dropped: bool,
     tab: ButtonHit,
     close: ButtonHit,
 }
@@ -420,7 +477,7 @@ fn tab_radius(rect: egui::Rect) -> egui::CornerRadius {
     }
 }
 
-/// Tabs hang from the top of the strip and share its bottom edge.
+/// Tabs are inset at the top and share the strip’s bottom edge.
 ///
 /// Widths stay at the label size when the row has room. A narrow row shrinks them
 /// together so the last tab still ends inside the strip.
@@ -436,7 +493,7 @@ fn place_tabs(
         return Vec::new();
     }
     let right_limit = strip.right() - STRIP_PAD_X;
-    let left = (after_x + TAB_GAP).min(right_limit);
+    let left = (after_x + 12.).min(right_limit);
     let available = (right_limit - left).max(0.0);
     let close_extra = if show_close { CLOSE_GAP + CLOSE_W } else { 0.0 };
     let preferred: Vec<f32> = text_widths
@@ -474,16 +531,18 @@ fn place_tabs(
     let mut slots = Vec::with_capacity(count);
     for width in widths {
         let rect = egui::Rect::from_min_size(
-            egui::pos2(x, strip.top()),
-            egui::vec2(width, strip.height()),
+            egui::pos2(x, strip.top() + 7.),
+            egui::vec2(width, strip.height() - 7.),
         );
-        // A fixed-size close target must never extend into the previous tab.
-        let close = (show_close && width >= TAB_PAD_X + CLOSE_W).then(|| {
-            egui::Rect::from_center_size(
-                egui::pos2(rect.right() - TAB_PAD_X - CLOSE_W * 0.5, rect.center().y),
-                egui::vec2(CLOSE_W, CLOSE_W),
-            )
-        });
+        // Preserve space for a recognizable label before offering a close target.
+        let min_label = ICON_SPACE + MIN_TEXT_WITH_ICON;
+        let close = (show_close && width >= TAB_PAD_X + min_label + close_extra + CLOSE_INSET)
+            .then(|| {
+                egui::Rect::from_center_size(
+                    egui::pos2(rect.right() - CLOSE_INSET - CLOSE_W * 0.5, rect.center().y),
+                    egui::vec2(CLOSE_W, CLOSE_W),
+                )
+            });
         let label_right = close.map_or(rect.right() - TAB_PAD_X, |close| close.left() - CLOSE_GAP);
         let label_width = (label_right - (rect.left() + TAB_PAD_X)).max(0.0);
         slots.push(TabSlot {
@@ -500,12 +559,8 @@ fn paint_inactive_tab(ui: &egui::Ui, rect: egui::Rect, hover: f32) {
     let radius = tab_radius(rect);
     ui.painter().rect_filled(rect, radius, chrome_fill(ui));
     if hover > 0. {
-        let fill = egui::Rect::from_min_max(
-            rect.min,
-            egui::pos2(rect.right(), rect.bottom() - seam_stroke(ui).width),
-        );
         ui.painter().rect_filled(
-            fill,
+            rect,
             radius,
             ui.visuals()
                 .widgets
@@ -514,8 +569,6 @@ fn paint_inactive_tab(ui: &egui::Ui, rect: egui::Rect, hover: f32) {
                 .gamma_multiply(hover),
         );
     }
-    ui.painter()
-        .rect_stroke(rect, radius, seam_stroke(ui), egui::StrokeKind::Inside);
 }
 
 fn paint_active_tab(ui: &egui::Ui, rect: egui::Rect) {
@@ -523,6 +576,12 @@ fn paint_active_tab(ui: &egui::Ui, rect: egui::Rect) {
     let page = page_fill(ui);
     ui.painter().rect_filled(rect, radius, page);
     paint_open_rim(ui, rect);
+    if rect.width() > 24. {
+        let line =
+            egui::Rect::from_x_y_ranges(rect.x_range().shrink(10.), rect.top()..=rect.top() + 2.);
+        ui.painter()
+            .rect_filled(line, 1., ui.visuals().hyperlink_color);
+    }
     let inset = seam_stroke(ui).width;
     // The lip covers the strip's bottom rule and continues one pixel into the page.
     let lip = egui::Rect::from_min_max(
@@ -600,9 +659,9 @@ fn paint_tab_label(
 
 /// Back and Forward, each painted as one split button. The gap is only between the two groups.
 fn history_controls(ui: &mut egui::Ui, props: &TabBarProps<'_>, event: &mut Option<TabBarEvent>) {
-    let height = ui.spacing().interact_size.y;
-    let radius = ui.visuals().widgets.inactive.corner_radius.nw;
-    let gap = ui.spacing().item_spacing.x;
+    let height = HISTORY_H;
+    let radius = 9;
+    let gap = 6.;
     let probe = history_splits(egui::Pos2::ZERO, height, radius, gap);
     let size = probe.back.bounds().union(probe.forward.bounds()).size();
     let (_, rect) = ui.allocate_space(size);
@@ -746,8 +805,8 @@ struct HistorySplitRow {
 }
 
 fn segment_widths(height: f32) -> (f32, f32) {
-    let step = height + 10.0;
-    let menu = (height * 0.75).min(step * 0.6);
+    let step = height + 3.0;
+    let menu = (height * 0.68).min(step * 0.6);
     (step, menu)
 }
 
@@ -795,16 +854,13 @@ fn segment_corners(split: HistorySplit, side: SegmentSide) -> egui::CornerRadius
 fn mark_color(ui: &egui::Ui, response: &egui::Response, state: ControlState) -> egui::Color32 {
     match state {
         ControlState::Enabled => ui.style().interact(response).fg_stroke.color,
-        ControlState::Disabled => ui.visuals().widgets.noninteractive.fg_stroke.color,
+        ControlState::Disabled => ui.visuals().text_color().gamma_multiply(0.45),
     }
 }
 
 fn split_stroke(ui: &egui::Ui, hover: f32) -> egui::Stroke {
     let widgets = &ui.visuals().widgets;
-    let quiet = widgets
-        .inactive
-        .weak_bg_fill
-        .lerp_to_gamma(widgets.noninteractive.fg_stroke.color, 0.5);
+    let quiet = widgets.noninteractive.bg_stroke.color;
     egui::Stroke::new(
         1.0,
         quiet.lerp_to_gamma(widgets.hovered.bg_stroke.color, hover),
@@ -836,7 +892,7 @@ fn paint_split(ui: &egui::Ui, paint: &SplitPaint<'_>) {
     painter.rect(
         bounds,
         outline,
-        ui.visuals().widgets.inactive.weak_bg_fill,
+        page_fill(ui),
         egui::Stroke::NONE,
         egui::StrokeKind::Inside,
     );
@@ -870,7 +926,7 @@ fn paint_split(ui: &egui::Ui, paint: &SplitPaint<'_>) {
     }
     let stroke = split_stroke(ui, hover);
     let seam = split.step.max.x;
-    let inset = stroke.width;
+    let inset = 7.;
     painter.line_segment(
         [
             egui::pos2(seam, bounds.min.y + inset),
@@ -900,7 +956,7 @@ fn paint_split(ui: &egui::Ui, paint: &SplitPaint<'_>) {
         split.step,
         icon,
         fallback,
-        16.0,
+        19.0,
         mark_color(ui, step, step_state),
     );
     paint_mark(
@@ -908,7 +964,7 @@ fn paint_split(ui: &egui::Ui, paint: &SplitPaint<'_>) {
         split.menu,
         "caret-down",
         "",
-        11.0,
+        13.0,
         mark_color(ui, menu, menu_state),
     );
 }
@@ -1112,6 +1168,28 @@ mod tests {
         );
 
         let pos = find(&strip, "#152");
+        let end = find(&strip, "#159") + egui::vec2(5., 0.);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let drag = |start, stop| {
+            frame(
+                &strip,
+                vec![egui::Event::PointerMoved(start), button(start, true)],
+            );
+            assert_eq!(frame(&strip, vec![egui::Event::PointerMoved(stop)]).0, None);
+            frame(&strip, vec![button(stop, false)]).0
+        };
+        let other = strip.active().id;
+        assert_eq!(drag(pos, end), Some(TabBarEvent::Move(id, other)));
+        assert_eq!(
+            drag(end, pos - egui::vec2(15., 0.)),
+            Some(TabBarEvent::Move(other, id))
+        );
+        assert_eq!(drag(pos, end + egui::vec2(0., 100.)), None);
         assert_eq!(click(&strip, pos, middle), Some(TabBarEvent::Close(0)));
         let close = crate::ui::kit::phosphor_icon("x").unwrap().0.to_string();
         assert_eq!(

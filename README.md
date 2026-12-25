@@ -13,7 +13,7 @@ Makes code review so enjoyable, you'll beg for more.
 - **Jump to the call.** Click a path and land on the line that called it.
 - **Zen mode.** Vim-like keys and a nav map. H, J, K, and L move through the changes.
 - **Zen fullscreen.** F fills the screen and keeps the Context column. At hunk level, Tab and Shift+Tab cycle through Unified, Split right and Split left.
-- **Back and forward.** Each tab keeps its own history.
+- **Back and forward.** Each tab keeps its own history. Drag a tab to rearrange it. Release outside the strip to cancel.
 - **Highlight a name.** Hover lights one binding. Pin a color and it stays on that symbol while you scroll.
 - **Minimap.** On a long file the change is a small mark. Click it to jump there.
 - **Deep GitHub integration.** [Connect your GitHub account](docs/github.md) and see which repositories you have granted access to. Local review works without signing in.

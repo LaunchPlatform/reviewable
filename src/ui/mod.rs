@@ -1788,6 +1788,7 @@ enum Cmd {
     Forward,
     SelectEarlier(usize),
     SelectLater(usize),
+    MoveTab(u64, u64),
     SelectTab(usize),
     TabMenu(u64, tab_bar::TabAction),
     CloseTab(usize),
