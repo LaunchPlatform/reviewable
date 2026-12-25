@@ -166,6 +166,14 @@ impl SymbolIndex {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Iterate the already resolved incoming edges, without another source scan.
+    pub(crate) fn map_callers(&self, address: &str) -> impl Iterator<Item = CallSite> + '_ {
+        self.function_index_by_address(address)
+            .into_iter()
+            .flat_map(|id| self.caller_indexes(id))
+            .map(|&id| self.site_of(id))
+    }
+
     /// Kind of the edge from `from_id` to `to_id`.
     ///
     /// Both ids are symbol addresses (or the legacy `path:line:name` label).

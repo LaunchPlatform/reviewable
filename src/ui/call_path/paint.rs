@@ -1,0 +1,514 @@
+//! Zoom-dependent source rendering and curved, directed links.
+use super::camera::{LINE, WIDTH, body, port_y, row_y, screen_y};
+use super::scene::{Link, Port, Row, Scene};
+use crate::ui::{appearance::Shade, file_icons, text_view};
+use egui::{
+    Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Shape, Stroke, Ui, pos2, vec2,
+};
+
+pub(super) struct Canvas<'a> {
+    pub ui: &'a Ui,
+    pub painter: Painter,
+    pub scene: &'a Scene,
+    pub rects: &'a [Rect],
+    pub trace: std::collections::BTreeSet<usize>,
+    pub selected: Option<usize>,
+    pub editor: Option<&'a str>,
+}
+
+pub(super) fn badge(rect: Rect) -> Rect {
+    Rect::from_center_size(rect.right_top() + vec2(-13., -8.), vec2(34., 19.))
+}
+pub(super) fn accent(ui: &Ui, depth: usize) -> Color32 {
+    match (ui.visuals().dark_mode, depth) {
+        (true, 0) => Color32::from_rgb(78, 220, 185),
+        (false, 0) => Color32::from_rgb(0, 118, 90),
+        (true, 1) => Color32::from_rgb(113, 179, 255),
+        (false, 1) => Color32::from_rgb(32, 98, 196),
+        (true, 2) => Color32::from_rgb(192, 150, 255),
+        (false, 2) => Color32::from_rgb(119, 68, 176),
+        (true, _) => Color32::from_rgb(171, 148, 213).lerp_to_gamma(
+            Color32::from_rgb(136, 129, 162),
+            crate::count_f32(depth - 3) / 3.,
+        ),
+        (false, _) => Color32::from_rgb(113, 87, 148).lerp_to_gamma(
+            Color32::from_rgb(98, 92, 118),
+            crate::count_f32(depth - 3) / 3.,
+        ),
+    }
+}
+
+fn short_name(name: &str, width: f32) -> String {
+    let mut out = String::new();
+    let mut used = 0.;
+    for c in name.chars() {
+        used += 7.;
+        if used > width {
+            out.pop();
+            out.push('…');
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn summary(rect: Rect, depth: usize) -> bool {
+    depth > 0 && (rect.width() < 108. || depth >= 3 && rect.width() < 230.)
+}
+
+fn summary_row(rect: Rect, index: usize) -> f32 {
+    body(rect).top() + 8. + crate::count_f32(index) * 14.
+}
+
+impl Canvas<'_> {
+    fn accent(&self, depth: usize) -> Color32 {
+        accent(self.ui, depth)
+    }
+
+    pub(super) fn function_at(&self, slot: usize, p: Pos2) -> Option<&crate::graph::PlacedNode> {
+        let panel = &self.scene.panels[slot];
+        let rect = self.rects[slot];
+        if summary(rect, panel.depth) {
+            return panel
+                .nodes
+                .iter()
+                .enumerate()
+                .find(|(i, _)| {
+                    let y = summary_row(rect, *i);
+                    y <= rect.bottom() - 19. && (y - p.y).abs() <= 7.
+                })
+                .map(|(_, n)| n);
+        }
+        let mut last = body(rect).top() - 7.;
+        for (i, row) in panel.rows.iter().enumerate() {
+            let Some(node) = panel.nodes.iter().find(|n| n.line == row.number) else {
+                continue;
+            };
+            let y = screen_y(rect, panel, row_y(i));
+            if rect.width() / WIDTH < 0.72 {
+                last = y.max(last + 15.).min(rect.bottom() - 9.);
+                if (last - p.y).abs() <= 7.5 {
+                    return Some(node);
+                }
+            } else if (super::camera::source_y(rect, panel, p.y) - row_y(i)).abs() <= LINE / 2.
+                && body(rect).contains(p)
+            {
+                return Some(node);
+            }
+        }
+        None
+    }
+
+    pub(super) fn badges(&self, slot: usize, count: usize, open: bool) {
+        let rect = self.rects[slot];
+        let panel = &self.scene.panels[slot];
+        let color = self.accent(panel.depth);
+        let label = if panel.depth == 0 {
+            "TARGET".to_owned()
+        } else if panel.depth == 1 {
+            "1 hop".to_owned()
+        } else {
+            format!("{} hops", panel.depth)
+        };
+        let left = Rect::from_min_size(rect.left_top() + vec2(0., -17.), vec2(49., 17.));
+        let chip = |r: Rect, s: &str, ink: Color32| {
+            self.painter
+                .rect_filled(r, 4., self.ui.visuals().panel_fill);
+            self.painter.rect_filled(r, 4., ink.gamma_multiply(0.18));
+            self.painter.text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                s,
+                FontId::monospace(11.),
+                ink,
+            );
+        };
+        if panel.depth == 0 || rect.width() > 84. || (rect.width() > 54. && !open && count == 0) {
+            chip(left, &label, color);
+        }
+        if open || count > 0 {
+            let r = badge(rect);
+            let text = if open {
+                "−".to_string()
+            } else {
+                format!("+{count}")
+            };
+            chip(r, &text, self.ui.visuals().strong_text_color());
+            self.painter
+                .rect_stroke(r, 4., (1., color), egui::StrokeKind::Inside);
+        }
+    }
+
+    pub(super) fn panel(&self, slot: usize, hovered: Option<usize>) {
+        let rect = self.rects[slot];
+        if !rect.intersects(self.painter.clip_rect()) {
+            return;
+        }
+        let panel = &self.scene.panels[slot];
+        let v = self.ui.visuals();
+        let scale = rect.width() / WIDTH;
+        let accent = self.accent(panel.depth);
+        let ground = v.panel_fill.lerp_to_gamma(v.text_color(), 0.035);
+        let outline = if hovered == Some(slot) || panel.depth == 0 {
+            accent
+        } else {
+            accent.gamma_multiply(0.55)
+        };
+        self.painter.rect_filled(
+            rect.translate(vec2(2., 5.)),
+            6.,
+            Color32::from_black_alpha(32),
+        );
+        if panel.depth == 0 {
+            for d in [3., 6., 9.] {
+                self.painter.rect_stroke(
+                    rect.expand(d),
+                    8.,
+                    (3., accent.gamma_multiply(0.32 / d)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+        self.painter.rect_filled(rect, 6., ground);
+        self.painter
+            .rect_stroke(rect, 6., (1.4, outline), egui::StrokeKind::Inside);
+        let p = self.painter.with_clip_rect(rect.shrink(2.));
+        let h = body(rect).top() - rect.top();
+        let header = Rect::from_min_size(rect.min, vec2(rect.width(), h - 3. * scale));
+        p.rect_filled(header, 4., accent.gamma_multiply(0.1));
+        if rect.width() > 52. {
+            let icon = file_icons::file_icon(&panel.path, file_icons::EntryKind::File);
+            let (glyph, color) = file_icons::icon_glyph_and_color(self.ui, icon);
+            let size = (16. * scale)
+                .clamp(if rect.width() < 125. { 11. } else { 12. }, 21.)
+                .round();
+            let name = if scale < 0.62 {
+                panel.path.rsplit('/').next().unwrap_or_default()
+            } else {
+                &panel.path
+            };
+            let name = if rect.width() < 108. {
+                name.rsplit_once('.').map_or(name, |(base, _)| base)
+            } else {
+                name
+            };
+            let title = p.layout_no_wrap(
+                short_name(name, (rect.width() - 9.) * 11. / size),
+                FontId::monospace(size),
+                v.strong_text_color(),
+            );
+            let mut x = header.left() + 6.;
+            if title.size().x + size * 2.4 + 5. <= header.width() {
+                p.text(
+                    header.left_center() + vec2(size * 1.15, 0.),
+                    Align2::CENTER_CENTER,
+                    glyph,
+                    FontId::new(
+                        size * 1.65,
+                        FontFamily::Name(file_icons::SETI_FAMILY.into()),
+                    ),
+                    color,
+                );
+                x = header.left() + size * 2.4;
+            }
+            p.galley(
+                pos2(x, header.center().y - title.size().y / 2.),
+                title,
+                v.strong_text_color(),
+            );
+        }
+        if summary(rect, panel.depth) {
+            for (i, n) in panel.nodes.iter().enumerate() {
+                let y = summary_row(rect, i);
+                if y > rect.bottom() - 19. {
+                    break;
+                }
+                p.text(
+                    pos2(rect.left() + 5., y),
+                    Align2::LEFT_CENTER,
+                    short_name(&n.name, rect.width() - 9.),
+                    FontId::monospace(11.),
+                    accent,
+                );
+            }
+            let links = self
+                .scene
+                .links
+                .iter()
+                .filter(|l| l.from.panel == slot || l.to.panel == slot)
+                .count();
+            if rect.height() > 39. {
+                let word = if links == 1 { "link" } else { "links" };
+                p.text(
+                    rect.left_bottom() + vec2(5., -8.),
+                    Align2::LEFT_CENTER,
+                    format!("{links} {word}"),
+                    FontId::proportional(10.),
+                    v.weak_text_color(),
+                );
+            }
+        } else {
+            self.rows(slot, &p);
+        }
+        if !self.trace.is_empty()
+            && panel.depth != 0
+            && !self.trace.iter().any(|&i| {
+                let l = &self.scene.links[i];
+                l.from.panel == slot || l.to.panel == slot
+            })
+        {
+            self.painter
+                .rect_filled(rect, 6., v.extreme_bg_color.gamma_multiply(0.67));
+        }
+    }
+
+    fn rows(&self, slot: usize, p: &Painter) {
+        let panel = &self.scene.panels[slot];
+        let v = self.ui.visuals();
+        let rect = self.rects[slot];
+        let scale = rect.width() / WIDTH;
+        let detail = ((scale - 0.53) / 0.19).clamp(0., 1.);
+        let pitch = screen_y(rect, panel, 1.) - screen_y(rect, panel, 0.);
+        let mut last_label = body(rect).top() - 7.;
+        for (i, row) in panel.rows.iter().enumerate() {
+            let y = screen_y(rect, panel, row_y(i));
+            let band =
+                Rect::from_center_size(pos2(rect.center().x, y), vec2(rect.width(), LINE * pitch));
+            if !band.intersects(p.clip_rect()) {
+                continue;
+            }
+            let node = panel.nodes.iter().find(|node| node.line == row.number);
+            let call = self
+                .scene
+                .links
+                .iter()
+                .find(|link| link.from.panel == slot && link.from.line == row.number);
+            let active = node.is_some_and(|n| n.target)
+                || self.trace.iter().copied().chain(self.selected).any(|id| {
+                    let link = &self.scene.links[id];
+                    [link.from, link.to]
+                        .iter()
+                        .any(|port| port.panel == slot && port.line == row.number)
+                })
+                || node.is_some_and(|n| self.editor == Some(n.id.as_str()));
+            let ink = if node.is_some_and(|n| n.target) {
+                self.accent(0)
+            } else {
+                self.accent(call.map_or(panel.depth.max(1), |link| link.depth))
+            };
+            if node.is_some() || call.is_some() {
+                p.rect_filled(
+                    band,
+                    0.,
+                    ink.gamma_multiply(if active { 0.34 } else { 0.15 }),
+                );
+                p.line_segment([band.left_top(), band.left_bottom()], (6., ink));
+            }
+            if detail < 1. {
+                let mut mini = p.clone();
+                mini.multiply_opacity(1. - detail);
+                if let Some(node) = node
+                    && scale > 0.1
+                {
+                    last_label = y.max(last_label + 15.).min(rect.bottom() - 9.);
+                    let label = pos2(rect.left() + if node.target { 23. } else { 8. }, last_label);
+                    let ground = v.panel_fill.lerp_to_gamma(v.text_color(), 0.035);
+                    let bg = Rect::from_center_size(
+                        pos2(rect.center().x, last_label),
+                        vec2(rect.width(), 15.),
+                    );
+                    mini.rect_filled(bg, 0., ground);
+                    mini.rect_filled(bg, 0., ink.gamma_multiply(0.14));
+                    mini.text(
+                        label,
+                        Align2::LEFT_CENTER,
+                        &node.name,
+                        FontId::monospace(if node.target && rect.width() < 105. {
+                            10.
+                        } else {
+                            12.
+                        }),
+                        ink,
+                    );
+                } else if y - last_label > 8. {
+                    self.mini_line(&mini, row, band, scale);
+                }
+            }
+            if node.is_some_and(|n| n.target) {
+                let at = pos2(rect.left() + 12., if detail < 0.5 { last_label } else { y });
+                p.circle_stroke(at, 4.5, (1.4, ink));
+                for dir in [vec2(1., 0.), vec2(0., 1.)] {
+                    p.line_segment([at - dir * 7., at + dir * 7.], (1., ink));
+                }
+            }
+            if detail > 0. {
+                let mut code = p.clone();
+                code.multiply_opacity(detail);
+                if row.number != 0 {
+                    code.text(
+                        pos2(rect.left() + 52. * scale, y),
+                        Align2::RIGHT_CENTER,
+                        row.number,
+                        FontId::monospace((12. * scale).round()),
+                        v.weak_text_color(),
+                    );
+                }
+                let job = text_view::code_job(
+                    &row.text,
+                    &row.spans,
+                    v.text_color(),
+                    text_view::CodeWrap::Scroll,
+                    &FontId::monospace((15. * scale).round()),
+                    Shade::current(self.ui),
+                );
+                let galley = code.layout_job(job);
+                code.galley(
+                    pos2(rect.left() + 66. * scale, y - galley.size().y / 2.),
+                    galley,
+                    v.text_color(),
+                );
+            }
+        }
+    }
+
+    fn mini_line(&self, p: &Painter, row: &Row, band: Rect, scale: f32) {
+        let start = band.left_center() + vec2(48. * scale, 0.);
+        let point = |byte: usize| start + vec2(crate::count_f32(byte) * 9. * scale, 0.);
+        let width = (band.height() * 0.37).max(0.8);
+        let indent = row.text.len() - row.text.trim_start().len();
+        if indent == row.text.len() {
+            return;
+        }
+        p.line_segment(
+            [point(indent), point(row.text.len())],
+            (width, self.ui.visuals().text_color().gamma_multiply(0.32)),
+        );
+        for span in &row.spans {
+            let color = text_view::token_color(span.kind, Shade::current(self.ui));
+            p.line_segment(
+                [point(crate::idx(span.start)), point(crate::idx(span.end))],
+                (width, color.gamma_multiply(0.74)),
+            );
+        }
+    }
+
+    pub(super) fn curve(&self, link: &Link, spread: f32) -> Vec<Pos2> {
+        let a = self.rects[link.from.panel];
+        let b = self.rects[link.to.panel];
+        let same_column = a.left() <= b.right() && b.left() <= a.right();
+        let direction = if same_column || a.center().x <= b.center().x {
+            1.
+        } else {
+            -1.
+        };
+        let end_side = if same_column { 1. } else { -direction };
+        let at = |r: Rect, port: Port, side: f32| {
+            let panel = &self.scene.panels[port.panel];
+            if summary(r, panel.depth) {
+                return pos2(
+                    r.center().x + side * r.width() / 2.,
+                    summary_row(r, port.node).min(r.bottom() - 8.),
+                );
+            }
+            let y = port_y(panel, port);
+            pos2(
+                r.center().x + side * r.width() / 2.,
+                screen_y(r, &self.scene.panels[port.panel], y),
+            )
+        };
+        let start = at(a, link.from, direction);
+        let end = at(b, link.to, end_side);
+        let reach = if same_column {
+            (a.width() * 0.16).max(24.) + (start.x - end.x).abs()
+        } else {
+            (start.x - end.x).abs() * 0.53
+        };
+        let lift = if (end.y - start.y).abs() < 10. && same_column {
+            38.
+        } else {
+            0.
+        };
+        // Merge paths arriving on the same side of a definition. On hover
+        // release the shared tangent so each call site can be followed.
+        let mut tail = end;
+        if !same_column {
+            let siblings = self
+                .scene
+                .links
+                .iter()
+                .filter(|other| {
+                    other.to.panel == link.to.panel
+                        && other.to.line == link.to.line
+                        && (b.center().x - self.rects[other.from.panel].center().x) * direction > 0.
+                })
+                .count();
+            if siblings > 1 {
+                tail.x += end_side * reach * 0.70 * (1. - spread);
+            }
+        }
+        let points = [
+            start,
+            start + vec2(direction * reach * (0.7 + 0.3 * spread), -lift),
+            tail + vec2(end_side * reach * (0.65 + 0.35 * spread), lift),
+            tail,
+        ];
+        let mut path = egui::epaint::CubicBezierShape::from_points_stroke(
+            points,
+            false,
+            Color32::TRANSPARENT,
+            Stroke::NONE,
+        )
+        .flatten(Some(0.6));
+        if tail != end {
+            path.push(end);
+        }
+        path
+    }
+
+    pub(super) fn link(&self, slot: usize, points: Vec<Pos2>) {
+        let active = if self.trace.is_empty() {
+            self.selected == Some(slot)
+        } else {
+            self.trace.contains(&slot)
+        };
+        let color = self.accent(self.scene.links[slot].depth);
+        let color = if (self.selected.is_none() && self.trace.is_empty()) || active {
+            color
+        } else {
+            color.gamma_multiply(0.33)
+        };
+        let Some(&end) = points.last() else { return };
+        let Some(&prev) = points.get(points.len().saturating_sub(2)) else {
+            return;
+        };
+        let dir = (end - prev).normalized();
+        let wing = vec2(-dir.y, dir.x) * 4.;
+        self.painter
+            .circle_filled(points[0], if active { 5. } else { 3.5 }, color);
+        let mut dots = Vec::new();
+        if active && self.ui.style().animation_time > 0. {
+            let phase = self.ui.input(|i| (i.time * 78.).rem_euclid(54.) as f32);
+            super::motion::pulses(&points, phase, |pos| dots.push(pos));
+            self.ui.ctx().request_repaint();
+        }
+        let stroke = (if active { 3.5 } else { 1.8 }, color);
+        if self.scene.links[slot].kind == crate::symbols::CallEdgeKind::Value {
+            self.painter
+                .extend(Shape::dashed_line(&points, stroke, 6., 4.));
+        } else {
+            self.painter.add(Shape::line(points, stroke));
+        }
+        self.painter.add(Shape::convex_polygon(
+            vec![end, end - dir * 9. + wing, end - dir * 9. - wing],
+            color,
+            Stroke::NONE,
+        ));
+        for pos in dots {
+            self.painter
+                .circle_filled(pos, 7., color.gamma_multiply(0.28));
+            self.painter.circle_filled(pos, 3.6, color);
+            self.painter.circle_filled(pos, 2.4, Color32::WHITE);
+        }
+    }
+}
