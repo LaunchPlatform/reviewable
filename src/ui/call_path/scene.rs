@@ -179,28 +179,30 @@ impl Scene {
         }
     }
 
-    /// A branch expansion reveals one more hop from that file. Keep the
+    /// A branch expansion includes chains within the same file. Keep the
     /// original function identities even when a branch re-enters a file.
     pub(super) fn visible(&self, layers: usize, expanded: &BTreeSet<String>) -> (Self, Vec<usize>) {
         let mut out = Self::default();
         let mut ports = BTreeMap::new();
-        let mut hidden = BTreeMap::<usize, BTreeSet<&str>>::new();
+        let mut hidden = BTreeMap::<&str, BTreeSet<&str>>::new();
         for (file, panel) in self.panels.iter().enumerate() {
             for (node, n) in panel.nodes.iter().enumerate().filter(|(_, n)| n.target) {
                 ports.insert((file, node), out.insert_node(n, 0));
             }
         }
         for l in &self.links {
-            let Some(&to) = ports.get(&(l.to.panel, l.to.node)) else {
-                continue;
-            };
-            if l.depth > layers && !expanded.contains(&self.panels[l.to.panel].path) {
-                hidden
-                    .entry(to.panel)
-                    .or_default()
-                    .insert(&self.node(l.from).id);
+            let path = self.panels[l.to.panel].path.as_str();
+            let to = ports.get(&(l.to.panel, l.to.node)).copied();
+            if l.depth > layers && !expanded.contains(path) {
+                // Links are in hop order. Expanding this file also exposes the
+                // callers of functions just revealed inside the same file.
+                let callers = hidden.entry(path).or_default();
+                if to.is_some() || callers.contains(self.node(l.to).id.as_str()) {
+                    callers.insert(&self.node(l.from).id);
+                }
                 continue;
             }
+            let Some(to) = to else { continue };
             let mut from = *ports
                 .entry((l.from.panel, l.from.node))
                 .or_insert_with(|| out.insert_node(self.node(l.from), l.depth));
@@ -242,8 +244,10 @@ impl Scene {
                 }
             }
         }
-        let counts = (0..out.panels.len())
-            .map(|i| hidden.get(&i).map_or(0, BTreeSet::len))
+        let counts = out
+            .panels
+            .iter()
+            .map(|p| hidden.get(p.path.as_str()).map_or(0, BTreeSet::len))
             .collect();
         (out, counts)
     }
@@ -387,7 +391,13 @@ fn test_caller(){b2();}
         let full = Scene::build(&graph, &index, super::TestVisibility::ProductionOnly);
         let (two, hidden) = full.visible(2, &std::collections::BTreeSet::new());
         assert_eq!(two.links.len(), 4);
-        assert_eq!(hidden.iter().sum::<usize>(), 2);
+        let a = two
+            .panels
+            .iter()
+            .position(|p| p.path == "src/a.rs")
+            .unwrap();
+        assert_eq!(hidden[a], 4, "a3 through a6 unfold together");
+        assert_eq!(hidden.iter().sum::<usize>(), 5);
         let (branch, _) = full.visible(2, &["src/a.rs".to_owned()].into());
         assert!(
             branch
