@@ -62,18 +62,43 @@ impl Pass {
         Clock(self.start.map(|_| Instant::now()))
     }
 
-    pub(super) fn finish(mut self, ctx: &egui::Context) {
-        if let (Some(start), Some(Some(tx))) = (self.start, SENDER.get()) {
-            self.retry = ctx.will_discard();
-            let sample = Sample {
-                total: start.elapsed(),
-                frame: ctx.cumulative_frame_nr(),
-                pass: self,
-                causes: ctx.repaint_causes(),
-            };
-            if tx.try_send(sample).is_err() {
-                DROPPED.fetch_add(1, Ordering::Relaxed);
-            }
+    pub(super) fn finish(self, ctx: &egui::Context) {
+        if let Some(Some(tx)) = SENDER.get() {
+            self.submit(ctx, tx);
+        }
+    }
+
+    fn submit(self, ctx: &egui::Context, tx: &mpsc::SyncSender<Sample>) {
+        let Some(start) = self.start else { return };
+        let sample = Sample {
+            total: start.elapsed(),
+            frame: ctx.cumulative_frame_nr(),
+            pass: self,
+            causes: ctx.repaint_causes(),
+        };
+        ctx.plugin_or_default::<Pending>().lock().0 = Some((sample, tx.clone()));
+    }
+}
+
+// A plugin such as the copy menu can request a retry after paint_ui returns.
+// Keep the original timings but wait for egui's final pass decision.
+#[derive(Default)]
+struct Pending(Option<(Sample, mpsc::SyncSender<Sample>)>);
+
+impl egui::Plugin for Pending {
+    fn debug_name(&self) -> &'static str {
+        "UI metrics"
+    }
+
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        let Some((mut sample, tx)) = self.0.take() else {
+            return;
+        };
+        let platform = &output.platform_output;
+        sample.pass.retry = platform.requested_discard()
+            && platform.num_completed_passes < ctx.options(|o| o.max_passes.get());
+        if tx.try_send(sample).is_err() {
+            DROPPED.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -207,6 +232,37 @@ fn report(rx: &mpsc::Receiver<Sample>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discard_after_paint_keeps_the_worker_waiting_for_the_retry() {
+        let (tx, rx) = mpsc::sync_channel(4);
+        let ctx = egui::Context::default();
+        ctx.on_end_pass(
+            "late discard",
+            std::sync::Arc::new(|ctx| {
+                if ctx.current_pass_index() == 0 {
+                    ctx.request_discard("restore selection");
+                }
+            }),
+        );
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let pass = Pass {
+                start: Some(Instant::now()),
+                ..Pass::default()
+            };
+            pass.submit(ui.ctx(), &tx);
+        });
+        output.textures_delta.clear();
+        assert_eq!(output.platform_output.num_completed_passes, 2);
+        assert!(
+            rx.try_recv().unwrap().pass.retry,
+            "first pass was discarded by a plugin"
+        );
+        assert!(
+            !rx.try_recv().unwrap().pass.retry,
+            "last pass was displayed"
+        );
+    }
 
     #[test]
     fn a_retry_past_the_deadline_still_counts_as_one_slow_frame() {
