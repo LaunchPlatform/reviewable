@@ -221,6 +221,10 @@ impl Window {
     }
 }
 
+// A previous session may still be blocked on a full stderr pipe. Only
+// one worker may wait on it. New sessions still publish to Diagnostics.
+static TERMINAL_WRITE: Mutex<()> = Mutex::new(());
+
 fn print_window(window: &Window, shared: &Summary) {
     let summary = window.summary(Duration::from_secs(1));
     let dropped = shared.dropped.swap(0, Ordering::Relaxed);
@@ -228,7 +232,9 @@ fn print_window(window: &Window, shared: &Summary) {
     if let Ok(mut latest) = shared.latest.lock() {
         *latest = Some(line.clone());
     }
-    let _ = writeln!(std::io::stderr().lock(), "{line}");
+    if let Ok(_guard) = TERMINAL_WRITE.try_lock() {
+        let _ = writeln!(std::io::stderr().lock(), "{line}");
+    }
 }
 
 fn report(rx: &mpsc::Receiver<Sample>, shared: &Summary) {
@@ -261,6 +267,23 @@ fn report(rx: &mpsc::Receiver<Sample>, shared: &Summary) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stalled_terminal_does_not_block_the_next_recording() {
+        let guard = TERMINAL_WRITE.lock().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut window = Window::default();
+            window.frames.push([Duration::ZERO; 6]);
+            let shared = Summary::default();
+            print_window(&window, &shared);
+            tx.send(shared.latest.into_inner().unwrap()).unwrap();
+        });
+        let result = rx.recv_timeout(Duration::from_secs(2));
+        drop(guard);
+        worker.join().unwrap();
+        assert!(result.unwrap().is_some(), "missing in-app summary");
+    }
 
     #[test]
     fn discard_after_paint_keeps_the_worker_waiting_for_the_retry() {

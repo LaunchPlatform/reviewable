@@ -118,11 +118,12 @@ impl Preferences {
     pub(super) fn apply_event(&mut self, event: SettingsEvent) {
         match event {
             SettingsEvent::ToggleUiMetrics => {
-                self.diagnostic_status = self
-                    .metrics
-                    .toggle()
-                    .err()
-                    .map(|_| "Could not start UI metrics.");
+                const FAILED: &str = "Could not start UI metrics.";
+                if self.metrics.toggle().is_err() {
+                    self.diagnostic_status = Some(FAILED);
+                } else if self.diagnostic_status == Some(FAILED) {
+                    self.diagnostic_status = None;
+                }
                 return;
             }
             SettingsEvent::ToggleDiagnostics => return crate::diagnostics::toggle(),
@@ -472,6 +473,16 @@ mod tests {
         };
         let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn recording_does_not_hide_pending_log_operations() {
+        let mut prefs = Preferences::new(std::sync::Arc::default());
+        let (_tx, rx) = std::sync::mpsc::channel();
+        prefs.pending = Some((crate::diagnostics::Action::Clear, rx));
+        prefs.diagnostic_status = Some("Clearing logs…");
+        prefs.apply_event(crate::ui::settings::SettingsEvent::ToggleUiMetrics);
+        assert_eq!(prefs.diagnostic_status, Some("Clearing logs…"));
     }
 
     #[test]
