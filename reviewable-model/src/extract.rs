@@ -997,7 +997,7 @@ fn is_write_target(lang: &dyn Language, node: Node<'_>) -> bool {
     if lang.is_assignment_target(node) {
         return true;
     }
-    if is_struct_field_init(node) {
+    if is_struct_field_init(node) || lang.is_binding_write(node) {
         return true;
     }
     let mut cursor = node;
