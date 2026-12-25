@@ -61,7 +61,7 @@ Under **Settings → Pull requests**, you can check the cleanup box by default a
 
 Use **Call paths** and **References** to revisit inspections. The blue underline follows the visible tab. A green dot marks the conversation that receives inline questions. Select **+** to start another chat, or use **History** to reopen a conversation with its draft.
 
-Select text in code, a pull request, or a Markdown preview and right-click. Choose **Explain** to send the selection and its source to the current model. Choose **Add to chat** to attach a read-only quote to your draft. You can add more quotes, remove one with **×**, and type your question below them. Submit sends the question, the quoted text and the source labels. Click a linked source in the conversation to return to it. Retry uses the saved quotes even if you have moved to another page.
+Select text in code, a pull request, or a Markdown preview and right-click. Choose **Explain** to send the selection and its source to the current model. Choose **Add to chat** to attach a read-only quote to your draft. You can add more quotes, remove one with **×**, and type your question below them. Submit sends the question, the quoted text and the source labels. Click a linked source in the conversation to return to it. Retry uses the saved quotes when you move between views in the same repository. A dependency source link works only during the session that opened it.
 
 If the model includes a separate thinking block in its answer, expand **Thinking** to read it.
 

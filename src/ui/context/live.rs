@@ -565,6 +565,13 @@ impl Live {
 }
 
 impl State {
+    fn request_repo(&self) -> Option<&String> {
+        self.document
+            .as_ref()
+            .or_else(|| self.page.as_ref().filter(|p| !p.repo.is_empty()))
+            .map(|d| &d.repo)
+    }
+
     pub(super) fn retry(&mut self, ctx: &Context, id: u64) {
         let Some((chat, message)) =
             self.book
@@ -605,7 +612,7 @@ impl State {
             model: message.model,
         };
         let unavailable = self.book.models.find(input.model).is_none();
-        let wrong_repo = message.repo.as_ref() != self.document.as_ref().map(|d| &d.repo);
+        let wrong_repo = message.repo.as_ref() != self.request_repo();
         let busy = self.live.waiting.is_some() || self.live.jobs.len() >= 2;
         if busy || unavailable || wrong_repo {
             if let Some(m) = self.book.message(id) {
@@ -678,7 +685,7 @@ impl State {
         if self.live.waiting.is_some() || self.live.jobs.len() >= 2 {
             return self.fail_live(id, "Finish or cancel another request first.");
         }
-        let repo = self.document.as_ref().map(|d| d.repo.clone());
+        let repo = self.request_repo().cloned();
         let Some(message) = self.book.message(id) else {
             return;
         };

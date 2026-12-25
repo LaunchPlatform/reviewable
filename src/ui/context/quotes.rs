@@ -14,8 +14,16 @@ pub(in crate::ui) enum Action {
 pub(in crate::ui) struct Quote {
     pub(super) text: String,
     pub(super) source: String,
+    // Dependency source buffers exist only for the lifetime of the process.
+    #[serde(skip_serializing_if = "session_only")]
     target: Option<Box<Location>>,
     preview: Option<f32>,
+}
+
+fn session_only(target: &Option<Box<Location>>) -> bool {
+    target
+        .as_ref()
+        .is_some_and(|t| t.document.view.source.is_some())
 }
 
 pub(super) fn citation(location: &Location, columns: Option<crate::shell::Excerpt>) -> String {
@@ -211,7 +219,11 @@ impl State {
 
     pub(super) fn visit_quote(&mut self, quote: Quote) {
         if let Some(target) = quote.target {
-            self.restore_preview = Some((target.document.clone(), quote.preview));
+            self.restore_preview = matches!(
+                target.document.view.kind,
+                ViewKind::File | ViewKind::Diff | ViewKind::PullDiff(_)
+            )
+            .then(|| (target.document.clone(), quote.preview));
             self.jump = Some(*target);
         }
     }
@@ -345,6 +357,64 @@ pub(in crate::ui) fn samples() -> Vec<Quote> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quote_returns_to_settings_without_an_open_repository() {
+        use crate::shell::InternalPage;
+        let ctx = Context::default();
+        let mut app = crate::ui::ReviewApp::new(None);
+        app.tabs.active_mut().view = InternalPage::Settings.snapshot();
+        app.prepare_context(&ctx);
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                Id::unique("quote-selection"),
+                Some(Pending {
+                    text: "Theme".into(),
+                    action: Action::Add,
+                    origin: Origin::Page,
+                }),
+            )
+        });
+        finish(&ctx);
+        app.tabs.active_mut().view = InternalPage::Cli.snapshot();
+        app.prepare_context(&ctx);
+        with(&ctx, |s| {
+            let q = s.book.sessions.chats[0].input.quotes[0].clone();
+            assert_eq!(q.source, "User Settings");
+            s.visit_quote(q);
+        });
+        app.finish_context(&ctx);
+        assert_eq!(app.internal_page(), Some(InternalPage::Settings));
+    }
+
+    #[test]
+    fn dependency_quote_keeps_its_label_but_only_links_in_the_original_session() {
+        let ctx = Context::default();
+        let mut app = crate::ui::ReviewApp::new(None);
+        let mut view = crate::shell::InternalPage::RustSource(9).snapshot();
+        view.source = Some(std::sync::Arc::new(crate::analysis::hover::Source {
+            label: "cache/lib.rs".into(),
+            lines: vec!["fn get() {}".into()],
+            syntax: None,
+        }));
+        view.name = "get".into();
+        view.line = 1;
+        app.tabs.active_mut().view = view;
+        app.prepare_context(&ctx);
+        with(&ctx, |s| {
+            let target = Location {
+                document: s.page.clone().unwrap(),
+                lines: None,
+            };
+            let quote = Quote::new("get".into(), Some(target), None);
+            let saved: Quote =
+                serde_json::from_str(&serde_json::to_string(&quote).unwrap()).unwrap();
+            assert!(saved.source.contains("cache/lib.rs"));
+            assert!(saved.target.is_none());
+            s.visit_quote(quote);
+            assert!(s.jump.as_ref().unwrap().document.view.source.is_some());
+        });
+    }
 
     #[test]
     fn pr_overview_quote_can_reopen_the_pr_after_leaving_it() {

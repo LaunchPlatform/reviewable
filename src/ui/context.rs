@@ -589,7 +589,7 @@ impl super::ReviewApp {
                         view.kind.workspace() == Some(crate::shell::InternalPage::PullRequest(n))
                     })
                 } else {
-                    None
+                    Some(self.tabs.active().view.clone())
                 }
             })
             .map(|view| Document {
@@ -688,6 +688,8 @@ impl super::ReviewApp {
             }
             let same_repo = if let Some(pull) = &dest.pull {
                 pull.repository == self.pulls.repository()
+            } else if matches!(dest.kind, ViewKind::Internal(_)) {
+                true
             } else {
                 self.session
                     .as_ref()

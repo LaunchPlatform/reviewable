@@ -28,7 +28,7 @@ pub(super) fn copy_item(ui: &mut Ui, canvas: &Response) {
             ui.ctx().copy_text(text.to_owned());
             ui.close();
         }
-        crate::ui::context::quotes::menu(ui, text, crate::ui::context::quotes::Origin::Page);
+        crate::ui::context::quotes::menu(ui, text, diagram_origin(canvas));
     }
 }
 
@@ -164,4 +164,22 @@ pub(super) fn vertical(
         ui.painter()
             .rect_filled(highlight, 0., ui.visuals().selection.bg_fill);
     }
+}
+
+fn diagram_origin(canvas: &Response) -> crate::ui::context::quotes::Origin {
+    crate::ui::context::quotes::Origin::at(&canvas.ctx, canvas)
+}
+
+#[test]
+fn diagram_quote_belongs_to_the_panel_that_painted_it() {
+    use crate::ui::context::quotes::{Origin, page_bounds};
+    let ctx = egui::Context::default();
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        let canvas = ui.label("Diagram");
+        page_bounds(ui, canvas.rect, None);
+        assert!(matches!(diagram_origin(&canvas), Origin::Page));
+        page_bounds(ui, canvas.rect.translate(egui::vec2(-200., 0.)), None);
+        assert!(matches!(diagram_origin(&canvas), Origin::ContextPanel));
+    })
+    .drop_without_applying_deltas();
 }

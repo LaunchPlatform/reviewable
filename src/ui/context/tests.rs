@@ -2425,6 +2425,8 @@ fn quoted_sources_survive_history_and_retry_without_sending_navigation_state() {
         assert!(chat.input.quotes.is_empty());
         let id = chat.messages[0].id;
         s.cancel(id);
+        // The PR overview retains the repository but has no code document.
+        s.page = s.document.take();
         s.retry(&ctx, id);
     });
     assert_eq!(receive_question(&ctx, &listener), request);
