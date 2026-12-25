@@ -776,17 +776,31 @@ impl super::ReviewApp {
 
     pub(super) fn move_tab(&mut self, id: u64, target: u64) {
         let reorder = |tabs: &mut crate::shell::TabStrip,
-                       selections: &mut Vec<Option<CodeSelection>>| {
-            if let Some((from, to)) = tabs.move_tab(id, target) {
-                let selection = selections.remove(from);
-                selections.insert(to, selection);
-            }
+                       selections: &mut Vec<Option<CodeSelection>>,
+                       target: u64| {
+            let (from, to) = tabs.move_tab(id, target)?;
+            let selection = selections.remove(from);
+            selections.insert(to, selection);
+            Some((from, to))
         };
-        reorder(&mut self.tabs, &mut self.selections);
-        // Cancelling a pending load should undo navigation only. The saved
-        // strip may have different indices, so resolve both IDs again.
+        let Some((from, to)) = reorder(&mut self.tabs, &mut self.selections, target) else {
+            return;
+        };
+        // A newly opened destination can disappear on cancellation. Mirror
+        // the move as far as the last crossed tab in the saved strip.
         if let Some(saved) = &mut self.pending_tabs_rollback {
-            reorder(&mut saved.tabs, &mut saved.selections);
+            let tabs = self.tabs.tabs();
+            let saved_ids: std::collections::HashSet<_> =
+                saved.tabs.tabs().iter().map(|tab| tab.id).collect();
+            let exists = |tab: &&crate::shell::TabState| saved_ids.contains(&tab.id);
+            let crossed = if from < to {
+                tabs[from..to].iter().rfind(exists)
+            } else {
+                tabs[to + 1..=from].iter().find(exists)
+            };
+            if let Some(tab) = crossed {
+                let _ = reorder(&mut saved.tabs, &mut saved.selections, tab.id);
+            }
         }
     }
 
@@ -1048,7 +1062,7 @@ mod tests {
         app.tabs.open_new(InternalPage::Cli.snapshot());
         app.selections.push(None);
         let third = app.tabs.active().id;
-        app.apply(crate::ui::Cmd::MoveTab(first, second));
+        app.apply(crate::ui::Cmd::MoveTab(first, third));
         assert_eq!(app.tabs.active().id, third);
         assert_eq!(app.selections, [Some(selection), None, None]);
         app.rollback_pending_tabs();

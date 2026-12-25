@@ -434,7 +434,7 @@ enum ControlState {
 struct TabSlot {
     rect: egui::Rect,
     close: Option<egui::Rect>,
-    label_width: f32,
+    label: egui::Rangef,
 }
 
 fn tab_font(ui: &egui::Ui) -> egui::FontId {
@@ -543,13 +543,16 @@ fn place_tabs(
                     egui::vec2(CLOSE_W, CLOSE_W),
                 )
             });
-        let label_right = close.map_or(rect.right() - TAB_PAD_X, |close| close.left() - CLOSE_GAP);
-        let label_width = (label_right - (rect.left() + TAB_PAD_X)).max(0.0);
-        slots.push(TabSlot {
-            rect,
-            close,
-            label_width,
-        });
+        let padding = if show_close && close.is_none() {
+            6.
+        } else {
+            TAB_PAD_X
+        };
+        let label = egui::Rangef::new(
+            rect.left() + padding,
+            close.map_or(rect.right() - padding, |close| close.left() - CLOSE_GAP),
+        );
+        slots.push(TabSlot { rect, close, label });
         x += width + TAB_GAP;
     }
     slots
@@ -610,8 +613,8 @@ fn paint_tab_label(
     font: &egui::FontId,
     color: egui::Color32,
 ) {
-    let mut x = slot.rect.left() + TAB_PAD_X;
-    let mut width = slot.label_width;
+    let mut x = slot.label.min;
+    let mut width = slot.label.span().max(0.);
     if let Some(icon) = icon {
         let compact = width < ICON_SPACE + MIN_TEXT_WITH_ICON;
         let right = slot.close.map_or(slot.rect.right(), |r| r.left());
@@ -1017,7 +1020,7 @@ mod tests {
             let slot = super::TabSlot {
                 rect: egui::Rect::from_min_size(egui::pos2(0., 0.), egui::vec2(60., 28.)),
                 close: None,
-                label_width: 24.,
+                label: egui::Rangef::new(18., 42.),
             };
             super::paint_tab_label(
                 ui,
