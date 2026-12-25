@@ -11,6 +11,7 @@ struct Snapshot {
     projection: Arc<(Scene, Vec<usize>)>,
     rects: Vec<Rect>,
     opacity: Vec<f32>,
+    links: f32,
 }
 
 #[derive(Clone)]
@@ -59,7 +60,8 @@ fn counterpart(scene: &Scene, mut slot: usize, other: &Snapshot) -> (Rect, Optio
 pub(super) struct Frame {
     pub rects: Vec<Rect>,
     pub opacity: Vec<f32>,
-    pub progress: f32,
+    progress: f32,
+    pub link_opacity: f32,
     previous: Option<Snapshot>,
 }
 
@@ -77,6 +79,7 @@ impl Frame {
             id,
             projection: Arc::clone(projection),
             opacity: vec![1.; rects.len()],
+            links: 1.,
             rects,
         };
         let old = ui.data(|d| d.get_temp::<Motion>(key));
@@ -102,6 +105,12 @@ impl Frame {
         let mut progress = 1.;
         if let Some(source) = &state.start {
             progress = egui::emath::easing::quadratic_in_out(elapsed / duration);
+            let links = if Arc::ptr_eq(&source.projection, projection) {
+                source.links
+            } else {
+                0.
+            };
+            state.last.links = links + (1. - links) * progress;
             for (slot, r) in state.last.rects.iter_mut().enumerate() {
                 let (from, alpha) = counterpart(&projection.0, slot, source);
                 *r = interpolate(from, *r, progress);
@@ -114,6 +123,7 @@ impl Frame {
             rects: state.last.rects.clone(),
             opacity: state.last.opacity.clone(),
             progress,
+            link_opacity: state.last.links,
             previous: state.start.clone(),
         };
         ui.data_mut(|d| d.insert_temp(key, state));
@@ -131,6 +141,7 @@ impl Frame {
             projection: Arc::clone(projection),
             rects: self.rects.clone(),
             opacity: self.opacity.clone(),
+            links: self.link_opacity,
         };
         let mut gone = vec![];
         let rects = old
@@ -158,27 +169,16 @@ impl Frame {
             selected: None,
             editor: canvas.editor,
         };
+        let base = old_canvas.painter.clone();
+        old_canvas.painter.multiply_opacity(old.links);
         for (i, link) in scene.links.iter().enumerate() {
             old_canvas.link(i, old_canvas.curve(link, 0.));
         }
-        let base = old_canvas.painter.clone();
         for i in gone {
             old_canvas.painter = base.clone();
             old_canvas.painter.multiply_opacity(old.opacity[i]);
             old_canvas.panel(i, None);
             old_canvas.badges(i, old.projection.1[i], &std::collections::BTreeSet::new());
-        }
-    }
-
-    pub(super) fn link_opacity(&self, projection: &Arc<(Scene, Vec<usize>)>) -> f32 {
-        if self
-            .previous
-            .as_ref()
-            .is_some_and(|s| !Arc::ptr_eq(&s.projection, projection))
-        {
-            self.progress
-        } else {
-            1.
         }
     }
 }
@@ -227,7 +227,7 @@ mod tests {
         });
         let shown = Arc::new((scene, vec![0]));
         let frame = |tick: i32, view: i32| {
-            let mut opacity = 0.;
+            let mut opacity = (0., 0.);
             let input = RawInput {
                 time: Some(f64::from(tick) / 60.),
                 ..Default::default()
@@ -241,7 +241,10 @@ mod tests {
                     projection,
                     vec![Rect::ZERO; projection.0.panels.len()],
                 );
-                opacity = f.opacity.first().copied().unwrap_or_default();
+                opacity = (
+                    f.opacity.first().copied().unwrap_or_default(),
+                    f.link_opacity,
+                );
             })
             .drop_without_applying_deltas();
             opacity
@@ -249,8 +252,11 @@ mod tests {
         frame(0, 0);
         frame(1, 1);
         let before = frame(2, 1);
-        assert!(before > 0. && before < 1.);
-        assert!((frame(3, 2) - before).abs() < f32::EPSILON);
+        assert!(before.0 > 0. && before.0 < 1.);
+        assert!(before.1 > 0. && before.1 < 1.);
+        let after = frame(3, 2);
+        assert!((after.0 - before.0).abs() < f32::EPSILON);
+        assert!((after.1 - before.1).abs() < f32::EPSILON);
     }
 
     #[test]

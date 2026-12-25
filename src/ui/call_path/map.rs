@@ -288,9 +288,7 @@ pub(in crate::ui) fn show(
         }
     });
     let base = canvas.painter.clone();
-    canvas
-        .painter
-        .multiply_opacity(motion.link_opacity(&projection));
+    canvas.painter.multiply_opacity(motion.link_opacity);
     for (slot, points) in curves.into_iter().enumerate() {
         canvas.link(slot, points);
     }
