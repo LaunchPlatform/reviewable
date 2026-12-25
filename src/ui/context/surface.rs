@@ -123,6 +123,7 @@ enum Focus {
     AfterQuote,
 }
 
+#[derive(Clone, Copy)]
 enum Destination {
     Chat,
     Annotation,

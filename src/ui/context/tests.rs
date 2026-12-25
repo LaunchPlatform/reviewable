@@ -333,6 +333,7 @@ fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
 fn annotation_enter_sends_the_shared_multiline_draft_on_original_lines() {
     use crate::shell::{ComposerMode, Delivery, LineOrigin, ReviewDraft};
     use crate::ui::{review, viewer::DRAFT_KEY};
+    use egui::{Event, Key, Modifiers};
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
     super::with(&ctx, |s| s.document = Some(document()));
@@ -368,7 +369,6 @@ fn annotation_enter_sends_the_shared_multiline_draft_on_original_lines() {
         )
         .drop_without_applying_deltas();
     };
-    use egui::{Event, Key, Modifiers};
     paint(&mut state, vec![]);
     paint(&mut state, vec![Event::Text("Why?".into())]);
     paint(&mut state, key(Key::Tab, Modifiers::NONE));
@@ -406,7 +406,7 @@ fn annotation_follow_up_only_sends_nonempty_text_on_a_focused_enter() {
     let ctx = egui::Context::default();
     let mut draft = String::new();
     let mut frame = |events| {
-        let mut sent = None;
+        let mut submitted = None;
         ctx.run_ui(
             egui::RawInput {
                 events,
@@ -421,12 +421,12 @@ fn annotation_follow_up_only_sends_nonempty_text_on_a_focused_enter() {
                 );
                 edit.request_focus();
                 if send {
-                    sent = Some(std::mem::take(&mut draft));
+                    submitted = Some(std::mem::take(&mut draft));
                 }
             },
         )
         .drop_without_applying_deltas();
-        sent
+        submitted
     };
     let enter = |modifiers| key(Key::Enter, modifiers);
     frame(vec![]);

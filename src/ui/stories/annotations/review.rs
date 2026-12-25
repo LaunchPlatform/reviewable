@@ -512,10 +512,10 @@ mod tests {
 
     #[test]
     fn switching_initial_input_shares_the_draft() {
+        use super::super::{StoryState, tests::click_in};
         let close = |story: &mut Example| click_after_hover(story, "Ask AI", &icon("x"));
         let mut story = Example::new(Format::Combined);
         click(&mut story, "New annotation");
-        use super::super::{StoryState, tests::click_in};
         let ctx = egui::Context::default();
         let type_text = |story: &mut Example, text: &str| {
             ctx.run_ui(
