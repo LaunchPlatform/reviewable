@@ -750,6 +750,13 @@ fn expect_question(ctx: &egui::Context, listener: &std::net::TcpListener) {
 }
 
 fn receive_question(ctx: &egui::Context, listener: &std::net::TcpListener) -> String {
+    receive_messages(ctx, listener)[1]["content"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn receive_messages(ctx: &egui::Context, listener: &std::net::TcpListener) -> serde_json::Value {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     let socket = loop {
         super::with(ctx, State::poll_live);
@@ -773,7 +780,75 @@ fn receive_question(ctx: &egui::Context, listener: &std::net::TcpListener) -> St
     let json = read_chat_request(&socket);
     let messages = json["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 2);
-    messages[1]["content"].as_str().unwrap().to_owned()
+    json["messages"].clone()
+}
+
+#[test]
+fn hover_explanation_preserves_the_original_occurrence_and_definition_on_retry() {
+    use crate::ui::hover_toolbar::{ExplainTarget, ToolbarOffer};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let ctx = egui::Context::default();
+    super::with(&ctx, |s| {
+        s.document = Some(document());
+        s.live.source = Some(super::live::Source::Diff(std::sync::Arc::new(
+            crate::diff::parse_unified(
+                "@@ -1,4 +1 @@\n-fn take() {\n-    remove_first();\n-}\n-é(); take();\n+replacement();\n",
+            ),
+        )));
+        s.book.models.insert(
+            super::models::Target {
+                name: "Local".into(),
+                model: "fixture".into(),
+                root: format!("http://{}/v1", listener.local_addr().unwrap()),
+                ..Default::default()
+            },
+            None,
+        );
+        let chat = s.book.sessions.create();
+        s.book.sessions.chats[chat].input = question(s.book.models.items[0].id);
+    });
+    let hover = crate::ui::Hover {
+        since: None,
+        name: "take".into(),
+        file: "cache.rs".into(),
+        line: Some(4),
+        start: 5,
+        end: 9,
+        column: Some(6),
+        side: 1,
+        context_pane: Some(super::panel::ContextPane::Before),
+        role: crate::symbols::NameRole::Value,
+        token: egui::Rect::NOTHING,
+        bar: None,
+        offer: ToolbarOffer::default(),
+    };
+    super::explain(
+        &ctx,
+        &hover,
+        ExplainTarget {
+            kind: "function",
+            definition: Some((1, 3)),
+        },
+    );
+    let request = receive_messages(&ctx, &listener);
+    let system = request[0]["content"].as_str().unwrap();
+    assert!(system.contains("Simplified Technical English") && !system.contains("take"));
+    let prompt = request[1]["content"].as_str().unwrap();
+    assert!(
+        prompt.contains("function `take`") && prompt.contains("Selected text\n> take\n"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("remove_first()") && !prompt.contains("replacement"));
+    super::with(&ctx, |s| {
+        assert!(s.open);
+        let chat = &s.book.sessions.chats[0];
+        assert_eq!(chat.input.draft, "why?");
+        let id = chat.messages[0].id;
+        s.cancel(id);
+        s.retry(&ctx, id);
+    });
+    assert_eq!(receive_messages(&ctx, &listener), request);
 }
 
 fn ask_whole(source: Option<super::live::Source>) -> String {
@@ -1160,7 +1235,7 @@ pub(super) fn ask_selection(
                 draft: question.into(),
             },
             Some(crate::shell::Excerpt { start: 8, end: 14 }),
-            None,
+            super::Intent::Question,
         );
         s.book.sessions.chats[0].messages[0].id
     });

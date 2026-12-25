@@ -156,12 +156,26 @@ pub(in crate::ui) struct ToolCall {
     pub status: std::sync::OnceLock<&'static str>,
 }
 
+/// Save coordinates only. Retries must obtain source from the matching document.
+#[derive(Serialize, Deserialize, Clone, Copy)]
+struct HoverContext {
+    definition: Option<(u32, u32)>,
+}
+
+enum Intent {
+    Question,
+    Revise(usize),
+    Explain(HoverContext),
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     next: Option<live::Cursor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resume: Option<live::Cursor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hover: Option<HoverContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revision: Option<annotations::Revision>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -274,6 +288,7 @@ impl Book {
         self.sessions.submit(Message {
             next: None,
             resume: None,
+            hover: None,
             revision: None,
             proposals: vec![],
             annotation_notice: None,
@@ -387,7 +402,13 @@ impl State {
                 && input.model >= MODELS.len())
             .then_some(n.versions.len())
         });
-        self.send_with_excerpt(ctx, thread, input, excerpt, version);
+        self.send_with_excerpt(
+            ctx,
+            thread,
+            input,
+            excerpt,
+            version.map_or(Intent::Question, Intent::Revise),
+        );
     }
 
     fn send_with_excerpt(
@@ -396,9 +417,9 @@ impl State {
         thread: Option<u64>,
         input: Input,
         excerpt: Option<crate::shell::Excerpt>,
-        version: Option<usize>,
+        intent: Intent,
     ) {
-        self.send_at(ctx, thread, input, excerpt, version, None);
+        self.send_at(ctx, thread, input, excerpt, intent, None);
     }
     fn send_at(
         &mut self,
@@ -406,7 +427,7 @@ impl State {
         thread: Option<u64>,
         input: Input,
         excerpt: Option<crate::shell::Excerpt>,
-        version: Option<usize>,
+        intent: Intent,
         resume: Option<live::Cursor>,
     ) {
         let model = input.model;
@@ -415,7 +436,13 @@ impl State {
         if let Some(message) = self.book.message(id) {
             message.resume = resume;
             message.excerpt = excerpt;
-            message.revision = version.map(annotations::Revision::new);
+            match intent {
+                Intent::Question => {}
+                Intent::Revise(version) => {
+                    message.revision = Some(annotations::Revision::new(version))
+                }
+                Intent::Explain(hover) => message.hover = Some(hover),
+            }
         }
         self.open = true;
         self.dirty = true;
@@ -433,6 +460,11 @@ impl State {
             ))
         });
         let job = Worker::start("simulated-answer", ctx.clone(), move |cancel| {
+            if matches!(intent, Intent::Explain(_)) {
+                let text = "**Offline demo** · No code was sent. Select a configured model in the chat picker, then choose **Explain with AI** again. Add a model under **Project → AI models**.".to_owned();
+                let body = render(&text, cancel);
+                return Some((text, body));
+            }
             let request = if let Some((source, range, cols)) = selection {
                 format!("{q}\n\n{}", source.excerpt(&range, cols, cancel).ok()?)
             } else {
@@ -691,6 +723,44 @@ pub(super) fn source_path(ctx: &Context, path: Option<&str>, center: &super::Cen
             }
         });
     }
+}
+
+pub(super) fn explain(
+    ctx: &Context,
+    hover: &super::Hover,
+    target: super::hover_toolbar::ExplainTarget,
+) {
+    let Some(line) = hover.line else { return };
+    with(ctx, |s| {
+        let Some(document) = s.document.clone().filter(|d| d.view.path == hover.file) else {
+            return;
+        };
+        let lines = Some(Range {
+            base: hover.context_pane == Some(panel::ContextPane::Before),
+            start: line,
+            end: line,
+        });
+        let key = s.book.note(Location { document, lines });
+        s.entry = Some((key, motion::Entry::Submitted));
+        if let Some(note) = s.book.notes.last_mut() {
+            note.editing = false;
+        }
+        s.send_with_excerpt(
+            ctx,
+            Some(key),
+            Input {
+                model: s.book.model(),
+                draft: format!("Explain the {} `{}` here.", target.kind, hover.name),
+            },
+            Some(crate::shell::Excerpt {
+                start: hover.start,
+                end: hover.end,
+            }),
+            Intent::Explain(HoverContext {
+                definition: target.definition,
+            }),
+        );
+    });
 }
 
 pub(super) fn deleted(ctx: &Context, start: u32, end: u32) {

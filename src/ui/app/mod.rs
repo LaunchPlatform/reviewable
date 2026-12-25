@@ -624,7 +624,10 @@ pub(super) fn hover_hit(hit: &super::IdentHit, offer: ToolbarOffer) -> super::te
         end: hit.end,
         side: hit.side,
         token: hit.token,
-        offer,
+        offer: ToolbarOffer {
+            explain: hit.explain,
+            ..offer
+        },
         column: hit.column,
         role: hit.role,
         context_pane: hit.context_pane,
@@ -644,6 +647,7 @@ pub(super) fn toolbar_offers(
         return ToolbarOffer::default();
     }
     ToolbarOffer {
+        explain: None,
         calls: index.shows_toolbar(&hit.name, file, hit.line, hit.column, hit.role),
         references: index.offers_references(&hit.name, file, hit.line, hit.column, hit.role),
         definition: hit.definition == crate::shell::LocalDefinition::Present,
@@ -2093,6 +2097,7 @@ mod occurrence_hover_tests {
         assert_eq!(hit.name, "name");
         assert_eq!(hit.line, Some(param_line));
         let hover_hit = app.hover_hit_for(&hit);
+        assert_eq!(hover_hit.offer.explain.unwrap().kind, "variable");
         assert!(
             !hover_hit.offer.calls,
             "a parameter does not open the call-path toolbar"

@@ -50,6 +50,7 @@ use crate::ui::RowGeom;
 use crate::ui::SymbolPin;
 use crate::ui::TextLoc;
 use crate::ui::context::panel::ContextPane;
+use crate::ui::hover_toolbar::ExplainTarget;
 use crate::ui::kit;
 use std::sync::Arc;
 
@@ -578,15 +579,18 @@ fn inspect_span_ident(
     let role = span.nav_line.map_or(NameRole::Value, |line_no| {
         index.map_or(NameRole::Value, |index| index.role_at(file, line_no, byte))
     });
-    let linkable = span.nav_line.is_some_and(|line_no| {
-        index.is_some_and(|index| {
-            !in_string_or_comment(span.text, span.tokens, start, end)
-                && index
-                    .resolve_at_byte(&name, file, line_no, byte)
-                    .is_some_and(|resolved| resolved.unique)
+    let code = !in_string_or_comment(span.text, span.tokens, start, end);
+    let resolved = span.nav_line.filter(|_| code).and_then(|line| {
+        index?
+            .resolve_at_byte(&name, file, line, byte)
+            .filter(|r| r.unique)
+    });
+    let explain = span.nav_line.filter(|_| code).map(|_| {
+        resolved.as_ref().map_or(ExplainTarget::SYMBOL, |r| {
+            ExplainTarget::resolved(r.best, file)
         })
     });
-    let definition = if linkable {
+    let definition = if resolved.is_some() {
         crate::shell::LocalDefinition::Present
     } else {
         crate::shell::LocalDefinition::Missing
@@ -612,6 +616,7 @@ fn inspect_span_ident(
         JumpModifier::None
     };
     Some(IdentHit {
+        explain,
         name,
         file: ctx.file.to_owned(),
         line: span.nav_line,

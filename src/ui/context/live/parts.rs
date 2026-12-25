@@ -294,6 +294,7 @@ mod tests {
 
     fn request(source: &str) -> PreparedRequest {
         PreparedRequest {
+            hover: None,
             resume: None,
             parts: Parts::default(),
             patch: None,

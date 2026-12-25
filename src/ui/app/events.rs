@@ -105,6 +105,9 @@ pub(in crate::ui) fn hover_toolbar(
                 cmds.push(Cmd::TypeDefinition(target.clone()));
             }
         }
+        Some(HoverToolbarEvent::Explain(target)) => {
+            crate::ui::context::explain(ui.ctx(), hover, target);
+        }
         Some(HoverToolbarEvent::CallPath) => cmds.push(Cmd::CallPath {
             name: hover.name.clone(),
             file: hover.file.clone(),

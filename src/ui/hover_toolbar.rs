@@ -1,5 +1,35 @@
 //! The floating toolbar over a hovered name.
 
+/// Only include a definition that belongs to the displayed file and side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) struct ExplainTarget {
+    pub kind: &'static str,
+    pub definition: Option<(u32, u32)>,
+}
+
+impl ExplainTarget {
+    pub(super) const SYMBOL: Self = Self {
+        kind: "symbol",
+        definition: None,
+    };
+
+    pub(super) fn resolved(symbol: &crate::symbols::Symbol, file: &str) -> Self {
+        let kind = match symbol.kind.as_str() {
+            "function" => "function",
+            "binding" => "variable",
+            "module" => "module",
+            "field" => "field",
+            "const" => "constant",
+            "struct" | "enum" | "type" | "class" | "interface" | "trait" => "type",
+            _ => "symbol",
+        };
+        Self {
+            kind,
+            definition: (symbol.path == file).then_some((symbol.start_line, symbol.end_line)),
+        }
+    }
+}
+
 /// Each action depends on the hovered occurrence. For example, a module
 /// keyword can have a definition without a reference list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -7,11 +37,12 @@ pub(in crate::ui) struct ToolbarOffer {
     pub calls: bool,
     pub references: bool,
     pub definition: bool,
+    pub explain: Option<ExplainTarget>,
 }
 
 impl ToolbarOffer {
     pub(super) fn is_empty(self) -> bool {
-        !self.calls && !self.references && !self.definition
+        !self.calls && !self.references && !self.definition && self.explain.is_none()
     }
 }
 
@@ -29,6 +60,7 @@ pub(in crate::ui) struct HoverToolbarProps {
 pub(in crate::ui) enum HoverToolbarEvent {
     Retry,
     TypeDefinition(usize),
+    Explain(ExplainTarget),
     CallPath,
     References,
     Definition,
@@ -362,6 +394,11 @@ fn action_row(
             "arrow-square-out",
             "Definition",
         ),
+        (
+            offer.explain.map(HoverToolbarEvent::Explain),
+            "sparkle",
+            "Explain with AI",
+        ),
         if ty == Some(HoverToolbarEvent::Retry) {
             (ty, "arrow-clockwise", "Retry")
         } else {
@@ -380,14 +417,14 @@ fn action_row(
             + 2. * spacing.button_padding.x
             + spacing.item_spacing.x
     };
-    let base_width = actions[..3]
+    let base_width = actions[..actions.len() - 1]
         .iter()
         .filter(|(event, _, _)| event.is_some())
         .map(|(_, _, label)| button_width(label))
         .sum::<f32>();
     // Keep existing labels when only the late action needs an icon.
     let compact = base_width > width;
-    let compact_type = base_width + button_width(actions[3].2) > width;
+    let compact_type = base_width + button_width(actions[actions.len() - 1].2) > width;
     ui.horizontal(|ui| {
         let mut clicked = None;
         for (event, icon, label) in actions {
@@ -431,6 +468,8 @@ fn action_row(
             }
             if matches!(action, TypeDefinition(_)) {
                 response.on_hover_text("Type definition · Ctrl/Cmd + Shift + click");
+            } else if let HoverToolbarEvent::Explain(target) = action {
+                response.on_hover_text(format!("Explain this {} with AI. Send the name, nearby lines and available same-file definition to the selected model.", target.kind));
             } else if compact {
                 response.on_hover_text(label);
             }
@@ -739,6 +778,7 @@ mod tests {
                 calls: true,
                 references: true,
                 definition: true,
+                explain: Some(super::ExplainTarget::SYMBOL),
             },
         };
         let info = crate::analysis::hover::Info {
@@ -809,6 +849,7 @@ mod tests {
                 references: true,
                 definition: true,
                 calls: true,
+                explain: Some(super::ExplainTarget::SYMBOL),
             },
         };
         for (top, expected) in [
@@ -866,6 +907,7 @@ mod tests {
             for (label, icon) in [
                 ("References", "list-magnifying-glass"),
                 ("Definition", "arrow-square-out"),
+                ("Explain with AI", "sparkle"),
                 ("Call path to here", "path"),
                 ("Type definition", "brackets-angle"),
             ] {
@@ -891,6 +933,7 @@ mod tests {
                 references: true,
                 definition: true,
                 calls: true,
+                explain: Some(super::ExplainTarget::SYMBOL),
             },
         };
         for _ in 0..4 {
@@ -1001,6 +1044,7 @@ mod tests {
                 calls: true,
                 references: true,
                 definition: true,
+                explain: Some(super::ExplainTarget::SYMBOL),
             },
         };
         let _ = frame(&ctx, 0.0, Vec::new(), &props);
@@ -1025,6 +1069,13 @@ mod tests {
     #[test]
     fn references_and_definition_can_each_be_the_only_button() {
         use super::ToolbarOffer;
+        assert_single_action(
+            ToolbarOffer {
+                explain: Some(super::ExplainTarget::SYMBOL),
+                ..Default::default()
+            },
+            HoverToolbarEvent::Explain(super::ExplainTarget::SYMBOL),
+        );
         assert_single_action(
             ToolbarOffer {
                 references: true,

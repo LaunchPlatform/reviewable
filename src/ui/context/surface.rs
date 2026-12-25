@@ -595,7 +595,7 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
                     model: selected,
                 },
                 draft.excerpt.take(),
-                None,
+                super::Intent::Question,
             );
             true
         } else {

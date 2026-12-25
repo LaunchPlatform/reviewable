@@ -1289,6 +1289,7 @@ struct Hover {
 }
 
 struct IdentHit {
+    explain: Option<hover_toolbar::ExplainTarget>,
     name: String,
     file: String,
     line: Option<u32>,
