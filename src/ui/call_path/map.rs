@@ -11,6 +11,7 @@ use std::{collections::BTreeSet, sync::Arc};
 
 #[derive(Clone, Copy, Default)]
 struct State {
+    revision: u64,
     camera: Option<Camera>,
     destination: Option<Camera>,
     selected: Option<usize>,
@@ -70,6 +71,26 @@ struct Branches {
     revision: u64,
 }
 
+// egui keeps temporary data for the lifetime of the context. Reuse the
+// widget's slots and drop projections when their source view changes.
+fn reset_replaced_view(ui: &Ui, key: egui::Id, view: u64) {
+    ui.data_mut(|d| {
+        if d.get_temp::<u64>(key) == Some(view) {
+            return;
+        }
+        d.insert_temp(key, view);
+        d.remove::<usize>(key);
+        d.remove::<Layout>(key.with("layout"));
+        d.remove::<super::motion::Motion>(key.with("motion"));
+        for layer in 0..=super::scene::MAX_DEPTH {
+            d.remove::<Branches>(key.with(("branches", layer)));
+            for layout in [Layout::Layered, Layout::Radial] {
+                d.remove::<State>(key.with((layer, layout)));
+            }
+        }
+    });
+}
+
 fn controls(ui: &mut Ui, key: egui::Id, max: usize) -> (usize, Layout, f32, bool) {
     let mode_key = key.with("layout");
     let mut layout = ui
@@ -119,11 +140,8 @@ pub(in crate::ui) fn show(
     visibility: TestVisibility,
 ) -> CallPathReport {
     let view = props.view;
-    let key = ui.make_persistent_id((
-        "file-map",
-        view.id,
-        visibility == TestVisibility::IncludeTests,
-    ));
+    let key = ui.make_persistent_id(("file-map", visibility == TestVisibility::IncludeTests));
+    reset_replaced_view(ui, key, view.id);
     let full = match visibility {
         TestVisibility::ProductionOnly => &view.production_maps,
         TestVisibility::IncludeTests => &view.maps,
@@ -147,11 +165,17 @@ pub(in crate::ui) fn show(
     let mut branches = ui
         .data(|d| d.get_temp::<Branches>(branch_id))
         .unwrap_or_default();
-    let id = key.with((layers, layout, branches.revision));
-    let mut state = ui.data(|d| d.get_temp::<State>(id)).unwrap_or_default();
+    let slot_id = key.with((layers, layout));
+    let revision = branches.revision;
+    let id = slot_id.with(revision);
+    let mut state = ui
+        .data(|d| d.get_temp::<State>(slot_id))
+        .filter(|state| state.revision == revision)
+        .unwrap_or_default();
     if reset {
         state = State::default();
     }
+    state.revision = revision;
     let projection = Arc::clone(
         branches
             .cached
@@ -324,7 +348,7 @@ pub(in crate::ui) fn show(
     }
     footer(ui, scene, &planes, &mut state, &mut report);
     ui.data_mut(|d| {
-        d.insert_temp(id, state);
+        d.insert_temp(slot_id, state);
         d.insert_temp(branch_id, branches);
     });
     report
@@ -474,4 +498,30 @@ fn footer(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replacing_targets_releases_previous_file_maps() {
+        let ctx = egui::Context::default();
+        for name in ["first", "second", "third"] {
+            let view = crate::ui::fixtures::call_path_view(name, &[&["caller"]]);
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                show(
+                    ui,
+                    &CallPathProps {
+                        view: &view,
+                        editor_symbol: None,
+                    },
+                    TestVisibility::ProductionOnly,
+                );
+            })
+            .drop_without_applying_deltas();
+        }
+        assert_eq!(ctx.data(egui::util::IdTypeMap::count::<Branches>), 1);
+        assert_eq!(ctx.data(egui::util::IdTypeMap::count::<State>), 1);
+    }
 }

@@ -8,6 +8,7 @@ pub(super) const WIDTH: f32 = 610.;
 pub(super) const HEADER: f32 = 48.;
 pub(super) const LINE: f32 = 20.;
 const GAP: f32 = 260.;
+const MAX_ZOOM: f32 = 3.5;
 const CARD: f32 = 400.;
 
 #[derive(Clone, Copy, Debug)]
@@ -273,7 +274,7 @@ impl Camera {
     }
 
     pub(super) fn zoom_at(&mut self, offset: Vec2, factor: f32, planes: &[Plane]) {
-        let next = (self.zoom * factor).clamp(0.01, 3.5);
+        let next = (self.zoom * factor).clamp(0.01, MAX_ZOOM);
         // Depth cancels out of the difference of inverse scales.
         let old = self.inverse_scale();
         // Preserve the same source row as the compact file unfolds.
@@ -298,15 +299,17 @@ impl Camera {
     }
 
     pub(super) fn focus(plane: Plane, line: f32, width: f32) -> Self {
-        let zoom = (width / (WIDTH + 160.)).clamp(0.95, 1.4);
+        let desired = (width / (WIDTH + 160.)).clamp(0.95, 1.4);
+        let zoom = (desired.recip() - plane.depth)
+            .max(MAX_ZOOM.recip())
+            .recip()
+            .min(MAX_ZOOM);
+        let scale = (zoom.recip() + plane.depth).recip();
         let mut center = plane.bounds.center();
         center.y = plane.bounds.top() + line;
         // Start narrow viewports at the line numbers.
-        center.x -= (WIDTH - width / zoom).max(0.) * 0.5;
-        Self {
-            center,
-            zoom: (zoom.recip() - plane.depth).recip(),
-        }
+        center.x -= (WIDTH - width / scale).max(0.) * 0.5;
+        Self { center, zoom }
     }
 }
 
@@ -455,6 +458,20 @@ mod tests {
         for (a, b) in radial(&scene, size).iter().zip(both) {
             assert_eq!(a.compact, b.compact);
         }
+    }
+
+    #[test]
+    fn first_drag_after_focusing_a_sixth_hop_keeps_text_size() {
+        let bounds = Rect::from_center_size(Pos2::ZERO, vec2(WIDTH, 900.));
+        let plane = Plane {
+            bounds,
+            compact: bounds,
+            depth: 0.69,
+        };
+        let mut camera = Camera::focus(plane, 450., 1120.);
+        let before = camera.project(plane, Pos2::ZERO);
+        camera.zoom_at(Vec2::ZERO, 1., &[plane]);
+        assert_eq!(camera.project(plane, Pos2::ZERO), before);
     }
 
     #[test]

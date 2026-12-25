@@ -10,10 +10,11 @@ struct Snapshot {
     id: Id,
     projection: Arc<(Scene, Vec<usize>)>,
     rects: Vec<Rect>,
+    opacity: Vec<f32>,
 }
 
 #[derive(Clone)]
-struct Motion {
+pub(super) struct Motion {
     last: Snapshot,
     start: Option<Snapshot>,
     time: f64,
@@ -26,7 +27,7 @@ fn interpolate(a: Rect, b: Rect, t: f32) -> Rect {
 
 /// Walk towards the target until reaching a file that exists at both
 /// ends. A strict decrease in depth also handles recursive calls.
-fn counterpart(scene: &Scene, mut slot: usize, other: &Snapshot) -> (Rect, bool) {
+fn counterpart(scene: &Scene, mut slot: usize, other: &Snapshot) -> (Rect, Option<f32>) {
     let file = &scene.panels[slot];
     loop {
         let panel = &scene.panels[slot];
@@ -39,9 +40,9 @@ fn counterpart(scene: &Scene, mut slot: usize, other: &Snapshot) -> (Rect, bool)
         {
             let r = other.rects[i];
             if file.path == panel.path {
-                return (r, true);
+                return (r, Some(other.opacity[i]));
             }
-            return (Rect::from_center_size(r.center(), r.size() * 0.45), false);
+            return (Rect::from_center_size(r.center(), r.size() * 0.45), None);
         }
         let Some(link) = scene
             .links
@@ -49,7 +50,7 @@ fn counterpart(scene: &Scene, mut slot: usize, other: &Snapshot) -> (Rect, bool)
             .find(|l| l.from.panel == slot && scene.panels[l.to.panel].depth < panel.depth)
         else {
             let r = other.rects.first().copied().unwrap_or(Rect::ZERO);
-            return (Rect::from_center_size(r.center(), r.size() * 0.45), false);
+            return (Rect::from_center_size(r.center(), r.size() * 0.45), None);
         };
         slot = link.to.panel;
     }
@@ -75,6 +76,7 @@ impl Frame {
         let last = Snapshot {
             id,
             projection: Arc::clone(projection),
+            opacity: vec![1.; rects.len()],
             rects,
         };
         let old = ui.data(|d| d.get_temp::<Motion>(key));
@@ -96,22 +98,21 @@ impl Frame {
         if elapsed >= duration || ui.style().animation_time <= 0. {
             state.start = None;
         }
-        let mut opacity = vec![1.; state.last.rects.len()];
+
         let mut progress = 1.;
         if let Some(source) = &state.start {
             progress = egui::emath::easing::quadratic_in_out(elapsed / duration);
             for (slot, r) in state.last.rects.iter_mut().enumerate() {
-                let (from, shared) = counterpart(&projection.0, slot, source);
+                let (from, alpha) = counterpart(&projection.0, slot, source);
                 *r = interpolate(from, *r, progress);
-                if !shared {
-                    opacity[slot] = progress;
-                }
+                let initial = alpha.unwrap_or_default();
+                state.last.opacity[slot] = initial + (1. - initial) * progress;
             }
             ui.ctx().request_repaint();
         }
         let frame = Self {
             rects: state.last.rects.clone(),
-            opacity,
+            opacity: state.last.opacity.clone(),
             progress,
             previous: state.start.clone(),
         };
@@ -129,6 +130,7 @@ impl Frame {
             id: old.id,
             projection: Arc::clone(projection),
             rects: self.rects.clone(),
+            opacity: self.opacity.clone(),
         };
         let mut gone = vec![];
         let rects = old
@@ -137,7 +139,7 @@ impl Frame {
             .enumerate()
             .map(|(i, &r)| {
                 let (to, shared) = counterpart(scene, i, &current);
-                if shared {
+                if shared.is_some() {
                     to
                 } else {
                     gone.push(i);
@@ -147,7 +149,7 @@ impl Frame {
             .collect::<Vec<_>>();
         let mut painter = canvas.painter.clone();
         painter.multiply_opacity(1. - self.progress);
-        let old_canvas = Canvas {
+        let mut old_canvas = Canvas {
             ui: canvas.ui,
             painter,
             scene,
@@ -159,7 +161,10 @@ impl Frame {
         for (i, link) in scene.links.iter().enumerate() {
             old_canvas.link(i, old_canvas.curve(link, 0.));
         }
+        let base = old_canvas.painter.clone();
         for i in gone {
+            old_canvas.painter = base.clone();
+            old_canvas.painter.multiply_opacity(old.opacity[i]);
             old_canvas.panel(i, None);
             old_canvas.badges(i, old.projection.1[i], &std::collections::BTreeSet::new());
         }
@@ -207,6 +212,45 @@ mod tests {
             |p| dots.push(p),
         );
         assert_eq!(dots, [pos2(5., 0.), pos2(10., 49.), pos2(10., 103.)]);
+    }
+
+    #[test]
+    fn switching_layout_preserves_entering_opacity() {
+        let ctx = Context::default();
+        let empty = Arc::new((Scene::default(), vec![]));
+        let mut scene = Scene::default();
+        scene.panels.push(Panel {
+            path: "caller.rs".into(),
+            depth: 1,
+            nodes: vec![],
+            rows: vec![],
+        });
+        let shown = Arc::new((scene, vec![0]));
+        let frame = |tick: i32, view: i32| {
+            let mut opacity = 0.;
+            let input = RawInput {
+                time: Some(f64::from(tick) / 60.),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                let projection = if view == 0 { &empty } else { &shown };
+                let f = Frame::new(
+                    ui,
+                    Id::unique("map"),
+                    Id::unique(view),
+                    projection,
+                    vec![Rect::ZERO; projection.0.panels.len()],
+                );
+                opacity = f.opacity.first().copied().unwrap_or_default();
+            })
+            .drop_without_applying_deltas();
+            opacity
+        };
+        frame(0, 0);
+        frame(1, 1);
+        let before = frame(2, 1);
+        assert!(before > 0. && before < 1.);
+        assert!((frame(3, 2) - before).abs() < f32::EPSILON);
     }
 
     #[test]
