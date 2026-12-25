@@ -101,7 +101,6 @@ pub(crate) struct ReviewDraft {
     pub(crate) start_line: u32,
     pub(crate) end_line: u32,
     pub(crate) body: String,
-    pub(crate) question: String,
     pub(crate) mode: ComposerMode,
     pub(crate) source: DraftSource,
     pub(crate) address: String,
@@ -130,7 +129,6 @@ impl ReviewDraft {
             start_line,
             end_line,
             body: String::new(),
-            question: String::new(),
             mode: ComposerMode::Review,
             source: DraftSource::Pointer,
             address: crate::symbols::line_note_address(None, path, start_line, end_line),
@@ -155,7 +153,7 @@ impl ReviewDraft {
     }
 
     pub(crate) fn has_text(&self) -> bool {
-        !self.body.is_empty() || !self.question.is_empty()
+        !self.body.is_empty()
     }
 
     pub(crate) fn pending(&mut self) -> ReviewComment {

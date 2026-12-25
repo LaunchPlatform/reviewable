@@ -333,10 +333,24 @@ pub(in crate::ui) enum InputMode<'a> {
     #[cfg(feature = "storybook")]
     New(&'a str),
     Agent(&'a str),
+    Annotation(&'a str),
     Edit {
         id: egui::Id,
         original: &'a str,
     },
+}
+
+pub(in crate::ui) fn annotation_question(
+    ui: &mut Ui,
+    draft: &mut String,
+    hint: &str,
+    actions: impl FnOnce(&mut Ui, Readiness) -> bool,
+) -> (egui::Response, bool) {
+    let (edit, clicked) = composer(ui, draft, InputMode::Annotation(hint), actions);
+    let shortcut = edit.has_focus()
+        && ui.is_enabled()
+        && super::take_submission(ui, crate::shell::ComposerMode::Ask).is_some();
+    (edit, clicked || (shortcut && !draft.trim().is_empty()))
 }
 
 // Keep the model and actions inside the same border as the editable text.
@@ -357,7 +371,15 @@ pub(in crate::ui) fn composer<R>(
                 .desired_width(f32::INFINITY)
                 .desired_rows(2);
             let edit = match mode {
-                InputMode::Agent(hint) => {
+                InputMode::Agent(hint) | InputMode::Annotation(hint) => {
+                    let input = if matches!(mode, InputMode::Annotation(_)) {
+                        input.return_key(egui::KeyboardShortcut::new(
+                            egui::Modifiers::SHIFT,
+                            egui::Key::Enter,
+                        ))
+                    } else {
+                        input
+                    };
                     egui::ScrollArea::vertical()
                         .id_salt("agent-input")
                         .max_height(120.)

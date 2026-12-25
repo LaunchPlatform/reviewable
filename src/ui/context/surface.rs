@@ -123,14 +123,31 @@ enum Focus {
     AfterQuote,
 }
 
-fn input(ui: &mut Ui, value: &mut Input, hint: &str, focus: Option<Focus>) -> (bool, bool, bool) {
+#[derive(Clone, Copy)]
+enum Destination {
+    Chat,
+    Annotation,
+}
+
+fn input(
+    ui: &mut Ui,
+    value: &mut Input,
+    destination: Destination,
+    focus: Option<Focus>,
+) -> (bool, bool, bool) {
     let old = value.model;
-    let (edit, clicked) = thread::composer(
-        ui,
-        &mut value.draft,
-        thread::InputMode::Agent(hint),
-        |ui, ready| actions(ui, &mut value.model, ready),
-    );
+    let controls = |ui: &mut Ui, ready| actions(ui, &mut value.model, ready);
+    let (edit, clicked) = match destination {
+        Destination::Chat => thread::composer(
+            ui,
+            &mut value.draft,
+            thread::InputMode::Agent("Ask a follow-up…"),
+            controls,
+        ),
+        Destination::Annotation => {
+            thread::annotation_question(ui, &mut value.draft, "Ask about this code…", controls)
+        }
+    };
     if focus.is_some() {
         edit.request_focus();
         if matches!(focus, Some(Focus::AfterQuote))
@@ -145,7 +162,8 @@ fn input(ui: &mut Ui, value: &mut Input, hint: &str, focus: Option<Focus>) -> (b
     }
     let focused = ui.is_enabled() && ui.memory(|m| m.had_focus_last_frame(edit.id));
     let escape = focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-    let shortcut = focused
+    let shortcut = matches!(destination, Destination::Chat)
+        && focused
         && !value.draft.trim().is_empty()
         && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
     let submit = clicked || shortcut;
@@ -342,7 +360,7 @@ impl State {
                 ui.spacing_mut().item_spacing.y = 16.;
                 let value = &mut self.book.sessions.chats[i].input;
                 let focus = (self.focus_chat.take() == Some(i)).then_some(Focus::AfterQuote);
-                let (send, _, changed) = input(ui, value, "Ask a follow-up…", focus);
+                let (send, _, changed) = input(ui, value, Destination::Chat, focus);
                 self.dirty |= changed;
                 if send {
                     submit = Some(std::mem::take(value));
@@ -533,7 +551,7 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
         let mut selected = ui
             .data(|d| d.get_temp(id))
             .unwrap_or_else(|| s.book.model());
-        let ready = !draft.question.trim().is_empty() && s.document.is_some();
+        let ready = !draft.body.trim().is_empty() && s.document.is_some();
         let send = actions(
             ui,
             &mut selected,
@@ -563,7 +581,7 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
                 ui.ctx(),
                 Some(key),
                 Input {
-                    draft: std::mem::take(&mut draft.question),
+                    draft: std::mem::take(&mut draft.body),
                     model: selected,
                 },
                 draft.excerpt.take(),
@@ -644,7 +662,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                     let (send, escape, changed) = input(
                         ui,
                         &mut n.input,
-                        "Ask about this code…",
+                        Destination::Annotation,
                         focus.then_some(Focus::Resume),
                     );
                     s.dirty |= changed;

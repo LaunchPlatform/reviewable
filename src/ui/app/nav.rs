@@ -2456,13 +2456,19 @@ mod tests {
             app.apply_nav_key(key, 1.1);
         }
         assert_eq!(app.nav.visual_line_range(), Some((2, 3)));
-        app.draft.as_mut().unwrap().question = "Why?".into();
-        run_sized_frame(&ctx, &mut app, 800., vec![], 1.2);
+        run_sized_frame(&ctx, &mut app, 800., vec![], 1.15);
         run_sized_frame(
             &ctx,
             &mut app,
             800.,
-            vec![key_event(egui::Key::Enter, egui::Modifiers::COMMAND)],
+            vec![egui::Event::Text("Why?".into())],
+            1.2,
+        );
+        run_sized_frame(
+            &ctx,
+            &mut app,
+            800.,
+            vec![key_event(egui::Key::Enter, egui::Modifiers::NONE)],
             1.3,
         );
         run_sized_frame(&ctx, &mut app, 800., vec![], 1.4);

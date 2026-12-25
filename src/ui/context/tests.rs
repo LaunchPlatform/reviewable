@@ -316,10 +316,24 @@ fn permanent_tab_icons_remain_visible_in_a_narrow_context_panel() {
     }
 }
 
+fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+    [true, false]
+        .into_iter()
+        .map(|pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        })
+        .collect()
+}
+
 #[test]
-fn asking_on_original_lines_replaces_the_editor_without_losing_review_text() {
+fn annotation_enter_sends_the_shared_multiline_draft_on_original_lines() {
     use crate::shell::{ComposerMode, Delivery, LineOrigin, ReviewDraft};
     use crate::ui::{review, viewer::DRAFT_KEY};
+    use egui::{Event, Key, Modifiers};
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
     super::with(&ctx, |s| s.document = Some(document()));
@@ -328,16 +342,12 @@ fn asking_on_original_lines_replaces_the_editor_without_losing_review_text() {
         draft.delivery = Delivery::Ready;
         draft
     };
-    let mut draft = selection();
-    draft.mode = ComposerMode::Ask;
-    draft.question = "why?".into();
-    draft.body = "separate review".into();
     let mut state = review::ReviewUi {
         threads: &mut review::Threads::default(),
         mapped: None,
         avatar: &|_| None,
         comments: &[],
-        draft: &mut Some(draft),
+        draft: &mut Some(selection()),
         edit_id: &mut None,
         draft_scroll: &mut false,
         draft_focus: &mut true,
@@ -360,23 +370,25 @@ fn asking_on_original_lines_replaces_the_editor_without_losing_review_text() {
         .drop_without_applying_deltas();
     };
     paint(&mut state, vec![]);
-    paint(
-        &mut state,
-        vec![egui::Event::Key {
-            key: egui::Key::Enter,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::COMMAND,
-        }],
-    );
+    paint(&mut state, vec![Event::Text("Why?".into())]);
+    paint(&mut state, key(Key::Tab, Modifiers::NONE));
+    assert_eq!(state.draft.as_ref().unwrap().mode, ComposerMode::Ask);
+    paint(&mut state, key(Key::Enter, Modifiers::SHIFT));
+    paint(&mut state, vec![Event::Text("What changed?".into())]);
+    paint(&mut state, key(Key::Tab, Modifiers::SHIFT));
+    let review = state.draft.as_ref().unwrap();
+    assert_eq!(review.mode, ComposerMode::Review);
+    assert_eq!(review.body, "Why?\nWhat changed?");
+    paint(&mut state, key(Key::Tab, Modifiers::NONE));
+    paint(&mut state, key(Key::Enter, Modifiers::NONE));
     super::with(&ctx, |s| {
         let cards = s.attachments("cache.rs");
         assert_eq!(cards.len(), 1);
         assert_eq!((cards[0].side, cards[0].end_line), (0, 175));
+        assert_eq!(s.book.sessions.chats[0].messages.len(), 1);
         let message = &s.book.sessions.chats[0].messages[0];
         assert_eq!(message.status, Status::Pending);
-        assert_eq!(message.question, "why?");
+        assert_eq!(message.question, "Why?\nWhat changed?");
     });
     assert!(
         state.draft.is_none(),
@@ -385,8 +397,49 @@ fn asking_on_original_lines_replaces_the_editor_without_losing_review_text() {
     *state.draft = Some(selection());
     paint(&mut state, vec![]);
     let resumed = state.draft.as_ref().unwrap();
-    assert_eq!(resumed.body, "separate review");
-    assert_eq!(resumed.question, "");
+    assert!(!resumed.has_text());
+}
+
+#[test]
+fn annotation_follow_up_only_sends_nonempty_text_on_a_focused_enter() {
+    use egui::{Event, Key, Modifiers};
+    let ctx = egui::Context::default();
+    let mut draft = String::new();
+    let mut frame = |events| {
+        let mut submitted = None;
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let (edit, send) = crate::ui::review::thread::annotation_question(
+                    ui,
+                    &mut draft,
+                    "Ask",
+                    |_, _| false,
+                );
+                edit.request_focus();
+                if send {
+                    submitted = Some(std::mem::take(&mut draft));
+                }
+            },
+        )
+        .drop_without_applying_deltas();
+        submitted
+    };
+    let enter = |modifiers| key(Key::Enter, modifiers);
+    frame(vec![]);
+    assert_eq!(frame(enter(Modifiers::NONE)), None);
+    frame(vec![Event::Text("Why?".into())]);
+    assert_eq!(frame(enter(Modifiers::SHIFT)), None);
+    frame(vec![Event::Text("Where?".into())]);
+    assert_eq!(
+        frame(enter(Modifiers::NONE)).as_deref(),
+        Some("Why?\nWhere?")
+    );
+    frame(vec![Event::Text("Again?".into())]);
+    assert_eq!(frame(enter(Modifiers::COMMAND)).as_deref(), Some("Again?"));
 }
 
 #[test]
