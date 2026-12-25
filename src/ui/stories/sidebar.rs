@@ -56,6 +56,25 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             folder: "Integrations/Workspace",
+            tags: &["files", "navigation", "layout"],
+            group: GROUP,
+            name: "Large change list",
+            make: || {
+                let changes = fixtures::long_changes()
+                    .into_iter()
+                    .cycle()
+                    .take(1000)
+                    .enumerate()
+                    .map(|(i, mut file)| {
+                        file.path = format!("module_{i}/{}", file.path);
+                        file
+                    })
+                    .collect();
+                Box::new(Fixture::open(SideTab::Git, changes, Some(300.)))
+            },
+        },
+        Story {
+            folder: "Integrations/Workspace",
             tags: &["files", "navigation", "empty"],
             group: GROUP,
             name: "No changed files",
