@@ -1735,6 +1735,39 @@ def create(items):
         assert_eq!(site_named(&file, src, "return name", "name").target, create);
     }
 
+    #[test]
+    fn python_with_alias_belongs_to_the_function() {
+        let src = "\
+def other(fo):
+    return fo
+
+def load(resource):
+    with resource as fo:
+        consume(fo)
+    return fo  # after
+";
+        let file = published(src);
+        assert_eq!(vars_named(&file, "fo"), 2);
+        let local = var_id(&file, "fo", "load");
+        assert_ne!(local, var_id(&file, "fo", "other"));
+        assert_eq!(file.symbols[idx(local)].name_byte, at(src, "fo:"));
+        for needle in ["consume(fo)", "return fo  # after"] {
+            assert_eq!(site_named(&file, src, needle, "fo").target, local);
+        }
+    }
+
+    #[test]
+    fn python_with_alias_reuses_a_parameter_as_a_write() {
+        let src = "def load(resource, fo):\n    with resource as fo:\n        return fo\n";
+        let file = published(src);
+        assert_eq!(vars_named(&file, "fo"), 1);
+        let param = var_id(&file, "fo", "load");
+        let alias = site_named(&file, src, "as fo:", "fo");
+        assert_eq!(alias.target, param);
+        assert_eq!(alias.ref_kind, REF_WRITE);
+        assert_eq!(site_named(&file, src, "return fo", "fo").target, param);
+    }
+
     fn published(src: &str) -> crate::model::PackedFile {
         crate::model::publish(parse("python", src))
     }
