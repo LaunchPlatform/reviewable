@@ -913,7 +913,7 @@ fn has_import_ancestor(lang: &dyn Language, node: Node<'_>) -> bool {
 /// reads `local`. Parentheses do not change the place: `(local) = 1` writes
 /// `local`, and `(self.field) = 1` writes `field`.
 fn is_write_target(lang: &dyn Language, node: Node<'_>) -> bool {
-    if is_struct_field_init(node) {
+    if is_struct_field_init(node) || lang.is_binding_write(node) {
         return true;
     }
     let mut cursor = node;

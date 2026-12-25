@@ -63,11 +63,25 @@ impl Language for Python {
         syntax::is_write_node(kind) || kind == "for_statement"
     }
 
+    fn is_binding_write(&self, node: Node<'_>) -> bool {
+        node.parent().and_then(with_alias) == Some(node)
+    }
+
     fn define<'a>(&self, node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
         match node.kind() {
             "function_definition" => named_container(KIND_FN, ROLE_ITEM, node),
             "class_definition" => named_container(KIND_CLASS, ROLE_ITEM, node),
             "assignment" | "annotated_assignment" => assignment(node, scope),
+            "as_pattern_target" => {
+                let name = with_alias(node)?;
+                if scope.container_kind == Some(KIND_CLASS) {
+                    return Some(Definition::Binding(Binding::Field {
+                        name,
+                        parent: scope.container,
+                    }));
+                }
+                names_binding(unbound(vec![name], scope), ROLE_LOCAL, BindingScope::Block)
+            }
             "parameters" => {
                 let mut names = Vec::new();
                 syntax::parameter_list_names(node, &mut names);
@@ -100,6 +114,16 @@ impl Language for Python {
     fn ignored_binding(&self, name: &str) -> bool {
         name == "self" || name == "cls"
     }
+}
+
+/// Only a plain name in a with item. Exception aliases have a shorter
+/// lifetime, and storing through an attribute does not bind its receiver.
+fn with_alias(target: Node<'_>) -> Option<Node<'_>> {
+    if target.kind() != "as_pattern_target" || target.parent()?.parent()?.kind() != "with_item" {
+        return None;
+    }
+    let name = target.named_child(0)?;
+    (name.kind() == "identifier").then_some(name)
 }
 
 fn assignment<'a>(node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {

@@ -299,6 +299,11 @@ pub trait Language: Send + Sync {
         syntax::is_write_node(kind)
     }
 
+    /// A store without a left-hand side, such as a context manager alias.
+    fn is_binding_write(&self, _node: Node<'_>) -> bool {
+        false
+    }
+
     /// Returns whether a Tree-sitter node kind represents a type identifier token.
     fn is_type_ident(&self, kind: &str) -> bool {
         kind == "type_identifier"
