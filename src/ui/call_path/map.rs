@@ -109,6 +109,10 @@ fn controls(ui: &mut Ui, key: egui::Id, max: usize) -> (usize, Layout, f32, bool
     (layers, layout, factor, reset)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Input, painting and navigation share one interpolated projection for the frame"
+)]
 pub(in crate::ui) fn show(
     ui: &mut Ui,
     props: &CallPathProps<'_>,
@@ -148,10 +152,11 @@ pub(in crate::ui) fn show(
     if reset {
         state = State::default();
     }
-    let projection = branches
-        .cached
-        .get_or_insert_with(|| Arc::new(full.visible(layers, &branches.expanded)))
-        .clone();
+    let projection = Arc::clone(
+        branches
+            .cached
+            .get_or_insert_with(|| Arc::new(full.visible(layers, &branches.expanded))),
+    );
     let (scene, counts) = projection.as_ref();
     let size = ui.available_size();
     let size = vec2(
@@ -273,11 +278,7 @@ pub(in crate::ui) fn show(
     for (slot, &count) in counts.iter().enumerate() {
         canvas.painter = base.clone();
         canvas.painter.multiply_opacity(motion.opacity[slot]);
-        canvas.badges(
-            slot,
-            count,
-            branches.expanded.contains(&scene.panels[slot].path),
-        );
+        canvas.badges(slot, count, &branches.expanded);
     }
     let mut report = CallPathReport::default();
     if let Some(slot) = badge {
