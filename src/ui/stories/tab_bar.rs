@@ -132,12 +132,25 @@ impl Fixture {
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
         let labels = TabBarLabels::of(&self.strip);
-        let event = crate::ui::tab_bar::show(ui, &labels.props(&self.strip));
+        let event = crate::ui::tab_bar::show(ui, &labels.props(&self.strip)).or_else(|| {
+            ui.input_mut(|input| {
+                if input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft) {
+                    Some(TabBarEvent::Back)
+                } else if input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight) {
+                    Some(TabBarEvent::Forward)
+                } else {
+                    None
+                }
+            })
+        });
         if let Some(event) = event {
             self.last = format!("{event:?}");
             self.apply(event);
         }
         ui.add_space(12.0);
+        if self.strip.can_back() || self.strip.can_forward() {
+            ui.label("Click an arrow to navigate. Right-click it to pick a view from this tab’s history.");
+        }
         if self.strip.tabs().len() > 1 {
             ui.label("Drag a tab to rearrange it. Release outside the strip to cancel.");
         }
