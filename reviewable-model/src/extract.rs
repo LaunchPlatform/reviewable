@@ -88,6 +88,7 @@ struct Ctx<'a> {
     method_spans: Vec<(u32, u32)>,
     excluded_scopes: Vec<(u32, u32)>,
     def_bytes: HashSet<u32>,
+    field_aliases: HashSet<(u32, u32)>,
     container: u32,
     scope_end: u32,
     stack: Vec<u8>,
@@ -124,6 +125,7 @@ pub fn extract_tree(tree: &tree_sitter::Tree, lang: &dyn Language, src: &str) ->
         method_spans: Vec::new(),
         excluded_scopes: Vec::new(),
         def_bytes: HashSet::new(),
+        field_aliases: HashSet::new(),
         container: NONE,
         scope_end: u32::try_from(src.len()).unwrap_or(u32::MAX),
         stack: Vec::new(),
@@ -476,8 +478,25 @@ fn emit_container(
 
 fn apply_binding(node: Node<'_>, ctx: &mut Ctx<'_>, binding: Binding<'_>) -> bool {
     match binding {
-        Binding::Field { name, parent } => {
-            emit_named_field(ctx, name, parent);
+        Binding::Field { name, parent } | Binding::FieldAlias { name, parent } => {
+            let alias = matches!(binding, Binding::FieldAlias { .. });
+            let key = intern(ctx, node_text(name, ctx.src).unwrap_or("_"));
+            let reuse = if alias {
+                ctx.field_aliases.insert((parent, key));
+                ctx.symbols
+                    .iter()
+                    .any(|s| s.kind == KIND_FIELD && s.parent == parent && s.name == key)
+            } else {
+                ctx.field_aliases.contains(&(parent, key))
+            };
+            if reuse {
+                // Attribute stores already get a field span from name_use.
+                if ctx.lang.name_use(name).is_none() {
+                    ctx.field_spans.push((start_byte(name), end_byte(name)));
+                }
+            } else {
+                emit_named_field(ctx, name, parent);
+            }
             walk_children(node, ctx);
             true
         }
