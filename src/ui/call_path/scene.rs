@@ -385,7 +385,7 @@ fn test_caller(){b2();}
         let path = index.production_call_path(&index.textual_call_path("target"));
         let graph = crate::graph::diagram(&path, &index);
         let full = Scene::build(&graph, &index, super::TestVisibility::ProductionOnly);
-        let (two, hidden) = full.visible(2, &Default::default());
+        let (two, hidden) = full.visible(2, &std::collections::BTreeSet::new());
         assert_eq!(two.links.len(), 4);
         assert_eq!(hidden.iter().sum::<usize>(), 2);
         let (branch, _) = full.visible(2, &["src/a.rs".to_owned()].into());
@@ -436,7 +436,7 @@ fn test_caller(){b2();}
         let index = index_repo(&root);
         let graph = crate::graph::diagram(&index.textual_call_path("target"), &index);
         let all = Scene::build(&graph, &index, super::TestVisibility::ProductionOnly);
-        let (direct, _) = all.visible(1, &Default::default());
+        let (direct, _) = all.visible(1, &std::collections::BTreeSet::new());
         assert_eq!(direct.panels.len(), 1);
         assert_eq!(direct.links.len(), 1);
         let link = &direct.links[0];

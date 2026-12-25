@@ -100,7 +100,13 @@ impl Canvas<'_> {
         None
     }
 
-    pub(super) fn badges(&self, slot: usize, count: usize, open: bool) {
+    pub(super) fn badges(
+        &self,
+        slot: usize,
+        count: usize,
+        expanded: &std::collections::BTreeSet<String>,
+    ) {
+        let open = expanded.contains(&self.scene.panels[slot].path);
         let rect = self.rects[slot];
         let panel = &self.scene.panels[slot];
         let color = self.accent(panel.depth);
@@ -140,6 +146,10 @@ impl Canvas<'_> {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Paint the panel in z order under a common clip and opacity"
+    )]
     pub(super) fn panel(&self, slot: usize, hovered: Option<usize>) {
         let rect = self.rects[slot];
         if !rect.intersects(self.painter.clip_rect()) {
@@ -263,6 +273,10 @@ impl Canvas<'_> {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Both zoom levels share row positions and label collision state"
+    )]
     fn rows(&self, slot: usize, p: &Painter) {
         let panel = &self.scene.panels[slot];
         let v = self.ui.visuals();
@@ -488,7 +502,9 @@ impl Canvas<'_> {
             .circle_filled(points[0], if active { 5. } else { 3.5 }, color);
         let mut dots = Vec::new();
         if active && self.ui.style().animation_time > 0. {
-            let phase = self.ui.input(|i| (i.time * 78.).rem_euclid(54.) as f32);
+            let phase = self
+                .ui
+                .input(|i| <f32 as egui::emath::Numeric>::from_f64((i.time * 78.).rem_euclid(54.)));
             super::motion::pulses(&points, phase, |pos| dots.push(pos));
             self.ui.ctx().request_repaint();
         }

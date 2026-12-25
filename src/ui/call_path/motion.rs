@@ -152,7 +152,7 @@ impl Frame {
             painter,
             scene,
             rects: &rects,
-            trace: Default::default(),
+            trace: std::collections::BTreeSet::new(),
             selected: None,
             editor: canvas.editor,
         };
@@ -161,7 +161,7 @@ impl Frame {
         }
         for i in gone {
             old_canvas.panel(i, None);
-            old_canvas.badges(i, old.projection.1[i], false);
+            old_canvas.badges(i, old.projection.1[i], &std::collections::BTreeSet::new());
         }
     }
 

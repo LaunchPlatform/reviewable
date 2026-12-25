@@ -130,7 +130,7 @@ fn radial(scene: &Scene, viewport: Vec2) -> Vec<Plane> {
         let mut center = compact.center();
         for other in &planes {
             if (other.compact.center().x - center.x).abs() < WIDTH + 180. {
-                let gap = (h + other.bounds.height()) / 2. + 100.;
+                let gap = h.midpoint(other.bounds.height()) + 100.;
                 if compact.center().y > other.compact.center().y {
                     center.y = center.y.max(other.bounds.center().y + gap);
                 } else {
