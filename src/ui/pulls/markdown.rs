@@ -167,7 +167,7 @@ fn diagram(ui: &mut Ui, chart: &Diagram) {
             .inner;
         response.context_menu(|ui| {
             selection::copy_item(ui, &response);
-            if ui.add(kit::button("Copy Mermaid source")).clicked() {
+            if kit::menu_button(ui, "file-code", "Copy Mermaid source").clicked() {
                 ui.ctx().copy_text(chart.source.clone());
                 ui.close();
             }
@@ -813,7 +813,7 @@ mod tests {
         };
         click(pos, PointerButton::Secondary);
         let menu = frame(vec![]);
-        let item = |name| {
+        let item = |name: &str| {
             menu.shapes.iter().find_map(|s| match &s.shape {
                 Shape::Text(t) if t.galley.text() == name => {
                     Some(t.pos + t.galley.rect.center().to_vec2())
@@ -822,11 +822,12 @@ mod tests {
             })
         };
         assert!(
-            item("Copy Mermaid source").is_some(),
+            item(crate::ui::kit::menu_text("file-code", "Copy Mermaid source").as_str()).is_some(),
             "missing source action"
         );
         let copied = click(
-            item("Copy").expect("missing selection action"),
+            item(crate::ui::kit::menu_text("copy", "Copy").as_str())
+                .expect("missing selection action"),
             PointerButton::Primary,
         );
         assert!(

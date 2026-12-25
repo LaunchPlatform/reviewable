@@ -337,7 +337,7 @@ pub(super) fn show(ctx: &Context) {
         popup = popup.at_position(pos).open_bool(&mut visible);
     }
     let copied = popup.show(|ui| {
-        let clicked = ui.add(crate::ui::kit::button("Copy")).clicked();
+        let clicked = crate::ui::kit::menu_button(ui, "copy", "Copy").clicked();
         if clicked {
             ui.ctx().copy_text(text.to_string());
             ui.close();
@@ -364,7 +364,11 @@ mod tests {
 
     fn text_rect(out: &FullOutput, text: &str) -> Option<Rect> {
         out.shapes.iter().find_map(|s| match &s.shape {
-            Shape::Text(t) if t.galley.text() == text => {
+            Shape::Text(t)
+                if t.galley.text() == text
+                    || (text == "Copy"
+                        && t.galley.text() == crate::ui::kit::menu_text("copy", text)) =>
+            {
                 Some(t.galley.rect.translate(t.pos.to_vec2()))
             }
             _ => None,
@@ -429,6 +433,17 @@ mod tests {
     }
 
     fn copy(frame: &mut impl FnMut(Vec<Event>) -> FullOutput, opened: &FullOutput, expected: &str) {
+        for (icon, label) in [
+            ("copy", "Copy"),
+            ("sparkle", "Explain"),
+            ("chat-text", "Add to chat"),
+        ] {
+            let expected = crate::ui::kit::menu_text(icon, label);
+            assert!(
+                text_rect(opened, &expected).is_some(),
+                "missing icon for {label}"
+            );
+        }
         let item = text_rect(opened, "Copy")
             .expect("missing Copy menu")
             .center();

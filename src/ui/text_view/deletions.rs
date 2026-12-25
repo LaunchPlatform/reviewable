@@ -560,7 +560,7 @@ fn deleted_menu(
 ) -> Option<(u32, u32)> {
     let selected = selection.filter(|s| s.anchor != s.head);
     if let Some(sel) = selected
-        && ui.add(kit::button("Copy")).clicked()
+        && kit::menu_button(ui, "copy", "Copy").clicked()
     {
         copy_deleted(ui.ctx(), mark, sel);
         ui.close();

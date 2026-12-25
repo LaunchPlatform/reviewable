@@ -24,7 +24,7 @@ pub(super) fn copy_item(ui: &mut Ui, canvas: &Response) {
         && !range.is_empty()
     {
         let text = range.slice_str(&selection.job.text);
-        if ui.add(crate::ui::kit::button("Copy")).clicked() {
+        if crate::ui::kit::menu_button(ui, "copy", "Copy").clicked() {
             ui.ctx().copy_text(text.to_owned());
             ui.close();
         }

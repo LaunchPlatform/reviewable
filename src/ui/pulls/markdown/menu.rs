@@ -65,7 +65,10 @@ impl Selection {
     pub(super) fn copy_item(&self, ui: &mut Ui) {
         let selected = self.0.get();
         if ui
-            .add_enabled(selected.is_some(), crate::ui::kit::button("Copy"))
+            .add_enabled_ui(selected.is_some(), |ui| {
+                crate::ui::kit::menu_button(ui, "copy", "Copy")
+            })
+            .inner
             .clicked()
             && let Some(text) = selected
         {
@@ -94,10 +97,7 @@ impl Selection {
         }
         area.container_context_menu(|ui| {
             self.copy_item(ui);
-            if ui
-                .add(crate::ui::kit::button("Copy Markdown source"))
-                .clicked()
-            {
+            if crate::ui::kit::menu_button(ui, "file-code", "Copy Markdown source").clicked() {
                 ui.ctx().copy_text(source.to_owned());
                 ui.close();
             }
@@ -187,7 +187,12 @@ mod tests {
                     )), "lost the visible selection");
                 }
             }
-            let item = position(&frame(vec![]), action);
+            let icon = if action == "Copy" {
+                "copy"
+            } else {
+                "file-code"
+            };
+            let item = position(&frame(vec![]), &crate::ui::kit::menu_text(icon, action));
             let out = frame(click(item.center(), PointerButton::Primary));
             assert!(
                 out.platform_output

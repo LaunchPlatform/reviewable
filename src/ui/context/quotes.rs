@@ -83,7 +83,7 @@ pub(in crate::ui) fn actions(ui: &mut Ui) -> Option<Action> {
         .clicked()
     {
         Action::Explain
-    } else if ui.add(kit::button("Add to chat")).clicked() {
+    } else if kit::menu_button(ui, "chat-text", "Add to chat").clicked() {
         Action::Add
     } else {
         return None;

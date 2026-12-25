@@ -59,7 +59,7 @@ pub(super) fn show(ui: &mut Ui, cell: &Cell, selection: Option<&super::menu::Sel
         if let Some(selected) = selection {
             selected.copy_item(ui);
         }
-        if ui.add(kit::button("Copy code")).clicked() {
+        if kit::menu_button(ui, "code", "Copy code").clicked() {
             ui.ctx().copy_text(source.clone());
             ui.close();
         }
