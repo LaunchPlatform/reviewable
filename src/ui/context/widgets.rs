@@ -639,7 +639,9 @@ pub(in crate::ui) fn document_toolbar(
             ui.spacing_mut().item_spacing.x = 4.;
             ui.spacing_mut().button_padding.x = 6.;
             ui.visuals_mut().interact_cursor = Some(egui::CursorIcon::PointingHand);
-            let ask = if ui.available_width() < 220. {
+            // Reserve space for the filename when Markdown diffs have all four actions.
+            let compact = preview.is_some() && mode.is_some() && ui.available_width() < 360.;
+            let ask = if compact || ui.available_width() < 220. {
                 ""
             } else {
                 "Ask AI"
@@ -651,15 +653,23 @@ pub(in crate::ui) fn document_toolbar(
                 .clicked();
             if let Some(active) = preview.as_deref_mut() {
                 ui.separator();
-                let label = if *active && mode.is_none() {
-                    mode_label(ui, "code", "Source")
+                let (icon, label) = if *active && mode.is_none() {
+                    ("code", "Source")
                 } else {
-                    mode_label(ui, "eye", "Preview")
+                    ("eye", "Preview")
                 };
-                if ui
-                    .add(kit::choice::button(ui, (*active).into(), label).min_size(vec2(0., 30.)))
-                    .clicked()
-                {
+                let button = if compact {
+                    kit::choice::button(ui, (*active).into(), kit::icon_control(icon, label, 16.))
+                } else {
+                    kit::choice::button(ui, (*active).into(), mode_label(ui, icon, label))
+                };
+                let response = ui.add(button.min_size(vec2(0., 30.)));
+                let response = if compact {
+                    kit::describe(response, label)
+                } else {
+                    response
+                };
+                if response.clicked() {
                     *active = !*active;
                 }
             }
@@ -714,7 +724,7 @@ fn mode_buttons(ui: &mut Ui, current: &mut DiffMode, mut preview: Option<&mut bo
         let selected =
             (*current == mode && !preview.as_deref().copied().unwrap_or_default()).into();
         let label = if split { "Split" } else { "Unified" };
-        let button = if room < 170. {
+        let button = if room < 170. || (preview.is_some() && room < 220.) {
             let icon = if split { "columns" } else { "rectangle" };
             kit::choice::button(ui, selected, kit::icon_control(icon, label, 16.))
                 .min_size(vec2(30., 30.))

@@ -1092,6 +1092,36 @@ mod tests {
     }
 
     #[test]
+    fn narrow_markdown_diff_keeps_the_filename_beside_history() {
+        use crate::shell::{TabStrip, ViewKind};
+        use crate::ui::{DiffMode, context::widgets, fixtures::view, kit};
+        let ctx = egui::Context::default();
+        kit::install_fonts(&ctx);
+        let strip = TabStrip::new(view("doc.md", ViewKind::File, 0, ""));
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(360.);
+            widgets::document_header(
+                ui,
+                &widgets::Title {
+                    path: "doc.md",
+                    notice: "",
+                    change: None,
+                },
+                &mut super::HistoryControls::new(&strip),
+                Some(&mut DiffMode::Split),
+                Some(&mut false),
+            );
+        });
+        let visible = out.shapes.iter().any(|s| {
+            matches!(&s.shape,
+            egui::Shape::Text(t) if t.galley.text() == "doc.md"
+                && s.clip_rect.contains(t.pos + t.galley.size() * 0.5))
+        });
+        out.drop_without_applying_deltas();
+        assert!(visible, "missing Markdown filename");
+    }
+
+    #[test]
     fn history_arrows_step_on_click_and_offer_the_correct_stack_on_right_click() {
         use super::{HistoryControls, TabBarEvent};
         use crate::shell::{InternalPage, TabStrip};
