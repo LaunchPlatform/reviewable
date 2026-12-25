@@ -1736,6 +1736,35 @@ def create(items):
     }
 
     #[test]
+    fn python_class_alias_stays_unique_after_later_assignments() {
+        let src = "\
+class C:
+    with resource as x:
+        pass
+    x = None
+    def update(self):
+        self.x = 2
+        return self.x
+";
+        let file = published(src);
+        let fields: Vec<_> = file
+            .symbols
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.kind == crate::model::KIND_FIELD && file.strings[idx(s.name)] == "x")
+            .collect();
+        assert_eq!(fields.len(), 1);
+        let field = u32::try_from(fields[0].0).expect("field id");
+        assert_eq!(fields[0].1.name_byte, at(src, "x:"));
+        for needle in ["x = None", "self.x = 2"] {
+            let write = site_named(&file, src, needle, "x");
+            assert_eq!(write.ref_kind, REF_WRITE);
+            assert_eq!(write.target, field);
+        }
+        assert_eq!(site_named(&file, src, "return self.x", "x").target, field);
+    }
+
+    #[test]
     fn python_with_alias_does_not_capture_sibling_or_import() {
         let src = "\
 from shared import handle
