@@ -1,0 +1,476 @@
+//! Spatial alternative to the path diagram. The scene is derived solely
+//! from the selected, test-filtered caller walk and its indexed excerpts.
+use super::camera::{self, Camera, Layout, Plane, WIDTH, port_y};
+use super::paint::Canvas;
+use super::scene::{Link, Port, Scene};
+use super::{CallPathEvent, CallPathProps, CallPathReport, TestVisibility};
+use crate::symbols::CallEdgeKind;
+use crate::ui::kit;
+use egui::{CursorIcon, Pos2, Ui, Vec2, vec2};
+use std::{collections::BTreeSet, sync::Arc};
+
+#[derive(Clone, Copy, Default)]
+struct State {
+    camera: Option<Camera>,
+    destination: Option<Camera>,
+    selected: Option<usize>,
+}
+
+impl State {
+    fn navigate(&mut self, destination: Camera) {
+        self.destination = Some(destination);
+    }
+
+    fn update(
+        &mut self,
+        ui: &Ui,
+        response: &egui::Response,
+        fit: Camera,
+        factor: f32,
+        planes: &[Plane],
+    ) -> Camera {
+        let mut camera = self.camera.unwrap_or(fit);
+        let drag = response.drag_delta();
+        let origin = response.rect.center();
+        let hover = response.hover_pos();
+        let wheel = if hover.is_some() {
+            ui.input_mut(|i| {
+                let delta = std::mem::take(&mut i.smooth_scroll_delta);
+                (delta.y * 0.004).exp() * i.zoom_delta()
+            })
+        } else {
+            1.
+        };
+        if drag != Vec2::ZERO || (wheel * factor - 1.).abs() > f32::EPSILON {
+            self.destination = None;
+            camera.center -= drag * camera.inverse_scale();
+            camera.zoom_at(hover.unwrap_or(origin) - origin, wheel * factor, planes);
+            self.camera = Some(camera);
+        }
+        if let Some(dest) = self.destination {
+            let t = ui.input(|i| 1. - (-16. * i.stable_dt).exp());
+            camera.center += (dest.center - camera.center) * t;
+            camera.zoom += (dest.zoom - camera.zoom) * t;
+            if camera.center.distance(dest.center) < 0.4 && (camera.zoom - dest.zoom).abs() < 0.002
+            {
+                camera = dest;
+                self.destination = None;
+            }
+            self.camera = Some(camera);
+            ui.ctx().request_repaint();
+        }
+        camera
+    }
+}
+
+#[derive(Clone, Default)]
+struct Branches {
+    expanded: BTreeSet<String>,
+    cached: Option<Arc<(Scene, Vec<usize>)>>,
+    revision: u64,
+}
+
+fn controls(ui: &mut Ui, key: egui::Id, max: usize) -> (usize, Layout, f32, bool) {
+    let mode_key = key.with("layout");
+    let mut layout = ui
+        .data(|d| d.get_temp::<Layout>(mode_key))
+        .unwrap_or_default();
+    let mut layers = ui.data(|d| d.get_temp::<usize>(key)).unwrap_or(2).min(max);
+    let mut factor = 1.;
+    let mut reset = false;
+    ui.horizontal_wrapped(|ui| {
+        if let Some(next) = kit::choice::group(
+            ui,
+            layout,
+            &[(Layout::Layered, "Layered"), (Layout::Radial, "Radial")],
+        ) {
+            layout = next;
+            ui.data_mut(|d| d.insert_temp(mode_key, next));
+        }
+        ui.separator();
+        ui.label("Layers");
+        if let Some(n) = kit::choice::group(
+            ui,
+            layers,
+            &[(1, "1"), (2, "2"), (3, "3"), (4, "4"), (5, "5"), (6, "6")][..max],
+        ) {
+            layers = n;
+            ui.data_mut(|d| d.insert_temp(key, n));
+        }
+        ui.separator();
+        if kit::icon_button(ui, "minus", "Zoom out").clicked() {
+            factor = 0.75;
+        }
+        if kit::icon_button(ui, "plus", "Zoom in").clicked() {
+            factor = 1.33;
+        }
+        reset = kit::icon_button(ui, "frame-corners", "Fit all files").clicked();
+    });
+    (layers, layout, factor, reset)
+}
+
+pub(in crate::ui) fn show(
+    ui: &mut Ui,
+    props: &CallPathProps<'_>,
+    visibility: TestVisibility,
+) -> CallPathReport {
+    let view = props.view;
+    let key = ui.make_persistent_id((
+        "file-map",
+        view.id,
+        visibility == TestVisibility::IncludeTests,
+    ));
+    let full = match visibility {
+        TestVisibility::ProductionOnly => &view.production_maps,
+        TestVisibility::IncludeTests => &view.maps,
+    };
+    let target = full.panels.iter().flat_map(|p| &p.nodes).find(|n| n.target);
+    let mut focus_target = false;
+    if let Some(n) = target {
+        ui.horizontal(|ui| {
+            focus_target = kit::icon_button(ui, "target", "Focus target").clicked();
+            let ink = super::paint::accent(ui, 0);
+            ui.strong(egui::RichText::new("Target").color(ink));
+            let name = format!("{}()", n.name);
+            ui.monospace(egui::RichText::new(name).color(ink));
+            ui.add(egui::Label::new(format!("{} · {}", n.path, n.line)).truncate())
+                .on_hover_text(&n.path);
+        });
+    }
+    let max = full.links.iter().map(|l| l.depth).max().unwrap_or(1);
+    let (layers, layout, factor, reset) = controls(ui, key, max);
+    let branch_id = key.with(("branches", layers));
+    let mut branches = ui
+        .data(|d| d.get_temp::<Branches>(branch_id))
+        .unwrap_or_default();
+    let id = key.with((layers, layout, branches.revision));
+    let mut state = ui.data(|d| d.get_temp::<State>(id)).unwrap_or_default();
+    if reset {
+        state = State::default();
+    }
+    let projection = branches
+        .cached
+        .get_or_insert_with(|| Arc::new(full.visible(layers, &branches.expanded)))
+        .clone();
+    let (scene, counts) = projection.as_ref();
+    let size = ui.available_size();
+    let size = vec2(
+        size.x.max(1.),
+        (size.y.min(ui.clip_rect().height()) - 38.).max(60.),
+    );
+    let planes = layout.arrange(scene, size);
+    if focus_target
+        && let Some(plane) = planes.first()
+        && let Some(n) = target
+    {
+        state.selected = None;
+        state.navigate(Camera::focus(
+            *plane,
+            port_y(
+                &scene.panels[0],
+                Port {
+                    panel: 0,
+                    node: 0,
+                    line: n.line,
+                },
+            ),
+            size.x,
+        ));
+    }
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+    let camera = state.update(ui, &response, Camera::fit(&planes, size), factor, &planes);
+    let rects: Vec<_> = planes
+        .iter()
+        .map(|&plane| camera.project(plane, rect.center()))
+        .collect();
+    let motion = super::motion::Frame::new(ui, key, id, &projection, rects);
+    let rects = &motion.rects;
+    let mut canvas = Canvas {
+        ui,
+        painter: ui.painter_at(rect),
+        scene,
+        rects,
+        trace: BTreeSet::new(),
+        selected: state.selected,
+        editor: props.editor_symbol,
+    };
+    canvas
+        .painter
+        .rect_filled(rect, 6., ui.visuals().extreme_bg_color);
+    motion.departing(&canvas, &projection);
+    let pointer = response.hover_pos();
+    let bundled: Vec<_> = scene
+        .links
+        .iter()
+        .map(|link| canvas.curve(link, 0.))
+        .collect();
+    let near = pointer.and_then(|p| nearest(&bundled, p, 24.));
+    let curves: Vec<_> = scene
+        .links
+        .iter()
+        .enumerate()
+        .zip(bundled)
+        .map(|((i, link), bundle)| {
+            let shared = near.is_some_and(|other| scene.links[other].to.panel == link.to.panel);
+            let spread = ui
+                .ctx()
+                .animate_bool_with_time(id.with(("fan", i)), shared, 0.14);
+            if spread > 0. {
+                canvas.curve(link, spread)
+            } else {
+                bundle
+            }
+        })
+        .collect();
+    let badge = pointer.and_then(|p| {
+        rects.iter().enumerate().position(|(i, &r)| {
+            (counts[i] > 0 || branches.expanded.contains(&scene.panels[i].path))
+                && super::paint::badge(r).contains(p)
+        })
+    });
+    let hovered = pointer
+        .filter(|&p| badge.is_none() && !rects.iter().any(|r| r.shrink(3.).contains(p)))
+        .and_then(|p| nearest(&curves, p, 7.));
+    let file = pointer.and_then(|p| rects.iter().position(|r| r.contains(p)));
+    let hovered_node = file
+        .zip(pointer)
+        .and_then(|(i, p)| canvas.function_at(i, p));
+    if let Some(slot) = hovered {
+        let link = &scene.links[slot];
+        if !scene.node(link.to).target {
+            canvas.trace = scene.trace(&scene.node(link.to).id);
+        }
+        canvas.trace.insert(slot);
+    } else if let Some(node) = hovered_node.filter(|n| !n.target) {
+        canvas.trace = scene.trace(&node.id);
+    }
+    canvas.selected = hovered.or(state.selected);
+    let follow = hovered.map(|slot| {
+        let points = &curves[slot];
+        let link = &scene.links[slot];
+        let at = pointer.unwrap_or_default();
+        if points
+            .last()
+            .is_some_and(|end| end.distance(at) < points[0].distance(at))
+        {
+            link.from
+        } else {
+            link.to
+        }
+    });
+    let base = canvas.painter.clone();
+    canvas
+        .painter
+        .multiply_opacity(motion.link_opacity(&projection));
+    for (slot, points) in curves.into_iter().enumerate() {
+        canvas.link(slot, points);
+    }
+    for slot in (0..rects.len()).rev() {
+        canvas.painter = base.clone();
+        canvas.painter.multiply_opacity(motion.opacity[slot]);
+        canvas.panel(slot, file);
+    }
+    for (slot, &count) in counts.iter().enumerate() {
+        canvas.painter = base.clone();
+        canvas.painter.multiply_opacity(motion.opacity[slot]);
+        canvas.badges(
+            slot,
+            count,
+            branches.expanded.contains(&scene.panels[slot].path),
+        );
+    }
+    let mut report = CallPathReport::default();
+    if let Some(slot) = badge {
+        let path = &scene.panels[slot].path;
+        let open = branches.expanded.contains(path);
+        if response.clicked() {
+            if open {
+                branches.expanded.remove(path);
+            } else {
+                branches.expanded.insert(path.clone());
+            }
+            branches.cached = None;
+            branches.revision += 1;
+            ui.ctx().request_repaint();
+        }
+        response
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(if open {
+                format!("Collapse callers of {path}")
+            } else {
+                format!("Expand {} callers of {path}", counts[slot])
+            });
+    } else if let Some(slot) = hovered {
+        let link = &scene.links[slot];
+        if response.clicked()
+            && let Some(other) = follow
+        {
+            state.selected = Some(slot);
+            state.navigate(focus(scene, &planes, other, size.x));
+        }
+        response
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text_at_pointer(description(scene, link));
+    } else if let Some(slot) = file {
+        report = inspect_file(&canvas, slot, planes[slot], response, &mut state);
+    } else if response.clicked() {
+        state.selected = None;
+    } else {
+        response.on_hover_and_drag_cursor(CursorIcon::Grab);
+    }
+    if state.destination.is_some() {
+        ui.ctx().request_repaint();
+    }
+    footer(ui, scene, &planes, &mut state, &mut report);
+    ui.data_mut(|d| {
+        d.insert_temp(id, state);
+        d.insert_temp(branch_id, branches);
+    });
+    report
+}
+
+fn inspect_file(
+    canvas: &Canvas<'_>,
+    slot: usize,
+    plane: Plane,
+    response: egui::Response,
+    state: &mut State,
+) -> CallPathReport {
+    let mut report = CallPathReport::default();
+    let panel = &canvas.scene.panels[slot];
+    let rect = canvas.rects[slot];
+    let scale = rect.width() / WIDTH;
+    let local = camera::source_y(rect, panel, response.hover_pos().unwrap_or_default().y);
+    let row = panel
+        .rows
+        .iter()
+        .enumerate()
+        .find(|(i, _)| (camera::row_y(*i) - local).abs() <= camera::LINE / 2.)
+        .map(|(_, row)| row);
+    let node = canvas.function_at(slot, response.hover_pos().unwrap_or_default());
+    report.node_hover = node.map(|n| n.id.clone());
+    let open = node.filter(|n| scale >= 0.72 && !n.path.is_empty() && n.line > 0);
+    if response.clicked() {
+        if let Some(node) = open {
+            report.events.push(CallPathEvent::Open {
+                path: node.path.clone(),
+                line: node.line,
+                name: node.name.clone(),
+                address: node.id.clone(),
+            });
+        } else {
+            let line = node.map_or(local, |n| {
+                port_y(
+                    panel,
+                    Port {
+                        panel: slot,
+                        node: 0,
+                        line: n.line,
+                    },
+                )
+            });
+            state.navigate(Camera::focus(plane, line, response.rect.width()));
+        }
+    }
+    response
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_ui_at_pointer(|ui| {
+            ui.label(&panel.path);
+            if let Some(n) = node {
+                ui.monospace(format!("{}() · line {}", n.name, n.line));
+            }
+            if let Some(row) = row.filter(|row| row.text.len() > 58) {
+                ui.monospace(&row.text);
+            }
+            if let Some(node) = open {
+                ui.label(format!("Open {} in editor", node.name));
+            }
+        });
+    report
+}
+
+fn focus(scene: &Scene, planes: &[Plane], port: Port, width: f32) -> Camera {
+    Camera::focus(
+        planes[port.panel],
+        port_y(&scene.panels[port.panel], port),
+        width,
+    )
+}
+
+fn nearest(curves: &[Vec<Pos2>], p: Pos2, radius: f32) -> Option<usize> {
+    curves
+        .iter()
+        .enumerate()
+        .flat_map(|(slot, curve)| {
+            curve.windows(2).map(move |pair| {
+                let [a, b] = [pair[0], pair[1]];
+                (slot, super::dist_to_segment(p.x, p.y, a.x, a.y, b.x, b.y))
+            })
+        })
+        .filter(|(_, d)| *d < radius)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(slot, _)| slot)
+}
+
+fn description(scene: &Scene, link: &Link) -> String {
+    let verb = match link.kind {
+        CallEdgeKind::Direct => "calls",
+        CallEdgeKind::Value => "passes",
+    };
+    let from = scene.node(link.from);
+    let to = scene.node(link.to);
+    format!(
+        "{} {verb} {}\n{}:{} → {}:{}",
+        from.name, to.name, from.path, link.from.line, to.path, link.to.line
+    )
+}
+
+fn footer(
+    ui: &mut Ui,
+    scene: &Scene,
+    planes: &[Plane],
+    state: &mut State,
+    report: &mut CallPathReport,
+) {
+    let Some(link) = state.selected.map(|i| &scene.links[i]) else {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(
+                    "Hover a function to trace · Click +N to expand · Scroll to zoom · Drag to pan",
+                )
+                .weak(),
+            )
+            .truncate(),
+        );
+        return;
+    };
+    let width = ui.available_width();
+    ui.horizontal(|ui| {
+        let from = scene.node(link.from);
+        let to = scene.node(link.to);
+        if kit::icon_button(ui, "x", "Clear selection").clicked() {
+            state.selected = None;
+        }
+        if kit::icon_button(ui, "arrow-square-out", "Open next call site in editor").clicked() {
+            report.events.push(CallPathEvent::CycleEdge {
+                from: from.id.clone(),
+                to: to.id.clone(),
+            });
+        }
+        let w = ((ui.available_width() - 34.) / 2.).max(1.);
+        for (i, (port, node)) in [(link.from, from), (link.to, to)].into_iter().enumerate() {
+            if i == 1 {
+                ui.label("→");
+            }
+            if ui
+                .add_sized(vec2(w, 22.), egui::Button::new(&node.name).truncate())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(description(scene, link))
+                .clicked()
+            {
+                state.navigate(focus(scene, planes, port, width));
+                ui.ctx().request_repaint();
+            }
+        }
+    });
+}

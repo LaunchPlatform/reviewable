@@ -10,6 +10,7 @@ const GROUP: &str = "Call path";
 
 pub(super) fn stories() -> Vec<Story> {
     vec![
+        file_map(),
         Story {
             folder: "Components/Code",
             tags: &["navigation", "graph"],
@@ -143,6 +144,151 @@ impl StoryState for Fixture {
         self.hovered = report.node_hover;
         if let Some(event) = report.events.last() {
             self.last = format!("{event:?}");
+        }
+    }
+}
+
+fn file_map() -> Story {
+    Story {
+        folder: "Components/Code",
+        tags: &["navigation", "graph"],
+        group: GROUP,
+        name: "File map",
+        make: || Box::<FileMap>::default(),
+    }
+}
+
+#[derive(Default)]
+struct FileMap {
+    job: Option<crate::ui::worker::Worker<CallPathView>>,
+    view: Option<CallPathView>,
+    last: String,
+}
+
+fn sample(cancel: &std::sync::atomic::AtomicBool) -> CallPathView {
+    let sources = [
+        (
+            "src/lib.rs",
+            r"mod api;
+mod import;
+mod cli;
+mod search;
+mod app;
+
+/// Canonical form used for lookups.
+pub fn normalize(key: &str) -> String {
+    key.trim().to_lowercase()
+}
+
+pub fn matches(left: &str, right: &str) -> bool {
+    normalize(left) == normalize(right)
+}
+",
+        ),
+        (
+            "src/api.rs",
+            r"use std::collections::HashMap;
+
+pub fn lookup(
+    records: &HashMap<String, usize>,
+    query: &str,
+) -> Option<usize> {
+    let key = crate::normalize(query);
+    records.get(&key).copied()
+}
+",
+        ),
+        (
+            "src/import.rs",
+            r"pub fn load(input: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    for line in input.lines() {
+        let key = crate::normalize(line);
+        if !key.is_empty() {
+            keys.push(key);
+        }
+    }
+    keys
+}
+",
+        ),
+        (
+            "src/app.rs",
+            r"pub fn on_submit(text: &str, query: &str) -> bool {
+    crate::search::contains(text, query)
+}
+",
+        ),
+        (
+            "src/search.rs",
+            r"pub fn contains(text: &str, query: &str) -> bool {
+    crate::cli::run(text, query).is_some()
+}
+",
+        ),
+        (
+            "src/cli.rs",
+            r"use std::collections::HashMap;
+
+pub fn run(input: &str, query: &str) -> Option<usize> {
+    let keys = crate::import::load(input);
+    let mut records = HashMap::new();
+    for (i, key) in keys.into_iter().enumerate() {
+        records.insert(key, i);
+    }
+    crate::api::lookup(&records, query)
+}
+",
+        ),
+    ]
+    .into_iter()
+    .map(|(p, s)| (p.to_owned(), s.to_owned()))
+    .collect();
+    let index = crate::symbols::SymbolIndex::reviewed_tree(
+        &sources,
+        "abc",
+        crate::git::review::Retention::Session,
+        cancel,
+    );
+    let address = index
+        .symbols
+        .iter()
+        .find(|n| n.name == "normalize")
+        .map_or("", |n| n.address.as_str());
+    CallPathView::new(index.call_path_for(address), &index)
+}
+
+impl StoryState for FileMap {
+    fn logic(&mut self, ctx: &egui::Context) {
+        use crate::ui::worker::Worker;
+        if let Some(result) = Worker::poll(&mut self.job) {
+            match result {
+                Ok(view) => self.view = Some(view),
+                Err(error) => self.last = error.to_string(),
+            }
+        } else if self.view.is_none() && self.job.is_none() && self.last.is_empty() {
+            match Worker::start("map-story", ctx.clone(), sample) {
+                Ok(job) => self.job = Some(job),
+                Err(error) => self.last = error.to_string(),
+            }
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.add(egui::Label::new(&self.last).truncate());
+        if let Some(view) = &self.view {
+            let props = CallPathProps {
+                view,
+                editor_symbol: None,
+            };
+            let report = crate::ui::call_path::map::show(
+                ui,
+                &props,
+                crate::ui::call_path::TestVisibility::ProductionOnly,
+            );
+            if let Some(event) = report.events.last() {
+                self.last = format!("{event:?}");
+            }
         }
     }
 }
