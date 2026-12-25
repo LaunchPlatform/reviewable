@@ -19,6 +19,7 @@ use super::Scope;
 use super::named_container;
 use super::syntax;
 use crate::model::KIND_CLASS;
+use crate::model::KIND_FIELD;
 use crate::model::KIND_FN;
 use crate::model::KIND_VAR;
 use crate::model::ROLE_ITEM;
@@ -64,7 +65,7 @@ impl Language for Python {
     }
 
     fn is_binding_write(&self, node: Node<'_>) -> bool {
-        node.parent().and_then(with_alias) == Some(node)
+        is_with_alias(node)
     }
 
     fn define<'a>(&self, node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
@@ -75,12 +76,24 @@ impl Language for Python {
             "as_pattern_target" => {
                 let name = with_alias(node)?;
                 if scope.container_kind == Some(KIND_CLASS) {
+                    if bound_in_container(scope, name, KIND_FIELD) {
+                        return None;
+                    }
                     return Some(Definition::Binding(Binding::Field {
                         name,
                         parent: scope.container,
                     }));
                 }
-                names_binding(unbound(vec![name], scope), ROLE_LOCAL, BindingScope::Block)
+                if already_bound(scope, name) {
+                    return None;
+                }
+                // A scoped pattern keeps the alias visible after the suite but
+                // prevents same-file fallback in unrelated functions.
+                let end = syntax::end_byte(name);
+                Some(Definition::Binding(Binding::Pattern {
+                    names: vec![(name, end)],
+                    scope: end..scope.scope_end,
+                }))
             }
             "parameters" => {
                 let mut names = Vec::new();
@@ -98,6 +111,17 @@ impl Language for Python {
 
     fn name_use(&self, node: Node<'_>) -> Option<NameUse> {
         if node.kind() != "identifier" {
+            return None;
+        }
+        if is_with_alias(node) {
+            let mut ancestor = node.parent();
+            while let Some(owner) = ancestor {
+                match owner.kind() {
+                    "class_definition" => return Some(NameUse::Field),
+                    "function_definition" => return None,
+                    _ => ancestor = owner.parent(),
+                }
+            }
             return None;
         }
         let parent = node.parent()?;
@@ -122,8 +146,19 @@ fn with_alias(target: Node<'_>) -> Option<Node<'_>> {
     if target.kind() != "as_pattern_target" || target.parent()?.parent()?.kind() != "with_item" {
         return None;
     }
-    let name = target.named_child(0)?;
+    let mut name = target.named_child(0)?;
+    while name.kind() == "parenthesized_expression" {
+        name = name.named_child(0)?;
+    }
     (name.kind() == "identifier").then_some(name)
+}
+
+fn is_with_alias(node: Node<'_>) -> bool {
+    let mut parent = node.parent();
+    while let Some(wrapper) = parent.filter(|p| p.kind() == "parenthesized_expression") {
+        parent = wrapper.parent();
+    }
+    parent.and_then(with_alias) == Some(node)
 }
 
 fn assignment<'a>(node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
@@ -180,11 +215,15 @@ fn unbound<'a>(names: Vec<Node<'a>>, scope: &Scope<'_>) -> Vec<Node<'a>> {
 }
 
 fn already_bound(scope: &Scope<'_>, name: Node<'_>) -> bool {
+    bound_in_container(scope, name, KIND_VAR)
+}
+
+fn bound_in_container(scope: &Scope<'_>, name: Node<'_>, kind: u8) -> bool {
     let Some(text) = syntax::node_text(name, scope.src) else {
         return false;
     };
     scope.symbols.iter().any(|symbol| {
-        symbol.kind == KIND_VAR
+        symbol.kind == kind
             && symbol.parent == scope.container
             && scope
                 .strings
