@@ -53,10 +53,13 @@ REVIEWABLE_UI_METRICS=1 cargo test --locked --lib invisible_background_waits_do_
 cargo test --locked --lib rust_review_navigation -- --ignored --nocapture
 ```
 
-Samply declined to record at this host's Linux perf access level of 2. The alternative below uses [gperftools](https://github.com/gperftools/gperftools/blob/master/docs/cpuprofile.adoc) on Linux with libprofiler installed. Use the test binary printed by the first command, with the metrics environment variable unset.
+Samply declined to record at this host's Linux perf access level of 2. The alternative below uses [gperftools](https://github.com/gperftools/gperftools/blob/master/docs/cpuprofile.adoc) on Linux with libprofiler installed. The first command uses Python 3 to pick the test binary from Cargo’s JSON output. Leave the metrics environment variable unset.
 
 ```sh
-cargo test --locked --lib --no-run
+TEST_BINARY=$(cargo test --locked --lib --no-run --message-format=json | python3 -c '
+import json, sys
+print(next(m["executable"] for m in map(json.loads, sys.stdin)
+           if m.get("executable") and m["target"]["name"] == "reviewable"))')
 CPUPROFILE="$PWD/ui.prof" CPUPROFILE_FREQUENCY=500 LD_PRELOAD=libprofiler.so.0 \
   "$TEST_BINARY" settled_file_frames --ignored --nocapture
 google-pprof --collapsed "$TEST_BINARY" ui.prof > ui.folded
@@ -86,7 +89,7 @@ After opening a local file, wait for initial jobs and animations to settle. Leav
 | Signal | Interpretation |
 | --- | --- |
 | fps | Observed egui frames per second in a roughly one-second window starting with a sample. A partial second of activity lowers this number. It measures UI activity, including input and animations. Only a presentation tool can tell how many frames reached the display. |
-| frames / passes | egui can retry layout in a frame. Durations for the same frame within the window are summed. Extra passes are worth investigating if frequent. |
+| frames / passes | egui can retry layout in a frame. The first pass sets the frame’s reporting window using its capture time. Retries share that frame’s budget even across a window boundary. Extra passes are worth investigating if frequent. |
 | p95 ms | 95% of observed frames took at most this long in each region. Total covers `ReviewApp::paint_ui`, including setup, overlays and command handling. Separate timers cover the three columns, top panel and status bar. Center includes internal pages or the file view. A skipped column contributes zero. Each percentile may come from a different frame, so don't add or subtract them. |
 | max and over 60/120 Hz | Worst total and counts exceeding 16.67 / 8.33 ms. These are **shared** frame deadlines. For example, a 5 ms center consumes 30% at 60 Hz or 60% at 120 Hz. Leave time for logic, tessellation, submission, GPU and presentation. No universal per-widget limit applies. |
 | top request | Most frequent previous-pass egui repaint request site and count. Resolve app locations relative to `src/ui/`. External sites are grouped by line only. Requests can be delayed or coalesced. Input and OS events can wake the app without a recorded request. |

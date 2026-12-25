@@ -24,6 +24,7 @@ pub(super) fn init() {
 #[derive(Default)]
 pub(super) struct Pass {
     start: Option<Instant>,
+    retry: bool,
     pub(super) top: Duration,
     pub(super) status: Duration,
     pub(super) sidebar: Duration,
@@ -61,8 +62,9 @@ impl Pass {
         Clock(self.start.map(|_| Instant::now()))
     }
 
-    pub(super) fn finish(self, ctx: &egui::Context) {
+    pub(super) fn finish(mut self, ctx: &egui::Context) {
         if let (Some(start), Some(Some(tx))) = (self.start, SENDER.get()) {
+            self.retry = ctx.will_discard();
             let sample = Sample {
                 total: start.elapsed(),
                 frame: ctx.cumulative_frame_nr(),
@@ -78,6 +80,8 @@ impl Pass {
 
 #[derive(Default)]
 struct Window {
+    deadline: Option<Instant>,
+    retry: bool,
     frames: Vec<[Duration; 6]>,
     last: Option<u64>,
     passes: usize,
@@ -85,7 +89,16 @@ struct Window {
 }
 
 impl Window {
-    fn add(&mut self, sample: Sample) {
+    // Use the end of the first pass as the frame timestamp. A slow stderr
+    // consumer can receive several seconds of samples in one burst.
+    fn add(&mut self, sample: Sample) -> Option<Self> {
+        let captured = sample.pass.start.expect("only enabled passes are sent") + sample.total;
+        let previous = (self.last != Some(sample.frame)
+            && self.deadline.is_some_and(|end| captured >= end))
+        .then(|| std::mem::take(self));
+        self.deadline
+            .get_or_insert(captured + Duration::from_secs(1));
+        self.retry = sample.pass.retry;
         if self.last.replace(sample.frame) != Some(sample.frame) {
             self.frames.push([Duration::ZERO; 6]);
         }
@@ -110,6 +123,7 @@ impl Window {
                 .unwrap_or("external");
             *self.requests.entry((source, cause.line)).or_default() += 1;
         }
+        previous
     }
 
     fn summary(&self, elapsed: Duration) -> String {
@@ -157,21 +171,36 @@ impl Window {
     }
 }
 
+fn print_window(window: &Window) {
+    let summary = window.summary(Duration::from_secs(1));
+    let dropped = DROPPED.swap(0, Ordering::Relaxed);
+    let _ = writeln!(std::io::stderr().lock(), "{summary} | dropped {dropped}");
+}
+
 fn report(rx: &mpsc::Receiver<Sample>) {
+    let mut window = Window::default();
     loop {
-        let Ok(first) = rx.recv() else { return };
-        let start = Instant::now();
-        let mut window = Window::default();
-        window.add(first);
-        while let Some(left) = Duration::from_secs(1).checked_sub(start.elapsed()) {
-            let Ok(sample) = rx.recv_timeout(left) else {
-                break;
-            };
-            window.add(sample);
+        // A discarded pass is incomplete. Wait for its retry even when
+        // the reporting deadline falls between the two passes.
+        let sample = if let Some(end) = window.deadline
+            && !window.retry
+        {
+            match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                Ok(sample) => sample,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    print_window(&window);
+                    window = Window::default();
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            let Ok(sample) = rx.recv() else { return };
+            sample
+        };
+        if let Some(previous) = window.add(sample) {
+            print_window(&previous);
         }
-        let summary = window.summary(start.elapsed());
-        let dropped = DROPPED.swap(0, Ordering::Relaxed);
-        let _ = writeln!(std::io::stderr().lock(), "{summary} | dropped {dropped}");
     }
 }
 
@@ -180,13 +209,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn multiple_passes_share_a_budget_and_outliers_remain_visible() {
+    fn a_retry_past_the_deadline_still_counts_as_one_slow_frame() {
+        let origin = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
         let mut window = Window::default();
-        let mut add = |frame, millis| {
+        let mut add = |frame, offset, millis, retry| {
             window.add(Sample {
                 frame,
                 total: Duration::from_millis(millis),
-                pass: Pass::default(),
+                pass: Pass {
+                    start: Some(origin + Duration::from_millis(offset)),
+                    retry,
+                    ..Pass::default()
+                },
+                causes: Vec::new(),
+            })
+        };
+        assert!(add(0, 0, 1, false).is_none());
+        assert!(add(1, 985, 10, true).is_none());
+        assert!(add(1, 995, 8, false).is_none());
+        let summary = add(2, 1004, 2, false)
+            .unwrap()
+            .summary(Duration::from_secs(1));
+        assert!(summary.contains("2 frames/3 passes"), "{summary}");
+        assert!(
+            summary.contains("max 18.00 | over 60/120 Hz 1/1"),
+            "{summary}"
+        );
+        let current = window.summary(Duration::from_secs(1));
+        assert!(
+            current.contains("1 frames/1 passes") && current.contains("max 2.00"),
+            "{current}"
+        );
+    }
+
+    #[test]
+    fn multiple_passes_share_a_budget_and_outliers_remain_visible() {
+        let mut window = Window::default();
+        let origin = Instant::now();
+        let mut add = |frame, millis| {
+            let _ = window.add(Sample {
+                frame,
+                total: Duration::from_millis(millis),
+                pass: Pass {
+                    start: Some(origin),
+                    ..Pass::default()
+                },
                 causes: Vec::new(),
             });
         };
