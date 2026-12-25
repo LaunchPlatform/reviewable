@@ -20,6 +20,10 @@ pub(in crate::ui) struct Quote {
     preview: Option<f32>,
 }
 
+#[expect(
+    clippy::ref_option,
+    reason = "Serde passes the full field by reference to skip_serializing_if."
+)]
 fn session_only(target: &Option<Box<Location>>) -> bool {
     target
         .as_ref()
@@ -137,6 +141,11 @@ pub(in crate::ui) fn menu(ui: &mut Ui, text: &str, origin: Origin) {
         ui.data_mut(|d| d.insert_temp(Id::unique("quote-selection"), Some(pending)));
         ui.ctx().request_repaint();
     }
+}
+
+#[cfg(feature = "storybook")]
+pub(in crate::ui) fn discard(ctx: &Context) {
+    ctx.data_mut(|d| d.remove::<Option<Pending>>(Id::unique("quote-selection")));
 }
 
 pub(in crate::ui) fn finish(ctx: &Context) {
@@ -357,6 +366,34 @@ pub(in crate::ui) fn samples() -> Vec<Quote> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "storybook")]
+    #[test]
+    fn another_story_cannot_submit_the_preview_selection() {
+        use eframe::App as _;
+        let ctx = Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut browser = crate::ui::stories::Browser::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut paint = |group, name| {
+            browser.select_story(Some(group), Some(name)).unwrap();
+            ctx.run_ui(egui::RawInput::default(), |ui| browser.ui(ui, &mut frame))
+                .drop_without_applying_deltas();
+        };
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                Id::unique("quote-selection"),
+                Some(Pending {
+                    text: "Check the release build".into(),
+                    action: Action::Add,
+                    origin: Origin::Page,
+                }),
+            );
+        });
+        paint("Markdown", "File preview with blocked images");
+        paint("Foundations", "Copy selected text");
+        assert!(!chat_selected(&ctx));
+    }
 
     #[test]
     fn quote_returns_to_settings_without_an_open_repository() {

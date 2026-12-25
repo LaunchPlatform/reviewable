@@ -688,6 +688,8 @@ impl eframe::App for Browser {
         super::copy_menu::show(ui.ctx());
         if story.name == COPY_STORY.name {
             super::context::quotes::finish(ui.ctx());
+        } else {
+            super::context::quotes::discard(ui.ctx());
         }
     }
 }
