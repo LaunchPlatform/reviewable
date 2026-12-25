@@ -36,6 +36,7 @@ mod zen_search;
 pub(in crate::ui) use jobs::format_analysis_progress;
 mod layout;
 mod local_reviews;
+mod metrics;
 pub(super) mod nav;
 mod picker;
 mod project_search;
@@ -104,6 +105,7 @@ impl super::ReviewApp {
         reason = "the constructor names every review-app field, including the mini-map worker"
     )]
     fn build(path: Option<String>, repaint_ctx: Option<egui::Context>) -> Self {
+        metrics::init();
         let path_input = path.unwrap_or_default();
         let repaint_lock = std::sync::Arc::new(std::sync::OnceLock::new());
         if let Some(ctx) = repaint_ctx {
@@ -1217,15 +1219,34 @@ impl super::ReviewApp {
         if center.width() > 8.0 { center } else { area }
     }
 
+    fn paint_sidebar(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        cmds: &mut Vec<Cmd>,
+        metrics: &mut metrics::Pass,
+    ) {
+        let start = metrics.clock();
+        column_ui(ui, rect, "col-files", |ui| {
+            let focus = events::sidebar(ui, self, cmds);
+            if focus.took_search_focus {
+                self.global_search.focus = super::global_search::FocusRequest::None;
+            }
+            self.global_search.input_focused = focus.search_input_focused;
+        });
+        metrics.sidebar = start.elapsed();
+    }
+
     fn paint_columns(
         &mut self,
         ui: &mut egui::Ui,
         area: egui::Rect,
-        scroll: Option<super::ScrollRequest>,
-        pulse: f32,
+        jump: (Option<super::ScrollRequest>, f32),
+        metrics: &mut metrics::Pass,
         open_path: Option<&str>,
         cmds: &mut Vec<Cmd>,
     ) -> Option<super::IdentHit> {
+        let (scroll, pulse) = jump;
         let page = self.internal_page();
         let reviewing_file = matches!(
             self.tabs.active().view.kind,
@@ -1263,14 +1284,9 @@ impl super::ReviewApp {
             (self.context_ui.open && !self.context_ui.expanded).then_some(rects.right.left());
         self.global_search.input_focused = false;
         if !hide_sidebar {
-            column_ui(ui, rects.left, "col-files", |ui| {
-                let focus = events::sidebar(ui, self, cmds);
-                if focus.took_search_focus {
-                    self.global_search.focus = super::global_search::FocusRequest::None;
-                }
-                self.global_search.input_focused = focus.search_input_focused;
-            });
+            self.paint_sidebar(ui, rects.left, cmds, metrics);
         }
+        let start = metrics.clock();
         let (hit, editor_symbol) = if let Some(page) = page {
             let mut content = rects.center;
             if page_only {
@@ -1296,6 +1312,7 @@ impl super::ReviewApp {
                 });
             });
             if page_only {
+                metrics.center = start.elapsed();
                 ui.advance_cursor_after_rect(area);
                 return None;
             }
@@ -1303,6 +1320,8 @@ impl super::ReviewApp {
         } else {
             self.paint_center_column(ui, rects.center, scroll, pulse, open_path, cmds)
         };
+        metrics.center = start.elapsed();
+        let start = metrics.clock();
         let mut node_hover = None;
         column_ui(ui, rects.right, "col-context", |ui| {
             if self.context_ui.open && reviewing_file {
@@ -1320,6 +1339,7 @@ impl super::ReviewApp {
                 self.context_ui.open = true;
             }
         });
+        metrics.context = start.elapsed();
         self.occurrence = node_hover
             .as_deref()
             .map(crate::shell::symbol_name_from_node)
@@ -1841,7 +1861,28 @@ impl super::ReviewApp {
         }
     }
 
+    fn paint_trust_banner(&self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
+        let ask = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.trust == crate::analysis::TrustChoice::Ask);
+        if ask {
+            let package = self
+                .session
+                .as_ref()
+                .map_or(super::trust::SwiftPackage::Absent, |session| {
+                    session.swift_package
+                });
+            egui::Panel::top("trust").show(ui, |ui| match super::trust::show(ui, package) {
+                super::trust::TrustBannerEvent::Trust => cmds.push(Cmd::TrustProject),
+                super::trust::TrustBannerEvent::Syntax => cmds.push(Cmd::SyntaxOnly),
+                super::trust::TrustBannerEvent::None => {}
+            });
+        }
+    }
+
     pub(super) fn paint_ui(&mut self, ui: &mut egui::Ui) {
+        let mut metrics = metrics::Pass::begin();
         let _ = self.repaint_ctx.set(ui.ctx().clone());
         self.sync_appearance(ui.ctx());
         // egui constructed the root Ui before we applied the current preferences.
@@ -1861,30 +1902,16 @@ impl super::ReviewApp {
         if let Some((action, editor)) = self.pending_edit.take() {
             action.send(ui.ctx(), editor);
         }
-        let (scroll, pulse) = self.prepare_frame_jump(ui.ctx());
+        let jump = self.prepare_frame_jump(ui.ctx());
         let zen_fullscreen = self.is_zen_fullscreen();
         if !zen_fullscreen && !self.context_ui.expanded {
+            let start = metrics.clock();
             egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &mut cmds));
-        }
-        let ask = self
-            .session
-            .as_ref()
-            .is_some_and(|session| session.trust == crate::analysis::TrustChoice::Ask);
-        if ask && !zen_fullscreen && !self.context_ui.expanded {
-            let package = self
-                .session
-                .as_ref()
-                .map_or(super::trust::SwiftPackage::Absent, |session| {
-                    session.swift_package
-                });
-            egui::Panel::top("trust").show(ui, |ui| match super::trust::show(ui, package) {
-                super::trust::TrustBannerEvent::Trust => cmds.push(Cmd::TrustProject),
-                super::trust::TrustBannerEvent::Syntax => cmds.push(Cmd::SyntaxOnly),
-                super::trust::TrustBannerEvent::None => {}
-            });
-        }
-        if !zen_fullscreen && !self.context_ui.expanded {
+            metrics.top = start.elapsed();
+            self.paint_trust_banner(ui, &mut cmds);
+            let start = metrics.clock();
             self.paint_status_bar(ui, &mut cmds);
+            metrics.status = start.elapsed();
         }
         super::context::console::drawer(ui, &mut self.console_open);
         let area = ui.available_rect_before_wrap();
@@ -1899,7 +1926,14 @@ impl super::ReviewApp {
             .as_ref()
             .is_some_and(|draft| draft.source == crate::shell::DraftSource::Zen);
         self.prepare_context(ui.ctx());
-        let hit = self.paint_columns(ui, area, scroll, pulse, open_path.as_deref(), &mut cmds);
+        let hit = self.paint_columns(
+            ui,
+            area,
+            jump,
+            &mut metrics,
+            open_path.as_deref(),
+            &mut cmds,
+        );
         self.finish_context(ui.ctx());
         if let Some(placement) = super::context::take_settings(ui.ctx()) {
             cmds.push(events::page_command(
@@ -1937,6 +1971,7 @@ impl super::ReviewApp {
         self.sync_zen_fullscreen_viewport(ui.ctx());
         self.sync_tab();
         self.github.sync_pages(&self.tabs);
+        metrics.finish(ui.ctx());
     }
 
     fn project_shortcuts(&self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
@@ -5753,6 +5788,32 @@ mod worker_progress_and_repaint_tests {
             slow_delay > Duration::ZERO,
             "revealed progress must not tight-loop at 0ms, got {slow_delay:?}"
         );
+    }
+
+    /// Force identical frames to isolate the cost of repainting a settled view.
+    #[test]
+    #[ignore = "manual UI profiling fixture"]
+    fn settled_file_frames() {
+        let (_dir, mut app) = app_with_file_session("ui-repaint");
+        let ctx = egui::Context::default();
+        for step in 0..4 {
+            let _ = run_frame_with_output(&mut app, &ctx, f64::from(step) * 0.1);
+        }
+        settle_minimap(&mut app, &ctx);
+        for sidebar_hidden in [false, true] {
+            app.sidebar_hidden = sidebar_hidden;
+            let mut immediate = 0;
+            for step in 0..180 {
+                let (_, delay) = run_frame_with_output(
+                    &mut app,
+                    &ctx,
+                    1.0 + f64::from(step) / 60.0 + if sidebar_hidden { 3.0 } else { 0.0 },
+                );
+                immediate += usize::from(delay.is_zero());
+                std::thread::sleep(Duration::from_millis(16));
+            }
+            eprintln!("sidebar_hidden={sidebar_hidden} immediate requests={immediate}/180");
+        }
     }
 
     #[test]

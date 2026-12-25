@@ -1,5 +1,7 @@
 # Measuring interactive workloads
 
+For live UI timings, flame graphs and repaint investigations, see [Profiling Reviewable’s UI](ui-profiling.md).
+
 Run the benchmarks on an idle machine from the repository root. Use the same compiler, hardware, power settings and profile for the base and proposed change.
 
 ```sh
