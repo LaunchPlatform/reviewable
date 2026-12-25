@@ -116,6 +116,13 @@ pub enum Binding<'a> {
         /// Target parent container symbol id.
         parent: u32,
     },
+    /// Bind an alias to a field, reusing its address for later stores.
+    FieldAlias {
+        /// Identifier introduced by the alias.
+        name: Node<'a>,
+        /// Container that owns the field.
+        parent: u32,
+    },
     /// Individual variable or function-value declarators inside one declaration.
     Declarators {
         /// Symbol kind tag from [`crate::model`] (`KIND_*`).

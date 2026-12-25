@@ -19,7 +19,6 @@ use super::Scope;
 use super::named_container;
 use super::syntax;
 use crate::model::KIND_CLASS;
-use crate::model::KIND_FIELD;
 use crate::model::KIND_FN;
 use crate::model::KIND_VAR;
 use crate::model::ROLE_ITEM;
@@ -76,10 +75,7 @@ impl Language for Python {
             "as_pattern_target" => {
                 let name = with_alias(node)?;
                 if scope.container_kind == Some(KIND_CLASS) {
-                    if bound_in_container(scope, name, KIND_FIELD) {
-                        return None;
-                    }
-                    return Some(Definition::Binding(Binding::Field {
+                    return Some(Definition::Binding(Binding::FieldAlias {
                         name,
                         parent: scope.container,
                     }));
@@ -111,17 +107,6 @@ impl Language for Python {
 
     fn name_use(&self, node: Node<'_>) -> Option<NameUse> {
         if node.kind() != "identifier" {
-            return None;
-        }
-        if is_with_alias(node) {
-            let mut ancestor = node.parent();
-            while let Some(owner) = ancestor {
-                match owner.kind() {
-                    "class_definition" => return Some(NameUse::Field),
-                    "function_definition" => return None,
-                    _ => ancestor = owner.parent(),
-                }
-            }
             return None;
         }
         let parent = node.parent()?;
@@ -215,15 +200,11 @@ fn unbound<'a>(names: Vec<Node<'a>>, scope: &Scope<'_>) -> Vec<Node<'a>> {
 }
 
 fn already_bound(scope: &Scope<'_>, name: Node<'_>) -> bool {
-    bound_in_container(scope, name, KIND_VAR)
-}
-
-fn bound_in_container(scope: &Scope<'_>, name: Node<'_>, kind: u8) -> bool {
     let Some(text) = syntax::node_text(name, scope.src) else {
         return false;
     };
     scope.symbols.iter().any(|symbol| {
-        symbol.kind == kind
+        symbol.kind == KIND_VAR
             && symbol.parent == scope.container
             && scope
                 .strings
