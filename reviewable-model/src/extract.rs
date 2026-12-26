@@ -779,9 +779,11 @@ fn direct_call(lang: &dyn Language, node: Node<'_>, src: &str) -> Option<DirectC
             if !call_names_this(lang, parent, node) {
                 return None;
             }
-            if parent.kind() == "method_invocation"
-                && let Some(object) = parent.child_by_field_name("object")
-            {
+            if let Some(object) = match parent.kind() {
+                "method_invocation" => parent.child_by_field_name("object"),
+                "call" => parent.child_by_field_name("receiver"),
+                _ => None,
+            } {
                 if dynamic_expr(object) {
                     return None;
                 }
@@ -824,6 +826,7 @@ fn path_form(kind: &str) -> Option<u8> {
         | "selector_expression"
         | "navigation_expression"
         | "navigation_suffix"
+        | "member_access_expression"
         | "field_access" => Some(CALL_METHOD),
         "scoped_identifier" | "qualified_identifier" | "scoped_type_identifier" => {
             Some(CALL_SCOPED)
@@ -847,7 +850,12 @@ fn qualifier_text(parent: Node<'_>, src: &str) -> Option<String> {
         .or_else(|| parent.child_by_field_name("value"))
         .or_else(|| parent.child_by_field_name("operand"))
         .or_else(|| parent.child_by_field_name("argument"))
-        .or_else(|| parent.child_by_field_name("target"))?;
+        .or_else(|| parent.child_by_field_name("target"))
+        .or_else(|| match parent.kind() {
+            "member_access_expression" => parent.child_by_field_name("expression"),
+            "navigation_expression" => parent.named_child(0).filter(|n| n.kind() == "identifier"),
+            _ => None,
+        })?;
     simple_name(receiver, src)
 }
 

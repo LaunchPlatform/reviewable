@@ -7,10 +7,14 @@
 //! [`for_path`], so the symbol index leaves them out.
 
 mod c;
+mod cpp;
+mod csharp;
 mod go;
 mod java;
+mod kotlin;
 mod markup;
 mod python;
+mod ruby;
 mod rust;
 mod script;
 mod swift;
@@ -362,6 +366,15 @@ pub(crate) fn named_container(kind: u8, role: u8, node: Node<'_>) -> Option<Defi
     }))
 }
 
+fn binding(kind: u8, role: u8, name: Node<'_>) -> Definition<'_> {
+    Definition::Binding(Binding::Names {
+        kind,
+        role,
+        names: vec![name],
+        scope_is_node: false,
+    })
+}
+
 pub(crate) fn unnamed_function<'a>(role: u8) -> Definition<'a> {
     Definition::Container(Container {
         kind: crate::model::KIND_FN,
@@ -375,7 +388,7 @@ pub(crate) fn unnamed_function<'a>(role: u8) -> Definition<'a> {
 
 /// Returns the static registry of all built-in language modules.
 pub fn languages() -> &'static [&'static dyn Language] {
-    static ALL: [&dyn Language; 9] = [
+    static ALL: [&dyn Language; 13] = [
         &rust::LANGUAGE,
         &python::LANGUAGE,
         &script::JAVASCRIPT,
@@ -384,6 +397,10 @@ pub fn languages() -> &'static [&'static dyn Language] {
         &go::LANGUAGE,
         &java::LANGUAGE,
         &c::LANGUAGE,
+        &cpp::LANGUAGE,
+        &csharp::LANGUAGE,
+        &kotlin::LANGUAGE,
+        &ruby::LANGUAGE,
         &swift::LANGUAGE,
     ];
     &ALL
