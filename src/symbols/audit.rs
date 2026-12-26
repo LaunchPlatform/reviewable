@@ -217,3 +217,23 @@ fn observes_utf16_and_inverse_edge_at_the_same_use() {
     assert_eq!(row["edge"], "Direct");
     assert_eq!(row["marked"], true);
 }
+
+#[test]
+fn audit_hover_queue_reports_busy_and_disconnected_distinctly() {
+    let root =
+        crate::test_support::TempDir::with_files("audit-client", &[("example.py", "ping()\n")]);
+    let index = index_repo_cached(&root, None);
+    let probe = Probe {
+        path: "example.py".into(),
+        line: 1,
+        column: 0,
+        name: "ping".into(),
+    };
+    let (client, reply) = crate::analysis::hover::fixture();
+    let _first = client.request(&probe.path, 0, 0, || {}).unwrap();
+    let _second = client.request(&probe.path, 0, 0, || {}).unwrap();
+    let busy = probe.hover(&index, &client);
+    drop(reply);
+    let disconnected = probe.hover(&index, &client);
+    assert_eq!((busy, disconnected), ("busy", "disconnected"));
+}

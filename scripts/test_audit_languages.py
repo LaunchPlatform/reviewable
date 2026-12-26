@@ -50,6 +50,18 @@ class LanguageAuditTest(unittest.TestCase):
         self.assertEqual(audit.score(row, expected, "value"), "pass")
 
 
+    def test_lost_server_evidence_despite_unchanged_navigation(self):
+        row = dict(case=["f", 1], byte=5, expected=["file", 2], outcome="pass",
+                   server_location=["file", 1], hover="available")
+        before = {"local": {"syntax": {"rows": []}, "lsp": {"rows": [row]}}}
+        with patch("builtins.print"):
+            self.assertEqual(audit.regressions(before, before), 0)
+            for field, value in [("server_location", None), ("server_location", ["file", 2]),
+                                 ("hover", "empty"), ("hover", "unsupported")]:
+                after = copy.deepcopy(before)
+                after["local"]["lsp"]["rows"][0][field] = value
+                self.assertEqual(audit.regressions(before, after), 1)
+
     def test_lost_pass_even_when_total_unchanged(self):
         before = {"Go": {"syntax": {"rows": [
             dict(case=["first", 1], byte=9, expected=None, outcome="pass"),
