@@ -7,6 +7,13 @@
 //! another, and jumps to the next call site. The arrow in a path row continues
 //! that same call-site cycle.
 
+mod camera;
+pub(in crate::ui) mod map;
+mod motion;
+mod paint;
+mod route;
+mod scene;
+
 use super::Center;
 use super::EdgeCursor;
 use crate::graph::Diagram;
@@ -15,6 +22,7 @@ use crate::graph::PlacedNode;
 use crate::symbols::CallEdgeKind;
 use crate::symbols::CallPath;
 use crate::symbols::SymbolIndex;
+use std::sync::Arc;
 
 pub(super) const PATH_ICON_NAME: &str = "path";
 
@@ -28,6 +36,8 @@ pub(in crate::ui) struct CallPathView {
     /// Test callers removed. This is what the panel draws until Show tests is on.
     pub production: Diagram,
     production_truncated: bool,
+    maps: Arc<scene::Scene>,
+    production_maps: Arc<scene::Scene>,
 }
 
 impl CallPathView {
@@ -36,7 +46,20 @@ impl CallPathView {
         let filtered = index.production_call_path(&path);
         let production = crate::graph::diagram(&filtered, index);
         let diagram = crate::graph::diagram(&path, index);
+        let maps = Arc::new(scene::Scene::build(
+            &diagram,
+            index,
+            TestVisibility::IncludeTests,
+        ));
+        // Test callers can first appear beyond the diagram's two hops.
+        let production_maps = Arc::new(scene::Scene::build(
+            &production,
+            index,
+            TestVisibility::ProductionOnly,
+        ));
         Self {
+            maps,
+            production_maps,
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             path,
             diagram,
@@ -163,21 +186,45 @@ pub(in crate::ui) struct CallPathReport {
     pub node_hover: Option<String>,
 }
 
+fn toolbar(ui: &mut egui::Ui) -> (TestVisibility, bool) {
+    let tests_id = ui.make_persistent_id("call-path-show-tests");
+    let mut show_tests = remembered_show_tests(ui.data(|data| data.get_temp(tests_id)));
+    let map_id = ui.make_persistent_id("call-path-map");
+    let mut spatial = ui.data(|d| d.get_temp(map_id)).unwrap_or(false);
+    ui.horizontal_wrapped(|ui| {
+        use crate::ui::kit;
+        for (mode, icon, title) in [
+            (false, "tree-structure", "Paths"),
+            (true, "map-trifold", "File map"),
+        ] {
+            let label = kit::action_label(ui, icon, title, egui::Color32::PLACEHOLDER);
+            if kit::choice::toggle(ui, (mode == spatial).into(), label).clicked() {
+                spatial = mode;
+                ui.data_mut(|d| d.insert_temp(map_id, mode));
+            }
+        }
+        if ui.checkbox(&mut show_tests, "Show tests").changed() {
+            ui.data_mut(|data| data.insert_temp(tests_id, show_tests));
+        }
+    });
+    let visibility = if show_tests {
+        TestVisibility::IncludeTests
+    } else {
+        TestVisibility::ProductionOnly
+    };
+    (visibility, spatial)
+}
+
 /// The notes, diagram, and path rows. Widget ids are salted from `ui`,
 /// so a host that shows two diagrams wraps each in its own `push_id`.
 pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CallPathProps<'_>) -> CallPathReport {
     let path = &props.view.path;
     let mut report = CallPathReport::default();
     let events = &mut report.events;
-    let tests_id = ui.make_persistent_id("call-path-show-tests");
-    let mut show_tests = remembered_show_tests(ui.data(|data| data.get_temp(tests_id)));
-    if ui.checkbox(&mut show_tests, "Show tests").changed() {
-        ui.data_mut(|data| data.insert_temp(tests_id, show_tests));
-    }
-    let visibility = if show_tests {
-        TestVisibility::IncludeTests
-    } else {
-        TestVisibility::ProductionOnly
+    let (visibility, spatial) = toolbar(ui);
+    let truncated = match visibility {
+        TestVisibility::IncludeTests => path.truncated,
+        TestVisibility::ProductionOnly => props.view.production_truncated,
     };
     let drawn = included_diagram(props.view, visibility);
     if path.definitions > 1 {
@@ -188,6 +235,17 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CallPathProps<'_>) -> CallP
     }
     if drawn.paths.is_empty() {
         ui.label("No callers found.");
+    }
+    if spatial {
+        if truncated
+            || match visibility {
+                TestVisibility::ProductionOnly => props.view.production_maps.limited,
+                TestVisibility::IncludeTests => props.view.maps.limited,
+            }
+        {
+            ui.weak("Not every caller is shown.");
+        }
+        return map::show(ui, props, visibility);
     }
     let path_count = drawn.paths.len();
     let fitted = fitted_diagram(ui, props.view, visibility, ui.available_width() - 12.0);
@@ -241,11 +299,6 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CallPathProps<'_>) -> CallP
     stroke_path_rows(ui, path_rect, &listed.rects, &painted.focus);
     stroke_edge_arrows(ui, path_rect, &fitted, &listed.arrows, &painted.focus.edges);
     store_edge_pin(ui, pin_id, pin.as_ref());
-    let truncated = if show_tests {
-        path.truncated
-    } else {
-        props.view.production_truncated
-    };
     if truncated {
         ui.label("Not every caller is shown.");
     }
