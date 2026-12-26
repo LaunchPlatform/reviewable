@@ -104,6 +104,13 @@ pub(super) fn stories() -> Vec<Story> {
             folder: "Components/Code",
             tags: &["inspection", "hover"],
             group: "Type hover",
+            name: "TypeScript signature",
+            make: || Box::new(Fixture::new(Placement::Script)),
+        },
+        Story {
+            folder: "Components/Code",
+            tags: &["inspection", "hover"],
+            group: "Type hover",
             name: "Signature updates",
             make: || Box::new(Fixture::new(Placement::Updates(0))),
         },
@@ -118,6 +125,7 @@ enum Placement {
     Inline,
     Zen,
     Typed,
+    Script,
     Updates(u8),
     /// Paint the name at the very top of the window, so the bar flips below it.
     TopEdge,
@@ -154,6 +162,26 @@ impl Fixture {
             definition_clicks: 0,
             explanations: 0,
         }
+    }
+
+    fn signature(&self) -> crate::analysis::hover::Info {
+        let mut signature = crate::analysis::hover::Info {
+            text: "fn render(frame: &mut Frame, viewport: Rect, text_inset: f32, avoid: Option<Rect>, headers: &[StickyHeader])".into(),
+            module: Some("app::view".into()),
+            ..Default::default()
+        };
+        if matches!(self.placement, Placement::Script) {
+            signature.text = "function render(frame: Frame): number".into();
+            signature.module = None;
+        }
+        if matches!(self.placement, Placement::Updates(3)) {
+            signature.targets.push(crate::analysis::hover::Target {
+                name: "Frame".into(),
+                primary: true,
+                ..Default::default()
+            });
+        }
+        signature
     }
 
     fn update_controls(&mut self, ui: &mut egui::Ui) {
@@ -282,20 +310,9 @@ impl StoryState for Fixture {
                     .into(),
                 ..Default::default()
             });
-        let mut signature = crate::analysis::hover::Info {
-            text: "fn render(frame: &mut Frame, viewport: Rect, text_inset: f32, avoid: Option<Rect>, headers: &[StickyHeader])".into(),
-            module: Some("app::view".into()),
-            ..Default::default()
-        };
-        if matches!(self.placement, Placement::Updates(3)) {
-            signature.targets.push(crate::analysis::hover::Target {
-                name: "Frame".into(),
-                primary: true,
-                ..Default::default()
-            });
-        }
+        let signature = self.signature();
         let status = match self.placement {
-            Placement::Updates(2 | 3) => Some(Header::Ready(&signature)),
+            Placement::Script | Placement::Updates(2 | 3) => Some(Header::Ready(&signature)),
             Placement::Project(phase) => Some(Header::Project(phase)),
             Placement::Unavailable => Some(Header::Unavailable),
             Placement::Loading | Placement::Updates(1) => Some(Header::Loading),

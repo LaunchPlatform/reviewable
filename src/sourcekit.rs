@@ -4,6 +4,7 @@
 //! `sourcekit-lsp`, and it does not download a toolchain. Syntax navigation
 //! stays in place when the server is missing.
 
+use crate::analysis::{DriveError, Server};
 use crate::diagnostics::{Level, event, scope};
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -13,7 +14,6 @@ use std::io::BufReader;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Child;
 use std::process::ChildStderr;
 use std::process::Command;
 use std::process::Stdio;
@@ -405,19 +405,29 @@ pub(crate) fn initialization_options(root: &Path, os: HostOs) -> Value {
 }
 
 /// Run SourceKit-LSP over Swift `queries` and return definition spans inside `root`.
-pub(crate) fn index_with_sourcekit_with_progress<F>(
+pub(crate) fn index_with_hover<F>(
     root: &Path,
     files: &[(String, String)],
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
     mut report: F,
+    connection: &mut Option<crate::analysis::Conn>,
 ) -> AnalysisOutcome
 where
     F: FnMut(AnalysisProgress),
 {
-    index_with_sourcekit_command(root, files, queries, cancel, None, &mut report)
+    index_impl(
+        root,
+        files,
+        queries,
+        cancel,
+        None,
+        &mut report,
+        Some(connection),
+    )
 }
 
+#[cfg(test)]
 pub(crate) fn index_with_sourcekit_command<F>(
     root: &Path,
     files: &[(String, String)],
@@ -425,6 +435,20 @@ pub(crate) fn index_with_sourcekit_command<F>(
     cancel: &AtomicBool,
     command_override: Option<Command>,
     report: &mut F,
+) -> AnalysisOutcome
+where
+    F: FnMut(AnalysisProgress),
+{
+    index_impl(root, files, queries, cancel, command_override, report, None)
+}
+fn index_impl<F>(
+    root: &Path,
+    files: &[(String, String)],
+    queries: &[AnalysisQuery],
+    cancel: &AtomicBool,
+    command_override: Option<Command>,
+    report: &mut F,
+    connection: Option<&mut Option<crate::analysis::Conn>>,
 ) -> AnalysisOutcome
 where
     F: FnMut(AnalysisProgress),
@@ -462,7 +486,7 @@ where
     }
     report(progress(AnalysisStage::Starting, 0, None));
     let root = crate::analysis::analyzer_root(root);
-    match drive(command, &root, files, queries, cancel, report) {
+    match drive(command, &root, files, queries, cancel, report, connection) {
         Ok(links) => AnalysisOutcome::Ready(links),
         Err(DriveError::Cancelled) => AnalysisOutcome::Cancelled,
         Err(DriveError::Failed(err)) => AnalysisOutcome::Failed(err),
@@ -478,11 +502,6 @@ fn progress(stage: AnalysisStage, completed: usize, total: Option<usize>) -> Ana
     }
 }
 
-enum DriveError {
-    Cancelled,
-    Failed(String),
-}
-
 fn drive<F>(
     mut command: Command,
     root: &Path,
@@ -490,6 +509,7 @@ fn drive<F>(
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
     report: &mut F,
+    connection: Option<&mut Option<crate::analysis::Conn>>,
 ) -> Result<Vec<SemanticLink>, DriveError>
 where
     F: FnMut(AnalysisProgress),
@@ -525,8 +545,9 @@ where
     std::thread::spawn(move || read_messages(stdout, &tx));
     let log = Arc::clone(&stderr_log);
     std::thread::spawn(move || collect_stderr(stderr, &log));
+    let mut server = Server(child);
     let mut conn = Conn {
-        child,
+        writing: Arc::default(),
         stdin,
         rx,
         next: 1,
@@ -536,25 +557,42 @@ where
         active_progress: HashSet::new(),
         last_progress_at: None,
     };
-    let result = drive_conn(&mut conn, root, files, queries, cancel, report);
+    let result = server.during_indexing(cancel, Arc::clone(&conn.writing), || {
+        let links = drive_conn(&mut conn, root, files, queries, cancel, report)?;
+        if connection.is_none() {
+            let _ = conn.request("shutdown", &json!(null));
+            let _ = conn.notify("exit", &json!(null));
+        }
+        Ok(links)
+    });
+    if result.is_ok()
+        && let Some(slot) = connection
+    {
+        *slot = Some(crate::analysis::Conn::from_sourcekit(
+            server,
+            conn.stdin,
+            conn.rx,
+            conn.next,
+            conn.stderr,
+        ));
+        return result;
+    }
     if matches!(&result, Err(DriveError::Failed(_))) {
         event(
             Level::Error,
             "sourcekit-lsp",
-            if matches!(conn.child.try_wait(), Ok(Some(_))) {
+            if matches!(server.0.try_wait(), Ok(Some(_))) {
                 "unexpected_exit"
             } else {
                 "failed"
             },
         );
     }
-    let _ = conn.child.kill();
-    let _ = conn.child.wait();
     result
 }
 
 struct Conn {
-    child: Child,
+    writing: Arc<Mutex<Option<Instant>>>,
     stdin: std::process::ChildStdin,
     rx: mpsc::Receiver<Value>,
     next: i64,
@@ -581,13 +619,10 @@ where
         .iter()
         .map(|(path, text)| (path.as_str(), text.as_str()))
         .collect();
-    open_query_documents(conn, root, &sources, queries, cancel)?;
+    open_documents(conn, root, files, cancel)?;
     report(progress(AnalysisStage::LoadingWorkspace, 0, None));
     wait_until_ready(conn, cancel)?;
-    let links = query_definitions(conn, root, &sources, queries, cancel, report)?;
-    let _ = conn.request("shutdown", &json!(null));
-    let _ = conn.notify("exit", &json!(null));
-    Ok(links)
+    query_definitions(conn, root, &sources, queries, cancel, report)
 }
 
 fn initialize_server(conn: &mut Conn, root: &Path, cancel: &AtomicBool) -> Result<(), DriveError> {
@@ -623,25 +658,18 @@ fn initialize_server(conn: &mut Conn, root: &Path, cancel: &AtomicBool) -> Resul
         .map_err(DriveError::Failed)
 }
 
-fn open_query_documents(
+// Hover also needs the snapshot text of declaration-only files.
+fn open_documents(
     conn: &mut Conn,
     root: &Path,
-    sources: &std::collections::HashMap<&str, &str>,
-    queries: &[AnalysisQuery],
+    files: &[(String, String)],
     cancel: &AtomicBool,
 ) -> Result<(), DriveError> {
-    let mut opened = HashSet::new();
-    for query in queries {
+    for (file, text) in files {
         if cancel.load(Ordering::Relaxed) {
             return Err(DriveError::Cancelled);
         }
-        if !opened.insert(query.file.as_str()) {
-            continue;
-        }
-        let Some(text) = sources.get(query.file.as_str()) else {
-            continue;
-        };
-        let path = root.join(&query.file);
+        let path = root.join(file);
         let uri = crate::analysis::file_uri(&path).map_err(DriveError::Failed)?;
         conn.notify(
             "textDocument/didOpen",
@@ -790,9 +818,16 @@ impl Conn {
 
     fn send(&mut self, value: &Value) -> Result<(), String> {
         let body = serde_json::to_vec(value).map_err(|err| err.to_string())?;
+        *self.writing.lock().expect("write timer poisoned") = Some(Instant::now());
+        let result = self.write_message(&body);
+        *self.writing.lock().expect("write timer poisoned") = None;
+        result
+    }
+
+    fn write_message(&mut self, body: &[u8]) -> Result<(), String> {
         write!(self.stdin, "Content-Length: {}\r\n\r\n", body.len())
             .map_err(|err| err.to_string())?;
-        self.stdin.write_all(&body).map_err(|err| err.to_string())?;
+        self.stdin.write_all(body).map_err(|err| err.to_string())?;
         self.stdin.flush().map_err(|err| err.to_string())
     }
 
@@ -805,7 +840,6 @@ impl Conn {
         let deadline = Instant::now() + budget;
         while Instant::now() < deadline {
             if cancel.load(Ordering::Relaxed) {
-                let _ = self.child.kill();
                 return Err(DriveError::Cancelled);
             }
             match self.rx.recv_timeout(Duration::from_millis(50)) {
@@ -1208,12 +1242,13 @@ mod tests {
         );
         let cancel = AtomicBool::new(false);
         assert_eq!(checkout_build(&lone, &cancel), SwiftBuild::Absent);
-        let outcome = super::index_with_sourcekit_with_progress(
+        let outcome = super::index_with_hover(
             &lone,
             &[("main.swift".to_owned(), "print(1)\n".to_owned())],
             &[],
             &cancel,
             |_| {},
+            &mut None,
         );
         assert!(matches!(outcome, AnalysisOutcome::Ready(links) if links.is_empty()));
         let package = crate::test_support::TempDir::with_files(
@@ -1492,8 +1527,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn review_regression_cancel_unblocks_swift_document_write() {
+        let root = crate::test_support::TempDir::with_files(
+            "sk-block",
+            &[("Package.swift", "// swift-tools-version: 6.1\n")],
+        );
+        let log = root.join("log.jsonl");
+        let stub = write_stub(&root, &log, StubMode::Blocked);
+        let cancel = AtomicBool::default();
+        let files = [("Large.swift".to_owned(), "// declaration\n".repeat(60000))];
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let start = Instant::now();
+                while !std::fs::read_to_string(&log)
+                    .unwrap_or_default()
+                    .contains("blocked")
+                    && start.elapsed() < Duration::from_secs(5)
+                {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                std::thread::sleep(Duration::from_millis(200));
+                cancel.store(true, Ordering::Relaxed);
+            });
+            let result = super::index_with_sourcekit_command(
+                &root,
+                &files,
+                &[],
+                &cancel,
+                Some(stub),
+                &mut |_| {},
+            );
+            assert!(matches!(result, AnalysisOutcome::Cancelled), "{result:?}");
+            assert!(
+                !std::fs::read_to_string(&log)
+                    .unwrap()
+                    .contains("finished waiting")
+            );
+        });
+    }
+
     #[derive(Clone, Copy)]
     enum StubMode {
+        Blocked,
         Ready,
         Outside,
         Hang,
@@ -1505,6 +1581,7 @@ mod tests {
     fn write_stub(dir: &Path, log: &Path, mode: StubMode) -> std::process::Command {
         let script = dir.join("sourcekit-lsp.py");
         let mode_text = match mode {
+            StubMode::Blocked => "blocked",
             StubMode::Ready => "ready",
             StubMode::Outside => "outside",
             StubMode::Hang => "hang",
@@ -1590,6 +1667,11 @@ while True:
         send({"jsonrpc": "2.0", "id": 100, "method": "window/workDoneProgress/create", "params": {"token": "index"}})
         send({"jsonrpc": "2.0", "id": 101, "method": "workspace/configuration", "params": {"items": [{"section": "sourcekit-lsp"}]}})
         send({"jsonrpc": "2.0", "id": 102, "method": "client/registerCapability", "params": {"registrations": []}})
+        if mode == "blocked":
+            log("blocked")
+            time.sleep(3)
+            log("finished waiting")
+            break
         if mode == "hang":
             while True:
                 time.sleep(0.2)

@@ -10,6 +10,7 @@
 
 pub(crate) mod hover;
 mod metrics;
+mod services;
 use crate::timing::detail;
 pub(crate) mod providers;
 
@@ -65,6 +66,10 @@ pub(crate) enum AnalysisStage {
 pub(crate) enum AnalyzerKind {
     Rust,
     Swift,
+    Python,
+    Go,
+    Java,
+    Script,
 }
 
 /// Snapshot of progress emitted by [`index_with_rust_analyzer_with_progress`].
@@ -224,7 +229,7 @@ enum ResolveError {
     Failed(String),
 }
 
-enum DriveError {
+pub(crate) enum DriveError {
     Cancelled,
     Failed(String),
 }
@@ -588,6 +593,9 @@ where
     let log = Arc::clone(&stderr_log);
     std::thread::spawn(move || collect_stderr(stderr, &log));
     let mut conn = Conn {
+        kind: AnalyzerKind::Rust,
+        _data: None,
+        supports_type: true,
         inbox: launch.inbox,
         snapshot: None,
         server: None,
@@ -617,10 +625,13 @@ where
     result.map(|links| (links, conn))
 }
 
-struct Conn {
+pub(crate) struct Conn {
+    kind: AnalyzerKind,
+    supports_type: bool,
     inbox: Option<hover::Inbox>,
     // Reap the process before removing its working directory on Windows.
     server: Option<Server>,
+    _data: Option<tempfile::TempDir>,
     snapshot: Option<providers::PrSnapshot>,
     writing: Arc<Mutex<Option<Instant>>>,
     stdin: Box<dyn Write + Send>,
@@ -630,7 +641,7 @@ struct Conn {
     stderr: Arc<Mutex<String>>,
 }
 
-struct Server(std::process::Child);
+pub(crate) struct Server(pub(crate) std::process::Child);
 
 impl Drop for Server {
     fn drop(&mut self) {
@@ -642,7 +653,7 @@ impl Drop for Server {
 impl Server {
     // The OS can block a pipe write indefinitely if the server stops reading.
     // Monitor only the indexing phase. The hover client owns the process later.
-    fn during_indexing<T>(
+    pub(crate) fn during_indexing<T>(
         &mut self,
         cancel: &AtomicBool,
         writing: Arc<Mutex<Option<Instant>>>,
@@ -673,7 +684,7 @@ impl Server {
                 Err(DriveError::Cancelled)
             } else if stalled {
                 Err(DriveError::Failed(
-                    "rust-analyzer stopped reading requests.".into(),
+                    "Language server stopped reading requests.".into(),
                 ))
             } else {
                 result
@@ -794,7 +805,7 @@ fn initialize_server(
         .map_err(DriveError::Failed)
 }
 
-// A hover can target any indexed Rust file, including files without
+// A hover can target any indexed file, including files without
 // definition queries. Register their snapshot text before workspace load
 // settles so hovers use the same revision as navigation.
 fn open_documents<'a>(
@@ -815,7 +826,7 @@ fn open_documents<'a>(
             &json!({
                 "textDocument": {
                     "uri": uri,
-                    "languageId": "rust",
+                    "languageId": services::document_language(file),
                     "version": 1,
                     "text": text,
                 }
@@ -881,19 +892,13 @@ fn query_method(query: &AnalysisQuery) -> &'static str {
     }
 }
 
-fn query_definitions(
-    conn: &mut Conn,
-    root: &Path,
-    documents: &std::collections::HashMap<&str, Document<'_>>,
-    queries: &[AnalysisQuery],
-    cancel: &AtomicBool,
+fn definition_progress(
+    kind: AnalyzerKind,
+    total: usize,
     report: &mut impl FnMut(AnalysisProgress),
-    window: usize,
-) -> Result<Vec<SemanticLink>, DriveError> {
-    let _timing = crate::timing::Stage::worker("rust-definitions");
-    let total = queries.len();
+) -> impl FnMut(usize) {
     let mut last_report = Instant::now();
-    let mut report_progress = |completed: usize| {
+    move |completed: usize| {
         if completed.is_multiple_of(16)
             || completed == total
             || last_report.elapsed().as_millis() >= 50
@@ -903,10 +908,23 @@ fn query_definitions(
                 stage: AnalysisStage::Querying,
                 completed,
                 total: Some(total),
-                analyzer: AnalyzerKind::Rust,
+                analyzer: kind,
             });
         }
-    };
+    }
+}
+fn query_definitions(
+    conn: &mut Conn,
+    root: &Path,
+    documents: &std::collections::HashMap<&str, Document<'_>>,
+    queries: &[AnalysisQuery],
+    cancel: &AtomicBool,
+    report: &mut impl FnMut(AnalysisProgress),
+    window: usize,
+) -> Result<Vec<SemanticLink>, DriveError> {
+    let _timing = crate::timing::Stage::worker("language-definitions");
+    let total = queries.len();
+    let mut report_progress = definition_progress(conn.kind, total, report);
     report_progress(0);
     // IDs increase in send order. Bound the window and the time spent waiting
     // for its oldest request even when newer replies keep arriving.
@@ -958,6 +976,12 @@ fn query_definitions(
         let Some((id, message)) = conn.response(cancel, sent + Duration::from_secs(20))? else {
             if let Some(stats) = &mut stats {
                 stats.timeout();
+            }
+            if conn.kind != AnalyzerKind::Rust {
+                return Err(DriveError::Failed(format!(
+                    "{} timed out.",
+                    conn.kind.server()
+                )));
             }
             pending.remove(&oldest);
             conn.notify("$/cancelRequest", &json!({"id":oldest}))
@@ -1044,7 +1068,10 @@ impl Conn {
                 return Ok(message);
             }
         }
-        Err(DriveError::Failed("rust-analyzer timed out.".to_owned()))
+        Err(DriveError::Failed(format!(
+            "{} timed out.",
+            self.kind.server()
+        )))
     }
 
     fn response(
@@ -1072,6 +1099,12 @@ impl Conn {
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    if self.kind != AnalyzerKind::Rust {
+                        return Err(DriveError::Failed(format!(
+                            "{} stopped.",
+                            self.kind.server()
+                        )));
+                    }
                     return Err(DriveError::Failed(exited_message(&stderr_text(
                         &self.stderr,
                     ))));
@@ -1095,6 +1128,10 @@ impl Conn {
     }
 
     fn note(&mut self, message: &Value) {
+        if self.kind != AnalyzerKind::Rust {
+            self.handle_service_message(message);
+            return;
+        }
         if message.get("method").and_then(Value::as_str) != Some("experimental/serverStatus") {
             return;
         }
@@ -1377,6 +1414,9 @@ mod tests {
             .unwrap();
         drop(tx);
         let mut conn = super::Conn {
+            kind: super::AnalyzerKind::Rust,
+            _data: None,
+            supports_type: true,
             inbox: Some(inbox),
             snapshot: None,
             server: None,
@@ -1429,6 +1469,9 @@ mod tests {
         }
         drop(tx);
         let mut conn = super::Conn {
+            kind: super::AnalyzerKind::Rust,
+            _data: None,
+            supports_type: true,
             inbox: None,
             snapshot: None,
             server: None,

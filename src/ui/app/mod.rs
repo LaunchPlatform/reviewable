@@ -1579,7 +1579,7 @@ impl super::ReviewApp {
                 self.session
                     .as_ref()
                     .and_then(|s| s.index_for(super::context::panel::ContextPane::Current))
-                    .and_then(|idx| idx.rust_hover.as_ref()),
+                    .and_then(|idx| idx.hover_client(&hit.file)),
             )
         {
             if hit.jump || hit.new_tab {

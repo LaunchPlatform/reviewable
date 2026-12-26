@@ -1,4 +1,4 @@
-//! Provider dispatch and checkout validation. Both servers read the local
+//! Provider dispatch and checkout validation. The servers read the local
 //! workspace, even when the editor opens a document from a Git revision.
 //!
 //! We compare indexed language sources and known build files, including
@@ -87,6 +87,37 @@ impl AnalyzerKind {
                 ) || path.ends_with(".cargo/config.toml")
                     || path.ends_with(".cargo/config")
             }
+            Self::Python => {
+                matches!(
+                    name,
+                    "pyproject.toml" | "pyrightconfig.json" | "setup.cfg" | "requirements.txt"
+                ) || Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("pyi"))
+            }
+            Self::Go => matches!(name, "go.mod" | "go.sum" | "go.work" | "go.work.sum"),
+            Self::Java => {
+                matches!(
+                    name,
+                    "pom.xml"
+                        | "build.gradle"
+                        | "build.gradle.kts"
+                        | "settings.gradle"
+                        | "settings.gradle.kts"
+                        | ".project"
+                        | ".classpath"
+                ) || path.contains(".settings/")
+            }
+            Self::Script => {
+                matches!(name, "package.json" | "jsconfig.json" | "tsconfig.json")
+                    || Path::new(name).extension().is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("mts") || ext.eq_ignore_ascii_case("cts")
+                    })
+                    || (name.starts_with("tsconfig.")
+                        && Path::new(name)
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("json")))
+            }
             Self::Swift => matches!(
                 name,
                 "Package.swift"
@@ -99,17 +130,36 @@ impl AnalyzerKind {
     }
 
     fn source(self, path: &str) -> bool {
-        let grammar = match self {
-            Self::Rust => "rust",
-            Self::Swift => "swift",
-        };
-        reviewable_model::for_path(Path::new(path)).is_some_and(|lang| lang.id() == grammar)
+        Self::for_file(path) == Some(self)
     }
+
+    pub(crate) fn for_file(path: &str) -> Option<Self> {
+        let lang = reviewable_model::for_path(Path::new(path))?;
+        Self::for_grammar(lang.id())
+    }
+
+    pub(crate) fn for_grammar(grammar: &str) -> Option<Self> {
+        Some(match grammar {
+            "rust" => Self::Rust,
+            "swift" => Self::Swift,
+            "python" => Self::Python,
+            "go" => Self::Go,
+            "java" => Self::Java,
+            "typescript" | "tsx" | "javascript" => Self::Script,
+            _ => return None,
+        })
+    }
+
+    const EXTRA: [Self; 4] = [Self::Python, Self::Go, Self::Java, Self::Script];
 
     pub(crate) fn server(self) -> &'static str {
         match self {
             Self::Rust => "rust-analyzer",
             Self::Swift => "sourcekit-lsp",
+            Self::Python => "pyright-langserver",
+            Self::Java => "jdtls",
+            Self::Go => "gopls",
+            Self::Script => "typescript-language-server",
         }
     }
 }
@@ -126,7 +176,9 @@ impl Provider {
         } else if swift_build == SwiftBuildDescription::Present && index.has_swift_sources() {
             Some(AnalyzerKind::Swift)
         } else {
-            None
+            AnalyzerKind::EXTRA
+                .into_iter()
+                .find(|kind| index.has_provider(*kind))
         }
     }
 
@@ -146,6 +198,15 @@ impl Provider {
                 files: index.swift_sources(),
                 queries: index.swift_queries().to_vec(),
             });
+        }
+        for kind in AnalyzerKind::EXTRA {
+            if index.has_provider(kind) {
+                jobs.push(Self {
+                    kind,
+                    files: index.provider_sources(kind),
+                    queries: index.provider_queries(kind),
+                });
+            }
         }
         jobs
     }
@@ -191,12 +252,22 @@ impl Provider {
                 },
                 |conn| connection = Some(conn),
             ),
-            AnalyzerKind::Swift => crate::sourcekit::index_with_sourcekit_with_progress(
+            AnalyzerKind::Swift => crate::sourcekit::index_with_hover(
                 root,
                 &self.files,
                 &self.queries,
                 cancel,
                 report,
+                &mut connection,
+            ),
+            kind => super::services::index(
+                kind,
+                root,
+                &self.files,
+                &self.queries,
+                cancel,
+                report,
+                &mut connection,
             ),
         });
         let root = super::analyzer_root(root);
@@ -512,5 +583,167 @@ mod tests {
         let text = "func demo() {\r\n  let smile = \"😀\"; ping()\r\n}\r\n";
         let offset = u32::try_from(text.find("ping").expect("call")).expect("short fixture");
         assert_eq!(crate::analysis::lsp_position(text, offset), (1, 20));
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+    use crate::test_support::TempDir;
+
+    #[test]
+    fn mixed_project_groups_scripts_and_keeps_other_providers_independent() {
+        let dir = TempDir::with_files(
+            "languages",
+            &[
+                ("a.ts", "export function run() {}"),
+                ("b.tsx", "run()"),
+                ("c.js", "run()"),
+                ("a.py", "run()"),
+                ("A.java", "class A { void f(){run();} }"),
+                ("a.go", "package a\nfunc f(){run()}"),
+            ],
+        );
+        let index = crate::symbols::index_repo_cached(&dir, None);
+        let jobs = Provider::available(&index, SwiftBuildDescription::Absent);
+        assert_eq!(jobs.len(), 4);
+        let scripts = jobs
+            .iter()
+            .find(|p| p.kind.server() == "typescript-language-server")
+            .unwrap();
+        assert_eq!(scripts.files.len(), 3);
+        assert!(
+            scripts
+                .queries
+                .iter()
+                .any(|q| q.file == "c.js" && q.name == "run")
+        );
+        let cancel = AtomicBool::default();
+        dir.write("c.js", "other()");
+        for job in jobs {
+            let result = job.checked(&dir, None, &cancel, || AnalysisOutcome::Ready(vec![]));
+            assert_eq!(
+                matches!(result, AnalysisOutcome::Failed(_)),
+                job.kind.server() == "typescript-language-server"
+            );
+        }
+    }
+
+    #[test]
+    fn review_regression_script_inputs_changed_during_indexing() {
+        let dir = TempDir::with_files("module-inputs", &[("main.ts", "import './types.mjs'")]);
+        let index = crate::symbols::index_repo_cached(&dir, None);
+        let provider = Provider::available(&index, SwiftBuildDescription::Absent)
+            .pop()
+            .unwrap();
+        for file in ["types.mts", "types.cts", "types.d.mts", "types.d.cts"] {
+            dir.write(file, "export type Id = number");
+            let outcome = provider.checked(&dir, None, &AtomicBool::default(), || {
+                dir.write(file, "export type Id = string");
+                AnalysisOutcome::Ready(vec![])
+            });
+            assert!(matches!(outcome, AnalysisOutcome::Failed(_)), "{file}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a local server for REVIEWABLE_TEST_LANGUAGE"]
+    fn live_language_navigation() {
+        let lang = std::env::var("REVIEWABLE_TEST_LANGUAGE").unwrap();
+        let (path, src) = match lang.as_str() {
+            "python" => (
+                "main.py",
+                "def ping():\n    return 1\nprint('🐝', ping())\n",
+            ),
+            "go" => (
+                "main.go",
+                "package main\nfunc ping() int {return 1}\nfunc main(){println(\"🐝\", ping())}\n",
+            ),
+            "java" => (
+                "src/Probe.java",
+                "class Probe {\nstatic int ping(){return 1;}\nint read(){ String s=\"🐝\"; return ping(); }\n}\n",
+            ),
+            "typescript" => (
+                "main.ts",
+                "function ping(): number {return 1;}\nconsole.log('🐝', ping());\n",
+            ),
+            "javascript" => (
+                "main.js",
+                "function ping() {return 1;}\nconsole.log('🐝', ping());\n",
+            ),
+            "swift" => (
+                "Sources/Probe/main.swift",
+                "func ping() -> Int { 1 }\nprint(\"🐝\", ping())\n",
+            ),
+            _ => panic!("unknown language"),
+        };
+        let dir = TempDir::with_files("lsp-live", &[(path, src)]);
+        if lang == "go" {
+            dir.write("go.mod", "module example.org/probe\n\ngo 1.22\n");
+        }
+        if lang == "swift" {
+            dir.write("Package.swift","// swift-tools-version: 6.1\nimport PackageDescription\nlet package = Package(name: \"Probe\", targets: [.executableTarget(name: \"Probe\")])\n");
+        }
+        let mut index = crate::symbols::index_repo_cached(&dir, None);
+        let provider = Provider::available(&index, SwiftBuildDescription::Present)
+            .pop()
+            .expect("language provider");
+        let cancel = AtomicBool::default();
+        let (result, client) = provider.run(Workspace::Checkout(&dir, None), &cancel, |_| {});
+        let AnalysisOutcome::Ready(links) = result else {
+            panic!("{result:?}")
+        };
+        let start = u32::try_from(src.rfind("ping").unwrap()).unwrap();
+        let (line, col) = super::super::lsp_position(src, start);
+        let client = client.expect("hover worker");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ticket = client
+            .request(path, line, col, move || {
+                let _ = tx.send(());
+            })
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(40)).unwrap();
+        assert!(
+            ticket.text().is_some_and(|text| text.contains("ping")),
+            "{:?}",
+            ticket.text()
+        );
+        assert!(
+            links.iter().any(|l| l.file == path
+                && l.start == start
+                && l.target_file == path
+                && l.target_line
+                    == if matches!(lang.as_str(), "java" | "go") {
+                        2
+                    } else {
+                        1
+                    }),
+            "{links:?}"
+        );
+        Arc::try_unwrap(client)
+            .expect("sole test client")
+            .finish_benchmark();
+        index.replace_semantic(provider.kind, links);
+        let line_no = line + 1;
+        let byte_col = u32::try_from(
+            src.lines()
+                .nth(crate::idx(line))
+                .unwrap()
+                .find("ping")
+                .unwrap(),
+        )
+        .unwrap();
+        let hit = index
+            .resolve_at_byte("ping", path, line_no, byte_col)
+            .unwrap();
+        assert!(hit.unique && hit.best.is_function());
+        assert!(
+            index
+                .references_for_address(&hit.best.address)
+                .unwrap()
+                .sites
+                .iter()
+                .any(|s| s.path == path && s.line == line_no)
+        );
     }
 }
