@@ -38,7 +38,7 @@ pub(super) fn accent(ui: &Ui, depth: usize) -> Color32 {
     }
 }
 
-fn short_name(name: &str, width: f32) -> String {
+pub(super) fn short_name(name: &str, width: f32) -> String {
     let mut out = String::new();
     let mut used = 0.;
     for c in name.chars() {
@@ -141,7 +141,10 @@ impl Canvas<'_> {
                 ink,
             );
         };
-        if panel.depth == 0 || rect.width() > 84. || (rect.width() > 54. && !open && count == 0) {
+        if panel.depth == 0
+            || (self.trace.is_empty()
+                && (rect.width() > 84. || (rect.width() > 54. && !open && count == 0)))
+        {
             chip(left, &label, color);
         }
         if open || count > 0 {

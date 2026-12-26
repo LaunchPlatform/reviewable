@@ -2,6 +2,7 @@
 //! from the selected, test-filtered caller walk and its indexed excerpts.
 use super::camera::{self, Camera, Layout, Plane, WIDTH, port_y};
 use super::paint::Canvas;
+use super::route::{self, Action, Pin, Routes, Start};
 use super::scene::{Link, Port, Scene};
 use super::{CallPathEvent, CallPathProps, CallPathReport, TestVisibility};
 use crate::symbols::CallEdgeKind;
@@ -14,7 +15,7 @@ struct State {
     revision: u64,
     camera: Option<Camera>,
     destination: Option<Camera>,
-    selected: Option<usize>,
+    pin: Option<Pin>,
 }
 
 impl State {
@@ -67,8 +68,25 @@ impl State {
 #[derive(Clone, Default)]
 struct Branches {
     expanded: BTreeSet<String>,
+    routes: Option<(Start, Arc<Routes>)>,
     cached: Option<Arc<(Scene, Vec<usize>)>>,
     revision: u64,
+}
+
+impl Branches {
+    fn routes(&mut self, scene: &Scene, seed: Option<Start>) -> Arc<Routes> {
+        let Some(seed) = seed else {
+            return Arc::default();
+        };
+        if let Some((previous, routes)) = &self.routes
+            && *previous == seed
+        {
+            return Arc::clone(routes);
+        }
+        let routes = Arc::new(Routes::find(scene, seed));
+        self.routes = Some((seed, Arc::clone(&routes)));
+        routes
+    }
 }
 
 // egui keeps temporary data for the lifetime of the context. Reuse the
@@ -185,14 +203,14 @@ pub(in crate::ui) fn show(
     let size = ui.available_size();
     let size = vec2(
         size.x.max(1.),
-        (size.y.min(ui.clip_rect().height()) - 38.).max(60.),
+        (size.y.min(ui.clip_rect().height()) - 90.).max(60.),
     );
     let planes = layout.arrange(scene, size);
     if focus_target
         && let Some(plane) = planes.first()
         && let Some(n) = target
     {
-        state.selected = None;
+        state.pin = None;
         state.navigate(Camera::focus(
             *plane,
             port_y(
@@ -220,7 +238,7 @@ pub(in crate::ui) fn show(
         scene,
         rects,
         trace: BTreeSet::new(),
-        selected: state.selected,
+        selected: None,
         editor: props.editor_symbol,
     };
     canvas
@@ -243,17 +261,48 @@ pub(in crate::ui) fn show(
     let hovered_node = file
         .zip(pointer)
         .and_then(|(i, p)| canvas.function_at(i, p));
-    let selected = hovered.or(state.selected.filter(|_| hovered_node.is_none()));
-    if let Some(slot) = hovered {
-        let link = &scene.links[slot];
-        if !scene.node(link.to).target {
-            canvas.trace = scene.trace(&scene.node(link.to).id);
+    let start = hovered.map(Start::Edge).or_else(|| {
+        let node = hovered_node.filter(|n| !n.target)?;
+        let panel = file?;
+        let index = scene.panels[panel]
+            .nodes
+            .iter()
+            .position(|other| other.id == node.id)?;
+        Some(Start::Function(panel, index))
+    });
+    let mut routes = branches.routes(scene, state.pin.map(|pin| pin.start).or(start));
+    let mut numbers = route::Markers::place(
+        &canvas,
+        routes.path(state.pin.map_or(0, |pin| pin.choice)),
+        &curves,
+    );
+    let marker = state
+        .pin
+        .and_then(|_| pointer.and_then(|pos| numbers.hit(pos)));
+    if response.clicked() && badge.is_none() {
+        if let (Some(pin), Some(step)) = (&mut state.pin, marker) {
+            pin.hop = step;
+            response.request_focus();
+        } else if let Some(seed) = start {
+            state.pin = Some(Pin::new(seed));
+            response.request_focus();
+            routes = branches.routes(scene, start);
+            numbers = route::Markers::place(&canvas, routes.path(0), &curves);
         }
-        canvas.trace.insert(slot);
-    } else if let Some(node) = hovered_node.filter(|n| !n.target) {
-        canvas.trace = scene.trace(&node.id);
     }
-    canvas.selected = selected;
+    let path = routes.path(state.pin.map_or(0, |pin| pin.choice));
+    if path.is_empty()
+        || state
+            .pin
+            .as_mut()
+            .is_some_and(|pin| route::keys(ui, response.id, pin, path.len()))
+    {
+        state.pin = None;
+    }
+    let active = state.pin.map(|pin| pin.hop);
+    canvas.selected = active.and_then(|i| path.get(i).copied()).or(hovered);
+    canvas.trace.extend(path.iter().copied());
+    let map_id = response.id;
     let follow = hovered.map(|slot| {
         let points = &curves[slot];
         let link = &scene.links[slot];
@@ -268,6 +317,7 @@ pub(in crate::ui) fn show(
         }
     });
     let base = canvas.painter.clone();
+
     canvas.painter.multiply_opacity(motion.link_opacity);
     // Keep the highlighted stroke visible even along shared segments.
     for (slot, points) in curves.iter_mut().enumerate() {
@@ -288,6 +338,12 @@ pub(in crate::ui) fn show(
         canvas.painter.multiply_opacity(motion.opacity[slot]);
         canvas.badges(slot, count, &branches.expanded);
     }
+    canvas.painter = base;
+    let fade = ui
+        .ctx()
+        .animate_bool(key.with("hop-numbers"), !path.is_empty());
+    canvas.painter.multiply_opacity(fade);
+    numbers.paint(&canvas, active);
     let mut report = CallPathReport::default();
     if let Some(slot) = badge {
         let path = &scene.panels[slot].path;
@@ -299,6 +355,7 @@ pub(in crate::ui) fn show(
                 branches.expanded.insert(path.clone());
             }
             branches.cached = None;
+            branches.routes = None;
             branches.revision += 1;
             ui.ctx().request_repaint();
         }
@@ -309,28 +366,70 @@ pub(in crate::ui) fn show(
             } else {
                 format!("Expand {} callers of {path}", counts[slot])
             });
+    } else if let Some(step) = marker {
+        response
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(description(scene, &scene.links[path[step]]));
     } else if let Some(slot) = hovered {
         let link = &scene.links[slot];
         if response.clicked()
             && let Some(other) = follow
         {
-            state.selected = Some(slot);
             state.navigate(focus(scene, &planes, other, size.x));
         }
         response
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text_at_pointer(description(scene, link));
     } else if let Some(slot) = file {
-        report = inspect_file(&canvas, slot, planes[slot], response, &mut state);
+        if matches!(start, Some(Start::Function(..)))
+            && !path.is_empty()
+            && rects[slot].width() / WIDTH < 0.72
+            && !response.double_clicked()
+        {
+            report.node_hover = canvas
+                .function_at(slot, response.hover_pos().unwrap_or_default())
+                .map(|node| node.id.clone());
+            response.on_hover_cursor(CursorIcon::PointingHand);
+        } else {
+            report = inspect_file(&canvas, slot, planes[slot], response, &mut state);
+        }
     } else if response.clicked() {
-        state.selected = None;
+        state.pin = None;
     } else {
         response.on_hover_and_drag_cursor(CursorIcon::Grab);
     }
     if state.destination.is_some() {
         ui.ctx().request_repaint();
     }
-    footer(ui, scene, &planes, &mut state, &mut report);
+    if let Some(pin) = &mut state.pin {
+        let action = route::strip(ui, scene, &routes, pin, key.with("strip"));
+        let link = &scene.links[routes.path(pin.choice)[pin.hop]];
+        match action {
+            Action::Clear => state.pin = None,
+            Action::Focus(port) => state.navigate(focus(scene, &planes, port, size.x)),
+            Action::Open => report.events.push(CallPathEvent::CycleEdge {
+                from: scene.node(link.from).id.clone(),
+                to: scene.node(link.to).id.clone(),
+            }),
+            Action::Select => ui.memory_mut(|m| m.request_focus(map_id)),
+            Action::None => {}
+        }
+        if !matches!(action, Action::None) {
+            ui.ctx().request_repaint();
+        }
+    } else if !path.is_empty() {
+        routes.hint(ui, scene);
+    } else {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(
+                    "Hover to count hops · Click a function to pin · Scroll to zoom · Drag to pan",
+                )
+                .weak(),
+            )
+            .truncate(),
+        );
+    }
     ui.data_mut(|d| {
         d.insert_temp(slot_id, state);
         d.insert_temp(branch_id, branches);
@@ -434,54 +533,39 @@ fn description(scene: &Scene, link: &Link) -> String {
     )
 }
 
-fn footer(
-    ui: &mut Ui,
-    scene: &Scene,
-    planes: &[Plane],
-    state: &mut State,
-    report: &mut CallPathReport,
-) {
-    let Some(link) = state.selected.map(|i| &scene.links[i]) else {
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(
-                    "Hover a function to trace · Click +N to expand · Scroll to zoom · Drag to pan",
-                )
-                .weak(),
-            )
-            .truncate(),
-        );
+#[cfg(feature = "storybook")]
+pub(in crate::ui) fn sequence_story(ui: &mut Ui, view: &super::CallPathView) {
+    let scene = &view.production_maps;
+    let Some(link) = scene
+        .links
+        .iter()
+        .find(|l| scene.node(l.from).name == "on_submit")
+    else {
         return;
     };
-    let width = ui.available_width();
-    ui.horizontal(|ui| {
-        let from = scene.node(link.from);
-        let to = scene.node(link.to);
-        if kit::icon_button(ui, "x", "Clear selection").clicked() {
-            state.selected = None;
+    let id = ui.make_persistent_id("sequence");
+    let mut pin = ui
+        .data(|d| d.get_temp::<Pin>(id))
+        .unwrap_or_else(|| Pin::new(Start::Function(link.from.panel, link.from.node)));
+    let routes = Routes::find(scene, pin.start);
+    if routes.path(pin.choice).is_empty() {
+        return;
+    }
+    let action = route::strip(ui, scene, &routes, &mut pin, id);
+    match action {
+        Action::Clear => pin = Pin::new(pin.start),
+        Action::Open => {
+            ui.label(description(
+                scene,
+                &scene.links[routes.path(pin.choice)[pin.hop]],
+            ));
         }
-        if kit::icon_button(ui, "arrow-square-out", "Open next call site in editor").clicked() {
-            report.events.push(CallPathEvent::CycleEdge {
-                from: from.id.clone(),
-                to: to.id.clone(),
-            });
+        Action::Focus(port) => {
+            ui.label(&scene.node(port).path);
         }
-        let w = ((ui.available_width() - 34.) / 2.).max(1.);
-        for (i, (port, node)) in [(link.from, from), (link.to, to)].into_iter().enumerate() {
-            if i == 1 {
-                ui.label("→");
-            }
-            if ui
-                .add_sized(vec2(w, 22.), egui::Button::new(&node.name).truncate())
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(description(scene, link))
-                .clicked()
-            {
-                state.navigate(focus(scene, planes, port, width));
-                ui.ctx().request_repaint();
-            }
-        }
-    });
+        _ => {}
+    }
+    ui.data_mut(|d| d.insert_temp(id, pin));
 }
 
 #[cfg(test)]
