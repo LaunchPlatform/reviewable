@@ -1285,7 +1285,7 @@ int second() {
         let file = parse("cpp", src);
         assert_eq!(named(&file, "foo").len(), 1);
         assert_eq!(named(&file, "n").len(), 1);
-        assert!(named(&file, "lib").is_empty());
+        assert_eq!(named(&file, "lib").len(), 0);
     }
 
     #[test]
