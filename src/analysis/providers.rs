@@ -627,6 +627,23 @@ mod language_tests {
     }
 
     #[test]
+    fn review_regression_script_inputs_changed_during_indexing() {
+        let dir = TempDir::with_files("module-inputs", &[("main.ts", "import './types.mjs'")]);
+        let index = crate::symbols::index_repo_cached(&dir, None);
+        let provider = Provider::available(&index, SwiftBuildDescription::Absent)
+            .pop()
+            .unwrap();
+        for file in ["types.mts", "types.cts", "types.d.mts", "types.d.cts"] {
+            dir.write(file, "export type Id = number");
+            let outcome = provider.checked(&dir, None, &AtomicBool::default(), || {
+                dir.write(file, "export type Id = string");
+                AnalysisOutcome::Ready(vec![])
+            });
+            assert!(matches!(outcome, AnalysisOutcome::Failed(_)), "{file}");
+        }
+    }
+
+    #[test]
     #[ignore = "requires a local server for REVIEWABLE_TEST_LANGUAGE"]
     fn live_language_navigation() {
         let lang = std::env::var("REVIEWABLE_TEST_LANGUAGE").unwrap();

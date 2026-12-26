@@ -1522,8 +1522,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn review_regression_cancel_unblocks_swift_document_write() {
+        let root = crate::test_support::TempDir::with_files(
+            "sk-block",
+            &[("Package.swift", "// swift-tools-version: 6.1\n")],
+        );
+        let log = root.join("log.jsonl");
+        let stub = write_stub(&root, &log, StubMode::Blocked);
+        let cancel = AtomicBool::default();
+        let files = [("Large.swift".to_owned(), "// declaration\n".repeat(60000))];
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let start = Instant::now();
+                while !std::fs::read_to_string(&log)
+                    .unwrap_or_default()
+                    .contains("blocked")
+                    && start.elapsed() < Duration::from_secs(5)
+                {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                std::thread::sleep(Duration::from_millis(200));
+                cancel.store(true, Ordering::Relaxed);
+            });
+            let result = super::index_with_sourcekit_command(
+                &root,
+                &files,
+                &[],
+                &cancel,
+                Some(stub),
+                &mut |_| {},
+            );
+            assert!(matches!(result, AnalysisOutcome::Cancelled), "{result:?}");
+            assert!(
+                !std::fs::read_to_string(&log)
+                    .unwrap()
+                    .contains("finished waiting")
+            );
+        });
+    }
+
     #[derive(Clone, Copy)]
     enum StubMode {
+        Blocked,
         Ready,
         Outside,
         Hang,
@@ -1535,6 +1576,7 @@ mod tests {
     fn write_stub(dir: &Path, log: &Path, mode: StubMode) -> std::process::Command {
         let script = dir.join("sourcekit-lsp.py");
         let mode_text = match mode {
+            StubMode::Blocked => "blocked",
             StubMode::Ready => "ready",
             StubMode::Outside => "outside",
             StubMode::Hang => "hang",
@@ -1620,6 +1662,11 @@ while True:
         send({"jsonrpc": "2.0", "id": 100, "method": "window/workDoneProgress/create", "params": {"token": "index"}})
         send({"jsonrpc": "2.0", "id": 101, "method": "workspace/configuration", "params": {"items": [{"section": "sourcekit-lsp"}]}})
         send({"jsonrpc": "2.0", "id": 102, "method": "client/registerCapability", "params": {"registrations": []}})
+        if mode == "blocked":
+            log("blocked")
+            time.sleep(3)
+            log("finished waiting")
+            break
         if mode == "hang":
             while True:
                 time.sleep(0.2)

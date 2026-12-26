@@ -484,6 +484,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn review_regression_hover_examples_do_not_replace_signatures() {
+        for kind in ["plaintext", "markdown"] {
+            let content =
+                json!({"kind":kind,"value":"x: Item\n\nExample\n```python\nwrong()\n```"});
+            assert_eq!(
+                super::service_signature(&content).as_deref(),
+                Some("x: Item")
+            );
+        }
+    }
+
+    #[test]
     fn reads_standard_hover_formats_without_the_documentation() {
         for (content, expected) in [
             (
