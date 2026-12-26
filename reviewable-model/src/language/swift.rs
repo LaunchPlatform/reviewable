@@ -64,6 +64,18 @@ impl Language for Swift {
             "function_declaration" | "protocol_function_declaration" => function_declaration(node),
             "init_declaration" => Some(init_declaration(node)),
             "enum_entry" => enum_cases(node),
+            "for_statement" => {
+                let item = node.child_by_field_name("item")?;
+                let name = item.named_child(0)?;
+                if item.child_count() != 1 || name.kind() != "simple_identifier" {
+                    return None;
+                }
+                let mut cursor = node.walk();
+                let start = node
+                    .named_children(&mut cursor)
+                    .find(|child| matches!(child.kind(), "where_clause" | "statements"))?;
+                syntax::loop_bindings([name], start, node)
+            }
             "lambda_literal" => Some(unnamed_function(crate::model::ROLE_CLOSURE)),
             "property_declaration" | "protocol_property_declaration" => property(node, scope),
             "parameter" | "lambda_parameter" => parameter(node),

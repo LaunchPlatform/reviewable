@@ -136,6 +136,16 @@ impl Language for Script {
                 named_container(KIND_MOD, ROLE_ITEM, node)
             }
             "lexical_declaration" | "variable_declaration" => declaration(node, scope),
+            "for_in_statement" => {
+                let kind = node.child_by_field_name("kind")?;
+                let name = node.child_by_field_name("left")?;
+                if !matches!(kind.kind(), "let" | "const") || name.kind() != "identifier" {
+                    return None;
+                }
+                // The lexical binding shadows outer names even while evaluating
+                // the iterable (the temporal dead zone).
+                syntax::loop_bindings([name], node.child_by_field_name("right")?, node)
+            }
             "formal_parameters" => {
                 let mut names = Vec::new();
                 syntax::parameter_list_names(node, &mut names);

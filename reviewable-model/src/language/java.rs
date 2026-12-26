@@ -60,6 +60,11 @@ impl Language for Java {
             "method_declaration" => named_container(KIND_FN, ROLE_METHOD, node),
             "constructor_declaration" => named_container(KIND_FN, ROLE_CONSTRUCTOR, node),
             "enum_constant" => named_container(KIND_FIELD, ROLE_VARIANT, node),
+            "enhanced_for_statement" => {
+                let name = node.child_by_field_name("name")?;
+                let body = node.child_by_field_name("body")?;
+                syntax::loop_bindings([name], body, node)
+            }
             "formal_parameter" | "spread_parameter" => names(node, KIND_VAR, ROLE_PARAM),
             "local_variable_declaration" | "lambda_expression" => names(node, KIND_VAR, ROLE_LOCAL),
             "field_declaration" => names(node, KIND_FIELD, ROLE_ITEM),

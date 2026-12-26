@@ -60,11 +60,10 @@ impl Language for Go {
             "func_literal" => Some(unnamed_function(ROLE_CLOSURE)),
             "type_spec" => type_spec(node),
             "field_declaration" => named_container(KIND_FIELD, ROLE_ITEM, node),
-            "parameter_declaration"
-            | "short_var_declaration"
-            | "var_spec"
-            | "const_spec"
-            | "range_clause" => binding(node, scope),
+            "parameter_declaration" | "short_var_declaration" | "var_spec" | "const_spec" => {
+                binding(node, scope)
+            }
+            "range_clause" => range_bindings(node),
             _ => None,
         }
     }
@@ -126,8 +125,25 @@ fn binding<'a>(node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
         kind,
         role,
         names,
-        scope_is_node: node.kind() == "range_clause",
+        scope_is_node: false,
     }))
+}
+
+fn range_bindings(clause: Node<'_>) -> Option<Definition<'_>> {
+    let mut cursor = clause.walk();
+    if !clause
+        .children(&mut cursor)
+        .any(|child| child.kind() == ":=")
+    {
+        return None;
+    }
+    let body = clause.parent()?.child_by_field_name("body")?;
+    let left = clause.child_by_field_name("left")?;
+    let mut cursor = left.walk();
+    let names = left
+        .named_children(&mut cursor)
+        .filter(|n| n.kind() == "identifier");
+    syntax::loop_bindings(names, body, body)
 }
 
 fn declared_names(node: Node<'_>) -> Vec<Node<'_>> {
