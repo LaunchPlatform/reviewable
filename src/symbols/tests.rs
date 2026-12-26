@@ -4649,9 +4649,9 @@ fn navigation_evidence_java_ambiguous_recursion() {
     );
     let index = index_repo_cached(&dir, None);
     assert!(
-        !index
+        index
             .resolve_at_byte("f", "A.java", 3, 0)
-            .is_some_and(|h| h.unique)
+            .is_some_and(|h| !h.unique && !h.alternatives.is_empty())
     );
 }
 #[test]

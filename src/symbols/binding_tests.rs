@@ -208,3 +208,28 @@ fn swift_guard_tuple_bindings_survive_closure_compaction_and_stop_at_the_block()
     }
     assert!(index.resolve_at_byte("x", "a.swift", 6, 4).is_none());
 }
+
+#[test]
+fn python_union_annotation_has_inverse_type_site() {
+    let dir = TempDir::with_files(
+        "annotation",
+        &[
+            ("core.py", "class Context: pass\n"),
+            (
+                "types.py",
+                "from core import Context\ndef run(ctx: Context | None = None): pass\n",
+            ),
+        ],
+    );
+    let index = index_repo_cached(&dir, None);
+    let class = hit(&index, "types.py", 2, "Context", 13);
+    assert_eq!(class.path, "core.py");
+    assert!(
+        index
+            .references_for_address(&class.address)
+            .unwrap()
+            .sites
+            .iter()
+            .any(|s| s.path == "types.py" && s.line == 2 && s.access == ReferenceAccess::Type)
+    );
+}
