@@ -1,0 +1,8 @@
+[
+  ["fillRandom", ["index.js", 22, 2], ["index.js", 9, 9], "call"],
+  ["defaultSize", ["index.js", 43, 19], ["index.js", 26, 39], "read"],
+  ["customRandom", ["index.js", 99, 11], ["index.js", 26, 16], "call"],
+  ["random", ["index.js", 99, 47], ["index.js", 15, 16], "value"],
+  ["random", ["index.js", 105, 49], ["index.js", 15, 16], "value"],
+  ["str", ["index.js", 111, 11], ["index.js", 110, 44], "read"]
+]

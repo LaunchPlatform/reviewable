@@ -21,6 +21,8 @@ Go uses the local toolchain with GOPROXY off. Java uses temporary workspace
 data with Maven and Gradle imports and automatic builds disabled. These options
 can limit dependency resolution. Project trust is still required.
 
+For scored navigation results, see the [repeatable language benchmark](language-benchmark.md).
+
 ## Repeat the live integration check
 
 Install the [servers](../README.md#optional-language-servers). Run from the

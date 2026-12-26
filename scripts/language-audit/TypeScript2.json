@@ -1,0 +1,7 @@
+[
+  ["isObject", ["source/utils/merge.ts", 21, 1], ["source/utils/is.ts", 2, 13], "call"],
+  ["value", ["source/utils/merge.ts", 24, 11], ["source/utils/merge.ts", 20, 28], "read"],
+  ["isNonArrayObject", ["source/utils/merge.ts", 65, 31], ["source/utils/is.ts", 5, 13], "call"],
+  ["source", ["source/utils/merge.ts", 65, 6], ["source/utils/merge.ts", 64, 12], "read"],
+  ["sources", ["source/utils/merge.ts", 70, 25], ["source/utils/merge.ts", 63, 36], "read"]
+]

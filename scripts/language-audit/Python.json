@@ -1,0 +1,8 @@
+[
+  ["message", ["src/click/types.py", 222, 27], ["src/click/types.py", 217, 8], "read"],
+  ["ctx", ["src/click/types.py", 222, 36], null, null],
+  ["ctx", ["src/click/types.py", 222, 40], ["src/click/types.py", 219, 8], "read"],
+  ["param", ["src/click/types.py", 222, 45], null, null],
+  ["param", ["src/click/types.py", 222, 51], ["src/click/types.py", 218, 8], "read"],
+  ["Context", ["src/click/types.py", 219, 13], ["src/click/core.py", 239, 6], "type"]
+]

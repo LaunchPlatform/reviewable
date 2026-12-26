@@ -17,6 +17,8 @@
 //! impl block or another file, however that impl writes the type's path. A
 //! value use of the name still resolves to the local.
 
+#[cfg(test)]
+mod audit;
 mod call_graph;
 mod call_sites;
 #[cfg(test)]

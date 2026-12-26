@@ -1,0 +1,219 @@
+//! Test-only probe for `scripts/audit_languages.py`. Never infer trust from the corpus.
+use super::{SymbolIndex, index_repo_cached, packed, sites_for_edge};
+use crate::analysis::{
+    AnalysisOutcome, AnalyzerKind,
+    hover::Client,
+    providers::{Provider, SwiftBuildDescription, Workspace},
+};
+use serde_json::{Value, json};
+use std::{
+    path::Path,
+    sync::{Arc, atomic::AtomicBool, mpsc},
+    time::Duration,
+};
+
+#[derive(serde::Deserialize)]
+struct Probe {
+    path: String,
+    line: u32,
+    column: u32,
+    name: String,
+}
+
+impl Probe {
+    fn observe(&self, index: &SymbolIndex) -> Value {
+        let path = &self.path;
+        let file = &index.files[index.file_at[path]];
+        let byte = packed::line_start(&file.model, self.line) + self.column;
+        let text = index.line_text(path, self.line).expect("missing line");
+        let (prefix, rest) = text.split_at(crate::idx(self.column));
+        assert!(
+            rest.starts_with(&self.name),
+            "source drift at {path}:{}",
+            self.line
+        );
+        let start = prefix.chars().count();
+        let end = start + self.name.chars().count();
+        let hit = index.resolve_at_byte(&self.name, path, self.line, self.column);
+        let ambiguous = hit.as_ref().is_some_and(|hit| !hit.unique);
+        let target = hit.filter(|hit| hit.unique).map(|hit| hit.best);
+        let location = target.map(|sym| {
+            let slot = index.symbol_index_by_address(&sym.address).unwrap();
+            json!([sym.path, index.name_byte(slot)])
+        });
+        let reference = target.and_then(|sym| {
+            index
+                .references_for_address(&sym.address)?
+                .sites
+                .into_iter()
+                .find(|site| {
+                    site.path == *path
+                        && site.line == self.line
+                        && site.start == start
+                        && site.end == end
+                })
+        });
+        let edge = target.filter(|sym| sym.is_function()).and_then(|sym| {
+            let caller = index.enclosing_function(path, self.line)?;
+            let from = &caller.address;
+            let to = &sym.address;
+            sites_for_edge(index, from, to)
+                .iter()
+                .any(|site| {
+                    site.line == self.line && site.start_col <= start && site.end_col >= end
+                })
+                .then(|| format!("{:?}", index.call_edge_kind(from, to)))
+        });
+        let marked = index
+            .occurrence_marks(path, self.line, self.column, &self.name)
+            .iter()
+            .any(|mark| mark.line == self.line && mark.start == start && mark.end == end);
+        let colored = index
+            .highlights
+            .get(path)
+            .and_then(|h| h.lines.get(crate::idx(self.line - 1)))
+            .is_some_and(|spans| {
+                spans
+                    .iter()
+                    .any(|s| s.start <= self.column && s.end > self.column)
+            });
+        json!({
+            "byte":byte, "character":start, "utf16":prefix.encode_utf16().count(),
+            "target":location, "ambiguous":ambiguous,
+            "access":reference.map(|site| site.access.label()), "edge":edge,
+            "marked":marked, "colored":colored
+        })
+    }
+
+    fn hover(&self, index: &SymbolIndex, client: &Client) -> &'static str {
+        let text = index.line_text(&self.path, self.line).unwrap();
+        let character =
+            u32::try_from(text[..crate::idx(self.column)].encode_utf16().count()).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let Some(ticket) = client.request(&self.path, self.line - 1, character, move || {
+            let _ = tx.send(());
+        }) else {
+            return "closed";
+        };
+        if rx.recv_timeout(Duration::from_secs(65)).is_err() {
+            return "timeout";
+        }
+        if ticket.info().is_some() {
+            "available"
+        } else {
+            "empty"
+        }
+    }
+}
+
+fn analyze(root: &Path, index: &mut SymbolIndex, probes: &[Probe]) -> Value {
+    let kind = AnalyzerKind::for_file(&probes[0].path).expect("unsupported language");
+    assert!(
+        probes
+            .iter()
+            .all(|p| AnalyzerKind::for_file(&p.path) == Some(kind))
+    );
+    let cancel = AtomicBool::default();
+    let swift = if kind == AnalyzerKind::Swift
+        && crate::sourcekit::checkout_build(root, &cancel) != crate::sourcekit::SwiftBuild::Absent
+    {
+        SwiftBuildDescription::Present
+    } else {
+        SwiftBuildDescription::Absent
+    };
+    let provider = Provider::available(index, swift)
+        .into_iter()
+        .find(|p| p.kind == kind)
+        .expect("no eligible provider");
+    let mut queries = None;
+    let (result, client) = provider.run(Workspace::Checkout(root, None), &cancel, |p| {
+        if let Some(total) = p.total {
+            queries = Some(total);
+        }
+    });
+    let AnalysisOutcome::Ready(links) = result else {
+        panic!(
+            "{} unavailable or incompatible with checkout",
+            kind.server()
+        );
+    };
+    let count = links.len();
+    let selected: Vec<_> = probes
+        .iter()
+        .map(|probe| {
+            let file = &index.files[index.file_at[&probe.path]];
+            let byte = packed::line_start(&file.model, probe.line) + probe.column;
+            links
+                .iter()
+                .find(|link| link.file == probe.path && link.start == byte)
+                .map(|link| json!([link.target_file, link.target_line]))
+        })
+        .collect();
+    let client = client.expect("server did not provide a hover client");
+    index.replace_semantic(kind, links);
+    let rows: Vec<_> = probes
+        .iter()
+        .zip(selected)
+        .map(|(p, link)| {
+            let mut row = p.observe(index);
+            row["server_location"] = json!(link);
+            row["hover"] = json!(p.hover(index, &client));
+            row
+        })
+        .collect();
+    Arc::try_unwrap(client)
+        .expect("sole client")
+        .finish_benchmark();
+    json!({"server":kind.server(),"queries":queries,"links":count,"rows":rows})
+}
+
+#[test]
+#[ignore = "run with scripts/audit_languages.py"]
+fn measure() {
+    let root = std::env::var_os("REVIEWABLE_AUDIT_ROOT").unwrap();
+    let root = Path::new(&root).canonicalize().unwrap();
+    let probes: Vec<Probe> = serde_json::from_reader(std::io::stdin().lock()).unwrap();
+    assert!(!probes.is_empty());
+    let mut index = index_repo_cached(&root, None);
+    assert!(!index.truncated, "index truncated");
+    let observe = |idx: &SymbolIndex| probes.iter().map(|p| p.observe(idx)).collect::<Vec<_>>();
+    let rows = observe(&index);
+    let temp = tempfile::tempdir().unwrap();
+    let cache = reviewable_model::Cache::open(temp.path());
+    for _ in 0..2 {
+        let cached = index_repo_cached(&root, Some(&cache));
+        assert!(cached.symbols == index.symbols, "cached symbols disagree");
+        assert_eq!(observe(&cached), rows, "cached navigation differs");
+    }
+    let mut report = json!({
+        "cache":reviewable_model::cache::FORMAT_VERSION,
+        "symbols":index.symbols.len(),"indexed":index.files_indexed,"skipped":index.files_skipped,
+        "paths":index.files.iter().map(|f|&f.path).collect::<Vec<_>>(),
+        "syntax":{"rows":rows}
+    });
+    if let Some(allowed) = std::env::var_os("REVIEWABLE_AUDIT_TRUSTED_ROOT") {
+        assert_eq!(Path::new(&allowed).canonicalize().unwrap(), root);
+        report["lsp"] = analyze(&root, &mut index, &probes);
+    }
+    println!("AUDIT {report}");
+}
+
+#[test]
+fn observes_utf16_and_inverse_edge_at_the_same_use() {
+    let source = "def ping():\n    return 1\ndef caller():\n    print('🐝', ping())\n";
+    let root = crate::test_support::TempDir::with_files("audit-unicode", &[("example.py", source)]);
+    let index = index_repo_cached(&root, None);
+    let row = Probe {
+        path: "example.py".into(),
+        line: 4,
+        column: 18,
+        name: "ping".into(),
+    }
+    .observe(&index);
+    assert_eq!(row["target"], json!(["example.py", 4]));
+    assert_eq!(row["character"], 15);
+    assert_eq!(row["utf16"], 16);
+    assert_eq!(row["access"], "call");
+    assert_eq!(row["edge"], "Direct");
+    assert_eq!(row["marked"], true);
+}

@@ -1,0 +1,9 @@
+[
+  ["type", ["src/main/java/com/squareup/javapoet/AnnotationSpec.java", 51, 24], ["src/main/java/com/squareup/javapoet/AnnotationSpec.java", 196, 27], "read"],
+  ["members", ["src/main/java/com/squareup/javapoet/AnnotationSpec.java", 52, 50], ["src/main/java/com/squareup/javapoet/AnnotationSpec.java", 198, 46], "read"],
+  ["emitAnnotationValues", ["src/main/java/com/squareup/javapoet/AnnotationSpec.java", 64, 6], ["src/main/java/com/squareup/javapoet/AnnotationSpec.java", 89, 15], "call"],
+  ["emitAnnotationValues", ["src/main/java/com/squareup/javapoet/AnnotationSpec.java", 81, 8], ["src/main/java/com/squareup/javapoet/AnnotationSpec.java", 89, 15], "call"],
+  ["type", ["src/main/java/com/squareup/javapoet/AnnotationSpec.java", 201, 11], ["src/main/java/com/squareup/javapoet/AnnotationSpec.java", 196, 27], "write"],
+  ["addMember", ["src/main/java/com/squareup/javapoet/AnnotationSpec.java", 205, 13], ["src/main/java/com/squareup/javapoet/AnnotationSpec.java", 208, 19], "call"],
+  ["members", ["src/main/java/com/squareup/javapoet/AnnotationSpec.java", 209, 31], ["src/main/java/com/squareup/javapoet/AnnotationSpec.java", 198, 46], "read"]
+]
