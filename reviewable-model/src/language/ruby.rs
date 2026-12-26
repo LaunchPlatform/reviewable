@@ -24,6 +24,9 @@ impl Language for Ruby {
     fn highlight_query(&self) -> Option<&'static str> {
         Some(tree_sitter_ruby::HIGHLIGHTS_QUERY)
     }
+    fn is_block(&self, kind: &str) -> bool {
+        kind == "do_block" || syntax::is_block(kind)
+    }
     fn is_ident(&self, kind: &str) -> bool {
         matches!(kind, "identifier" | "constant" | "instance_variable")
     }
@@ -64,10 +67,16 @@ impl Language for Ruby {
                 let name = node.child_by_field_name("left")?;
                 match name.kind() {
                     "constant" => Some(binding(KIND_CONST, ROLE_ITEM, name)),
-                    "instance_variable" => Some(Definition::Binding(Binding::Field {
-                        name,
-                        parent: scope.enclosing(KIND_CLASS)?,
-                    })),
+                    "instance_variable" => {
+                        let parent = scope.enclosing(KIND_CLASS)?;
+                        let text = syntax::node_text(name, scope.src)?;
+                        let bound = scope.symbols.iter().any(|s| {
+                            s.parent == parent
+                                && s.kind == crate::model::KIND_FIELD
+                                && scope.strings[idx(s.name)] == text
+                        });
+                        (!bound).then_some(Definition::Binding(Binding::Field { name, parent }))
+                    }
                     "identifier" => {
                         let text = syntax::node_text(name, scope.src)?;
                         let bound = scope.symbols.iter().any(|s| {

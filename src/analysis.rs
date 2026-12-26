@@ -1409,6 +1409,7 @@ fn percent_decode(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::Encoding;
     use super::TrustChoice;
     use super::first_location;
     use super::load_trust_from;
