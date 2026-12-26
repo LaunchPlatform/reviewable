@@ -119,12 +119,13 @@ impl PatchState {
             index.symbol_address(file, h.line?, h.column?, &h.name)
         });
         let interactive = self.interactive.upgrade();
-        let client = self
-            .reviewed
-            .current
-            .rust_hover
-            .as_ref()
-            .or(interactive.as_ref());
+        let client = hit.as_ref().and_then(|h| {
+            crate::ui::type_hover::client_for(
+                Some(&self.reviewed.current),
+                interactive.as_ref(),
+                &h.file,
+            )
+        });
         app::update_hover_toolbar(
             ui,
             &mut self.code,

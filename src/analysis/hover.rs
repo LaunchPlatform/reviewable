@@ -1,4 +1,4 @@
-//! One rust-analyzer connection per analyzed index. Only the worker owns the
+//! One connection per analyzed provider. Only the worker owns the
 //! subprocess. The connection owns any PR checkout. Dropping the last
 //! client disconnects the queue without waiting on the UI thread.
 use super::{Conn, file_uri};
@@ -177,7 +177,7 @@ pub(super) fn start(
         .take()
         .unwrap_or_else(|| Inbox::new(files.to_vec()));
     let worker = std::thread::Builder::new()
-        .name("rust-hover".into())
+        .name("language-hover".into())
         .spawn(move || {
             if let Some(req) = waiting {
                 answer(&mut conn, &root, &mut sources, req);
@@ -233,6 +233,54 @@ impl From<&str> for Info {
     }
 }
 
+fn service_signature(contents: &Value) -> Option<String> {
+    if let Some(items) = contents.as_array() {
+        return items.iter().find_map(service_signature);
+    }
+    let raw = contents.as_str().or_else(|| contents["value"].as_str())?;
+    let code = raw
+        .split_once("```")
+        .and_then(|(_, tail)| tail.split_once('\n'))
+        .map_or(raw, |(_, code)| code);
+    code.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("```"))
+        .map(|line| line.chars().take(512).collect())
+}
+
+fn service_hover(
+    conn: &mut Conn,
+    root: &std::path::Path,
+    sources: &mut targets::Sources,
+    req: &Request,
+    params: &Value,
+) -> Option<Info> {
+    let response = ask(conn, req, "textDocument/hover", params)?;
+    let text = service_signature(response.pointer("/result/contents")?)?;
+    let tokens = crate::highlight::highlight_source(&req.file, &text)
+        .and_then(|mut h| h.lines.pop())
+        .unwrap_or_default();
+    let mut info = Info {
+        text,
+        tokens,
+        ..Info::default()
+    };
+    if conn.supports_type && !req.cancel.load(Ordering::Relaxed) {
+        let _ = req.preview.set(Info {
+            text: info.text.clone(),
+            tokens: info.tokens.clone(),
+            ..Info::default()
+        });
+        (req.wake_preview)();
+        if let Some(reply) = ask(conn, req, "textDocument/typeDefinition", params)
+            && super::first_location(Some(&reply["result"]), root).is_some()
+        {
+            info.targets =
+                targets::resolve(root, sources, &reply["result"], &info.text, &req.cancel);
+        }
+    }
+    Some(info)
+}
 fn query(
     conn: &mut Conn,
     root: &std::path::Path,
@@ -242,6 +290,9 @@ fn query(
     let uri = file_uri(&root.join(&req.file)).ok()?;
     let params =
         json!({"textDocument":{"uri":uri},"position":{"line":req.line,"character":req.column}});
+    if conn.kind != super::AnalyzerKind::Rust {
+        return service_hover(conn, root, sources, req, &params);
+    }
     let mut unknown = false;
     let mut read = |conn: &mut Conn| {
         let response = ask(conn, req, "textDocument/hover", &params)?;
@@ -431,6 +482,26 @@ pub(crate) fn fixture() -> (Arc<Client>, impl Fn(&str) -> (String, u32, u32)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_standard_hover_formats_without_the_documentation() {
+        for (content, expected) in [
+            (
+                json!({"kind":"markdown","value":"```python\ndef ping() -> int\n```\nNotes"}),
+                "def ping() -> int",
+            ),
+            (
+                json!([{"language":"java","value":"int Probe.ping()"},"docs"]),
+                "int Probe.ping()",
+            ),
+            (json!("func ping() int\nnotes"), "func ping() int"),
+        ] {
+            assert_eq!(
+                super::service_signature(&content).as_deref(),
+                Some(expected)
+            );
+        }
+    }
 
     #[test]
     fn extracts_rust_signature_without_docs_or_example() {

@@ -405,19 +405,29 @@ pub(crate) fn initialization_options(root: &Path, os: HostOs) -> Value {
 }
 
 /// Run SourceKit-LSP over Swift `queries` and return definition spans inside `root`.
-pub(crate) fn index_with_sourcekit_with_progress<F>(
+pub(crate) fn index_with_hover<F>(
     root: &Path,
     files: &[(String, String)],
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
     mut report: F,
+    connection: &mut Option<crate::analysis::Conn>,
 ) -> AnalysisOutcome
 where
     F: FnMut(AnalysisProgress),
 {
-    index_with_sourcekit_command(root, files, queries, cancel, None, &mut report)
+    index_impl(
+        root,
+        files,
+        queries,
+        cancel,
+        None,
+        &mut report,
+        Some(connection),
+    )
 }
 
+#[cfg(test)]
 pub(crate) fn index_with_sourcekit_command<F>(
     root: &Path,
     files: &[(String, String)],
@@ -425,6 +435,20 @@ pub(crate) fn index_with_sourcekit_command<F>(
     cancel: &AtomicBool,
     command_override: Option<Command>,
     report: &mut F,
+) -> AnalysisOutcome
+where
+    F: FnMut(AnalysisProgress),
+{
+    index_impl(root, files, queries, cancel, command_override, report, None)
+}
+fn index_impl<F>(
+    root: &Path,
+    files: &[(String, String)],
+    queries: &[AnalysisQuery],
+    cancel: &AtomicBool,
+    command_override: Option<Command>,
+    report: &mut F,
+    connection: Option<&mut Option<crate::analysis::Conn>>,
 ) -> AnalysisOutcome
 where
     F: FnMut(AnalysisProgress),
@@ -462,7 +486,7 @@ where
     }
     report(progress(AnalysisStage::Starting, 0, None));
     let root = crate::analysis::analyzer_root(root);
-    match drive(command, &root, files, queries, cancel, report) {
+    match drive(command, &root, files, queries, cancel, report, connection) {
         Ok(links) => AnalysisOutcome::Ready(links),
         Err(DriveError::Cancelled) => AnalysisOutcome::Cancelled,
         Err(DriveError::Failed(err)) => AnalysisOutcome::Failed(err),
@@ -490,6 +514,7 @@ fn drive<F>(
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
     report: &mut F,
+    connection: Option<&mut Option<crate::analysis::Conn>>,
 ) -> Result<Vec<SemanticLink>, DriveError>
 where
     F: FnMut(AnalysisProgress),
@@ -537,6 +562,20 @@ where
         last_progress_at: None,
     };
     let result = drive_conn(&mut conn, root, files, queries, cancel, report);
+    if result.is_ok() {
+        if let Some(slot) = connection {
+            *slot = Some(crate::analysis::Conn::from_sourcekit(
+                conn.child,
+                conn.stdin,
+                conn.rx,
+                conn.next,
+                conn.stderr,
+            ));
+            return result;
+        }
+        let _ = conn.request("shutdown", &json!(null));
+        let _ = conn.notify("exit", &json!(null));
+    }
     if matches!(&result, Err(DriveError::Failed(_))) {
         event(
             Level::Error,
@@ -581,13 +620,10 @@ where
         .iter()
         .map(|(path, text)| (path.as_str(), text.as_str()))
         .collect();
-    open_query_documents(conn, root, &sources, queries, cancel)?;
+    open_documents(conn, root, files, cancel)?;
     report(progress(AnalysisStage::LoadingWorkspace, 0, None));
     wait_until_ready(conn, cancel)?;
-    let links = query_definitions(conn, root, &sources, queries, cancel, report)?;
-    let _ = conn.request("shutdown", &json!(null));
-    let _ = conn.notify("exit", &json!(null));
-    Ok(links)
+    query_definitions(conn, root, &sources, queries, cancel, report)
 }
 
 fn initialize_server(conn: &mut Conn, root: &Path, cancel: &AtomicBool) -> Result<(), DriveError> {
@@ -623,25 +659,18 @@ fn initialize_server(conn: &mut Conn, root: &Path, cancel: &AtomicBool) -> Resul
         .map_err(DriveError::Failed)
 }
 
-fn open_query_documents(
+// Hover also needs the snapshot text of declaration-only files.
+fn open_documents(
     conn: &mut Conn,
     root: &Path,
-    sources: &std::collections::HashMap<&str, &str>,
-    queries: &[AnalysisQuery],
+    files: &[(String, String)],
     cancel: &AtomicBool,
 ) -> Result<(), DriveError> {
-    let mut opened = HashSet::new();
-    for query in queries {
+    for (file, text) in files {
         if cancel.load(Ordering::Relaxed) {
             return Err(DriveError::Cancelled);
         }
-        if !opened.insert(query.file.as_str()) {
-            continue;
-        }
-        let Some(text) = sources.get(query.file.as_str()) else {
-            continue;
-        };
-        let path = root.join(&query.file);
+        let path = root.join(file);
         let uri = crate::analysis::file_uri(&path).map_err(DriveError::Failed)?;
         conn.notify(
             "textDocument/didOpen",
@@ -1208,12 +1237,13 @@ mod tests {
         );
         let cancel = AtomicBool::new(false);
         assert_eq!(checkout_build(&lone, &cancel), SwiftBuild::Absent);
-        let outcome = super::index_with_sourcekit_with_progress(
+        let outcome = super::index_with_hover(
             &lone,
             &[("main.swift".to_owned(), "print(1)\n".to_owned())],
             &[],
             &cancel,
             |_| {},
+            &mut None,
         );
         assert!(matches!(outcome, AnalysisOutcome::Ready(links) if links.is_empty()));
         let package = crate::test_support::TempDir::with_files(

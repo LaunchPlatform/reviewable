@@ -326,18 +326,10 @@ pub(in crate::ui) fn format_analysis_progress(
     let swift = progress.analyzer == crate::analysis::AnalyzerKind::Swift;
     match progress.stage {
         crate::analysis::AnalysisStage::Locating => {
-            if swift {
-                ("Finding sourcekit-lsp…".to_owned(), None)
-            } else {
-                ("Finding rust-analyzer…".to_owned(), None)
-            }
+            (format!("Finding {}…", progress.analyzer.server()), None)
         }
         crate::analysis::AnalysisStage::Starting => {
-            if swift {
-                ("Starting sourcekit-lsp…".to_owned(), None)
-            } else {
-                ("Starting rust-analyzer…".to_owned(), None)
-            }
+            (format!("Starting {}…", progress.analyzer.server()), None)
         }
         crate::analysis::AnalysisStage::LoadingWorkspace => {
             if swift {
@@ -433,7 +425,7 @@ fn run_trusted_analysis(
             AnalysisOutcome::Cancelled => return None,
             AnalysisOutcome::Failed(message) => (Vec::new(), Some(message)),
         };
-        // Keep the rebuild and send in one critical section. The two
+        // Keep the rebuild and send in one critical section. The
         // servers can finish in either order, but the later publication
         // must always contain the other provider's completed changes.
         let Ok(mut guard) = cumulative.lock() else {
@@ -445,9 +437,7 @@ fn run_trusted_analysis(
         {
             return note;
         }
-        if provider.kind == crate::analysis::AnalyzerKind::Rust {
-            Arc::make_mut(index).rust_hover = hover;
-        }
+        Arc::make_mut(index).set_hover(provider.kind, hover);
         Arc::make_mut(index).replace_semantic_cancellable(provider.kind, links, cancel);
         if cancel.load(Ordering::Relaxed) {
             return None;

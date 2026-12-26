@@ -31,8 +31,8 @@ use super::packed::SpanIndex;
 use super::packed::byte_on_line;
 use super::packed::line_of_byte;
 
-const SWIFT_QUERY_CAP: usize = 2_000;
-const SWIFT_CALL_QUERY_CAP: usize = 2_000;
+const PROVIDER_QUERY_CAP: usize = 2_000;
+const PROVIDER_CALL_QUERY_CAP: usize = 2_000;
 
 #[derive(Clone, Debug)]
 pub(crate) struct AnalysisQuery {
@@ -81,7 +81,7 @@ pub(super) struct ModuleIndex {
     semantic_calls: Vec<ResolvedCall>,
     queries: Vec<AnalysisQuery>,
     swift_queries: Vec<AnalysisQuery>,
-    has_swift_sources: bool,
+    providers: BTreeSet<AnalyzerKind>,
     has_swift_links: bool,
     semantic_links: BTreeMap<(AnalyzerKind, String, u32), SemanticLink>,
     /// Function name bytes that carry `#[test]`, `#[tokio::test]`, or `#[async_std::test]`.
@@ -190,8 +190,12 @@ impl super::SymbolIndex {
         group_by_file(&mut self.modules.syntax_spans);
         self.modules.syntax_calls = syntax_calls;
         self.modules.queries = built.queries;
-        self.modules.has_swift_sources = self.files.iter().any(|file| file.grammar == "swift");
-        self.modules.swift_queries = harvest_swift_queries(self);
+        self.modules.providers = self
+            .files
+            .iter()
+            .filter_map(|f| AnalyzerKind::for_grammar(&f.grammar))
+            .collect();
+        self.modules.swift_queries = self.provider_queries(AnalyzerKind::Swift);
         self.modules.test_names = built.tests;
         self.modules.has_swift_links = false;
         self.modules.semantic_links.clear();
@@ -236,13 +240,26 @@ impl super::SymbolIndex {
     }
 
     pub(crate) fn has_swift_sources(&self) -> bool {
-        self.modules.has_swift_sources
+        self.has_provider(AnalyzerKind::Swift)
     }
 
     pub(crate) fn has_swift_links(&self) -> bool {
         self.modules.has_swift_links
     }
 
+    pub(crate) fn has_provider(&self, kind: AnalyzerKind) -> bool {
+        self.modules.providers.contains(&kind)
+    }
+    pub(crate) fn provider_sources(&self, kind: AnalyzerKind) -> Vec<(String, String)> {
+        self.files
+            .iter()
+            .filter(|f| AnalyzerKind::for_grammar(&f.grammar) == Some(kind))
+            .map(|f| (f.path.clone(), f.source.clone()))
+            .collect()
+    }
+    pub(crate) fn provider_queries(&self, kind: AnalyzerKind) -> Vec<AnalysisQuery> {
+        harvest_queries(self, kind)
+    }
     pub(crate) fn rust_sources(&self) -> Vec<(String, String)> {
         self.files
             .iter()
@@ -1419,11 +1436,11 @@ fn compatible_owner(
         .is_some_and(|module| mods[module].target_name == owner.name)
 }
 
-fn harvest_swift_queries(index: &super::SymbolIndex) -> Vec<AnalysisQuery> {
+fn harvest_queries(index: &super::SymbolIndex, kind: AnalyzerKind) -> Vec<AnalysisQuery> {
     let mut calls = Vec::new();
     let mut names = Vec::new();
     for file in &index.files {
-        if file.grammar != "swift" {
+        if AnalyzerKind::for_grammar(&file.grammar) != Some(kind) {
             continue;
         }
         for site in &file.model.sites {
@@ -1448,6 +1465,7 @@ fn harvest_swift_queries(index: &super::SymbolIndex) -> Vec<AnalysisQuery> {
                     | reviewable_model::model::REF_IMPORT
                     | reviewable_model::model::REF_VALUE
                     | reviewable_model::model::REF_READ
+                    | reviewable_model::model::REF_WRITE
             ) {
                 names.push(query);
             }
@@ -1463,13 +1481,13 @@ fn harvest_swift_queries(index: &super::SymbolIndex) -> Vec<AnalysisQuery> {
             .cmp(&right.file)
             .then_with(|| left.start.cmp(&right.start))
     });
-    let mut queries = take_queries_round_robin(calls, SWIFT_CALL_QUERY_CAP);
+    let mut queries = take_queries_round_robin(calls, PROVIDER_CALL_QUERY_CAP);
     let mut seen: HashSet<(String, u32)> = queries
         .iter()
         .map(|query| (query.file.clone(), query.start))
         .collect();
-    let total_cap = queries.len().saturating_add(SWIFT_QUERY_CAP);
-    for query in take_queries_round_robin(names, SWIFT_QUERY_CAP) {
+    let total_cap = queries.len().saturating_add(PROVIDER_QUERY_CAP);
+    for query in take_queries_round_robin(names, PROVIDER_QUERY_CAP) {
         push_query_capped(&mut queries, &mut seen, query, total_cap);
     }
     queries

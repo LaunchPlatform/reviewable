@@ -43,7 +43,7 @@ impl Phase {
             Self::Preparing => "Preparing project",
             Self::Indexing => "Indexing symbols",
             Self::Analyzing(AnalyzerKind::Rust) => "Analyzing Rust types",
-            Self::Analyzing(AnalyzerKind::Swift) => "Resolving names",
+            Self::Analyzing(_) => "Resolving names",
             Self::SyntaxOnly => "Syntax only",
         }
     }
@@ -75,6 +75,19 @@ impl Source<'_> {
     }
 }
 
+pub(super) fn client_for<'a>(
+    index: Option<&'a SymbolIndex>,
+    interactive: Option<&'a Arc<Client>>,
+    file: &str,
+) -> Option<&'a Arc<Client>> {
+    index.and_then(|idx| idx.hover_client(file)).or_else(|| {
+        interactive.filter(|_| {
+            crate::analysis::AnalyzerKind::for_file(file)
+                == Some(crate::analysis::AnalyzerKind::Rust)
+        })
+    })
+}
+
 pub(super) fn update<'a>(
     pending: &'a mut Option<Pending>,
     ctx: &egui::Context,
@@ -85,9 +98,7 @@ pub(super) fn update<'a>(
     // An explicit click survives pointer motion. A new click, a changed
     // analyzer or restoring a different document cancels it.
     if let Some(p) = pending.as_ref().filter(|p| p.jump && p.ticket.is_some()) {
-        let same = index
-            .and_then(|idx| idx.rust_hover.as_ref())
-            .or(interactive)
+        let same = client_for(index, interactive, &p.file)
             .is_some_and(|client| Weak::ptr_eq(&p.client, &Arc::downgrade(client)));
         if same && !ctx.input(|i| i.pointer.any_pressed() || i.key_pressed(egui::Key::Escape)) {
             return pending.as_mut()?.reply(ctx, hover);
@@ -97,8 +108,8 @@ pub(super) fn update<'a>(
     let target = (|| {
         let hover = hover?;
         let index = index?;
-        let client = index.rust_hover.as_ref().or(interactive)?;
-        if !rust_name(hover) {
+        let client = client_for(Some(index), interactive, &hover.file)?;
+        if hover.context_pane == Some(ContextPane::Before) {
             return None;
         }
         Some((client, hover, hover.line?, hover.column?, index))
@@ -212,9 +223,6 @@ impl Pending {
 }
 pub(super) fn shortcut(ui: &egui::Ui, hit: &super::IdentHit, client: Option<&Arc<Client>>) -> bool {
     hit.context_pane != Some(ContextPane::Before)
-        && std::path::Path::new(&hit.file)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
         && client.is_some()
         && ui.input(|i| {
             super::text_view::jump_modifiers(i.modifiers)
@@ -288,6 +296,23 @@ mod tests {
     use crate::analysis::hover::fixture;
     use crate::symbols::{NameRole, index_repo};
     use crate::test_support::TempDir;
+
+    #[test]
+    fn clients_are_isolated_by_language_and_share_script_sessions() {
+        use crate::analysis::AnalyzerKind;
+        let mut index = SymbolIndex::default();
+        let rust = fixture().0;
+        let web = fixture().0;
+        index.set_hover(AnalyzerKind::Script, Some(Arc::clone(&web)));
+        let client = |file| client_for(Some(&index), Some(&rust), file);
+        for file in ["a.ts", "b.js", "c.tsx", "d.jsx"] {
+            assert!(Arc::ptr_eq(client(file).unwrap(), &web));
+        }
+        assert!(Arc::ptr_eq(client("a.rs").unwrap(), &rust));
+        assert!(client("a.go").is_none());
+        index.set_hover(AnalyzerKind::Script, None);
+        assert!(index.hover_client("a.ts").is_none());
+    }
 
     #[test]
     fn hover_tracks_utf16_position_pane_and_index_generation() {

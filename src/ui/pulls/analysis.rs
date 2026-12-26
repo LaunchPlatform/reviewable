@@ -91,11 +91,7 @@ impl State {
         let Some(index) = self.context.index.clone() else {
             return;
         };
-        let analyzer = if index.has_rust_sources() {
-            AnalyzerKind::Rust
-        } else if index.has_swift_sources() {
-            AnalyzerKind::Swift
-        } else {
+        let Some(analyzer) = Provider::first(&index, SwiftBuildDescription::Present) else {
             analysis.result = Some(Err("No supported language server for this revision.".into()));
             return;
         };
@@ -220,18 +216,14 @@ fn analyze(
             },
             // Swift package evaluation can run plugins. Use only the trusted local
             // project and retain the provider's revision and checkout checks.
-            AnalyzerKind::Swift => {
-                provider.run(Workspace::Checkout(root, Some(oid)), cancel, |_| {})
-            }
+            _ => provider.run(Workspace::Checkout(root, Some(oid)), cancel, |_| {}),
         };
         match outcome {
             AnalysisOutcome::Cancelled => break,
             AnalysisOutcome::Failed(message) => failure = Some(message),
             AnalysisOutcome::Ready(links) if !links.is_empty() || hover.is_some() => {
                 let _apply = crate::timing::Stage::worker("pr-apply");
-                if provider.kind == AnalyzerKind::Rust {
-                    Arc::make_mut(&mut index).rust_hover = hover;
-                }
+                Arc::make_mut(&mut index).set_hover(provider.kind, hover);
                 Arc::make_mut(&mut index).replace_semantic_cancellable(
                     provider.kind,
                     links,

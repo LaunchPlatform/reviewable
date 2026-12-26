@@ -328,6 +328,10 @@ impl CallGraphIndex {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SymbolIndex {
+    language_hovers: std::collections::BTreeMap<
+        crate::analysis::AnalyzerKind,
+        Arc<crate::analysis::hover::Client>,
+    >,
     pub(crate) rust_hover: Option<Arc<crate::analysis::hover::Client>>,
     pub(crate) symbols: Vec<Symbol>,
     by_name: HashMap<String, Vec<usize>>,
@@ -367,6 +371,28 @@ pub(crate) struct Resolved<'a> {
 }
 
 impl SymbolIndex {
+    pub(crate) fn set_hover(
+        &mut self,
+        kind: crate::analysis::AnalyzerKind,
+        client: Option<Arc<crate::analysis::hover::Client>>,
+    ) {
+        if kind == crate::analysis::AnalyzerKind::Rust {
+            self.rust_hover = client;
+        } else if let Some(client) = client {
+            self.language_hovers.insert(kind, client);
+        } else {
+            self.language_hovers.remove(&kind);
+        }
+    }
+    pub(crate) fn hover_client(&self, path: &str) -> Option<&Arc<crate::analysis::hover::Client>> {
+        let kind = crate::analysis::AnalyzerKind::for_file(path)?;
+        if kind == crate::analysis::AnalyzerKind::Rust {
+            self.rust_hover.as_ref()
+        } else {
+            self.language_hovers.get(&kind)
+        }
+    }
+
     pub(crate) fn reviewed_tree(
         sources: &std::collections::BTreeMap<String, String>,
         oid: &str,

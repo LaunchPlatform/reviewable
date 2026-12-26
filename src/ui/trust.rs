@@ -35,10 +35,10 @@ pub(in crate::ui) const NO_SWIFT_LINKS: &str =
 pub(in crate::ui) fn banner_body(package: SwiftPackage) -> &'static str {
     match package {
         SwiftPackage::Absent => {
-            "Names and modules come from the files as written. Trusting this project also resolves imports, types, and macros. Build scripts and procedural macros stay off."
+            "Names and modules come from the files as written. Trusting this project also resolves imports, types, and macros. Rust build scripts and procedural macros stay off. Installed language servers may run project tools."
         }
         SwiftPackage::Present => {
-            "Names and modules come from the files as written. Trusting this project also resolves imports, types, and macros. Build scripts and procedural macros stay off. Trust prepares the package from Package.resolved and can run package plugins."
+            "Names and modules come from the files as written. Trusting this project also resolves imports, types, and macros. Rust build scripts and procedural macros stay off. Installed language servers may run project tools. Trust prepares the package from Package.resolved and can run package plugins."
         }
     }
 }

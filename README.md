@@ -222,6 +222,27 @@ Without devenv, a system install of Rust 1.99.1, a C compiler, and git is enough
 cargo run -- /path/to/repo
 ```
 
+## Optional language servers
+
+Trusting a checkout allows installed language servers to run project tools and read
+project configuration. Use **Syntax only** for unfamiliar code. Install servers on
+the host and restart Reviewable after changing PATH. Reviewable does not install
+servers or dependencies. Each language can fall back to syntax independently.
+
+| Sources | Server on PATH | Setup |
+| --- | --- | --- |
+| Swift | sourcekit-lsp | Swift 6.1 or later, writable module cache and a supported build description |
+| Python | pyright-langserver | Pyright and Node |
+| Go | gopls | Local Go toolchain and module cache |
+| Java | jdtls | Eclipse JDT LS launcher and compatible JDK, tested with JDK 21 |
+| TypeScript and JavaScript | typescript-language-server | Node and TypeScript with tsserver.js. Optionally set REVIEWABLE_TSSERVER to its absolute path. |
+
+These servers use the trusted local checkout, including for eligible PRs whose
+language inputs match it. They can refine definitions, references and caller
+paths. Hover shows a compact signature. A linked type requires server support
+and an unambiguous local declaration in the signature. See the
+[language audit](docs/language-services.md) for coverage and limitations.
+
 ## Rust type hover
 
 Trust a project only if you are comfortable running its language server. Reviewable

@@ -1,4 +1,4 @@
-//! Provider dispatch and checkout validation. Both servers read the local
+//! Provider dispatch and checkout validation. The servers read the local
 //! workspace, even when the editor opens a document from a Git revision.
 //!
 //! We compare indexed language sources and known build files, including
@@ -87,6 +87,34 @@ impl AnalyzerKind {
                 ) || path.ends_with(".cargo/config.toml")
                     || path.ends_with(".cargo/config")
             }
+            Self::Python => {
+                matches!(
+                    name,
+                    "pyproject.toml" | "pyrightconfig.json" | "setup.cfg" | "requirements.txt"
+                ) || Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("pyi"))
+            }
+            Self::Go => matches!(name, "go.mod" | "go.sum" | "go.work" | "go.work.sum"),
+            Self::Java => {
+                matches!(
+                    name,
+                    "pom.xml"
+                        | "build.gradle"
+                        | "build.gradle.kts"
+                        | "settings.gradle"
+                        | "settings.gradle.kts"
+                        | ".project"
+                        | ".classpath"
+                ) || path.contains(".settings/")
+            }
+            Self::Script => {
+                matches!(name, "package.json" | "jsconfig.json" | "tsconfig.json")
+                    || (name.starts_with("tsconfig.")
+                        && Path::new(name)
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("json")))
+            }
             Self::Swift => matches!(
                 name,
                 "Package.swift"
@@ -99,17 +127,36 @@ impl AnalyzerKind {
     }
 
     fn source(self, path: &str) -> bool {
-        let grammar = match self {
-            Self::Rust => "rust",
-            Self::Swift => "swift",
-        };
-        reviewable_model::for_path(Path::new(path)).is_some_and(|lang| lang.id() == grammar)
+        Self::for_file(path) == Some(self)
     }
+
+    pub(crate) fn for_file(path: &str) -> Option<Self> {
+        let lang = reviewable_model::for_path(Path::new(path))?;
+        Self::for_grammar(lang.id())
+    }
+
+    pub(crate) fn for_grammar(grammar: &str) -> Option<Self> {
+        Some(match grammar {
+            "rust" => Self::Rust,
+            "swift" => Self::Swift,
+            "python" => Self::Python,
+            "go" => Self::Go,
+            "java" => Self::Java,
+            "typescript" | "tsx" | "javascript" => Self::Script,
+            _ => return None,
+        })
+    }
+
+    const EXTRA: [Self; 4] = [Self::Python, Self::Go, Self::Java, Self::Script];
 
     pub(crate) fn server(self) -> &'static str {
         match self {
             Self::Rust => "rust-analyzer",
             Self::Swift => "sourcekit-lsp",
+            Self::Python => "pyright-langserver",
+            Self::Java => "jdtls",
+            Self::Go => "gopls",
+            Self::Script => "typescript-language-server",
         }
     }
 }
@@ -126,7 +173,9 @@ impl Provider {
         } else if swift_build == SwiftBuildDescription::Present && index.has_swift_sources() {
             Some(AnalyzerKind::Swift)
         } else {
-            None
+            AnalyzerKind::EXTRA
+                .into_iter()
+                .find(|kind| index.has_provider(*kind))
         }
     }
 
@@ -146,6 +195,15 @@ impl Provider {
                 files: index.swift_sources(),
                 queries: index.swift_queries().to_vec(),
             });
+        }
+        for kind in AnalyzerKind::EXTRA {
+            if index.has_provider(kind) {
+                jobs.push(Self {
+                    kind,
+                    files: index.provider_sources(kind),
+                    queries: index.provider_queries(kind),
+                });
+            }
         }
         jobs
     }
@@ -191,12 +249,22 @@ impl Provider {
                 },
                 |conn| connection = Some(conn),
             ),
-            AnalyzerKind::Swift => crate::sourcekit::index_with_sourcekit_with_progress(
+            AnalyzerKind::Swift => crate::sourcekit::index_with_hover(
                 root,
                 &self.files,
                 &self.queries,
                 cancel,
                 report,
+                &mut connection,
+            ),
+            kind => super::services::index(
+                kind,
+                root,
+                &self.files,
+                &self.queries,
+                cancel,
+                report,
+                &mut connection,
             ),
         });
         let root = super::analyzer_root(root);
@@ -632,6 +700,9 @@ mod language_tests {
                     }),
             "{links:?}"
         );
+        Arc::try_unwrap(client)
+            .expect("sole test client")
+            .finish_benchmark();
         index.replace_semantic(provider.kind, links);
         let line_no = line + 1;
         let byte_col = u32::try_from(
