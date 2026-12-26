@@ -315,3 +315,21 @@ pub(crate) fn pattern_names<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
         collect_idents(pattern, out, 0);
     }
 }
+
+/// Locate the identifier for an archived name byte in the extraction tree.
+pub(super) fn node_at(root: Node<'_>, byte: u32) -> Option<Node<'_>> {
+    let start = crate::model::idx(byte);
+    root.named_descendant_for_byte_range(start, start + 1)
+}
+
+/// Look up a simple receiver binding without the whole-file fallback.
+pub(super) fn receiver_binding(
+    file: &crate::model::PackedFile,
+    name: u32,
+    byte: u32,
+) -> Option<u32> {
+    crate::model::resolve_kept(file, name, byte, |sym| {
+        sym.kind == crate::model::KIND_VAR && sym.scope_start <= byte && byte < sym.scope_end
+    })
+    .unique()
+}

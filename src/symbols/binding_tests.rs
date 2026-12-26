@@ -1,4 +1,4 @@
-//! Regression cases distilled from SnapKit, Click, mitt and Nano ID.
+//! Regression cases distilled from `SnapKit`, Click, mitt and Nano ID.
 use super::{
     CallEdgeKind, ReferenceAccess, ReferenceLookup, Symbol, SymbolIndex, index_repo_cached,
     sites_for_edge,
@@ -148,9 +148,9 @@ fn script_callback_arguments_are_located_value_edges_unless_shadowed() {
     for path in ["a.js", "a.ts", "a.tsx"] {
         let dir = TempDir::with_files("callback", &[(path, source)]);
         let index = index_repo_cached(&dir, None);
-        let callee = index.symbol_at(path, 1, "random").unwrap();
+        let callback = index.symbol_at(path, 1, "random").unwrap();
         let caller = index.symbol_at(path, 2, "custom").unwrap();
-        let refs = index.references_for_address(&callee.address).unwrap();
+        let refs = index.references_for_address(&callback.address).unwrap();
         assert_eq!(refs.sites.len(), 2);
         assert!(
             refs.sites
@@ -158,12 +158,12 @@ fn script_callback_arguments_are_located_value_edges_unless_shadowed() {
                 .all(|s| s.access == ReferenceAccess::Value),
             "{path} {refs:?}"
         );
-        let graph = crate::graph::diagram(&index.call_path_for(&callee.address), &index);
+        let graph = crate::graph::diagram(&index.call_path_for(&callback.address), &index);
         assert!(graph.edges.iter().any(|e| e.from == caller.address
-            && e.to == callee.address
+            && e.to == callback.address
             && e.kind == CallEdgeKind::Value));
         assert_eq!(
-            sites_for_edge(&index, &caller.address, &callee.address).len(),
+            sites_for_edge(&index, &caller.address, &callback.address).len(),
             2
         );
         let shadow = hit(&index, path, 6, "random", 33);

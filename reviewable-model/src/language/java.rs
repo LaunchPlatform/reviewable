@@ -169,10 +169,7 @@ use crate::model::{
     PackedFile, PackedSite, REF_CALL, REF_READ, REF_WRITE, idx, name_hits, resolve_kept,
 };
 
-fn node_at(root: Node<'_>, byte: u32) -> Option<Node<'_>> {
-    root.named_descendant_for_byte_range(idx(byte), idx(byte) + 1)
-}
-
+use super::syntax::node_at;
 fn owner(file: &PackedFile, mut id: u32) -> Option<u32> {
     while let Some(sym) = file.symbols.get(idx(id)) {
         if matches!(sym.kind, KIND_CLASS | KIND_ENUM | KIND_IFACE) {
@@ -189,10 +186,7 @@ fn declared_owner(file: &PackedFile, root: Node<'_>, object: Node<'_>, src: &str
     let name = object.utf8_text(src.as_bytes()).ok()?;
     let name_id = u32::try_from(file.strings.iter().position(|s| s == name)?).ok()?;
     let byte = u32::try_from(object.start_byte()).ok()?;
-    let binding = resolve_kept(file, name_id, byte, |sym| {
-        sym.kind == KIND_VAR && sym.scope_start <= byte && byte < sym.scope_end
-    })
-    .unique()?;
+    let binding = syntax::receiver_binding(file, name_id, byte)?;
     let mut decl = node_at(root, file.symbols[idx(binding)].name_byte)?.parent()?;
     if decl.kind() == "variable_declarator" {
         decl = decl.parent()?;
@@ -228,7 +222,11 @@ fn local_target(file: &PackedFile, site: &PackedSite, root: Node<'_>, src: &str)
             parent.child_by_field_name("object")
         }
         "method_invocation" if calling => parent.child_by_field_name("object"),
-        "field_access" | "method_invocation" => return None,
+        "field_access" | "method_invocation"
+            if parent.child_by_field_name("object")?.start_byte() != idx(site.start) =>
+        {
+            return None;
+        }
         _ => None,
     };
     let owner = match object {
