@@ -236,12 +236,16 @@ servers or dependencies. Each language can fall back to syntax independently.
 | Go | gopls | Local Go toolchain and module cache |
 | Java | jdtls | Eclipse JDT LS launcher and compatible JDK, tested with JDK 21 |
 | TypeScript and JavaScript | typescript-language-server | Node and TypeScript with tsserver.js. Optionally set REVIEWABLE_TSSERVER to its absolute path. |
+| C and C++ | clangd | Compilation database recommended for project flags and includes |
+| C# | csharp-ls | Compatible .NET SDK and MSBuild project |
+| Kotlin | kotlin-language-server | JDK and locally available project dependencies |
+| Ruby | ruby-lsp | Ruby with the server gem and project bundle prepared |
 
 These servers use the trusted local checkout, including for eligible PRs whose
 language inputs match it. They can refine definitions, references and caller
 paths. Hover shows a compact signature. A linked type requires server support
 and an unambiguous local declaration in the signature. See the
-[language audit](docs/language-services.md) for coverage and limitations.
+[language audit](docs/language-services.md) and [additional languages](docs/extended-grammars.md) for coverage and limitations.
 
 ## Rust type hover
 
