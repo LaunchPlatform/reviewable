@@ -1,4 +1,4 @@
-//! Highlight-only formats: Markdown and common config files.
+//! Highlight-only formats: markup, stylesheets and common config files.
 //!
 //! These modules are not in [`languages`](super::languages). [`for_path`](super::for_path)
 //! leaves them out, so the symbol index does not parse them. [`for_highlight`](super::for_highlight)
@@ -21,6 +21,8 @@ enum Kind {
     Toml,
     Ini,
     Xml,
+    Html,
+    Css,
     Properties,
     Hcl,
 }
@@ -74,6 +76,20 @@ static XML: HighlightLang = HighlightLang {
     kind: Kind::Xml,
 };
 
+static HTML: HighlightLang = HighlightLang {
+    id: "html",
+    extensions: &["html", "htm"],
+    filenames: &[],
+    kind: Kind::Html,
+};
+
+static CSS: HighlightLang = HighlightLang {
+    id: "css",
+    extensions: &["css"],
+    filenames: &[],
+    kind: Kind::Css,
+};
+
 static PROPERTIES: HighlightLang = HighlightLang {
     id: "properties",
     extensions: &["properties", "env"],
@@ -88,13 +104,15 @@ static HCL: HighlightLang = HighlightLang {
     kind: Kind::Hcl,
 };
 
-static ALL: [&HighlightLang; 8] = [
+static ALL: [&HighlightLang; 10] = [
     &MARKDOWN,
     &YAML,
     &JSON,
     &TOML,
     &INI,
     &XML,
+    &HTML,
+    &CSS,
     &PROPERTIES,
     &HCL,
 ];
@@ -254,6 +272,8 @@ impl Language for HighlightLang {
             Kind::Toml => tree_sitter_toml_ng::LANGUAGE.into(),
             Kind::Ini => tree_sitter_ini::LANGUAGE.into(),
             Kind::Xml => tree_sitter_xml::LANGUAGE_XML.into(),
+            Kind::Html => tree_sitter_html::LANGUAGE.into(),
+            Kind::Css => tree_sitter_css::LANGUAGE.into(),
             Kind::Properties => tree_sitter_properties::LANGUAGE.into(),
             Kind::Hcl => tree_sitter_hcl::LANGUAGE.into(),
         }
@@ -267,6 +287,8 @@ impl Language for HighlightLang {
             Kind::Toml => Some(TOML_QUERY),
             Kind::Ini => Some(tree_sitter_ini::HIGHLIGHTS_QUERY),
             Kind::Xml => Some(tree_sitter_xml::XML_HIGHLIGHT_QUERY),
+            Kind::Html => Some(tree_sitter_html::HIGHLIGHTS_QUERY),
+            Kind::Css => Some(tree_sitter_css::HIGHLIGHTS_QUERY),
             Kind::Properties => Some(tree_sitter_properties::HIGHLIGHTS_QUERY),
             Kind::Hcl => Some(HCL_QUERY),
         }
@@ -282,9 +304,14 @@ impl Language for HighlightLang {
                 const QUERIES: &[&str] = &[INI_VALUE_QUERY];
                 QUERIES
             }
-            Kind::Markdown | Kind::Json | Kind::Toml | Kind::Xml | Kind::Properties | Kind::Hcl => {
-                &[]
-            }
+            Kind::Markdown
+            | Kind::Json
+            | Kind::Toml
+            | Kind::Xml
+            | Kind::Html
+            | Kind::Css
+            | Kind::Properties
+            | Kind::Hcl => &[],
         }
     }
 
@@ -300,6 +327,8 @@ impl Language for HighlightLang {
             | Kind::Toml
             | Kind::Ini
             | Kind::Xml
+            | Kind::Html
+            | Kind::Css
             | Kind::Properties
             | Kind::Hcl => None,
         }
@@ -313,6 +342,8 @@ impl Language for HighlightLang {
             | Kind::Toml
             | Kind::Ini
             | Kind::Xml
+            | Kind::Html
+            | Kind::Css
             | Kind::Properties
             | Kind::Hcl => None,
         }
@@ -388,6 +419,9 @@ mod tests {
             (".gitconfig", "ini"),
             (".gitmodules", "ini"),
             ("pom.xml", "xml"),
+            ("index.html", "html"),
+            ("legacy.htm", "html"),
+            ("styles/card.css", "css"),
             ("Info.plist", "xml"),
             ("src/App.csproj", "xml"),
             ("build/dir.props", "xml"),
@@ -464,6 +498,8 @@ mod tests {
             ("app.json", "{ \"name\": \"box\" }\n"),
             ("Cargo.toml", "[package]\nname = \"box\"\n"),
             ("app.ini", "[server]\nport = 1\n"),
+            ("index.html", "<h1>Title</h1>"),
+            ("card.css", ".card { color: red; }"),
             ("app.xml", "<note id=\"1\">hi</note>\n"),
             ("app.properties", "name=box\n"),
             (".env", "PORT=8080\n"),

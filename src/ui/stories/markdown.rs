@@ -6,6 +6,46 @@ pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
             folder: "Integrations/Files",
+            tags: &["markdown", "preview", "syntax"],
+            group: "Markdown",
+            name: "XML, HTML and CSS",
+            make: || {
+                Box::new(Fixture {
+                    active: true,
+                    path: "docs/card.md",
+                    source: r#"# Product card
+
+## XML
+
+```xml
+<product id="42">
+  <name>Travel mug</name>
+</product>
+```
+
+## HTML
+
+```html
+<article class="card">
+  <img src="mug.png" alt="Travel mug">
+  <h2>Travel mug</h2>
+</article>
+```
+
+## CSS
+
+```css
+.card {
+  color: #3685cf;
+  padding: 12px;
+}
+```"#,
+                    ..Fixture::default()
+                })
+            },
+        },
+        Story {
+            folder: "Integrations/Files",
             tags: &["markdown", "preview", "layout"],
             group: "Markdown",
             name: "Resize a long document",

@@ -828,6 +828,29 @@ mod tests {
     }
 
     #[test]
+    fn html_void_elements_and_following_tags_are_colored() {
+        let line = r#"<img src="mug.png"><h2>Travel mug</h2>"#;
+        let highlighted = highlight_source("card.html", line).expect("html");
+        let spans = &highlighted.lines[0];
+        assert_span(line, spans, TokenKind::Type, "img");
+        assert_span(line, spans, TokenKind::Property, "src");
+        assert_span(line, spans, TokenKind::String, "mug.png");
+        assert_span(line, spans, TokenKind::Type, "h2");
+    }
+
+    #[test]
+    fn css_selectors_properties_and_values_are_colored() {
+        let line = "article.card { color: #3685cf; opacity: 0.8; }";
+        let highlighted = highlight_source("card.css", line).expect("css");
+        let spans = &highlighted.lines[0];
+        assert_span(line, spans, TokenKind::Type, "article");
+        assert_span(line, spans, TokenKind::Property, "card");
+        assert_span(line, spans, TokenKind::Property, "color");
+        assert_span(line, spans, TokenKind::String, "#3685cf");
+        assert_span(line, spans, TokenKind::Number, "0.8");
+    }
+
+    #[test]
     fn ini_xml_properties_hcl_and_dotenv_are_tagged() {
         let ini = "[server]\nport = 8080\n";
         let ini_hl = highlight_source(".editorconfig", ini).expect("ini");
