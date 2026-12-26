@@ -663,7 +663,9 @@ fn maybe_ref(node: Node<'_>, ctx: &mut Ctx<'_>) {
         return;
     }
     let name = intern(ctx, text);
-    if let Some(usage @ (NameUse::Label | NameUse::QualifiedType)) = ctx.lang.name_use(node) {
+    if let Some(usage @ (NameUse::Label | NameUse::QualifiedType | NameUse::Annotation)) =
+        ctx.lang.name_use(node)
+    {
         let mut site = PackedSite {
             origin: ctx.container,
             name,
@@ -679,7 +681,9 @@ fn maybe_ref(node: Node<'_>, ctx: &mut Ctx<'_>) {
             target: NONE,
             qualifier: NONE,
         };
-        site.constrain(NONE);
+        if !matches!(usage, NameUse::Annotation) {
+            site.constrain(NONE);
+        }
         ctx.sites.push(site);
         return;
     }
@@ -1083,7 +1087,7 @@ fn record_occurrence(node: Node<'_>, ctx: &mut Ctx<'_>) {
         return;
     }
     match role {
-        NameUse::Label | NameUse::QualifiedType => {}
+        NameUse::Label | NameUse::QualifiedType | NameUse::Annotation => {}
         NameUse::Field => ctx.field_spans.push((start, end)),
         NameUse::Method => ctx.method_spans.push((start, end)),
     }

@@ -229,6 +229,14 @@ impl PackedSite {
     pub fn constrained(&self) -> bool {
         self.pad[1] != 0
     }
+    /// A tied call can offer choices but must never gain a unique edge.
+    pub fn overloaded(&self) -> bool {
+        self.pad[1] == 2
+    }
+    pub(crate) fn mark_overloaded(&mut self) {
+        self.pad[1] = 2;
+        self.target = NONE;
+    }
     pub(crate) fn constrain(&mut self, target: u32) {
         self.pad[1] = 1;
         self.target = target;

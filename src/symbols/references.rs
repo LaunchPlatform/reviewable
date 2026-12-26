@@ -112,6 +112,7 @@ pub(super) struct StoredRef {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct TypeSite {
     pub(super) constrained: bool,
+    pub(super) overloaded: bool,
     start: u32,
     end: u32,
     pub(super) target: Option<usize>,
@@ -242,6 +243,7 @@ impl SymbolIndex {
                     if site.ref_kind == REF_TYPE || site.constrained() {
                         type_sites[file_index].push(TypeSite {
                             constrained: site.constrained(),
+                            overloaded: site.overloaded(),
                             start: site.start,
                             end: site.end,
                             target,

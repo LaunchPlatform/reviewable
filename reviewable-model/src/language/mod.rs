@@ -162,6 +162,8 @@ pub enum Declarator<'a> {
 pub enum NameUse {
     /// A call argument label, independent of a same-spelling value.
     Label,
+    /// An identifier whose surrounding syntax marks a type annotation.
+    Annotation,
     /// A type selected through an external qualifier.
     QualifiedType,
     /// Field or attribute access.

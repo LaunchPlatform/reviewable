@@ -52,7 +52,11 @@ impl Language for Java {
     fn refine_sites(&self, file: &mut crate::model::PackedFile, root: Node<'_>, src: &str) {
         for index in 0..file.sites.len() {
             if let Some(target) = local_target(file, &file.sites[index], root, src) {
-                file.sites[index].constrain(target);
+                if target == NONE {
+                    file.sites[index].mark_overloaded();
+                } else {
+                    file.sites[index].constrain(target);
+                }
             }
         }
     }

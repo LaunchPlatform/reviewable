@@ -87,6 +87,18 @@ impl Language for Python {
             return None;
         }
         let parent = node.parent()?;
+        // Python uses ordinary identifier nodes in annotations, including
+        // union arms. Stop at attributes, calls and other value expressions.
+        let mut context = parent;
+        while matches!(
+            context.kind(),
+            "binary_operator" | "parenthesized_expression"
+        ) {
+            context = context.parent()?;
+        }
+        if context.kind() == "type" {
+            return Some(NameUse::Annotation);
+        }
         if parent.kind() == "keyword_argument" && syntax::named_child(parent, "name", node) {
             return Some(NameUse::Label);
         }
