@@ -1,0 +1,32 @@
+{
+  "C": {
+    "repo": "DaveGamble/cJSON",
+    "commit": "6d9f2443ab071f86e5d9b43025a40929ec41c46c",
+    "extension": "c",
+    "digest": "b8ab8bc21932eee85b6affe698ed5e97a562711e8e6cc43714b073bdebf864c5"
+  },
+  "Cpp": {
+    "repo": "google/snappy",
+    "commit": "946606459314e55d029c85f9a8c46f8809467f0f",
+    "extension": "cc",
+    "digest": "eb2f8ef3b021fcf0a19e9417b9ab3872012caba87d082164c4a1c8c44ef55f87"
+  },
+  "CSharp": {
+    "repo": "commandlineparser/commandline",
+    "commit": "1e3607b97af6141743edb3c434c06d5b492f6fb3",
+    "extension": "cs",
+    "digest": "5caa79b0b5e32be9ee32f058242ffde14c04270c2f562ca2016a6be4a3135353"
+  },
+  "Kotlin": {
+    "repo": "JakeWharton/timber",
+    "commit": "e0a02b2a92ffbe7547ef8954c26051b82780632e",
+    "extension": "kt",
+    "digest": "70fe23df462aa068aab30a295fb1216ed58beba0ab0720b32eed07313491719d"
+  },
+  "Ruby": {
+    "repo": "sinatra/sinatra",
+    "commit": "2e3f79139154b8bfdaad7ad516f35dcb0e70446a",
+    "extension": "rb",
+    "digest": "b3565d2671a4979b1091d3ca02d9b33504856ec35ef280f67b6497f7cab39f23"
+  }
+}

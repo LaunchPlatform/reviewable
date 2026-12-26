@@ -1,0 +1,6 @@
+[
+  ["preferred_type", ["lib/sinatra/base.rb", 48, 6], ["lib/sinatra/base.rb", 51, 8], "call"],
+  ["type", ["lib/sinatra/base.rb", 48, 21], ["lib/sinatra/base.rb", 47, 16], "read"],
+  ["entry", ["lib/sinatra/base.rb", 98, 17], ["lib/sinatra/base.rb", 97, 21], "read"],
+  ["params", ["lib/sinatra/base.rb", 106, 18], ["lib/sinatra/base.rb", 98, 8], "read"]
+]

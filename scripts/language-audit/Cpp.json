@@ -1,0 +1,7 @@
+[
+  ["len", ["snappy.cc", 117, 9], ["snappy.cc", 116, 43], "read"],
+  ["offset", ["snappy.cc", 117, 16], ["snappy.cc", 116, 56], "read"],
+  ["MakeEntry", ["snappy.cc", 122, 23], ["snappy.cc", 116, 25], "call"],
+  ["data", ["snappy.cc", 122, 33], ["snappy.cc", 120, 47], "read"],
+  ["table_size", ["snappy.cc", 763, 9], ["snappy.cc", 762, 15], "read"]
+]
