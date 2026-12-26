@@ -217,6 +217,7 @@ impl Preview {
         if let Some(result) = Worker::poll(&mut self.pending) {
             self.ready = result.ok().flatten();
         }
+        self.layout.poll();
         if let Some(doc) = &self.ready {
             self.images.set_rules(rules);
             self.images.poll(ctx, doc.sources.iter());
@@ -280,6 +281,7 @@ impl Preview {
         if let Some(Action::Trust(origin)) = self.action.take() {
             self.images.set_rules(&[origin]);
         }
+        self.layout.poll();
         if let Some(doc) = &self.ready {
             // Storybook exercises the real loader without issuing web requests.
             self.images.poll(
@@ -369,6 +371,57 @@ fn warning(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resizing_preview_does_not_shape_every_offscreen_paragraph() {
+        use std::fmt::Write as _;
+        fn count(fonts: &egui::epaint::FontsView<'_>) -> usize {
+            fonts.num_galleys_in_cache()
+        }
+        let mut source = String::new();
+        for i in 0..100 {
+            writeln!(
+                source,
+                "Paragraph **{i}** with text that wraps onto another line at narrow widths.\n"
+            )
+            .unwrap();
+        }
+        let center = Center::file("notes.md".into(), vec![source], crate::ui::FileExtent::Full);
+        let ctx = egui::Context::default();
+        let mut preview = Preview::default();
+        let start = Instant::now();
+        let mut width = 480.;
+        let mut attempts = 0;
+        loop {
+            preview.poll(&ctx, &center, &[], || {
+                (
+                    Project::GitHub("owner/repo".into()),
+                    String::new(),
+                    String::new(),
+                )
+            });
+            let frame = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 240.),
+                )),
+                ..Default::default()
+            };
+            ctx.run_ui(frame, |ui| preview.show(ui))
+                .drop_without_applying_deltas();
+            if preview.ready.is_some() {
+                attempts += 1;
+                width -= 3.;
+                let layouts = ctx.fonts(count);
+                if attempts > 2 && layouts < 40 {
+                    break;
+                }
+                assert!(attempts < 30, "resize still shaped {layouts} layouts");
+            }
+            assert!(start.elapsed().as_secs() < 10);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
 
     #[test]
     fn warm_preview_only_lays_out_visible_text() {

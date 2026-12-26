@@ -19,7 +19,7 @@ type Clicked = Option<Arc<crate::exploration::LineLink>>;
 
 #[derive(Default)]
 pub(super) struct Markdown {
-    document: Document,
+    document: Arc<Document>,
     pub(super) source: String,
     pub(super) sources: Vec<Source>,
 }
@@ -62,7 +62,7 @@ impl Markdown {
             sources.clear();
         }
         Self {
-            document,
+            document: Arc::new(document),
             sources,
             source: String::new(),
         }
@@ -127,6 +127,7 @@ impl Markdown {
         colors.code_bg_color = code;
         colors.hyperlink_color = link;
         layout.prepare(ui, self.document.0.len());
+        layout.start(ui, &self.document);
         self.document.render(
             ui,
             Some((images, &self.sources)),
@@ -270,9 +271,13 @@ impl Document {
                 ui.separator();
             }
             Block::Line(cell) => {
-                let size = layout.as_mut().map(|cache| &mut cache.blocks[index]);
+                let (size, key) = layout.as_mut().map(|cache| cache.line(index, ui)).unzip();
                 layout::show(ui, size, std::slice::from_ref(cell), |ui| {
-                    line(ui, cell, images, selection, clicked);
+                    if let Some(key) = key.flatten() {
+                        egui::Frame::NONE.show(ui, |ui| prepared_label(ui, cell, key));
+                    } else {
+                        line(ui, cell, images, selection, clicked);
+                    }
                 });
             }
             Block::Table(columns, rows) => {
@@ -292,6 +297,27 @@ impl Document {
             }
         }
     }
+}
+
+// Always go through egui's current atlas and the normal selection menu.
+// The wider cache key is valid only when it leaves the label width intact.
+fn prepared_label(ui: &mut Ui, cell: &Cell, key: f32) {
+    let mut job = text_job(ui.style(), &cell.spans, || {
+        ui.text_style_height(&egui::TextStyle::Body)
+    });
+    let width = ui.available_width().round();
+    job.wrap.max_width = key;
+    let galley = ui.fonts_mut(|fonts| {
+        let galley = fonts.layout_job(job);
+        if galley.size().x > width && key > width {
+            let mut exact = (*galley.job).clone();
+            exact.wrap.max_width = width;
+            fonts.layout_job(exact)
+        } else {
+            galley
+        }
+    });
+    menu::label(ui, egui::Label::new(galley));
 }
 
 fn line(
@@ -439,12 +465,16 @@ fn copy_link(ui: &mut Ui, link: &str) {
     }
 }
 
-fn run(ui: &mut Ui, spans: &[Span], align: egui::Align, clicked: &mut Clicked) {
+fn text_job(
+    style: &egui::Style,
+    spans: &[Span],
+    body_height: impl Fn() -> f32,
+) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let mut append = |span: RichText| {
         span.append_to(
             &mut job,
-            ui.style(),
+            style,
             egui::FontSelection::Default,
             egui::Align::Center,
         );
@@ -467,9 +497,7 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align, clicked: &mut Clicked) {
                         pulldown_cmark::HeadingLevel::H2 => 1.4,
                         _ => 1.15,
                     };
-                    text = text
-                        .strong()
-                        .size(ui.text_style_height(&egui::TextStyle::Body) * scale);
+                    text = text.strong().size(body_height() * scale);
                 }
                 if strong {
                     text = text.strong();
@@ -479,7 +507,7 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align, clicked: &mut Clicked) {
                 }
             }
             Style::Marker => text = text.strong(),
-            Style::Alert => text = text.strong().color(ui.visuals().hyperlink_color),
+            Style::Alert => text = text.strong().color(style.visuals.hyperlink_color),
             Style::Image { .. } => {
                 text = if span.text.is_empty() {
                     RichText::new("Image").weak()
@@ -502,6 +530,13 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align, clicked: &mut Clicked) {
     for section in &mut job.sections {
         section.format.line_height = Some(section.format.font_id.size * 1.45);
     }
+    job
+}
+
+fn run(ui: &mut Ui, spans: &[Span], align: egui::Align, clicked: &mut Clicked) {
+    let job = text_job(ui.style(), spans, || {
+        ui.text_style_height(&egui::TextStyle::Body)
+    });
     match &spans[0].link {
         Some(Link::Web(link)) => {
             ui.hyperlink_to(job, link.as_ref())
