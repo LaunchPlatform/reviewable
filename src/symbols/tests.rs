@@ -4510,3 +4510,28 @@ fn go_range_assignment_and_bare_range_do_not_declare_names() {
         assert_eq!(lines, [2], "{name}");
     }
 }
+
+#[test]
+fn java_bare_static_import_keeps_its_target_but_unknown_receivers_do_not() {
+    let temp = temp_dir();
+    temp.write(
+        "Util.java",
+        "package p; class Util { static void checkArgument() {} }",
+    );
+    let src = "package p; import static p.Util.checkArgument; class A { void f(Other obj) {\ncheckArgument();\nobj.checkArgument();\nUtil.checkArgument();\n} }";
+    temp.write("A.java", src);
+    let index = index_repo_cached(&temp, None);
+    let lookup = |line| {
+        let col = u32::try_from(line_text(src, line).find("checkArgument").unwrap()).unwrap();
+        index.resolve_at_byte("checkArgument", "A.java", line, col)
+    };
+    assert_eq!(
+        lookup(2).filter(|hit| hit.unique).unwrap().best.path,
+        "Util.java"
+    );
+    assert!(lookup(3).is_none());
+    assert_eq!(
+        lookup(4).filter(|hit| hit.unique).unwrap().best.path,
+        "Util.java"
+    );
+}
