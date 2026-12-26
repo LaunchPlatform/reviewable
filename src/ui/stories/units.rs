@@ -69,6 +69,7 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Folders, languages and fallback",
             make: || Box::new(Icons),
         },
+        EXPLAIN_SELECTION,
         Story {
             folder: "Components/Review",
             group: "Chat bubble",
@@ -176,6 +177,36 @@ impl StoryState for Icons {
                 file_icons::file_icon(name, File),
                 name,
             ));
+        }
+    }
+}
+
+const EXPLAIN_SELECTION: Story = Story {
+    folder: "Components/Review",
+    group: "Chat bubble",
+    tags: &["chat", "ai", "navigation"],
+    name: "Explain selection",
+    make: || {
+        Box::new(ExplainSelection {
+            quote: crate::ui::context::quotes::sample_selection(),
+            visited: false,
+        })
+    },
+};
+
+struct ExplainSelection {
+    quote: crate::ui::context::quotes::Quote,
+    visited: bool,
+}
+
+impl StoryState for ExplainSelection {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.set_max_width(ui.available_width().min(340.));
+        if crate::ui::context::quotes::explain_block(ui, "Explain this selection.", &self.quote) {
+            self.visited = true;
+        }
+        if self.visited {
+            ui.label("Source link clicked");
         }
     }
 }

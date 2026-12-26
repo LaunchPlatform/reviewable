@@ -2433,6 +2433,50 @@ fn quoted_sources_survive_history_and_retry_without_sending_navigation_state() {
 }
 
 #[test]
+fn only_the_explain_action_groups_the_question_source_and_selection() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    super::with(&ctx, |s| s.document = Some(document()));
+    super::quotes::code(
+        &ctx,
+        "return previous;".into(),
+        super::quotes::Action::Explain,
+        Some((true, 9, 9)),
+    );
+    let mut message = super::with(&ctx, |s| s.book.sessions.chats[0].messages[0].clone());
+    for grouped in [true, false] {
+        // An ordinary question can have the very same wording.
+        if !grouped {
+            message.hover = None;
+        }
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(280.);
+            super::quotes::sent(ui, &message);
+        });
+        out.textures_delta.clear();
+        let mut bounds = egui::Rect::NOTHING;
+        for label in [
+            "Explain this selection.",
+            "cache.rs:9 (original)",
+            "return previous;",
+        ] {
+            let mut matches = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().ends_with(label) => {
+                    Some(t.galley.rect.translate(t.pos.to_vec2()))
+                }
+                _ => None,
+            });
+            bounds = bounds.union(matches.next().expect("visible request row"));
+            assert!(matches.next().is_none(), "duplicate {label}");
+        }
+        let shared = out.shapes.iter().any(|s| matches!(&s.shape,
+            egui::Shape::Rect(r) if r.rect.contains_rect(bounds) && r.fill != egui::Color32::TRANSPARENT
+        ));
+        assert_eq!(shared, grouped);
+    }
+}
+
+#[test]
 fn explain_selection_keeps_the_unsent_draft_and_jumps_to_the_original_side() {
     use super::quotes::{Action, code};
     let ctx = egui::Context::default();

@@ -444,10 +444,9 @@ impl State {
                                         }
                                     });
                             } else {
-                                if let Some(quote) = super::quotes::sent(ui, &m.quotes) {
+                                if let Some(quote) = super::quotes::sent(ui, m) {
                                     action = Some(TurnAction::Quote(quote));
                                 }
-                                widgets::bubble(ui, &m.question, None);
                                 ui.strong(m.chat_label());
                                 response(ui, m, &mut action, Some(layout));
                             }

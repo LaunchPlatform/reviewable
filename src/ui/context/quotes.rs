@@ -319,26 +319,83 @@ pub(in crate::ui) fn pills(ui: &mut Ui, quotes: &mut Vec<Quote>) -> bool {
     remove.is_some()
 }
 
-pub(super) fn sent(ui: &mut Ui, quotes: &[Quote]) -> Option<Quote> {
+impl Quote {
+    fn show(&self, ui: &mut Ui) -> bool {
+        let clicked = if self.target.is_some() {
+            ui.link(&self.source)
+                .on_hover_text("Go to source")
+                .clicked()
+        } else {
+            ui.weak(&self.source);
+            false
+        };
+        ui.add(egui::Label::new(&self.text).wrap());
+        clicked
+    }
+}
+
+pub(in crate::ui) fn explain_block(ui: &mut Ui, question: &str, quote: &Quote) -> bool {
+    use egui::{Align, Layout};
+    let mut clicked = false;
+    ui.with_layout(Layout::top_down(Align::Max), |ui| {
+        super::widgets::question_frame(ui).show(ui, |ui| {
+            let width = ui.available_width().min(480.);
+            ui.allocate_ui_with_layout(egui::vec2(width, 0.), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 5.;
+                ui.label(kit::AnnotationKind::Ai.marker(ui, question))
+                    .accessible_name(question);
+                clicked = quote.show(ui);
+            });
+        });
+    });
+    clicked
+}
+
+pub(super) fn sent(ui: &mut Ui, message: &super::Message) -> Option<Quote> {
+    if message.hover.is_some()
+        && let [quote] = message.quotes.as_slice()
+    {
+        return explain_block(ui, &message.question, quote).then(|| quote.clone());
+    }
+
     let mut jump = None;
-    for quote in quotes {
+    for quote in &message.quotes {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.;
-            if quote.target.is_some() {
-                if ui
-                    .link(&quote.source)
-                    .on_hover_text("Go to source")
-                    .clicked()
-                {
-                    jump = Some(quote.clone());
-                }
-            } else {
-                ui.weak(&quote.source);
+            if quote.show(ui) {
+                jump = Some(quote.clone());
             }
-            ui.add(egui::Label::new(&quote.text).wrap());
         });
     }
+    super::widgets::bubble(ui, &message.question, None);
     jump
+}
+
+#[cfg(feature = "storybook")]
+pub(in crate::ui) fn sample_selection() -> Quote {
+    let view = crate::ui::pulls::State::sample()
+        .snapshot()
+        .expect("sample pull request");
+    let document = super::Document {
+        repo: view
+            .pull
+            .as_ref()
+            .expect("sample repository")
+            .repository
+            .clone(),
+        view,
+        blob: None,
+        before_path: None,
+    };
+    Quote::new(
+        "Choose Call path to here → File map.".into(),
+        Some(Location {
+            document,
+            lines: None,
+        }),
+        None,
+    )
 }
 
 #[cfg(feature = "storybook")]

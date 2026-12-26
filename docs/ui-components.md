@@ -138,6 +138,7 @@ Run `cargo run --features storybook --bin storybook -- --component Context`. The
 - In **Code annotations → Agent and review**, choose **New annotation**, type a draft, and switch between **Review comment** and **Ask AI** by clicking or pressing **Tab**. Both modes keep the text.
 - In **Code annotations → Ask AI question**, try **Shift+Enter** for a line break, then **Enter** or **Send** for a simulated request. Clear the draft to disable sending. Use a narrow window to put the button below the model picker.
 - In **Thinking**, step from Waiting through Answered. Expand the latest tool to see the ordered calls and their statuses. The list stays open as the answer arrives. Tool arguments and results stay in Agent console.
+- In **Chat bubble** → **Explain selection**, the request, linked source and selected text share one bubble. Click the source to test the link.
 - In **Quote pills** → **Multiple sources**, type a question and remove one quote with **×**. The other quote and the question stay in the composer. Use **Restore quotes** to repeat the check.
 - In **Linked chat**, expand **Thinking** to inspect the details above the answer. Then select Parser and then References. The dot stays on Parser. Submitting the inline reply sends it to Parser. The underlined model name returns to the original Cache lookup conversation. Close a chat and reopen it from History to resume its draft.
 - In **Dismissed annotation**, the file link visits the source line. Restore in code brings the annotation back.
