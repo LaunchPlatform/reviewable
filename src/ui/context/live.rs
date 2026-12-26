@@ -618,9 +618,6 @@ impl State {
                 return Err(STALE);
             }
             if !prepared.explain_only() {
-                if prepared.target.protocol != provider::Protocol::Compatible {
-                    return Err("Review requires a provider with native tool support.");
-                }
                 let actions = Actions {
                     selected: prepared
                         .selection

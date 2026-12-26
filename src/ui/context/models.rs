@@ -313,11 +313,7 @@ fn http_fields(ui: &mut Ui, e: &mut Editor) {
     ui.checkbox(&mut e.temporary, "Keep new key only until exit");
 }
 fn request_settings(ui: &mut Ui, e: &mut Editor) {
-    if e.draft.protocol == Protocol::Compatible {
-        ui.weak("Review requires native function calling. The model can search attached code, propose notes and draw diagrams. Up to four requests per part.");
-    } else {
-        ui.weak("This provider supports raw requests and ? explanations only.");
-    }
+    ui.weak("Review requires native function calling. The model can search attached code, propose notes and draw diagrams. Up to four requests per part.");
     ui.weak("Large reviews can use up to 8 parts. Each part may incur provider charges.");
     ui.checkbox(
         &mut e.draft.stream,
@@ -411,6 +407,23 @@ fn form(ui: &mut Ui, e: &mut Editor) -> bool {
 }
 
 impl Settings {
+    #[cfg(all(feature = "storybook", feature = "bedrock"))]
+    pub(in crate::ui) fn bedrock_example() -> Self {
+        Self {
+            editor: Some(Editor {
+                draft: Target {
+                    protocol: Protocol::Bedrock,
+                    name: "Bedrock".into(),
+                    region: "us-east-1".into(),
+                    profile: "default".into(),
+                    ..Target::default()
+                },
+                ..Editor::default()
+            }),
+            ..Self::default()
+        }
+    }
+
     #[cfg(feature = "storybook")]
     pub(in crate::ui) fn example(ui: &mut Ui, registry: &mut Registry, settings: &mut Self) {
         if !settings.preview {

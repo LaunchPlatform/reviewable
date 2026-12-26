@@ -86,7 +86,7 @@ async fn validate_profile(files: &EnvConfigFiles, name: &str) -> Result<()> {
     }
     Ok(())
 }
-async fn client(m: &Target) -> Result<sdk::Client> {
+pub(crate) async fn client(m: &Target) -> Result<sdk::Client> {
     let files = profile_files()?;
     validate_profile(&files, &m.profile).await?;
     let credentials = ProfileFileCredentialsProvider::builder()
@@ -96,7 +96,7 @@ async fn client(m: &Target) -> Result<sdk::Client> {
     Ok(configured(m, credentials))
 }
 
-fn configured(
+pub(crate) fn configured(
     m: &Target,
     credentials: impl sdk::config::ProvideCredentials + 'static,
 ) -> sdk::Client {
@@ -132,7 +132,7 @@ fn service_error(code: Option<&str>) -> &'static str {
         _ => "Bedrock request failed. Check the region and service status.",
     }
 }
-fn failure<E: ProvideErrorMetadata>(e: &sdk::error::SdkError<E>) -> &'static str {
+pub(crate) fn failure<E: ProvideErrorMetadata>(e: &sdk::error::SdkError<E>) -> &'static str {
     use sdk::error::SdkError;
     match e {
         SdkError::ServiceError(service) => service_error(service.err().code()),
@@ -144,13 +144,20 @@ fn failure<E: ProvideErrorMetadata>(e: &sdk::error::SdkError<E>) -> &'static str
         _ => BAD,
     }
 }
-fn finish(reason: &str, text: String) -> Result<String> {
+pub(crate) fn finish(reason: &str, text: String) -> Result<String> {
     match reason {
         "end_turn" | "stop_sequence" if !text.trim().is_empty() => Ok(text),
         "guardrail_intervened" | "content_filtered" => Err("Bedrock filtered the response."),
         "max_tokens" | "model_context_window_exceeded" => Err("Bedrock reached the token limit."),
         _ => Err(BAD),
     }
+}
+
+pub(crate) fn inference(m: &Target) -> InferenceConfiguration {
+    InferenceConfiguration::builder()
+        .set_max_tokens(m.limit.and_then(|n| i32::try_from(n).ok()))
+        .set_temperature(m.temperature)
+        .build()
 }
 
 pub(super) async fn send(
@@ -174,10 +181,7 @@ async fn converse(
         .build()
         .map_err(|_| BAD)?;
     let system = (!system.is_empty()).then(|| vec![SystemContentBlock::Text(system.into())]);
-    let config = InferenceConfiguration::builder()
-        .set_max_tokens(m.limit.and_then(|n| i32::try_from(n).ok()))
-        .set_temperature(m.temperature)
-        .build();
+    let config = inference(m);
     let mut text = String::new();
     if !m.stream {
         let response = client
@@ -241,7 +245,7 @@ async fn converse(
         }
     }
 }
-fn append(text: &mut String, part: &str) -> Result<()> {
+pub(crate) fn append(text: &mut String, part: &str) -> Result<()> {
     if text.len() + part.len() > 1024 * 1024 {
         return Err("Bedrock response exceeds 1 MiB.");
     }

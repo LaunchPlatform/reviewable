@@ -5562,6 +5562,7 @@ dependencies = [
  "aws-config",
  "aws-runtime",
  "aws-sdk-bedrockruntime",
+ "aws-smithy-json",
  "directories",
  "keyring",
  "oauth2",

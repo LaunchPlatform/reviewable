@@ -2,7 +2,7 @@
 //! stays separate for tools, exact quote resolution and source coordinates.
 use super::{LARGE, PreparedRequest, Result, STALE};
 use crate::diff::{LineKind, ParsedDiff};
-use reviewable_ai::provider::{context, tools::Host};
+use reviewable_ai::provider::{context, tools};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -105,7 +105,8 @@ impl PreparedRequest {
         }
         let mut budget = context::input_budget(&self.target).saturating_sub(self.system().len());
         if let Some(host) = &self.tools {
-            budget = budget.saturating_sub(serde_json::json!(host.definitions()).to_string().len());
+            budget =
+                budget.saturating_sub(tools::configuration(&self.target, host).to_string().len());
             // Leave room for a read/search result and its call envelope.
             budget -= (budget / 3).min(8192);
         }

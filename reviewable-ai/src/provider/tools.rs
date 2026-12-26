@@ -1,4 +1,6 @@
 //! Bounded, request-local tool exchange. Only the caller can execute a tool.
+#[cfg(feature = "bedrock")]
+mod bedrock;
 use super::{
     INVALID, REFUSED, Result, Target, answer, authorize, checked_with_hint, client, finish,
     json_body, payload, run,
@@ -35,12 +37,26 @@ pub trait Host {
     fn invoke(&mut self, name: &str, args: &Value, cancel: &AtomicBool) -> Result<Outcome>;
 }
 
+/// Native tool configuration used for both context budgeting and request previews.
+pub fn configuration(target: &Target, host: &impl Host) -> Value {
+    let tools = host.definitions();
+    if target.protocol == super::Protocol::Bedrock {
+        let specs: Vec<_> = tools.iter().map(|tool| {
+            let f = &tool["function"];
+            json!({"toolSpec":{"name":f["name"],"description":f["description"],"inputSchema":{"json":f["parameters"]}}})
+        }).collect();
+        json!({"toolConfig":{"tools":specs}})
+    } else {
+        json!({"tools":tools,"parallel_tool_calls":false})
+    }
+}
+
 /// Build the actual first request, including the available functions.
 pub fn initial(target: &Target, system: &str, prompt: &str, host: &impl Host) -> Value {
     let mut body = payload(target, system, prompt);
-    if target.protocol == super::Protocol::Compatible {
-        body["tools"] = json!(host.definitions());
-        body["parallel_tool_calls"] = json!(false);
+    if let (Some(body), Value::Object(fields)) = (body.as_object_mut(), configuration(target, host))
+    {
+        body.extend(fields);
     }
     body
 }
@@ -78,61 +94,110 @@ pub fn exchange(
     host: &mut impl Host,
     cancel: &AtomicBool,
 ) -> Result<Reply> {
-    if target.stream || target.protocol != super::Protocol::Compatible {
+    if target.stream {
         return Err(BAD);
     }
     let key = super::validated_key(target, session, cancel)?;
     run(cancel, async {
-        let mut body = initial(target, system, prompt, host);
-        let mut ids = Vec::new();
-        for round in 0..ROUNDS {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("Cancelled");
-            }
-            let (call, prefix) = {
-                let req = client()?
-                    .post(format!("{}/chat/completions", target.root))
-                    .json(&body);
-                let data =
-                    json_body(checked_with_hint(authorize(key.as_deref(), req), REJECTED).await?)
-                        .await?;
-                let choice = &data["choices"][0];
-                let calls = &choice["message"]["tool_calls"];
-                if calls.is_null() || calls.as_array().is_some_and(Vec::is_empty) {
-                    return answer(&data).map(Reply::Text);
-                }
-                let call = native(choice, &mut ids)?;
-                let prefix = choice["message"]["content"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned();
-                (call, prefix)
-            };
-            if cancel.load(Ordering::Relaxed) {
-                return Err("Cancelled");
-            }
-            let result = match host.invoke(&call.name, &call.arguments, cancel)? {
-                Outcome::Proposal => return Ok(proposal(prefix, call.arguments)),
-                Outcome::Display(text) => {
-                    return display(&prefix, text).map(Reply::Display);
-                }
-                Outcome::Evidence(text) => text,
-            };
-            if round + 1 == ROUNDS {
-                return Err(LIMIT);
-            }
-            append_evidence(
-                &mut body,
-                prompt.len(),
-                ids.last().ok_or(BAD)?,
-                &call,
-                &result,
-                super::context::input_budget(target).saturating_sub(system.len()),
+        let body = initial(target, system, prompt, host);
+        let budget = super::context::input_budget(target).saturating_sub(system.len());
+        #[cfg(feature = "bedrock")]
+        if target.protocol == super::Protocol::Bedrock {
+            let session = bedrock::Session::new(
+                crate::bedrock::client(target).await?,
+                target,
+                system,
+                prompt,
+                &body,
+                budget,
             )?;
+            return drive(session, host, cancel).await;
         }
-        Err(LIMIT)
+        let session = Chat {
+            target,
+            key: key.as_deref(),
+            body,
+            ids: Vec::new(),
+            budget,
+            prompt_len: prompt.len(),
+        };
+        drive(session, host, cancel).await
     })
+}
+
+enum Step {
+    Answer(String),
+    Invoke(Call, String),
+}
+
+trait Conversation {
+    async fn next(&mut self) -> Result<Step>;
+    fn evidence(&mut self, call: &Call, result: &str) -> Result<()>;
+}
+
+async fn drive(
+    mut session: impl Conversation,
+    host: &mut impl Host,
+    cancel: &AtomicBool,
+) -> Result<Reply> {
+    for round in 0..ROUNDS {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled");
+        }
+        let (call, prefix) = match session.next().await? {
+            Step::Answer(text) => return Ok(Reply::Text(text)),
+            Step::Invoke(call, prefix) => (call, prefix),
+        };
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled");
+        }
+        match host.invoke(&call.name, &call.arguments, cancel)? {
+            Outcome::Proposal => return Ok(proposal(prefix, call.arguments)),
+            Outcome::Display(text) => return display(&prefix, text).map(Reply::Display),
+            Outcome::Evidence(_) if round + 1 == ROUNDS => return Err(LIMIT),
+            Outcome::Evidence(text) => session.evidence(&call, &text)?,
+        }
+    }
+    Err(LIMIT)
+}
+
+struct Chat<'a> {
+    target: &'a Target,
+    key: Option<&'a str>,
+    body: Value,
+    ids: Vec<String>,
+    budget: usize,
+    prompt_len: usize,
+}
+impl Conversation for Chat<'_> {
+    async fn next(&mut self) -> Result<Step> {
+        let req = client()?
+            .post(format!("{}/chat/completions", self.target.root))
+            .json(&self.body);
+        let data = json_body(checked_with_hint(authorize(self.key, req), REJECTED).await?).await?;
+        let choice = &data["choices"][0];
+        let calls = &choice["message"]["tool_calls"];
+        if calls.is_null() || calls.as_array().is_some_and(Vec::is_empty) {
+            return answer(&data).map(Step::Answer);
+        }
+        let call = native(choice, &mut self.ids)?;
+        let prefix = choice["message"]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        Ok(Step::Invoke(call, prefix))
+    }
+    fn evidence(&mut self, call: &Call, result: &str) -> Result<()> {
+        append_evidence(
+            &mut self.body,
+            self.prompt_len,
+            self.ids.last().ok_or(BAD)?,
+            call,
+            result,
+            self.budget,
+        )
+    }
 }
 
 const CONTEXT: &str = "Tool exchange exceeds the model context. Select a smaller range or increase the context window.";

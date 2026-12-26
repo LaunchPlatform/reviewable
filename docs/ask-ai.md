@@ -7,19 +7,26 @@ for live Bedrock testing. The original design proposal follows for background.
 ## Review tools
 
 Direct review requests always include native tools. Use a model and endpoint
-that support Chat Completions function calling. The model can answer in prose
+that support Chat Completions function calling or Amazon Bedrock Converse tools. The model can answer in prose
 or request a tool. Only validated calls can propose or revise notes. Text
 and JSON examples in a reply stay in the answer.
 
 Saved tool-mode preferences, including Off, are ignored. The Anthropic preset
 and older Messages profiles now use the Chat Completions compatibility route
 at the same API root with bearer authentication. Custom gateways that expose
-only `/messages` need a compatible endpoint. Bedrock supports raw requests
-and quick explanations only in this branch.
+only `/messages` need a compatible endpoint.
 
 Tool turns use up to four
 non-streaming inferences per part and may incur additional charges. Raw console requests
 and the single-character `?` shortcut keep their usual behavior.
+
+For Bedrock, choose a model that supports tool use with Converse. The console
+shows the initial `toolConfig` and records the same actions as Chat Completions.
+A read or search sends the result back with its original `toolUseId`. Bedrock
+may require signed reasoning blocks to be returned unchanged. Reviewable
+keeps these in memory for that exchange and stops if the conversation no
+longer fits. Parallel requests and repeated tool IDs are rejected. Streaming
+remains available for raw requests and `?` explanations.
 
 Use **Ask AI** on the relevant code. The model can read numbered lines or search
 for literal text within that selection. A search returns at most 20 matches.
