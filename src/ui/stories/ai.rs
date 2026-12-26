@@ -27,8 +27,30 @@ impl StoryState for ConsoleExample {
         self.console.example(ui, &mut self.open);
     }
 }
+#[derive(Default)]
+struct Continuation {
+    continued: bool,
+}
+impl StoryState for Continuation {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.strong("Partial review · parts 1–8");
+        if crate::ui::context::continue_review(ui) {
+            self.continued = true;
+        }
+        if self.continued {
+            ui.label("Simulated review resumed at part 9.");
+        }
+    }
+}
 pub(super) fn stories() -> Vec<Story> {
     vec![
+        Story {
+            folder: "Components/Review",
+            tags: &["ai", "diff"],
+            group: "Code annotations",
+            name: "Continue review",
+            make: || Box::new(Continuation::default()),
+        },
         Story {
             folder: "Components/Preferences",
             tags: &["ai", "diagnostics", "clipboard", "export"],
@@ -43,7 +65,7 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             folder: "Components/Preferences",
-            tags: &["configuration", "ai"],
+            tags: &["configuration", "ai", "tools"],
             group: "Settings",
             name: "AI models",
             make: || Box::new(Example::default()),

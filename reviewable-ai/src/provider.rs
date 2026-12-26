@@ -1,4 +1,6 @@
-//! Text-only inference. All I/O and response parsing stays on a cancellable worker.
+//! Direct inference. All I/O and response parsing stays on a cancellable worker.
+pub mod context;
+pub mod tools;
 pub use super::models::{Protocol, Target};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,11 +20,6 @@ const NETWORK: &str = "Connection failed. Check the API root, TLS certificate an
 const TRUNCATED: &str =
     "Provider stopped at the output limit. Increase the limit or ask a shorter question.";
 const REFUSED: &str = "The provider declined this request.";
-
-/// Prepare a direct backend. The worker resolves stored credentials at dispatch.
-pub fn direct(target: &Target, session_key: Option<String>) -> impl crate::Backend {
-    custom(target, session_key, SYSTEM)
-}
 
 /// Send the supplied system and user messages verbatim. An empty system
 /// message omits that role. Uses the same destination and credential checks.
@@ -46,26 +43,33 @@ struct Direct<'a> {
 
 impl crate::Backend for Direct<'_> {
     fn answer(self, prompt: &str, cancel: &AtomicBool, update: impl FnMut(&str)) -> Result<String> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("Cancelled");
-        }
-        let mut target = self.target.clone();
-        target.validate()?;
-        if !target.available()
-            || target.root != self.target.root
-            || target.model != self.target.model
-        {
-            return Err("Model disabled or destination changed. Select a model again.");
-        }
-        let key = target.key(self.session_key)?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err("Cancelled");
-        }
+        let target = self.target;
+        let key = validated_key(target, self.session_key, cancel)?;
         run(
             cancel,
-            send(&target, key.as_deref(), self.system, prompt, update),
+            send(target, key.as_deref(), self.system, prompt, update),
         )
     }
+}
+
+fn validated_key(
+    original: &Target,
+    session_key: Option<String>,
+    cancel: &AtomicBool,
+) -> Result<Option<String>> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled");
+    }
+    let mut target = original.clone();
+    target.validate()?;
+    if !target.available() || target.root != original.root || target.model != original.model {
+        return Err("Model disabled or destination changed. Select a model again.");
+    }
+    let key = target.key(session_key)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled");
+    }
+    Ok(key)
 }
 
 pub(super) fn run<T>(cancel: &AtomicBool, task: impl Future<Output = Result<T>>) -> Result<T> {
@@ -105,6 +109,17 @@ fn network(error: &reqwest::Error) -> &'static str {
 }
 
 pub(super) async fn checked(request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+    checked_with_hint(
+        request,
+        "Request rejected. Check model options and context size.",
+    )
+    .await
+}
+
+async fn checked_with_hint(
+    request: reqwest::RequestBuilder,
+    rejection: &'static str,
+) -> Result<reqwest::Response> {
     let res = request.send().await.map_err(|e| network(&e))?;
     match res.status().as_u16() {
         200..=299 => Ok(res),
@@ -113,7 +128,7 @@ pub(super) async fn checked(request: reqwest::RequestBuilder) -> Result<reqwest:
         403 => Err("Access denied. Check your model permissions."),
         404 => Err("API route or model not found."),
         429 => Err("Rate limit exceeded. Wait before retrying."),
-        400 | 413 | 422 => Err("Request rejected. Check model options and context size."),
+        400 | 413 | 422 => Err(rejection),
         _ => Err("Provider unavailable. Try again later."),
     }
 }
@@ -147,21 +162,13 @@ pub fn payload(m: &Target, system: &str, prompt: &str) -> Value {
         return body;
     }
     let mut body = json!({"model":m.model});
-    if m.protocol == Protocol::Messages {
-        if !system.is_empty() {
-            body["system"] = json!(system);
-        }
-        body["messages"] = json!([{"role":"user","content":prompt}]);
-        body["max_tokens"] = json!(m.limit.unwrap_or(4096));
+    body["messages"] = if system.is_empty() {
+        json!([{"role":"user","content":prompt}])
     } else {
-        body["messages"] = if system.is_empty() {
-            json!([{"role":"user","content":prompt}])
-        } else {
-            json!([{"role":"system","content":system},{"role":"user","content":prompt}])
-        };
-        if let Some(limit) = m.limit {
-            body["max_tokens"] = json!(limit);
-        }
+        json!([{"role":"system","content":system},{"role":"user","content":prompt}])
+    };
+    if let Some(limit) = m.limit {
+        body["max_tokens"] = json!(limit);
     }
     if let Some(value) = m.temperature {
         body["temperature"] = json!(value);
@@ -172,55 +179,32 @@ pub fn payload(m: &Target, system: &str, prompt: &str) -> Value {
     body
 }
 
-fn authorize(
-    m: &Target,
-    key: Option<&str>,
-    mut req: reqwest::RequestBuilder,
-) -> Result<reqwest::RequestBuilder> {
-    if m.protocol == Protocol::Messages {
-        req = req
-            .header("anthropic-version", "2023-06-01")
-            .header("x-api-key", key.ok_or("Enter an Anthropic API key.")?);
-    } else if let Some(key) = key {
-        req = req.bearer_auth(key);
+fn authorize(key: Option<&str>, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    match key {
+        Some(key) => req.bearer_auth(key),
+        None => req,
     }
-    Ok(req)
 }
 
 fn finish(reason: &Value) -> Result<()> {
     match reason.as_str() {
-        Some("length" | "max_tokens" | "model_context_window_exceeded") => Err(TRUNCATED),
+        Some("length") => Err(TRUNCATED),
         Some("refusal" | "content_filter") => Err(REFUSED),
-        Some("stop" | "end_turn" | "stop_sequence") | None => Ok(()),
+        Some("stop") | None => Ok(()),
         _ => Err(INVALID),
     }
 }
-fn answer(protocol: Protocol, data: &Value) -> Result<String> {
-    let text = if protocol == Protocol::Messages {
-        if data["role"] != "assistant" || !data["stop_reason"].is_string() {
-            return Err(INVALID);
-        }
-        finish(&data["stop_reason"])?;
-        data["content"]
-            .as_array()
-            .ok_or(INVALID)?
-            .iter()
-            .filter(|b| b["type"] == "text")
-            .filter_map(|b| b["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
-    } else {
-        let choice = &data["choices"][0];
-        finish(&choice["finish_reason"])?;
-        let msg = &choice["message"];
-        if !msg["refusal"].is_null() {
-            return Err(REFUSED);
-        }
-        if !msg["role"].is_null() && msg["role"] != "assistant" {
-            return Err(INVALID);
-        }
-        msg["content"].as_str().ok_or(INVALID)?.into()
-    };
+fn answer(data: &Value) -> Result<String> {
+    let choice = &data["choices"][0];
+    finish(&choice["finish_reason"])?;
+    let msg = &choice["message"];
+    if !msg["refusal"].is_null() {
+        return Err(REFUSED);
+    }
+    if !msg["role"].is_null() && msg["role"] != "assistant" {
+        return Err(INVALID);
+    }
+    let text = msg["content"].as_str().ok_or(INVALID)?.to_owned();
     if text.trim().is_empty() {
         Err(INVALID)
     } else {
@@ -233,11 +217,10 @@ struct Stream {
     buffer: Vec<u8>,
     text: String,
     done: bool,
-    stopped: bool,
     bytes: usize,
 }
 impl Stream {
-    fn feed(&mut self, chunk: &[u8], protocol: Protocol) -> Result<()> {
+    fn feed(&mut self, chunk: &[u8]) -> Result<()> {
         if chunk.len() > MAX_STREAM_BYTES - self.bytes {
             return Err("Provider stream exceeds 64 MiB including metadata.");
         }
@@ -254,7 +237,7 @@ impl Stream {
                 .map_err(|_| INVALID)?
                 .trim();
             if let Some(value) = line.strip_prefix("data:").map(str::trim) {
-                if protocol == Protocol::Compatible && value == "[DONE]" {
+                if value == "[DONE]" {
                     self.done = true;
                     break;
                 }
@@ -262,40 +245,16 @@ impl Stream {
                 if !event["error"].is_null() {
                     return Err(INVALID);
                 }
-                let part = if protocol == Protocol::Messages {
-                    match event["type"].as_str() {
-                        Some("message_start") if event["message"]["role"] != "assistant" => {
-                            return Err(INVALID);
-                        }
-                        Some("message_stop") => {
-                            if !self.stopped {
-                                return Err(INVALID);
-                            }
-                            self.done = true;
-                            break;
-                        }
-                        Some("message_delta") => {
-                            finish(&event["delta"]["stop_reason"])?;
-                            self.stopped = event["delta"]["stop_reason"].is_string();
-                            None
-                        }
-                        Some("content_block_delta") if event["delta"]["type"] == "text_delta" => {
-                            event["delta"]["text"].as_str()
-                        }
-                        _ => None,
-                    }
-                } else {
-                    let choice = &event["choices"][0];
-                    finish(&choice["finish_reason"])?;
-                    let delta = &choice["delta"];
-                    if !delta["role"].is_null() && delta["role"] != "assistant" {
-                        return Err(INVALID);
-                    }
-                    if !delta["refusal"].is_null() {
-                        return Err(REFUSED);
-                    }
-                    delta["content"].as_str()
-                };
+                let choice = &event["choices"][0];
+                finish(&choice["finish_reason"])?;
+                let delta = &choice["delta"];
+                if !delta["role"].is_null() && delta["role"] != "assistant" {
+                    return Err(INVALID);
+                }
+                if !delta["refusal"].is_null() {
+                    return Err(REFUSED);
+                }
+                let part = delta["content"].as_str();
                 if let Some(part) = part {
                     if self.text.len() + part.len() > MAX {
                         return Err("Decoded reply exceeds 1 MiB.");
@@ -322,22 +281,17 @@ async fn send(
         #[cfg(not(feature = "bedrock"))]
         return Err("This build does not include Bedrock support.");
     }
-    let route = if m.protocol == Protocol::Messages {
-        "messages"
-    } else {
-        "chat/completions"
-    };
     let req = client()?
-        .post(format!("{}/{route}", m.root))
+        .post(format!("{}/chat/completions", m.root))
         .json(&payload(m, system, prompt));
-    let mut response = checked(authorize(m, key, req)?).await?;
+    let mut response = checked(authorize(key, req)).await?;
     if !m.stream {
-        return answer(m.protocol, &json_body(response).await?);
+        return answer(&json_body(response).await?);
     }
     let mut stream = Stream::default();
     while let Some(chunk) = response.chunk().await.map_err(|e| network(&e))? {
         let previous = stream.text.len();
-        stream.feed(&chunk, m.protocol)?;
+        stream.feed(&chunk)?;
         if stream.text.len() > previous {
             update(&stream.text[previous..]);
         }
@@ -373,7 +327,7 @@ pub fn discover(
 
 async fn list(m: &Target, key: Option<&str>) -> Result<Vec<String>> {
     let req = client()?.get(format!("{}/models", m.root));
-    let data = json_body(checked(authorize(m, key, req)?).await?).await?;
+    let data = json_body(checked(authorize(key, req)).await?).await?;
     let mut ids = data["data"]
         .as_array()
         .ok_or(INVALID)?
@@ -392,7 +346,7 @@ async fn list(m: &Target, key: Option<&str>) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Protocol, Stream, answer, json, run};
+    use super::{Stream, answer, json, run};
     use std::sync::atomic::AtomicBool;
 
     #[test]
@@ -409,11 +363,9 @@ mod tests {
             "\n\n"
         );
         for _ in 0..8_192 {
-            stream.feed(frame.as_bytes(), Protocol::Compatible).unwrap();
+            stream.feed(frame.as_bytes()).unwrap();
         }
-        stream
-            .feed(b"data: [DONE]\n", Protocol::Compatible)
-            .unwrap();
+        stream.feed(b"data: [DONE]\n").unwrap();
         assert!(stream.done);
         assert_eq!(stream.text, "λ".repeat(8_192));
     }
@@ -425,29 +377,27 @@ mod tests {
             bytes: super::MAX_STREAM_BYTES - heartbeat.len(),
             ..Stream::default()
         };
-        stream.feed(heartbeat, Protocol::Compatible).unwrap();
-        assert!(stream.feed(b"\n", Protocol::Compatible).is_err());
+        stream.feed(heartbeat).unwrap();
+        assert!(stream.feed(b"\n").is_err());
     }
 
     #[test]
     fn stream_rejects_an_unterminated_line_across_chunks() {
         let mut stream = Stream::default();
-        stream
-            .feed(&vec![b'x'; super::MAX], Protocol::Compatible)
-            .unwrap();
-        assert!(stream.feed(b"x", Protocol::Compatible).is_err());
+        stream.feed(&vec![b'x'; super::MAX]).unwrap();
+        assert!(stream.feed(b"x").is_err());
     }
 
     #[test]
     fn stream_limits_decoded_text_across_events() {
         let mut stream = Stream::default();
         let part = "λ".repeat(32 * 1024);
-        let event = json!({"type":"content_block_delta","delta":{"type":"text_delta","text":part}});
+        let event = json!({"choices":[{"delta":{"content":part}}]});
         let frame = format!("data: {event}\n");
         for _ in 0..16 {
-            stream.feed(frame.as_bytes(), Protocol::Messages).unwrap();
+            stream.feed(frame.as_bytes()).unwrap();
         }
-        assert!(stream.feed(frame.as_bytes(), Protocol::Messages).is_err());
+        assert!(stream.feed(frame.as_bytes()).is_err());
         assert_eq!(stream.text, part.repeat(16));
     }
 
@@ -457,14 +407,14 @@ mod tests {
         for byte in
             "data: {\"choices\":[{\"delta\":{\"content\":\"λ\"}}]}\r\n\r\ndata: [DONE]\n".bytes()
         {
-            stream.feed(&[byte], Protocol::Compatible).unwrap();
+            stream.feed(&[byte]).unwrap();
         }
         assert_eq!(stream.text, "λ");
         assert!(stream.done);
         let reply = json!({"choices":[{"message":{"role":"user","content":"untrusted"}}]});
-        assert!(answer(Protocol::Compatible, &reply).is_err());
-        let msg = json!({"stop_reason":"refusal","content":[{"type":"text","text":"partial"}]});
-        assert!(answer(Protocol::Messages, &msg).is_err());
+        assert!(answer(&reply).is_err());
+        let msg = json!({"choices":[{"message":{"role":"assistant","refusal":"denied","content":"partial"}}]});
+        assert!(answer(&msg).is_err());
     }
 }
 
@@ -473,7 +423,7 @@ mod request_tests {
     use super::{Protocol, Target, payload};
     #[test]
     fn raw_messages_preserve_whitespace_and_never_include_credentials() {
-        for protocol in [Protocol::Messages, Protocol::Compatible, Protocol::Bedrock] {
+        for protocol in [Protocol::Compatible, Protocol::Bedrock] {
             let target = Target {
                 protocol,
                 credential: Some("private-id".into()),
@@ -499,4 +449,12 @@ mod request_tests {
             );
         }
     }
+}
+
+#[test]
+fn ordinary_prompt_does_not_seed_the_placeholder_graph() {
+    assert!(
+        !SYSTEM.contains("A[Read] --> B[Check]"),
+        "The model echoed this sample when asked to annotate a script"
+    );
 }

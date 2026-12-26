@@ -27,6 +27,8 @@ pub(super) struct Request {
     status: Status,
     protocol: reviewable_ai::provider::Protocol,
     streaming: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<ToolSummary>,
     input_bytes: usize,
     output_bytes: usize,
     first_text_ms: Option<u128>,
@@ -35,6 +37,13 @@ pub(super) struct Request {
     error: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     dialogue: Option<Dialogue>,
+}
+
+// Only allowlisted names and statuses leave the recent tool view.
+#[derive(Clone, Serialize)]
+struct ToolSummary {
+    name: &'static str,
+    status: &'static str,
 }
 
 #[derive(Clone, Serialize)]
@@ -58,6 +67,15 @@ impl Trace {
             status: self.status,
             protocol: self.protocol,
             streaming: self.stream,
+            tools: self
+                .tools
+                .iter()
+                .filter_map(std::sync::OnceLock::get)
+                .map(|event| ToolSummary {
+                    name: event.name,
+                    status: event.status,
+                })
+                .collect(),
             input_bytes: self.system.len() + self.prompt.len(),
             output_bytes: self.answer.len(),
             first_text_ms: self.first.map(|d| d.as_millis()),

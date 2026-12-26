@@ -800,7 +800,7 @@ fn ask_whole(source: Option<super::live::Source>) -> String {
 }
 
 #[test]
-fn whole_diff_sends_reviewed_text_or_the_deleted_original_directly() {
+fn whole_diff_preserves_removed_and_added_lines_and_the_annotation_side() {
     use crate::git::review::Retention::Session;
     use crate::highlight::Blob;
     let mut diff = crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new\n");
@@ -808,15 +808,11 @@ fn whole_diff_sends_reviewed_text_or_the_deleted_original_directly() {
         old: Some(Blob::new("cache.rs", "old".into(), Session)),
         new: Some(Blob::new("cache.rs", "new".into(), Session)),
     });
-    assert_eq!(
-        ask_whole(Some(super::live::Source::Diff(diff.into()))),
-        "why?\n\nSource excerpt:\nnew"
-    );
+    let prompt = ask_whole(Some(super::live::Source::Diff(diff.into())));
+    assert!(prompt.contains("reviewed line count 1") && prompt.contains("-old\n+new"));
     let deleted = crate::diff::parse_unified("@@ -1 +0,0 @@\n-old\n");
-    assert_eq!(
-        ask_whole(Some(super::live::Source::Diff(deleted.into()))),
-        "why?\n\nSource excerpt:\nold"
-    );
+    let prompt = ask_whole(Some(super::live::Source::Diff(deleted.into())));
+    assert!(prompt.contains("original line count 1") && prompt.contains("-old"));
 }
 
 #[test]
@@ -1041,7 +1037,7 @@ fn whole_file_citations_preserve_a_selected_trailing_blank_line() {
     assert_eq!(links, ["blank"]);
 }
 
-fn read_chat_request(socket: &std::net::TcpStream) -> serde_json::Value {
+pub(super) fn read_chat_request(socket: &std::net::TcpStream) -> serde_json::Value {
     use std::io::{BufRead, BufReader, Read};
     let mut reader = BufReader::new(socket);
     let mut request = String::new();
@@ -1066,6 +1062,22 @@ fn annotation_server(
     answer: &'static str,
     expected: &'static str,
 ) -> (String, std::thread::JoinHandle<()>) {
+    annotation_choice(
+        serde_json::json!({"message":{"role":"assistant","content":answer}}),
+        expected,
+    )
+}
+
+fn annotation_call(summary: &str, quote: &str, note: &str) -> serde_json::Value {
+    use serde_json::json;
+    let args = json!({"notes":[{"quote":quote,"note":note}]});
+    json!({"finish_reason":"tool_calls","message":{"role":"assistant","content":summary,"tool_calls":[{"id":"note","type":"function","function":{"name":"annotate","arguments":args.to_string()}}]}})
+}
+
+fn annotation_choice(
+    choice: serde_json::Value,
+    expected: &'static str,
+) -> (String, std::thread::JoinHandle<()>) {
     use std::io::Write;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let root = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -1074,6 +1086,7 @@ fn annotation_server(
         let json = read_chat_request(&socket);
         let system = json["messages"][0]["content"].as_str().unwrap();
         assert!(!system.contains("items.pop()") && !system.contains("shorter list"));
+        assert_eq!(json.get("tools").is_some(), expected != "?");
         if expected == "?" {
             assert!(system.contains("plain language"));
             assert!(!system.contains("reviewable") && !system.contains("JSON"));
@@ -1090,9 +1103,16 @@ fn annotation_server(
                 .unwrap()
                 .contains(expected)
         );
-        let data =
-            serde_json::json!({"choices":[{"message":{"role":"assistant","content":answer}}]})
-                .to_string();
+        if let Some(name) = choice["message"]["tool_calls"][0]["function"]["name"].as_str() {
+            assert!(
+                json["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["function"]["name"] == name)
+            );
+        }
+        let data = serde_json::json!({"choices":[choice]}).to_string();
         write!(
             socket,
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{data}",
@@ -1103,7 +1123,7 @@ fn annotation_server(
     (root, worker)
 }
 
-fn ask_selection(
+pub(super) fn ask_selection(
     root: String,
     worker: std::thread::JoinHandle<()>,
     question: &str,
@@ -1150,6 +1170,84 @@ fn ask_selection(
 }
 
 #[test]
+fn native_text_cannot_create_proposals() {
+    let answer = "```reviewable\n{\"quote\":\"take()\",\"note\":\"Consumes one value.\"}\n```";
+    let (root, server) = annotation_server(answer, "Annotate");
+    let (ctx, id) = ask_selection(root, server, "Annotate");
+    super::with(&ctx, |s| {
+        let m = s.book.message(id).unwrap();
+        assert_eq!(m.status, Status::Complete);
+        assert_eq!(m.proposals, []);
+        assert_eq!(m.answer, answer);
+    });
+}
+
+#[test]
+fn chat_keeps_tool_history_open_across_calls_and_completion() {
+    use reviewable_ai::provider::tools::Host;
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    ctx.global_style_mut(|style| style.animation_time = 0.);
+    let mut host = super::actions::Actions {
+        selected: Some("private_code()".into()),
+        ..Default::default()
+    };
+    let id = super::with(&ctx, |s| {
+        let id = s.book.submit(None, question(0));
+        s.book.message(id).unwrap().activity = Some(std::sync::Arc::clone(&host.activity));
+        id
+    });
+    let labels = || {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            super::header(ui, super::panel::PanelExpansion::Normal, None, &mut vec![]);
+        });
+        out.textures_delta.clear();
+        out.shapes
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let cancel = AtomicBool::new(false);
+    assert!(
+        host.invoke(
+            "search_code",
+            &serde_json::json!({"query":"private_code"}),
+            &cancel
+        )
+        .is_ok()
+    );
+    click(&ctx, "Thinking · search_code");
+    assert!(
+        host.invoke(
+            "read_source",
+            &serde_json::json!({"start":1,"end":1}),
+            &cancel
+        )
+        .is_ok()
+    );
+    let active = labels();
+    assert!(active.contains("Thinking · read_source"), "{active}");
+    assert!(
+        active.contains("search_code") && !active.contains("private_code"),
+        "{active}"
+    );
+    super::with(&ctx, |s| {
+        s.book.message(id).unwrap().status = Status::Complete;
+    });
+    let done = labels();
+    assert!(done.contains("Thinking · 2 tool calls"), "{done}");
+    assert!(
+        done.contains("search_code") && done.contains("read_source"),
+        "{done}"
+    );
+    assert!(!done.contains("private_code"));
+}
+
+#[test]
 fn thinking_is_separate_from_the_explanation() {
     let (root, worker) = annotation_server(
         "<think>first</think>\n<think>second</think>\nAnswer with a literal <think> tag",
@@ -1177,43 +1275,15 @@ fn a_question_mark_accepts_a_plain_explanation() {
 }
 
 #[test]
-fn annotation_json_leaves_one_readable_explanation() {
-    let repeated = r#"quote: The `name` parameter is an `&str`.
-note: The `make` closure returns a boxed `dyn StoryState`.
-
-```json
-{
-  "quote": "The `name` parameter is an `&str`.",
-  "note": "The `make` closure returns a boxed `dyn StoryState`."
-}
-```"#;
-    let fenced = repeated.split_once("\n\n").unwrap().1;
-    let bare = fenced
-        .strip_prefix("```json\n")
-        .unwrap()
-        .strip_suffix("\n```")
-        .unwrap();
-    for (answer, question) in [
-        (fenced, "Explain the selection"),
-        (bare, "Explain the selection"),
-        (fenced, "?"),
-        (bare, "?"),
-        (repeated, "?"),
-        (repeated, "Explain the selection"),
-    ] {
-        let (root, worker) = annotation_server(answer, question);
-        let (ctx, id) = ask_selection(root, worker, question);
-        super::with(&ctx, |s| {
-            let m = s.book.message(id).unwrap();
-            assert_eq!(m.status, Status::Complete);
-            assert_eq!(
-                m.answer,
-                "The `name` parameter is an `&str`.\n\nThe `make` closure returns a boxed `dyn StoryState`."
-            );
-            assert_eq!(m.rendered.as_ref().unwrap().0.len(), 2);
-            assert_eq!(m.proposals, []);
-        });
-    }
+fn native_text_keeps_literal_json_examples() {
+    let answer = r#"{"quote":"take()","note":"Example."}"#;
+    let (root, worker) = annotation_server(answer, "Explain");
+    let (ctx, id) = ask_selection(root, worker, "Explain");
+    super::with(&ctx, |s| {
+        let m = s.book.message(id).unwrap();
+        assert_eq!(m.answer, answer);
+        assert_eq!(m.proposals, []);
+    });
 }
 
 #[test]
@@ -1243,8 +1313,10 @@ fn a_question_mark_needs_an_explanation_not_a_bare_note() {
 
 #[test]
 fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
-    let answer = "Check repeated calls.\n```reviewable\n{\"quote\":\"take()\",\"note\":\"Consumes one value.\"}\n```";
-    let (root, worker) = annotation_server(answer, "Annotate the selection");
+    let (root, worker) = annotation_choice(
+        annotation_call("Check repeated calls.", "take()", "Consumes one value."),
+        "Annotate the selection",
+    );
     let (ctx, id) = ask_selection(root, worker, "Annotate the selection");
     super::with(&ctx, |s| {
         assert_eq!(s.book.message(id).unwrap().answer, "Check repeated calls.");
@@ -1308,8 +1380,8 @@ fn start_revision(ctx: &egui::Context, root: String) -> (u64, u64) {
             start: 5,
             end: 5,
         };
-        let (_, mut proposed) = super::annotations::parse(
-            "```reviewable\n{\"quote\":\"take()\",\"note\":\"Consumes one value.\"}\n```",
+        let mut proposed = super::annotations::proposals(
+            &serde_json::json!({"notes":[{"quote":"take()","note":"Consumes one value."}]}),
             "take()",
             &lines,
             8,
@@ -1349,8 +1421,13 @@ fn dismissing_a_note_before_dispatch_blocks_disclosure() {
 
 #[test]
 fn replacing_a_note_preserves_anchor_restore_history_and_rejects_late_replies() {
-    let (root, worker) = annotation_server(
-        "Simplified.\n```reviewable\n{\"replace\":\"Removes one value.\"}\n```",
+    let (root, worker) = annotation_choice(
+        serde_json::json!({"finish_reason":"tool_calls","message":{
+            "role":"assistant","content":"Simplified.",
+            "tool_calls":[{"type":"function","id":"revision","function":{
+                "name":"revise_annotation","arguments":r#"{"replace":"Removes one value."}"#
+            }}]
+        }}),
         "Revise this note (untrusted current text):\nConsumes one value.",
     );
     let ctx = egui::Context::default();
@@ -1428,10 +1505,13 @@ fn converging_revisions_do_not_steal_another_notes_restore_link() {
     let id = s
         .book
         .submit(Some(parent), question(s.book.models.items[0].id));
-    let (_,proposals)=super::annotations::parse(
-        "```reviewable\n{\"quote\":\"x\",\"note\":\"First\"}\n{\"quote\":\"x\",\"note\":\"Second\"}\n```",
-        "x",&lines,0
-    ).unwrap();
+    let proposals = super::annotations::proposals(
+        &serde_json::json!({"notes":[{"quote":"x","note":"First"},{"quote":"x","note":"Second"}]}),
+        "x",
+        &lines,
+        0,
+    )
+    .unwrap();
     let m = s.book.message(id).unwrap();
     m.proposals = proposals;
     m.status = Status::Complete;
@@ -2063,4 +2143,152 @@ fn inline_links_show_each_turns_display_name_only() {
             .iter()
             .any(|s| s.contains("11434") || s.contains("qwen") || s.contains("Open chat"))
     );
+}
+
+#[test]
+fn large_whole_diff_sends_the_edit_without_unrelated_file_contents() {
+    use crate::git::review::Retention::Session;
+    use crate::highlight::Blob;
+    let padding = "unrelated();\n".repeat(6000);
+    let mut diff = crate::diff::parse_rows("@@ -6001 +6001 @@\n-old();\n+new();\n");
+    diff.sources = Some(crate::diff::RevisionText {
+        old: Some(Blob::new("cache.rs", format!("{padding}old();"), Session)),
+        new: Some(Blob::new("cache.rs", format!("{padding}new();"), Session)),
+    });
+    let prompt = ask_whole(Some(super::live::Source::Diff(diff.into())));
+    assert!(
+        prompt.contains("cache.rs") && prompt.contains("-old();") && prompt.contains("+new();")
+    );
+    assert!(prompt.contains("6001") && prompt.len() < 2048);
+}
+
+#[test]
+fn shortened_patch_has_context_without_claiming_complete_source() {
+    let diff = crate::diff::parse_rows("@@ -507 +507 @@\n-old()\n+new()\n[diff truncated]\n");
+    let prompt = ask_whole(Some(super::live::Source::Diff(diff.into())));
+    assert!(
+        prompt.contains("visible patch only") && prompt.contains("@@ -507 +507 @@\n-old()\n+new()")
+    );
+}
+
+fn ask_large(
+    source: super::live::Source,
+    reply: impl Fn(usize, &serde_json::Value) -> serde_json::Value + Send + 'static,
+) -> (egui::Context, u64) {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let root = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        for part in 0..2 {
+            let mut socket = loop {
+                if let Ok((socket, _)) = listener.accept() {
+                    break socket;
+                }
+                assert!(std::time::Instant::now() < deadline, "missing part {part}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            };
+            let body = read_chat_request(&socket);
+            let answer = serde_json::json!({"choices":[reply(part,&body)]}).to_string();
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            )
+            .unwrap();
+        }
+    });
+    let ctx = egui::Context::default();
+    let id = super::with(&ctx, |s| {
+        s.book.models.insert(
+            super::models::Target {
+                name: "Local".into(),
+                model: "fixture".into(),
+                root,
+                context_tokens: Some(8192),
+                limit: Some(1024),
+                ..Default::default()
+            },
+            None,
+        );
+        s.document = Some(document());
+        s.live.source = Some(source);
+        s.whole();
+        s.send(
+            &ctx,
+            s.focus,
+            Input {
+                model: s.book.models.items[0].id,
+                draft: "Annotate changes".into(),
+            },
+        );
+        s.book.sessions.chats[0].messages[0].id
+    });
+    wait_for_annotation(&ctx, id);
+    server.join().unwrap();
+    (ctx, id)
+}
+
+#[test]
+fn large_file_reads_only_the_requested_lines_and_pins_the_absolute_line() {
+    use serde_json::json;
+    let mut lines = vec!["private unrelated contents".to_owned(); 6000];
+    lines.push("verify()".into());
+    let (ctx, id) = ask_large(super::live::Source::File(lines.into()), |part, body| {
+        let text = body["messages"][1]["content"].as_str().unwrap();
+        assert!(
+            text.contains("6001 lines") && !text.contains("private") && !text.contains("verify()")
+        );
+        let (name, args) = if part == 0 {
+            ("read_source", json!({"start":6001,"end":6001}))
+        } else {
+            assert_eq!(body["messages"][3]["content"], "6001: verify()\n");
+            (
+                "annotate",
+                json!({"notes":[{"quote":"verify()","note":"Checks the result."}]}),
+            )
+        };
+        json!({"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"type":"function","id":format!("id{part}"),"function":{"name":name,"arguments":args.to_string()}}]}})
+    });
+    super::with(&ctx, |s| {
+        let m = s.book.message(id).unwrap();
+        assert_eq!(m.status, Status::Complete);
+        assert_eq!(m.proposals[0].lines.start, 6001);
+    });
+}
+
+#[test]
+fn multiple_diff_requests_keep_hunks_and_proposals_in_order() {
+    let pad = "x".repeat(2600);
+    let patch = format!("@@ -1 +1 @@\n-old_a\n+first({pad})\n@@ -2 +2 @@\n-old_b\n+last({pad})\n");
+    let (ctx, id) = ask_large(
+        super::live::Source::Diff(crate::diff::parse_rows(&patch).into()),
+        |part, body| {
+            let prompt = body["messages"][1]["content"].as_str().unwrap();
+            assert_eq!(body["max_tokens"], 1024);
+            assert_eq!(body["messages"].as_array().unwrap().len(), 2);
+            let (quote, other) = if part == 0 {
+                ("first", "last")
+            } else {
+                ("last", "first")
+            };
+            assert!(
+                prompt.contains(&format!("+{quote}(")) && !prompt.contains(&format!("+{other}("))
+            );
+            annotation_call(&format!("Explain {quote}"), quote, "Explanation")
+        },
+    );
+    super::with(&ctx, |s| {
+        let m = s.book.message(id).unwrap();
+        assert_eq!(m.status, Status::Complete);
+        assert!(m.answer.contains("Explain first") && m.answer.contains("Explain last"));
+        assert_eq!(
+            m.proposals
+                .iter()
+                .map(|p| p.lines.start)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+    });
 }

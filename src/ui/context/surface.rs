@@ -176,14 +176,19 @@ enum TurnAction {
     Retry(u64),
     Cite(u64, std::sync::Arc<crate::exploration::LineLink>),
 }
+pub(in crate::ui) fn continue_review(ui: &mut Ui) -> bool {
+    ui.button("Continue review").on_hover_text("Send up to eight more parts of the same source to the same model. Provider charges may apply.").clicked()
+}
 fn response(
     ui: &mut Ui,
     m: &Message,
     action: &mut Option<TurnAction>,
     layout: Option<(&mut widgets::Rows, widgets::Reflow)>,
 ) {
+    let calls = m.activity.as_ref().map_or(&[][..], |a| a.as_slice());
+    widgets::thinking(ui, &m.thinking, calls, m.status);
     match m.status {
-        Status::Pending => widgets::pending_reply(ui),
+        Status::Pending => {}
         Status::Cancelled => {
             ui.weak("Cancelled");
         }
@@ -198,11 +203,8 @@ fn response(
             );
         }
         Status::Complete => {
-            if !m.thinking.is_empty() {
-                widgets::thinking(ui, &m.thinking);
-                if m.answer.trim().is_empty() {
-                    ui.weak("No final answer received.");
-                }
+            if !m.thinking.is_empty() && m.answer.trim().is_empty() {
+                ui.weak("No final answer received.");
             }
             if let Some(md) = &m.rendered
                 && let Some(link) = md.show_answer(ui, layout)
@@ -218,6 +220,14 @@ fn response(
                 && r.card(ui)
             {
                 *action = Some(TurnAction::Replace(m.id));
+            }
+            if m.next.is_some() {
+                if continue_review(ui) {
+                    *action = Some(TurnAction::Retry(m.id));
+                }
+                if let Some(reason) = m.retry_notice {
+                    ui.weak(reason);
+                }
             }
             if let Some(reason) = m.annotation_notice {
                 ui.weak(reason);

@@ -289,23 +289,11 @@ impl Settings {
 }
 
 fn http_fields(ui: &mut Ui, e: &mut Editor) {
-    ui.label("API root");
+    ui.label("Chat Completions API root");
     if ui.text_edit_singleline(&mut e.draft.root).changed() {
         e.draft.credential = None;
         e.key.clear();
     }
-    ui.horizontal_wrapped(|ui| {
-        ui.radio_value(
-            &mut e.draft.protocol,
-            Protocol::Compatible,
-            "Chat Completions",
-        );
-        ui.radio_value(
-            &mut e.draft.protocol,
-            Protocol::Messages,
-            "Anthropic Messages",
-        );
-    });
     ui.horizontal_wrapped(|ui| {
         ui.label(if e.draft.credential.is_some() {
             "Replace saved API key"
@@ -324,6 +312,18 @@ fn http_fields(ui: &mut Ui, e: &mut Editor) {
     key.state.store(ui.ctx(), key.response.id);
     ui.checkbox(&mut e.temporary, "Keep new key only until exit");
 }
+fn request_settings(ui: &mut Ui, e: &mut Editor) {
+    if e.draft.protocol == Protocol::Compatible {
+        ui.weak("Review requires native function calling. The model can search attached code, propose notes and draw diagrams. Up to four requests per part.");
+    } else {
+        ui.weak("This provider supports raw requests and ? explanations only.");
+    }
+    ui.weak("Large reviews can use up to 8 parts. Each part may incur provider charges.");
+    ui.checkbox(
+        &mut e.draft.stream,
+        "Stream raw requests and ? explanations",
+    );
+}
 fn form(ui: &mut Ui, e: &mut Editor) -> bool {
     ui.heading(if e.original.is_some() {
         "Edit model"
@@ -340,8 +340,6 @@ fn form(ui: &mut Ui, e: &mut Editor) -> bool {
                     region: "us-east-1".into(),
                     protocol: if *name == "Bedrock" {
                         Protocol::Bedrock
-                    } else if *name == "Anthropic" {
-                        Protocol::Messages
                     } else {
                         Protocol::Compatible
                     },
@@ -370,10 +368,18 @@ fn form(ui: &mut Ui, e: &mut Editor) -> bool {
     } else {
         http_fields(ui, e);
     }
-    ui.checkbox(&mut e.draft.stream, "Stream the answer");
+    request_settings(ui, e);
     ui.label("Provider model ID");
     ui.text_edit_singleline(&mut e.draft.model);
     ui.collapsing("Generation options", |ui| {
+        if ui.checkbox(&mut e.draft.context_tokens.is_some(),"Set context window in tokens")
+            .on_hover_text("Use the server's active context size, including output. Automatic uses local Ollama's loaded window or an 8,192-token estimate.")
+            .changed(){
+            e.draft.context_tokens=if e.draft.context_tokens.is_none(){Some(8192)}else{None};
+        }
+        if let Some(value)=&mut e.draft.context_tokens{
+            ui.add(egui::DragValue::new(value).range(1024..=4_194_304));
+        }
         if ui
             .checkbox(&mut e.draft.limit.is_some(), "Set output token limit")
             .changed()
@@ -698,7 +704,7 @@ mod tests {
     }
     #[test]
     fn compatible_request_preserves_prefix_and_sends_only_confirmed_text() {
-        use reviewable_ai::{Backend, provider::direct};
+        use reviewable_ai::{Backend, provider};
         use serde_json::json;
         use std::{
             io::{Read, Write},
@@ -752,7 +758,11 @@ mod tests {
             )
             .unwrap();
         });
-        let result = direct(target, None).answer("only this", &AtomicBool::new(false), |_| {});
+        let result = provider::custom(target, None, provider::SYSTEM).answer(
+            "only this",
+            &AtomicBool::new(false),
+            |_| {},
+        );
         assert_eq!(result.unwrap(), "ok");
         server.join().unwrap();
     }

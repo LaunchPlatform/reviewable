@@ -4,6 +4,76 @@ Direct providers and offline simulation are available. See the [user guide](../R
 for sending and debugging requests, and [agent instructions](../AGENTS.md)
 for live Bedrock testing. The original design proposal follows for background.
 
+## Review tools
+
+Direct review requests always include native tools. Use a model and endpoint
+that support Chat Completions function calling. The model can answer in prose
+or request a tool. Only validated calls can propose or revise notes. Text
+and JSON examples in a reply stay in the answer.
+
+Saved tool-mode preferences, including Off, are ignored. The Anthropic preset
+and older Messages profiles now use the Chat Completions compatibility route
+at the same API root with bearer authentication. Custom gateways that expose
+only `/messages` need a compatible endpoint. Bedrock supports raw requests
+and quick explanations only in this branch.
+
+Tool turns use up to four
+non-streaming inferences per part and may incur additional charges. Raw console requests
+and the single-character `?` shortcut keep their usual behavior.
+
+Use **Ask AI** on the relevant code. The model can read numbered lines or search
+for literal text within that selection. A search returns at most 20 matches.
+Tools cannot open paths, inspect other files or read prior conversations.
+A chat question without an attachment cannot read or annotate earlier code.
+
+The model can propose up to six inline notes in one call, or propose a single
+replacement when you explicitly choose **Revise this note**. Review the proposal
+before applying it. A diagram call uses the local Mermaid renderer. No tool
+executes commands, writes files or posts a review.
+
+In chat, **Thinking** shows the latest tool while the model works. Expand it
+to see calls in order and their status. The list stays available on that turn
+until you close the app. Saved chat history omits tool activity.
+
+Expand a tool row in **Agent console** to inspect its arguments, result or
+rejection. These can contain private code. The request JSON shows the initial
+request. The byte counts describe the initial prompt and final answer, not
+provider billing. Copied diagnostic logs disclose only tool names and statuses.
+
+## Large reviews
+
+Whole-diff questions share the file path, added and removed lines and up to
+two nearby context lines on each side. Use a selection to limit the shared
+material. The reviewed file stays available locally for line retrieval,
+search and exact quote matching. Deletions of entire files use the original.
+When a shortened view has both source versions, Reviewable can reconstruct
+the changes. A sparse patch without complete source can be explained using
+the displayed hunks alone. It cannot support reliable file-wide note anchors.
+
+For a large whole-file review, Reviewable first sends the question,
+file path and line count. The model can request specific lines or search the
+attached text. Large diffs and quick explanations can use multiple parts.
+Diff requests prefer hunk boundaries, then line boundaries, then UTF-8
+character boundaries. Each part receives the same question. The answer
+combines the replies and preserves the original coordinates of proposed notes.
+
+**AI models → Edit → Generation options** lets you set the effective context
+window in tokens, including output. Without an override, Reviewable checks
+`/api/ps` on the default local Ollama server for the loaded model. This lookup
+sends no credentials or code. If the window is unknown it assumes 8,192 tokens.
+The estimate budgets one token per UTF-8 byte, allows for system instructions,
+tool schemas and chat formatting, and reserves the configured output limit
+or one quarter of the window up to 4,096 tokens. Provider tokenization can
+differ. Individual input budgets are capped at 64 KiB. Large tool results can
+be shortened with a visible marker in the model input.
+
+A send processes up to eight parts in sequence. **Continue review** resumes
+at the next unsent byte after checking that the source still matches. This
+may make additional billable requests. No prior chat turns are sent.
+Agent console groups the planned prompts and initial request bodies together.
+A cancellation or provider failure can stop the group before all parts run.
+Raw requests keep their single-request limits.
+
 ## What to ship first
 
 Let someone save **Laptop** (Ollama) and **Team** (an HTTPS gateway), select

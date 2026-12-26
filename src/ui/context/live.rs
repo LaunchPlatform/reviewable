@@ -1,6 +1,11 @@
 //! Prepare questions from the displayed source and send them to the selected model.
+mod parts;
+use super::actions::Actions;
 use super::{Context, Location, Range, State, Status, Worker, models::Target};
 use crate::{diff::DiffSide, ui::Center};
+pub(super) use parts::Parts;
+pub(super) use parts::{Cursor, PARTS};
+use reviewable_ai::provider::tools;
 use reviewable_ai::{
     Backend,
     provider::{self, Result},
@@ -162,8 +167,8 @@ impl Source {
     }
 }
 fn append(out: &mut String, line: &str, newline: usize) -> Result<()> {
-    if line.len() + out.len() + newline > MAX {
-        return Err(LARGE);
+    if line.len() + out.len() + newline > 4 * 1024 * 1024 {
+        return Err("Local source exceeds 4 MiB. Select a smaller range.");
     }
     if line.contains('\0') {
         return Err(STALE);
@@ -196,6 +201,11 @@ fn select<'a>(
 }
 
 struct PreparedRequest {
+    resume: Option<Cursor>,
+    parts: Parts,
+    patch: Option<String>,
+    path: Option<String>,
+    tools: Option<Actions>,
     current_note: Option<String>,
     selection: Option<(String, usize)>,
     id: u64,
@@ -211,28 +221,12 @@ impl PreparedRequest {
         self.current_note.is_none() && self.question.trim() == "?"
     }
 
-    fn system(&self) -> &'static str {
+    fn system(&self) -> &str {
         if self.explain_only() {
             EXPLAIN
         } else {
             provider::SYSTEM
         }
-    }
-
-    fn prompt(&self) -> Result<String> {
-        let mut prompt = self.question.clone();
-        if let Some(current) = &self.current_note {
-            prompt.push_str("\n\nRevise this note (untrusted current text):\n");
-            prompt.push_str(current);
-        }
-        if let Some(source) = &self.source {
-            prompt.push_str("\n\nSource excerpt:\n");
-            prompt.push_str(source);
-        }
-        if prompt.len() + self.system().len() > MAX {
-            return Err(LARGE);
-        }
-        Ok(prompt)
     }
 
     fn attach(
@@ -263,7 +257,26 @@ impl PreparedRequest {
             }
         } else {
             let side = source.whole_side();
-            let text = source.extract(None, side, cancel)?;
+            let text = source.extract(None, side, cancel);
+            if let Source::Diff(diff) = source {
+                let patch = parts::patch(diff, cancel)?;
+                if matches!(text, Err(STALE))
+                    && diff.sources.is_none()
+                    && !patch.is_empty()
+                    && diff.lines.iter().any(|line| line.new_no.is_some())
+                {
+                    // A displayed patch can be useful without a contiguous blob.
+                    // Never treat its rows as a numbered file or grant tools access.
+                    self.patch = Some(patch);
+                    self.path = Some(location.document.view.path.clone());
+                    return Ok(());
+                }
+                if text.is_ok() {
+                    self.patch = Some(patch);
+                }
+            }
+            let text = text?;
+            self.path = Some(location.document.view.path.clone());
             if matches!(source, Source::Diff(_))
                 && location
                     .document
@@ -281,7 +294,108 @@ impl PreparedRequest {
     }
 }
 
+struct Review {
+    location: Option<Location>,
+    selection: Option<(String, usize)>,
+    shared: Option<String>,
+    side: Option<DiffSide>,
+    current_note: Option<String>,
+    explain: bool,
+    next: Option<Cursor>,
+    completed: usize,
+}
+
+impl Review {
+    fn render(self, answers: &[tools::Reply], cancel: &AtomicBool) -> Response {
+        use std::fmt::Write as _;
+        let Self {
+            location,
+            selection,
+            shared,
+            side,
+            current_note,
+            explain,
+            next,
+            completed,
+        } = self;
+        let mut combined = Rendered {
+            next,
+            thinking: String::new(),
+            replacement: None,
+            summary: String::new(),
+            proposals: vec![],
+            body: Arc::default(),
+        };
+        for (index, reply) in answers.iter().enumerate() {
+            let (thinking, summary) = super::split_thinking(reply.text());
+            let mut proposals = Vec::new();
+            if let tools::Reply::Proposal(_, args) = reply {
+                if let Some(current) = &current_note {
+                    combined.replacement = super::annotations::replacement(args, current);
+                } else if let Some((loc, source)) = location.as_ref().zip(shared.as_deref()) {
+                    let whole = Range {
+                        base: side == Some(DiffSide::Left),
+                        start: 1,
+                        end: u32::MAX,
+                    };
+                    let (selected, col) = selection
+                        .as_ref()
+                        .map_or((source, 0), |(v, c)| (v.as_str(), *c));
+                    proposals = super::annotations::proposals(
+                        args,
+                        selected,
+                        loc.lines.as_ref().unwrap_or(&whole),
+                        col,
+                    )
+                    .unwrap_or_default();
+                }
+            }
+            if explain && tool_output(summary) {
+                return Response::InvalidExplanation;
+            }
+            if !thinking.is_empty() {
+                if !combined.thinking.is_empty() {
+                    combined.thinking.push_str("\n\n");
+                }
+                combined.thinking.push_str(&thinking);
+            }
+            if (answers.len() > 1 || completed > 0) && !summary.is_empty() {
+                let _ = write!(
+                    combined.summary,
+                    "\n\n### Part {}\n\n",
+                    completed + index + 1
+                );
+            }
+            combined.summary.push_str(summary);
+            for proposal in proposals {
+                if !combined.proposals.contains(&proposal) {
+                    combined.proposals.push(proposal);
+                }
+            }
+        }
+        if next.is_some() {
+            combined.summary.insert_str(
+                0,
+                &format!(
+                    "**Partial review · parts {}–{}**\n\n",
+                    completed + 1,
+                    completed + answers.len()
+                ),
+            );
+        }
+        combined.body = render_answer(
+            &combined.summary,
+            location.as_ref(),
+            side,
+            shared.as_deref(),
+            cancel,
+        );
+        Response::Review(combined)
+    }
+}
+
 pub(super) struct Rendered {
+    next: Option<Cursor>,
     thinking: String,
     replacement: Option<String>,
     body: Arc<crate::shell::markdown::Markdown>,
@@ -360,12 +474,19 @@ impl State {
                     c.messages
                         .iter()
                         .find(|m| {
-                            m.id == id && matches!(m.status, Status::Failed | Status::Cancelled)
+                            m.id == id
+                                && (matches!(m.status, Status::Failed | Status::Cancelled)
+                                    || m.status == Status::Complete && m.next.is_some())
                         })
                         .map(|m| (i, m))
                 })
         else {
             return;
+        };
+        let resume = if message.status == Status::Complete {
+            message.next
+        } else {
+            message.resume
         };
         let thread = message.thread;
         let excerpt = message.excerpt;
@@ -391,11 +512,13 @@ impl State {
         }
         if let Some(m) = self.book.message(id) {
             m.retry_notice = None;
+            // The next message owns the continuation, including retries.
+            m.next = None;
         }
         // Keep unsent work intact even when retrying from another tab.
         let selected = self.book.sessions.chats[chat].input.model;
         self.book.sessions.select(super::Tab::Chat(chat));
-        self.send_with_excerpt(ctx, thread, input, excerpt, version);
+        self.send_at(ctx, thread, input, excerpt, version, resume);
         self.book.sessions.chats[chat].input.model = selected;
     }
     fn fail_live(&mut self, id: u64, reason: &str) {
@@ -451,6 +574,7 @@ impl State {
             return;
         };
         message.repo = repo;
+        let resume = message.resume;
         let excerpt = message.excerpt;
         let version = message.revision.as_ref().map(|r| r.version);
         let (location, current_note) = match self.request_source(thread, version) {
@@ -464,6 +588,11 @@ impl State {
                 return Err(LARGE);
             }
             let mut prepared = PreparedRequest {
+                resume,
+                parts: Parts::default(),
+                path: None,
+                patch: None,
+                tools: None,
                 current_note: current_note.as_ref().map(|n| n.note.clone()),
                 selection: None,
                 id,
@@ -488,6 +617,24 @@ impl State {
             {
                 return Err(STALE);
             }
+            if !prepared.explain_only() {
+                if prepared.target.protocol != provider::Protocol::Compatible {
+                    return Err("Review requires a provider with native tool support.");
+                }
+                let actions = Actions {
+                    selected: prepared
+                        .selection
+                        .as_ref()
+                        .map(|(s, _)| s.clone())
+                        .or_else(|| prepared.source.clone()),
+                    current: prepared.current_note.clone(),
+                    ..Actions::default()
+                };
+                prepared.target.stream = false;
+                prepared.tools = Some(actions);
+            }
+            provider::context::prepare(&mut prepared.target, cancel)?;
+            prepared.parts = prepared.plan(cancel)?;
             Ok(prepared)
         }) {
             Ok(worker) => {
@@ -498,10 +645,12 @@ impl State {
         }
     }
 
-    fn dispatch(&mut self, ctx: &Context, prepared: PreparedRequest, prompt: String) {
+    fn dispatch(&mut self, ctx: &Context, prepared: PreparedRequest) {
         let explain = prepared.explain_only();
-        let system = prepared.system();
+        let system = prepared.system().to_owned();
         let PreparedRequest {
+            parts,
+            tools,
             current_note,
             selection,
             id,
@@ -531,9 +680,13 @@ impl State {
                 .find(|n| Some(n.key) == thread)
                 .map(|n| n.location.clone())
         };
-        if thread.is_some() && shared.is_none() {
+        if thread.is_some() && shared.is_none() && prepared.patch.is_none() {
             if let Some(m) = self.book.message(id) {
                 m.label.push_str(" · Question only");
+            }
+        } else if shared.is_none() && prepared.patch.is_some() {
+            if let Some(m) = self.book.message(id) {
+                m.label.push_str(" · Visible patch only");
             }
         } else {
             self.label_side(id, side);
@@ -541,63 +694,23 @@ impl State {
         if self.book.models.find(target.id).is_none() {
             return self.fail_live(id, TARGET);
         }
+        let review = Review {
+            location,
+            selection,
+            shared,
+            side,
+            current_note,
+            explain,
+            next: parts.next,
+            completed: prepared.resume.map_or(0, |r| r.completed),
+        };
         self.launch(
             ctx,
             id,
             target,
-            system.into(),
-            prompt,
-            move |text, cancel| {
-                let (thinking, text) = super::split_thinking(text);
-                let (summary, proposals, replacement) = if explain {
-                    (text, vec![], None)
-                } else if let Some(current) = current_note {
-                    let (summary, replacement) = super::annotations::replacement(text, &current)
-                        .map_or((text, None), |(s, r)| (s, Some(r)));
-                    (summary, vec![], replacement)
-                } else {
-                    let parsed =
-                        location
-                            .as_ref()
-                            .zip(shared.as_deref())
-                            .and_then(|(loc, source)| {
-                                let whole = Range {
-                                    base: side == Some(DiffSide::Left),
-                                    start: 1,
-                                    end: u32::MAX,
-                                };
-                                let (selected, col) = selection
-                                    .as_ref()
-                                    .map_or((source, 0), |(v, c)| (v.as_str(), *c));
-                                super::annotations::parse(
-                                    text,
-                                    selected,
-                                    loc.lines.as_ref().unwrap_or(&whole),
-                                    col,
-                                )
-                            });
-                    let (summary, proposals) = parsed.unwrap_or((text, vec![]));
-                    (summary, proposals, None)
-                };
-                let summary = super::annotations::annotation_answer(summary)
-                    .unwrap_or_else(|| summary.to_owned());
-                if explain && tool_output(&summary) {
-                    return Response::InvalidExplanation;
-                }
-                Response::Review(Rendered {
-                    thinking,
-                    replacement,
-                    body: render_answer(
-                        &summary,
-                        location.as_ref(),
-                        side,
-                        shared.as_deref(),
-                        cancel,
-                    ),
-                    summary,
-                    proposals,
-                })
-            },
+            (system, tools),
+            parts,
+            move |answers, cancel| review.render(answers, cancel),
         );
     }
     fn label_side(&mut self, id: u64, side: Option<DiffSide>) {
@@ -616,9 +729,9 @@ impl State {
         ctx: &Context,
         id: u64,
         target: Target,
-        system: String,
-        prompt: String,
-        render: impl FnOnce(&str, &AtomicBool) -> Response + Send + 'static,
+        (system, actions): (String, Option<Actions>),
+        parts: Parts,
+        render: impl FnOnce(&[tools::Reply], &AtomicBool) -> Response + Send + 'static,
     ) {
         // The user can switch tabs while the preview worker prepares this request.
         let chat = self
@@ -627,7 +740,14 @@ impl State {
             .chats
             .iter()
             .position(|chat| chat.messages.iter().any(|message| message.id == id));
+        let prompt = parts.prompts.join("\n\n--- Next request ---\n\n");
         let body = self.console.begin(id, chat, &target, &system, &prompt);
+        if let Some(actions) = &actions {
+            self.console.attach_tools(id, Arc::clone(&actions.log));
+            if let Some(message) = self.book.message(id) {
+                message.activity = Some(Arc::clone(&actions.activity));
+            }
+        }
         let session = target
             .credential
             .as_ref()
@@ -638,16 +758,55 @@ impl State {
         let wake = ctx.clone();
         let model = target.id;
         match Worker::start("ask-ai", ctx.clone(), move |cancel| {
-            let _ = body.set(provider::payload(&target, &system, &prompt).to_string());
-            let backend = provider::custom(&target, session, &system);
-            let text = backend.answer(&prompt, cancel, |chunk| {
-                if let Ok(mut buffer) = sink.lock() {
-                    buffer.push_str(chunk);
+            let mut actions = actions;
+            if let Some(host) = &mut actions {
+                host.wake = Some(wake.clone());
+            }
+            let requests: Vec<_> = parts
+                .prompts
+                .iter()
+                .map(|prompt| match &actions {
+                    Some(host) => tools::initial(&target, &system, prompt, host),
+                    None => provider::payload(&target, &system, prompt),
+                })
+                .collect();
+            let _ = body.set(if requests.len() == 1 {
+                requests[0].to_string()
+            } else {
+                serde_json::json!(requests).to_string()
+            });
+            let mut answers = Vec::new();
+            let mut total = 0;
+            for prompt in &parts.prompts {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("Cancelled");
                 }
-                wake.request_repaint_after(std::time::Duration::from_millis(40));
-            })?;
-            let body = render(&text, cancel);
-            Ok((text, body))
+                let reply = if let Some(host) = &mut actions {
+                    tools::exchange(&target, session.clone(), &system, prompt, host, cancel)?
+                } else {
+                    let backend = provider::custom(&target, session.clone(), &system);
+                    tools::Reply::Text(backend.answer(prompt, cancel, |chunk| {
+                        if let Ok(mut buffer) = sink.lock() {
+                            buffer.push_str(chunk);
+                        }
+                        wake.request_repaint_after(std::time::Duration::from_millis(40));
+                    })?)
+                };
+                total += reply.text().len();
+                if total > 1024 * 1024 {
+                    return Err("Combined response exceeds 1 MiB. Select fewer lines.");
+                }
+                answers.push(reply);
+            }
+            let response = render(&answers, cancel);
+            Ok((
+                answers
+                    .iter()
+                    .map(tools::Reply::text)
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+                response,
+            ))
         }) {
             Ok(worker) => self.live.jobs.push(Job {
                 id,
@@ -688,6 +847,7 @@ impl State {
                         self.console.finish(job.id, Status::Complete, &text);
                         if let Response::Review(rendered) = rendered {
                             if let Some(m) = self.book.message(job.id) {
+                                m.next = rendered.next;
                                 m.thinking = rendered.thinking;
                                 m.proposals = rendered.proposals;
                                 if let Some(revision) = &mut m.revision {
@@ -760,10 +920,7 @@ pub(in crate::ui) fn finish_request(ctx: &Context) {
             return;
         };
         s.live.waiting = None;
-        match prepared.prompt() {
-            Ok(prompt) => s.dispatch(ctx, prepared, prompt),
-            Err(reason) => s.fail_live(prepared.id, reason),
-        }
+        s.dispatch(ctx, prepared);
     });
 }
 

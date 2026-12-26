@@ -8,9 +8,8 @@ use serde::{Deserialize, Serialize};
 pub enum Protocol {
     /// Chat Completions HTTP endpoint.
     #[default]
+    #[serde(alias = "Messages")]
     Compatible,
-    /// Anthropic Messages.
-    Messages,
     /// AWS Bedrock Converse.
     Bedrock,
 }
@@ -50,6 +49,9 @@ pub struct Target {
     pub stream: bool,
     /// Optional maximum output token count.
     pub limit: Option<u32>,
+    /// Effective context size in tokens, including the response. None uses automatic detection.
+    #[serde(default)]
+    pub context_tokens: Option<u32>,
     /// Optional sampling temperature.
     pub temperature: Option<f32>,
 }
@@ -226,6 +228,20 @@ mod tests {
             root: "https://two.test".into(),
             credential: Some("legacy-id".into()),
             ..Target::default()
+        }
+    }
+
+    #[test]
+    fn old_profiles_drop_tool_preferences_and_use_chat_completions() {
+        let mut saved = serde_json::to_value(target()).unwrap();
+        saved["protocol"] = "Messages".into();
+        for mode in ["Off", "Json", "Native"] {
+            saved["mode"] = mode.into();
+            let model: Target = serde_json::from_value(saved.clone()).unwrap();
+            assert_eq!(model.protocol, super::Protocol::Compatible);
+            let updated = serde_json::to_value(model).unwrap();
+            assert!(updated.get("mode").is_none());
+            assert_eq!(updated["root"], saved["root"]);
         }
     }
 
