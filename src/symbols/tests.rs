@@ -83,6 +83,45 @@ fn extended_grammars_resolve_calls_parameters_and_locals() {
 }
 
 #[test]
+fn ruby_occurrences_follow_parsed_names_after_a_media_wildcard() {
+    let path = "request.rb";
+    let src = r##"WILDCARD = '*/*'
+def accept(item)
+  check(item)
+  # item
+  'item'
+  "#{item}"
+end
+
+def check(value)
+  value
+end
+"##;
+    let dir = TempDir::with_files("ruby-occurrences", &[(path, src)]);
+    let index = index_repo_cached(&dir, None);
+    for (name, line, col, expected) in [
+        ("item", 3, 8, &[2, 3, 6][..]),
+        ("item", 6, 5, &[2, 3, 6]),
+        ("check", 3, 2, &[3, 9]),
+    ] {
+        let marks = index.occurrence_marks(path, line, col, name);
+        let lines: Vec<_> = marks.iter().map(|mark| mark.line).collect();
+        assert_eq!(lines, expected, "{name} at {line}");
+        assert!(matches!(
+            index.references_at(name, path, Some(line), Some(col), NameRole::Value),
+            super::ReferenceLookup::Ready(_)
+        ));
+    }
+    for (line, col) in [(4, 4), (5, 3)] {
+        assert_eq!(index.occurrence_marks(path, line, col, "item"), Vec::new());
+        assert!(matches!(
+            index.references_at("item", path, Some(line), Some(col), NameRole::Value),
+            super::ReferenceLookup::Missing
+        ));
+    }
+}
+
+#[test]
 fn extended_grammars_reject_unknown_receivers() {
     for (path, source) in [
         ("box.cpp", "void ping() {}\nvoid run() { other.ping(); }"),
