@@ -146,8 +146,8 @@ impl SymbolIndex {
         // A string or a comment is not a name the index tied to a symbol. The
         // byte can still fall inside a binding's scope, and a file-wide
         // fallback would paint a different binding that only shares the spelling.
-        match source_at(&file.source, byte) {
-            SourceAt::String | SourceAt::PlainComment => return None,
+        match name_source(file, byte, Some(name)) {
+            SourceAt::String | SourceAt::PlainComment | SourceAt::Unindexed => return None,
             SourceAt::OuterDoc { end } => {
                 return self.doc_binding(
                     file_index,
@@ -308,6 +308,7 @@ fn mark_on_line(
 
 pub(super) enum SourceAt {
     Code,
+    Unindexed,
     String,
     PlainComment,
     /// `///` or `/**`, not `////` or `/***`. `end` is the byte after this comment.
@@ -325,7 +326,32 @@ enum CommentKind {
     Inner,
 }
 
-pub(super) fn source_at(source: &str, byte: u32) -> SourceAt {
+/// Ruby strings can contain Rust comment delimiters such as the `*/*` media
+/// wildcard. Use parsed names for precise lookups so interpolation still works
+/// while comments and literal text cannot fall back to a same-named binding.
+pub(super) fn name_source(file: &super::IndexedSource, byte: u32, name: Option<&str>) -> SourceAt {
+    if file.grammar == "ruby"
+        && let Some(name) = name
+    {
+        let model = &file.model;
+        let reference = model.sites.iter().any(|site| {
+            site.start <= byte
+                && byte < site.end
+                && model
+                    .strings
+                    .get(crate::idx(site.name))
+                    .is_some_and(|s| s == name)
+        });
+        return if reference || matches!(defined_at(model, byte, name), Defined::One(_)) {
+            SourceAt::Code
+        } else {
+            SourceAt::Unindexed
+        };
+    }
+    source_at(&file.source, byte)
+}
+
+fn source_at(source: &str, byte: u32) -> SourceAt {
     let Some(at) = usize::try_from(byte).ok() else {
         return SourceAt::Code;
     };

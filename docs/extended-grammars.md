@@ -51,9 +51,11 @@ specific outcomes. They cannot estimate whole-project accuracy.
 
 All 24 sampled uses reached the expected definition and reference access,
 including seven direct calls. Five cases passed for each of C, C++, C# and
-Kotlin, and four passed for Ruby. All 24 locations had syntax color. The
-separate occurrence check marked 20 of 24 uses. The four Sinatra sites did
-not have occurrence marks in `lib/sinatra/base.rb` despite resolving correctly.
+Kotlin, and four passed for Ruby. All 24 locations had syntax color and
+occurrence marks. Initially all four Sinatra checks lacked marks because the
+Rust comment scanner read `/*` inside Ruby's `'*/*'` media wildcard as a
+block comment opener. Precise Ruby lookups now use indexed definition and
+reference spans, including expressions inside string interpolation.
 
 In Snappy, preprocessor branches led the C++ parser to mark the outer
 namespace in `snappy.cc` as an error. Skipping the entire subtree initially
