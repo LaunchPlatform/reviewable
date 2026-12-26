@@ -67,14 +67,14 @@ fn extended_grammars_resolve_calls_parameters_and_locals() {
             assert_eq!(refs.sites.len(), 1, "{path} {name}");
             assert_eq!(refs.sites[0].line, line);
         }
-        let caller = symbol(&index, "run", path);
-        let callee = symbol(&index, "ping", path);
+        let run = symbol(&index, "run", path);
+        let ping = symbol(&index, "ping", path);
         assert!(
             index
-                .call_path_for(&callee.address)
+                .call_path_for(&ping.address)
                 .chains
                 .iter()
-                .any(|chain| chain_has(chain, caller)),
+                .any(|chain| chain_has(chain, run)),
             "{path}"
         );
         let colors = crate::highlight::highlight_source(path, source).expect(path);
