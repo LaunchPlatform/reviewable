@@ -240,7 +240,11 @@ impl SymbolIndex {
                 return self.resolve_type(name, site.target);
             }
             if let Some(name_id) = string_id(packed, name) {
-                let kept = resolve_kept(packed, name_id, byte, |symbol| kept_kind(symbol, role));
+                let kept = resolve_kept(packed, name_id, byte, |symbol| {
+                    kept_kind(symbol, role)
+                        && (symbol.role != reviewable_model::model::ROLE_TYPE_PARAM
+                            || (symbol.name_byte..symbol.span_end).contains(&byte))
+                });
                 if let Some(resolved) = self.finish_same_file(name, role, file_index, kept) {
                     return Some(resolved);
                 }
