@@ -33,7 +33,18 @@ individual C and C++ files can still have gaps.
 
 Run `cargo test --locked --lib extended_grammars` to check direct call edges,
 parameter and local definitions, inverse references, highlighting and unknown
-receiver rejection in small fixtures.
+receiver rejection in small fixtures, including C# conditional calls such as
+`other?.Ping()`. Run `cargo test --locked --lib ruby_occurrences` to check the
+media wildcard, interpolated identifiers and literal text.
+
+The model tests in `cargo test --locked -p reviewable-model` also check the
+scope of C++ range loops, C# foreach variables, Kotlin for loops and Ruby
+block parameters. C++ and Kotlin reads in the collection expression keep the
+outer binding. Inside the body the loop binding wins. After the body the
+outer binding is visible again. Ruby tests cover a `do` block shadowing a
+method parameter. C# checks that the iteration variable has no target after
+the loop. These tests compare both the lookup and the published reference
+target for each read.
 
 With the separate audit runner installed in the same checkout, run the
 command with a fresh corpus directory. Replace `--fetch` with `--corpus`
