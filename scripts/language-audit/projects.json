@@ -1,0 +1,44 @@
+{
+  "Swift": {
+    "repo": "SnapKit/SnapKit",
+    "commit": "250529bec615066185ff328984855101820fcbee",
+    "extension": "swift",
+    "digest": "9c950807626b24b2b69a657aa3224b135c654c1f3ee11d5ffd2a56b1cfb14419"
+  },
+  "Python": {
+    "repo": "pallets/click",
+    "commit": "5e7fe86fc6bc30ede57c446953a49ed45e5140aa",
+    "extension": "py",
+    "digest": "62cc214099b52cbc72b59a8d362eab169cf5807e432a4c99a22797480262b8d1"
+  },
+  "Java": {
+    "repo": "square/javapoet",
+    "commit": "b9017a9503b76e11b4ad4c1a9f050e2d29112cb0",
+    "extension": "java",
+    "digest": "15a5511ff1f74ba98ea5558f215760e6c465ad5a57f90975d3e4df63efc7b376"
+  },
+  "Go": {
+    "repo": "go-chi/chi",
+    "commit": "7a71d40988a63728d8a700c0667325ed29fd3933",
+    "extension": "go",
+    "digest": "e22dc8ad631fb35879b52f15a640840a586cb92fd2472a3eb469a141c04ce472"
+  },
+  "TypeScript": {
+    "repo": "developit/mitt",
+    "commit": "6b41670516ed8e8b738612f60491995470aa63b3",
+    "extension": "ts",
+    "digest": "a73f7395beb90690de1fa791afe18e161d104ec266e635ffd14759fbc2b4d5ed"
+  },
+  "TypeScript2": {
+    "repo": "sindresorhus/ky",
+    "commit": "1feef4d0774c3704a5bf1e36f3c9f4e10367b72a",
+    "extension": "ts",
+    "digest": "72b2190fc5bd4b5e7491e3d41d53c1dddf55b1841d1d5f446268bb449c84a96e"
+  },
+  "JavaScript": {
+    "repo": "ai/nanoid",
+    "commit": "194748e3074ecf4252bde95afabf28141b83aade",
+    "extension": "js",
+    "digest": "78436a9813f4aabfa25d4431aee4e36c2d254300679dac6322ed97a0825b949c"
+  }
+}

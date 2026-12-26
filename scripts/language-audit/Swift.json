@@ -1,0 +1,9 @@
+[
+  ["item", ["Sources/ConstraintMaker.swift", 181, 36], null, null],
+  ["item", ["Sources/ConstraintMaker.swift", 181, 42], ["Sources/ConstraintMaker.swift", 180, 44], "read"],
+  ["maker", ["Sources/ConstraintMaker.swift", 182, 16], ["Sources/ConstraintMaker.swift", 181, 12], "read"],
+  ["target", ["Sources/ConstraintItem.swift", 37, 13], ["Sources/ConstraintItem.swift", 33, 22], "write"],
+  ["target", ["Sources/ConstraintItem.swift", 37, 22], ["Sources/ConstraintItem.swift", 36, 18], "read"],
+  ["target1", ["Sources/ConstraintItem.swift", 56, 10], ["Sources/ConstraintItem.swift", 54, 14], "read"],
+  ["target2", ["Sources/ConstraintItem.swift", 56, 22], ["Sources/ConstraintItem.swift", 55, 14], "read"]
+]

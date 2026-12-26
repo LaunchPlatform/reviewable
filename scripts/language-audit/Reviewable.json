@@ -1,0 +1,6 @@
+[
+  ["read_preview", ["scripts/preview.py", 244, 12], ["scripts/preview.py", 192, 4], "call"],
+  ["resolve_target", ["scripts/preview.py", 245, 29], ["scripts/preview.py", 205, 4], "call"],
+  ["dirty", ["scripts/preview.py", 256, 11], ["scripts/preview.py", 63, 4], "call"],
+  ["identity", ["scripts/preview.py", 279, 16], ["scripts/preview.py", 68, 4], "call"]
+]

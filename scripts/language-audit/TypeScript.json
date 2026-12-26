@@ -1,0 +1,9 @@
+[
+  ["Events", ["src/index.ts", 19, 7], ["src/index.ts", 18, 28], null],
+  ["Events", ["src/index.ts", 24, 22], ["src/index.ts", 23, 25], null],
+  ["Events", ["src/index.ts", 48, 11], ["src/index.ts", 46, 29], null],
+  ["Key", ["src/index.ts", 26, 36], ["src/index.ts", 26, 4], null],
+  ["all", ["src/index.ts", 52, 1], ["src/index.ts", 47, 1], "write"],
+  ["all", ["src/index.ts", 52, 7], ["src/index.ts", 47, 1], "read"],
+  ["handler", ["src/index.ts", 109, 6], ["src/index.ts", 108, 11], null]
+]
