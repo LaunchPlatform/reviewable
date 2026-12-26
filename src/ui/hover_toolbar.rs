@@ -1,5 +1,35 @@
 //! The floating toolbar over a hovered name.
 
+/// Only include a definition that belongs to the displayed file and side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) struct ExplainTarget {
+    pub kind: &'static str,
+    pub definition: Option<(u32, u32)>,
+}
+
+impl ExplainTarget {
+    pub(super) const SYMBOL: Self = Self {
+        kind: "symbol",
+        definition: None,
+    };
+
+    pub(super) fn resolved(symbol: &crate::symbols::Symbol, file: &str) -> Self {
+        let kind = match symbol.kind.as_str() {
+            "function" => "function",
+            "binding" => "variable",
+            "module" => "module",
+            "field" => "field",
+            "const" => "constant",
+            "struct" | "enum" | "type" | "class" | "interface" | "trait" => "type",
+            _ => "symbol",
+        };
+        Self {
+            kind,
+            definition: (symbol.path == file).then_some((symbol.start_line, symbol.end_line)),
+        }
+    }
+}
+
 /// Each action depends on the hovered occurrence. For example, a module
 /// keyword can have a definition without a reference list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -7,11 +37,17 @@ pub(in crate::ui) struct ToolbarOffer {
     pub calls: bool,
     pub references: bool,
     pub definition: bool,
+    pub explain: Option<ExplainTarget>,
 }
 
 impl ToolbarOffer {
-    pub(super) fn is_empty(self) -> bool {
-        !self.calls && !self.references && !self.definition
+    // Explain can join an existing navigation or type hover, but cannot open one.
+    pub(super) fn has_navigation(self) -> bool {
+        self.calls || self.references || self.definition
+    }
+
+    fn has_actions(self) -> bool {
+        self.has_navigation() || self.explain.is_some()
     }
 }
 
@@ -29,6 +65,7 @@ pub(in crate::ui) struct HoverToolbarProps {
 pub(in crate::ui) enum HoverToolbarEvent {
     Retry,
     TypeDefinition(usize),
+    Explain(ExplainTarget),
     CallPath,
     References,
     Definition,
@@ -91,7 +128,7 @@ pub(in crate::ui) fn show(
         signature.and_then(Header::action),
         Some(HoverToolbarEvent::TypeDefinition(_))
     );
-    let duration = if linked && props.previous.is_some() && !props.offer.is_empty() {
+    let duration = if linked && props.previous.is_some() && props.offer.has_actions() {
         ui.style().animation_time
     } else {
         0.
@@ -167,7 +204,7 @@ fn contents(
     let mut event = None;
     let frame = egui::Frame::popup(ui.style());
     frame.show(ui, |ui| {
-        let actions = type_action.is_some() || !props.offer.is_empty();
+        let actions = type_action.is_some() || props.offer.has_actions();
         let mut divider = None;
         if progress > 0. && progress < 1. {
             let mut clip = ui.clip_rect();
@@ -362,6 +399,11 @@ fn action_row(
             "arrow-square-out",
             "Definition",
         ),
+        (
+            offer.explain.map(HoverToolbarEvent::Explain),
+            "sparkle",
+            "Explain with AI",
+        ),
         if ty == Some(HoverToolbarEvent::Retry) {
             (ty, "arrow-clockwise", "Retry")
         } else {
@@ -380,14 +422,14 @@ fn action_row(
             + 2. * spacing.button_padding.x
             + spacing.item_spacing.x
     };
-    let base_width = actions[..3]
+    let base_width = actions[..actions.len() - 1]
         .iter()
         .filter(|(event, _, _)| event.is_some())
         .map(|(_, _, label)| button_width(label))
         .sum::<f32>();
     // Keep existing labels when only the late action needs an icon.
     let compact = base_width > width;
-    let compact_type = base_width + button_width(actions[3].2) > width;
+    let compact_type = base_width + button_width(actions[actions.len() - 1].2) > width;
     ui.horizontal(|ui| {
         let mut clicked = None;
         for (event, icon, label) in actions {
@@ -425,12 +467,15 @@ fn action_row(
             } else {
                 ui.add(button)
             }
+            .accessible_name(label)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
             if response.clicked() {
                 clicked = Some(action);
             }
             if matches!(action, TypeDefinition(_)) {
                 response.on_hover_text("Type definition · Ctrl/Cmd + Shift + click");
+            } else if let HoverToolbarEvent::Explain(target) = action {
+                response.on_hover_text(format!("Explain this {} with AI. Send the name, nearby lines and available same-file definition to the selected model.", target.kind));
             } else if compact {
                 response.on_hover_text(label);
             }
@@ -739,6 +784,7 @@ mod tests {
                 calls: true,
                 references: true,
                 definition: true,
+                explain: Some(super::ExplainTarget::SYMBOL),
             },
         };
         let info = crate::analysis::hover::Info {
@@ -809,6 +855,7 @@ mod tests {
                 references: true,
                 definition: true,
                 calls: true,
+                explain: Some(super::ExplainTarget::SYMBOL),
             },
         };
         for (top, expected) in [
@@ -866,6 +913,7 @@ mod tests {
             for (label, icon) in [
                 ("References", "list-magnifying-glass"),
                 ("Definition", "arrow-square-out"),
+                ("Explain with AI", "sparkle"),
                 ("Call path to here", "path"),
                 ("Type definition", "brackets-angle"),
             ] {
@@ -883,6 +931,7 @@ mod tests {
     #[test]
     fn narrow_hover_keeps_actions_on_one_row() {
         let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         crate::ui::kit::install_fonts(&ctx);
         let mut props = HoverToolbarProps {
             token: egui::Rect::from_min_size(egui::pos2(130., 150.), egui::vec2(30., 18.)),
@@ -891,9 +940,10 @@ mod tests {
                 references: true,
                 definition: true,
                 calls: true,
+                explain: Some(super::ExplainTarget::SYMBOL),
             },
         };
-        for _ in 0..4 {
+        for frame in 0..4 {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -901,10 +951,23 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            ctx.run_ui(input, |ui| {
+            let output = ctx.run_ui(input, |ui| {
                 props.previous = Some(super::show(ui, &props, None).rect);
-            })
-            .drop_without_applying_deltas();
+            });
+            if frame == 3 {
+                let nodes = &output
+                    .platform_output
+                    .accesskit_update
+                    .as_ref()
+                    .unwrap()
+                    .nodes;
+                assert!(
+                    nodes
+                        .iter()
+                        .any(|(_, node)| node.label() == Some("Explain with AI"))
+                );
+            }
+            output.drop_without_applying_deltas();
         }
         let bar = props.previous.unwrap();
         assert!(
@@ -1001,6 +1064,7 @@ mod tests {
                 calls: true,
                 references: true,
                 definition: true,
+                explain: Some(super::ExplainTarget::SYMBOL),
             },
         };
         let _ = frame(&ctx, 0.0, Vec::new(), &props);
@@ -1023,16 +1087,24 @@ mod tests {
     }
 
     #[test]
-    fn references_and_definition_can_each_be_the_only_button() {
+    fn explain_follows_references_and_navigation_actions_work_alone() {
         use super::ToolbarOffer;
-        assert_single_action(
+        assert_last_action(
+            ToolbarOffer {
+                references: true,
+                explain: Some(super::ExplainTarget::SYMBOL),
+                ..Default::default()
+            },
+            HoverToolbarEvent::Explain(super::ExplainTarget::SYMBOL),
+        );
+        assert_last_action(
             ToolbarOffer {
                 references: true,
                 ..Default::default()
             },
             HoverToolbarEvent::References,
         );
-        assert_single_action(
+        assert_last_action(
             ToolbarOffer {
                 definition: true,
                 ..Default::default()
@@ -1041,7 +1113,7 @@ mod tests {
         );
     }
 
-    fn assert_single_action(offer: super::ToolbarOffer, expected: HoverToolbarEvent) {
+    fn assert_last_action(offer: super::ToolbarOffer, expected: HoverToolbarEvent) {
         let ctx = egui::Context::default();
         let token = egui::Rect::from_min_size(egui::pos2(200.0, 300.0), egui::vec2(60.0, 18.0));
         let mut props = HoverToolbarProps {
@@ -1052,7 +1124,7 @@ mod tests {
         let _ = frame(&ctx, 0.0, Vec::new(), &props);
         let first = frame(&ctx, 0.05, Vec::new(), &props);
         props.previous = Some(first.rect);
-        let at = egui::pos2(first.rect.left() + 24.0, first.rect.center().y);
+        let at = egui::pos2(first.rect.right() - 24.0, first.rect.center().y);
         let press = |pressed| egui::Event::PointerButton {
             pos: at,
             button: egui::PointerButton::Primary,

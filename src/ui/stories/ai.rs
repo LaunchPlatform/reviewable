@@ -52,6 +52,18 @@ pub(super) fn stories() -> Vec<Story> {
             make: || Box::new(Continuation::default()),
         },
         Story {
+            folder: "Components/Review",
+            tags: &["ai", "chat"],
+            group: "Quote pills",
+            name: "Multiple sources",
+            make: || {
+                Box::new(QuoteExample {
+                    quotes: crate::ui::context::quotes::samples(),
+                    draft: String::new(),
+                })
+            },
+        },
+        Story {
             folder: "Components/Preferences",
             tags: &["ai", "diagnostics", "clipboard", "export"],
             group: "Settings",
@@ -86,4 +98,31 @@ pub(super) fn stories() -> Vec<Story> {
             make: || Box::new(Subscriptions::default()),
         },
     ]
+}
+
+struct QuoteExample {
+    quotes: Vec<crate::ui::context::quotes::Quote>,
+    draft: String,
+}
+
+impl StoryState for QuoteExample {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        use crate::ui::{context::quotes, review::thread};
+        ui.set_max_width(440.);
+        if ui.button("Restore quotes").clicked() {
+            self.quotes = quotes::samples();
+        }
+        ui.add_space(12.);
+        thread::composer_with_header(
+            ui,
+            &mut self.draft,
+            thread::InputMode::Agent("Ask about these quotes…"),
+            |ui| {
+                quotes::pills(ui, &mut self.quotes);
+            },
+            |ui, _| {
+                ui.weak("Offline preview");
+            },
+        );
+    }
 }

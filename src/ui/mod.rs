@@ -1289,6 +1289,7 @@ struct Hover {
 }
 
 struct IdentHit {
+    explain: Option<hover_toolbar::ExplainTarget>,
     name: String,
     file: String,
     line: Option<u32>,
@@ -1548,7 +1549,7 @@ struct CodeState {
     frame: CodeFrameFlags,
     /// Set by the right-click Copy item. Handled after the menu closes.
     copy_menu: bool,
-    quote_menu: Option<CodeSelection>,
+    quote_menu: Option<(CodeSelection, context::quotes::Action)>,
     menu_ident: Option<MenuIdent>,
     menu_pick: Option<MenuPick>,
     review_heights: std::collections::HashMap<u64, f32>,

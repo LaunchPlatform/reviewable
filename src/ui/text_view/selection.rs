@@ -110,7 +110,7 @@ impl crate::ui::CodeState {
         center: &Center,
         mode: DiffMode,
     ) {
-        let Some(selection) = self.quote_menu.take() else {
+        let Some((selection, action)) = self.quote_menu.take() else {
             return;
         };
         let (start, end) = ordered_locs(selection.anchor, selection.head);
@@ -125,7 +125,22 @@ impl crate::ui::CodeState {
                 ..end
             },
         );
-        crate::ui::context::quote(ctx, &text);
+        let base =
+            matches!(center, Center::Diff { .. }) && mode == DiffMode::Split && selection.side == 0;
+        let line = |row: usize| match center {
+            Center::File { .. } => u32::try_from(row + 1).ok(),
+            Center::Diff { parsed, .. } if mode == DiffMode::Split => {
+                let row = parsed.rows.get(row)?;
+                if base { row.left_no } else { row.right_no }
+            }
+            Center::Diff { cache, .. } => cache.unified.rows.get(row)?.new_no,
+            Center::None => None,
+        };
+        let mut numbers = (start.row..=end.row).filter_map(line);
+        let range = numbers
+            .next()
+            .map(|first| (base, first, numbers.next_back().unwrap_or(first)));
+        crate::ui::context::quotes::code(ctx, text, action, range);
     }
 }
 

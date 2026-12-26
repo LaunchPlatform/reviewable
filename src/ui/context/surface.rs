@@ -136,12 +136,14 @@ fn input(
     focus: Option<Focus>,
 ) -> (bool, bool, bool) {
     let old = value.model;
+    let mut removed = false;
     let controls = |ui: &mut Ui, ready| actions(ui, &mut value.model, ready);
     let (edit, clicked) = match destination {
-        Destination::Chat => thread::composer(
+        Destination::Chat => thread::composer_with_header(
             ui,
             &mut value.draft,
             thread::InputMode::Agent("Ask a follow-up…"),
+            |ui| removed = super::quotes::pills(ui, &mut value.quotes),
             controls,
         ),
         Destination::Annotation => {
@@ -167,9 +169,14 @@ fn input(
         && !value.draft.trim().is_empty()
         && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
     let submit = clicked || shortcut;
-    (submit, escape, edit.changed() || old != value.model)
+    (
+        submit,
+        escape,
+        removed || edit.changed() || old != value.model,
+    )
 }
 enum TurnAction {
+    Quote(super::quotes::Quote),
     Source(u64, Option<crate::shell::Excerpt>),
     Pin(u64, usize),
     Replace(u64),
@@ -307,6 +314,7 @@ pub(in crate::ui) fn header(
 impl State {
     fn apply_turn(&mut self, ctx: &Context, action: TurnAction) {
         match action {
+            TurnAction::Quote(quote) => self.visit_quote(quote),
             TurnAction::Source(key, excerpt) => {
                 let Some(note) = self.book.notes.iter().find(|n| n.key == key) else {
                     return;
@@ -436,7 +444,9 @@ impl State {
                                         }
                                     });
                             } else {
-                                widgets::bubble(ui, &m.question, None);
+                                if let Some(quote) = super::quotes::sent(ui, m) {
+                                    action = Some(TurnAction::Quote(quote));
+                                }
                                 ui.strong(m.chat_label());
                                 response(ui, m, &mut action, Some(layout));
                             }
@@ -591,11 +601,12 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
                 ui.ctx(),
                 Some(key),
                 Input {
+                    quotes: vec![],
                     draft: std::mem::take(&mut draft.body),
                     model: selected,
                 },
                 draft.excerpt.take(),
-                None,
+                super::Intent::Question,
             );
             true
         } else {
@@ -678,6 +689,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                     s.dirty |= changed;
                     if send {
                         submit = Some(Input {
+                            quotes: vec![],
                             draft: std::mem::take(&mut n.input.draft),
                             model: n.input.model,
                         });

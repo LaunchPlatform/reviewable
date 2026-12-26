@@ -243,51 +243,54 @@ pub(in crate::ui) fn pending_reply(ui: &mut Ui) {
     });
 }
 
+pub(super) fn question_frame(ui: &Ui) -> Frame {
+    Frame::new()
+        .inner_margin(12)
+        .corner_radius(10)
+        .fill(ui.visuals().widgets.inactive.bg_fill)
+}
+
 pub(in crate::ui) fn bubble(ui: &mut Ui, question: &str, source: Option<&str>) -> bool {
     let mut visit = false;
     ui.with_layout(Layout::top_down(Align::Max), |ui| {
-        Frame::new()
-            .inner_margin(12)
-            .corner_radius(10)
-            .fill(ui.visuals().widgets.inactive.bg_fill)
-            .show(ui, |ui| {
-                let Some(source) = source else {
-                    ui.add(egui::Label::new(question).halign(Align::LEFT).wrap());
-                    return;
-                };
-                // Size the bubble for both rows before placing its left edge. The
-                // source occupies the same space throughout the hover animation.
-                let available = ui.available_width();
-                let layout = |text: egui::WidgetText| {
-                    text.into_galley(
-                        ui,
-                        Some(egui::TextWrapMode::Wrap),
-                        available,
-                        egui::TextStyle::Body,
-                    )
-                };
-                let body = layout(question.into());
-                let marker = layout(AnnotationKind::Ai.marker(ui, "Asked in code").into());
-                let link = layout(
-                    RichText::new(source)
-                        .underline()
-                        .color(AnnotationKind::Ai.color(ui))
-                        .into(),
-                );
-                let header = marker.size().x + ui.spacing().item_spacing.x + link.size().x;
-                let width = body.size().x.max(header).min(available);
-                let actions = HoverActions::for_card(ui);
-                ui.allocate_ui_with_layout(vec2(width, 0.), Layout::top_down(Align::Min), |ui| {
-                    ui.spacing_mut().item_spacing.y = 5.;
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(marker);
-                        visit = actions
-                            .show(ui, |ui| HoverActions::link(ui, link))
-                            .clicked();
-                    });
-                    ui.label(body);
+        question_frame(ui).show(ui, |ui| {
+            let Some(source) = source else {
+                ui.add(egui::Label::new(question).halign(Align::LEFT).wrap());
+                return;
+            };
+            // Size the bubble for both rows before placing its left edge. The
+            // source occupies the same space throughout the hover animation.
+            let available = ui.available_width();
+            let layout = |text: egui::WidgetText| {
+                text.into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Wrap),
+                    available,
+                    egui::TextStyle::Body,
+                )
+            };
+            let body = layout(question.into());
+            let marker = layout(AnnotationKind::Ai.marker(ui, "Asked in code").into());
+            let link = layout(
+                RichText::new(source)
+                    .underline()
+                    .color(AnnotationKind::Ai.color(ui))
+                    .into(),
+            );
+            let header = marker.size().x + ui.spacing().item_spacing.x + link.size().x;
+            let width = body.size().x.max(header).min(available);
+            let actions = HoverActions::for_card(ui);
+            ui.allocate_ui_with_layout(vec2(width, 0.), Layout::top_down(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 5.;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(marker);
+                    visit = actions
+                        .show(ui, |ui| HoverActions::link(ui, link))
+                        .clicked();
                 });
+                ui.label(body);
             });
+        });
     });
     visit
 }

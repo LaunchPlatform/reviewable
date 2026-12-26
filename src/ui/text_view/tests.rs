@@ -4275,7 +4275,9 @@ fn deletion_frame_copies_only_dragged_source_across_rows() {
         .shapes
         .iter()
         .find_map(|shape| match &shape.shape {
-            egui::Shape::Text(t) if t.galley.text() == "Copy" => {
+            egui::Shape::Text(t)
+                if t.galley.text() == crate::ui::kit::menu_text("copy", "Copy") =>
+            {
                 Some(t.pos + t.galley.size() * 0.5)
             }
             _ => None,

@@ -51,11 +51,27 @@ const COPY_STORY: Story = Story {
 struct CopyStory(String);
 
 impl StoryState for CopyStory {
+    fn logic(&mut self, ctx: &egui::Context) {
+        super::context::poll(
+            ctx,
+            &crate::shell::TabStrip::new(crate::shell::ViewSnapshot::blank()),
+        );
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.label("Select a few words and right-click to copy them.");
         ui.label("Select different words in the same line and copy again, then try both lines.");
         ui.add_space(12.);
         ui.text_edit_multiline(&mut self.0);
+        if super::context::quotes::chat_selected(ui.ctx()) {
+            ui.separator();
+            super::context::header(
+                ui,
+                super::context::panel::PanelExpansion::Normal,
+                None,
+                &mut Vec::new(),
+            );
+        }
     }
 }
 
@@ -248,6 +264,7 @@ fn group_icon(group: &str) -> &'static str {
         "Comment composer" => "pencil-simple",
         "Review thread" => "chats",
         "Chat bubble" => "chat-teardrop",
+        "Quote pills" => "quotes",
         "File icons" => "files",
         "Sidebar" => "sidebar",
         "Project menu" => "list",
@@ -669,6 +686,11 @@ impl eframe::App for Browser {
             self.toggle_tag(tag);
         }
         super::copy_menu::show(ui.ctx());
+        if story.name == COPY_STORY.name {
+            super::context::quotes::finish(ui.ctx());
+        } else {
+            super::context::quotes::discard(ui.ctx());
+        }
     }
 }
 

@@ -60,6 +60,12 @@ pub fn phosphor_icon(name: &str) -> Option<(char, egui::FontId)> {
     ))
 }
 
+#[cfg(test)]
+pub(super) fn menu_text(icon: &str, title: &str) -> String {
+    let (glyph, _) = phosphor_icon(icon).expect("known menu icon");
+    format!("{glyph}{title}")
+}
+
 pub(super) fn menu_button(ui: &mut egui::Ui, icon: &str, title: &str) -> egui::Response {
     ui.add(button(action_label(
         ui,

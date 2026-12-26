@@ -529,6 +529,8 @@ fn deleted_hit(file: &str, line: &DeletedLine, token: egui::Rect) -> Option<Iden
     let byte = line.text.find(&name);
     let start = byte.map_or(0, |byte| line.text[..byte].chars().count());
     Some(IdentHit {
+        // This click selects a row, not a hovered occurrence.
+        explain: None,
         name: name.clone(),
         file: file.to_owned(),
         line: line.old_no,
@@ -558,20 +560,25 @@ fn deleted_menu(
 ) -> Option<(u32, u32)> {
     let selected = selection.filter(|s| s.anchor != s.head);
     if let Some(sel) = selected
-        && ui.add(kit::button("Copy")).clicked()
+        && kit::menu_button(ui, "copy", "Copy").clicked()
     {
         copy_deleted(ui.ctx(), mark, sel);
-        ui.close();
-    }
-    if let Some(sel) = selected
-        && ui.add(kit::button("Quote in chat")).clicked()
-    {
-        crate::ui::context::quote(ui.ctx(), &deleted_text(mark, sel));
         ui.close();
     }
     let (first, last) = selected.map_or((row, row), |s| {
         (s.anchor.row.min(s.head.row), s.anchor.row.max(s.head.row))
     });
+    if let Some(sel) = selected
+        && let Some(action) = crate::ui::context::quotes::actions(ui)
+    {
+        let lines = mark
+            .lines
+            .get(first)
+            .and_then(|l| l.old_no)
+            .zip(mark.lines.get(last).and_then(|l| l.old_no))
+            .map(|(start, end)| (true, start, end));
+        crate::ui::context::quotes::code(ui.ctx(), deleted_text(mark, sel), action, lines);
+    }
     if let Some(start) = mark.lines.get(first).and_then(|l| l.old_no)
         && let Some(end) = mark.lines.get(last).and_then(|l| l.old_no)
         && ui

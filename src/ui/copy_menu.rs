@@ -12,6 +12,7 @@ struct Selection {
     secondary_press: Option<(egui::Event, f64)>,
     restore: Option<Highlight>,
     text: Option<Arc<str>>,
+    origin: super::context::quotes::Origin,
 }
 
 enum Highlight {
@@ -324,6 +325,10 @@ pub(super) fn show(ctx: &Context) {
         }
         state.nested = ctx.pointer_interact_pos();
     }
+    if !open {
+        state.origin = super::context::quotes::Origin::at(ctx, &response);
+    }
+    let origin = state.origin;
     let nested = state.nested;
     drop(state);
     let mut popup = Popup::context_menu(&response).id(menu_id());
@@ -332,11 +337,12 @@ pub(super) fn show(ctx: &Context) {
         popup = popup.at_position(pos).open_bool(&mut visible);
     }
     let copied = popup.show(|ui| {
-        let clicked = ui.add(crate::ui::kit::button("Copy")).clicked();
+        let clicked = crate::ui::kit::menu_button(ui, "copy", "Copy").clicked();
         if clicked {
             ui.ctx().copy_text(text.to_string());
             ui.close();
         }
+        super::context::quotes::menu(ui, &text, origin);
         clicked
     });
     if nested.is_some() {
@@ -358,7 +364,11 @@ mod tests {
 
     fn text_rect(out: &FullOutput, text: &str) -> Option<Rect> {
         out.shapes.iter().find_map(|s| match &s.shape {
-            Shape::Text(t) if t.galley.text() == text => {
+            Shape::Text(t)
+                if t.galley.text() == text
+                    || (text == "Copy"
+                        && t.galley.text() == crate::ui::kit::menu_text("copy", text)) =>
+            {
                 Some(t.galley.rect.translate(t.pos.to_vec2()))
             }
             _ => None,
@@ -423,6 +433,17 @@ mod tests {
     }
 
     fn copy(frame: &mut impl FnMut(Vec<Event>) -> FullOutput, opened: &FullOutput, expected: &str) {
+        for (icon, label) in [
+            ("copy", "Copy"),
+            ("sparkle", "Explain"),
+            ("chat-text", "Add to chat"),
+        ] {
+            let expected = crate::ui::kit::menu_text(icon, label);
+            assert!(
+                text_rect(opened, &expected).is_some(),
+                "missing icon for {label}"
+            );
+        }
         let item = text_rect(opened, "Copy")
             .expect("missing Copy menu")
             .center();

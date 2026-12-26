@@ -7,6 +7,7 @@ pub(super) mod live;
 pub(super) mod models;
 pub(super) mod motion;
 pub(super) mod panel;
+pub(super) mod quotes;
 pub(super) mod subscriptions;
 mod surface;
 pub(super) mod widgets;
@@ -23,6 +24,8 @@ pub(super) const MODELS: [&str; 3] = ["Claude Sonnet 4", "GPT-5", "Gemini 2.5 Pr
 pub(super) const FIRST: u64 = 1 << 62;
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct Input {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    quotes: Vec<quotes::Quote>,
     draft: String,
     model: usize,
 }
@@ -156,12 +159,28 @@ pub(in crate::ui) struct ToolCall {
     pub status: std::sync::OnceLock<&'static str>,
 }
 
+/// Save coordinates only. Retries must obtain source from the matching document.
+#[derive(Serialize, Deserialize, Clone, Copy)]
+struct HoverContext {
+    definition: Option<(u32, u32)>,
+}
+
+enum Intent {
+    Question,
+    Revise(usize),
+    Explain(HoverContext),
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 struct Message {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    quotes: Vec<quotes::Quote>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     next: Option<live::Cursor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resume: Option<live::Cursor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hover: Option<HoverContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revision: Option<annotations::Revision>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -274,6 +293,7 @@ impl Book {
         self.sessions.submit(Message {
             next: None,
             resume: None,
+            hover: None,
             revision: None,
             proposals: vec![],
             annotation_notice: None,
@@ -281,6 +301,7 @@ impl Book {
             id,
             thread,
             question: input.draft,
+            quotes: input.quotes,
             repo: None,
             error: String::new(),
             retry_notice: None,
@@ -355,6 +376,9 @@ impl SourceFlash {
 
 #[derive(Default)]
 struct State {
+    page: Option<Document>,
+    preview_y: Option<f32>,
+    restore_preview: Option<(Document, Option<f32>)>,
     transcript: widgets::Transcript,
     book: Book,
     settings: models::Settings,
@@ -387,7 +411,13 @@ impl State {
                 && input.model >= MODELS.len())
             .then_some(n.versions.len())
         });
-        self.send_with_excerpt(ctx, thread, input, excerpt, version);
+        self.send_with_excerpt(
+            ctx,
+            thread,
+            input,
+            excerpt,
+            version.map_or(Intent::Question, Intent::Revise),
+        );
     }
 
     fn send_with_excerpt(
@@ -396,9 +426,9 @@ impl State {
         thread: Option<u64>,
         input: Input,
         excerpt: Option<crate::shell::Excerpt>,
-        version: Option<usize>,
+        intent: Intent,
     ) {
-        self.send_at(ctx, thread, input, excerpt, version, None);
+        self.send_at(ctx, thread, input, excerpt, intent, None);
     }
     fn send_at(
         &mut self,
@@ -406,7 +436,7 @@ impl State {
         thread: Option<u64>,
         input: Input,
         excerpt: Option<crate::shell::Excerpt>,
-        version: Option<usize>,
+        intent: Intent,
         resume: Option<live::Cursor>,
     ) {
         let model = input.model;
@@ -415,7 +445,13 @@ impl State {
         if let Some(message) = self.book.message(id) {
             message.resume = resume;
             message.excerpt = excerpt;
-            message.revision = version.map(annotations::Revision::new);
+            match intent {
+                Intent::Question => {}
+                Intent::Revise(version) => {
+                    message.revision = Some(annotations::Revision::new(version));
+                }
+                Intent::Explain(hover) => message.hover = Some(hover),
+            }
         }
         self.open = true;
         self.dirty = true;
@@ -433,6 +469,11 @@ impl State {
             ))
         });
         let job = Worker::start("simulated-answer", ctx.clone(), move |cancel| {
+            if matches!(intent, Intent::Explain(_)) {
+                let text = "**Offline demo** · No code was sent. Select a configured model in the chat picker, then choose **Explain with AI** again. Add a model under **Project → AI models**.".to_owned();
+                let body = render(&text, cancel);
+                return Some((text, body));
+            }
             let request = if let Some((source, range, cols)) = selection {
                 format!("{q}\n\n{}", source.excerpt(&range, cols, cancel).ok()?)
             } else {
@@ -532,33 +573,6 @@ fn quoted(text: &str) -> String {
     format!("> {}", text.replace('\n', "\n> "))
 }
 
-pub(super) fn quote(ctx: &Context, text: &str) {
-    if text.is_empty() {
-        return;
-    }
-    with(ctx, |s| {
-        let sessions = &mut s.book.sessions;
-        let i = if let Some(i) = sessions.active {
-            sessions.select(Tab::Chat(i));
-            i
-        } else {
-            let i = sessions.create();
-            sessions.chats[i].input.model = s.book.models.default;
-            i
-        };
-        let draft = &mut sessions.chats[i].input.draft;
-        if !draft.is_empty() && !draft.ends_with('\n') {
-            draft.push('\n');
-        }
-        draft.push_str(&quoted(text));
-        draft.push_str("\n\n");
-        s.focus_chat = Some(i);
-        s.open = true;
-        s.dirty = true;
-    });
-    ctx.request_repaint();
-}
-
 pub(super) fn take_settings(ctx: &Context) -> Option<super::command_panel::TabPlacement> {
     ctx.data_mut(|d| d.remove_temp(egui::Id::unique("manage-ai")).flatten())
 }
@@ -567,20 +581,30 @@ pub(super) fn is_note(key: u64) -> bool {
 }
 impl super::ReviewApp {
     pub(super) fn prepare_context(&self, ctx: &Context) {
+        let page = self
+            .internal_page()
+            .and_then(|page| {
+                if let crate::shell::InternalPage::PullRequest(n) = page {
+                    self.pulls.snapshot().filter(|view| {
+                        view.kind.workspace() == Some(crate::shell::InternalPage::PullRequest(n))
+                    })
+                } else {
+                    Some(self.tabs.active().view.clone())
+                }
+            })
+            .map(|view| Document {
+                repo: view
+                    .pull
+                    .as_ref()
+                    .map(|p| p.repository.clone())
+                    .unwrap_or_default(),
+                view,
+                blob: None,
+                before_path: self.pulls.original_path().map(str::to_owned),
+            });
         let document = if self.internal_page().is_some() {
-            self.pulls
-                .snapshot()
-                .filter(|v| matches!(v.kind, ViewKind::PullDiff(_)))
-                .map(|view| Document {
-                    repo: view
-                        .pull
-                        .as_ref()
-                        .map(|p| p.repository.clone())
-                        .unwrap_or_default(),
-                    view,
-                    blob: None,
-                    before_path: self.pulls.original_path().map(str::to_owned),
-                })
+            page.clone()
+                .filter(|d| matches!(d.view.kind, ViewKind::PullDiff(_)))
         } else {
             self.session.as_ref().map(|session| {
                 let blob = match &session.center {
@@ -629,6 +653,8 @@ impl super::ReviewApp {
                 };
                 live::Source::capture(center, &doc.view.path)
             });
+            s.page = page.filter(|p| !matches!(p.view.kind, ViewKind::PullDiff(_)));
+            s.preview_y = None;
             s.document = document;
         });
     }
@@ -641,7 +667,11 @@ impl super::ReviewApp {
         }
         if let Some(location) = jump {
             self.context_ui.expanded = false;
-            let mut dest = location.destination();
+            let mut dest = if location.lines.is_none() {
+                location.document.view.clone()
+            } else {
+                location.destination()
+            };
             if let Some(view) = with(ctx, |s| {
                 s.document
                     .as_ref()
@@ -658,6 +688,8 @@ impl super::ReviewApp {
             }
             let same_repo = if let Some(pull) = &dest.pull {
                 pull.repository == self.pulls.repository()
+            } else if matches!(dest.kind, ViewKind::Internal(_)) {
+                true
             } else {
                 self.session
                     .as_ref()
@@ -669,6 +701,7 @@ impl super::ReviewApp {
                 with(ctx, |s| {
                     s.reveal_code = None;
                     s.source_flash = None;
+                    s.restore_preview = None;
                 });
                 self.error = Some("Open the original repository to visit this annotation.".into());
             }
@@ -691,6 +724,45 @@ pub(super) fn source_path(ctx: &Context, path: Option<&str>, center: &super::Cen
             }
         });
     }
+}
+
+pub(super) fn explain(
+    ctx: &Context,
+    hover: &super::Hover,
+    target: super::hover_toolbar::ExplainTarget,
+) {
+    let Some(line) = hover.line else { return };
+    with(ctx, |s| {
+        let Some(document) = s.document.clone().filter(|d| d.view.path == hover.file) else {
+            return;
+        };
+        let lines = Some(Range {
+            base: hover.context_pane == Some(panel::ContextPane::Before),
+            start: line,
+            end: line,
+        });
+        let key = s.book.note(Location { document, lines });
+        s.entry = Some((key, motion::Entry::Submitted));
+        if let Some(note) = s.book.notes.last_mut() {
+            note.editing = false;
+        }
+        s.send_with_excerpt(
+            ctx,
+            Some(key),
+            Input {
+                quotes: vec![],
+                model: s.book.model(),
+                draft: format!("Explain the {} `{}` here.", target.kind, hover.name),
+            },
+            Some(crate::shell::Excerpt {
+                start: hover.start,
+                end: hover.end,
+            }),
+            Intent::Explain(HoverContext {
+                definition: target.definition,
+            }),
+        );
+    });
 }
 
 pub(super) fn deleted(ctx: &Context, start: u32, end: u32) {

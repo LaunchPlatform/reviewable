@@ -360,12 +360,23 @@ pub(in crate::ui) fn composer<R>(
     mode: InputMode<'_>,
     actions: impl FnOnce(&mut Ui, Readiness) -> R,
 ) -> (egui::Response, R) {
+    composer_with_header(ui, draft, mode, |_| {}, actions)
+}
+
+pub(in crate::ui) fn composer_with_header<R>(
+    ui: &mut Ui,
+    draft: &mut String,
+    mode: InputMode<'_>,
+    header: impl FnOnce(&mut Ui),
+    actions: impl FnOnce(&mut Ui, Readiness) -> R,
+) -> (egui::Response, R) {
     Frame::new()
         .fill(ui.visuals().text_edit_bg_color())
         .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
         .corner_radius(6)
         .inner_margin(8)
         .show(ui, |ui| {
+            header(ui);
             let input = egui::TextEdit::multiline(draft)
                 .frame(Frame::NONE)
                 .desired_width(f32::INFINITY)

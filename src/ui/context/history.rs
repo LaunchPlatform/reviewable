@@ -215,6 +215,7 @@ mod tests {
         let id = book.submit(
             None,
             Input {
+                quotes: vec![],
                 draft: "why?".into(),
                 model: 1,
             },
@@ -242,6 +243,7 @@ mod tests {
             s.book.submit(
                 None,
                 Input {
+                    quotes: vec![],
                     draft: "pending".into(),
                     model: 1,
                 },
@@ -282,6 +284,7 @@ mod migration {
         book.submit(
             None,
             Input {
+                quotes: vec![],
                 draft: "saved question".into(),
                 model: 4,
             },

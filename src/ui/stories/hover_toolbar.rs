@@ -42,6 +42,13 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             folder: "Components/Code",
+            tags: &["inspection", "hover"],
+            group: GROUP,
+            name: "References and Explain",
+            make: || Box::new(Fixture::references_and_explain()),
+        },
+        Story {
+            folder: "Components/Code",
             tags: &["inspection", "hover", "empty"],
             group: "Type hover",
             name: "Type unavailable",
@@ -124,6 +131,7 @@ struct Fixture {
     clicks: usize,
     reference_clicks: usize,
     definition_clicks: usize,
+    explanations: usize,
 }
 
 impl Fixture {
@@ -134,12 +142,17 @@ impl Fixture {
                 calls: true,
                 references: true,
                 definition: true,
+                explain: Some(crate::ui::hover_toolbar::ExplainTarget {
+                    kind: "function",
+                    definition: None,
+                }),
             },
             previous: None,
             replay: None,
             clicks: 0,
             reference_clicks: 0,
             definition_clicks: 0,
+            explanations: 0,
         }
     }
 
@@ -181,6 +194,17 @@ impl Fixture {
         }
     }
 
+    fn references_and_explain() -> Self {
+        Self {
+            offer: ToolbarOffer {
+                references: true,
+                explain: Some(crate::ui::hover_toolbar::ExplainTarget::SYMBOL),
+                ..Default::default()
+            },
+            ..Self::new(Placement::Inline)
+        }
+    }
+
     fn references() -> Self {
         Self {
             offer: ToolbarOffer {
@@ -195,8 +219,8 @@ impl Fixture {
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.label(format!(
-            "Call path clicks: {}. Reference clicks: {}. Definition clicks: {}.",
-            self.clicks, self.reference_clicks, self.definition_clicks
+            "Call path clicks: {}. Reference clicks: {}. Definition clicks: {}. Explanation requests: {}.",
+            self.clicks, self.reference_clicks, self.definition_clicks, self.explanations
         ));
         if matches!(self.placement, Placement::Zen) {
             ui.label("Press J or K to hide the toolbar. Move the pointer to bring it back.");
@@ -289,6 +313,9 @@ impl StoryState for Fixture {
         }
         if report.event == Some(HoverToolbarEvent::Definition) {
             self.definition_clicks += 1;
+        }
+        if matches!(report.event, Some(HoverToolbarEvent::Explain(_))) {
+            self.explanations += 1;
         }
         self.previous = Some(report.rect);
     }

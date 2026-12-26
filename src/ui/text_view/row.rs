@@ -50,6 +50,7 @@ use crate::ui::RowGeom;
 use crate::ui::SymbolPin;
 use crate::ui::TextLoc;
 use crate::ui::context::panel::ContextPane;
+use crate::ui::hover_toolbar::ExplainTarget;
 use crate::ui::kit;
 use std::sync::Arc;
 
@@ -522,6 +523,28 @@ fn span_activation(
     symbol_activation(modifiers, click, definition)
 }
 
+fn hover_target(
+    index: Option<&SymbolIndex>,
+    file: &str,
+    name: &str,
+    line: Option<u32>,
+    byte: u32,
+    role: NameRole,
+) -> (crate::shell::LocalDefinition, Option<ExplainTarget>) {
+    use crate::shell::LocalDefinition;
+    let Some(line) = line else {
+        return (LocalDefinition::Missing, None);
+    };
+    let symbol = index.and_then(|i| i.resolve_at_column(name, file, Some(line), Some(byte), role));
+    match symbol.filter(|r| r.unique) {
+        Some(r) => (
+            LocalDefinition::Present,
+            Some(ExplainTarget::resolved(r.best, file)),
+        ),
+        None => (LocalDefinition::Missing, Some(ExplainTarget::SYMBOL)),
+    }
+}
+
 fn inspect_span_ident(
     ui: &egui::Ui,
     response: &egui::Response,
@@ -578,19 +601,10 @@ fn inspect_span_ident(
     let role = span.nav_line.map_or(NameRole::Value, |line_no| {
         index.map_or(NameRole::Value, |index| index.role_at(file, line_no, byte))
     });
-    let linkable = span.nav_line.is_some_and(|line_no| {
-        index.is_some_and(|index| {
-            !in_string_or_comment(span.text, span.tokens, start, end)
-                && index
-                    .resolve_at_byte(&name, file, line_no, byte)
-                    .is_some_and(|resolved| resolved.unique)
-        })
-    });
-    let definition = if linkable {
-        crate::shell::LocalDefinition::Present
-    } else {
-        crate::shell::LocalDefinition::Missing
-    };
+    let code_line = span
+        .nav_line
+        .filter(|_| !in_string_or_comment(span.text, span.tokens, start, end));
+    let (definition, explain) = hover_target(index, file, &name, code_line, byte, role);
     let activation = span_activation(env.pointer, definition);
     let column = span.nav_line.map(|_| byte);
     if response.secondary_clicked() {
@@ -612,6 +626,7 @@ fn inspect_span_ident(
         JumpModifier::None
     };
     Some(IdentHit {
+        explain,
         name,
         file: ctx.file.to_owned(),
         line: span.nav_line,
@@ -633,13 +648,16 @@ fn inspect_span_ident(
 
 fn selection_menu(ui: &mut egui::Ui, code: &mut crate::ui::CodeState) {
     let can_copy = selection_nonempty(code.selection);
-    if ui.add_enabled(can_copy, kit::button("Copy")).clicked() {
+    if ui
+        .add_enabled_ui(can_copy, |ui| kit::menu_button(ui, "copy", "Copy"))
+        .inner
+        .clicked()
+    {
         code.copy_menu = true;
         ui.close();
     }
-    if can_copy && ui.add(kit::button("Quote in chat")).clicked() {
-        code.quote_menu = code.selection;
-        ui.close();
+    if can_copy && let Some(action) = crate::ui::context::quotes::actions(ui) {
+        code.quote_menu = code.selection.map(|selection| (selection, action));
     }
 }
 
@@ -661,7 +679,7 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
             // diff path and translate it once when applied.
             let (index, file) = env.source(ident.context_pane, &ident.file);
             if menu_offers_call_path(index, file, &ident)
-                && ui.add(kit::button("Call path to here")).clicked()
+                && kit::menu_button(ui, "path", "Call path to here").clicked()
             {
                 env.code.menu_pick = Some(MenuPick::CallPath {
                     name: ident.name.clone(),
@@ -674,7 +692,7 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
                 ui.close();
             }
             if menu_offers_references(index, file, &ident)
-                && ui.add(kit::button("References")).clicked()
+                && kit::menu_button(ui, "list-magnifying-glass", "References").clicked()
             {
                 env.code.menu_pick = Some(MenuPick::References {
                     name: ident.name.clone(),
@@ -686,7 +704,7 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
                 });
                 ui.close();
             }
-            if ui.add(kit::button("Open definition")).clicked() {
+            if kit::menu_button(ui, "arrow-square-out", "Open definition").clicked() {
                 env.code.menu_pick = Some(MenuPick::Open {
                     name: ident.name.clone(),
                     file: ident.file.clone(),
@@ -698,7 +716,7 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
                 });
                 ui.close();
             }
-            if ui.add(kit::button("Open in new tab")).clicked() {
+            if kit::menu_button(ui, "tabs", "Open in new tab").clicked() {
                 env.code.menu_pick = Some(MenuPick::Open {
                     name: ident.name.clone(),
                     file: ident.file.clone(),
@@ -734,7 +752,7 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
             if !showed_colors {
                 ui.separator();
             }
-            if ui.add(kit::button("Clear highlights")).clicked() {
+            if kit::menu_button(ui, "eraser", "Clear highlights").clicked() {
                 env.code.menu_pick = Some(MenuPick::ClearPins);
                 ui.close();
             }
