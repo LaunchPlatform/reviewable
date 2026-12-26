@@ -228,7 +228,20 @@ fn find_receiver(symbols: &[PackedSym], name: u32) -> Option<u32> {
 }
 
 fn walk(node: Node<'_>, ctx: &mut Ctx<'_>) {
-    if ctx.truncated || node.is_error() || node.is_missing() {
+    if ctx.truncated || node.is_missing() {
+        return;
+    }
+    if node.is_error() {
+        if ctx.lang.recover_definitions(node) {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                if !child.has_error()
+                    && matches!(child.kind(), "namespace_definition" | "function_definition")
+                {
+                    walk(child, ctx);
+                }
+            }
+        }
         return;
     }
     if ctx.symbols.len() >= MAX_SYMBOLS || ctx.sites.len() >= MAX_SITES {

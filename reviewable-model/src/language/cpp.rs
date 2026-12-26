@@ -27,6 +27,15 @@ impl Language for Cpp {
         &[tree_sitter_cpp::HIGHLIGHT_QUERY]
     }
 
+    fn recover_definitions(&self, error: Node<'_>) -> bool {
+        // Preprocessor branches can prevent the parser closing an entire
+        // outer namespace even when the inner definitions are intact.
+        error
+            .parent()
+            .is_some_and(|p| p.kind() == "translation_unit")
+            && error.child(0).is_some_and(|n| n.kind() == "namespace")
+    }
+
     fn is_ident(&self, kind: &str) -> bool {
         syntax::is_ident(kind) || kind == "namespace_identifier"
     }

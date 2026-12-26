@@ -277,6 +277,11 @@ pub trait Language: Send + Sync {
         syntax::is_ident(kind)
     }
 
+    /// Whether an error wrapper can contain independent functions or namespaces.
+    fn recover_definitions(&self, _error: Node<'_>) -> bool {
+        false
+    }
+
     /// Returns whether a Tree-sitter node kind opens a lexical block scope.
     fn is_block(&self, kind: &str) -> bool {
         syntax::is_block(kind)
