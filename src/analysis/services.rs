@@ -106,7 +106,7 @@ fn launch(root: &Path, kind: AnalyzerKind) -> Result<Conn, DriveError> {
 
 impl Conn {
     pub(crate) fn from_sourcekit(
-        child: std::process::Child,
+        server: Server,
         stdin: std::process::ChildStdin,
         rx: mpsc::Receiver<Value>,
         next: i64,
@@ -116,7 +116,7 @@ impl Conn {
             kind: AnalyzerKind::Swift,
             supports_type: false,
             _data: None,
-            server: Some(Server(child)),
+            server: Some(server),
             stdin: Box::new(stdin),
             rx,
             next,

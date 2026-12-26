@@ -238,10 +238,14 @@ fn service_signature(contents: &Value) -> Option<String> {
         return items.iter().find_map(service_signature);
     }
     let raw = contents.as_str().or_else(|| contents["value"].as_str())?;
-    let code = raw
-        .split_once("```")
-        .and_then(|(_, tail)| tail.split_once('\n'))
-        .map_or(raw, |(_, code)| code);
+    let code = if contents["kind"] == "plaintext" || contents.get("language").is_some() {
+        raw
+    } else {
+        raw.trim_start()
+            .strip_prefix("```")
+            .and_then(|tail| tail.split_once('\n'))
+            .map_or(raw, |(_, code)| code)
+    };
     code.lines()
         .map(str::trim)
         .find(|line| !line.is_empty() && !line.starts_with("```"))

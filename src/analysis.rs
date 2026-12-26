@@ -229,7 +229,7 @@ enum ResolveError {
     Failed(String),
 }
 
-enum DriveError {
+pub(crate) enum DriveError {
     Cancelled,
     Failed(String),
 }
@@ -641,7 +641,7 @@ pub(crate) struct Conn {
     stderr: Arc<Mutex<String>>,
 }
 
-struct Server(std::process::Child);
+pub(crate) struct Server(pub(crate) std::process::Child);
 
 impl Drop for Server {
     fn drop(&mut self) {
@@ -653,7 +653,7 @@ impl Drop for Server {
 impl Server {
     // The OS can block a pipe write indefinitely if the server stops reading.
     // Monitor only the indexing phase. The hover client owns the process later.
-    fn during_indexing<T>(
+    pub(crate) fn during_indexing<T>(
         &mut self,
         cancel: &AtomicBool,
         writing: Arc<Mutex<Option<Instant>>>,
@@ -684,7 +684,7 @@ impl Server {
                 Err(DriveError::Cancelled)
             } else if stalled {
                 Err(DriveError::Failed(
-                    "rust-analyzer stopped reading requests.".into(),
+                    "Language server stopped reading requests.".into(),
                 ))
             } else {
                 result

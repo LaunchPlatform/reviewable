@@ -4,6 +4,7 @@
 //! `sourcekit-lsp`, and it does not download a toolchain. Syntax navigation
 //! stays in place when the server is missing.
 
+use crate::analysis::{DriveError, Server};
 use crate::diagnostics::{Level, event, scope};
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -13,7 +14,6 @@ use std::io::BufReader;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Child;
 use std::process::ChildStderr;
 use std::process::Command;
 use std::process::Stdio;
@@ -502,11 +502,6 @@ fn progress(stage: AnalysisStage, completed: usize, total: Option<usize>) -> Ana
     }
 }
 
-enum DriveError {
-    Cancelled,
-    Failed(String),
-}
-
 fn drive<F>(
     mut command: Command,
     root: &Path,
@@ -550,8 +545,9 @@ where
     std::thread::spawn(move || read_messages(stdout, &tx));
     let log = Arc::clone(&stderr_log);
     std::thread::spawn(move || collect_stderr(stderr, &log));
+    let mut server = Server(child);
     let mut conn = Conn {
-        child,
+        writing: Arc::default(),
         stdin,
         rx,
         next: 1,
@@ -561,39 +557,42 @@ where
         active_progress: HashSet::new(),
         last_progress_at: None,
     };
-    let result = drive_conn(&mut conn, root, files, queries, cancel, report);
-    if result.is_ok() {
-        if let Some(slot) = connection {
-            *slot = Some(crate::analysis::Conn::from_sourcekit(
-                conn.child,
-                conn.stdin,
-                conn.rx,
-                conn.next,
-                conn.stderr,
-            ));
-            return result;
+    let result = server.during_indexing(cancel, Arc::clone(&conn.writing), || {
+        let links = drive_conn(&mut conn, root, files, queries, cancel, report)?;
+        if connection.is_none() {
+            let _ = conn.request("shutdown", &json!(null));
+            let _ = conn.notify("exit", &json!(null));
         }
-        let _ = conn.request("shutdown", &json!(null));
-        let _ = conn.notify("exit", &json!(null));
+        Ok(links)
+    });
+    if result.is_ok()
+        && let Some(slot) = connection
+    {
+        *slot = Some(crate::analysis::Conn::from_sourcekit(
+            server,
+            conn.stdin,
+            conn.rx,
+            conn.next,
+            conn.stderr,
+        ));
+        return result;
     }
     if matches!(&result, Err(DriveError::Failed(_))) {
         event(
             Level::Error,
             "sourcekit-lsp",
-            if matches!(conn.child.try_wait(), Ok(Some(_))) {
+            if matches!(server.0.try_wait(), Ok(Some(_))) {
                 "unexpected_exit"
             } else {
                 "failed"
             },
         );
     }
-    let _ = conn.child.kill();
-    let _ = conn.child.wait();
     result
 }
 
 struct Conn {
-    child: Child,
+    writing: Arc<Mutex<Option<Instant>>>,
     stdin: std::process::ChildStdin,
     rx: mpsc::Receiver<Value>,
     next: i64,
@@ -819,9 +818,16 @@ impl Conn {
 
     fn send(&mut self, value: &Value) -> Result<(), String> {
         let body = serde_json::to_vec(value).map_err(|err| err.to_string())?;
+        *self.writing.lock().expect("write timer poisoned") = Some(Instant::now());
+        let result = self.write_message(&body);
+        *self.writing.lock().expect("write timer poisoned") = None;
+        result
+    }
+
+    fn write_message(&mut self, body: &[u8]) -> Result<(), String> {
         write!(self.stdin, "Content-Length: {}\r\n\r\n", body.len())
             .map_err(|err| err.to_string())?;
-        self.stdin.write_all(&body).map_err(|err| err.to_string())?;
+        self.stdin.write_all(body).map_err(|err| err.to_string())?;
         self.stdin.flush().map_err(|err| err.to_string())
     }
 
@@ -834,7 +840,6 @@ impl Conn {
         let deadline = Instant::now() + budget;
         while Instant::now() < deadline {
             if cancel.load(Ordering::Relaxed) {
-                let _ = self.child.kill();
                 return Err(DriveError::Cancelled);
             }
             match self.rx.recv_timeout(Duration::from_millis(50)) {

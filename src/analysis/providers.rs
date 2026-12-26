@@ -110,6 +110,9 @@ impl AnalyzerKind {
             }
             Self::Script => {
                 matches!(name, "package.json" | "jsconfig.json" | "tsconfig.json")
+                    || Path::new(name).extension().is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("mts") || ext.eq_ignore_ascii_case("cts")
+                    })
                     || (name.starts_with("tsconfig.")
                         && Path::new(name)
                             .extension()

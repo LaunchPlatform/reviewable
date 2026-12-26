@@ -106,7 +106,7 @@ impl<'a> Header<'a> {
 }
 
 const UNAVAILABLE_HINT: &str =
-    "Check rust-src and project dependencies if type inference keeps failing.";
+    "Check the language server and project dependencies. For Rust, also check rust-src.";
 
 pub(in crate::ui) fn show(
     ui: &egui::Ui,

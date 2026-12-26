@@ -164,6 +164,26 @@ impl Fixture {
         }
     }
 
+    fn signature(&self) -> crate::analysis::hover::Info {
+        let mut signature = crate::analysis::hover::Info {
+            text: "fn render(frame: &mut Frame, viewport: Rect, text_inset: f32, avoid: Option<Rect>, headers: &[StickyHeader])".into(),
+            module: Some("app::view".into()),
+            ..Default::default()
+        };
+        if matches!(self.placement, Placement::Script) {
+            signature.text = "function render(frame: Frame): number".into();
+            signature.module = None;
+        }
+        if matches!(self.placement, Placement::Updates(3)) {
+            signature.targets.push(crate::analysis::hover::Target {
+                name: "Frame".into(),
+                primary: true,
+                ..Default::default()
+            });
+        }
+        signature
+    }
+
     fn update_controls(&mut self, ui: &mut egui::Ui) {
         if let Placement::Updates(stage) = &mut self.placement {
             let now = ui.input(|i| i.time);
@@ -290,22 +310,7 @@ impl StoryState for Fixture {
                     .into(),
                 ..Default::default()
             });
-        let mut signature = crate::analysis::hover::Info {
-            text: "fn render(frame: &mut Frame, viewport: Rect, text_inset: f32, avoid: Option<Rect>, headers: &[StickyHeader])".into(),
-            module: Some("app::view".into()),
-            ..Default::default()
-        };
-        if matches!(self.placement, Placement::Script) {
-            signature.text = "function render(frame: Frame): number".into();
-            signature.module = None;
-        }
-        if matches!(self.placement, Placement::Updates(3)) {
-            signature.targets.push(crate::analysis::hover::Target {
-                name: "Frame".into(),
-                primary: true,
-                ..Default::default()
-            });
-        }
+        let signature = self.signature();
         let status = match self.placement {
             Placement::Script | Placement::Updates(2 | 3) => Some(Header::Ready(&signature)),
             Placement::Project(phase) => Some(Header::Project(phase)),
