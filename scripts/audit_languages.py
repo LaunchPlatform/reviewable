@@ -146,7 +146,17 @@ def regressions(before, after):
                     raise ValueError(f"{label} probes changed")
                 if a["outcome"] != b["outcome"]:
                     print(label, phase, b["case"][1], a["outcome"], "->", b["outcome"])
-                    lost += a["outcome"] == "pass"
+                regression = a["outcome"] == "pass" and b["outcome"] != "pass"
+                if phase == "lsp":
+                    for field in ("server_location", "hover"):
+                        if a[field] == b[field]:
+                            continue
+                        print(label, phase, b["case"][1], field, a[field], "->", b[field])
+                        if field == "server_location" and a[field] is not None:
+                            regression = True
+                        if field == "hover" and a[field] == "available":
+                            regression = True
+                lost += regression
     return lost
 
 

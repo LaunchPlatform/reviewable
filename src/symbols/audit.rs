@@ -85,6 +85,10 @@ impl Probe {
         })
     }
 
+    fn hover_status(&self, index: &SymbolIndex, client: Option<&Client>) -> &'static str {
+        client.map_or("unsupported", |client| self.hover(index, client))
+    }
+
     fn hover(&self, index: &SymbolIndex, client: &Client) -> &'static str {
         let text = index.line_text(&self.path, self.line).unwrap();
         let character =
@@ -93,10 +97,12 @@ impl Probe {
         let Some(ticket) = client.request(&self.path, self.line - 1, character, move || {
             let _ = tx.send(());
         }) else {
-            return "closed";
+            return "busy";
         };
-        if rx.recv_timeout(Duration::from_secs(65)).is_err() {
-            return "timeout";
+        match rx.recv_timeout(Duration::from_secs(65)) {
+            Ok(()) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => return "timeout",
+            Err(mpsc::RecvTimeoutError::Disconnected) => return "disconnected",
         }
         if ticket.info().is_some() {
             "available"
@@ -149,7 +155,6 @@ fn analyze(root: &Path, index: &mut SymbolIndex, probes: &[Probe]) -> Value {
                 .map(|link| json!([link.target_file, link.target_line]))
         })
         .collect();
-    let client = client.expect("server did not provide a hover client");
     index.replace_semantic(kind, links);
     let rows: Vec<_> = probes
         .iter()
@@ -157,13 +162,15 @@ fn analyze(root: &Path, index: &mut SymbolIndex, probes: &[Probe]) -> Value {
         .map(|(p, link)| {
             let mut row = p.observe(index);
             row["server_location"] = json!(link);
-            row["hover"] = json!(p.hover(index, &client));
+            row["hover"] = json!(p.hover_status(index, client.as_deref()));
             row
         })
         .collect();
-    Arc::try_unwrap(client)
-        .expect("sole client")
-        .finish_benchmark();
+    if let Some(client) = client {
+        Arc::try_unwrap(client)
+            .expect("sole client")
+            .finish_benchmark();
+    }
     json!({"server":kind.server(),"queries":queries,"links":count,"rows":rows})
 }
 
@@ -229,6 +236,7 @@ fn audit_hover_queue_reports_busy_and_disconnected_distinctly() {
         column: 0,
         name: "ping".into(),
     };
+    assert_eq!(probe.hover_status(&index, None), "unsupported");
     let (client, reply) = crate::analysis::hover::fixture();
     let _first = client.request(&probe.path, 0, 0, || {}).unwrap();
     let _second = client.request(&probe.path, 0, 0, || {}).unwrap();

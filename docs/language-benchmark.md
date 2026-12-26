@@ -18,6 +18,9 @@ python3 scripts/audit_languages.py --corpus /tmp/language-corpus --baseline /tmp
 ```
 
 The comparison exits nonzero on any lost pass, even if other cases improve.
+In a trusted comparison it also flags a changed or lost server location and
+a previously available hover that disappears, even when syntax still passes.
+Inspect changed locations manually because a change may correct an old mistake.
 Use `--strict` to require every case to pass, or repeat `--project Go` and
 `--project Java` to select a subset. Use identical inputs and selections for
 both runs. Keep JSON output local. It includes relative paths and symbol names.
@@ -45,8 +48,9 @@ python3 scripts/audit_languages.py --trusted-local "$sample" --cases scripts/lan
 The second pass uses the application's provider, checkout verification, index
 and hover client. A missing provider fails the run. A pass scores the final
 navigation result, which can still come from syntax. Inspect `server_location`
-for a retained local definition and `hover` for availability. Empty results,
-timeouts and a closed queue are distinct. The CLI does not store hover text,
+for a retained local definition and `hover` for availability. The probe distinguishes empty results,
+a busy queue, disconnection and timeout. Definition-only sessions retain
+navigation results and report hover as unsupported. The CLI does not store hover text,
 check inferred type accuracy or exercise graphical controls.
 
 ## How to extend the benchmark
