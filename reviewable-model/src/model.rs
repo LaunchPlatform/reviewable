@@ -921,7 +921,11 @@ pub fn call_owner(file: &PackedFile, site: &PackedSite) -> String {
 }
 
 fn resolve_bare_call(file: &PackedFile, site: &PackedSite) -> ResolvedId {
-    if value_hides(file, site.name, site.start) {
+    // Java can invoke a method without a receiver even when a local has
+    // the same name. Only bypass shadowing for grammar-marked bare methods.
+    if !(site.form == CALL_BARE && span_covers(&file.method_spans, site.start))
+        && value_hides(file, site.name, site.start)
+    {
         return ResolvedId::Candidates(Vec::new());
     }
     let resolved = resolve_kept(file, site.name, site.start, |sym| sym.kind == KIND_FN);

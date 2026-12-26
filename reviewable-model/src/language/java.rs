@@ -8,6 +8,7 @@ use tree_sitter::Node;
 use super::Binding;
 use super::Definition;
 use super::Language;
+use super::NameUse;
 use super::Scope;
 use super::named_container;
 use super::syntax;
@@ -48,6 +49,17 @@ impl Language for Java {
         Some(tree_sitter_java::HIGHLIGHTS_QUERY)
     }
 
+    fn name_use(&self, node: Node<'_>) -> Option<NameUse> {
+        let parent = node.parent()?;
+        match parent.kind() {
+            "field_access" if syntax::named_child(parent, "field", node) => Some(NameUse::Field),
+            "method_invocation" if syntax::named_child(parent, "name", node) => {
+                Some(NameUse::Method)
+            }
+            _ => None,
+        }
+    }
+
     fn define<'a>(&self, node: Node<'a>, _scope: &Scope<'_>) -> Option<Definition<'a>> {
         match node.kind() {
             "class_declaration" | "record_declaration" => {
@@ -60,6 +72,11 @@ impl Language for Java {
             "method_declaration" => named_container(KIND_FN, ROLE_METHOD, node),
             "constructor_declaration" => named_container(KIND_FN, ROLE_CONSTRUCTOR, node),
             "enum_constant" => named_container(KIND_FIELD, ROLE_VARIANT, node),
+            "enhanced_for_statement" => {
+                let name = node.child_by_field_name("name")?;
+                let body = node.child_by_field_name("body")?;
+                syntax::loop_bindings([name], body, node)
+            }
             "formal_parameter" | "spread_parameter" => names(node, KIND_VAR, ROLE_PARAM),
             "local_variable_declaration" | "lambda_expression" => names(node, KIND_VAR, ROLE_LOCAL),
             "field_declaration" => names(node, KIND_FIELD, ROLE_ITEM),

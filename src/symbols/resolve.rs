@@ -282,7 +282,25 @@ impl SymbolIndex {
         };
         let resolved = reviewable_model::model::resolve_call_site(packed, site_index);
         if matches!(&resolved, reviewable_model::ResolvedId::Candidates(ids) if ids.is_empty()) {
-            return self.cross_file_call(from_file, packed.sites[site_index].start);
+            let site = &packed.sites[site_index];
+            if let Some(call) = self.cross_file_call(from_file, site.start) {
+                return Some(call);
+            }
+            // Java static imports and Type.method() previously used textual
+            // lookup. Keep unique method matches without accepting an
+            // unrelated method on an unknown receiver.
+            if self.files[file_index].grammar != "java" {
+                return None;
+            }
+            let hit = self.resolve_tree(name, NameRole::Method)?;
+            if site.form == reviewable_model::model::CALL_BARE {
+                return Some(hit);
+            }
+            let qualifier = packed.strings.get(crate::idx(site.qualifier))?;
+            return (site.form == reviewable_model::model::CALL_METHOD
+                && hit.unique
+                && hit.best.enclosing.as_ref() == Some(qualifier))
+            .then_some(hit);
         }
         self.finish_same_file(name, NameRole::Method, file_index, resolved)
     }

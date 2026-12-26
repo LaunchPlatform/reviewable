@@ -60,13 +60,16 @@ impl Language for Go {
             "func_literal" => Some(unnamed_function(ROLE_CLOSURE)),
             "type_spec" => type_spec(node),
             "field_declaration" => named_container(KIND_FIELD, ROLE_ITEM, node),
-            "parameter_declaration"
-            | "short_var_declaration"
-            | "var_spec"
-            | "const_spec"
-            | "range_clause" => binding(node, scope),
+            "parameter_declaration" | "short_var_declaration" | "var_spec" | "const_spec" => {
+                binding(node, scope)
+            }
+            "range_clause" => range_bindings(node),
             _ => None,
         }
+    }
+
+    fn is_write_node(&self, kind: &str) -> bool {
+        kind == "range_clause" || syntax::is_write_node(kind)
     }
 
     fn name_use(&self, node: Node<'_>) -> Option<NameUse> {
@@ -115,6 +118,17 @@ fn binding<'a>(node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
     if names.is_empty() {
         return None;
     }
+    // A local var spec can copy a surrounding range variable of the same
+    // name. The new declaration only takes effect after the whole spec.
+    if node.kind() == "var_spec" && scope.in_function() {
+        return Some(Definition::Binding(Binding::Pattern {
+            names: names
+                .into_iter()
+                .map(|n| (n, syntax::end_byte(n)))
+                .collect(),
+            scope: syntax::end_byte(node)..scope.scope_end,
+        }));
+    }
     let (kind, role) = if node.kind() == "const_spec" && !scope.in_function() {
         (KIND_CONST, ROLE_ITEM)
     } else if node.kind() == "parameter_declaration" {
@@ -126,8 +140,25 @@ fn binding<'a>(node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
         kind,
         role,
         names,
-        scope_is_node: node.kind() == "range_clause",
+        scope_is_node: false,
     }))
+}
+
+fn range_bindings(clause: Node<'_>) -> Option<Definition<'_>> {
+    let mut cursor = clause.walk();
+    if !clause
+        .children(&mut cursor)
+        .any(|child| child.kind() == ":=")
+    {
+        return None;
+    }
+    let body = clause.parent()?.child_by_field_name("body")?;
+    let left = clause.child_by_field_name("left")?;
+    let mut cursor = left.walk();
+    let names = left
+        .named_children(&mut cursor)
+        .filter(|n| n.kind() == "identifier");
+    syntax::loop_bindings(names, body, body)
 }
 
 fn declared_names(node: Node<'_>) -> Vec<Node<'_>> {

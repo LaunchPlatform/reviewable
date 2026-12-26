@@ -13,6 +13,24 @@ pub(crate) fn end_byte(node: Node<'_>) -> u32 {
     u32::try_from(node.end_byte()).unwrap_or(u32::MAX)
 }
 
+/// The name itself is a definition. The language chooses where uses begin,
+/// so a collection expression can still refer to an outer binding.
+pub(crate) fn loop_bindings<'a>(
+    names: impl IntoIterator<Item = Node<'a>>,
+    first_visible: Node<'_>,
+    statement: Node<'_>,
+) -> Option<super::Definition<'a>> {
+    let names: Vec<_> = names
+        .into_iter()
+        .map(|name| (name, end_byte(name)))
+        .collect();
+    let start = u32::try_from(first_visible.start_byte()).ok()?;
+    (!names.is_empty()).then_some(super::Definition::Binding(super::Binding::Pattern {
+        names,
+        scope: start..end_byte(statement),
+    }))
+}
+
 pub(crate) fn is_ident(kind: &str) -> bool {
     matches!(
         kind,

@@ -931,8 +931,8 @@ fn java_overloads_stay_unresolved_and_distinct() {
         shadow,
         &[overloads[0], overloads[1], bag, other_show],
     );
-    assert_callers(&shadow_path, &[]);
-    assert!(!direct_callers(&shadow_path).contains(&hide.address));
+    // Java resolves the method invocation independently of the local named show.
+    assert_callers(&shadow_path, &[hide]);
     let other_path = index.call_path_for(&other_show.address);
     assert_one_symbol(
         &index,

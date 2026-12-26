@@ -926,7 +926,12 @@ fn is_write_target(lang: &dyn Language, node: Node<'_>) -> bool {
                 left.start_byte() <= node.start_byte() && node.end_byte() <= left.end_byte()
             });
         }
-        if assigned_field(parent, cursor) || parent.kind() == "parenthesized_expression" {
+        if assigned_field(parent, cursor)
+            || matches!(
+                parent.kind(),
+                "parenthesized_expression" | "expression_list"
+            )
+        {
             cursor = parent;
             continue;
         }
@@ -1979,6 +1984,60 @@ def create(items):
                 .iter()
                 .any(|symbol| symbol.kind == KIND_VAR)
         );
+    }
+
+    #[test]
+    fn loop_go_range_writes_the_existing_target_only() {
+        let src = "package a\nfunc f(xs []int, i int) { for i = range xs { read(i) } }";
+        let file = crate::model::publish(parse("go", src));
+        let write = site_named(&file, src, "i = range", "i");
+        assert_eq!(write.ref_kind, REF_WRITE);
+        assert_eq!(write.target, site_named(&file, src, "read(i)", "i").target);
+        assert_eq!(site_named(&file, src, "range xs", "xs").ref_kind, REF_READ);
+    }
+
+    #[test]
+    fn loop_java_qualified_field_is_distinct_from_the_loop_local() {
+        let src =
+            "class A { int item; void f(int[] xs) { for (int item : xs) this.item = item; } }";
+        let file = crate::model::publish(parse("java", src));
+        let field = site_named(&file, src, "this.item", "item");
+        let local = site_named(&file, src, "= item", "item");
+        assert_eq!(file.symbols[idx(field.target)].name_byte, at(src, "item;"));
+        assert_eq!(file.symbols[idx(local.target)].name_byte, at(src, "item :"));
+        assert_eq!(field.ref_kind, REF_WRITE);
+        assert_eq!(local.ref_kind, REF_READ);
+    }
+
+    #[test]
+    fn loop_swift_empty_body_still_declares_the_iteration_variable() {
+        let src = "func f(item: [Int]) { for item in item {} }";
+        let file = crate::model::publish(parse("swift", src));
+        assert_eq!(named(&file, "item").len(), 2);
+        let outer = site_named(&file, src, "in item", "item");
+        assert_eq!(file.symbols[idx(outer.target)].name_byte, at(src, "item:"));
+    }
+
+    #[test]
+    fn loop_java_local_does_not_hide_a_method_call() {
+        let src = "class A { void item() {} void f(int[] xs) { for (int item : xs) item(); } }";
+        let file = crate::model::publish(parse("java", src));
+        let call = site_named(&file, src, "item();", "item");
+        assert_ne!(call.target, NONE);
+        assert_eq!(
+            file.symbols[idx(call.target)].name_byte,
+            at(src, "item() {}")
+        );
+    }
+
+    #[test]
+    fn loop_go_initializer_reads_the_range_variable_before_shadowing() {
+        let src = "package a\nfunc f(xs []int) { for _, tt := range xs { var tt = tt; read(tt) } }";
+        let file = crate::model::publish(parse("go", src));
+        let init = site_named(&file, src, "= tt;", "tt");
+        let read = site_named(&file, src, "read(tt)", "tt");
+        assert_eq!(file.symbols[idx(init.target)].name_byte, at(src, "tt :="));
+        assert_eq!(file.symbols[idx(read.target)].name_byte, at(src, "tt ="));
     }
 
     #[test]
