@@ -112,3 +112,25 @@ Hand checks of frozen syntax results (one-based lines) found the following.
    request ID and final match decision in an audit harness. Normalize declaration
    ranges before comparing server references. The observations above show why
    a raw count or a unique result alone is insufficient.
+
+## Additional server checks
+
+See [syntax samples](extended-grammars.md) for the pinned archives. Use syntax
+only for untrusted code. MSBuild, Kotlin project import and Ruby bundle setup
+can run project tools, write files and access the network. Reviewable asks
+MSBuild to place artifacts in a temporary directory. Projects can override
+that setting. If tracked language inputs change, semantic results are discarded.
+
+The ignored live_language_navigation test exercises the real provider on a
+temporary, trusted project. Set REVIEWABLE_TEST_LANGUAGE to c, cpp, csharp,
+kotlin or ruby and run
+`cargo test --lib live_language_navigation -- --ignored --nocapture`.
+All five passed on Linux with clangd 17, csharp-ls 0.27 and .NET 10,
+kotlin-language-server 1.3.13, and Ruby LSP 0.26.11. The Ruby test passed with the gem's standard executable. Reviewable sets
+BUNDLE_GEMFILE to the project's Gemfile or a temporary empty one for
+standalone sources to skip automatic bundle composition. The fixture covers
+an instance method. The initial top-level method probe had no usable hover.
+The tests check definition and hover after an emoji, then the inverse site
+in Reviewable. They do not establish full project import or type coverage.
+Ruby can negotiate UTF-8, other servers use UTF-16. Servers that advertise
+only definition or hover receive just the supported requests.

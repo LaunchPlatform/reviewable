@@ -37,6 +37,10 @@ pub(super) enum FileIcon {
     Go,
     Java,
     C,
+    Cpp,
+    CSharp,
+    Kotlin,
+    Ruby,
     Swift,
     File,
 }
@@ -52,6 +56,10 @@ impl FileIcon {
             "go" => Self::Go,
             "java" => Self::Java,
             "c" => Self::C,
+            "cpp" => Self::Cpp,
+            "csharp" => Self::CSharp,
+            "kotlin" => Self::Kotlin,
+            "ruby" => Self::Ruby,
             "swift" => Self::Swift,
             _ => Self::File,
         }
@@ -78,6 +86,10 @@ impl FileIcon {
             Self::Java => '\u{E050}',
             // c
             Self::C => '\u{E00C}',
+            Self::Cpp => '\u{E01A}',
+            Self::CSharp => '\u{E00B}',
+            Self::Kotlin => '\u{E058}',
+            Self::Ruby => '\u{E081}',
             // swift
             Self::Swift => '\u{E092}',
             // default
@@ -102,7 +114,14 @@ impl FileIcon {
     fn color(self, theme: ThemeTone) -> egui::Color32 {
         let dark_mode = matches!(theme, ThemeTone::Dark);
         match self {
-            Self::Folder | Self::Python | Self::TypeScript | Self::Tsx | Self::Go | Self::C => {
+            Self::Folder
+            | Self::Python
+            | Self::TypeScript
+            | Self::Tsx
+            | Self::Go
+            | Self::C
+            | Self::Cpp
+            | Self::CSharp => {
                 if dark_mode {
                     SETI_BLUE
                 } else {
@@ -116,8 +135,8 @@ impl FileIcon {
                     SETI_YELLOW_ON_LIGHT
                 }
             }
-            Self::Java => SETI_RED,
-            Self::Swift => {
+            Self::Java | Self::Ruby => SETI_RED,
+            Self::Swift | Self::Kotlin => {
                 if dark_mode {
                     SETI_ORANGE
                 } else {
@@ -219,6 +238,10 @@ mod tests {
             ("src/Main.java", FileIcon::Java),
             ("src/util.c", FileIcon::C),
             ("include/util.h", FileIcon::C),
+            ("src/sample.cpp", FileIcon::Cpp),
+            ("src/sample.cs", FileIcon::CSharp),
+            ("src/sample.kt", FileIcon::Kotlin),
+            ("src/sample.rb", FileIcon::Ruby),
             ("Sources/App.swift", FileIcon::Swift),
         ];
         for (path, icon) in known {
@@ -316,6 +339,10 @@ mod tests {
                 FileIcon::Go,
                 FileIcon::Java,
                 FileIcon::C,
+                FileIcon::Cpp,
+                FileIcon::CSharp,
+                FileIcon::Kotlin,
+                FileIcon::Ruby,
                 FileIcon::Swift,
                 FileIcon::File,
             ] {
@@ -355,6 +382,10 @@ mod tests {
                 FileIcon::Go,
                 FileIcon::Java,
                 FileIcon::C,
+                FileIcon::Cpp,
+                FileIcon::CSharp,
+                FileIcon::Kotlin,
+                FileIcon::Ruby,
                 FileIcon::Swift,
                 FileIcon::File,
             ] {

@@ -169,6 +169,10 @@ impl StoryState for Icons {
             "main.go",
             "Main.java",
             "test.c",
+            "widget.cpp",
+            "View.cs",
+            "Main.kt",
+            "app.rb",
             "App.swift",
             "unknown.xyz",
         ] {

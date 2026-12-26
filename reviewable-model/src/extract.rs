@@ -228,7 +228,20 @@ fn find_receiver(symbols: &[PackedSym], name: u32) -> Option<u32> {
 }
 
 fn walk(node: Node<'_>, ctx: &mut Ctx<'_>) {
-    if ctx.truncated || node.is_error() || node.is_missing() {
+    if ctx.truncated || node.is_missing() {
+        return;
+    }
+    if node.is_error() {
+        if ctx.lang.recover_definitions(node) {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                if !child.has_error()
+                    && matches!(child.kind(), "namespace_definition" | "function_definition")
+                {
+                    walk(child, ctx);
+                }
+            }
+        }
         return;
     }
     if ctx.symbols.len() >= MAX_SYMBOLS || ctx.sites.len() >= MAX_SITES {
@@ -779,9 +792,11 @@ fn direct_call(lang: &dyn Language, node: Node<'_>, src: &str) -> Option<DirectC
             if !call_names_this(lang, parent, node) {
                 return None;
             }
-            if parent.kind() == "method_invocation"
-                && let Some(object) = parent.child_by_field_name("object")
-            {
+            if let Some(object) = match parent.kind() {
+                "method_invocation" => parent.child_by_field_name("object"),
+                "call" => parent.child_by_field_name("receiver"),
+                _ => None,
+            } {
                 if dynamic_expr(object) {
                     return None;
                 }
@@ -824,6 +839,8 @@ fn path_form(kind: &str) -> Option<u8> {
         | "selector_expression"
         | "navigation_expression"
         | "navigation_suffix"
+        | "member_access_expression"
+        | "member_binding_expression"
         | "field_access" => Some(CALL_METHOD),
         "scoped_identifier" | "qualified_identifier" | "scoped_type_identifier" => {
             Some(CALL_SCOPED)
@@ -847,7 +864,19 @@ fn qualifier_text(parent: Node<'_>, src: &str) -> Option<String> {
         .or_else(|| parent.child_by_field_name("value"))
         .or_else(|| parent.child_by_field_name("operand"))
         .or_else(|| parent.child_by_field_name("argument"))
-        .or_else(|| parent.child_by_field_name("target"))?;
+        .or_else(|| parent.child_by_field_name("target"))
+        .or_else(|| match parent.kind() {
+            "member_access_expression" => parent.child_by_field_name("expression"),
+            "member_binding_expression" => {
+                let access = parent.parent()?.parent()?;
+                if access.kind() != "conditional_access_expression" {
+                    return None;
+                }
+                access.child_by_field_name("condition")
+            }
+            "navigation_expression" => parent.named_child(0).filter(|n| n.kind() == "identifier"),
+            _ => None,
+        })?;
     simple_name(receiver, src)
 }
 
@@ -1238,7 +1267,11 @@ mod tests {
     // A shadowing declaration must not steal reads in its own initializer.
     // Check both the definition lookup and the published reference targets.
     fn check_shadowed_reads(src: &str, expected: &[usize]) {
-        let file = crate::model::publish(parse("rust", src));
+        check_scoped_reads("rust", src, expected);
+    }
+
+    fn check_scoped_reads(language: &str, src: &str, expected: &[usize]) {
+        let file = crate::model::publish(parse(language, src));
         let bindings = named(&file, "item");
         assert_eq!(bindings.len(), 2);
         let name = bindings[0].name;
@@ -1249,6 +1282,102 @@ mod tests {
             assert_eq!(resolve_name(&file, name, site.start), Some(id), "{site:?}");
             assert_eq!(site.target, id, "{site:?}");
         }
+    }
+
+    #[test]
+    fn cpp_range_binding_only_shadows_in_body() {
+        check_scoped_reads(
+            "cpp",
+            "void run(List item) { for(const auto& item : item) { read(item); } read(item); }",
+            &[0, 1, 0],
+        );
+    }
+
+    #[test]
+    fn csharp_conditional_invocation_preserves_receiver() {
+        let src = "class Box { void Ping() {} void Run() { other?.Ping(); } }";
+        let file = crate::model::publish(parse("csharp", src));
+        let call = file
+            .sites
+            .iter()
+            .find(|site| file.strings[idx(site.name)] == "Ping")
+            .unwrap();
+        assert_eq!(call.form, crate::model::CALL_METHOD);
+        assert_eq!(file.strings[idx(call.qualifier)], "other");
+        assert_eq!(call.target, crate::model::NONE);
+    }
+
+    #[test]
+    fn csharp_foreach_binding_ends_before_the_next_statement() {
+        let src = "class Box { void Run(int[] items) { foreach(int item in items) { Read(item); } Done(); } }";
+        let file = crate::model::publish(parse("csharp", src));
+        let bindings = named(&file, "item");
+        assert_eq!(bindings.len(), 1);
+        let name = bindings[0].name;
+        let sites: Vec<_> = file.sites.iter().filter(|site| site.name == name).collect();
+        assert_eq!(sites.len(), 1);
+        let id = symbol_id(&file, bindings[0]);
+        assert_eq!(resolve_name(&file, name, sites[0].start), Some(id));
+        assert_eq!(sites[0].target, id);
+        let after = u32::try_from(src.find("Done").unwrap()).unwrap();
+        assert_eq!(resolve_name(&file, name, after), None);
+    }
+
+    #[test]
+    fn kotlin_for_binding_only_shadows_in_body() {
+        check_scoped_reads(
+            "kotlin",
+            "fun run(item: List<Int>) { for (item in item) { read(item) }; read(item) }",
+            &[0, 1, 0],
+        );
+        check_scoped_reads(
+            "kotlin",
+            "fun run(item: List<Pair<Int,Int>>) { for ((key, item) in item) read(item); read(item) }",
+            &[0, 1, 0],
+        );
+    }
+
+    #[test]
+    fn ruby_block_binding_only_shadows_in_body() {
+        check_scoped_reads(
+            "ruby",
+            "def run(item)\n item.each do |item|\n read(item)\n end\n read(item)\nend",
+            &[0, 1, 0],
+        );
+    }
+
+    #[test]
+    fn ruby_field_reassignment_keeps_one_definition() {
+        let file = crate::model::publish(parse(
+            "ruby",
+            "class A; def set(v); @x = v; @x = 2; @x; end; end",
+        ));
+        let fields = named(&file, "@x");
+        assert_eq!(fields.len(), 1);
+        let id = symbol_id(&file, fields[0]);
+        let accesses: Vec<_> = file
+            .sites
+            .iter()
+            .filter(|s| s.target == id)
+            .map(|s| s.ref_kind)
+            .collect();
+        assert_eq!(accesses, [crate::model::REF_WRITE, crate::model::REF_READ]);
+    }
+
+    #[test]
+    fn cpp_namespace_error_keeps_complete_definitions_only() {
+        let src = "namespace lib { namespace { int foo(int n) { return n; } }
+#if FOO
+int first() {
+#else
+int second() {
+#endif
+}
+}";
+        let file = parse("cpp", src);
+        assert_eq!(named(&file, "foo").len(), 1);
+        assert_eq!(named(&file, "n").len(), 1);
+        assert_eq!(named(&file, "lib").len(), 0);
     }
 
     #[test]

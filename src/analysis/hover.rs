@@ -2,6 +2,7 @@
 //! subprocess. The connection owns any PR checkout. Dropping the last
 //! client disconnects the queue without waiting on the UI thread.
 use super::{Conn, file_uri};
+use crate::analysis::Encoding;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -279,8 +280,14 @@ fn service_hover(
         if let Some(reply) = ask(conn, req, "textDocument/typeDefinition", params)
             && super::first_location(Some(&reply["result"]), root).is_some()
         {
-            info.targets =
-                targets::resolve(root, sources, &reply["result"], &info.text, &req.cancel);
+            info.targets = targets::resolve_encoded(
+                root,
+                sources,
+                &reply["result"],
+                &info.text,
+                &req.cancel,
+                conn.encoding,
+            );
         }
     }
     Some(info)
@@ -292,8 +299,13 @@ fn query(
     req: &Request,
 ) -> Option<Info> {
     let uri = file_uri(&root.join(&req.file)).ok()?;
+    let character = if conn.encoding == Encoding::Utf8 {
+        sources.byte_column(&req.file, req.line, req.column)?
+    } else {
+        req.column
+    };
     let params =
-        json!({"textDocument":{"uri":uri},"position":{"line":req.line,"character":req.column}});
+        json!({"textDocument":{"uri":uri},"position":{"line":req.line,"character":character}});
     if conn.kind != super::AnalyzerKind::Rust {
         return service_hover(conn, root, sources, req, &params);
     }

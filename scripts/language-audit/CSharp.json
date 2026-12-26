@@ -1,0 +1,7 @@
+[
+  ["errors", ["src/CommandLine/ErrorExtensions.cs", 14, 19], ["src/CommandLine/ErrorExtensions.cs", 12, 80], "read"],
+  ["instance", ["src/CommandLine/ErrorExtensions.cs", 15, 52], ["src/CommandLine/ErrorExtensions.cs", 12, 90], "read"],
+  ["instance", ["src/CommandLine/ErrorExtensions.cs", 16, 49], ["src/CommandLine/ErrorExtensions.cs", 12, 90], "read"],
+  ["errors", ["src/CommandLine/ErrorExtensions.cs", 21, 19], ["src/CommandLine/ErrorExtensions.cs", 19, 84], "read"],
+  ["LeftString", ["src/CommandLine/Text/TextWrapper.cs", 150, 39], ["src/CommandLine/Text/TextWrapper.cs", 171, 30], "call"]
+]

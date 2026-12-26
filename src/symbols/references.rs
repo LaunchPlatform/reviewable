@@ -36,7 +36,7 @@ use super::modules::ResolvedCall;
 use super::modules::SpanHit;
 use super::modules::SpanTarget;
 use super::occurrences::SourceAt;
-use super::occurrences::source_at;
+use super::occurrences::name_source;
 use super::packed::SpanIndex;
 use super::packed::byte_for;
 use super::packed::line_of_byte;
@@ -458,8 +458,10 @@ impl SymbolIndex {
             byte.saturating_sub(line_start(&file.model, line))
         });
         let absolute = byte_for(&file.model, Some(line), Some(byte_col));
-        match source_at(&file.source, absolute) {
-            SourceAt::String | SourceAt::PlainComment => return Some(Pick::Missing),
+        match name_source(file, absolute, column.map(|_| name)) {
+            SourceAt::String | SourceAt::PlainComment | SourceAt::Unindexed => {
+                return Some(Pick::Missing);
+            }
             SourceAt::Code | SourceAt::OuterDoc { .. } | SourceAt::InnerDoc => {}
         }
         if let Some(site) = self.type_site_at(file_index, absolute, name) {

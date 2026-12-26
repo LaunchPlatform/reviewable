@@ -1,0 +1,7 @@
+[
+  ["message", ["timber/src/androidMain/kotlin/timber/log/Timber.kt", 36, 36], ["timber/src/androidMain/kotlin/timber/log/Timber.kt", 35, 22], "read"],
+  ["prepareLog", ["timber/src/androidMain/kotlin/timber/log/Timber.kt", 36, 6], ["timber/src/androidMain/kotlin/timber/log/Timber.kt", 147, 16], "call"],
+  ["priority", ["timber/src/androidMain/kotlin/timber/log/Timber.kt", 150, 27], ["timber/src/androidMain/kotlin/timber/log/Timber.kt", 147, 27], "read"],
+  ["getStackTraceString", ["timber/src/androidMain/kotlin/timber/log/Timber.kt", 159, 18], ["timber/src/androidMain/kotlin/timber/log/Timber.kt", 176, 16], "call"],
+  ["sw", ["timber/src/androidMain/kotlin/timber/log/Timber.kt", 180, 27], ["timber/src/androidMain/kotlin/timber/log/Timber.kt", 179, 10], "read"]
+]
