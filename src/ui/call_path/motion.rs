@@ -172,7 +172,7 @@ impl Frame {
         let base = old_canvas.painter.clone();
         old_canvas.painter.multiply_opacity(old.links);
         for (i, link) in scene.links.iter().enumerate() {
-            old_canvas.link(i, old_canvas.curve(link, 0.));
+            old_canvas.link(i, old_canvas.curve(link));
         }
         for i in gone {
             old_canvas.painter = base.clone();

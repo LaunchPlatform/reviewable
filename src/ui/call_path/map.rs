@@ -228,29 +228,8 @@ pub(in crate::ui) fn show(
         .rect_filled(rect, 6., ui.visuals().extreme_bg_color);
     motion.departing(&canvas, &projection);
     let pointer = response.hover_pos();
-    let bundled: Vec<_> = scene
-        .links
-        .iter()
-        .map(|link| canvas.curve(link, 0.))
-        .collect();
-    let near = pointer.and_then(|p| nearest(&bundled, p, 24.));
-    let curves: Vec<_> = scene
-        .links
-        .iter()
-        .enumerate()
-        .zip(bundled)
-        .map(|((i, link), bundle)| {
-            let shared = near.is_some_and(|other| scene.links[other].to.panel == link.to.panel);
-            let spread = ui
-                .ctx()
-                .animate_bool_with_time(id.with(("fan", i)), shared, 0.14);
-            if spread > 0. {
-                canvas.curve(link, spread)
-            } else {
-                bundle
-            }
-        })
-        .collect();
+    // Hit-test the exact geometry we paint, even while highlighting a call.
+    let mut curves: Vec<_> = scene.links.iter().map(|link| canvas.curve(link)).collect();
     let badge = pointer.and_then(|p| {
         rects.iter().enumerate().position(|(i, &r)| {
             (counts[i] > 0 || branches.expanded.contains(&scene.panels[i].path))
@@ -264,6 +243,7 @@ pub(in crate::ui) fn show(
     let hovered_node = file
         .zip(pointer)
         .and_then(|(i, p)| canvas.function_at(i, p));
+    let selected = hovered.or(state.selected.filter(|_| hovered_node.is_none()));
     if let Some(slot) = hovered {
         let link = &scene.links[slot];
         if !scene.node(link.to).target {
@@ -273,7 +253,7 @@ pub(in crate::ui) fn show(
     } else if let Some(node) = hovered_node.filter(|n| !n.target) {
         canvas.trace = scene.trace(&node.id);
     }
-    canvas.selected = hovered.or(state.selected);
+    canvas.selected = selected;
     let follow = hovered.map(|slot| {
         let points = &curves[slot];
         let link = &scene.links[slot];
@@ -289,8 +269,14 @@ pub(in crate::ui) fn show(
     });
     let base = canvas.painter.clone();
     canvas.painter.multiply_opacity(motion.link_opacity);
-    for (slot, points) in curves.into_iter().enumerate() {
-        canvas.link(slot, points);
+    // Keep the highlighted stroke visible even along shared segments.
+    for (slot, points) in curves.iter_mut().enumerate() {
+        if Some(slot) != canvas.selected {
+            canvas.link(slot, std::mem::take(points));
+        }
+    }
+    if let Some(slot) = canvas.selected {
+        canvas.link(slot, std::mem::take(&mut curves[slot]));
     }
     for slot in (0..rects.len()).rev() {
         canvas.painter = base.clone();
@@ -521,5 +507,58 @@ mod tests {
         }
         assert_eq!(ctx.data(egui::util::IdTypeMap::count::<Branches>), 1);
         assert_eq!(ctx.data(egui::util::IdTypeMap::count::<State>), 1);
+    }
+
+    #[test]
+    fn hovering_keeps_the_painted_call_under_the_pointer() {
+        let ctx = egui::Context::default();
+        let view = crate::ui::fixtures::shared_edge_view();
+        let frame = |tick: i32, events| {
+            let input = egui::RawInput {
+                time: Some(f64::from(tick) / 30.),
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(900., 600.))),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                show(
+                    ui,
+                    &CallPathProps {
+                        view: &view,
+                        editor_symbol: None,
+                    },
+                    TestVisibility::ProductionOnly,
+                );
+            });
+            let paths: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| {
+                    if let egui::Shape::Path(path) = &shape.shape
+                        && !path.closed
+                        && path.points.len() > 3
+                    {
+                        Some((path.points.clone(), path.stroke.width))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+            paths
+        };
+        let idle = frame(0, vec![]);
+        let (curve, width) = idle
+            .iter()
+            .max_by_key(|(points, _)| points.len())
+            .expect("curved caller");
+        let at = curve[curve.len() / 2];
+        for tick in 1..=10 {
+            let paths = frame(tick, vec![egui::Event::PointerMoved(at)]);
+            assert!(
+                paths.iter().any(|(points, w)| points == curve && w > width),
+                "lost the original highlighted curve at frame {tick}"
+            );
+        }
     }
 }
