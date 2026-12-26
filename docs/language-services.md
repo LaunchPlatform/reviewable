@@ -126,8 +126,9 @@ temporary, trusted project. Set REVIEWABLE_TEST_LANGUAGE to c, cpp, csharp,
 kotlin or ruby and run
 `cargo test --lib live_language_navigation -- --ignored --nocapture`.
 All five passed on Linux with clangd 17, csharp-ls 0.27 and .NET 10,
-kotlin-language-server 1.3.13, and Ruby LSP 0.26.11. The Ruby test launched
-the gem's server directly through a wrapper with a prepared bundle. It covers
+kotlin-language-server 1.3.13, and Ruby LSP 0.26.11. The Ruby test passed with the gem's standard executable. Reviewable sets
+BUNDLE_GEMFILE to the project's Gemfile or a temporary empty one for
+standalone sources to skip automatic bundle composition. The fixture covers
 an instance method. The initial top-level method probe had no usable hover.
 The tests check definition and hover after an emoji, then the inverse site
 in Reviewable. They do not establish full project import or type coverage.
