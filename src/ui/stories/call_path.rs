@@ -170,14 +170,23 @@ struct FileMap {
 fn sample(cancel: &std::sync::atomic::AtomicBool) -> CallPathView {
     let sources = [
         (
-            "src/lib.rs",
+            "src/main.rs",
             r"mod api;
 mod import;
 mod cli;
 mod search;
 mod app;
+mod keys;
 
-/// Canonical form used for lookups.
+fn main() {
+    let input = std::env::args().nth(1).unwrap_or_default();
+    cli::run(&input, &input);
+}
+",
+        ),
+        (
+            "src/keys.rs",
+            r"/// Canonical form used for lookups.
 pub fn normalize(key: &str) -> String {
     key.trim().to_lowercase()
 }
@@ -195,7 +204,7 @@ pub fn lookup(
     records: &HashMap<String, usize>,
     query: &str,
 ) -> Option<usize> {
-    let key = crate::normalize(query);
+    let key = crate::keys::normalize(query);
     records.get(&key).copied()
 }
 ",
@@ -205,7 +214,7 @@ pub fn lookup(
             r"pub fn load(input: &str) -> Vec<String> {
     let mut keys = Vec::new();
     for line in input.lines() {
-        let key = crate::normalize(line);
+        let key = crate::keys::normalize(line);
         if !key.is_empty() {
             keys.push(key);
         }

@@ -167,6 +167,8 @@ impl Frame {
             rects: &rects,
             trace: std::collections::BTreeSet::new(),
             selected: None,
+            through: None,
+            starts: std::collections::BTreeSet::new(),
             editor: canvas.editor,
         };
         let base = old_canvas.painter.clone();

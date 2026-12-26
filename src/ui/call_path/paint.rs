@@ -13,12 +13,22 @@ pub(super) struct Canvas<'a> {
     pub rects: &'a [Rect],
     pub trace: std::collections::BTreeSet<usize>,
     pub selected: Option<usize>,
+    pub through: Option<usize>,
+    pub starts: std::collections::BTreeSet<usize>,
     pub editor: Option<&'a str>,
 }
 
 pub(super) fn badge(rect: Rect) -> Rect {
     Rect::from_center_size(rect.right_top() + vec2(-13., -8.), vec2(34., 19.))
 }
+pub(super) fn through_color(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(255, 194, 92)
+    } else {
+        Color32::from_rgb(154, 78, 0)
+    }
+}
+
 pub(super) fn accent(ui: &Ui, depth: usize) -> Color32 {
     match (ui.visuals().dark_mode, depth) {
         (true, 0) => Color32::from_rgb(78, 220, 185),
@@ -155,7 +165,16 @@ impl Canvas<'_> {
                 ink,
             );
         };
-        if panel.depth == 0
+        if panel.depth != 0
+            && panel
+                .nodes
+                .iter()
+                .any(|n| self.scene.entries.contains(&n.id))
+        {
+            chip(left, "ENTRY", self.accent(0));
+        } else if panel.depth != 0 && self.starts.contains(&slot) {
+            chip(left, "START", self.accent(1));
+        } else if panel.depth == 0
             || (self.trace.is_empty()
                 && (rect.width() > 84. || (rect.width() > 54. && !open && count == 0)))
         {
@@ -270,9 +289,17 @@ impl Canvas<'_> {
                 p.text(
                     pos2(rect.left() + 5., y),
                     Align2::LEFT_CENTER,
-                    short_name(&n.name, rect.width() - 9.),
+                    if self.scene.entries.contains(&n.id) {
+                        short_name(&format!("▶ {}", n.name), rect.width() - 9.)
+                    } else {
+                        short_name(&n.name, rect.width() - 9.)
+                    },
                     FontId::monospace(11.),
-                    accent,
+                    if self.scene.entries.contains(&n.id) {
+                        self.accent(0)
+                    } else {
+                        accent
+                    },
                 );
             }
             let links = self
@@ -346,7 +373,7 @@ impl Canvas<'_> {
                         .any(|port| port.panel == slot && port.line == row.number)
                 })
                 || node.is_some_and(|n| self.editor == Some(n.id.as_str()));
-            let ink = if node.is_some_and(|n| n.target) {
+            let ink = if node.is_some_and(|n| n.target || self.scene.entries.contains(&n.id)) {
                 self.accent(0)
             } else {
                 self.accent(call.map_or(panel.depth.max(1), |link| link.depth))
@@ -386,7 +413,11 @@ impl Canvas<'_> {
                     mini.text(
                         label,
                         Align2::LEFT_CENTER,
-                        &node.name,
+                        if self.scene.entries.contains(&node.id) {
+                            format!("▶ {}", node.name)
+                        } else {
+                            node.name.clone()
+                        },
                         FontId::monospace(if node.target && rect.width() < 105. {
                             10.
                         } else {
@@ -539,7 +570,9 @@ impl Canvas<'_> {
         let focused = self.selected == Some(slot);
         let active = focused || self.trace.contains(&slot);
         let color = self.accent(self.scene.links[slot].depth);
-        let color = if focused {
+        let color = if self.through == Some(slot) {
+            through_color(self.ui)
+        } else if focused {
             color.lerp_to_gamma(self.ui.visuals().strong_text_color(), 0.32)
         } else if (self.selected.is_none() && self.trace.is_empty()) || active {
             color
@@ -563,7 +596,9 @@ impl Canvas<'_> {
             self.ui.ctx().request_repaint();
         }
         let stroke = (
-            if focused {
+            if self.through == Some(slot) {
+                5.
+            } else if focused {
                 4.
             } else if active {
                 3.5

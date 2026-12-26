@@ -4,7 +4,7 @@ use super::scene::{Port, Scene};
 use crate::ui::kit;
 use egui::{Align2, CursorIcon, FontId, Pos2, Rect, Ui, vec2};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Start {
@@ -33,6 +33,9 @@ impl Pin {
 pub(super) struct Routes {
     paths: Vec<Vec<usize>>,
     limited: bool,
+    pub(super) through: Option<usize>,
+    pub(super) matching: BTreeSet<usize>,
+    pub(super) starts: BTreeSet<usize>,
 }
 
 fn key(port: Port) -> (usize, usize) {
@@ -64,9 +67,44 @@ fn distances(scene: &Scene, start: Start) -> BTreeMap<(usize, usize), usize> {
     distance
 }
 
+// Working backwards from an edge can branch just as much as working
+// towards the target. Prefer callers nearest a visible root on that side.
+fn caller_distances(scene: &Scene) -> BTreeMap<(usize, usize), usize> {
+    let called: BTreeSet<_> = scene.links.iter().map(|l| key(l.to)).collect();
+    let mut distance = BTreeMap::new();
+    let mut queue = VecDeque::new();
+    for link in &scene.links {
+        let from = key(link.from);
+        if !called.contains(&from) && distance.insert(from, 0).is_none() {
+            queue.push_back(from);
+        }
+    }
+    while let Some(next) = queue.pop_front() {
+        for link in &scene.links {
+            let to = key(link.to);
+            if key(link.from) == next && !distance.contains_key(&to) {
+                distance.insert(to, distance[&next] + 1);
+                queue.push_back(to);
+            }
+        }
+    }
+    distance
+}
+
 impl Routes {
     pub(super) fn find(scene: &Scene, start: Start) -> Self {
         let mut routes = Self::default();
+        let mut callers = BTreeMap::new();
+        if let Start::Edge(slot) = start {
+            routes.through = Some(slot);
+            callers = caller_distances(scene);
+        }
+        let upstream = |i: usize| {
+            callers
+                .get(&key(scene.links[i].from))
+                .copied()
+                .unwrap_or_default()
+        };
         // Prioritize shortest possible total length, then scene order. Ties
         // follow one branch to completion before expanding its siblings.
         let remaining = distances(scene, start);
@@ -75,16 +113,41 @@ impl Routes {
             if (start == Start::Edge(i) || start == Start::Function(l.from.panel, l.from.node))
                 && let Some(&steps) = remaining.get(&key(l.to))
             {
-                work.push(Reverse((1 + steps, vec![i])));
+                work.push(Reverse((1 + steps + upstream(i), Reverse(1), vec![i])));
             }
         }
         // Bound both the result and the search on heavily branched graphs.
         for _ in 0..512 {
-            let Some(Reverse((_, path))) = work.pop() else {
+            let Some(Reverse((_, _, path))) = work.pop() else {
                 break;
             };
             let to = scene.links[path[path.len() - 1]].to;
             if scene.node(to).target {
+                if routes.through.is_some() {
+                    let mut extended = false;
+                    for (i, link) in scene.links.iter().enumerate() {
+                        if key(link.to) == key(scene.links[path[0]].from)
+                            && !scene.node(link.from).target
+                            && !path
+                                .iter()
+                                .any(|&j| key(scene.links[j].from) == key(link.from))
+                        {
+                            let mut next = vec![i];
+                            next.extend_from_slice(&path);
+                            work.push(Reverse((
+                                next.len() + upstream(i),
+                                Reverse(next.len()),
+                                next,
+                            )));
+                            extended = true;
+                        }
+                    }
+                    if extended {
+                        continue;
+                    }
+                    routes.matching.extend(&path);
+                    routes.starts.insert(scene.links[path[0]].from.panel);
+                }
                 routes.paths.push(path);
                 if routes.paths.len() == 32 {
                     break;
@@ -103,12 +166,87 @@ impl Routes {
                 {
                     let mut next = path.clone();
                     next.push(i);
-                    work.push(Reverse((next.len() + steps, next)));
+                    work.push(Reverse((
+                        next.len() + steps + upstream(next[0]),
+                        Reverse(next.len()),
+                        next,
+                    )));
                 }
             }
         }
         routes.limited = !work.is_empty();
+        if routes.limited
+            && let Some(slot) = routes.through
+        {
+            routes.include_branches(scene, slot, &remaining);
+        }
         routes
+    }
+
+    // Do not let the numbered route budget hide whole branches. Walk each
+    // side of the selected call once. In recursive regions, keep the verified
+    // simple paths instead of claiming that a back-edge is a separate route.
+    fn include_branches(
+        &mut self,
+        scene: &Scene,
+        slot: usize,
+        remaining: &BTreeMap<(usize, usize), usize>,
+    ) {
+        let selected = scene.links[slot];
+        let mut branches = BTreeSet::new();
+        let mut roots = BTreeSet::new();
+        for reverse in [true, false] {
+            let mut queue = VecDeque::from([if reverse { selected.from } else { selected.to }]);
+            let mut seen = BTreeSet::new();
+            while let Some(at) = queue.pop_front() {
+                if !seen.insert(key(at)) || scene.node(at).target {
+                    continue;
+                }
+                let mut has_more = false;
+                for (i, link) in scene.links.iter().enumerate() {
+                    let (from, to) = if reverse {
+                        (link.to, link.from)
+                    } else {
+                        (link.from, link.to)
+                    };
+                    if key(from) != key(at)
+                        || scene.node(link.from).target
+                        || (!reverse && !remaining.contains_key(&key(link.to)))
+                    {
+                        continue;
+                    }
+                    if i == slot {
+                        return;
+                    }
+                    branches.insert(i);
+                    queue.push_back(to);
+                    has_more = true;
+                }
+                if reverse && !has_more {
+                    roots.insert(at.panel);
+                }
+            }
+        }
+        // Acyclic branches can be combined freely. Peel their leaves to
+        // distinguish them from loops without enumerating combinations.
+        let mut pending = branches.clone();
+        while !pending.is_empty() {
+            let sources: BTreeSet<_> = pending.iter().map(|&i| key(scene.links[i].from)).collect();
+            let before = pending.len();
+            pending.retain(|&i| sources.contains(&key(scene.links[i].to)));
+            if pending.len() == before {
+                return;
+            }
+        }
+        self.matching.extend(branches);
+        self.starts.extend(roots);
+    }
+
+    pub(super) fn select(&self, pin: &mut Pin) {
+        pin.hop = self
+            .through
+            .and_then(|slot| self.path(pin.choice).iter().position(|&i| i == slot))
+            .unwrap_or_default();
     }
 
     pub(super) fn path(&self, choice: usize) -> &[usize] {
@@ -118,6 +256,16 @@ impl Routes {
     pub(super) fn hint(&self, ui: &mut Ui, scene: &Scene) {
         let path = self.path(0);
         let Some(&first) = path.first() else { return };
+        if let Some(slot) = self.through {
+            let link = scene.links[slot];
+            let count = self.paths.len();
+            ui.add(egui::Label::new(egui::RichText::new(format!(
+                "{} → {}  ·  {count}{} route{} through this call  ·  Click to pin  ·  Double-click to zoom",
+                scene.node(link.from).name, scene.node(link.to).name,
+                if self.limited { "+" } else { "" }, if count == 1 && !self.limited { "" } else { "s" }
+            )).strong()).truncate());
+            return;
+        }
         let name = &scene.node(scene.links[first].from).name;
         let label = if self.paths.len() > 1 || self.limited {
             format!(
@@ -161,7 +309,7 @@ impl Routes {
             .clicked()
         {
             pin.choice = (pin.choice + 1) % self.paths.len();
-            pin.hop = 0;
+            self.select(pin);
             return true;
         }
         false
@@ -243,16 +391,23 @@ impl Markers {
             let Some((anchor, pos)) = *marker else {
                 continue;
             };
-            let ink = super::paint::accent(
-                canvas.ui,
-                if step + 1 == self.0.len() {
-                    0
-                } else if Some(step) == active {
-                    1
-                } else {
-                    2
-                },
-            );
+            let ink = if canvas.through.is_some()
+                && canvas.through == canvas.selected
+                && Some(step) == active
+            {
+                super::paint::through_color(canvas.ui)
+            } else {
+                super::paint::accent(
+                    canvas.ui,
+                    if step + 1 == self.0.len() {
+                        0
+                    } else if Some(step) == active {
+                        1
+                    } else {
+                        2
+                    },
+                )
+            };
             let bg = canvas.ui.visuals().extreme_bg_color;
             painter.line_segment([anchor, pos], (1.5, ink));
             painter.circle_filled(pos, 11., bg);
@@ -307,7 +462,11 @@ fn chip(
     let node = scene.node(port);
     let file = node.path.rsplit('/').next().unwrap_or(&node.path);
     let text = if number == 0 {
-        "Start".to_owned()
+        if scene.entries.contains(&node.id) {
+            "Entry".to_owned()
+        } else {
+            "Start".to_owned()
+        }
     } else {
         format!("→ {number}")
     };
@@ -493,7 +652,66 @@ mod tests {
         assert_eq!(names(routes.path(1)), ["side", "target"]);
         let chosen = Routes::find(&scene, Start::Edge(scene.links.len() - 2));
         assert_eq!(chosen.paths.len(), 1);
-        assert_eq!(names(chosen.path(0)), ["side", "target"]);
+        // other → helper → main → side → target. The helper → main cycle
+        // must not pull main in a second time.
+        assert_eq!(names(chosen.path(0)), ["helper", "main", "side", "target"]);
+        assert_eq!(
+            scene.node(scene.links[chosen.path(0)[0]].from).name,
+            "other"
+        );
+    }
+
+    #[test]
+    fn selecting_a_shared_call_includes_both_callers_and_both_continuations() {
+        let view = crate::ui::fixtures::shared_edge_view();
+        let (mut scene, _) = view.maps.visible(2, &std::collections::BTreeSet::new());
+        let selected = scene
+            .links
+            .iter()
+            .position(|l| scene.node(l.from).name == "helper")
+            .unwrap();
+        let direct = scene.links[selected];
+        let side = *scene
+            .links
+            .iter()
+            .find(|l| scene.node(l.from).name == "side")
+            .unwrap();
+        // Split helper → target into helper → bridge → {target, side → target}.
+        let node = scene.node(direct.from).clone();
+        let nodes = &mut scene.panels[0].nodes;
+        let bridge = Port {
+            panel: 0,
+            node: nodes.len(),
+            line: 15,
+        };
+        nodes.push(node);
+        scene.links[selected].to = bridge;
+        scene.links.push(super::super::scene::Link {
+            from: bridge,
+            ..direct
+        });
+        scene.links.push(super::super::scene::Link {
+            from: bridge,
+            to: side.from,
+            ..direct
+        });
+        let routes = Routes::find(&scene, Start::Edge(selected));
+        let mut actual = routes
+            .paths
+            .iter()
+            .map(|path| {
+                assert_eq!(path[1], selected);
+                (
+                    scene.node(scene.links[path[0]].from).name.as_str(),
+                    path.len(),
+                )
+            })
+            .collect::<Vec<_>>();
+        actual.sort_unstable();
+        assert_eq!(
+            actual,
+            [("main", 3), ("main", 4), ("other", 3), ("other", 4)]
+        );
     }
 
     #[test]
@@ -534,6 +752,13 @@ mod tests {
         assert!(routes.limited);
         assert_eq!(routes.paths.len(), 32);
         assert!(routes.paths.iter().all(|path| path.len() == 6));
+        let edge = scene.links.len() - 1;
+        let all = Routes::find(&scene, Start::Edge(edge));
+        assert!(all.limited);
+        assert!(all.paths.iter().all(|path| path[0] == edge));
+        // Every direct caller is reachable, even if the numbered sample
+        // spends its entire budget on one of the intermediate branches.
+        assert!((0..4).all(|i| all.matching.contains(&i)));
     }
 
     #[test]

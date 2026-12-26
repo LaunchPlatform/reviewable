@@ -239,6 +239,8 @@ pub(in crate::ui) fn show(
         rects,
         trace: BTreeSet::new(),
         selected: None,
+        through: None,
+        starts: BTreeSet::new(),
         editor: props.editor_symbol,
     };
     canvas
@@ -284,9 +286,11 @@ pub(in crate::ui) fn show(
             pin.hop = step;
             response.request_focus();
         } else if let Some(seed) = start {
-            state.pin = Some(Pin::new(seed));
             response.request_focus();
             routes = branches.routes(scene, start);
+            let mut pin = Pin::new(seed);
+            routes.select(&mut pin);
+            state.pin = Some(pin);
             numbers = route::Markers::place(&canvas, routes.path(0), &curves);
         }
     }
@@ -301,9 +305,14 @@ pub(in crate::ui) fn show(
     }
     let active = state.pin.map(|pin| pin.hop);
     canvas.selected = active.and_then(|i| path.get(i).copied()).or(hovered);
+    canvas.through = routes.through;
+    canvas.trace.extend(&routes.matching);
+    canvas.starts.extend(&routes.starts);
     canvas.trace.extend(path.iter().copied());
     let map_id = response.id;
-    let follow = hovered.map(|slot| {
+    // The first click can put a numbered badge under the pointer. Keep the
+    // original curve as the double-click target even when that happens.
+    let follow = hovered.filter(|_| response.double_clicked()).map(|slot| {
         let points = &curves[slot];
         let link = &scene.links[slot];
         let at = pointer.unwrap_or_default();
@@ -316,6 +325,9 @@ pub(in crate::ui) fn show(
             link.to
         }
     });
+    if let Some(other) = follow {
+        state.navigate(focus(scene, &planes, other, size.x));
+    }
     let base = canvas.painter.clone();
 
     canvas.painter.multiply_opacity(motion.link_opacity);
@@ -372,11 +384,6 @@ pub(in crate::ui) fn show(
             .on_hover_text(description(scene, &scene.links[path[step]]));
     } else if let Some(slot) = hovered {
         let link = &scene.links[slot];
-        if response.clicked()
-            && let Some(other) = follow
-        {
-            state.navigate(focus(scene, &planes, other, size.x));
-        }
         response
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text_at_pointer(description(scene, link));
@@ -423,7 +430,7 @@ pub(in crate::ui) fn show(
         ui.add(
             egui::Label::new(
                 egui::RichText::new(
-                    "Hover to count hops · Click a function to pin · Scroll to zoom · Drag to pan",
+                    "Click a call to show routes · Double-click to zoom · Scroll to zoom · Drag to pan",
                 )
                 .weak(),
             )
@@ -528,7 +535,7 @@ fn description(scene: &Scene, link: &Link) -> String {
     let from = scene.node(link.from);
     let to = scene.node(link.to);
     format!(
-        "{} {verb} {}\n{}:{} → {}:{}",
+        "{} {verb} {}\n{}:{} → {}:{}\nClick for routes · Double-click to zoom",
         from.name, to.name, from.path, link.from.line, to.path, link.to.line
     )
 }
@@ -594,9 +601,10 @@ mod tests {
     }
 
     #[test]
-    fn hovering_keeps_the_painted_call_under_the_pointer() {
+    fn hovering_and_pinning_preserve_the_curve_until_a_double_click() {
         let ctx = egui::Context::default();
         let view = crate::ui::fixtures::shared_edge_view();
+        let state = std::cell::Cell::new(State::default());
         let frame = |tick: i32, events| {
             let input = egui::RawInput {
                 time: Some(f64::from(tick) / 30.),
@@ -613,6 +621,10 @@ mod tests {
                     },
                     TestVisibility::ProductionOnly,
                 );
+                let key = ui
+                    .make_persistent_id(("file-map", false))
+                    .with((2_usize, Layout::Layered));
+                state.set(ui.data(|d| d.get_temp::<State>(key)).unwrap());
             });
             let paths: Vec<_> = output
                 .shapes
@@ -644,5 +656,27 @@ mod tests {
                 "lost the original highlighted curve at frame {tick}"
             );
         }
+        let click = |tick| {
+            for (offset, pressed) in [(0, true), (1, false)] {
+                frame(
+                    tick + offset,
+                    vec![egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        click(11);
+        assert!(matches!(
+            state.get().pin.map(|p| p.start),
+            Some(Start::Edge(_))
+        ));
+        assert!(state.get().destination.is_none());
+        assert!(frame(13, vec![]).iter().any(|(points, _)| points == curve));
+        click(14);
+        assert!(state.get().destination.is_some());
     }
 }

@@ -38,6 +38,7 @@ pub(super) struct Link {
 
 #[derive(Debug, Default)]
 pub(super) struct Scene {
+    pub entries: BTreeSet<String>,
     pub limited: bool,
     pub panels: Vec<Panel>,
     pub links: Vec<Link>,
@@ -45,6 +46,39 @@ pub(super) struct Scene {
 
 pub(super) const MAX_DEPTH: usize = 6;
 const MAX_EDGES: usize = 96;
+
+// Recognize conventional launch functions from indexed source, never from
+// missing callers: a layer limit or a hidden test can also make a root.
+fn is_entry(symbol: &crate::symbols::Symbol) -> bool {
+    let path = symbol.path.as_str();
+    let name = symbol.name.as_str();
+    let extension = path.rsplit('.').next().unwrap_or_default();
+    let signature = symbol.signature.as_str();
+    match extension {
+        "java" => {
+            name == "main"
+                && signature.contains("static")
+                && signature.contains("void")
+                && signature.contains("String")
+        }
+        "cs" => name == "Main" && signature.contains("static"),
+        _ if symbol.enclosing.is_some() => false,
+        "rs" => {
+            name == "main"
+                && (path == "main.rs"
+                    || path.ends_with("/main.rs")
+                    || path == "build.rs"
+                    || path.ends_with("/build.rs")
+                    || path.starts_with("src/bin/")
+                    || path.contains("/src/bin/")
+                    || path.starts_with("examples/")
+                    || path.contains("/examples/"))
+        }
+        "c" | "cpp" | "cc" | "cxx" => matches!(name, "main" | "wmain" | "WinMain" | "wWinMain"),
+        "kt" | "go" => name == "main",
+        _ => false,
+    }
+}
 
 impl Scene {
     pub(super) fn build(graph: &Diagram, index: &SymbolIndex, visibility: TestVisibility) -> Self {
@@ -182,7 +216,10 @@ impl Scene {
     /// A branch expansion includes chains within the same file. Keep the
     /// original function identities even when a branch re-enters a file.
     pub(super) fn visible(&self, layers: usize, expanded: &BTreeSet<String>) -> (Self, Vec<usize>) {
-        let mut out = Self::default();
+        let mut out = Self {
+            entries: self.entries.clone(),
+            ..Self::default()
+        };
         let mut ports = BTreeMap::new();
         let mut hidden = BTreeMap::<&str, BTreeSet<&str>>::new();
         for (file, panel) in self.panels.iter().enumerate() {
@@ -253,6 +290,9 @@ impl Scene {
     }
 
     fn place(&mut self, node: &PlacedNode, depth: usize, index: &SymbolIndex) -> Port {
+        if index.symbol_by_address(&node.id).is_some_and(is_entry) {
+            self.entries.insert(node.id.clone());
+        }
         let mut definition = node.clone();
         if let Some(mark) = index.definition_mark(&node.id) {
             definition.line = mark.line;
@@ -335,6 +375,31 @@ mod tests {
     use super::Scene;
     use crate::symbols::index_repo;
     use crate::test_support::TempDir;
+
+    #[test]
+    fn the_entry_badge_follows_the_binary_not_every_outer_caller() {
+        let root = TempDir::new("entry-map");
+        root.write(
+            "src/main.rs",
+            "fn target() {}
+fn main() { target(); }
+fn callback() { target(); }",
+        );
+        let index = index_repo(&root);
+        let path = index.production_call_path(&index.textual_call_path("target"));
+        let graph = crate::graph::diagram(&path, &index);
+        let full = Scene::build(&graph, &index, super::TestVisibility::ProductionOnly);
+        let (scene, _) = full.visible(1, &std::collections::BTreeSet::new());
+        assert_eq!(scene.links.len(), 2);
+        let entries: Vec<_> = scene
+            .links
+            .iter()
+            .map(|link| scene.node(link.from))
+            .filter(|node| scene.entries.contains(&node.id))
+            .map(|node| node.name.as_str())
+            .collect();
+        assert_eq!(entries, ["main"]);
+    }
 
     #[test]
     fn deep_map_can_expand_one_file_and_trace_only_its_branch() {
