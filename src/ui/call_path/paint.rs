@@ -61,6 +61,17 @@ fn summary_row(rect: Rect, index: usize) -> f32 {
     body(rect).top() + 8. + crate::count_f32(index) * 14.
 }
 
+// Painting and hit testing must agree even when a panel is partly clipped.
+// Leave a slot for the target if it comes after a crowded group of callers.
+fn mini_label(rect: Rect, y: f32, last: &mut f32, line: u32, target: Option<u32>) -> bool {
+    let center = y.max(*last + 15.).min(rect.bottom() - 9.);
+    if center < *last + 15. || (target.is_some_and(|n| n > line) && center > rect.bottom() - 24.) {
+        return false;
+    }
+    *last = center;
+    true
+}
+
 impl Canvas<'_> {
     fn accent(&self, depth: usize) -> Color32 {
         accent(self.ui, depth)
@@ -91,6 +102,7 @@ impl Canvas<'_> {
                 })
                 .map(|(_, n)| n);
         }
+        let target = panel.nodes.iter().find(|n| n.target);
         let mut last = body(rect).top() - 7.;
         for (i, row) in panel.rows.iter().enumerate() {
             let Some(node) = panel.nodes.iter().find(|n| n.line == row.number) else {
@@ -98,8 +110,10 @@ impl Canvas<'_> {
             };
             let y = screen_y(rect, panel, row_y(i));
             if rect.width() / WIDTH < 0.72 {
-                last = y.max(last + 15.).min(rect.bottom() - 9.);
-                if (last - p.y).abs() <= 7.5 {
+                if rect.width() / WIDTH > 0.1
+                    && mini_label(rect, y, &mut last, row.number, target.map(|n| n.line))
+                    && (last - p.y).abs() <= 7.5
+                {
                     return Some(node);
                 }
             } else if (super::camera::source_y(rect, panel, p.y) - row_y(i)).abs() <= LINE / 2.
@@ -303,15 +317,20 @@ impl Canvas<'_> {
         let scale = rect.width() / WIDTH;
         let detail = ((scale - 0.53) / 0.19).clamp(0., 1.);
         let pitch = screen_y(rect, panel, 1.) - screen_y(rect, panel, 0.);
+        let target = panel.nodes.iter().find(|n| n.target);
         let mut last_label = body(rect).top() - 7.;
         for (i, row) in panel.rows.iter().enumerate() {
             let y = screen_y(rect, panel, row_y(i));
             let band =
                 Rect::from_center_size(pos2(rect.center().x, y), vec2(rect.width(), LINE * pitch));
-            if !band.intersects(p.clip_rect()) {
+            let node = panel.nodes.iter().find(|node| node.line == row.number);
+            let label_visible = detail < 1.
+                && node.is_some()
+                && scale > 0.1
+                && mini_label(rect, y, &mut last_label, row.number, target.map(|n| n.line));
+            if !label_visible && !band.intersects(p.clip_rect()) {
                 continue;
             }
-            let node = panel.nodes.iter().find(|node| node.line == row.number);
             let call = self
                 .scene
                 .links
@@ -350,9 +369,8 @@ impl Canvas<'_> {
                 let mut mini = p.clone();
                 mini.multiply_opacity(1. - detail);
                 if let Some(node) = node
-                    && scale > 0.1
+                    && label_visible
                 {
-                    last_label = y.max(last_label + 15.).min(rect.bottom() - 9.);
                     let label = pos2(rect.left() + if node.target { 23. } else { 8. }, last_label);
                     let ground = v.panel_fill.lerp_to_gamma(v.text_color(), 0.035);
                     let bg = Rect::from_center_size(
@@ -381,7 +399,14 @@ impl Canvas<'_> {
                 }
             }
             if node.is_some_and(|n| n.target) {
-                let at = pos2(rect.left() + 12., if detail < 0.5 { last_label } else { y });
+                let at = pos2(
+                    rect.left() + 12.,
+                    if label_visible && detail < 0.5 {
+                        last_label
+                    } else {
+                        y
+                    },
+                );
                 p.circle_stroke(at, 4.5, (1.4, ink));
                 for dir in [vec2(1., 0.), vec2(0., 1.)] {
                     p.line_segment([at - dir * 7., at + dir * 7.], (1., ink));
@@ -564,5 +589,31 @@ impl Canvas<'_> {
             self.painter.circle_filled(pos, 3.6, color);
             self.painter.circle_filled(pos, 2.4, Color32::WHITE);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crowded_minimap_reserves_a_distinct_target_label() {
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(122., 80.));
+        let mut last = body(rect).top() - 7.;
+        let mut labels = Vec::new();
+        for i in 0..8 {
+            if mini_label(
+                rect,
+                28. + crate::count_f32(i) * 6.,
+                &mut last,
+                u32::try_from(i).unwrap(),
+                Some(7),
+            ) {
+                labels.push((i, last));
+            }
+        }
+        assert!(labels.len() < 8);
+        assert_eq!(labels.last().unwrap().0, 7);
+        assert!(labels.windows(2).all(|pair| pair[1].1 - pair[0].1 >= 15.));
     }
 }
