@@ -194,6 +194,30 @@ fn changed_head_or_pending_batch_prevents_verdict() {
 }
 
 #[test]
+fn only_feedback_edits_clear_a_review_error() {
+    let ctx = egui::Context::default();
+    let root = std::path::Path::new(".");
+    for event in [
+        Event::Summary("Needs work".into()),
+        Event::SetVerdict(Verdict::RequestChanges),
+    ] {
+        let mut state = State::sample();
+        state.details.as_mut().unwrap().review.error = Some("Submission failed".into());
+
+        state.handle(Event::SetAttribution(false), &ctx, root);
+        let review = &state.details.as_ref().unwrap().review;
+        assert_eq!(review.attribution, Some(false));
+        assert!(!review.edited);
+        assert_eq!(review.error.as_deref(), Some("Submission failed"));
+
+        state.handle(event, &ctx, root);
+        let review = &state.details.as_ref().unwrap().review;
+        assert!(review.edited);
+        assert!(review.error.is_none());
+    }
+}
+
+#[test]
 fn attribution_is_optional_per_review_and_never_counts_as_feedback() {
     let mut state = State::sample();
     let ctx = egui::Context::default();

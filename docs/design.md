@@ -73,7 +73,7 @@ One Cargo workspace from the first crate, even while it is a single package. Edi
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 ```
 
-`--locked` keeps the linter on the committed graph. `-D warnings` means a warning fails the build. We turn a lint on when it encodes an invariant we want. The `restriction` group stays off. `pedantic` stays off until a specific lint has earned a place. A noisy baseline trains people and assistants to silence lints.
+`--locked` keeps the linter on the committed graph. `-D warnings` means a warning fails the build. We turn a lint on when it encodes an invariant we want. The `restriction` group stays off. `pedantic` is enabled with exceptions in `Cargo.toml`. Clippy flags functions over 150 lines. Keep cohesive code together and explain any local exception. A noisy baseline trains people and assistants to silence lints.
 
 Starting workspace lints:
 
