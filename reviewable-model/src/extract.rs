@@ -1259,7 +1259,11 @@ mod tests {
     // A shadowing declaration must not steal reads in its own initializer.
     // Check both the definition lookup and the published reference targets.
     fn check_shadowed_reads(src: &str, expected: &[usize]) {
-        let file = crate::model::publish(parse("rust", src));
+        check_scoped_reads("rust", src, expected);
+    }
+
+    fn check_scoped_reads(language: &str, src: &str, expected: &[usize]) {
+        let file = crate::model::publish(parse(language, src));
         let bindings = named(&file, "item");
         assert_eq!(bindings.len(), 2);
         let name = bindings[0].name;
@@ -1270,6 +1274,72 @@ mod tests {
             assert_eq!(resolve_name(&file, name, site.start), Some(id), "{site:?}");
             assert_eq!(site.target, id, "{site:?}");
         }
+    }
+
+    #[test]
+    fn cpp_range_binding_only_shadows_in_body() {
+        check_scoped_reads(
+            "cpp",
+            "void run(List item) { for(const auto& item : item) { read(item); } read(item); }",
+            &[0, 1, 0],
+        );
+    }
+
+    #[test]
+    fn csharp_foreach_binding_ends_before_the_next_statement() {
+        let src = "class Box { void Run(int[] items) { foreach(int item in items) { Read(item); } Done(); } }";
+        let file = crate::model::publish(parse("csharp", src));
+        let bindings = named(&file, "item");
+        assert_eq!(bindings.len(), 1);
+        let name = bindings[0].name;
+        let sites: Vec<_> = file.sites.iter().filter(|site| site.name == name).collect();
+        assert_eq!(sites.len(), 1);
+        let id = symbol_id(&file, bindings[0]);
+        assert_eq!(resolve_name(&file, name, sites[0].start), Some(id));
+        assert_eq!(sites[0].target, id);
+        let after = u32::try_from(src.find("Done").unwrap()).unwrap();
+        assert_eq!(resolve_name(&file, name, after), None);
+    }
+
+    #[test]
+    fn kotlin_for_binding_only_shadows_in_body() {
+        check_scoped_reads(
+            "kotlin",
+            "fun run(item: List<Int>) { for (item in item) { read(item) }; read(item) }",
+            &[0, 1, 0],
+        );
+        check_scoped_reads(
+            "kotlin",
+            "fun run(item: List<Pair<Int,Int>>) { for ((key, item) in item) read(item); read(item) }",
+            &[0, 1, 0],
+        );
+    }
+
+    #[test]
+    fn ruby_block_binding_only_shadows_in_body() {
+        check_scoped_reads(
+            "ruby",
+            "def run(item)\n item.each do |item|\n read(item)\n end\n read(item)\nend",
+            &[0, 1, 0],
+        );
+    }
+
+    #[test]
+    fn ruby_field_reassignment_keeps_one_definition() {
+        let file = crate::model::publish(parse(
+            "ruby",
+            "class A; def set(v); @x = v; @x = 2; @x; end; end",
+        ));
+        let fields = named(&file, "@x");
+        assert_eq!(fields.len(), 1);
+        let id = symbol_id(&file, fields[0]);
+        let accesses: Vec<_> = file
+            .sites
+            .iter()
+            .filter(|s| s.target == id)
+            .map(|s| s.ref_kind)
+            .collect();
+        assert_eq!(accesses, [crate::model::REF_WRITE, crate::model::REF_READ]);
     }
 
     #[test]

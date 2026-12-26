@@ -798,6 +798,9 @@ mod language_tests {
             .expect("sole test client")
             .finish_benchmark();
         index.replace_semantic(provider.kind, links);
+        if lang == "ruby" {
+            assert!(!dir.join(".ruby-lsp").exists());
+        }
         let line_no = line + 1;
         let byte_col = u32::try_from(
             src.lines()
