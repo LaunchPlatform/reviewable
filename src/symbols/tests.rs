@@ -4598,3 +4598,33 @@ fn navigation_evidence_go_package_qualifier_excludes_local_type() {
         1
     );
 }
+
+#[test]
+fn navigation_evidence_unqualified_member_receiver() {
+    let dir = temp_dir();
+    dir.write(
+        "A.java",
+        "class A { int value; class B {\nString value;\nint size(){return value.length();}\n} }",
+    );
+    let index = index_repo_cached(&dir, None);
+    let target = index.resolve_at_byte("value", "A.java", 3, 18).unwrap();
+    assert_eq!(target.best.start_line, 2);
+}
+
+#[test]
+fn navigation_evidence_go_factory_receiver() {
+    let dir = temp_dir();
+    dir.write("ctx.go","package chi\ntype Context struct{}\nfunc makeCtx() *Context { return nil }\nfunc lookup() { if ctx := makeCtx(); ctx != nil {\nctx.lookup()\n} }\nfunc (c *Context) lookup() {}");
+    let index = index_repo_cached(&dir, None);
+    let hit = index.resolve_at_byte("lookup", "ctx.go", 5, 4).unwrap();
+    assert!(hit.unique);
+    assert_eq!(hit.best.start_line, 7);
+    assert_eq!(
+        index
+            .references_for_address(&hit.best.address)
+            .unwrap()
+            .sites
+            .len(),
+        1
+    );
+}
