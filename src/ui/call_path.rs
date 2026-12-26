@@ -11,6 +11,7 @@ mod camera;
 pub(in crate::ui) mod map;
 mod motion;
 mod paint;
+mod route;
 mod scene;
 
 use super::Center;

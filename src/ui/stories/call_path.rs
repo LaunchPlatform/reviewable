@@ -11,6 +11,7 @@ const GROUP: &str = "Call path";
 pub(super) fn stories() -> Vec<Story> {
     vec![
         file_map(),
+        hop_sequence(),
         Story {
             folder: "Components/Code",
             tags: &["navigation", "graph"],
@@ -160,6 +161,7 @@ fn file_map() -> Story {
 
 #[derive(Default)]
 struct FileMap {
+    sequence_only: bool,
     job: Option<crate::ui::worker::Worker<CallPathView>>,
     view: Option<CallPathView>,
     last: String,
@@ -277,6 +279,10 @@ impl StoryState for FileMap {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.add(egui::Label::new(&self.last).truncate());
         if let Some(view) = &self.view {
+            if self.sequence_only {
+                crate::ui::call_path::map::sequence_story(ui, view);
+                return;
+            }
             let props = CallPathProps {
                 view,
                 editor_symbol: None,
@@ -290,5 +296,18 @@ impl StoryState for FileMap {
                 self.last = format!("{event:?}");
             }
         }
+    }
+}
+
+fn hop_sequence() -> Story {
+    Story {
+        name: "Hop sequence",
+        make: || {
+            Box::new(FileMap {
+                sequence_only: true,
+                ..FileMap::default()
+            })
+        },
+        ..file_map()
     }
 }

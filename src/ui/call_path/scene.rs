@@ -28,7 +28,7 @@ pub(super) struct Port {
     pub line: u32,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Link {
     pub from: Port,
     pub to: Port,
@@ -252,26 +252,6 @@ impl Scene {
         (out, counts)
     }
 
-    pub(super) fn trace(&self, start: &str) -> BTreeSet<usize> {
-        let mut seen = BTreeSet::new();
-        let mut work = vec![start];
-        let mut result = BTreeSet::new();
-        while let Some(id) = work.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            for (slot, link) in self.links.iter().enumerate() {
-                if self.node(link.from).id == id {
-                    result.insert(slot);
-                    if !self.node(link.to).target {
-                        work.push(&self.node(link.to).id);
-                    }
-                }
-            }
-        }
-        result
-    }
-
     fn place(&mut self, node: &PlacedNode, depth: usize, index: &SymbolIndex) -> Port {
         let mut definition = node.clone();
         if let Some(mark) = index.definition_mark(&node.id) {
@@ -416,7 +396,18 @@ fn test_caller(){b2();}
             .iter()
             .find(|l| full.node(l.from).name == "a6")
             .unwrap();
-        let trace = full.trace(&full.node(deepest.from).id);
+        let routes = super::super::route::Routes::find(
+            &full,
+            super::super::route::Start::Function(deepest.from.panel, deepest.from.node),
+        );
+        let trace = routes.path(0);
+        assert_eq!(
+            trace
+                .iter()
+                .map(|&i| full.node(full.links[i].from).name.as_str())
+                .collect::<Vec<_>>(),
+            ["a6", "a5", "a4", "a3", "a2", "a1"]
+        );
         assert_eq!(trace.len(), 6);
         assert!(
             trace
