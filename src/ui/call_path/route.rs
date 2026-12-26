@@ -91,6 +91,53 @@ fn caller_distances(scene: &Scene) -> BTreeMap<(usize, usize), usize> {
     distance
 }
 
+// Find a simple route through two ordered calls. First bridge their inner
+// endpoints, then reach the target without revisiting the bridge. Each BFS
+// visits a node at most once, even if the graph has exponentially many paths.
+fn connected(scene: &Scene, first: usize, second: usize) -> bool {
+    let a = scene.links[first];
+    let b = scene.links[second];
+    if key(a.from) == key(b.to) || scene.node(a.from).target || scene.node(b.from).target {
+        return false;
+    }
+    let mut blocked = BTreeSet::from([key(a.from), key(b.to)]);
+    let mut queue = VecDeque::from([(a.to, Vec::new())]);
+    let mut seen = BTreeSet::new();
+    while let Some((at, mut path)) = queue.pop_front() {
+        if blocked.contains(&key(at)) || !seen.insert(key(at)) || scene.node(at).target {
+            continue;
+        }
+        path.push(key(at));
+        if key(at) == key(b.from) {
+            blocked.remove(&key(b.to));
+            blocked.extend(path);
+            let mut tail = VecDeque::from([b.to]);
+            while let Some(node) = tail.pop_front() {
+                if !blocked.insert(key(node)) {
+                    continue;
+                }
+                if scene.node(node).target {
+                    return true;
+                }
+                tail.extend(
+                    scene
+                        .links
+                        .iter()
+                        .filter(|l| key(l.from) == key(node))
+                        .map(|l| l.to),
+                );
+            }
+            return false;
+        }
+        for link in &scene.links {
+            if key(link.from) == key(at) {
+                queue.push_back((link.to, path.clone()));
+            }
+        }
+    }
+    false
+}
+
 impl Routes {
     pub(super) fn find(scene: &Scene, start: Start) -> Self {
         let mut routes = Self::default();
@@ -178,68 +225,32 @@ impl Routes {
         if routes.limited
             && let Some(slot) = routes.through
         {
-            routes.include_branches(scene, slot, &remaining);
+            routes.include_branches(scene, slot);
         }
         routes
     }
 
-    // Do not let the numbered route budget hide whole branches. Walk each
-    // side of the selected call once. In recursive regions, keep the verified
-    // simple paths instead of claiming that a back-edge is a separate route.
-    fn include_branches(
-        &mut self,
-        scene: &Scene,
-        slot: usize,
-        remaining: &BTreeMap<(usize, usize), usize>,
-    ) {
-        let selected = scene.links[slot];
-        let mut branches = BTreeSet::new();
-        let mut roots = BTreeSet::new();
-        for reverse in [true, false] {
-            let mut queue = VecDeque::from([if reverse { selected.from } else { selected.to }]);
-            let mut seen = BTreeSet::new();
-            while let Some(at) = queue.pop_front() {
-                if !seen.insert(key(at)) || scene.node(at).target {
-                    continue;
-                }
-                let mut has_more = false;
-                for (i, link) in scene.links.iter().enumerate() {
-                    let (from, to) = if reverse {
-                        (link.to, link.from)
-                    } else {
-                        (link.from, link.to)
-                    };
-                    if key(from) != key(at)
-                        || scene.node(link.from).target
-                        || (!reverse && !remaining.contains_key(&key(link.to)))
-                    {
-                        continue;
-                    }
-                    if i == slot {
-                        return;
-                    }
-                    branches.insert(i);
-                    queue.push_back(to);
-                    has_more = true;
-                }
-                if reverse && !has_more {
-                    roots.insert(at.panel);
-                }
+    // For the overview, check each remaining edge independently of the
+    // numbered sample. One recursive branch cannot hide unrelated routes.
+    fn include_branches(&mut self, scene: &Scene, slot: usize) {
+        for i in 0..scene.links.len() {
+            if !self.matching.contains(&i)
+                && (connected(scene, i, slot) || connected(scene, slot, i))
+            {
+                self.matching.insert(i);
             }
         }
-        // Acyclic branches can be combined freely. Peel their leaves to
-        // distinguish them from loops without enumerating combinations.
-        let mut pending = branches.clone();
-        while !pending.is_empty() {
-            let sources: BTreeSet<_> = pending.iter().map(|&i| key(scene.links[i].from)).collect();
-            let before = pending.len();
-            pending.retain(|&i| sources.contains(&key(scene.links[i].to)));
-            if pending.len() == before {
-                return;
+        let called: BTreeSet<_> = self
+            .matching
+            .iter()
+            .map(|&i| key(scene.links[i].to))
+            .collect();
+        for &i in &self.matching {
+            let from = scene.links[i].from;
+            if !called.contains(&key(from)) {
+                self.starts.insert(from.panel);
             }
         }
-        self.matching.extend(branches);
-        self.starts.extend(roots);
     }
 
     pub(super) fn select(&self, pin: &mut Pin) {
@@ -758,7 +769,30 @@ mod tests {
         assert!(all.paths.iter().all(|path| path[0] == edge));
         // Every direct caller is reachable, even if the numbered sample
         // spends its entire budget on one of the intermediate branches.
-        assert!((0..4).all(|i| all.matching.contains(&i)));
+        // The last layer has four parallel choices. The other three
+        // are siblings of the selected edge, not part of the route.
+        let immediate = scene.links[edge].to;
+        let expected: BTreeSet<_> = scene
+            .links
+            .iter()
+            .enumerate()
+            .filter(|(i, l)| {
+                *i == edge || l.from.node == immediate.node || l.from.node < immediate.node - 3
+            })
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(all.matching, expected);
+        let left = scene.links[4].from;
+        let right = scene.links[8].from;
+        for (from, to) in [(left, right), (right, left)] {
+            scene.links.push(super::super::scene::Link {
+                from,
+                to,
+                ..template
+            });
+        }
+        let recursive = Routes::find(&scene, Start::Edge(edge));
+        assert!(expected.is_subset(&recursive.matching));
     }
 
     #[test]

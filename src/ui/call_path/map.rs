@@ -16,9 +16,18 @@ struct State {
     camera: Option<Camera>,
     destination: Option<Camera>,
     pin: Option<Pin>,
+    clicked_call: Option<usize>,
 }
 
 impl State {
+    fn double_click(&mut self, marker: Option<usize>, curve: Option<usize>) -> Option<usize> {
+        // A first click can put a new badge over the curve. A displaced
+        // badge can also overlap a different curve. Keep the first hit.
+        self.clicked_call
+            .take()
+            .filter(|&slot| Some(slot) == marker || Some(slot) == curve)
+    }
+
     fn navigate(&mut self, destination: Camera) {
         self.destination = Some(destination);
     }
@@ -281,7 +290,16 @@ pub(in crate::ui) fn show(
     let marker = state
         .pin
         .and_then(|_| pointer.and_then(|pos| numbers.hit(pos)));
-    if response.clicked() && badge.is_none() {
+    let numbered = marker.map(|step| routes.path(state.pin.map_or(0, |pin| pin.choice))[step]);
+    let zoom = if response.double_clicked() && badge.is_none() {
+        state.double_click(numbered, hovered)
+    } else {
+        if response.clicked() {
+            state.clicked_call = numbered.or(hovered);
+        }
+        None
+    };
+    if response.clicked() && badge.is_none() && zoom.is_none() {
         if let (Some(pin), Some(step)) = (&mut state.pin, marker) {
             pin.hop = step;
             response.request_focus();
@@ -310,9 +328,7 @@ pub(in crate::ui) fn show(
     canvas.starts.extend(&routes.starts);
     canvas.trace.extend(path.iter().copied());
     let map_id = response.id;
-    // The first click can put a numbered badge under the pointer. Keep the
-    // original curve as the double-click target even when that happens.
-    let follow = hovered.filter(|_| response.double_clicked()).map(|slot| {
+    let follow = zoom.map(|slot| {
         let points = &curves[slot];
         let link = &scene.links[slot];
         let at = pointer.unwrap_or_default();
@@ -578,6 +594,18 @@ pub(in crate::ui) fn sequence_story(ui: &mut Ui, view: &super::CallPathView) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_displaced_number_follows_its_own_call_even_over_another_curve() {
+        let clicked = || State {
+            clicked_call: Some(3),
+            ..State::default()
+        };
+        assert_eq!(clicked().double_click(Some(3), None), Some(3));
+        assert_eq!(clicked().double_click(Some(3), Some(5)), Some(3));
+        assert_eq!(clicked().double_click(Some(5), Some(3)), Some(3));
+        assert_eq!(clicked().double_click(Some(5), None), None);
+    }
 
     #[test]
     fn replacing_targets_releases_previous_file_maps() {

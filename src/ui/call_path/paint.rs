@@ -166,10 +166,14 @@ impl Canvas<'_> {
             );
         };
         if panel.depth != 0
-            && panel
-                .nodes
-                .iter()
-                .any(|n| self.scene.entries.contains(&n.id))
+            && panel.nodes.iter().any(|n| {
+                self.scene.entries.contains(&n.id)
+                    && (self.trace.is_empty()
+                        || self
+                            .trace
+                            .iter()
+                            .any(|&i| self.scene.node(self.scene.links[i].from).id == n.id))
+            })
         {
             chip(left, "ENTRY", self.accent(0));
         } else if panel.depth != 0 && self.starts.contains(&slot) {
@@ -193,10 +197,6 @@ impl Canvas<'_> {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Paint the panel in z order under a common clip and opacity"
-    )]
     pub(super) fn panel(&self, slot: usize, hovered: Option<usize>) {
         let rect = self.rects[slot];
         if !rect.intersects(self.painter.clip_rect()) {
@@ -333,10 +333,6 @@ impl Canvas<'_> {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Both zoom levels share row positions and label collision state"
-    )]
     fn rows(&self, slot: usize, p: &Painter) {
         let panel = &self.scene.panels[slot];
         let v = self.ui.visuals();
