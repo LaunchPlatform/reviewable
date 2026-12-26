@@ -111,8 +111,10 @@ This opt-in worker writes local stderr summaries. It never requests a repaint. S
 | Are frames reaching the screen regularly? | [PresentMon](https://github.com/GameTechDev/PresentMon) on Windows | Filter to reviewable.exe. Compare displayed intervals and CPU/GPU durations during continuous motion. Use [eframe's previous-frame CPU time](https://github.com/emilk/egui/blob/0.37.0/crates/eframe/src/epi.rs) as a possible wider CPU measurement including rendering and excluding vsync wait. |
 | Is there redundant drawing? | [RenderDoc](https://github.com/baldurk/renderdoc) on supported Windows/Linux backends | Capture one frame. Inspect draws, scissor rectangles and pixel history where supported. egui batches shapes, so draw calls do not map one-to-one to widgets. |
 
+The project’s dev shell includes Samply. Run `direnv reload` if you already use direnv, or enter a fresh `devenv shell`. Outside devenv, install it with `cargo install samply --locked`.
+
 ```sh
-cargo install samply --locked
+samply --version
 CARGO_PROFILE_RELEASE_DEBUG=1 cargo build --release --locked --bin reviewable
 samply record ./target/release/reviewable /path/to/checkout
 ```
