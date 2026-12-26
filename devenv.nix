@@ -33,6 +33,7 @@ in
     pkgs.gnupg
     pkgs.pkg-config
     pkgs.python3
+    pkgs.samply
     pkgs.stdenv.cc
   ];
 

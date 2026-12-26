@@ -34,6 +34,7 @@ pub(in crate::ui) enum SettingsEvent {
     DeleteLocalBranch(bool),
     RevokeAuthor(usize),
     ToggleDiagnostics,
+    ToggleUiMetrics,
     OpenLogs,
     ClearLogs,
     RevokeImages(usize),
@@ -42,8 +43,15 @@ pub(in crate::ui) enum SettingsEvent {
     RestoreDefaults,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(in crate::ui) struct UiMetrics<'a> {
+    pub(in crate::ui) enabled: bool,
+    pub(in crate::ui) latest: Option<&'a str>,
+}
+
 /// Borrowed preferences and the faces available on this machine.
 pub(in crate::ui) struct SettingsProps<'a> {
+    pub(in crate::ui) metrics: UiMetrics<'a>,
     pub(in crate::ui) settings: &'a UserSettings,
     pub(in crate::ui) interface_fonts: &'a [Face],
     pub(in crate::ui) code_fonts: &'a [Face],
@@ -113,7 +121,13 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
     ui.separator();
     pull_settings(ui, props.settings, events);
     author_settings(ui, props.settings, events);
-    diagnostics(ui, events, props.pending_action, props.diagnostic_status);
+    diagnostics(
+        ui,
+        events,
+        props.pending_action,
+        props.diagnostic_status,
+        props.metrics,
+    );
     image_settings(ui, props.settings, events);
     ui.separator();
     if kit::menu_button(ui, "arrow-counter-clockwise", "Restore defaults").clicked() {
@@ -126,6 +140,7 @@ pub(in crate::ui) fn diagnostics(
     events: &mut Vec<SettingsEvent>,
     pending: Option<crate::diagnostics::Action>,
     status: Option<&str>,
+    metrics: UiMetrics<'_>,
 ) {
     use crate::diagnostics;
     section(
@@ -176,6 +191,24 @@ pub(in crate::ui) fn diagnostics(
             ui.data_mut(|d| d.insert_temp(id, true));
         }
     });
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        let mut enabled = metrics.enabled;
+        if ui
+            .checkbox(&mut enabled, "Record UI metrics for this session")
+            .changed()
+        {
+            events.push(SettingsEvent::ToggleUiMetrics);
+        }
+        if ui
+            .add_enabled(metrics.latest.is_some(), kit::button("Copy latest metrics"))
+            .clicked()
+            && let Some(line) = metrics.latest
+        {
+            ui.ctx().copy_text(line.to_owned());
+        }
+    });
+    ui.weak("Measures frame rate, panel timings and repaint requests. Copy the latest one-second summary here or follow it in the terminal.");
     if let Some(status) = status {
         ui.label(status);
     }

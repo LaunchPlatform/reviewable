@@ -11,6 +11,7 @@ use crate::ui::appearance::CodeMetrics;
 use crate::ui::appearance::interface_font;
 use crate::ui::settings::SettingsEvent;
 use crate::ui::settings::SettingsProps;
+use crate::ui::settings::UiMetrics;
 
 const GROUP: &str = "Settings";
 
@@ -62,6 +63,7 @@ pub(super) fn stories() -> Vec<Story> {
                 settings,
                 notice: None,
                 last: "none".to_owned(),
+                metrics: UiMetrics::default(),
             })
         }),
         story("Defaults", || {
@@ -69,6 +71,7 @@ pub(super) fn stories() -> Vec<Story> {
                 settings: UserSettings::default(),
                 notice: None,
                 last: "none".to_owned(),
+                metrics: UiMetrics::default(),
             })
         }),
         story("Large code, map hidden", || {
@@ -88,6 +91,7 @@ pub(super) fn stories() -> Vec<Story> {
                     "Could not save settings: the settings directory is not writable.".to_owned(),
                 ),
                 last: "none".to_owned(),
+                metrics: UiMetrics::default(),
             })
         }),
     ]
@@ -107,15 +111,30 @@ impl StoryState for WidthFixture {
 }
 
 #[derive(Default)]
-struct Diagnostics(Vec<SettingsEvent>);
+struct Diagnostics {
+    events: Vec<SettingsEvent>,
+    metrics: UiMetrics<'static>,
+}
 impl StoryState for Diagnostics {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        crate::ui::settings::diagnostics(ui, &mut self.0, None, None);
-        ui.label(format!("Last event: {:?}", self.0.last()));
+        let prior = self.events.len();
+        crate::ui::settings::diagnostics(ui, &mut self.events, None, None, self.metrics);
+        for event in &self.events[prior..] {
+            toggle_metrics(&mut self.metrics, event);
+        }
+        ui.label(format!("Last event: {:?}", self.events.last()));
+    }
+}
+
+fn toggle_metrics(metrics: &mut UiMetrics<'static>, event: &SettingsEvent) {
+    if matches!(event, SettingsEvent::ToggleUiMetrics) {
+        metrics.enabled = !metrics.enabled;
+        metrics.latest = Some("UI 60.0 fps 60 frames/60 passes | p95 ms total 3.20 | dropped 0");
     }
 }
 
 struct SettingsFixture {
+    metrics: UiMetrics<'static>,
     settings: UserSettings,
     notice: Option<String>,
     last: String,
@@ -127,6 +146,7 @@ impl StoryState for SettingsFixture {
         let interface_fonts = interface_choices(&[]);
         let code_fonts = code_choices(&[]);
         let props = SettingsProps {
+            metrics: self.metrics,
             settings: &self.settings,
             interface_fonts: &interface_fonts,
             code_fonts: &code_fonts,
@@ -138,6 +158,7 @@ impl StoryState for SettingsFixture {
         };
         for event in crate::ui::settings::show(ui, &props) {
             self.last = format!("{event:?}");
+            toggle_metrics(&mut self.metrics, &event);
             apply(&mut self.settings, &event);
             if matches!(event, SettingsEvent::RestoreDefaults) {
                 self.notice = None;
@@ -148,7 +169,10 @@ impl StoryState for SettingsFixture {
 
 fn apply(settings: &mut UserSettings, event: &SettingsEvent) {
     match event {
-        SettingsEvent::ToggleDiagnostics | SettingsEvent::OpenLogs | SettingsEvent::ClearLogs => {}
+        SettingsEvent::ToggleUiMetrics
+        | SettingsEvent::ToggleDiagnostics
+        | SettingsEvent::OpenLogs
+        | SettingsEvent::ClearLogs => {}
         SettingsEvent::Theme(theme) => settings.theme = *theme,
         SettingsEvent::InterfaceSize(size) => settings.interface_size = *size,
         SettingsEvent::AnnotationWidth(width) => settings.annotation_width = *width,
