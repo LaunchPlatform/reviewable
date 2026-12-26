@@ -20,6 +20,18 @@ struct State {
 }
 
 impl State {
+    fn pin_route(&mut self, seed: Start, routes: &Routes) -> usize {
+        // A double-click starts with a single click. Re-selecting the
+        // same call should keep the route the user is inspecting.
+        let mut pin = self
+            .pin
+            .filter(|p| p.start == seed)
+            .unwrap_or_else(|| Pin::new(seed));
+        routes.select(&mut pin);
+        self.pin = Some(pin);
+        pin.choice
+    }
+
     fn double_click(&mut self, marker: Option<usize>, curve: Option<usize>) -> Option<usize> {
         // A first click can put a new badge over the curve. A displaced
         // badge can also overlap a different curve. Keep the first hit.
@@ -306,10 +318,8 @@ pub(in crate::ui) fn show(
         } else if let Some(seed) = start {
             response.request_focus();
             routes = branches.routes(scene, start);
-            let mut pin = Pin::new(seed);
-            routes.select(&mut pin);
-            state.pin = Some(pin);
-            numbers = route::Markers::place(&canvas, routes.path(0), &curves);
+            let choice = state.pin_route(seed, &routes);
+            numbers = route::Markers::place(&canvas, routes.path(choice), &curves);
         }
     }
     let path = routes.path(state.pin.map_or(0, |pin| pin.choice));
@@ -594,6 +604,26 @@ pub(in crate::ui) fn sequence_story(ui: &mut Ui, view: &super::CallPathView) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clicking_a_shared_call_again_keeps_the_inspected_caller() {
+        let view = crate::ui::fixtures::shared_edge_view();
+        let scene = &view.production_maps;
+        let shared = scene
+            .links
+            .iter()
+            .position(|link| scene.node(link.from).name == "helper")
+            .unwrap();
+        let seed = Start::Edge(shared);
+        let routes = Routes::find(scene, seed);
+        let mut state = State::default();
+        state.pin_route(seed, &routes);
+        state.pin.as_mut().unwrap().choice = 1;
+        let choice = state.pin_route(seed, &routes);
+        let path = routes.path(choice);
+        assert_eq!(scene.node(scene.links[path[0]].from).name, "other");
+        assert_eq!(path[state.pin.unwrap().hop], shared);
+    }
 
     #[test]
     fn a_displaced_number_follows_its_own_call_even_over_another_curve() {
