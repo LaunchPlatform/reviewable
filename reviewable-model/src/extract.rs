@@ -1286,6 +1286,20 @@ mod tests {
     }
 
     #[test]
+    fn csharp_conditional_invocation_preserves_receiver() {
+        let src = "class Box { void Ping() {} void Run() { other?.Ping(); } }";
+        let file = crate::model::publish(parse("csharp", src));
+        let call = file
+            .sites
+            .iter()
+            .find(|site| file.strings[idx(site.name)] == "Ping")
+            .unwrap();
+        assert_eq!(call.form, crate::model::CALL_METHOD);
+        assert_eq!(file.strings[idx(call.qualifier)], "other");
+        assert_eq!(call.target, crate::model::NONE);
+    }
+
+    #[test]
     fn csharp_foreach_binding_ends_before_the_next_statement() {
         let src = "class Box { void Run(int[] items) { foreach(int item in items) { Read(item); } Done(); } }";
         let file = crate::model::publish(parse("csharp", src));

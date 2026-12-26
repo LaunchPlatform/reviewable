@@ -129,12 +129,16 @@ fn extended_grammars_reject_unknown_receivers() {
             "Box.cs",
             "class Box { void ping() {}\nvoid run() { other.ping(); } }",
         ),
+        (
+            "Box.cs",
+            "class Box { void ping() {}\nvoid run() { other?.ping(); } }",
+        ),
         ("Box.kt", "fun ping() {}\nfun run() { other.ping() }"),
         ("box.rb", "def ping()\nend\ndef run()\n  other.ping()\nend"),
     ] {
         let dir = TempDir::with_files("extra-receiver", &[(path, source)]);
         let index = index_repo_cached(&dir, None);
-        let row = source.lines().find(|row| row.contains("other.")).unwrap();
+        let row = source.lines().find(|row| row.contains("other")).unwrap();
         assert!(
             index
                 .resolve_at_byte("ping", path, line_of(source, row), field_col(row, "ping"))
