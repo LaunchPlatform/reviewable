@@ -840,6 +840,7 @@ fn path_form(kind: &str) -> Option<u8> {
         | "navigation_expression"
         | "navigation_suffix"
         | "member_access_expression"
+        | "member_binding_expression"
         | "field_access" => Some(CALL_METHOD),
         "scoped_identifier" | "qualified_identifier" | "scoped_type_identifier" => {
             Some(CALL_SCOPED)
@@ -866,6 +867,13 @@ fn qualifier_text(parent: Node<'_>, src: &str) -> Option<String> {
         .or_else(|| parent.child_by_field_name("target"))
         .or_else(|| match parent.kind() {
             "member_access_expression" => parent.child_by_field_name("expression"),
+            "member_binding_expression" => {
+                let access = parent.parent()?.parent()?;
+                if access.kind() != "conditional_access_expression" {
+                    return None;
+                }
+                access.child_by_field_name("condition")
+            }
             "navigation_expression" => parent.named_child(0).filter(|n| n.kind() == "identifier"),
             _ => None,
         })?;

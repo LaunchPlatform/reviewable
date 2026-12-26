@@ -27,7 +27,10 @@ impl Language for CSharp {
         kind == "invocation_expression"
     }
     fn is_path_node(&self, kind: &str) -> bool {
-        kind == "member_access_expression" || syntax::is_path_node(kind)
+        matches!(
+            kind,
+            "member_access_expression" | "member_binding_expression"
+        ) || syntax::is_path_node(kind)
     }
     fn is_import_node(&self, kind: &str) -> bool {
         kind == "using_directive"
@@ -35,7 +38,10 @@ impl Language for CSharp {
 
     fn name_use(&self, node: Node<'_>) -> Option<NameUse> {
         let parent = node.parent()?;
-        if parent.kind() != "member_access_expression" || !syntax::named_child(parent, "name", node)
+        if !matches!(
+            parent.kind(),
+            "member_access_expression" | "member_binding_expression"
+        ) || !syntax::named_child(parent, "name", node)
         {
             return None;
         }
@@ -62,6 +68,14 @@ impl Language for CSharp {
             "constructor_declaration" => (KIND_FN, ROLE_CONSTRUCTOR),
             "local_function_statement" => (KIND_FN, ROLE_NESTED),
             "property_declaration" | "enum_member_declaration" => (KIND_FIELD, ROLE_ITEM),
+            "foreach_statement" => {
+                let name = node.child_by_field_name("left")?;
+                if name.kind() != "identifier" {
+                    return None;
+                }
+                let body = node.child_by_field_name("body")?;
+                return syntax::loop_bindings([name], body, body);
+            }
             "parameter" => {
                 return Some(binding(
                     KIND_VAR,

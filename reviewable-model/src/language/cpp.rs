@@ -46,6 +46,12 @@ impl Language for Cpp {
 
     fn define<'a>(&self, node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
         match node.kind() {
+            "for_range_loop" => {
+                let mut names = Vec::new();
+                syntax::declarator_names(node.child_by_field_name("declarator")?, &mut names);
+                let body = node.child_by_field_name("body")?;
+                syntax::loop_bindings(names, body, body)
+            }
             "class_specifier" => {
                 node.child_by_field_name("body")?;
                 named_container(KIND_CLASS, ROLE_ITEM, node)

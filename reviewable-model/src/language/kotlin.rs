@@ -96,6 +96,22 @@ impl Language for Kotlin {
         let name = node
             .named_children(&mut cursor)
             .find(|child| child.kind() == "identifier")?;
+        if node.kind() == "variable_declaration" {
+            let mut parent = node.parent()?;
+            if parent.kind() == "multi_variable_declaration" {
+                parent = parent.parent()?;
+            }
+            if parent.kind() == "for_statement" {
+                // Kotlin has no body field. The statement follows the closing
+                // parenthesis and can be a single expression or a block.
+                let mut cursor = parent.walk();
+                let body = parent
+                    .children(&mut cursor)
+                    .skip_while(|child| child.kind() != ")")
+                    .find(|child| child.is_named() && !child.is_extra())?;
+                return syntax::loop_bindings([name], body, body);
+            }
+        }
         Some(binding(kind, role, name))
     }
 }
