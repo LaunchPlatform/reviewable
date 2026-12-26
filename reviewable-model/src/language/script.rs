@@ -29,6 +29,7 @@ use crate::model::ROLE_ITEM;
 use crate::model::ROLE_LOCAL;
 use crate::model::ROLE_METHOD;
 use crate::model::ROLE_PARAM;
+use crate::model::ROLE_TYPE_PARAM;
 
 enum Grammar {
     JavaScript,
@@ -146,6 +147,20 @@ impl Language for Script {
                 // the iterable (the temporal dead zone).
                 syntax::loop_bindings([name], node.child_by_field_name("right")?, node)
             }
+            "type_parameter" if self.typescript => {
+                // The parameter belongs to its immediate declaration. In a generic
+                // method signature that is the method, not the enclosing interface.
+                let owner = node.parent()?.parent()?;
+                Some(Definition::Binding(Binding::Declarators {
+                    kind: KIND_VAR,
+                    role: ROLE_TYPE_PARAM,
+                    items: vec![Declarator::Names {
+                        node,
+                        names: vec![node.child_by_field_name("name")?],
+                        scope_end: syntax::end_byte(owner),
+                    }],
+                }))
+            }
             "formal_parameters" => {
                 let mut names = Vec::new();
                 syntax::parameter_list_names(node, &mut names);
@@ -162,6 +177,12 @@ impl Language for Script {
             }
             _ => None,
         }
+    }
+
+    fn function_value<'a>(&self, node: Node<'a>) -> Option<Vec<Node<'a>>> {
+        // The shared linker checks the binding, so a shadowing local remains
+        // a read. Dotted arguments need receiver evidence and are not bare names.
+        (node.kind() == "identifier" && node.parent()?.kind() == "arguments").then(Vec::new)
     }
 
     fn name_use(&self, node: Node<'_>) -> Option<NameUse> {

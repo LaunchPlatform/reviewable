@@ -109,6 +109,13 @@ pub enum Binding<'a> {
         /// Byte range where uses can see these names.
         scope: std::ops::Range<u32>,
     },
+    /// Bindings introduced successively by a guard and available after it.
+    Guard {
+        /// Identifier and first byte visible to subsequent conditions.
+        names: Vec<(Node<'a>, u32)>,
+        /// The branch where none of the new names is visible.
+        failure: std::ops::Range<u32>,
+    },
     /// A single field bound onto an explicit parent container id.
     Field {
         /// Identifier node for the field name.

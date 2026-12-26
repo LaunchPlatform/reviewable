@@ -87,6 +87,9 @@ impl Language for Python {
             return None;
         }
         let parent = node.parent()?;
+        if parent.kind() == "keyword_argument" && syntax::named_child(parent, "name", node) {
+            return Some(NameUse::Label);
+        }
         if parent.kind() != "attribute" || !syntax::named_child(parent, "attribute", node) {
             return None;
         }

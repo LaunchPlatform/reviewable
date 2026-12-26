@@ -174,3 +174,37 @@ fn script_callback_arguments_are_located_value_edges_unless_shadowed() {
         );
     }
 }
+
+#[test]
+fn generic_parameters_do_not_steal_value_names() {
+    let source = "function random() {}\nfunction read<random>(x: random) {\nuse(random);\n}\n";
+    let dir = TempDir::with_files("type-value", &[("a.ts", source)]);
+    let index = index_repo_cached(&dir, None);
+    assert_eq!(hit(&index, "a.ts", 2, "random", 25).start_line, 2);
+    let callee = hit(&index, "a.ts", 3, "random", 4);
+    assert_eq!(callee.start_line, 1);
+    assert_eq!(
+        index.references_for_address(&callee.address).unwrap().sites[0].access,
+        ReferenceAccess::Value
+    );
+}
+
+#[test]
+fn swift_guard_tuple_bindings_survive_closure_compaction_and_stop_at_the_block() {
+    let src = "func f() {\nif ready {\nguard let (x, y) = pair else { return }\nxs.map { _ in x + y }\n}\nuse(x)\n}\n";
+    let dir = TempDir::with_files("guard-tuple", &[("a.swift", src)]);
+    let index = index_repo_cached(&dir, None);
+    for (name, col) in [("x", 14), ("y", 18)] {
+        let target = hit(&index, "a.swift", 4, name, col);
+        assert_eq!(target.start_line, 3);
+        assert_eq!(
+            index
+                .references_for_address(&target.address)
+                .unwrap()
+                .sites
+                .len(),
+            1
+        );
+    }
+    assert!(index.resolve_at_byte("x", "a.swift", 6, 4).is_none());
+}

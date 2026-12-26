@@ -64,6 +64,7 @@ impl Language for Swift {
             "function_declaration" | "protocol_function_declaration" => function_declaration(node),
             "init_declaration" => Some(init_declaration(node)),
             "enum_entry" => enum_cases(node),
+            "guard_statement" => guard_bindings(node),
             "for_statement" => {
                 let item = node.child_by_field_name("item")?;
                 let name = item.named_child(0)?;
@@ -84,7 +85,29 @@ impl Language for Swift {
     }
 
     fn name_use(&self, node: Node<'_>) -> Option<NameUse> {
+        if node.parent()?.kind() == "value_argument_label" {
+            return Some(NameUse::Label);
+        }
         navigation_use(node)
+    }
+
+    fn is_assignment_target(&self, node: Node<'_>) -> bool {
+        // In a.b.c only the last suffix is directly assignable.
+        let Some(parent) = node.parent() else {
+            return false;
+        };
+        let target = if parent.kind() == "navigation_suffix" {
+            parent.parent().and_then(|nav| nav.parent())
+        } else {
+            Some(parent)
+        };
+        target.is_some_and(|target| {
+            target.kind() == "directly_assignable_expression"
+                && target.parent().is_some_and(|assignment| {
+                    assignment.kind() == "assignment"
+                        && syntax::named_child(assignment, "target", target)
+                })
+        })
     }
 
     fn ignored_binding(&self, name: &str) -> bool {
@@ -115,6 +138,49 @@ impl Language for Swift {
         let mut cursor = call.walk();
         call.named_children(&mut cursor)
             .find(|child| child.kind() != "call_suffix")
+    }
+}
+
+/// Swift flattens each guard condition into children of the statement.
+/// Only commas *between* conditions have no field, unlike commas inside
+/// tuple patterns. Each binding is visible to the following conditions.
+fn guard_bindings(node: Node<'_>) -> Option<Definition<'_>> {
+    let mut pending = Vec::new();
+    let mut names = Vec::new();
+    let mut binding = false;
+    let mut cursor = node.walk();
+    if !cursor.goto_first_child() {
+        return None;
+    }
+    loop {
+        let child = cursor.node();
+        match (cursor.field_name(), child.kind()) {
+            (Some("bound_identifier"), "simple_identifier") => pending.push(child),
+            (Some("condition"), "value_binding_pattern") => binding = true,
+            (Some("condition"), "pattern") if binding && child.named_child_count() == 1 => {
+                if let Some(leaf) = child
+                    .named_child(0)
+                    .filter(|leaf| leaf.kind() == "simple_identifier")
+                {
+                    pending.push(leaf);
+                }
+            }
+            (None, "," | "else") => {
+                let at = u32::try_from(child.start_byte()).ok()?;
+                names.extend(pending.drain(..).map(|name| (name, at)));
+                binding = false;
+                if child.kind() == "else" {
+                    return (!names.is_empty()).then_some(Definition::Binding(Binding::Guard {
+                        names,
+                        failure: at..syntax::end_byte(node),
+                    }));
+                }
+            }
+            _ => {}
+        }
+        if !cursor.goto_next_sibling() {
+            return None;
+        }
     }
 }
 
