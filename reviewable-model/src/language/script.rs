@@ -185,7 +185,35 @@ impl Language for Script {
         (node.kind() == "identifier" && node.parent()?.kind() == "arguments").then(Vec::new)
     }
 
+    fn refine_sites(&self, file: &mut crate::model::PackedFile, _: Node<'_>, _: &str) {
+        use crate::model::{NONE, REF_VALUE, idx, name_hits, resolve_kept};
+        for i in 0..file.sites.len() {
+            let site = file.sites[i];
+            if site.ref_kind != REF_VALUE
+                || !name_hits(file, site.name)
+                    .iter()
+                    .any(|&(_, id)| file.symbols[idx(id)].role == ROLE_METHOD)
+            {
+                continue;
+            }
+            // A bare argument cannot refer to an instance method by name.
+            let target = resolve_kept(file, site.name, site.start, |s| {
+                !matches!(s.role, ROLE_METHOD | ROLE_TYPE_PARAM)
+            })
+            .unique();
+            if let Some(id) = target
+                && file.symbols[idx(id)].kind != KIND_FN
+            {
+                file.sites[i].ref_kind = crate::model::REF_READ;
+            }
+            file.sites[i].constrain(target.unwrap_or(NONE));
+        }
+    }
+
     fn name_use(&self, node: Node<'_>) -> Option<NameUse> {
+        if node.kind() == "type_identifier" && node.parent()?.kind() == "nested_type_identifier" {
+            return Some(NameUse::QualifiedType);
+        }
         if node.kind() != "property_identifier" {
             return None;
         }

@@ -19,8 +19,8 @@ use crate::tree::TreeModel;
 
 /// On-disk cache format generation embedded in cache paths.
 ///
-/// `v17` records constrained sites and scoped type parameters.
-pub const FORMAT_VERSION: &str = "v17";
+/// `v18` records constrained sites and scoped type parameters.
+pub const FORMAT_VERSION: &str = "v18";
 
 /// Disk-backed cache storing archived [`PackedFile`] and [`TreeModel`] payloads.
 #[derive(Debug)]

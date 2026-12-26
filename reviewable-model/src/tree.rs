@@ -237,7 +237,9 @@ fn resolve_tree_calls(
             };
             let (target, candidates) = if let Some(id) = resolved.clone().unique() {
                 (locator(input.path, input.file, id), Vec::new())
-            } else if matches!(&resolved, ResolvedId::Candidates(ids) if !ids.is_empty()) {
+            } else if site.constrained()
+                || matches!(&resolved, ResolvedId::Candidates(ids) if !ids.is_empty())
+            {
                 // Overloads and other same-file ties stay unresolved. A later
                 // file must not win by display name.
                 (String::new(), Vec::new())

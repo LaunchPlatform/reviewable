@@ -166,7 +166,7 @@ fn collect<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
 }
 
 use crate::model::{
-    PackedFile, PackedSite, REF_CALL, REF_READ, REF_WRITE, idx, name_hits, resolve_kept,
+    NONE, PackedFile, PackedSite, REF_CALL, REF_READ, REF_WRITE, idx, name_hits, resolve_kept,
 };
 
 use super::syntax::node_at;
@@ -255,14 +255,23 @@ fn local_target(file: &PackedFile, site: &PackedSite, root: Node<'_>, src: &str)
     // Fixed-arity overloads precede variable-arity invocation. Keep a tie
     // unresolved when only argument types could distinguish the methods.
     let mut exact = None;
+    let mut variadic = None;
     for id in members {
         let decl = node_at(root, file.symbols[idx(id)].name_byte)?.parent()?;
         let params = decl.child_by_field_name("parameters")?;
-        if count_arguments(params) == arity && exact.replace(id).is_some() {
-            return None;
+        let count = count_arguments(params);
+        if params
+            .named_children(&mut params.walk())
+            .any(|n| n.kind() == "spread_parameter")
+        {
+            if count <= arity + 1 {
+                variadic = Some(if variadic.is_some() { NONE } else { id });
+            }
+        } else if count == arity && exact.replace(id).is_some() {
+            return Some(NONE);
         }
     }
-    exact
+    exact.or(variadic)
 }
 
 fn count_arguments(node: Node<'_>) -> usize {

@@ -4663,9 +4663,9 @@ fn navigation_evidence_qualified_generic() {
     );
     let index = index_repo_cached(&dir, None);
     assert!(
-        !index
+        index
             .resolve_at_byte("T", "a.ts", 2, 23)
-            .is_some_and(|h| h.best.start_line == 2)
+            .is_none_or(|h| h.best.start_line != 2)
     );
 }
 #[test]

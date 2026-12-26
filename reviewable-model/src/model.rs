@@ -939,6 +939,9 @@ pub fn resolve_call_site(file: &PackedFile, index: usize) -> ResolvedId {
     if site.target != NONE {
         return ResolvedId::Unique(site.target);
     }
+    if site.constrained() {
+        return ResolvedId::Candidates(Vec::new());
+    }
     match site.form {
         CALL_DYNAMIC => ResolvedId::Candidates(Vec::new()),
         CALL_METHOD => resolve_method_call(file, &site),

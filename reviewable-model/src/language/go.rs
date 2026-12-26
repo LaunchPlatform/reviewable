@@ -251,7 +251,17 @@ fn factory_method(file: &PackedFile, site: &PackedSite, root: Node<'_>, src: &st
         let text = syntax::node_text(node, src)?;
         u32::try_from(file.strings.iter().position(|s| s == text)?).ok()
     };
-    let factory = resolve_kept(file, interned(function)?, site.start, |sym| {
+    let function_name = interned(function)?;
+    if syntax::receiver_binding(
+        file,
+        function_name,
+        u32::try_from(function.start_byte()).ok()?,
+    )
+    .is_some()
+    {
+        return Some(NONE);
+    }
+    let factory = resolve_kept(file, function_name, site.start, |sym| {
         sym.kind == KIND_FN && sym.parent == NONE
     })
     .unique()?;
