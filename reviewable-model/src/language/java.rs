@@ -49,6 +49,21 @@ impl Language for Java {
         Some(tree_sitter_java::HIGHLIGHTS_QUERY)
     }
 
+    fn refine_sites(&self, file: &mut crate::model::PackedFile, root: Node<'_>, src: &str) {
+        for index in 0..file.sites.len() {
+            let site = file.sites[index];
+            match local_target(file, &site, root, src) {
+                Some(ResolvedId::Unique(id)) => file.sites[index].constrain(id),
+                Some(ResolvedId::Candidates(ids)) => {
+                    file.sites[index].mark_overloaded();
+                    file.overloads
+                        .extend(ids.into_iter().take(9).map(|id| (site.start, id)));
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn name_use(&self, node: Node<'_>) -> Option<NameUse> {
         let parent = node.parent()?;
         match parent.kind() {
@@ -155,4 +170,130 @@ fn collect<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
         }
         _ => {}
     }
+}
+
+use crate::model::{
+    PackedFile, PackedSite, REF_CALL, REF_READ, REF_WRITE, ResolvedId, idx, name_hits, resolve_kept,
+};
+
+use super::syntax::node_at;
+fn owner(file: &PackedFile, mut id: u32) -> Option<u32> {
+    while let Some(sym) = file.symbols.get(idx(id)) {
+        if matches!(sym.kind, KIND_CLASS | KIND_ENUM | KIND_IFACE) {
+            return Some(id);
+        }
+        id = sym.parent;
+    }
+    None
+}
+
+// Follow a simple local or parameter declaration, never guess a type from a
+// call chain. A qualified or generic type requires a semantic provider.
+fn declared_owner(file: &PackedFile, root: Node<'_>, object: Node<'_>, src: &str) -> Option<u32> {
+    let name = object.utf8_text(src.as_bytes()).ok()?;
+    let name_id = u32::try_from(file.strings.iter().position(|s| s == name)?).ok()?;
+    let byte = u32::try_from(object.start_byte()).ok()?;
+    let binding = syntax::receiver_binding(file, name_id, byte)?;
+    let mut decl = node_at(root, file.symbols[idx(binding)].name_byte)?.parent()?;
+    if decl.kind() == "variable_declarator" {
+        decl = decl.parent()?;
+    }
+    let ty = decl.child_by_field_name("type")?;
+    if ty.kind() != "type_identifier" {
+        return None;
+    }
+    let text = ty.utf8_text(src.as_bytes()).ok()?;
+    let id = u32::try_from(file.strings.iter().position(|s| s == text)?).ok()?;
+    resolve_kept(file, id, byte, |s| {
+        matches!(s.kind, KIND_CLASS | KIND_ENUM | KIND_IFACE)
+    })
+    .unique()
+}
+
+fn local_target(
+    file: &PackedFile,
+    site: &PackedSite,
+    root: Node<'_>,
+    src: &str,
+) -> Option<ResolvedId> {
+    if !matches!(site.ref_kind, REF_CALL | REF_WRITE | REF_READ) {
+        return None;
+    }
+    let calling = site.ref_kind == REF_CALL;
+    let kind = if calling { KIND_FN } else { KIND_FIELD };
+    let hits = name_hits(file, site.name);
+    if !hits
+        .iter()
+        .any(|&(_, id)| file.symbols[idx(id)].kind == kind)
+    {
+        return None;
+    }
+    let parent = node_at(root, site.start)?.parent()?;
+    let object = match parent.kind() {
+        "field_access" if parent.child_by_field_name("field")?.start_byte() == idx(site.start) => {
+            parent.child_by_field_name("object")
+        }
+        "method_invocation" if calling => parent.child_by_field_name("object"),
+        "field_access" | "method_invocation"
+            if parent.child_by_field_name("object")?.start_byte() != idx(site.start) =>
+        {
+            return None;
+        }
+        _ => None,
+    };
+    let owner = match object {
+        Some(obj) if obj.kind() != "this" => declared_owner(file, root, obj, src)?,
+        _ => owner(file, site.origin)?,
+    };
+    if object.is_none()
+        && !calling
+        && hits.iter().any(|&(_, id)| {
+            let s = &file.symbols[idx(id)];
+            s.kind == KIND_VAR && s.scope_start <= site.start && site.start < s.scope_end
+        })
+    {
+        return None;
+    }
+    let mut members = hits.iter().filter_map(|&(_, id)| {
+        let s = &file.symbols[idx(id)];
+        (s.parent == owner && s.kind == kind).then_some(id)
+    });
+    if !calling {
+        let id = members.next()?;
+        return members.next().is_none().then_some(ResolvedId::Unique(id));
+    }
+    let args = parent.child_by_field_name("arguments")?;
+    let arity = count_arguments(args);
+    // Fixed-arity overloads precede variable-arity invocation. Keep a tie
+    // unresolved when only argument types could distinguish the methods.
+    let mut exact = Vec::new();
+    let mut variadic = Vec::new();
+    for id in members {
+        let decl = node_at(root, file.symbols[idx(id)].name_byte)?.parent()?;
+        let params = decl.child_by_field_name("parameters")?;
+        let count = count_arguments(params);
+        if params
+            .named_children(&mut params.walk())
+            .any(|n| n.kind() == "spread_parameter")
+        {
+            if count <= arity + 1 {
+                variadic.push(id);
+            }
+        } else if count == arity {
+            exact.push(id);
+        }
+    }
+    let matches = if exact.is_empty() { variadic } else { exact };
+    match matches.as_slice() {
+        [] => None,
+        [id] => Some(ResolvedId::Unique(*id)),
+        _ => Some(ResolvedId::Candidates(matches)),
+    }
+}
+
+fn count_arguments(node: Node<'_>) -> usize {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor)
+        .filter(|n| !n.is_extra())
+        .count()
 }

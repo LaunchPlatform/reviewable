@@ -109,6 +109,13 @@ pub enum Binding<'a> {
         /// Byte range where uses can see these names.
         scope: std::ops::Range<u32>,
     },
+    /// Bindings introduced successively by a guard and available after it.
+    Guard {
+        /// Identifier and first byte visible to subsequent conditions.
+        names: Vec<(Node<'a>, u32)>,
+        /// The branch where none of the new names is visible.
+        failure: std::ops::Range<u32>,
+    },
     /// A single field bound onto an explicit parent container id.
     Field {
         /// Identifier node for the field name.
@@ -153,6 +160,12 @@ pub enum Declarator<'a> {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NameUse {
+    /// A call argument label, independent of a same-spelling value.
+    Label,
+    /// An identifier whose surrounding syntax marks a type annotation.
+    Annotation,
+    /// A type selected through an external qualifier.
+    QualifiedType,
     /// Field or attribute access.
     Field,
     /// Dotted method call callee.
@@ -293,6 +306,14 @@ pub trait Language: Send + Sync {
     fn stops_import_search(&self, kind: &str) -> bool {
         kind == "export_statement"
     }
+
+    /// Recognize assignment targets wrapped in grammar-specific nodes.
+    fn is_assignment_target(&self, _node: Node<'_>) -> bool {
+        false
+    }
+
+    /// Refine local targets after the complete declaration table is available.
+    fn refine_sites(&self, _file: &mut crate::model::PackedFile, _root: Node<'_>, _src: &str) {}
 
     /// Returns whether a Tree-sitter node kind represents an assignment or mutation target.
     fn is_write_node(&self, kind: &str) -> bool {

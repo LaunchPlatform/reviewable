@@ -167,6 +167,9 @@ impl SymbolIndex {
         // A precise link can distinguish repeated fields in the same file.
         if self.role_at(path, line, byte_col) == NameRole::Field
             && repeated_field(&file.model, name)
+            && !self
+                .type_site_at(file_index, byte, name)
+                .is_some_and(|site| site.constrained)
             && self
                 .linked_symbol(path, Some(line), Some(byte_col))
                 .is_none()

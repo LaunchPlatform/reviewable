@@ -4535,3 +4535,153 @@ fn java_bare_static_import_keeps_its_target_but_unknown_receivers_do_not() {
         "Util.java"
     );
 }
+
+#[test]
+fn navigation_evidence_java_owners_and_forwarded_overload() {
+    let dir = temp_dir();
+    let src = "class Outer {
+ int value;
+ Outer(Inner other){this.value = other.value;}
+ class Inner {
+ int value;
+ void set(int value){this.value = value;}
+ int get(){return value;}
+ void pass(String s, String fmt, Object... args){
+ pass(s, Block.of(fmt,args));
+ }
+ void pass(String s, Block code){}
+ }
+}";
+    dir.write("Outer.java", src);
+    let index = index_repo_cached(&dir, None);
+    for (line, name, expected) in [
+        (3, "other.value", 5),
+        (6, "this.value", 5),
+        (7, "value", 5),
+        (9, "pass", 11),
+    ] {
+        let token = name.split('.').next_back().unwrap();
+        let col =
+            u32::try_from(line_text(src, line).find(name).unwrap() + name.len() - token.len())
+                .unwrap();
+        let hit = index
+            .resolve_at_byte(token, "Outer.java", line, col)
+            .unwrap();
+        assert!(hit.unique);
+        assert_eq!(hit.best.start_line, expected, "{line}");
+        assert!(
+            index
+                .references_for_address(&hit.best.address)
+                .unwrap()
+                .sites
+                .iter()
+                .any(|s| s.line == line)
+        );
+    }
+}
+
+#[test]
+fn navigation_evidence_go_package_qualifier_excludes_local_type() {
+    let dir = temp_dir();
+    let src = "package chi\nimport \"context\"\ntype Context struct{}\nfunc read(ctx context.Context) *Context { return nil }";
+    dir.write("ctx.go", src);
+    let index = index_repo_cached(&dir, None);
+    assert!(index.resolve_at_byte("Context", "ctx.go", 4, 22).is_none());
+    let hit = index.resolve_at_byte("Context", "ctx.go", 4, 32).unwrap();
+    assert!(hit.unique);
+    assert_eq!(
+        index
+            .references_for_address(&hit.best.address)
+            .unwrap()
+            .sites
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn navigation_evidence_unqualified_member_receiver() {
+    let dir = temp_dir();
+    dir.write(
+        "A.java",
+        "class A { int value; class B {\nString value;\nint size(){return value.length();}\n} }",
+    );
+    let index = index_repo_cached(&dir, None);
+    let target = index.resolve_at_byte("value", "A.java", 3, 18).unwrap();
+    assert_eq!(target.best.start_line, 2);
+}
+
+#[test]
+fn navigation_evidence_go_factory_receiver() {
+    let dir = temp_dir();
+    dir.write("ctx.go","package chi\ntype Context struct{}\nfunc makeCtx() *Context { return nil }\nfunc lookup() { if ctx := makeCtx(); ctx != nil {\nctx.lookup()\n} }\nfunc (c *Context) lookup() {}");
+    let index = index_repo_cached(&dir, None);
+    let hit = index.resolve_at_byte("lookup", "ctx.go", 5, 4).unwrap();
+    assert!(hit.unique);
+    assert_eq!(hit.best.start_line, 7);
+    assert_eq!(
+        index
+            .references_for_address(&hit.best.address)
+            .unwrap()
+            .sites
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn navigation_evidence_rejects_shadowed_factory() {
+    let dir = temp_dir();
+    dir.write("a.go","package a\ntype A struct{}\ntype B struct{}\nfunc makeCtx() *A {return nil}\nfunc (a *A) lookup() {}\nfunc (b *B) lookup() {}\nfunc run(makeCtx func() *B){ ctx:=makeCtx()\nctx.lookup() }");
+    let index = index_repo_cached(&dir, None);
+    assert!(
+        !index
+            .resolve_at_byte("lookup", "a.go", 8, 4)
+            .is_some_and(|h| h.unique && h.best.start_line == 5)
+    );
+}
+#[test]
+fn navigation_evidence_java_ambiguous_recursion() {
+    let dir = temp_dir();
+    dir.write(
+        "A.java",
+        "class A {\nvoid f(String s){\nf(1); }\nvoid f(int n){} }",
+    );
+    let index = index_repo_cached(&dir, None);
+    assert!(
+        index
+            .resolve_at_byte("f", "A.java", 3, 0)
+            .is_some_and(|h| !h.unique && !h.alternatives.is_empty())
+    );
+}
+#[test]
+fn navigation_evidence_qualified_generic() {
+    let dir = temp_dir();
+    dir.write(
+        "a.ts",
+        "namespace API { export type T = string; }\nfunction run<T>(v: API.T, x: T) {}",
+    );
+    let index = index_repo_cached(&dir, None);
+    assert!(
+        index
+            .resolve_at_byte("T", "a.ts", 2, 23)
+            .is_none_or(|h| h.best.start_line != 2)
+    );
+}
+#[test]
+fn navigation_evidence_bare_callback_excludes_methods() {
+    for path in ["a.js", "a.ts"] {
+        let dir = temp_dir();
+        dir.write(
+            path,
+            "class Other { parse(){} }\nfunction run(xs){ return xs.map(parse); }",
+        );
+        let index = index_repo_cached(&dir, None);
+        let method = index.symbol_at(path, 1, "parse").unwrap();
+        assert!(
+            index
+                .references_for_address(&method.address)
+                .is_none_or(|r| r.sites.is_empty())
+        );
+    }
+}

@@ -210,6 +210,11 @@ fn uses(lang: &str, src: &str, name: &str) -> Vec<(String, u8)> {
 }
 
 fn assert_value_is_not_a_call(lang: &str, src: &str, name: &str, value_fn: &str, call_fn: &str) {
+    let expected = if matches!(lang, "typescript" | "javascript") {
+        reviewable_model::model::REF_VALUE
+    } else {
+        reviewable_model::model::REF_READ
+    };
     let rows = uses(lang, src, name);
     assert!(
         rows.iter()
@@ -218,8 +223,8 @@ fn assert_value_is_not_a_call(lang: &str, src: &str, name: &str, value_fn: &str,
     );
     assert!(
         rows.iter()
-            .any(|(origin, kind)| origin == value_fn && *kind == reviewable_model::model::REF_READ),
-        "{lang} {value_fn} passes {name} by value. That use is a read, not a call edge, got {rows:?}"
+            .any(|(origin, kind)| origin == value_fn && *kind == expected),
+        "{lang} {value_fn} passes {name} by value. Expected {expected:?}, got {rows:?}"
     );
     assert!(
         rows.iter()
@@ -566,10 +571,10 @@ fn javascript_show_graphs_keep_each_address() {
     let other = require(&functions(&index, "other"), "other.js", "#sym/fn:other@");
     let free_path = index.call_path_for(&free.address);
     assert_one_symbol(&index, &free_path, free, &[ui_method, host, other_show]);
-    assert_callers(&free_path, &[free, bare]);
+    assert_callers(&free_path, &[free, bare, passed]);
     assert_callees(&free_path, &[free]);
     assert_two_visits(&index, &free_path, free);
-    for skipped in [passed, shadowed, paint, dynamic, other] {
+    for skipped in [shadowed, paint, dynamic, other] {
         assert!(!direct_callers(&free_path).contains(&skipped.address));
     }
     let host_path = index.call_path_for(&host.address);
@@ -647,6 +652,11 @@ fn typescript_overloads_do_not_collapse_show() {
     );
     let index = index_repo(&temp);
     let shows = functions(&index, "show");
+    let passed = require(
+        &functions(&index, "passed"),
+        "methods.ts",
+        "#sym/fn:passed@",
+    );
     let free = require(&shows, "methods.ts", "#sym/fn:show@");
     let ui_method = require(&shows, "methods.ts", "/class:Ui@");
     let host = require(&shows, "methods.ts", "/class:Host@");
@@ -688,7 +698,7 @@ fn typescript_overloads_do_not_collapse_show() {
     outsiders.extend(overloads.iter().copied());
     let free_path = index.call_path_for(&free.address);
     assert_one_symbol(&index, &free_path, free, &outsiders);
-    assert_callers(&free_path, &[free, bare]);
+    assert_callers(&free_path, &[free, bare, passed]);
     assert_callees(&free_path, &[free]);
     assert_two_visits(&index, &free_path, free);
     assert!(!direct_callers(&free_path).contains(&dynamic.address));

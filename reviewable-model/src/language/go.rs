@@ -68,11 +68,22 @@ impl Language for Go {
         }
     }
 
+    fn refine_sites(&self, file: &mut crate::model::PackedFile, root: Node<'_>, src: &str) {
+        for index in 0..file.sites.len() {
+            if let Some(id) = factory_method(file, &file.sites[index], root, src) {
+                file.sites[index].constrain(id);
+            }
+        }
+    }
+
     fn is_write_node(&self, kind: &str) -> bool {
         kind == "range_clause" || syntax::is_write_node(kind)
     }
 
     fn name_use(&self, node: Node<'_>) -> Option<NameUse> {
+        if node.kind() == "type_identifier" && node.parent()?.kind() == "qualified_type" {
+            return Some(NameUse::QualifiedType);
+        }
         if node.kind() == "field_identifier" {
             // Selectors are `selector_expression`, not `field_expression`, so a
             // method call's name stays a field use. The call reference is separate.
@@ -205,4 +216,71 @@ fn declared_names(node: Node<'_>) -> Vec<Node<'_>> {
         syntax::collect_idents(child, &mut out, 0);
     }
     out
+}
+
+use crate::model::{
+    CALL_METHOD, NONE, PackedFile, PackedSite, REF_CALL, idx, name_hits, resolve_kept,
+};
+
+// Only follow a single short declaration with one local function result.
+// Imported types, multi-value returns and ambiguous methods need gopls.
+fn factory_method(file: &PackedFile, site: &PackedSite, root: Node<'_>, src: &str) -> Option<u32> {
+    if site.ref_kind != REF_CALL || site.form != CALL_METHOD || site.qualifier == NONE {
+        return None;
+    }
+    let receiver = syntax::receiver_binding(file, site.qualifier, site.start)?;
+    let name = syntax::node_at(root, file.symbols[idx(receiver)].name_byte)?;
+    let left = name.parent()?;
+    let decl = left.parent()?;
+    if left.named_child_count() != 1
+        || decl.kind() != "short_var_declaration"
+        || decl.end_byte() > idx(site.start)
+    {
+        return None;
+    }
+    let right = decl.child_by_field_name("right")?;
+    let call = right.named_child(0)?;
+    if right.named_child_count() != 1 || call.kind() != "call_expression" {
+        return None;
+    }
+    let function = call.child_by_field_name("function")?;
+    if function.kind() != "identifier" {
+        return None;
+    }
+    let interned = |node: Node<'_>| {
+        let text = syntax::node_text(node, src)?;
+        u32::try_from(file.strings.iter().position(|s| s == text)?).ok()
+    };
+    let function_name = interned(function)?;
+    if syntax::receiver_binding(
+        file,
+        function_name,
+        u32::try_from(function.start_byte()).ok()?,
+    )
+    .is_some()
+    {
+        return Some(NONE);
+    }
+    let factory = resolve_kept(file, function_name, site.start, |sym| {
+        sym.kind == KIND_FN && sym.parent == NONE
+    })
+    .unique()?;
+    let function = syntax::node_at(root, file.symbols[idx(factory)].name_byte)?.parent()?;
+    let mut result = function.child_by_field_name("result")?;
+    if result.kind() == "pointer_type" {
+        result = result.named_child(0)?;
+    }
+    if result.kind() != "type_identifier" {
+        return None;
+    }
+    let owner = resolve_kept(file, interned(result)?, site.start, |s| {
+        matches!(s.kind, KIND_STRUCT | KIND_TYPE)
+    })
+    .unique()?;
+    let mut methods = name_hits(file, site.name).iter().filter_map(|&(_, id)| {
+        let symbol = &file.symbols[idx(id)];
+        (symbol.parent == owner && symbol.role == ROLE_METHOD).then_some(id)
+    });
+    let id = methods.next()?;
+    methods.next().is_none().then_some(id)
 }

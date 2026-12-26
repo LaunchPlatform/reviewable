@@ -212,6 +212,27 @@ impl SymbolIndex {
         if is_path_keyword(name) {
             return None;
         }
+        if let (Some(column), Some(&file_index)) = (column, self.file_at.get(from_file)) {
+            let byte = byte_for(&self.files[file_index].model, line, Some(column));
+            if let Some(site) = self.type_site_at(file_index, byte, name)
+                && site.constrained
+            {
+                if site.overloaded && site.target.is_none() {
+                    let packed = &self.files[file_index].model;
+                    let mut choices = packed
+                        .overloads
+                        .iter()
+                        .filter(|(start, _)| *start == site.start)
+                        .filter_map(|&(_, id)| self.symbol_in(file_index, id));
+                    return Some(Resolved {
+                        best: choices.next()?,
+                        alternatives: choices.collect(),
+                        unique: false,
+                    });
+                }
+                return self.resolve_type(name, Some(site.target?));
+            }
+        }
         if role == NameRole::Field {
             return self.resolve_fields(name, from_file);
         }
@@ -232,7 +253,11 @@ impl SymbolIndex {
                 return self.resolve_type(name, site.target);
             }
             if let Some(name_id) = string_id(packed, name) {
-                let kept = resolve_kept(packed, name_id, byte, |symbol| kept_kind(symbol, role));
+                let kept = resolve_kept(packed, name_id, byte, |symbol| {
+                    kept_kind(symbol, role)
+                        && (symbol.role != reviewable_model::model::ROLE_TYPE_PARAM
+                            || (symbol.name_byte..symbol.span_end).contains(&byte))
+                });
                 if let Some(resolved) = self.finish_same_file(name, role, file_index, kept) {
                     return Some(resolved);
                 }

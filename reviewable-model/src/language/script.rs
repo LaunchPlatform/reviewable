@@ -29,6 +29,7 @@ use crate::model::ROLE_ITEM;
 use crate::model::ROLE_LOCAL;
 use crate::model::ROLE_METHOD;
 use crate::model::ROLE_PARAM;
+use crate::model::ROLE_TYPE_PARAM;
 
 enum Grammar {
     JavaScript,
@@ -146,6 +147,20 @@ impl Language for Script {
                 // the iterable (the temporal dead zone).
                 syntax::loop_bindings([name], node.child_by_field_name("right")?, node)
             }
+            "type_parameter" if self.typescript => {
+                // The parameter belongs to its immediate declaration. In a generic
+                // method signature that is the method, not the enclosing interface.
+                let owner = node.parent()?.parent()?;
+                Some(Definition::Binding(Binding::Declarators {
+                    kind: KIND_VAR,
+                    role: ROLE_TYPE_PARAM,
+                    items: vec![Declarator::Names {
+                        node,
+                        names: vec![node.child_by_field_name("name")?],
+                        scope_end: syntax::end_byte(owner),
+                    }],
+                }))
+            }
             "formal_parameters" => {
                 let mut names = Vec::new();
                 syntax::parameter_list_names(node, &mut names);
@@ -164,7 +179,41 @@ impl Language for Script {
         }
     }
 
+    fn function_value<'a>(&self, node: Node<'a>) -> Option<Vec<Node<'a>>> {
+        // The shared linker checks the binding, so a shadowing local remains
+        // a read. Dotted arguments need receiver evidence and are not bare names.
+        (node.kind() == "identifier" && node.parent()?.kind() == "arguments").then(Vec::new)
+    }
+
+    fn refine_sites(&self, file: &mut crate::model::PackedFile, _: Node<'_>, _: &str) {
+        use crate::model::{NONE, REF_VALUE, idx, name_hits, resolve_kept};
+        for i in 0..file.sites.len() {
+            let site = file.sites[i];
+            if site.ref_kind != REF_VALUE
+                || !name_hits(file, site.name)
+                    .iter()
+                    .any(|&(_, id)| file.symbols[idx(id)].role == ROLE_METHOD)
+            {
+                continue;
+            }
+            // A bare argument cannot refer to an instance method by name.
+            let target = resolve_kept(file, site.name, site.start, |s| {
+                !matches!(s.role, ROLE_METHOD | ROLE_TYPE_PARAM)
+            })
+            .unique();
+            if let Some(id) = target
+                && file.symbols[idx(id)].kind != KIND_FN
+            {
+                file.sites[i].ref_kind = crate::model::REF_READ;
+            }
+            file.sites[i].constrain(target.unwrap_or(NONE));
+        }
+    }
+
     fn name_use(&self, node: Node<'_>) -> Option<NameUse> {
+        if node.kind() == "type_identifier" && node.parent()?.kind() == "nested_type_identifier" {
+            return Some(NameUse::QualifiedType);
+        }
         if node.kind() != "property_identifier" {
             return None;
         }

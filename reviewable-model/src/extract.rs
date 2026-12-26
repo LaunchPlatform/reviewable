@@ -86,6 +86,7 @@ struct Ctx<'a> {
     sites: Vec<PackedSite>,
     field_spans: Vec<(u32, u32)>,
     method_spans: Vec<(u32, u32)>,
+    excluded_scopes: Vec<(u32, u32)>,
     def_bytes: HashSet<u32>,
     container: u32,
     scope_end: u32,
@@ -121,6 +122,7 @@ pub fn extract_tree(tree: &tree_sitter::Tree, lang: &dyn Language, src: &str) ->
         sites: Vec::new(),
         field_spans: Vec::new(),
         method_spans: Vec::new(),
+        excluded_scopes: Vec::new(),
         def_bytes: HashSet::new(),
         container: NONE,
         scope_end: u32::try_from(src.len()).unwrap_or(u32::MAX),
@@ -147,8 +149,11 @@ pub fn extract_tree(tree: &tree_sitter::Tree, lang: &dyn Language, src: &str) ->
         src,
         ..
     } = ctx;
+    let mut file = finish(strings, symbols, sites, src, field_spans, method_spans);
+    file.excluded_scopes = ctx.excluded_scopes;
+    lang.refine_sites(&mut file, tree.root_node(), src);
     Extracted {
-        file: finish(strings, symbols, sites, src, field_spans, method_spans),
+        file,
         unhandled,
         truncated,
     }
@@ -463,6 +468,29 @@ fn apply_binding(node: Node<'_>, ctx: &mut Ctx<'_>, binding: Binding<'_>) -> boo
             walk_children(node, ctx);
             true
         }
+        Binding::Guard { names, failure } => {
+            let Ok(exclusion) = u16::try_from(ctx.excluded_scopes.len() + 1) else {
+                ctx.truncated = true;
+                return true;
+            };
+            ctx.excluded_scopes.push((failure.start, failure.end));
+            for (name, visible) in names {
+                let next = ctx.symbols.len();
+                emit_binding(
+                    ctx,
+                    name,
+                    KIND_VAR,
+                    ROLE_LOCAL,
+                    ctx.scope_end,
+                    Some(end_byte(name)..visible),
+                );
+                if let Some(symbol) = ctx.symbols.get_mut(next) {
+                    symbol.exclusion = exclusion;
+                }
+            }
+            walk_children(node, ctx);
+            true
+        }
         Binding::Pattern { names, scope } => {
             for (name, declaration_end) in names {
                 emit_binding(
@@ -635,6 +663,30 @@ fn maybe_ref(node: Node<'_>, ctx: &mut Ctx<'_>) {
         return;
     }
     let name = intern(ctx, text);
+    if let Some(usage @ (NameUse::Label | NameUse::QualifiedType | NameUse::Annotation)) =
+        ctx.lang.name_use(node)
+    {
+        let mut site = PackedSite {
+            origin: ctx.container,
+            name,
+            ref_kind: if matches!(usage, NameUse::Label) {
+                crate::model::REF_LABEL
+            } else {
+                REF_TYPE
+            },
+            form: 0,
+            pad: [0; 2],
+            start,
+            end: end_byte(node),
+            target: NONE,
+            qualifier: NONE,
+        };
+        if !matches!(usage, NameUse::Annotation) {
+            site.constrain(NONE);
+        }
+        ctx.sites.push(site);
+        return;
+    }
     // A direct call keeps the symbol-identity form. A function passed into a
     // call is not that call: it is a value use, resolved to one address later.
     if direct_call(ctx.lang, node, ctx.src).is_none()
@@ -913,6 +965,9 @@ fn has_import_ancestor(lang: &dyn Language, node: Node<'_>) -> bool {
 /// reads `local`. Parentheses do not change the place: `(local) = 1` writes
 /// `local`, and `(self.field) = 1` writes `field`.
 fn is_write_target(lang: &dyn Language, node: Node<'_>) -> bool {
+    if lang.is_assignment_target(node) {
+        return true;
+    }
     if is_struct_field_init(node) {
         return true;
     }
@@ -1032,6 +1087,7 @@ fn record_occurrence(node: Node<'_>, ctx: &mut Ctx<'_>) {
         return;
     }
     match role {
+        NameUse::Label | NameUse::QualifiedType | NameUse::Annotation => {}
         NameUse::Field => ctx.field_spans.push((start, end)),
         NameUse::Method => ctx.method_spans.push((start, end)),
     }
@@ -1076,7 +1132,7 @@ fn push_symbol(
     ctx.symbols.push(PackedSym {
         kind,
         role,
-        pad: 0,
+        exclusion: 0,
         name,
         parent,
         name_byte,

@@ -910,3 +910,6 @@ fn call_targets_symbol(call_target: &str, symbol: &Symbol) -> bool {
     };
     fragment == address_fragment
 }
+
+#[cfg(test)]
+mod binding_tests;

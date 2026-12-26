@@ -64,6 +64,10 @@ pub const ROLE_STATIC: u8 = 7;
 pub const ROLE_CONSTRUCTOR: u8 = 8;
 /// Synthetic Go receiver type placeholder role.
 pub const ROLE_RECEIVER: u8 = 9;
+/// A type parameter local to its declaration.
+pub const ROLE_TYPE_PARAM: u8 = 10;
+/// A label that must never become a variable reference.
+pub const REF_LABEL: u8 = 7;
 
 /// Direct call reference kind.
 pub const REF_CALL: u8 = 1;
@@ -125,6 +129,7 @@ pub fn role_name(role: u8) -> &'static str {
         ROLE_STATIC => "static",
         ROLE_CONSTRUCTOR => "constructor",
         ROLE_RECEIVER => "receiver",
+        ROLE_TYPE_PARAM => "type parameter",
         _ => "?",
     }
 }
@@ -138,11 +143,12 @@ pub fn ref_name(kind: u8) -> &'static str {
         REF_READ => "read",
         REF_IMPORT => "import",
         REF_VALUE => "value",
+        REF_LABEL => "label",
         _ => "?",
     }
 }
 
-/// One symbol row. The layout is 36 bytes: two kind bytes, padding, then
+/// One symbol row. The layout is 36 bytes: two kind bytes, a scope exclusion, then
 /// eight `u32`s. Line and column stay on the newline table.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, rkyv::Archive, rkyv::Deserialize, rkyv::Serialize)]
@@ -151,8 +157,8 @@ pub struct PackedSym {
     pub kind: u8,
     /// Symbol role tag (`ROLE_*`).
     pub role: u8,
-    /// Reserved alignment padding bytes.
-    pub pad: u16,
+    /// One-based index into [`PackedFile::excluded_scopes`], or zero for a continuous scope.
+    pub exclusion: u16,
     /// Index into [`PackedFile::strings`] for the symbol display name.
     pub name: u32,
     /// Enclosing parent symbol id, or [`NONE`] at file scope.
@@ -177,6 +183,15 @@ pub struct PackedSym {
 }
 
 impl PackedSym {
+    fn visible_at(&self, file: &PackedFile, byte: u32) -> bool {
+        self.in_scope(byte)
+            && (self.exclusion == 0
+                || file
+                    .excluded_scopes
+                    .get(usize::from(self.exclusion) - 1)
+                    .is_some_and(|&(start, end)| !(start..end).contains(&byte)))
+    }
+
     fn in_scope(&self, byte: u32) -> bool {
         (self.scope_start <= byte && byte < self.scope_end)
             || (self.span_start <= byte && byte < self.span_end)
@@ -207,6 +222,25 @@ pub struct PackedSite {
     pub target: u32,
     /// String table id for the receiver or path qualifier, or [`NONE`].
     pub qualifier: u32,
+}
+
+impl PackedSite {
+    /// Preserve an explicit grammar decision, including a rejected bare-name fallback.
+    pub fn constrained(&self) -> bool {
+        self.pad[1] != 0
+    }
+    /// A tied call can offer choices but must never gain a unique edge.
+    pub fn overloaded(&self) -> bool {
+        self.pad[1] == 2
+    }
+    pub(crate) fn mark_overloaded(&mut self) {
+        self.pad[1] = 2;
+        self.target = NONE;
+    }
+    pub(crate) fn constrain(&mut self, target: u32) {
+        self.pad[1] = 1;
+        self.target = target;
+    }
 }
 
 /// Packed, archive-friendly symbol, reference, and call-graph model for one source file.
@@ -243,6 +277,10 @@ pub struct PackedFile {
     pub field_spans: Vec<(u32, u32)>,
     /// Inclusive-exclusive byte spans of `obj.name(` callees.
     pub method_spans: Vec<(u32, u32)>,
+    /// Ambiguous call byte and viable local symbol id, capped at nine per call.
+    pub overloads: Vec<(u32, u32)>,
+    /// Byte ranges where a binding is hidden, such as a guard failure branch.
+    pub excluded_scopes: Vec<(u32, u32)>,
 }
 
 /// Returns whether `kind` opens a nested symbol container scope.
@@ -344,6 +382,8 @@ pub fn index_file(
         caller_range: empty_ranges.clone(),
         callee_ids: Vec::new(),
         callee_range: empty_ranges,
+        overloads: Vec::new(),
+        excluded_scopes: Vec::new(),
         field_spans,
         method_spans,
     }
@@ -493,7 +533,7 @@ pub fn innermost_scope(file: &PackedFile, order: &[u32], byte: u32) -> Option<u3
             return None;
         }
         let symbol = &file.symbols[idx(id)];
-        if symbol.in_scope(byte) {
+        if symbol.visible_at(file, byte) {
             return Some(id);
         }
         id = symbol.parent;
@@ -505,7 +545,7 @@ pub fn innermost_scope(file: &PackedFile, order: &[u32], byte: u32) -> Option<u3
 pub fn tightest_scope(file: &PackedFile, byte: u32) -> Option<u32> {
     let mut best: Option<(u32, u32)> = None;
     for (index, symbol) in file.symbols.iter().enumerate() {
-        if symbol.in_scope(byte) {
+        if symbol.visible_at(file, byte) {
             let len = symbol.scope_end - symbol.span_start;
             let id = u32::try_from(index).unwrap_or(NONE);
             if best.is_none_or(|(prev, _)| len < prev) {
@@ -593,7 +633,7 @@ pub fn from_archived_bytes(bytes: &[u8]) -> Option<PackedFile> {
 pub fn kept_call_like(site: &PackedSite) -> bool {
     matches!(
         site.ref_kind,
-        REF_CALL | REF_TYPE | REF_IMPORT | REF_VALUE | REF_READ | REF_WRITE
+        REF_CALL | REF_TYPE | REF_IMPORT | REF_VALUE | REF_READ | REF_WRITE | REF_LABEL
     )
 }
 
@@ -659,6 +699,12 @@ pub fn publish(file: PackedFile) -> PackedFile {
         field_spans,
         method_spans,
     );
+    packed.excluded_scopes = file.excluded_scopes;
+    packed.overloads = file
+        .overloads
+        .into_iter()
+        .map(|(byte, id)| (byte, new_id[idx(id)]))
+        .collect();
     link_targets(&mut packed);
     fill_calls(&mut packed);
     packed
@@ -686,7 +732,19 @@ fn remap_parent(mut id: u32, symbols: &[PackedSym], dropped: &[bool], new_id: &[
 fn link_targets(file: &mut PackedFile) {
     let count = file.sites.len();
     for index in 0..count {
+        if file.sites[index].constrained() {
+            continue;
+        }
         let kind = file.sites[index].ref_kind;
+        if kind == REF_TYPE {
+            let site = file.sites[index];
+            if let Some(id) =
+                resolve_kept(file, site.name, site.start, |s| s.role == ROLE_TYPE_PARAM).unique()
+            {
+                file.sites[index].constrain(id);
+                continue;
+            }
+        }
         if kind == REF_VALUE {
             if !link_function_value(file, index) {
                 file.sites[index].ref_kind = 0;
@@ -727,7 +785,7 @@ fn link_name_use(file: &PackedFile, index: usize) -> Option<u32> {
         return sole_kind(file, site.name, KIND_FIELD);
     }
     resolve_kept(file, site.name, site.start, |symbol| {
-        symbol.kind != KIND_FIELD
+        symbol.kind != KIND_FIELD && symbol.role != ROLE_TYPE_PARAM
     })
     .unique()
 }
@@ -754,7 +812,9 @@ fn link_function_value(file: &mut PackedFile, index: usize) -> bool {
         // Tree resolution forbids a bare-name fallback for scoped values.
         return true;
     }
-    match resolve_kept(file, site.name, site.start, |_| true) {
+    match resolve_kept(file, site.name, site.start, |sym| {
+        sym.role != ROLE_TYPE_PARAM
+    }) {
         ResolvedId::Unique(id)
             if file
                 .symbols
@@ -894,6 +954,9 @@ pub fn resolve_call_site(file: &PackedFile, index: usize) -> ResolvedId {
     if site.target != NONE {
         return ResolvedId::Unique(site.target);
     }
+    if site.constrained() {
+        return ResolvedId::Candidates(Vec::new());
+    }
     match site.form {
         CALL_DYNAMIC => ResolvedId::Candidates(Vec::new()),
         CALL_METHOD => resolve_method_call(file, &site),
@@ -954,7 +1017,7 @@ fn visible_here(file: &PackedFile, id: u32, byte: u32) -> bool {
     let Some(symbol) = file.symbols.get(idx(id)) else {
         return false;
     };
-    if symbol.in_scope(byte) {
+    if symbol.visible_at(file, byte) {
         return true;
     }
     let Some(parent) = file.symbols.get(idx(symbol.parent)) else {
@@ -1004,7 +1067,7 @@ fn value_hides(file: &PackedFile, name: u32, byte: u32) -> bool {
         let Some(symbol) = file.symbols.get(idx(id)) else {
             return false;
         };
-        symbol.kind == KIND_VAR && symbol.in_scope(byte)
+        symbol.kind == KIND_VAR && symbol.role != ROLE_TYPE_PARAM && symbol.visible_at(file, byte)
     })
 }
 
@@ -1338,14 +1401,14 @@ pub fn resolve_kept(
         if !keep(symbol) {
             continue;
         }
-        if symbol.in_scope(byte) {
+        if symbol.visible_at(file, byte) {
             let len = symbol.scope_end - symbol.span_start;
             if best.is_none_or(|(prev, _)| len < prev) {
                 best = Some((len, id));
             }
         } else if symbol.kind == KIND_VAR {
             // A scoped pattern cannot be a fallback outside its visibility range.
-            if symbol.scope_start == symbol.span_start {
+            if symbol.scope_start == symbol.span_start && symbol.role != ROLE_TYPE_PARAM {
                 idle_vars.push(id);
             }
         } else {

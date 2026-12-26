@@ -87,6 +87,21 @@ impl Language for Python {
             return None;
         }
         let parent = node.parent()?;
+        // Python uses ordinary identifier nodes in annotations, including
+        // union arms. Stop at attributes, calls and other value expressions.
+        let mut context = parent;
+        while matches!(
+            context.kind(),
+            "binary_operator" | "parenthesized_expression"
+        ) {
+            context = context.parent()?;
+        }
+        if context.kind() == "type" {
+            return Some(NameUse::Annotation);
+        }
+        if parent.kind() == "keyword_argument" && syntax::named_child(parent, "name", node) {
+            return Some(NameUse::Label);
+        }
         if parent.kind() != "attribute" || !syntax::named_child(parent, "attribute", node) {
             return None;
         }
@@ -95,6 +110,18 @@ impl Language for Python {
         } else {
             NameUse::Field
         })
+    }
+
+    fn refine_sites(&self, file: &mut crate::model::PackedFile, _: Node<'_>, _: &str) {
+        for i in 0..file.sites.len() {
+            let site = file.sites[i];
+            if site.ref_kind == crate::model::REF_TYPE
+                && !site.constrained()
+                && let Some(id) = syntax::receiver_binding(file, site.name, site.start)
+            {
+                file.sites[i].constrain(id);
+            }
+        }
     }
 
     fn ignored_binding(&self, name: &str) -> bool {
