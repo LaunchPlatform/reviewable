@@ -1260,6 +1260,22 @@ mod tests {
     }
 
     #[test]
+    fn cpp_namespace_error_keeps_complete_definitions_only() {
+        let src = "namespace lib { namespace { int foo(int n) { return n; } }
+#if FOO
+int first() {
+#else
+int second() {
+#endif
+}
+}";
+        let file = parse("cpp", src);
+        assert_eq!(named(&file, "foo").len(), 1);
+        assert_eq!(named(&file, "n").len(), 1);
+        assert!(named(&file, "lib").is_empty());
+    }
+
+    #[test]
     fn rust_let_initializer_reads_the_previous_binding() {
         check_shadowed_reads(
             "fn f(item: Option<u8>) -> Option<u8> { let item = item?; Some(item) }",
