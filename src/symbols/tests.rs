@@ -4628,3 +4628,60 @@ fn navigation_evidence_go_factory_receiver() {
         1
     );
 }
+
+#[test]
+fn navigation_evidence_rejects_shadowed_factory() {
+    let dir = temp_dir();
+    dir.write("a.go","package a\ntype A struct{}\ntype B struct{}\nfunc makeCtx() *A {return nil}\nfunc (a *A) lookup() {}\nfunc (b *B) lookup() {}\nfunc run(makeCtx func() *B){ ctx:=makeCtx()\nctx.lookup() }");
+    let index = index_repo_cached(&dir, None);
+    assert!(
+        !index
+            .resolve_at_byte("lookup", "a.go", 8, 4)
+            .is_some_and(|h| h.unique && h.best.start_line == 5)
+    );
+}
+#[test]
+fn navigation_evidence_java_ambiguous_recursion() {
+    let dir = temp_dir();
+    dir.write(
+        "A.java",
+        "class A {\nvoid f(String s){\nf(1); }\nvoid f(int n){} }",
+    );
+    let index = index_repo_cached(&dir, None);
+    assert!(
+        !index
+            .resolve_at_byte("f", "A.java", 3, 0)
+            .is_some_and(|h| h.unique)
+    );
+}
+#[test]
+fn navigation_evidence_qualified_generic() {
+    let dir = temp_dir();
+    dir.write(
+        "a.ts",
+        "namespace API { export type T = string; }\nfunction run<T>(v: API.T, x: T) {}",
+    );
+    let index = index_repo_cached(&dir, None);
+    assert!(
+        !index
+            .resolve_at_byte("T", "a.ts", 2, 23)
+            .is_some_and(|h| h.best.start_line == 2)
+    );
+}
+#[test]
+fn navigation_evidence_bare_callback_excludes_methods() {
+    for path in ["a.js", "a.ts"] {
+        let dir = temp_dir();
+        dir.write(
+            path,
+            "class Other { parse(){} }\nfunction run(xs){ return xs.map(parse); }",
+        );
+        let index = index_repo_cached(&dir, None);
+        let method = index.symbol_at(path, 1, "parse").unwrap();
+        assert!(
+            index
+                .references_for_address(&method.address)
+                .is_none_or(|r| r.sites.is_empty())
+        );
+    }
+}
