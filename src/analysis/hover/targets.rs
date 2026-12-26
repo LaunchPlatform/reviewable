@@ -92,6 +92,15 @@ pub(super) struct Sources {
 }
 
 impl Sources {
+    pub(super) fn byte_column(&self, path: &str, line: u32, units: u32) -> Option<u32> {
+        let text = self.files.get(path)?.lines().nth(crate::idx(line))?;
+        let prefix: Vec<u16> = text.encode_utf16().take(crate::idx(units)).collect();
+        if prefix.len() != crate::idx(units) {
+            return None;
+        }
+        u32::try_from(String::from_utf16(&prefix).ok()?.len()).ok()
+    }
+
     // A missing dependency can turn even an explicit annotation into
     // {unknown}. Use the analyzer's exact definition, never a name search.
     pub(super) fn declared(
@@ -193,7 +202,13 @@ impl Sources {
     }
 }
 
-fn target(root: &Path, sources: &mut Sources, loc: &Value, ordinal: usize) -> Option<Target> {
+fn target(
+    root: &Path,
+    sources: &mut Sources,
+    loc: &Value,
+    ordinal: usize,
+    utf8: bool,
+) -> Option<Target> {
     let uri = loc.get("targetUri").unwrap_or(&loc["uri"]).as_str()?;
     if !uri.starts_with("file:///") {
         return None;
@@ -209,8 +224,12 @@ fn target(root: &Path, sources: &mut Sources, loc: &Value, ordinal: usize) -> Op
     let end = usize::try_from(range["end"]["character"].as_u64()?).ok()?;
     let index = usize::try_from(row).ok()?;
     let extract = |line: &str| {
-        let units: Vec<_> = line.encode_utf16().collect();
-        let name = String::from_utf16(units.get(start..end)?).ok()?;
+        let name = if utf8 {
+            line.get(start..end)?.to_owned()
+        } else {
+            let units: Vec<_> = line.encode_utf16().collect();
+            String::from_utf16(units.get(start..end)?).ok()?
+        };
         (!name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')).then_some(name)
     };
     let (path, name, external) = if let Some(rel) = super::super::relative_to(root, &path) {
@@ -239,6 +258,16 @@ pub(super) fn resolve(
     text: &str,
     cancel: &AtomicBool,
 ) -> Vec<Target> {
+    resolve_encoded(root, sources, result, text, cancel, false)
+}
+pub(super) fn resolve_encoded(
+    root: &Path,
+    sources: &mut Sources,
+    result: &Value,
+    text: &str,
+    cancel: &AtomicBool,
+    utf8: bool,
+) -> Vec<Target> {
     let locations = result
         .as_array()
         .map_or_else(|| std::slice::from_ref(result), Vec::as_slice);
@@ -250,7 +279,7 @@ pub(super) fn resolve(
         .iter()
         .enumerate()
         .take_while(|_| !cancel.load(Ordering::Relaxed))
-        .filter_map(|(i, loc)| target(root, sources, loc, i))
+        .filter_map(|(i, loc)| target(root, sources, loc, i, utf8))
         .collect();
     let names: Vec<_> = targets.iter().map(|t| t.name.clone()).collect();
     targets.retain(|t| {

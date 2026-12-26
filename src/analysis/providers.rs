@@ -87,6 +87,44 @@ impl AnalyzerKind {
                 ) || path.ends_with(".cargo/config.toml")
                     || path.ends_with(".cargo/config")
             }
+            Self::Clang => matches!(
+                name,
+                "compile_commands.json"
+                    | "compile_flags.txt"
+                    | ".clangd"
+                    | "CMakeLists.txt"
+                    | "Makefile"
+            ),
+            Self::CSharp => {
+                matches!(name, "global.json" | "NuGet.Config" | "packages.lock.json")
+                    || matches!(
+                        Path::new(name).extension().and_then(|s| s.to_str()),
+                        Some("csproj" | "props" | "targets" | "sln" | "slnx")
+                    )
+            }
+            Self::Ruby => {
+                matches!(
+                    name,
+                    "Gemfile"
+                        | "Gemfile.lock"
+                        | ".ruby-version"
+                        | ".ruby-lsp.yml"
+                        | ".bundle-config"
+                ) || path.ends_with(".bundle/config")
+            }
+            Self::Kotlin => {
+                matches!(
+                    name,
+                    "build.gradle"
+                        | "settings.gradle"
+                        | "gradle.properties"
+                        | "pom.xml"
+                        | "libs.versions.toml"
+                ) || matches!(
+                    Path::new(name).extension().and_then(|s| s.to_str()),
+                    Some("java")
+                )
+            }
             Self::Python => {
                 matches!(
                     name,
@@ -139,28 +177,43 @@ impl AnalyzerKind {
     }
 
     pub(crate) fn for_grammar(grammar: &str) -> Option<Self> {
-        Some(match grammar {
-            "rust" => Self::Rust,
-            "swift" => Self::Swift,
-            "python" => Self::Python,
-            "go" => Self::Go,
-            "java" => Self::Java,
-            "typescript" | "tsx" | "javascript" => Self::Script,
-            _ => return None,
-        })
+        Self::SERVERS
+            .iter()
+            .find_map(|&(kind, _, grammars)| grammars.contains(&grammar).then_some(kind))
     }
 
-    const EXTRA: [Self; 4] = [Self::Python, Self::Go, Self::Java, Self::Script];
+    // Source selection, eligibility, executable lookup and progress labels
+    // must agree about which grammars share a connection.
+    const SERVERS: &'static [(Self, &'static str, &'static [&'static str])] = &[
+        (Self::Rust, "rust-analyzer", &["rust"]),
+        (Self::Swift, "sourcekit-lsp", &["swift"]),
+        (Self::Python, "pyright-langserver", &["python"]),
+        (Self::Go, "gopls", &["go"]),
+        (Self::Java, "jdtls", &["java"]),
+        (
+            Self::Script,
+            "typescript-language-server",
+            &["typescript", "tsx", "javascript"],
+        ),
+        (Self::Clang, "clangd", &["c", "cpp"]),
+        (Self::CSharp, "csharp-ls", &["csharp"]),
+        (Self::Kotlin, "kotlin-language-server", &["kotlin"]),
+        (Self::Ruby, "ruby-lsp", &["ruby"]),
+    ];
+
+    fn standard() -> impl Iterator<Item = Self> {
+        Self::SERVERS
+            .iter()
+            .map(|entry| entry.0)
+            .filter(|kind| !matches!(kind, Self::Rust | Self::Swift))
+    }
 
     pub(crate) fn server(self) -> &'static str {
-        match self {
-            Self::Rust => "rust-analyzer",
-            Self::Swift => "sourcekit-lsp",
-            Self::Python => "pyright-langserver",
-            Self::Java => "jdtls",
-            Self::Go => "gopls",
-            Self::Script => "typescript-language-server",
-        }
+        Self::SERVERS
+            .iter()
+            .find(|entry| entry.0 == self)
+            .expect("server registration")
+            .1
     }
 }
 
@@ -176,9 +229,7 @@ impl Provider {
         } else if swift_build == SwiftBuildDescription::Present && index.has_swift_sources() {
             Some(AnalyzerKind::Swift)
         } else {
-            AnalyzerKind::EXTRA
-                .into_iter()
-                .find(|kind| index.has_provider(*kind))
+            AnalyzerKind::standard().find(|kind| index.has_provider(*kind))
         }
     }
 
@@ -199,7 +250,7 @@ impl Provider {
                 queries: index.swift_queries().to_vec(),
             });
         }
-        for kind in AnalyzerKind::EXTRA {
+        for kind in AnalyzerKind::standard() {
             if index.has_provider(kind) {
                 jobs.push(Self {
                     kind,
@@ -651,6 +702,26 @@ mod language_tests {
     fn live_language_navigation() {
         let lang = std::env::var("REVIEWABLE_TEST_LANGUAGE").unwrap();
         let (path, src) = match lang.as_str() {
+            "c" => (
+                "main.c",
+                "int ping(void){return 1;}\nint main(void){ /* 🐝 */ return ping(); }\n",
+            ),
+            "cpp" => (
+                "main.cpp",
+                "int ping(){return 1;}\nint main(){ /* 🐝 */ return ping(); }\n",
+            ),
+            "csharp" => (
+                "Probe.cs",
+                "class Probe { static int ping(){return 1;}\nint Read(){ /* 🐝 */ return ping(); } }\n",
+            ),
+            "kotlin" => (
+                "Probe.kt",
+                "fun ping(): Int = 1\nfun read(): Int { /* 🐝 */ return ping() }\n",
+            ),
+            "ruby" => (
+                "probe.rb",
+                "class Probe\ndef ping\n  1\nend\ndef read\n  '🐝'; ping()\nend\nend\n",
+            ),
             "python" => (
                 "main.py",
                 "def ping():\n    return 1\nprint('🐝', ping())\n",
@@ -678,6 +749,9 @@ mod language_tests {
             _ => panic!("unknown language"),
         };
         let dir = TempDir::with_files("lsp-live", &[(path, src)]);
+        if lang == "csharp" {
+            dir.write("Probe.csproj",r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>"#);
+        }
         if lang == "go" {
             dir.write("go.mod", "module example.org/probe\n\ngo 1.22\n");
         }
@@ -713,7 +787,7 @@ mod language_tests {
                 && l.start == start
                 && l.target_file == path
                 && l.target_line
-                    == if matches!(lang.as_str(), "java" | "go") {
+                    == if matches!(lang.as_str(), "java" | "go" | "ruby") {
                         2
                     } else {
                         1
@@ -762,7 +836,7 @@ mod extended_services {
         ] {
             let provider = AnalyzerKind::for_grammar(grammar).expect("registered language server");
             assert_eq!(provider.server(), server);
-            assert!(AnalyzerKind::EXTRA.contains(&provider));
+            assert!(AnalyzerKind::standard().any(|kind| kind == provider));
         }
     }
 }

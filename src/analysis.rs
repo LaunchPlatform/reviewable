@@ -70,6 +70,10 @@ pub(crate) enum AnalyzerKind {
     Go,
     Java,
     Script,
+    Clang,
+    CSharp,
+    Kotlin,
+    Ruby,
 }
 
 /// Snapshot of progress emitted by [`index_with_rust_analyzer_with_progress`].
@@ -596,6 +600,7 @@ where
         kind: AnalyzerKind::Rust,
         _data: None,
         supports_type: true,
+        utf8: false,
         inbox: launch.inbox,
         snapshot: None,
         server: None,
@@ -628,6 +633,7 @@ where
 pub(crate) struct Conn {
     kind: AnalyzerKind,
     supports_type: bool,
+    utf8: bool,
     inbox: Option<hover::Inbox>,
     // Reap the process before removing its working directory on Windows.
     server: Option<Server>,
@@ -872,14 +878,18 @@ impl<'a> Document<'a> {
         Self { text, uri, starts }
     }
 
-    fn position(&self, byte: u32) -> (usize, usize) {
+    fn position(&self, byte: u32, utf8: bool) -> (usize, usize) {
         let byte = self
             .text
             .floor_char_boundary(crate::idx(byte).min(self.text.len()));
         let line = self.starts.partition_point(|&start| start <= byte) - 1;
         (
             line,
-            self.text[self.starts[line]..byte].encode_utf16().count(),
+            if utf8 {
+                byte - self.starts[line]
+            } else {
+                self.text[self.starts[line]..byte].encode_utf16().count()
+            },
         )
     }
 }
@@ -954,7 +964,7 @@ fn query_definitions(
                 report_progress(next - pending.len());
                 continue;
             };
-            let (line, character) = doc.position(query.start);
+            let (line, character) = doc.position(query.start, conn.utf8);
             let id = conn
                 .request(
                     query_method(query),
@@ -1417,6 +1427,7 @@ mod tests {
             kind: super::AnalyzerKind::Rust,
             _data: None,
             supports_type: true,
+            utf8: false,
             inbox: Some(inbox),
             snapshot: None,
             server: None,
@@ -1472,6 +1483,7 @@ mod tests {
             kind: super::AnalyzerKind::Rust,
             _data: None,
             supports_type: true,
+            utf8: false,
             inbox: None,
             snapshot: None,
             server: None,
@@ -1483,7 +1495,8 @@ mod tests {
             stderr: Arc::new(Mutex::new(String::new())),
         };
         let doc = super::Document::new("a\r\n😀b", uri);
-        assert_eq!(doc.position(7), (1, 2));
+        assert_eq!(doc.position(7, false), (1, 2));
+        assert_eq!(doc.position(7, true), (1, 4));
         let docs = std::collections::HashMap::from([("lib.rs", doc)]);
         let queries = [(0, "a"), (7, "b")].map(|(start, name)| super::AnalysisQuery {
             macro_call: false,

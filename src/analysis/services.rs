@@ -58,6 +58,21 @@ fn launch(root: &Path, kind: AnalyzerKind) -> Result<Conn, DriveError> {
     let mut command = Command::new(executable(root, kind).ok_or_else(fail)?);
     let mut data = None;
     match kind {
+        AnalyzerKind::Clang => {
+            command.args([
+                "--background-index=false",
+                "--clang-tidy=false",
+                "--enable-config=false",
+            ]);
+        }
+        AnalyzerKind::CSharp => {
+            // Keep generated AssemblyInfo.cs and MSBuild intermediates outside
+            // the reviewed checkout. Never weaken snapshot verification.
+            let dir = tempfile::tempdir().map_err(|_| fail())?;
+            command.env("ArtifactsPath", dir.path());
+            data = Some(dir);
+        }
+        AnalyzerKind::Kotlin | AnalyzerKind::Ruby => {}
         AnalyzerKind::Java => {
             let dir = tempfile::tempdir().map_err(|_| fail())?;
             command.arg("-data").arg(dir.path());
@@ -91,6 +106,7 @@ fn launch(root: &Path, kind: AnalyzerKind) -> Result<Conn, DriveError> {
     Ok(Conn {
         kind,
         supports_type: false,
+        utf8: false,
         _data: data,
         server: Some(server),
         stdin: Box::new(stdin),
@@ -104,6 +120,17 @@ fn launch(root: &Path, kind: AnalyzerKind) -> Result<Conn, DriveError> {
     })
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct Features {
+    definitions: bool,
+    hover: bool,
+    symbols: bool,
+}
+
+fn advertised(value: &Value) -> bool {
+    value == true || value.is_object()
+}
+
 impl Conn {
     pub(crate) fn from_sourcekit(
         server: Server,
@@ -115,6 +142,7 @@ impl Conn {
         Self {
             kind: AnalyzerKind::Swift,
             supports_type: false,
+            utf8: false,
             _data: None,
             server: Some(server),
             stdin: Box::new(stdin),
@@ -176,7 +204,11 @@ impl Conn {
         let _ = self.send(&json!({"jsonrpc":"2.0","id":id,"result":result}));
     }
 
-    fn initialize_service(&mut self, root: &Path, cancel: &AtomicBool) -> Result<(), DriveError> {
+    fn initialize_service(
+        &mut self,
+        root: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<Features, DriveError> {
         let uri = file_uri(root).map_err(DriveError::Failed)?;
         let options = match self.kind {
             AnalyzerKind::Java => json!({"settings":java_settings()}),
@@ -192,13 +224,18 @@ impl Conn {
             }
             _ => json!({}),
         };
+        let encodings = if self.kind == AnalyzerKind::Ruby {
+            json!(["utf-8", "utf-16"])
+        } else {
+            json!(["utf-16"])
+        };
         let id = self
             .request(
                 "initialize",
                 &json!({
                     "processId":std::process::id(),"rootUri":uri,
                     "workspaceFolders":[{"uri":uri,"name":"reviewable"}],
-                    "capabilities":{"general":{"positionEncodings":["utf-16"]},
+                    "capabilities":{"general":{"positionEncodings":encodings},
                      "textDocument":{"hover":{"contentFormat":["markdown","plaintext"]},
                         "definition":{"linkSupport":true},"typeDefinition":{"linkSupport":true}}},
                     "initializationOptions":options
@@ -207,18 +244,30 @@ impl Conn {
             .map_err(DriveError::Failed)?;
         let init = self.wait_id(id, cancel, Duration::from_secs(60))?;
         let caps = &init["result"]["capabilities"];
+        let encoding = caps["positionEncoding"].as_str().unwrap_or("utf-16");
         if !caps.is_object()
-            || caps["positionEncoding"]
-                .as_str()
-                .is_some_and(|encoding| encoding != "utf-16")
+            || !encodings
+                .as_array()
+                .is_some_and(|items| items.iter().any(|v| v == encoding))
         {
             return Err(DriveError::Failed(format!(
-                "{} could not initialize with UTF-16.",
+                "{} could not agree on a position encoding.",
                 self.kind.server()
             )));
         }
-        self.supports_type =
-            caps["typeDefinitionProvider"] == true || caps["typeDefinitionProvider"].is_object();
+        self.utf8 = encoding == "utf-8";
+        let features = Features {
+            definitions: advertised(&caps["definitionProvider"]),
+            hover: advertised(&caps["hoverProvider"]),
+            symbols: advertised(&caps["documentSymbolProvider"]),
+        };
+        if !features.definitions && !features.hover {
+            return Err(DriveError::Failed(format!(
+                "{} provides neither navigation nor hover.",
+                self.kind.server()
+            )));
+        }
+        self.supports_type = advertised(&caps["typeDefinitionProvider"]);
         self.notify("initialized", &json!({}))
             .map_err(DriveError::Failed)?;
         if self.kind == AnalyzerKind::Java {
@@ -232,7 +281,7 @@ impl Conn {
                 }
             }
         }
-        Ok(())
+        Ok(features)
     }
 }
 
@@ -261,14 +310,39 @@ pub(super) fn index(
     let mut server = conn.server.take().expect("launched server");
     let result = server.during_indexing(cancel, Arc::clone(&conn.writing), || {
         report(stage(AnalysisStage::LoadingWorkspace));
-        conn.initialize_service(&root, cancel)?;
+        let features = conn.initialize_service(&root, cancel)?;
         let docs = super::open_documents(&mut conn, &root, files, cancel)?;
-        super::query_definitions(&mut conn, &root, &docs, queries, cancel, &mut report, 8)
+        if kind == AnalyzerKind::Ruby && features.definitions && features.symbols {
+            // Ruby LSP indexes open documents during the document-symbol
+            // request. Do this before resolving uses in other documents.
+            for doc in docs.values() {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(DriveError::Cancelled);
+                }
+                let id = conn
+                    .request(
+                        "textDocument/documentSymbol",
+                        &json!({"textDocument":{"uri":doc.uri}}),
+                    )
+                    .map_err(DriveError::Failed)?;
+                conn.wait_id(id, cancel, Duration::from_secs(20))?;
+            }
+        }
+        let links = if features.definitions {
+            super::query_definitions(&mut conn, &root, &docs, queries, cancel, &mut report, 8)?
+        } else {
+            Vec::new()
+        };
+        Ok((links, features.hover))
     });
     match result {
-        Ok(links) => {
-            conn.server = Some(server);
-            *connection = Some(conn);
+        Ok((links, hover)) => {
+            if hover {
+                conn.server = Some(server);
+                *connection = Some(conn);
+            } else {
+                drop(server);
+            }
             AnalysisOutcome::Ready(links)
         }
         Err(DriveError::Cancelled) => AnalysisOutcome::Cancelled,
@@ -286,6 +360,7 @@ mod tests {
             Conn {
                 kind: AnalyzerKind::Python,
                 supports_type: false,
+                utf8: false,
                 inbox: None,
                 server: None,
                 _data: None,
@@ -299,6 +374,23 @@ mod tests {
             },
             tx,
         )
+    }
+
+    #[test]
+    fn capabilities_select_only_supported_requests() {
+        for (definitions, hover) in [(true, false), (false, true), (false, false)] {
+            let (mut conn, tx) = session();
+            tx.send(json!({"id":1,"result":{"capabilities":{"definitionProvider": definitions,"hoverProvider":hover}}})).unwrap();
+            let result = conn.initialize_service(&std::env::temp_dir(), &AtomicBool::default());
+            assert_eq!(
+                result.ok(),
+                (definitions || hover).then_some(Features {
+                    definitions,
+                    hover,
+                    symbols: false
+                })
+            );
+        }
     }
 
     #[test]
@@ -328,7 +420,7 @@ mod tests {
         let (mut conn, tx) = session();
         tx.send(json!({"id":1,"method":"workspace/configuration","params":{"items":[{}]}}))
             .unwrap();
-        tx.send(json!({"id":1,"result":{"capabilities":{"typeDefinitionProvider":{}}}}))
+        tx.send(json!({"id":1,"result":{"capabilities":{"typeDefinitionProvider":{},"hoverProvider":true}}}))
             .unwrap();
         assert!(
             conn.initialize_service(&root, &AtomicBool::default())
