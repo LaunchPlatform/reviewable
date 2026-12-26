@@ -16,6 +16,105 @@ fn temp_dir() -> TempDir {
 }
 
 #[test]
+fn extended_grammars_resolve_calls_parameters_and_locals() {
+    for (path, grammar, source) in [
+        (
+            "box.c",
+            "c",
+            "int ping(int arg) { int saved = arg; return saved; }\nint run(void) { return ping(1); }",
+        ),
+        (
+            "box.cpp",
+            "cpp",
+            "class Box { public:\nint ping(int arg) { int saved = arg; return saved; }\nint run() { return ping(1); }\n};",
+        ),
+        (
+            "Box.cs",
+            "csharp",
+            "class Box {\nint ping(int arg) { int saved = arg; return saved; }\nint run() { return ping(1); }\n}",
+        ),
+        (
+            "Box.kt",
+            "kotlin",
+            "class Box {\nfun ping(arg: Int): Int { val saved = arg; return saved }\nfun run(): Int = ping(1)\n}",
+        ),
+        (
+            "box.rb",
+            "ruby",
+            "class Box\n  def ping(arg)\n    saved = arg\n    saved\n  end\n  def run\n    ping(1)\n  end\nend\n",
+        ),
+    ] {
+        let dir = TempDir::with_files("extra-grammar", &[(path, source)]);
+        let lang = reviewable_model::for_path(std::path::Path::new(path)).expect(path);
+        assert_eq!(lang.id(), grammar);
+        let index = index_repo_cached(&dir, None);
+        for name in ["arg", "saved", "ping"] {
+            let offset = source.rfind(name).unwrap();
+            let prefix = &source[..offset];
+            let line = u32::try_from(prefix.matches('\n').count() + 1).unwrap();
+            let col = u32::try_from(prefix.rsplit('\n').next().unwrap().len()).unwrap();
+            let hit = index
+                .resolve_at_byte(name, path, line, col)
+                .unwrap_or_else(|| panic!("{path} {name}"));
+            assert!(hit.unique, "{path} {name}");
+            let decl = index
+                .symbols
+                .iter()
+                .find(|s| s.name == name && s.path == path)
+                .unwrap();
+            assert_eq!(hit.best.address, decl.address);
+            let refs = index.references_for_address(&decl.address).unwrap();
+            assert_eq!(refs.sites.len(), 1, "{path} {name}");
+            assert_eq!(refs.sites[0].line, line);
+        }
+        let caller = symbol(&index, "run", path);
+        let callee = symbol(&index, "ping", path);
+        assert!(
+            index
+                .call_path_for(&callee.address)
+                .chains
+                .iter()
+                .any(|chain| chain_has(chain, caller)),
+            "{path}"
+        );
+        let colors = crate::highlight::highlight_source(path, source).expect(path);
+        assert!(colors.lines.iter().any(|line| !line.is_empty()), "{path}");
+    }
+}
+
+#[test]
+fn extended_grammars_reject_unknown_receivers() {
+    for (path, source) in [
+        ("box.cpp", "void ping() {}\nvoid run() { other.ping(); }"),
+        (
+            "Box.cs",
+            "class Box { void ping() {}\nvoid run() { other.ping(); } }",
+        ),
+        ("Box.kt", "fun ping() {}\nfun run() { other.ping() }"),
+        ("box.rb", "def ping()\nend\ndef run()\n  other.ping()\nend"),
+    ] {
+        let dir = TempDir::with_files("extra-receiver", &[(path, source)]);
+        let index = index_repo_cached(&dir, None);
+        let row = source.lines().find(|row| row.contains("other.")).unwrap();
+        assert!(
+            index
+                .resolve_at_byte("ping", path, line_of(source, row), field_col(row, "ping"))
+                .is_none(),
+            "{path}"
+        );
+        let decl = symbol(&index, "ping", path);
+        assert!(
+            index
+                .references_for_address(&decl.address)
+                .unwrap()
+                .sites
+                .is_empty(),
+            "{path}"
+        );
+    }
+}
+
+#[test]
 fn call_mentions_are_textual() {
     assert!(mentions_call("target();", "target"));
     assert!(mentions_call("foo.target();", "target"));
