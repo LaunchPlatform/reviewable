@@ -34,6 +34,7 @@ mod rows;
 mod settings;
 mod sidebar;
 mod sticky_scope;
+mod syntax;
 mod tab_bar;
 mod tags;
 mod tree;
@@ -163,6 +164,7 @@ pub fn all() -> Vec<Story> {
         nav::stories(),
         hover_toolbar::stories(),
         sticky_scope::stories(),
+        vec![syntax::STORY],
         context::stories(),
         call_path::stories(),
         references::stories(),
@@ -298,6 +300,7 @@ fn group_icon(group: &str) -> &'static str {
         "Hover actions" => "cursor-click",
         "Hover toolbar" => "cursor",
         "Sticky scopes" => "push-pin",
+        "Syntax highlighting" => "code",
         "Symbol inspection" => "brackets-curly",
         "Call path" => "path",
         "References" => "link",
