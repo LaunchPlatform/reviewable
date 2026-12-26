@@ -1358,8 +1358,10 @@ impl super::ReviewApp {
             if chrome == super::text_view::CenterChrome::Full {
                 events::tab_bar(ui, &self.tabs, cmds);
             }
+            let mut history = super::tab_bar::HistoryControls::new(&self.tabs);
             hit = super::text_view::paint_center(
                 ui,
+                &mut history,
                 super::text_view::CenterPaint {
                     session: self.session.as_ref(),
                     mode: &mut mode,
@@ -1406,6 +1408,7 @@ impl super::ReviewApp {
                     line_wrap: self.line_wrap,
                 },
             );
+            events::tab_event(history.event, cmds);
         });
         if scroll.is_none()
             && mode == self.diff_mode
@@ -2489,6 +2492,7 @@ fn paint_washes(
 
         hit = super::text_view::paint_center(
             ui,
+            &mut crate::ui::tab_bar::HistoryControls::default(),
             super::text_view::CenterPaint {
                 session: app.session.as_ref(),
                 mode: &mut mode,

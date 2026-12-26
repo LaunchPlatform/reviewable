@@ -1074,6 +1074,7 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
     let ratio = app.split_ratio;
     super::paint_center(
         ui,
+        &mut crate::ui::tab_bar::HistoryControls::default(),
         super::CenterPaint {
             session: app.session.as_ref(),
             mode: &mut mode,
@@ -2935,6 +2936,7 @@ fn paint_center_cmds(
             let ratio = app.split_ratio;
             super::paint_center(
                 ui,
+                &mut crate::ui::tab_bar::HistoryControls::default(),
                 super::CenterPaint {
                     session: app.session.as_ref(),
                     mode: &mut mode,
@@ -4498,6 +4500,7 @@ fn diff_filename_is_centered_with_mode_controls() {
             ui.set_width(780.);
             super::paint_center_header(
                 ui,
+                &mut crate::ui::tab_bar::HistoryControls::default(),
                 &center,
                 &mut mode,
                 super::CenterChrome::Full,

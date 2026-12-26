@@ -68,6 +68,7 @@ impl crate::ui::ReviewApp {
             Cmd::Forward => self.go_forward_tab(),
             Cmd::SelectEarlier(index) => self.select_earlier_visit(index),
             Cmd::SelectLater(index) => self.select_later_visit(index),
+            Cmd::MoveTab(id, target) => self.move_tab(id, target),
             Cmd::SelectTab(index) => self.apply_select_tab(index),
             Cmd::CloseTab(index) => self.close_tab(index),
             Cmd::TabMenu(id, action) => self.apply_tab_menu(id, action),

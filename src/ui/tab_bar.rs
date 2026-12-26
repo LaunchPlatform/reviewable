@@ -1,4 +1,4 @@
-//! Back and Forward split buttons, then one tab per open file.
+//! The tab strip and the active tab’s document history controls.
 //!
 //! The active tab uses the page color and has no bottom edge, so it reads as
 //! the page itself. Inactive tabs stay in the strip above that edge.
@@ -7,26 +7,18 @@ use super::kit::{interaction, menu_button, menu_item};
 use super::page_icon::PageIcon;
 use crate::shell::ViewSnapshot;
 
-/// What the strip shows. History rows are formatted when their menu opens.
+/// What the strip shows.
 pub(in crate::ui) struct TabBarProps<'a> {
     pub entries: &'a [crate::shell::TabState],
     pub tabs: &'a [String],
     pub icons: &'a [Option<PageIcon>],
     pub active: usize,
-    pub can_back: bool,
-    pub can_forward: bool,
-    /// Earlier views in this tab, newest first, for the Back menu.
-    pub earlier: &'a [ViewSnapshot],
-    /// Later views in this tab, for the Forward menu.
-    pub later: &'a [ViewSnapshot],
 }
 
-/// Tab labels and history snapshots for a strip, owned so the props can borrow them.
+/// Tab labels for a strip, owned so the props can borrow them.
 pub(in crate::ui) struct TabBarLabels {
     tabs: Vec<String>,
     icons: Vec<Option<PageIcon>>,
-    earlier: Vec<ViewSnapshot>,
-    later: Vec<ViewSnapshot>,
 }
 
 impl TabBarLabels {
@@ -42,8 +34,6 @@ impl TabBarLabels {
                 .iter()
                 .map(|tab| crate::shell::tab_label(&tab.view))
                 .collect(),
-            earlier: strip.earlier(),
-            later: strip.later(),
         }
     }
 
@@ -53,10 +43,6 @@ impl TabBarLabels {
             tabs: &self.tabs,
             icons: &self.icons,
             active: strip.active_index(),
-            can_back: strip.can_back(),
-            can_forward: strip.can_forward(),
-            earlier: &self.earlier,
-            later: &self.later,
         }
     }
 }
@@ -67,6 +53,7 @@ pub(in crate::ui) enum TabBarEvent {
     Forward,
     Earlier(usize),
     Later(usize),
+    Move(u64, u64),
     Select(usize),
     Close(usize),
     Menu(u64, TabAction),
@@ -133,13 +120,15 @@ fn tab_menu(
 
 const ICON_SPACE: f32 = 26.;
 const MIN_TEXT_WITH_ICON: f32 = 12.;
-const TAB_H: f32 = 28.0;
+const TAB_H: f32 = 46.0;
 const TAB_GAP: f32 = 4.0;
-const TAB_PAD_X: f32 = 10.0;
-const CLOSE_W: f32 = 16.0;
-const CLOSE_GAP: f32 = 4.0;
-const STRIP_PAD_X: f32 = 4.0;
-const TAB_RADIUS: u8 = 8;
+const TAB_PAD_X: f32 = 14.0;
+const CLOSE_W: f32 = 22.0;
+const CLOSE_GAP: f32 = 8.0;
+const CLOSE_INSET: f32 = 8.0;
+const STRIP_PAD_X: f32 = 10.0;
+const TAB_RADIUS: u8 = 10;
+const HISTORY_H: f32 = 30.;
 
 pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<TabBarEvent> {
     let mut event = None;
@@ -149,47 +138,25 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
     ui.add_space(-ui.spacing().item_spacing.y);
     ui.painter().rect_filled(strip, 0.0, strip_fill(ui));
 
-    let history_h = ui.spacing().interact_size.y;
-    let history_top = strip.center().y - history_h * 0.5;
-    let history_rect = egui::Rect::from_min_max(
-        egui::pos2(strip.left() + STRIP_PAD_X, history_top),
-        egui::pos2(strip.right(), history_top + history_h),
-    );
-    let history_right = show_history(ui, history_rect, props, &mut event);
-    let font = tab_font(ui);
-    let text_widths: Vec<f32> = props
-        .tabs
-        .iter()
-        .enumerate()
-        .map(|(index, label)| {
-            let width = ui
-                .painter()
-                .layout_no_wrap(label.clone(), font.clone(), egui::Color32::WHITE)
-                .rect
-                .width();
-            if props.icons.get(index).is_some_and(Option::is_some) {
-                ICON_SPACE + width.max(MIN_TEXT_WITH_ICON)
-            } else {
-                width
-            }
-        })
-        .collect();
+    let mut font = tab_font(ui);
+    font.size = font.size.max(14.);
+    let text_widths = measure_tabs(ui, props, &font);
     let close_button = if props.tabs.len() > 1 {
         CloseButton::Shown
     } else {
         CloseButton::Hidden
     };
-    let slots = place_tabs(strip, history_right, &text_widths, close_button);
+    let slots = place_tabs(strip, &text_widths, close_button);
     let hits = collect_tab_hits(ui, &slots, props.entries, &mut event);
 
-    let stroke = seam_stroke(ui);
-    ui.painter()
-        .hline(strip.x_range(), strip.bottom() - stroke.width * 0.5, stroke);
     for (index, slot) in slots.iter().enumerate() {
         if index != props.active && slot.rect.width() >= 1.0 {
             paint_inactive_tab(ui, slot.rect, hits[index].tab.hover);
         }
     }
+    let stroke = seam_stroke(ui);
+    ui.painter()
+        .hline(strip.x_range(), strip.bottom() - stroke.width * 0.5, stroke);
     if props.active < slots.len() && slots[props.active].rect.width() >= 1.0 {
         paint_active_tab(ui, slots[props.active].rect);
     }
@@ -199,11 +166,11 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
         }
         let label_color = |hover| {
             if index == props.active {
-                ui.visuals().text_color()
+                ui.visuals().strong_text_color()
             } else {
                 ui.visuals()
                     .weak_text_color()
-                    .lerp_to_gamma(ui.visuals().text_color(), hover)
+                    .lerp_to_gamma(ui.visuals().text_color(), 0.65 + 0.35 * hover)
             }
         };
         let color = label_color(hits[index].tab.hover);
@@ -227,8 +194,20 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
                 ui.painter()
                     .rect_filled(close, 4., color.gamma_multiply(0.14 * hover));
             }
-            paint_mark(ui, close, "x", "×", 12.0, color);
+            paint_mark(ui, close, "x", "×", 14.0, color);
         }
+    }
+    if let Some(from) = hits.iter().position(|hit| hit.dragging || hit.dropped) {
+        let (to, marker) = drop_target(ui, strip, &slots, from)?;
+        if hits[from].dropped {
+            return Some(TabBarEvent::Move(
+                props.entries.get(from)?.id,
+                props.entries.get(to)?.id,
+            ));
+        }
+        let accent = ui.visuals().hyperlink_color;
+        ui.painter()
+            .vline(marker, strip.y_range().shrink(5.), (3., accent));
     }
     for (index, hit) in hits.iter().enumerate() {
         if hit.close.clicked {
@@ -240,22 +219,138 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
     event
 }
 
-fn show_history(
-    ui: &mut egui::Ui,
-    history_rect: egui::Rect,
-    props: &TabBarProps<'_>,
-    event: &mut Option<TabBarEvent>,
-) -> f32 {
-    let mut history_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt("tab-history")
-            .max_rect(history_rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+/// Keep targets stationary until release. Crossing a neighbor's midpoint
+/// inserts on its far side, including when dragging across unequal widths.
+fn drop_target(
+    ui: &egui::Ui,
+    strip: egui::Rect,
+    slots: &[TabSlot],
+    from: usize,
+) -> Option<(usize, f32)> {
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    let source = slots[from].rect;
+    ui.painter().rect_filled(
+        source,
+        tab_radius(source),
+        ui.visuals().hyperlink_color.gamma_multiply(0.14),
     );
-    history_ui.set_clip_rect(history_rect.intersect(history_ui.clip_rect()));
-    history_controls(&mut history_ui, props, event);
+    let pos = ui.input(|i| i.pointer.interact_pos())?;
+    if !strip.contains(pos) || pos.x < slots[0].rect.left() - TAB_GAP {
+        return None;
+    }
+    let boundary = slots.partition_point(|s| s.rect.center().x < pos.x);
+    if boundary < from {
+        Some((boundary, slots[boundary].rect.left() - TAB_GAP * 0.5))
+    } else if boundary > from + 1 {
+        let to = boundary - 1;
+        Some((to, slots[to].rect.right() + TAB_GAP * 0.5))
+    } else {
+        None
+    }
+}
 
-    history_ui.min_rect().right()
+fn measure_tabs(ui: &egui::Ui, props: &TabBarProps<'_>, font: &egui::FontId) -> Vec<f32> {
+    props
+        .tabs
+        .iter()
+        .enumerate()
+        .map(|(index, label)| {
+            let width = ui
+                .painter()
+                .layout_no_wrap(label.clone(), font.clone(), egui::Color32::WHITE)
+                .rect
+                .width();
+            if props.icons.get(index).is_some_and(Option::is_some) {
+                ICON_SPACE + width.max(MIN_TEXT_WITH_ICON)
+            } else {
+                width
+            }
+        })
+        .collect()
+}
+
+/// One frame of history controls, shared by file, diff and page headers.
+/// Standalone document previews without a tab strip omit the controls.
+#[derive(Default)]
+pub(in crate::ui) struct HistoryControls<'a> {
+    tabs: Option<&'a crate::shell::TabStrip>,
+    pub event: Option<TabBarEvent>,
+}
+
+impl<'a> HistoryControls<'a> {
+    pub(in crate::ui) fn new(tabs: &'a crate::shell::TabStrip) -> Self {
+        Self {
+            tabs: Some(tabs),
+            event: None,
+        }
+    }
+
+    pub(in crate::ui) fn show(&mut self, ui: &mut egui::Ui) {
+        if self.tabs.is_some() {
+            self.buttons(ui);
+            ui.separator();
+        }
+    }
+
+    fn buttons(&mut self, ui: &mut egui::Ui) {
+        let Some(tabs) = self.tabs else { return };
+        let width = if ui.available_width() < 320. {
+            25.
+        } else {
+            32.
+        };
+        let (_, rect) = ui.allocate_space(egui::vec2(width * 2. + 4., HISTORY_H));
+        let back = egui::Rect::from_min_size(rect.min, egui::vec2(width, HISTORY_H));
+        let forward = back.translate(egui::vec2(width + 4., 0.));
+        let mut buttons = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("tab-history", tabs.active().id))
+                .max_rect(rect),
+        );
+        history_button(
+            &mut buttons,
+            back,
+            HistorySide::Back,
+            &tabs.earlier(),
+            &mut self.event,
+        );
+        history_button(
+            &mut buttons,
+            forward,
+            HistorySide::Forward,
+            &tabs.later(),
+            &mut self.event,
+        );
+    }
+
+    // Match the file toolbar's inset (including its stroke) while loading
+    // or showing an empty view so the arrows stay under the pointer.
+    pub(in crate::ui) fn placeholder(
+        &mut self,
+        ui: &mut egui::Ui,
+        content: impl FnOnce(&mut egui::Ui),
+    ) {
+        Self::inset(ui, |ui| {
+            self.show(ui);
+            content(ui);
+        });
+    }
+
+    fn inset(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(9, 5))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(content);
+            });
+    }
+
+    /// Non-document pages have no file toolbar. Keep history accessible
+    /// directly below their tabs, even while a destination is loading.
+    pub(in crate::ui) fn page(&mut self, ui: &mut egui::Ui) {
+        if self.tabs.is_some() {
+            Self::inset(ui, |ui| self.buttons(ui));
+        }
+    }
 }
 
 fn active_review(entries: &[crate::shell::TabState], active: usize, index: usize) -> bool {
@@ -281,8 +376,12 @@ fn collect_tab_hits(
         let tab = ui
             .interact(
                 slot.rect,
-                ui.make_persistent_id(("tab", entry.map(|e| e.id), index)),
-                egui::Sense::click(),
+                ui.make_persistent_id(("tab", entry.map(|e| e.id).ok_or(index))),
+                if slots.len() > 1 {
+                    egui::Sense::click_and_drag()
+                } else {
+                    egui::Sense::click()
+                },
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let tab = if let Some(entry) = entry {
@@ -321,6 +420,8 @@ fn collect_tab_hits(
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
         });
         hits.push(TabHit {
+            dragging: tab.dragged_by(egui::PointerButton::Primary),
+            dropped: tab.drag_stopped_by(egui::PointerButton::Primary),
             tab: ButtonHit {
                 hover: interaction(
                     ui,
@@ -352,6 +453,8 @@ struct ButtonHit {
 }
 
 struct TabHit {
+    dragging: bool,
+    dropped: bool,
     tab: ButtonHit,
     close: ButtonHit,
 }
@@ -362,22 +465,10 @@ enum CloseButton {
     Shown,
 }
 
-#[derive(Clone, Copy)]
-enum SegmentSide {
-    Left,
-    Right,
-}
-
-#[derive(Clone, Copy)]
-enum ControlState {
-    Disabled,
-    Enabled,
-}
-
 struct TabSlot {
     rect: egui::Rect,
     close: Option<egui::Rect>,
-    label_width: f32,
+    label: egui::Rangef,
 }
 
 fn tab_font(ui: &egui::Ui) -> egui::FontId {
@@ -420,23 +511,18 @@ fn tab_radius(rect: egui::Rect) -> egui::CornerRadius {
     }
 }
 
-/// Tabs hang from the top of the strip and share its bottom edge.
+/// Tabs are inset at the top and share the strip’s bottom edge.
 ///
 /// Widths stay at the label size when the row has room. A narrow row shrinks them
 /// together so the last tab still ends inside the strip.
-fn place_tabs(
-    strip: egui::Rect,
-    after_x: f32,
-    text_widths: &[f32],
-    close_button: CloseButton,
-) -> Vec<TabSlot> {
+fn place_tabs(strip: egui::Rect, text_widths: &[f32], close_button: CloseButton) -> Vec<TabSlot> {
     let show_close = matches!(close_button, CloseButton::Shown);
     let count = text_widths.len();
     if count == 0 {
         return Vec::new();
     }
     let right_limit = strip.right() - STRIP_PAD_X;
-    let left = (after_x + TAB_GAP).min(right_limit);
+    let left = (strip.left() + STRIP_PAD_X).min(right_limit);
     let available = (right_limit - left).max(0.0);
     let close_extra = if show_close { CLOSE_GAP + CLOSE_W } else { 0.0 };
     let preferred: Vec<f32> = text_widths
@@ -474,23 +560,28 @@ fn place_tabs(
     let mut slots = Vec::with_capacity(count);
     for width in widths {
         let rect = egui::Rect::from_min_size(
-            egui::pos2(x, strip.top()),
-            egui::vec2(width, strip.height()),
+            egui::pos2(x, strip.top() + 7.),
+            egui::vec2(width, strip.height() - 7.),
         );
-        // A fixed-size close target must never extend into the previous tab.
-        let close = (show_close && width >= TAB_PAD_X + CLOSE_W).then(|| {
-            egui::Rect::from_center_size(
-                egui::pos2(rect.right() - TAB_PAD_X - CLOSE_W * 0.5, rect.center().y),
-                egui::vec2(CLOSE_W, CLOSE_W),
-            )
-        });
-        let label_right = close.map_or(rect.right() - TAB_PAD_X, |close| close.left() - CLOSE_GAP);
-        let label_width = (label_right - (rect.left() + TAB_PAD_X)).max(0.0);
-        slots.push(TabSlot {
-            rect,
-            close,
-            label_width,
-        });
+        // Preserve space for a recognizable label before offering a close target.
+        let min_label = ICON_SPACE + MIN_TEXT_WITH_ICON;
+        let close = (show_close && width >= TAB_PAD_X + min_label + close_extra + CLOSE_INSET)
+            .then(|| {
+                egui::Rect::from_center_size(
+                    egui::pos2(rect.right() - CLOSE_INSET - CLOSE_W * 0.5, rect.center().y),
+                    egui::vec2(CLOSE_W, CLOSE_W),
+                )
+            });
+        let padding = if show_close && close.is_none() {
+            6.
+        } else {
+            TAB_PAD_X
+        };
+        let label = egui::Rangef::new(
+            rect.left() + padding,
+            close.map_or(rect.right() - padding, |close| close.left() - CLOSE_GAP),
+        );
+        slots.push(TabSlot { rect, close, label });
         x += width + TAB_GAP;
     }
     slots
@@ -500,12 +591,8 @@ fn paint_inactive_tab(ui: &egui::Ui, rect: egui::Rect, hover: f32) {
     let radius = tab_radius(rect);
     ui.painter().rect_filled(rect, radius, chrome_fill(ui));
     if hover > 0. {
-        let fill = egui::Rect::from_min_max(
-            rect.min,
-            egui::pos2(rect.right(), rect.bottom() - seam_stroke(ui).width),
-        );
         ui.painter().rect_filled(
-            fill,
+            rect,
             radius,
             ui.visuals()
                 .widgets
@@ -514,8 +601,6 @@ fn paint_inactive_tab(ui: &egui::Ui, rect: egui::Rect, hover: f32) {
                 .gamma_multiply(hover),
         );
     }
-    ui.painter()
-        .rect_stroke(rect, radius, seam_stroke(ui), egui::StrokeKind::Inside);
 }
 
 fn paint_active_tab(ui: &egui::Ui, rect: egui::Rect) {
@@ -523,6 +608,12 @@ fn paint_active_tab(ui: &egui::Ui, rect: egui::Rect) {
     let page = page_fill(ui);
     ui.painter().rect_filled(rect, radius, page);
     paint_open_rim(ui, rect);
+    if rect.width() > 24. {
+        let line =
+            egui::Rect::from_x_y_ranges(rect.x_range().shrink(10.), rect.top()..=rect.top() + 2.);
+        ui.painter()
+            .rect_filled(line, 1., ui.visuals().hyperlink_color);
+    }
     let inset = seam_stroke(ui).width;
     // The lip covers the strip's bottom rule and continues one pixel into the page.
     let lip = egui::Rect::from_min_max(
@@ -551,8 +642,8 @@ fn paint_tab_label(
     font: &egui::FontId,
     color: egui::Color32,
 ) {
-    let mut x = slot.rect.left() + TAB_PAD_X;
-    let mut width = slot.label_width;
+    let mut x = slot.label.min;
+    let mut width = slot.label.span().max(0.);
     if let Some(icon) = icon {
         let compact = width < ICON_SPACE + MIN_TEXT_WITH_ICON;
         let right = slot.close.map_or(slot.rect.right(), |r| r.left());
@@ -598,106 +689,85 @@ fn paint_tab_label(
     ui.painter().galley(egui::pos2(x, y), galley, color);
 }
 
-/// Back and Forward, each painted as one split button. The gap is only between the two groups.
-fn history_controls(ui: &mut egui::Ui, props: &TabBarProps<'_>, event: &mut Option<TabBarEvent>) {
-    let height = ui.spacing().interact_size.y;
-    let radius = ui.visuals().widgets.inactive.corner_radius.nw;
-    let gap = ui.spacing().item_spacing.x;
-    let probe = history_splits(egui::Pos2::ZERO, height, radius, gap);
-    let size = probe.back.bounds().union(probe.forward.bounds()).size();
-    let (_, rect) = ui.allocate_space(size);
-    let row = history_splits(rect.min, height, radius, gap);
-    show_split(ui, props, event, HistorySide::Back, row.back);
-    show_split(ui, props, event, HistorySide::Forward, row.forward);
-}
-
-fn show_split(
+fn history_button(
     ui: &mut egui::Ui,
-    props: &TabBarProps<'_>,
-    event: &mut Option<TabBarEvent>,
+    rect: egui::Rect,
     side: HistorySide,
-    split: HistorySplit,
+    views: &[ViewSnapshot],
+    event: &mut Option<TabBarEvent>,
 ) {
-    let (icon, fallback, step_tip, menu_tip, step_enabled, views) = match side {
-        HistorySide::Back => (
-            "arrow-left",
-            "Back",
-            "Back in this tab",
-            "Earlier views",
-            props.can_back,
-            props.earlier,
-        ),
+    let (icon, name, shortcut, step) = match side {
+        HistorySide::Back => ("arrow-left", "Go back", "Alt+Left", TabBarEvent::Back),
         HistorySide::Forward => (
             "arrow-right",
-            "Forward",
-            "Forward in this tab",
-            "Later views",
-            props.can_forward,
-            props.later,
+            "Go forward",
+            "Alt+Right",
+            TabBarEvent::Forward,
         ),
     };
-    let menu_enabled = !views.is_empty();
-    let step_sense = if step_enabled {
-        egui::Sense::click()
-    } else {
-        egui::Sense::hover()
-    };
-    let menu_sense = if menu_enabled {
-        egui::Sense::click()
-    } else {
-        egui::Sense::hover()
-    };
-    let key = side_key(side);
-    let mut step = ui.interact(split.step, ui.make_persistent_id((key, "step")), step_sense);
-    let mut menu = ui.interact(split.menu, ui.make_persistent_id((key, "menu")), menu_sense);
-    if step_enabled {
-        step = step.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let color = ui.visuals().text_color();
+    if views.is_empty() {
+        paint_mark(ui, rect, icon, name, 21., color.gamma_multiply(0.38));
+        return;
     }
-    if menu_enabled {
-        menu = menu.on_hover_cursor(egui::CursorIcon::PointingHand);
-    }
-    step = step.on_hover_text(step_tip);
-    menu = menu.on_hover_text(menu_tip);
-    paint_split(
+    let response = ui
+        .interact(rect, ui.make_persistent_id(icon), egui::Sense::click())
+        .accessible_name(name)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!(
+            "{name} in this tab ({shortcut})\nRight-click for history"
+        ));
+    let hover = interaction(
         ui,
-        &SplitPaint {
-            split,
-            step: &step,
-            menu: &menu,
-            step_enabled,
-            menu_enabled,
-            icon,
-            fallback,
-        },
+        response.id,
+        (response.hovered() || response.has_focus() || response.context_menu_opened()).into(),
     );
-    if step_enabled && step.clicked() {
-        *event = Some(match side {
-            HistorySide::Back => TabBarEvent::Back,
-            HistorySide::Forward => TabBarEvent::Forward,
-        });
+    let strength = if response.is_pointer_button_down_on() {
+        0.22
+    } else {
+        0.12 * hover
+    };
+    ui.painter().circle_filled(
+        rect.center(),
+        rect.width() * 0.5,
+        color.gamma_multiply(strength),
+    );
+    paint_mark(
+        ui,
+        rect,
+        icon,
+        name,
+        21.,
+        color.lerp_to_gamma(ui.visuals().strong_text_color(), hover),
+    );
+    if response.clicked() {
+        *event = Some(step);
     }
-    egui::Popup::menu(&menu).show(|ui| {
-        ui.set_min_width(220.0);
-        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-        egui::ScrollArea::vertical()
-            .max_height(320.0)
-            .show(ui, |ui| {
-                for (index, view) in views.iter().enumerate() {
-                    let (row, label) = history_row(ui, view);
-                    if ui
-                        .add(crate::ui::kit::button(row))
-                        .accessible_name(label)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        *event = Some(match side {
-                            HistorySide::Back => TabBarEvent::Earlier(index),
-                            HistorySide::Forward => TabBarEvent::Later(index),
-                        });
+    egui::Popup::context_menu(&response)
+        .anchor(rect)
+        .show(|ui| {
+            ui.set_min_width(220.0);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    for (index, view) in views.iter().enumerate() {
+                        let (row, label) = history_row(ui, view);
+                        if ui
+                            .add(crate::ui::kit::button(row))
+                            .accessible_name(label)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            ui.close();
+                            *event = Some(match side {
+                                HistorySide::Back => TabBarEvent::Earlier(index),
+                                HistorySide::Forward => TabBarEvent::Later(index),
+                            });
+                        }
                     }
-                }
-            });
-    });
+                });
+        });
 }
 
 fn history_row(ui: &egui::Ui, view: &ViewSnapshot) -> (egui::WidgetText, String) {
@@ -713,204 +783,6 @@ fn history_row(ui: &egui::Ui, view: &ViewSnapshot) -> (egui::WidgetText, String)
 enum HistorySide {
     Back,
     Forward,
-}
-
-fn side_key(side: HistorySide) -> &'static str {
-    match side {
-        HistorySide::Back => "back",
-        HistorySide::Forward => "forward",
-    }
-}
-
-/// One history group: a wider step segment and a narrower menu segment that share an edge.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct HistorySplit {
-    step: egui::Rect,
-    menu: egui::Rect,
-    outer_radius: u8,
-    inner_radius: u8,
-}
-
-impl HistorySplit {
-    fn bounds(self) -> egui::Rect {
-        self.step.union(self.menu)
-    }
-}
-
-/// Back, then a gap, then Forward. Nothing is inserted inside either pair.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct HistorySplitRow {
-    back: HistorySplit,
-    forward: HistorySplit,
-    gap: f32,
-}
-
-fn segment_widths(height: f32) -> (f32, f32) {
-    let step = height + 10.0;
-    let menu = (height * 0.75).min(step * 0.6);
-    (step, menu)
-}
-
-fn split_pair(origin: egui::Pos2, height: f32, outer_radius: u8) -> HistorySplit {
-    let (step_w, menu_w) = segment_widths(height);
-    let step = egui::Rect::from_min_size(origin, egui::vec2(step_w, height));
-    let menu =
-        egui::Rect::from_min_size(egui::pos2(step.max.x, origin.y), egui::vec2(menu_w, height));
-    let limit = super::kit::clamped_u8((height / 2.0).min(menu_w / 2.0).floor());
-    HistorySplit {
-        step,
-        menu,
-        outer_radius: outer_radius.min(limit),
-        inner_radius: 0,
-    }
-}
-
-fn history_splits(origin: egui::Pos2, height: f32, outer_radius: u8, gap: f32) -> HistorySplitRow {
-    let back = split_pair(origin, height, outer_radius);
-    let forward = split_pair(
-        egui::pos2(back.menu.max.x + gap, origin.y),
-        height,
-        outer_radius,
-    );
-    HistorySplitRow { back, forward, gap }
-}
-
-fn segment_corners(split: HistorySplit, side: SegmentSide) -> egui::CornerRadius {
-    match side {
-        SegmentSide::Left => egui::CornerRadius {
-            nw: split.outer_radius,
-            ne: split.inner_radius,
-            sw: split.outer_radius,
-            se: split.inner_radius,
-        },
-        SegmentSide::Right => egui::CornerRadius {
-            nw: split.inner_radius,
-            ne: split.outer_radius,
-            sw: split.inner_radius,
-            se: split.outer_radius,
-        },
-    }
-}
-
-fn mark_color(ui: &egui::Ui, response: &egui::Response, state: ControlState) -> egui::Color32 {
-    match state {
-        ControlState::Enabled => ui.style().interact(response).fg_stroke.color,
-        ControlState::Disabled => ui.visuals().widgets.noninteractive.fg_stroke.color,
-    }
-}
-
-fn split_stroke(ui: &egui::Ui, hover: f32) -> egui::Stroke {
-    let widgets = &ui.visuals().widgets;
-    let quiet = widgets
-        .inactive
-        .weak_bg_fill
-        .lerp_to_gamma(widgets.noninteractive.fg_stroke.color, 0.5);
-    egui::Stroke::new(
-        1.0,
-        quiet.lerp_to_gamma(widgets.hovered.bg_stroke.color, hover),
-    )
-}
-
-struct SplitPaint<'a> {
-    split: HistorySplit,
-    step: &'a egui::Response,
-    menu: &'a egui::Response,
-    step_enabled: bool,
-    menu_enabled: bool,
-    icon: &'a str,
-    fallback: &'a str,
-}
-
-/// Stock buttons each own a rounded frame, so this pair is one rect with two click regions.
-fn paint_split(ui: &egui::Ui, paint: &SplitPaint<'_>) {
-    let split = paint.split;
-    let step = paint.step;
-    let menu = paint.menu;
-    let step_enabled = paint.step_enabled;
-    let menu_enabled = paint.menu_enabled;
-    let icon = paint.icon;
-    let fallback = paint.fallback;
-    let painter = ui.painter();
-    let bounds = split.bounds();
-    let outline = egui::CornerRadius::same(split.outer_radius);
-    painter.rect(
-        bounds,
-        outline,
-        ui.visuals().widgets.inactive.weak_bg_fill,
-        egui::Stroke::NONE,
-        egui::StrokeKind::Inside,
-    );
-    let mut hover = 0.0_f32;
-    for (enabled, response, rect, side) in [
-        (step_enabled, step, split.step, SegmentSide::Left),
-        (menu_enabled, menu, split.menu, SegmentSide::Right),
-    ] {
-        if !enabled {
-            continue;
-        }
-        let t = interaction(
-            ui,
-            response.id,
-            (response.hovered() || response.has_focus()).into(),
-        );
-        let widgets = &ui.visuals().widgets;
-        let (amount, fill) = if response.is_pointer_button_down_on() || response.has_focus() {
-            (1., widgets.active.weak_bg_fill)
-        } else {
-            (t, widgets.hovered.weak_bg_fill)
-        };
-        if amount > 0. {
-            painter.rect_filled(
-                rect,
-                segment_corners(split, side),
-                fill.gamma_multiply(amount),
-            );
-            hover = hover.max(amount);
-        }
-    }
-    let stroke = split_stroke(ui, hover);
-    let seam = split.step.max.x;
-    let inset = stroke.width;
-    painter.line_segment(
-        [
-            egui::pos2(seam, bounds.min.y + inset),
-            egui::pos2(seam, bounds.max.y - inset),
-        ],
-        stroke,
-    );
-    painter.rect(
-        bounds,
-        outline,
-        egui::Color32::TRANSPARENT,
-        stroke,
-        egui::StrokeKind::Inside,
-    );
-    let step_state = if step_enabled {
-        ControlState::Enabled
-    } else {
-        ControlState::Disabled
-    };
-    let menu_state = if menu_enabled {
-        ControlState::Enabled
-    } else {
-        ControlState::Disabled
-    };
-    paint_mark(
-        ui,
-        split.step,
-        icon,
-        fallback,
-        16.0,
-        mark_color(ui, step, step_state),
-    );
-    paint_mark(
-        ui,
-        split.menu,
-        "caret-down",
-        "",
-        11.0,
-        mark_color(ui, menu, menu_state),
-    );
 }
 
 fn paint_mark(
@@ -932,10 +804,6 @@ fn paint_mark(
                 font,
                 color,
             );
-        }
-        None if icon == "caret-down" => {
-            let tri = egui::Rect::from_center_size(rect.center(), egui::vec2(8.0, 5.0));
-            painter.add(egui::Shape::rotated_triangle(tri, 0.0, color));
         }
         None => {
             painter.text(
@@ -961,7 +829,7 @@ mod tests {
             let slot = super::TabSlot {
                 rect: egui::Rect::from_min_size(egui::pos2(0., 0.), egui::vec2(60., 28.)),
                 close: None,
-                label_width: 24.,
+                label: egui::Rangef::new(18., 42.),
             };
             super::paint_tab_label(
                 ui,
@@ -1112,6 +980,28 @@ mod tests {
         );
 
         let pos = find(&strip, "#152");
+        let end = find(&strip, "#159") + egui::vec2(5., 0.);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let drag = |start, stop| {
+            frame(
+                &strip,
+                vec![egui::Event::PointerMoved(start), button(start, true)],
+            );
+            assert_eq!(frame(&strip, vec![egui::Event::PointerMoved(stop)]).0, None);
+            frame(&strip, vec![button(stop, false)]).0
+        };
+        let other = strip.active().id;
+        assert_eq!(drag(pos, end), Some(TabBarEvent::Move(id, other)));
+        assert_eq!(
+            drag(end, pos - egui::vec2(15., 0.)),
+            Some(TabBarEvent::Move(other, id))
+        );
+        assert_eq!(drag(pos, end + egui::vec2(0., 100.)), None);
         assert_eq!(click(&strip, pos, middle), Some(TabBarEvent::Close(0)));
         let close = crate::ui::kit::phosphor_icon("x").unwrap().0.to_string();
         assert_eq!(
@@ -1155,32 +1045,161 @@ mod tests {
     }
 
     #[test]
-    fn history_controls_are_two_split_groups() {
-        let row = super::history_splits(egui::pos2(4.0, 8.0), 20.0, 6, 8.0);
-        assert!(row.gap > 0.0);
-        for split in [row.back, row.forward] {
-            assert!(split.menu.width() < split.step.width());
-            assert_eq!(split.step.height(), split.menu.height());
-            assert_eq!(split.step.max.x, split.menu.min.x);
-            assert_eq!(split.inner_radius, 0);
-            assert!(split.outer_radius > 0);
-            let left = super::segment_corners(split, super::SegmentSide::Left);
-            let right = super::segment_corners(split, super::SegmentSide::Right);
-            assert_eq!(left.ne, 0);
-            assert_eq!(left.se, 0);
-            assert_eq!(left.nw, split.outer_radius);
-            assert_eq!(right.nw, 0);
-            assert_eq!(right.sw, 0);
-            assert_eq!(right.ne, split.outer_radius);
+    fn arrows_share_the_file_header_and_leave_the_tab_strip_free() {
+        use crate::shell::{TabStrip, ViewKind};
+        use crate::ui::{context::widgets, fixtures::view, kit};
+        let ctx = egui::Context::default();
+        kit::install_fonts(&ctx);
+        let mut strip = TabStrip::new(view("src/main.rs", ViewKind::File, 0, ""));
+        strip.record_jump(view("src/cache.rs", ViewKind::File, 0, ""));
+        let labels = super::TabBarLabels::of(&strip);
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(500.);
+            let _ = super::show(ui, &labels.props(&strip));
+            widgets::document_header(
+                ui,
+                &widgets::Title {
+                    path: "src/cache.rs",
+                    notice: "Read only",
+                    change: None,
+                },
+                &mut super::HistoryControls::new(&strip),
+                None,
+                None,
+            );
+        });
+        let mut text = Vec::new();
+        for shape in &out.shapes {
+            visit_tab_shapes(&shape.shape, &mut |s| {
+                if let egui::Shape::Text(t) = s {
+                    text.push((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5));
+                }
+            });
         }
-        assert_eq!(row.forward.step.min.x - row.back.menu.max.x, row.gap);
-        assert!(row.back.bounds().max.x < row.forward.bounds().min.x);
+        out.drop_without_applying_deltas();
+        let center = |name: &str| {
+            let mut matches = text.iter().filter(|(label, _)| label == name);
+            let point = matches.next().unwrap_or_else(|| panic!("missing {name}")).1;
+            assert!(matches.next().is_none(), "duplicate {name}");
+            point
+        };
+        let back = center(&kit::phosphor_icon("arrow-left").unwrap().0.to_string());
+        let forward = center(&kit::phosphor_icon("arrow-right").unwrap().0.to_string());
+        let file = center("src/cache.rs");
+        assert!(back.x < forward.x && forward.x < file.x);
+        assert!(center("cache.rs").y < back.y);
+        assert!((back.y - file.y).abs() <= 1. && (forward.y - file.y).abs() <= 1.);
+    }
+
+    #[test]
+    fn narrow_markdown_diff_keeps_the_filename_beside_history() {
+        use crate::shell::{TabStrip, ViewKind};
+        use crate::ui::{DiffMode, context::widgets, fixtures::view, kit};
+        let ctx = egui::Context::default();
+        kit::install_fonts(&ctx);
+        let strip = TabStrip::new(view("doc.md", ViewKind::File, 0, ""));
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(360.);
+            widgets::document_header(
+                ui,
+                &widgets::Title {
+                    path: "doc.md",
+                    notice: "",
+                    change: None,
+                },
+                &mut super::HistoryControls::new(&strip),
+                Some(&mut DiffMode::Split),
+                Some(&mut false),
+            );
+        });
+        let visible = out.shapes.iter().any(|s| {
+            matches!(&s.shape,
+            egui::Shape::Text(t) if t.galley.text() == "doc.md"
+                && s.clip_rect.contains(t.pos + t.galley.size() * 0.5))
+        });
+        out.drop_without_applying_deltas();
+        assert!(visible, "missing Markdown filename");
+    }
+
+    #[test]
+    fn history_arrows_step_on_click_and_offer_the_correct_stack_on_right_click() {
+        use super::{HistoryControls, TabBarEvent};
+        use crate::shell::{InternalPage, TabStrip};
+        use egui::PointerButton::{Primary, Secondary};
+
+        for (icon, step, page, jump) in [
+            (
+                "arrow-left",
+                TabBarEvent::Back,
+                InternalPage::Settings,
+                TabBarEvent::Earlier(0),
+            ),
+            (
+                "arrow-right",
+                TabBarEvent::Forward,
+                InternalPage::GitHub,
+                TabBarEvent::Later(0),
+            ),
+        ] {
+            let mut strip = TabStrip::new(InternalPage::Settings.snapshot());
+            strip.record_jump(InternalPage::Cli.snapshot());
+            strip.record_jump(InternalPage::GitHub.snapshot());
+            let _ = strip.go_back();
+
+            let ctx = egui::Context::default();
+            crate::ui::kit::install_fonts(&ctx);
+            let frame = |events, needle: &str| {
+                let mut event = None;
+                let mut point = None;
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let mut history = HistoryControls::new(&strip);
+                        history.page(ui);
+                        event = history.event;
+                    },
+                );
+                for shape in &out.shapes {
+                    visit_tab_shapes(&shape.shape, &mut |shape| {
+                        if let egui::Shape::Text(t) = shape
+                            && t.galley.text().contains(needle)
+                        {
+                            point = Some(t.pos + t.galley.size() * 0.5);
+                        }
+                    });
+                }
+                out.drop_without_applying_deltas();
+                (event, point)
+            };
+            let click = |pos, button| {
+                let press = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame(
+                    vec![egui::Event::PointerMoved(pos), press(true), press(false)],
+                    "",
+                )
+                .0
+            };
+            let glyph = crate::ui::kit::phosphor_icon(icon).unwrap().0.to_string();
+            let arrow = frame(vec![], &glyph).1.expect("navigation arrow");
+            assert_eq!(click(arrow, Primary), Some(step));
+            assert_eq!(click(arrow, Secondary), None);
+            let item = frame(vec![], &page.title()).1.expect("history menu item");
+            assert_eq!(click(item, Primary), Some(jump));
+        }
     }
 
     #[test]
     fn crowded_tabs_keep_middle_clicks_inside_the_target_tab() {
         let strip = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., super::TAB_H));
-        let slots = super::place_tabs(strip, 120., &[90.; 40], super::CloseButton::Shown);
+        let slots = super::place_tabs(strip, &[90.; 40], super::CloseButton::Shown);
         let pos = slots[0].rect.center();
         let press = |pressed| egui::Event::PointerButton {
             pos,
@@ -1216,7 +1235,7 @@ mod tests {
     fn tabs_share_the_strip_bottom_and_the_close_stays_inside() {
         let strip =
             egui::Rect::from_min_size(egui::pos2(0.0, 10.0), egui::vec2(800.0, super::TAB_H));
-        let slots = super::place_tabs(strip, 120.0, &[90.0, 70.0], super::CloseButton::Shown);
+        let slots = super::place_tabs(strip, &[90.0, 70.0], super::CloseButton::Shown);
         assert_eq!(slots.len(), 2);
         assert!(slots[0].rect.right() < slots[1].rect.left());
         for slot in &slots {
@@ -1229,9 +1248,9 @@ mod tests {
         }
         let tight =
             egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(220.0, super::TAB_H));
-        let shrunk = super::place_tabs(tight, 80.0, &[200.0, 200.0], super::CloseButton::Shown);
+        let shrunk = super::place_tabs(tight, &[200.0, 200.0], super::CloseButton::Shown);
         assert!(shrunk.last().unwrap().rect.right() <= tight.right() + 0.1);
-        let one = super::place_tabs(strip, 0.0, &[40.0], super::CloseButton::Hidden);
+        let one = super::place_tabs(strip, &[40.0], super::CloseButton::Hidden);
         assert!(one[0].close.is_none());
         assert!((one[0].rect.bottom() - strip.bottom()).abs() < 0.1);
     }
@@ -1245,10 +1264,6 @@ mod tests {
             tabs: &tabs,
             icons: &[],
             active: 1,
-            can_back: false,
-            can_forward: false,
-            earlier: &[],
-            later: &[],
         };
         let mut cursor_gap = 0.0;
         let output = ctx.run_ui(

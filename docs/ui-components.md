@@ -17,7 +17,7 @@ src/ui/sidebar.rs          Git / Files / Search tab switcher, file tree, changed
 src/ui/branch_picker.rs    searchable branch dropdown popup
 src/ui/commits.rs          Git sidebar view: searchable branch switcher, commit list, adjustable changed-files split
 src/ui/global_search.rs    VSCode-style project-wide search sidebar view with virtualized grouped results
-src/ui/tab_bar.rs          Back and Forward split buttons, tabs
+src/ui/tab_bar.rs          Tabs and the document toolbar’s Back and Forward controls
 src/ui/minimap/            async code mini-map rail (single or dual split bars) with clickable hunks
 src/ui/find/               find bar: search engine, FindState reducer, bar widget
 src/ui/command_panel.rs    command panel: files, git diffs, and window commands
@@ -81,7 +81,7 @@ The new fades use the theme animation duration capped at 140 ms. Setting it to z
 | Sidebar (`sidebar::show`) | `SidebarProps`, `SidebarRepo`, `GlobalSearchProps` | `SidebarReport` (`SidebarEvent`, `GlobalSearchReport`) | No repository; Git tab (counts, rename, binary); Long paths, narrow sidebar; No changed files; Deep file tree; Search tab |
 | Git view (`commits::show`) | `CommitsProps` | `CommitsEvent::{SelectBranch, Refresh, Pull, Fetch, ClickCommit, SwapSelection, ClearSelection, LoadMore, Change, StepHunk, SplitRatio}` | Default branch diff; Single commit selected; Two commits compared; Many searchable branches; Narrow sidebar; More commits available; Empty history |
 | Global search (`global_search::show`) | `GlobalSearchProps`, `GlobalSearchRepo` | `GlobalSearchReport` (`GlobalSearchEvent::{QueryChanged, ToggleCase, ToggleWord, ToggleFilters, IncludeChanged, ExcludeChanged, Submit, Clear, Cancel, ToggleFileCollapsed, CollapseAll, ExpandAll, OpenHit}`) | No repository; Empty query; Matches across files; Searching in progress; No results found; With include and exclude filters; Capped results |
-| Tab bar (`tab_bar::show`) | `TabBarProps`, built by `TabBarLabels::of(&TabStrip)` | `TabBarEvent::{Back, Forward, Earlier, Later, Select, Close}` | One tab, no history; Several tabs; Back and forward menus |
+| Tab bar (`tab_bar::show`) | `TabBarProps`, built by `TabBarLabels::of(&TabStrip)` | `TabBarEvent::{Back, Forward, Earlier, Later, Select, Move, Close, Menu}` | One tab, no history; Active review and other tabs; Several tabs; Back and forward menus |
 | Mini-map (`minimap::show`) | `MinimapProps { comments, reveal, data, alternate, unified_to_split, load_state, viewport, active_hunk_line, hunk_flash }` | `MinimapEvent::{JumpToHunk, JumpToComment, ScrollToRow, ScrubFraction, Cancel}` | Unified and Split transition; Unified diff; Split diff (two bars); Large file with tiny hunks; Read-only file; Loading |
 | Find bar (`find::show`) | `FindModel` from `FindState::model` | `FindReport` (`FindEvent`s, chrome) | Empty query; Current match; Two matches on a line; Split view; Next and previous; Close |
 | Command panel (`command_panel::show`) | `CommandPanelProps` | `CommandPanelReport` (`CommandPanelEvent::{Query, Mode, Select, Accept, Close}`) | Files; Diffs; Commands; No workspace; No matches |

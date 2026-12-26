@@ -334,7 +334,13 @@ impl Fixture {
                 notice: "",
                 change: Some(&change),
             };
-            widgets::document_toolbar(ui, &props, Some(&mut self.mode), self.markdown.as_mut());
+            widgets::document_toolbar(
+                ui,
+                &props,
+                &mut crate::ui::tab_bar::HistoryControls::default(),
+                Some(&mut self.mode),
+                self.markdown.as_mut(),
+            );
         });
         ui.separator();
         if self.markdown == Some(true) {

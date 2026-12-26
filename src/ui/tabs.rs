@@ -774,6 +774,36 @@ impl super::ReviewApp {
         }
     }
 
+    pub(super) fn move_tab(&mut self, id: u64, target: u64) {
+        let reorder = |tabs: &mut crate::shell::TabStrip,
+                       selections: &mut Vec<Option<CodeSelection>>,
+                       target: u64| {
+            let (from, to) = tabs.move_tab(id, target)?;
+            let selection = selections.remove(from);
+            selections.insert(to, selection);
+            Some((from, to))
+        };
+        let Some((from, to)) = reorder(&mut self.tabs, &mut self.selections, target) else {
+            return;
+        };
+        // A newly opened destination can disappear on cancellation. Mirror
+        // the move as far as the last crossed tab in the saved strip.
+        if let Some(saved) = &mut self.pending_tabs_rollback {
+            let tabs = self.tabs.tabs();
+            let saved_ids: std::collections::HashSet<_> =
+                saved.tabs.tabs().iter().map(|tab| tab.id).collect();
+            let exists = |tab: &&crate::shell::TabState| saved_ids.contains(&tab.id);
+            let crossed = if from < to {
+                tabs[from..to].iter().rfind(exists)
+            } else {
+                tabs[to + 1..=from].iter().find(exists)
+            };
+            if let Some(tab) = crossed {
+                let _ = reorder(&mut saved.tabs, &mut saved.selections, tab.id);
+            }
+        }
+    }
+
     pub(super) fn close_other_tabs(&mut self) {
         self.close_except(self.tabs.active().id);
     }
@@ -1011,6 +1041,35 @@ mod tests {
             ),
             Some(2)
         );
+    }
+
+    #[test]
+    fn moving_tabs_preserves_selection_history_and_order_on_cancel() {
+        use crate::shell::InternalPage;
+        let mut app = crate::ui::ReviewApp::new(None);
+        let first = app.tabs.active().id;
+        app.tabs.open_new(InternalPage::Settings.snapshot());
+        let second = app.tabs.active().id;
+        app.tabs.record_jump(InternalPage::GitHub.snapshot());
+        let selection = crate::ui::CodeSelection {
+            anchor: crate::ui::TextLoc { row: 0, col: 0 },
+            head: crate::ui::TextLoc { row: 0, col: 5 },
+            side: 0,
+            dragging: false,
+        };
+        app.selections.push(Some(selection));
+        app.ensure_tabs_rollback();
+        app.tabs.open_new(InternalPage::Cli.snapshot());
+        app.selections.push(None);
+        let third = app.tabs.active().id;
+        app.apply(crate::ui::Cmd::MoveTab(first, third));
+        assert_eq!(app.tabs.active().id, third);
+        assert_eq!(app.selections, [Some(selection), None, None]);
+        app.rollback_pending_tabs();
+        assert_eq!(app.tabs.active_index(), 0);
+        assert_eq!(app.tabs.active().id, second);
+        assert_eq!(app.selections, [Some(selection), None]);
+        assert_eq!(app.tabs.go_back(), Some(InternalPage::Settings.snapshot()));
     }
 
     #[test]

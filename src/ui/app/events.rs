@@ -237,7 +237,7 @@ fn cli_install(ui: &mut egui::Ui, app: &crate::ui::ReviewApp, cmds: &mut Vec<Cmd
     }));
 }
 
-/// Draws the history buttons and tabs. The strip itself decides where each step goes.
+/// Draw the tab strip. History belongs to the document below it.
 pub(in crate::ui) fn tab_bar(
     ui: &mut egui::Ui,
     tabs: &crate::shell::TabStrip,
@@ -245,7 +245,11 @@ pub(in crate::ui) fn tab_bar(
 ) {
     let labels = TabBarLabels::of(tabs);
     let props = labels.props(tabs);
-    let Some(event) = crate::ui::tab_bar::show(ui, &props) else {
+    tab_event(crate::ui::tab_bar::show(ui, &props), cmds);
+}
+
+pub(super) fn tab_event(event: Option<TabBarEvent>, cmds: &mut Vec<Cmd>) {
+    let Some(event) = event else {
         return;
     };
     cmds.push(match event {
@@ -253,6 +257,7 @@ pub(in crate::ui) fn tab_bar(
         TabBarEvent::Forward => Cmd::Forward,
         TabBarEvent::Earlier(index) => Cmd::SelectEarlier(index),
         TabBarEvent::Later(index) => Cmd::SelectLater(index),
+        TabBarEvent::Move(id, target) => Cmd::MoveTab(id, target),
         TabBarEvent::Select(index) => Cmd::SelectTab(index),
         TabBarEvent::Close(index) => Cmd::CloseTab(index),
         TabBarEvent::Menu(id, action) => Cmd::TabMenu(id, action),
@@ -383,8 +388,13 @@ pub(super) fn pull_status(
     crate::ui::pulls::status(ui, state, n).map(Cmd::PullRequest)
 }
 
-pub(super) fn pull_page(ui: &mut egui::Ui, state: &crate::ui::pulls::State, cmds: &mut Vec<Cmd>) {
-    match crate::ui::pulls::page(ui, state) {
+fn pull_page(
+    ui: &mut egui::Ui,
+    state: &crate::ui::pulls::State,
+    history: &mut crate::ui::tab_bar::HistoryControls<'_>,
+    cmds: &mut Vec<Cmd>,
+) {
+    match crate::ui::pulls::page_with_history(ui, state, history) {
         Some(crate::ui::pulls::Event::Settings) => cmds.push(Cmd::OpenSettings),
         Some(event) => cmds.push(Cmd::PullRequest(event)),
         None => {}
@@ -942,6 +952,11 @@ pub(super) fn internal_page(
     app: &crate::ui::ReviewApp,
     cmds: &mut Vec<Cmd>,
 ) {
+    let mut history = crate::ui::tab_bar::HistoryControls::new(&app.tabs);
+    if !matches!(page, crate::shell::InternalPage::PullRequest(n) if app.pulls.number() == Some(n))
+    {
+        history.page(ui);
+    }
     match page {
         crate::shell::InternalPage::RustSource(id) => {
             crate::ui::type_hover::source_page(ui, id, &app.tabs.active().view);
@@ -951,7 +966,7 @@ pub(super) fn internal_page(
         crate::shell::InternalPage::Settings => settings_page(ui, &app.preferences, cmds),
         crate::shell::InternalPage::PullRequest(n) => {
             if app.pulls.number() == Some(n) {
-                pull_page(ui, &app.pulls, cmds);
+                pull_page(ui, &app.pulls, &mut history, cmds);
             } else if app.pulls.loading_list() || app.pulls.writing() {
                 if app.pulls.progress_visible() {
                     ui.spinner();
@@ -968,6 +983,7 @@ pub(super) fn internal_page(
             }
         }
     }
+    tab_event(history.event, cmds);
 }
 
 pub(super) fn preview(ctx: &egui::Context, action: crate::ui::pulls::file_preview::Action) -> Cmd {

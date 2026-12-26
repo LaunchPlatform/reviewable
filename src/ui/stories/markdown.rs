@@ -138,6 +138,7 @@ impl StoryState for Fixture {
                 notice: "",
                 change: None,
             },
+            &mut crate::ui::tab_bar::HistoryControls::default(),
             Some(&mut self.mode),
             Some(&mut self.active),
         );

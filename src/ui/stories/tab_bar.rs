@@ -46,6 +46,8 @@ pub(super) fn stories() -> Vec<Story> {
                 strip.open_new(view("src/ui/tabs.rs", ViewKind::File, 0, ""));
                 strip.open_new(view("README.md", ViewKind::File, 0, ""));
                 let _ = strip.select(1);
+                strip.record_jump(view("src/ui/app.rs", ViewKind::File, 18, ""));
+                strip.record_jump(view("src/ui/tabs.rs", ViewKind::File, 25, ""));
                 Box::new(Fixture::new(strip))
             },
         },
@@ -91,6 +93,9 @@ impl Fixture {
             TabBarEvent::Forward => drop(self.strip.go_forward()),
             TabBarEvent::Earlier(index) => drop(self.strip.select_earlier(index)),
             TabBarEvent::Later(index) => drop(self.strip.select_later(index)),
+            TabBarEvent::Move(id, target) => {
+                let _ = self.strip.move_tab(id, target);
+            }
             TabBarEvent::Select(index) => drop(self.strip.select(index)),
             TabBarEvent::Close(index) => drop(self.strip.close(index)),
             TabBarEvent::Menu(id, action) => {
@@ -129,12 +134,47 @@ impl Fixture {
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
         let labels = TabBarLabels::of(&self.strip);
-        let event = crate::ui::tab_bar::show(ui, &labels.props(&self.strip));
+        let mut history = crate::ui::tab_bar::HistoryControls::new(&self.strip);
+        let tab_event = crate::ui::tab_bar::show(ui, &labels.props(&self.strip));
+        let current = &self.strip.active().view;
+        if current.path.is_empty() {
+            history.page(ui);
+        } else {
+            use crate::ui::context::widgets;
+            widgets::document_header(
+                ui,
+                &widgets::Title {
+                    path: &current.path,
+                    notice: "Read only",
+                    change: None,
+                },
+                &mut history,
+                None,
+                None,
+            );
+        }
+        let event = tab_event.or(history.event).or_else(|| {
+            ui.input_mut(|input| {
+                if input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft) {
+                    Some(TabBarEvent::Back)
+                } else if input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight) {
+                    Some(TabBarEvent::Forward)
+                } else {
+                    None
+                }
+            })
+        });
         if let Some(event) = event {
             self.last = format!("{event:?}");
             self.apply(event);
         }
         ui.add_space(12.0);
+        if self.strip.can_back() || self.strip.can_forward() {
+            ui.label("Click an arrow to navigate. Right-click it to pick a view from this tab’s history.");
+        }
+        if self.strip.tabs().len() > 1 {
+            ui.label("Drag a tab to rearrange it. Release outside the strip to cancel.");
+        }
         ui.label(format!("Last event: {}", self.last));
         ui.label(format!(
             "Showing: {}",

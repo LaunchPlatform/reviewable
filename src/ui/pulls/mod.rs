@@ -32,10 +32,12 @@ use refresh::ListRefresh;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
+#[cfg(any(test, feature = "storybook"))]
+pub(super) use view::page;
 #[cfg(feature = "storybook")]
 pub(super) use view::{CopyLabels, action_colors};
 pub(super) use view::{
-    cleanup_status, column, context_header, page, review_files, review_git, status,
+    cleanup_status, column, context_header, page_with_history, review_files, review_git, status,
 };
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
