@@ -66,6 +66,17 @@ impl Canvas<'_> {
         accent(self.ui, depth)
     }
 
+    // A caller's port is at the call site, which can be many lines below
+    // its definition. Match the function itself in every level of detail.
+    fn endpoint(&self, node: &crate::graph::PlacedNode) -> bool {
+        self.selected.is_some_and(|slot| {
+            let link = &self.scene.links[slot];
+            [link.from, link.to]
+                .iter()
+                .any(|&port| self.scene.node(port).id == node.id)
+        })
+    }
+
     pub(super) fn function_at(&self, slot: usize, p: Pos2) -> Option<&crate::graph::PlacedNode> {
         let panel = &self.scene.panels[slot];
         let rect = self.rects[slot];
@@ -234,6 +245,11 @@ impl Canvas<'_> {
                 if y > rect.bottom() - 19. {
                     break;
                 }
+                if self.endpoint(n) {
+                    let band =
+                        Rect::from_center_size(pos2(rect.center().x, y), vec2(rect.width(), 14.));
+                    p.rect_filled(band, 0., accent.gamma_multiply(0.36));
+                }
                 p.text(
                     pos2(rect.left() + 5., y),
                     Align2::LEFT_CENTER,
@@ -298,7 +314,9 @@ impl Canvas<'_> {
                 .links
                 .iter()
                 .find(|link| link.from.panel == slot && link.from.line == row.number);
-            let active = node.is_some_and(|n| n.target)
+            let endpoint = node.is_some_and(|n| self.endpoint(n));
+            let active = endpoint
+                || node.is_some_and(|n| n.target)
                 || self.trace.iter().copied().chain(self.selected).any(|id| {
                     let link = &self.scene.links[id];
                     [link.from, link.to]
@@ -315,7 +333,13 @@ impl Canvas<'_> {
                 p.rect_filled(
                     band,
                     0.,
-                    ink.gamma_multiply(if active { 0.34 } else { 0.15 }),
+                    ink.gamma_multiply(if endpoint {
+                        0.46
+                    } else if active {
+                        0.34
+                    } else {
+                        0.15
+                    }),
                 );
                 p.line_segment([band.left_top(), band.left_bottom()], (6., ink));
             }
@@ -333,7 +357,11 @@ impl Canvas<'_> {
                         vec2(rect.width(), 15.),
                     );
                     mini.rect_filled(bg, 0., ground);
-                    mini.rect_filled(bg, 0., ink.gamma_multiply(0.14));
+                    mini.rect_filled(
+                        bg,
+                        0.,
+                        ink.gamma_multiply(if endpoint { 0.38 } else { 0.14 }),
+                    );
                     mini.text(
                         label,
                         Align2::LEFT_CENTER,
@@ -407,7 +435,7 @@ impl Canvas<'_> {
         }
     }
 
-    pub(super) fn curve(&self, link: &Link, spread: f32) -> Vec<Pos2> {
+    pub(super) fn curve(&self, link: &Link) -> Vec<Pos2> {
         let a = self.rects[link.from.panel];
         let b = self.rects[link.to.panel];
         let same_column = a.left() <= b.right() && b.left() <= a.right();
@@ -443,8 +471,7 @@ impl Canvas<'_> {
         } else {
             0.
         };
-        // Merge paths arriving on the same side of a definition. On hover
-        // release the shared tangent so each call site can be followed.
+        // Merge paths arriving on the same side of a definition.
         let mut tail = end;
         if !same_column {
             let siblings = self
@@ -458,13 +485,13 @@ impl Canvas<'_> {
                 })
                 .count();
             if siblings > 1 {
-                tail.x += end_side * reach * 0.70 * (1. - spread);
+                tail.x += end_side * reach * 0.70;
             }
         }
         let points = [
             start,
-            start + vec2(direction * reach * (0.7 + 0.3 * spread), -lift),
-            tail + vec2(end_side * reach * (0.65 + 0.35 * spread), lift),
+            start + vec2(direction * reach * 0.7, -lift),
+            tail + vec2(end_side * reach * 0.65, lift),
             tail,
         ];
         let mut path = egui::epaint::CubicBezierShape::from_points_stroke(
@@ -481,13 +508,12 @@ impl Canvas<'_> {
     }
 
     pub(super) fn link(&self, slot: usize, points: Vec<Pos2>) {
-        let active = if self.trace.is_empty() {
-            self.selected == Some(slot)
-        } else {
-            self.trace.contains(&slot)
-        };
+        let focused = self.selected == Some(slot);
+        let active = focused || self.trace.contains(&slot);
         let color = self.accent(self.scene.links[slot].depth);
-        let color = if (self.selected.is_none() && self.trace.is_empty()) || active {
+        let color = if focused {
+            color.lerp_to_gamma(self.ui.visuals().strong_text_color(), 0.32)
+        } else if (self.selected.is_none() && self.trace.is_empty()) || active {
             color
         } else {
             color.gamma_multiply(0.33)
@@ -508,7 +534,16 @@ impl Canvas<'_> {
             super::motion::pulses(&points, phase, |pos| dots.push(pos));
             self.ui.ctx().request_repaint();
         }
-        let stroke = (if active { 3.5 } else { 1.8 }, color);
+        let stroke = (
+            if focused {
+                4.
+            } else if active {
+                3.5
+            } else {
+                1.8
+            },
+            color,
+        );
         if self.scene.links[slot].kind == crate::symbols::CallEdgeKind::Value {
             self.painter
                 .extend(Shape::dashed_line(&points, stroke, 6., 4.));
