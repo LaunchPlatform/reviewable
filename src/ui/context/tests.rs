@@ -777,9 +777,6 @@ fn receive_messages(ctx: &egui::Context, listener: &std::net::TcpListener) -> se
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
     };
-    socket
-        .set_read_timeout(Some(std::time::Duration::from_secs(3)))
-        .unwrap();
     let json = read_chat_request(&socket);
     let messages = json["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 2);
@@ -1119,8 +1116,30 @@ fn whole_file_citations_preserve_a_selected_trailing_blank_line() {
     assert_eq!(links, ["blank"]);
 }
 
+#[test]
+fn chat_fixture_waits_for_request_bytes_after_accept() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (socket, _) = listener.accept().unwrap();
+    // Windows can inherit the listener's nonblocking mode on accept.
+    socket.set_nonblocking(true).unwrap();
+    let sender = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        client
+            .write_all(b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}")
+            .unwrap();
+    });
+    assert_eq!(read_chat_request(&socket), serde_json::json!({}));
+    sender.join().unwrap();
+}
+
 pub(super) fn read_chat_request(socket: &std::net::TcpStream) -> serde_json::Value {
     use std::io::{BufRead, BufReader, Read};
+    socket.set_nonblocking(false).unwrap();
+    socket
+        .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+        .unwrap();
     let mut reader = BufReader::new(socket);
     let mut request = String::new();
     reader.read_line(&mut request).unwrap();
