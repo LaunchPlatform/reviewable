@@ -747,3 +747,22 @@ mod language_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod extended_services {
+    use super::*;
+    #[test]
+    fn each_added_grammar_selects_a_server_and_wire_language() {
+        for (grammar, server) in [
+            ("c", "clangd"),
+            ("cpp", "clangd"),
+            ("csharp", "csharp-ls"),
+            ("kotlin", "kotlin-language-server"),
+            ("ruby", "ruby-lsp"),
+        ] {
+            let provider = AnalyzerKind::for_grammar(grammar).expect("registered language server");
+            assert_eq!(provider.server(), server);
+            assert!(AnalyzerKind::EXTRA.contains(&provider));
+        }
+    }
+}
