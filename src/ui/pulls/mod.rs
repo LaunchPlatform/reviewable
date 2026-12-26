@@ -523,13 +523,6 @@ impl State {
         viewer.show_context(ui, self.review_document(), state);
     }
 
-    fn predict_file(&mut self, i: usize, ctx: &egui::Context) {
-        if self.file != Some(i) && self.changes().is_some_and(|c| i < c.files.len()) {
-            self.predicted = Some(i);
-            ctx.request_repaint();
-        }
-    }
-
     fn select_file(&mut self, i: usize) {
         let start = std::time::Instant::now();
         self.document
@@ -1488,24 +1481,6 @@ impl State {
         }
     }
 
-    fn edit_review(&mut self, event: Event) {
-        let Some(details) = &mut self.details else {
-            return;
-        };
-        let review = &mut details.review;
-        match event {
-            Event::SetAttribution(include) => {
-                review.attribution = Some(include);
-                return;
-            }
-            Event::Summary(text) => review.summary = text,
-            Event::SetVerdict(choice) => review.verdict = choice,
-            _ => return,
-        }
-        review.edited = true;
-        review.error = None;
-    }
-
     fn toggle_commits(&mut self, number: u64) {
         if !self.expanded.insert(number) {
             self.expanded.remove(&number);
@@ -1583,7 +1558,12 @@ impl State {
             }
             Event::Cursor(i) => self.cursor = i,
             Event::Anchor => self.anchor = self.anchor.is_none().then_some(self.cursor),
-            Event::Predict(i) => self.predict_file(i, ctx),
+            Event::Predict(i) => {
+                if self.file != Some(i) && self.changes().is_some_and(|c| i < c.files.len()) {
+                    self.predicted = Some(i);
+                    ctx.request_repaint();
+                }
+            }
             Event::File(i) | Event::FileTab(i) => self.select_file(i),
             Event::Step(key) => self.step(key),
             Event::Hunk { from, to } => {
@@ -1626,8 +1606,24 @@ impl State {
             | Event::DeletePending(_)
             | Event::DeleteInline(_)
             | Event::ToggleThread(_) => self.send_review(ctx, &event),
-            Event::Summary(_) | Event::SetVerdict(_) | Event::SetAttribution(_) => {
-                self.edit_review(event);
+            Event::Summary(text) => {
+                if let Some(details) = &mut self.details {
+                    details.review.summary = text;
+                    details.review.edited = true;
+                    details.review.error = None;
+                }
+            }
+            Event::SetVerdict(choice) => {
+                if let Some(details) = &mut self.details {
+                    details.review.verdict = choice;
+                    details.review.edited = true;
+                    details.review.error = None;
+                }
+            }
+            Event::SetAttribution(include) => {
+                if let Some(details) = &mut self.details {
+                    details.review.attribution = Some(include);
+                }
             }
             Event::AllowRepoImages
             | Event::OpenStackPull { .. }

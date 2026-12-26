@@ -100,10 +100,6 @@ impl super::ReviewApp {
         app
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the constructor names every review-app field, including the mini-map worker"
-    )]
     fn build(path: Option<String>, repaint_ctx: Option<egui::Context>) -> Self {
         let path_input = path.unwrap_or_default();
         let repaint_lock = std::sync::Arc::new(std::sync::OnceLock::new());
