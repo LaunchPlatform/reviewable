@@ -8,6 +8,7 @@ use tree_sitter::Node;
 use super::Binding;
 use super::Definition;
 use super::Language;
+use super::NameUse;
 use super::Scope;
 use super::named_container;
 use super::syntax;
@@ -46,6 +47,17 @@ impl Language for Java {
 
     fn highlight_query(&self) -> Option<&'static str> {
         Some(tree_sitter_java::HIGHLIGHTS_QUERY)
+    }
+
+    fn name_use(&self, node: Node<'_>) -> Option<NameUse> {
+        let parent = node.parent()?;
+        match parent.kind() {
+            "field_access" if syntax::named_child(parent, "field", node) => Some(NameUse::Field),
+            "method_invocation" if syntax::named_child(parent, "name", node) => {
+                Some(NameUse::Method)
+            }
+            _ => None,
+        }
     }
 
     fn define<'a>(&self, node: Node<'a>, _scope: &Scope<'_>) -> Option<Definition<'a>> {

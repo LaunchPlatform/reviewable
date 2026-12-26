@@ -926,7 +926,12 @@ fn is_write_target(lang: &dyn Language, node: Node<'_>) -> bool {
                 left.start_byte() <= node.start_byte() && node.end_byte() <= left.end_byte()
             });
         }
-        if assigned_field(parent, cursor) || parent.kind() == "parenthesized_expression" {
+        if assigned_field(parent, cursor)
+            || matches!(
+                parent.kind(),
+                "parenthesized_expression" | "expression_list"
+            )
+        {
             cursor = parent;
             continue;
         }

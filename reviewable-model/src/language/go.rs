@@ -68,6 +68,10 @@ impl Language for Go {
         }
     }
 
+    fn is_write_node(&self, kind: &str) -> bool {
+        kind == "range_clause" || syntax::is_write_node(kind)
+    }
+
     fn name_use(&self, node: Node<'_>) -> Option<NameUse> {
         if node.kind() == "field_identifier" {
             // Selectors are `selector_expression`, not `field_expression`, so a
@@ -113,6 +117,17 @@ fn binding<'a>(node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
     let names = declared_names(node);
     if names.is_empty() {
         return None;
+    }
+    // A local var spec can copy a surrounding range variable of the same
+    // name. The new declaration only takes effect after the whole spec.
+    if node.kind() == "var_spec" && scope.in_function() {
+        return Some(Definition::Binding(Binding::Pattern {
+            names: names
+                .into_iter()
+                .map(|n| (n, syntax::end_byte(n)))
+                .collect(),
+            scope: syntax::end_byte(node)..scope.scope_end,
+        }));
     }
     let (kind, role) = if node.kind() == "const_spec" && !scope.in_function() {
         (KIND_CONST, ROLE_ITEM)

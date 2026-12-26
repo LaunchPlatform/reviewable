@@ -72,8 +72,8 @@ impl Language for Swift {
                 }
                 let mut cursor = node.walk();
                 let start = node
-                    .named_children(&mut cursor)
-                    .find(|child| matches!(child.kind(), "where_clause" | "statements"))?;
+                    .children(&mut cursor)
+                    .find(|child| matches!(child.kind(), "where_clause" | "{"))?;
                 syntax::loop_bindings([name], start, node)
             }
             "lambda_literal" => Some(unnamed_function(crate::model::ROLE_CLOSURE)),
