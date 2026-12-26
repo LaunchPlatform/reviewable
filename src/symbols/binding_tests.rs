@@ -233,3 +233,43 @@ fn python_union_annotation_has_inverse_type_site() {
             .any(|s| s.path == "types.py" && s.line == 2 && s.access == ReferenceAccess::Type)
     );
 }
+
+#[test]
+fn python_local_annotation_precedes_unrelated_class() {
+    let dir = TempDir::with_files(
+        "aliases",
+        &[
+            ("a.py", "Alias = int\ndef f(x: Alias | None): pass\n"),
+            ("other.py", "class Alias: pass\n"),
+        ],
+    );
+    let index = index_repo_cached(&dir, None);
+    let alias = hit(&index, "a.py", 2, "Alias", 9);
+    assert_eq!(alias.path, "a.py");
+    assert!(
+        index
+            .references_for_address(&alias.address)
+            .unwrap()
+            .sites
+            .iter()
+            .any(|s| s.line == 2 && s.access == ReferenceAccess::Type)
+    );
+}
+
+#[test]
+fn java_candidates_exclude_other_owners_and_arities() {
+    let dir = TempDir::with_files(
+        "ties",
+        &[(
+            "A.java",
+            "class A {\nvoid f(String s){\nf(1); }\nvoid f(int n){}\nvoid f(){} }\nclass Other {void f(){} }",
+        )],
+    );
+    let index = index_repo_cached(&dir, None);
+    let call = index.resolve_at_byte("f", "A.java", 3, 0).unwrap();
+    assert!(!call.unique);
+    let mut lines = vec![call.best.start_line];
+    lines.extend(call.alternatives.iter().map(|s| s.start_line));
+    lines.sort_unstable();
+    assert_eq!(lines, [2, 4]);
+}
