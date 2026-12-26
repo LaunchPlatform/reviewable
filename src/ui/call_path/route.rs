@@ -91,49 +91,65 @@ fn caller_distances(scene: &Scene) -> BTreeMap<(usize, usize), usize> {
     distance
 }
 
-// Find a simple route through two ordered calls. First bridge their inner
-// endpoints, then reach the target without revisiting the bridge. Each BFS
-// visits a node at most once, even if the graph has exponentially many paths.
+type NodeKey = (usize, usize);
+
+fn segment(
+    scene: &Scene,
+    start: Port,
+    end: Option<Port>,
+    blocked: &BTreeSet<NodeKey>,
+) -> Option<BTreeSet<NodeKey>> {
+    let mut queue = VecDeque::from([(start, BTreeSet::new())]);
+    let mut seen = blocked.clone();
+    while let Some((at, mut path)) = queue.pop_front() {
+        if !seen.insert(key(at)) {
+            continue;
+        }
+        path.insert(key(at));
+        if end.map_or_else(|| scene.node(at).target, |goal| key(goal) == key(at)) {
+            return Some(path);
+        }
+        if !scene.node(at).target {
+            for link in &scene.links {
+                if key(link.from) == key(at) {
+                    queue.push_back((link.to, path.clone()));
+                }
+            }
+        }
+    }
+    None
+}
+
+// Two ordered calls need disjoint paths between them and on to the target.
+// At a repeated node, try avoiding it on either side. Bound retries on highly
+// recursive graphs so tracing a curve cannot enumerate every simple path.
 fn connected(scene: &Scene, first: usize, second: usize) -> bool {
     let a = scene.links[first];
     let b = scene.links[second];
-    if key(a.from) == key(b.to) || scene.node(a.from).target || scene.node(b.from).target {
+    if scene.node(a.from).target || scene.node(b.from).target {
         return false;
     }
-    let mut blocked = BTreeSet::from([key(a.from), key(b.to)]);
-    let mut queue = VecDeque::from([(a.to, Vec::new())]);
-    let mut seen = BTreeSet::new();
-    while let Some((at, mut path)) = queue.pop_front() {
-        if blocked.contains(&key(at)) || !seen.insert(key(at)) || scene.node(at).target {
+    let bridge = BTreeSet::from([key(a.from), key(b.to)]);
+    let tail = BTreeSet::from([key(a.from), key(a.to), key(b.from)]);
+    let mut work = VecDeque::from([(bridge, tail)]);
+    for _ in 0..32 {
+        let Some((left, mut right)) = work.pop_front() else {
+            break;
+        };
+        let Some(middle) = segment(scene, a.to, Some(b.from), &left) else {
             continue;
-        }
-        path.push(key(at));
-        if key(at) == key(b.from) {
-            blocked.remove(&key(b.to));
-            blocked.extend(path);
-            let mut tail = VecDeque::from([b.to]);
-            while let Some(node) = tail.pop_front() {
-                if !blocked.insert(key(node)) {
-                    continue;
-                }
-                if scene.node(node).target {
-                    return true;
-                }
-                tail.extend(
-                    scene
-                        .links
-                        .iter()
-                        .filter(|l| key(l.from) == key(node))
-                        .map(|l| l.to),
-                );
-            }
-            return false;
-        }
-        for link in &scene.links {
-            if key(link.from) == key(at) {
-                queue.push_back((link.to, path.clone()));
-            }
-        }
+        };
+        let Some(last) = segment(scene, b.to, None, &right) else {
+            continue;
+        };
+        let Some(&repeat) = middle.intersection(&last).next() else {
+            return true;
+        };
+        let mut alternate = left.clone();
+        alternate.insert(repeat);
+        work.push_back((alternate, right.clone()));
+        right.insert(repeat);
+        work.push_back((left, right));
     }
     false
 }
@@ -723,6 +739,54 @@ mod tests {
             actual,
             [("main", 3), ("main", 4), ("other", 3), ("other", 4)]
         );
+    }
+
+    #[test]
+    fn a_recursive_shortcut_must_not_hide_the_longer_valid_route() {
+        let view = crate::ui::fixtures::shared_edge_view();
+        let (mut scene, _) = view.maps.visible(2, &BTreeSet::new());
+        let template = scene
+            .links
+            .iter()
+            .copied()
+            .find(|l| scene.node(l.to).target)
+            .unwrap();
+        let caller = scene.node(template.from).clone();
+        let nodes = &mut scene.panels[0].nodes;
+        let [start, split, exit, before, after, detour, join] = std::array::from_fn(|_| {
+            let point = Port {
+                panel: 0,
+                node: nodes.len(),
+                line: 1,
+            };
+            nodes.push(caller.clone());
+            point
+        });
+        // The shortest bridge consumes the only exit to the target.
+        scene.links = [
+            (start, split),
+            (before, after),
+            (split, exit),
+            (exit, before),
+            (after, exit),
+            (exit, template.to),
+        ]
+        .into_iter()
+        .map(|(from, to)| super::super::scene::Link {
+            from,
+            to,
+            ..template
+        })
+        .collect();
+        assert!(!connected(&scene, 0, 1));
+        for (from, to) in [(split, detour), (detour, join), (join, before)] {
+            scene.links.push(super::super::scene::Link {
+                from,
+                to,
+                ..template
+            });
+        }
+        assert!(connected(&scene, 0, 1));
     }
 
     #[test]
