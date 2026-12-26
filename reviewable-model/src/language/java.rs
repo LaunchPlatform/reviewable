@@ -51,12 +51,15 @@ impl Language for Java {
 
     fn refine_sites(&self, file: &mut crate::model::PackedFile, root: Node<'_>, src: &str) {
         for index in 0..file.sites.len() {
-            if let Some(target) = local_target(file, &file.sites[index], root, src) {
-                if target == NONE {
+            let site = file.sites[index];
+            match local_target(file, &site, root, src) {
+                Some(ResolvedId::Unique(id)) => file.sites[index].constrain(id),
+                Some(ResolvedId::Candidates(ids)) => {
                     file.sites[index].mark_overloaded();
-                } else {
-                    file.sites[index].constrain(target);
+                    file.overloads
+                        .extend(ids.into_iter().take(9).map(|id| (site.start, id)));
                 }
+                _ => {}
             }
         }
     }
@@ -170,7 +173,7 @@ fn collect<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
 }
 
 use crate::model::{
-    NONE, PackedFile, PackedSite, REF_CALL, REF_READ, REF_WRITE, idx, name_hits, resolve_kept,
+    PackedFile, PackedSite, REF_CALL, REF_READ, REF_WRITE, ResolvedId, idx, name_hits, resolve_kept,
 };
 
 use super::syntax::node_at;
@@ -207,7 +210,12 @@ fn declared_owner(file: &PackedFile, root: Node<'_>, object: Node<'_>, src: &str
     .unique()
 }
 
-fn local_target(file: &PackedFile, site: &PackedSite, root: Node<'_>, src: &str) -> Option<u32> {
+fn local_target(
+    file: &PackedFile,
+    site: &PackedSite,
+    root: Node<'_>,
+    src: &str,
+) -> Option<ResolvedId> {
     if !matches!(site.ref_kind, REF_CALL | REF_WRITE | REF_READ) {
         return None;
     }
@@ -252,14 +260,14 @@ fn local_target(file: &PackedFile, site: &PackedSite, root: Node<'_>, src: &str)
     });
     if !calling {
         let id = members.next()?;
-        return members.next().is_none().then_some(id);
+        return members.next().is_none().then_some(ResolvedId::Unique(id));
     }
     let args = parent.child_by_field_name("arguments")?;
     let arity = count_arguments(args);
     // Fixed-arity overloads precede variable-arity invocation. Keep a tie
     // unresolved when only argument types could distinguish the methods.
-    let mut exact = None;
-    let mut variadic = None;
+    let mut exact = Vec::new();
+    let mut variadic = Vec::new();
     for id in members {
         let decl = node_at(root, file.symbols[idx(id)].name_byte)?.parent()?;
         let params = decl.child_by_field_name("parameters")?;
@@ -269,13 +277,18 @@ fn local_target(file: &PackedFile, site: &PackedSite, root: Node<'_>, src: &str)
             .any(|n| n.kind() == "spread_parameter")
         {
             if count <= arity + 1 {
-                variadic = Some(if variadic.is_some() { NONE } else { id });
+                variadic.push(id);
             }
-        } else if count == arity && exact.replace(id).is_some() {
-            return Some(NONE);
+        } else if count == arity {
+            exact.push(id);
         }
     }
-    exact.or(variadic)
+    let matches = if exact.is_empty() { variadic } else { exact };
+    match matches.as_slice() {
+        [] => None,
+        [id] => Some(ResolvedId::Unique(*id)),
+        _ => Some(ResolvedId::Candidates(matches)),
+    }
 }
 
 fn count_arguments(node: Node<'_>) -> usize {

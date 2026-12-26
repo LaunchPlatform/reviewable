@@ -112,6 +112,18 @@ impl Language for Python {
         })
     }
 
+    fn refine_sites(&self, file: &mut crate::model::PackedFile, _: Node<'_>, _: &str) {
+        for i in 0..file.sites.len() {
+            let site = file.sites[i];
+            if site.ref_kind == crate::model::REF_TYPE
+                && !site.constrained()
+                && let Some(id) = syntax::receiver_binding(file, site.name, site.start)
+            {
+                file.sites[i].constrain(id);
+            }
+        }
+    }
+
     fn ignored_binding(&self, name: &str) -> bool {
         name == "self" || name == "cls"
     }

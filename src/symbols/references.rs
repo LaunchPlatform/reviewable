@@ -113,7 +113,7 @@ pub(super) struct StoredRef {
 pub(super) struct TypeSite {
     pub(super) constrained: bool,
     pub(super) overloaded: bool,
-    start: u32,
+    pub(super) start: u32,
     end: u32,
     pub(super) target: Option<usize>,
 }

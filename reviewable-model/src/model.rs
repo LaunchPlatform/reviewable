@@ -277,8 +277,9 @@ pub struct PackedFile {
     pub field_spans: Vec<(u32, u32)>,
     /// Inclusive-exclusive byte spans of `obj.name(` callees.
     pub method_spans: Vec<(u32, u32)>,
-    /// Disjoint visibility can skip one byte interval, e.g. a guard failure branch.
-    /// Multiple symbols introduced together share a single entry.
+    /// Ambiguous call byte and viable local symbol id, capped at nine per call.
+    pub overloads: Vec<(u32, u32)>,
+    /// Byte ranges where a binding is hidden, such as a guard failure branch.
     pub excluded_scopes: Vec<(u32, u32)>,
 }
 
@@ -381,6 +382,7 @@ pub fn index_file(
         caller_range: empty_ranges.clone(),
         callee_ids: Vec::new(),
         callee_range: empty_ranges,
+        overloads: Vec::new(),
         excluded_scopes: Vec::new(),
         field_spans,
         method_spans,
@@ -698,6 +700,11 @@ pub fn publish(file: PackedFile) -> PackedFile {
         method_spans,
     );
     packed.excluded_scopes = file.excluded_scopes;
+    packed.overloads = file
+        .overloads
+        .into_iter()
+        .map(|(byte, id)| (byte, new_id[idx(id)]))
+        .collect();
     link_targets(&mut packed);
     fill_calls(&mut packed);
     packed

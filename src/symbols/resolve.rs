@@ -219,21 +219,16 @@ impl SymbolIndex {
             {
                 if site.overloaded && site.target.is_none() {
                     let packed = &self.files[file_index].model;
-                    let id = string_id(packed, name)?;
-                    let methods: Vec<_> = reviewable_model::model::name_hits(packed, id)
+                    let mut choices = packed
+                        .overloads
                         .iter()
-                        .filter_map(|&(_, id)| {
-                            (packed.symbols[crate::idx(id)].kind == KIND_FN).then_some(id)
-                        })
-                        .collect();
-                    return self
-                        .finish_same_file(
-                            name,
-                            NameRole::Method,
-                            file_index,
-                            ResolvedId::Candidates(methods),
-                        )
-                        .filter(|r| !r.unique);
+                        .filter(|(start, _)| *start == site.start)
+                        .filter_map(|&(_, id)| self.symbol_in(file_index, id));
+                    return Some(Resolved {
+                        best: choices.next()?,
+                        alternatives: choices.collect(),
+                        unique: false,
+                    });
                 }
                 return self.resolve_type(name, Some(site.target?));
             }
