@@ -23,6 +23,7 @@ enum Kind {
     Xml,
     Properties,
     Hcl,
+    Nix,
 }
 
 struct HighlightLang {
@@ -88,7 +89,14 @@ static HCL: HighlightLang = HighlightLang {
     kind: Kind::Hcl,
 };
 
-static ALL: [&HighlightLang; 8] = [
+static NIX: HighlightLang = HighlightLang {
+    id: "nix",
+    extensions: &["nix"],
+    filenames: &[],
+    kind: Kind::Nix,
+};
+
+static ALL: [&HighlightLang; 9] = [
     &MARKDOWN,
     &YAML,
     &JSON,
@@ -97,7 +105,30 @@ static ALL: [&HighlightLang; 8] = [
     &XML,
     &PROPERTIES,
     &HCL,
+    &NIX,
 ];
+
+/// The upstream query captures entire strings and paths, which outrank the
+/// variables and numbers inside interpolations. Color only the literal parts.
+const NIX_QUERY: &str = r#"
+(comment) @comment
+["if" "then" "else" "let" "inherit" "in" "rec" "with" "assert" "or"] @keyword
+[(integer_expression) (float_expression)] @number
+["\"" "''" (string_fragment) (escape_sequence) (dollar_escape)
+ (path_fragment) (spath_expression) (uri_expression)] @string
+
+(identifier) @variable
+(attrpath (identifier) @property)
+(inherited_attrs (identifier) @property)
+((variable_expression (identifier) @constant)
+ (#any-of? @constant "true" "false" "null" "builtins"))
+(apply_expression function: (variable_expression (identifier) @function))
+(apply_expression function: (select_expression attrpath: (attrpath (identifier) @function .)))
+
+(unary_expression operator: _ @operator)
+(binary_expression operator: _ @operator)
+[";" "." "," "=" ":" "?" "@" (ellipses) "(" ")" "[" "]" "{" "}" "${"] @punctuation
+"#;
 
 /// The upstream YAML query paints keys and string values with the same
 /// `@string` capture. This overlay marks keys as `@type` so they win.
@@ -256,6 +287,7 @@ impl Language for HighlightLang {
             Kind::Xml => tree_sitter_xml::LANGUAGE_XML.into(),
             Kind::Properties => tree_sitter_properties::LANGUAGE.into(),
             Kind::Hcl => tree_sitter_hcl::LANGUAGE.into(),
+            Kind::Nix => tree_sitter_nix::LANGUAGE.into(),
         }
     }
 
@@ -269,6 +301,7 @@ impl Language for HighlightLang {
             Kind::Xml => Some(tree_sitter_xml::XML_HIGHLIGHT_QUERY),
             Kind::Properties => Some(tree_sitter_properties::HIGHLIGHTS_QUERY),
             Kind::Hcl => Some(HCL_QUERY),
+            Kind::Nix => Some(NIX_QUERY),
         }
     }
 
@@ -282,9 +315,13 @@ impl Language for HighlightLang {
                 const QUERIES: &[&str] = &[INI_VALUE_QUERY];
                 QUERIES
             }
-            Kind::Markdown | Kind::Json | Kind::Toml | Kind::Xml | Kind::Properties | Kind::Hcl => {
-                &[]
-            }
+            Kind::Markdown
+            | Kind::Json
+            | Kind::Toml
+            | Kind::Xml
+            | Kind::Properties
+            | Kind::Hcl
+            | Kind::Nix => &[],
         }
     }
 
@@ -301,7 +338,8 @@ impl Language for HighlightLang {
             | Kind::Ini
             | Kind::Xml
             | Kind::Properties
-            | Kind::Hcl => None,
+            | Kind::Hcl
+            | Kind::Nix => None,
         }
     }
 
@@ -314,7 +352,8 @@ impl Language for HighlightLang {
             | Kind::Ini
             | Kind::Xml
             | Kind::Properties
-            | Kind::Hcl => None,
+            | Kind::Hcl
+            | Kind::Nix => None,
         }
     }
 
@@ -403,6 +442,7 @@ mod tests {
             ("main.tf", "hcl"),
             ("main.tfvars", "hcl"),
             ("deploy.hcl", "hcl"),
+            ("modules/default.nix", "nix"),
         ];
         let mut seen = HashSet::new();
         for (path, id) in cases {

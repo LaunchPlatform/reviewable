@@ -745,6 +745,20 @@ mod tests {
     }
 
     #[test]
+    fn nix_keeps_interpolated_names_distinct_from_string_text() {
+        let source = "let count = 42; in { name = \"box-${count}\"; src = ./lib; } # note";
+        let highlighted = highlight_source("flake.nix", source).expect("nix");
+        let spans = &highlighted.lines[0];
+        assert_span(source, spans, TokenKind::Keyword, "let");
+        assert_span(source, spans, TokenKind::Number, "42");
+        assert_span(source, spans, TokenKind::Property, "name");
+        assert_span(source, spans, TokenKind::String, "\"box-");
+        assert_span(source, spans, TokenKind::Variable, "count");
+        assert_span(source, spans, TokenKind::String, "./lib");
+        assert_span(source, spans, TokenKind::Comment, "# note");
+    }
+
+    #[test]
     fn toml_tags_keys_strings_and_comments() {
         let source = "[package]\nname = \"reviewable\" # note\n";
         let highlighted = highlight_source("Cargo.toml", source).expect("toml");
