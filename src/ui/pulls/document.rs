@@ -336,7 +336,7 @@ pub(super) fn document(
         diff
     });
     Ok((
-        Center::diff(file.path.clone(), parsed, super::DiffOrigin::GitHub),
+        Center::prepare_diff(file.path.clone(), parsed, super::DiffOrigin::GitHub, cancel),
         revisions.base,
     ))
 }

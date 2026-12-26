@@ -9,8 +9,11 @@ use crate::diff::LineKind;
 use crate::diff::SplitRow;
 use crate::diff::UnifiedRow;
 
+mod index;
 use super::GUTTER_W;
 use super::ROW_H;
+pub(super) use index::Source;
+pub(in crate::ui) use index::WrapIndex;
 
 /// Room kept clear of the vertical scrollbar, and the gap after the glyphs.
 const BAR_RESERVE: f32 = 14.0;
@@ -63,7 +66,7 @@ pub(super) enum WrapSpan {
 
 /// Texts the height counter reads. The caller already has them in memory.
 #[derive(Clone, Copy)]
-pub(super) enum WrapLines<'a> {
+pub(in crate::ui) enum WrapLines<'a> {
     File(&'a [String]),
     Unified(&'a [UnifiedRow]),
     Split(&'a [SplitRow]),
@@ -218,6 +221,10 @@ impl WrapPlan {
             ),
             WrapLines::Split(rows) => split_visual(rows.get(row), self),
         };
+        self.height(visual)
+    }
+
+    fn height(self, visual: u32) -> f32 {
         let height = self.pitch * crate::ui::kit::narrow_f32(f64::from(visual));
         if visual > 1 {
             height + INK_SLACK
@@ -332,6 +339,8 @@ pub(super) fn wrap_limit(columns: u32, glyph: f32) -> f32 {
 /// blank row after it.
 #[must_use]
 pub(super) fn visual_rows(text: &str, columns: u32) -> u32 {
+    #[cfg(test)]
+    SCANS.set(SCANS.get() + 1);
     if columns == 0 || text.is_empty() {
         return 1;
     }
@@ -483,4 +492,9 @@ mod tests {
         assert_eq!(rows_before("abcdefghij", 4, 4), 1);
         assert_eq!(rows_before("abcdefghij", 4, 5), 1);
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

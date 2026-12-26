@@ -49,6 +49,7 @@ mod sticky;
 mod tests;
 mod wheel;
 mod wrap;
+pub(super) use wrap::{WrapIndex, WrapLines};
 
 pub(super) use cells::PaneFrame;
 pub(super) use cells::line_at;
@@ -1038,12 +1039,7 @@ fn diff_code_rects<'a>(
     layout: crate::diff::DiffLayout,
     parsed: &'a ParsedDiff,
     cache: &'a super::DiffCache,
-) -> (
-    egui::Rect,
-    egui::Rect,
-    Option<egui::Rect>,
-    wrap::WrapLines<'a>,
-) {
+) -> (egui::Rect, egui::Rect, Option<egui::Rect>, wrap::Source<'a>) {
     let available = ui.available_rect_before_wrap();
     let (full_rect, code_rect, map_rect) = diff_rail(available, env.split_reveal);
     let pane = wrap_pane_width(available, layout, code_rect.width());
@@ -1059,7 +1055,7 @@ fn diff_wrap_lines<'a>(
     parsed: &'a ParsedDiff,
     cache: &'a super::DiffCache,
     pane: f32,
-) -> wrap::WrapLines<'a> {
+) -> wrap::Source<'a> {
     let split = layout == crate::diff::DiffLayout::Split;
     // The pane animation changes clip widths. Wrap stays on the resting
     // split so row heights do not reflow on every frame of that move.
@@ -1076,9 +1072,9 @@ fn diff_wrap_lines<'a>(
     };
     env.wrap = wrap::measure(ui, env.line_wrap, pane, kind);
     if split {
-        wrap::WrapLines::Split(&parsed.rows)
+        wrap::WrapLines::Split(&parsed.rows).indexed(&cache.wrap_split)
     } else {
-        wrap::WrapLines::Unified(&cache.unified.rows)
+        wrap::WrapLines::Unified(&cache.unified.rows).indexed(&cache.wrap_unified)
     }
 }
 
@@ -1360,7 +1356,7 @@ pub(super) fn show_file(
         super::LayoutKind::File,
         path,
         &cache.mapped,
-        wrap::WrapLines::File(lines),
+        wrap::WrapLines::File(lines).indexed(&cache.wrap),
         env,
     );
     let scroll = env.scroll;

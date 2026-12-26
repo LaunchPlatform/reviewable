@@ -533,6 +533,12 @@ pub(crate) struct HunkRegion {
     pub(crate) split_right_line: Option<u32>,
 }
 
+#[cfg(test)]
+pub(crate) fn hunk_regions(lines: &[DiffLine]) -> Vec<HunkRegion> {
+    let never_cancel = AtomicBool::new(false);
+    hunk_regions_cancellable(lines, &never_cancel, &mut || {}).unwrap_or_default()
+}
+
 /// One hunk per edit region, with line counts and row spans in both diff views.
 ///
 /// An edit region is a run of added and removed lines. Unchanged lines between
@@ -542,12 +548,6 @@ pub(crate) struct HunkRegion {
 /// A header section that contains no edits still counts as one hunk at its
 /// first source line. The rows are indexes into the painted columns, not
 /// `line - 1`.
-pub(crate) fn hunk_regions(lines: &[DiffLine]) -> Vec<HunkRegion> {
-    let never_cancel = AtomicBool::new(false);
-    hunk_regions_cancellable(lines, &never_cancel, &mut || {}).unwrap_or_default()
-}
-
-/// Cancellable variant of [`hunk_regions`] for background workers.
 pub(crate) fn hunk_regions_cancellable<T: FnMut()>(
     lines: &[DiffLine],
     cancel: &AtomicBool,
@@ -631,6 +631,7 @@ pub(crate) fn hunk_regions_cancellable<T: FnMut()>(
 }
 
 /// One hunk per edit region, plus the visible row in each diff view.
+#[cfg(test)]
 pub(crate) fn hunk_marks(lines: &[DiffLine]) -> Vec<HunkMark> {
     hunk_regions(lines)
         .into_iter()

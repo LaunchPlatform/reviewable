@@ -364,9 +364,16 @@ where
         return Ok(None);
     }
     Ok(Some(crate::ui::LoadedDiffView {
-        path: req.path,
-        parsed,
-        fallback,
+        center: Center::prepare_diff(
+            req.path,
+            parsed,
+            if fallback {
+                crate::ui::DiffOrigin::GitBinary
+            } else {
+                crate::ui::DiffOrigin::Gitoxide
+            },
+            cancel,
+        ),
         scroll_to: req.scroll_to,
         highlight_only: req.highlight_only,
         name: req.name,
@@ -400,9 +407,18 @@ where
     if is_cancelled(cancel) {
         return Ok(None);
     }
+    let extent = if loaded.truncated {
+        crate::ui::FileExtent::Truncated
+    } else {
+        crate::ui::FileExtent::Full
+    };
+    let mut center = Center::prepare_file(req.path, loaded.lines, extent, cancel);
+    if let Center::File { blob, markdown, .. } = &mut center {
+        *blob = Some(loaded.blob);
+        *markdown = loaded.markdown;
+    }
     Ok(Some(crate::ui::LoadedFileView {
-        path: req.path,
-        loaded,
+        center,
         scroll_to: req.scroll_to,
         highlight_only: req.highlight_only,
         name: req.name,
@@ -549,22 +565,22 @@ impl crate::ui::RestoreLayout {
             return false;
         };
         let text = match center {
-            crate::ui::RestoredCenter::Diff(diff) => {
-                diff.parsed
-                    .rows
-                    .iter()
-                    .find_map(|row| match self.highlight_side {
-                        Some(0) if row.left_no == Some(self.line) => row.left_text.as_deref(),
-                        Some(1) if row.right_no == Some(self.line) => row.right_text.as_deref(),
-                        _ => None,
-                    })
-            }
-            crate::ui::RestoredCenter::File(file) => file
-                .loaded
-                .lines
-                .get(crate::idx(line_index))
-                .map(String::as_str),
-            crate::ui::RestoredCenter::None => None,
+            crate::ui::RestoredCenter::Diff(crate::ui::LoadedDiffView {
+                center: Center::Diff { parsed, .. },
+                ..
+            }) => parsed
+                .rows
+                .iter()
+                .find_map(|row| match self.highlight_side {
+                    Some(0) if row.left_no == Some(self.line) => row.left_text.as_deref(),
+                    Some(1) if row.right_no == Some(self.line) => row.right_text.as_deref(),
+                    _ => None,
+                }),
+            crate::ui::RestoredCenter::File(crate::ui::LoadedFileView {
+                center: Center::File { lines, .. },
+                ..
+            }) => lines.get(crate::idx(line_index)).map(String::as_str),
+            _ => None,
         };
         text.is_some_and(|text| target.matches_text(text))
     }
@@ -742,7 +758,7 @@ fn load_initial_diff(
     review: &str,
     first: &crate::git::ChangedFile,
     cancel: &std::sync::atomic::AtomicBool,
-) -> Result<crate::ui::InitialDiff, String> {
+) -> Result<Center, String> {
     if let Ok(Some(parsed)) = crate::git::document::load(
         root,
         before,
@@ -752,11 +768,12 @@ fn load_initial_diff(
         crate::git::review::Retention::Persistent,
         cancel,
     ) {
-        return Ok(crate::ui::InitialDiff {
-            path: first.path.clone(),
+        return Ok(Center::prepare_diff(
+            first.path.clone(),
             parsed,
-            fallback: false,
-        });
+            crate::ui::DiffOrigin::Gitoxide,
+            cancel,
+        ));
     }
     crate::git::file_diff_with_context(
         root,
@@ -766,10 +783,17 @@ fn load_initial_diff(
         crate::git::DiffRange::TwoDot,
         crate::git::FULL_FILE_CONTEXT,
     )
-    .map(|loaded| crate::ui::InitialDiff {
-        path: first.path.clone(),
-        parsed: crate::diff::parse_unified_cancellable(&loaded.text, cancel),
-        fallback: loaded.used_binary,
+    .map(|loaded| {
+        Center::prepare_diff(
+            first.path.clone(),
+            crate::diff::parse_unified_cancellable(&loaded.text, cancel),
+            if loaded.used_binary {
+                crate::ui::DiffOrigin::GitBinary
+            } else {
+                crate::ui::DiffOrigin::Gitoxide
+            },
+            cancel,
+        )
     })
     .map_err(|err| err.to_string())
 }
@@ -923,13 +947,10 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
     if let Some(loaded) = initial_diff {
         match loaded {
             Ok(diff) => {
-                split_file = Some(diff.path.clone());
-                let origin = if diff.fallback {
-                    crate::ui::DiffOrigin::GitBinary
-                } else {
-                    crate::ui::DiffOrigin::Gitoxide
-                };
-                center = Center::diff(diff.path, diff.parsed, origin);
+                if let Center::Diff { path, .. } = &diff {
+                    split_file = Some(path.clone());
+                }
+                center = diff;
             }
             Err(err) => diff_error = Some(err),
         }
@@ -1693,15 +1714,13 @@ impl crate::ui::ReviewApp {
     }
 
     fn apply_loaded_diff(&mut self, diff: crate::ui::LoadedDiffView) {
-        let path = diff.path.clone();
-        self.note_split_file(&diff.path);
+        let Center::Diff { path, .. } = &diff.center else {
+            return;
+        };
+        let path = path.clone();
+        self.note_split_file(&path);
         if let Some(session) = &mut self.session {
-            let origin = if diff.fallback {
-                crate::ui::DiffOrigin::GitBinary
-            } else {
-                crate::ui::DiffOrigin::Gitoxide
-            };
-            session.center = Center::diff(diff.path, diff.parsed, origin);
+            session.center = diff.center;
             session.highlight_line = diff.scroll_to.or(diff.highlight_only);
             session.highlight_side = None;
             session.scroll_line = diff.scroll_to;
@@ -1735,19 +1754,13 @@ impl crate::ui::ReviewApp {
     }
 
     fn apply_loaded_file(&mut self, file: crate::ui::LoadedFileView) {
-        let path = file.path.clone();
-        self.note_split_file(&file.path);
+        let Center::File { path, .. } = &file.center else {
+            return;
+        };
+        let path = path.clone();
+        self.note_split_file(&path);
         if let Some(session) = &mut self.session {
-            let extent = if file.loaded.truncated {
-                crate::ui::FileExtent::Truncated
-            } else {
-                crate::ui::FileExtent::Full
-            };
-            session.center = Center::file(file.path, file.loaded.lines, extent);
-            if let Center::File { blob, markdown, .. } = &mut session.center {
-                *blob = Some(file.loaded.blob);
-                *markdown = file.loaded.markdown;
-            }
+            session.center = file.center;
             session.highlight_line = file.scroll_to.or(file.highlight_only);
             session.highlight_side = None;
             session.scroll_line = file.scroll_to;
@@ -2311,13 +2324,11 @@ mod tests {
         tx.send(ViewUpdate::Done(Ok(Box::new(PreparedView::File {
             root,
             file: LoadedFileView {
-                path: "stale.rs".to_owned(),
-                loaded: crate::worktree::LoadedFile {
-                    markdown: None,
-                    blob: crate::worktree::LoadedBlob::Unindexed,
-                    lines: Arc::from(vec!["// stale".to_owned()]),
-                    truncated: false,
-                },
+                center: crate::ui::Center::file(
+                    "stale.rs".to_owned(),
+                    vec!["// stale".to_owned()],
+                    crate::ui::FileExtent::Full,
+                ),
                 scroll_to: None,
                 highlight_only: None,
                 name: String::new(),

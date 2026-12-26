@@ -255,12 +255,6 @@ enum OpenKind {
     DroppedFolder,
 }
 
-struct InitialDiff {
-    path: String,
-    parsed: ParsedDiff,
-    fallback: bool,
-}
-
 struct PreparedRepo {
     catalog: std::sync::Arc<[String]>,
     repo: crate::git::Repo,
@@ -276,7 +270,7 @@ struct PreparedRepo {
     trust: crate::analysis::TrustChoice,
     swift_package: trust::SwiftPackage,
     swift_build_description: trust::SwiftBuildDescription,
-    initial_diff: Option<Result<InitialDiff, String>>,
+    initial_diff: Option<Result<Center, String>>,
 }
 
 enum OpenUpdate {
@@ -308,9 +302,7 @@ struct TabsRollback {
 }
 
 struct LoadedDiffView {
-    path: String,
-    parsed: ParsedDiff,
-    fallback: bool,
+    center: Center,
     scroll_to: Option<u32>,
     highlight_only: Option<u32>,
     name: String,
@@ -318,8 +310,7 @@ struct LoadedDiffView {
 }
 
 struct LoadedFileView {
-    path: String,
-    loaded: crate::worktree::LoadedFile,
+    center: Center,
     scroll_to: Option<u32>,
     highlight_only: Option<u32>,
     name: String,
@@ -1082,6 +1073,8 @@ impl ScrollRequest {
 }
 
 struct DiffCache {
+    wrap_unified: text_view::WrapIndex,
+    wrap_split: text_view::WrapIndex,
     hunk_marks: Vec<crate::diff::HunkMark>,
     unified: crate::diff::UnifiedModel,
     mapped_unified: viewer::MappedRows,
@@ -1099,11 +1092,23 @@ impl DiffCache {
             .or_else(|| (!marks.is_empty()).then_some(0))
     }
 
-    fn new(parsed: &ParsedDiff) -> Self {
-        let hunk_marks = crate::diff::hunk_marks(&parsed.lines);
-        let unified = crate::diff::unified_model(&parsed.lines);
+    fn new(
+        parsed: &ParsedDiff,
+        cancel: &std::sync::atomic::AtomicBool,
+        mut tick: impl FnMut(),
+    ) -> Option<Self> {
+        let active = || (!cancel.load(std::sync::atomic::Ordering::Relaxed)).then_some(());
+        active()?;
+        let hunk_marks = crate::diff::hunk_regions_cancellable(&parsed.lines, cancel, &mut tick)?
+            .into_iter()
+            .map(|region| region.mark)
+            .collect();
+        let unified = crate::diff::unified_model_cancellable(&parsed.lines, cancel, &mut tick)?;
+        active()?;
         let mapped_unified = viewer::map_unified_model(&unified);
+        active()?;
         let mapped_split = viewer::map_split(&parsed.rows);
+        active()?;
         let mut unified_to_split: Vec<_> = parsed
             .rows
             .iter()
@@ -1117,26 +1122,26 @@ impl DiffCache {
             // the final removal run belongs to the unnumbered gutter row.
             unified_to_split.push(parsed.rows.len().saturating_sub(mark.lines.len()));
         }
-        Self {
+        active()?;
+        let wrap_unified = text_view::WrapLines::Unified(&unified.rows).prepare(cancel);
+        active()?;
+        let wrap_split = text_view::WrapLines::Split(&parsed.rows).prepare(cancel);
+        active()?;
+        Some(Self {
+            wrap_unified,
+            wrap_split,
             hunk_marks,
             unified,
             mapped_unified,
             mapped_split,
             unified_to_split,
-        }
+        })
     }
 }
 
 struct FileCache {
+    wrap: text_view::WrapIndex,
     mapped: viewer::MappedRows,
-}
-
-impl FileCache {
-    fn new(line_count: usize) -> Self {
-        Self {
-            mapped: viewer::map_file(line_count),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1179,9 +1184,27 @@ impl Center {
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     }
 
+    #[cfg(any(test, feature = "storybook"))]
     fn diff(path: String, parsed: ParsedDiff, origin: DiffOrigin) -> Self {
+        Self::prepare_diff(
+            path,
+            parsed,
+            origin,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+    }
+
+    fn prepare_diff(
+        path: String,
+        parsed: ParsedDiff,
+        origin: DiffOrigin,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Self {
         let parsed = std::sync::Arc::new(parsed);
-        let cache = std::sync::Arc::new(DiffCache::new(&parsed));
+        let Some(cache) = DiffCache::new(&parsed, cancel, || {}) else {
+            return Self::None;
+        };
+        let cache = std::sync::Arc::new(cache);
         Self::Diff {
             id: Self::next_id(),
             path,
@@ -1191,9 +1214,30 @@ impl Center {
         }
     }
 
+    #[cfg(test)]
     fn file(path: String, lines: impl Into<std::sync::Arc<[String]>>, extent: FileExtent) -> Self {
-        let lines = lines.into();
-        let cache = std::sync::Arc::new(FileCache::new(lines.len()));
+        Self::prepare_file(
+            path,
+            lines.into(),
+            extent,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+    }
+
+    fn prepare_file(
+        path: String,
+        lines: std::sync::Arc<[String]>,
+        extent: FileExtent,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Self {
+        let wrap = text_view::WrapLines::File(&lines).prepare(cancel);
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Self::None;
+        }
+        let cache = std::sync::Arc::new(FileCache {
+            mapped: viewer::map_file(lines.len()),
+            wrap,
+        });
         Self::File {
             id: Self::next_id(),
             path,

@@ -4720,6 +4720,80 @@ fn trailing_marker_is_a_scroll_target_but_not_copied_source() {
 #[test]
 fn trailing_marker_skips_unpaired_deletions_from_a_replacement() {
     let parsed = crate::diff::parse_unified("@@ -1,3 +1 @@\n-a\n-b\n+x\n-c\n");
-    let cache = crate::ui::DiffCache::new(&parsed);
+    let cache =
+        crate::ui::DiffCache::new(&parsed, &std::sync::atomic::AtomicBool::new(false), || {})
+            .unwrap();
     assert_eq!(cache.unified_to_split, [0, 2]);
+}
+
+#[test]
+fn wrapped_resize_does_not_rescan_offscreen_text() {
+    let ctx = egui::Context::default();
+    let mut app = crate::ui::ReviewApp::new(None);
+    let source = format!("\t{}\n", "ab字".repeat(50)).repeat(512);
+    app.session = Some(crate::ui::fixtures::file_session(
+        std::path::PathBuf::new(),
+        crate::symbols::SymbolIndex::default(),
+        "src/lib.rs",
+        &source,
+    ));
+    app.line_wrap = super::LineWrap::Wrap;
+    let mut heights = Vec::new();
+    for width in [960., 450.] {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 240.),
+            )),
+            ..Default::default()
+        };
+        super::wrap::SCANS.set(0);
+        ctx.run_ui(input, |ui| paint_open_file(&mut app, ui))
+            .drop_without_applying_deltas();
+        let layout = &app.code.viewer_layout.as_ref().expect("file layout").layout;
+        heights.push(layout.strips[500].height);
+    }
+    assert!(heights[1] > heights[0], "offscreen row must reflow");
+    assert_eq!(super::wrap::SCANS.get(), 0, "resize scanned source lines");
+}
+
+#[test]
+fn cancelled_document_builds_no_renderable_center() {
+    let cancel = std::sync::atomic::AtomicBool::new(true);
+    let parsed = crate::diff::parse_unified("@@ -1 +1 @@\n-before\n+after\n");
+    assert!(matches!(
+        crate::ui::Center::prepare_diff(
+            "test.rs".into(),
+            parsed,
+            crate::ui::DiffOrigin::Gitoxide,
+            &cancel
+        ),
+        crate::ui::Center::None
+    ));
+    assert!(matches!(
+        crate::ui::Center::prepare_file(
+            "test.rs".into(),
+            vec!["text".to_owned()].into(),
+            crate::ui::FileExtent::Full,
+            &cancel
+        ),
+        crate::ui::Center::None
+    ));
+}
+
+#[test]
+fn navigation_during_hunk_scan_stops_before_building_the_unified_model() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let cancel = AtomicBool::new(false);
+    let parsed = crate::diff::parse_unified(&format!(
+        "@@ -1,1024 +1,1024 @@\n{}",
+        " unchanged\n".repeat(1024)
+    ));
+    let mut ticks = 0;
+    let result = crate::ui::DiffCache::new(&parsed, &cancel, || {
+        ticks += 1;
+        cancel.store(true, Ordering::Relaxed);
+    });
+    assert!(result.is_none());
+    assert_eq!(ticks, 1);
 }
