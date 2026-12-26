@@ -4535,3 +4535,66 @@ fn java_bare_static_import_keeps_its_target_but_unknown_receivers_do_not() {
         "Util.java"
     );
 }
+
+#[test]
+fn navigation_evidence_java_owners_and_forwarded_overload() {
+    let dir = temp_dir();
+    let src = "class Outer {
+ int value;
+ Outer(Inner other){this.value = other.value;}
+ class Inner {
+ int value;
+ void set(int value){this.value = value;}
+ int get(){return value;}
+ void pass(String s, String fmt, Object... args){
+ pass(s, Block.of(fmt,args));
+ }
+ void pass(String s, Block code){}
+ }
+}";
+    dir.write("Outer.java", src);
+    let index = index_repo_cached(&dir, None);
+    for (line, name, expected) in [
+        (3, "other.value", 5),
+        (6, "this.value", 5),
+        (7, "value", 5),
+        (9, "pass", 11),
+    ] {
+        let token = name.split('.').next_back().unwrap();
+        let col =
+            u32::try_from(line_text(src, line).find(name).unwrap() + name.len() - token.len())
+                .unwrap();
+        let hit = index
+            .resolve_at_byte(token, "Outer.java", line, col)
+            .unwrap();
+        assert!(hit.unique);
+        assert_eq!(hit.best.start_line, expected, "{line}");
+        assert!(
+            index
+                .references_for_address(&hit.best.address)
+                .unwrap()
+                .sites
+                .iter()
+                .any(|s| s.line == line)
+        );
+    }
+}
+
+#[test]
+fn navigation_evidence_go_package_qualifier_excludes_local_type() {
+    let dir = temp_dir();
+    let src = "package chi\nimport \"context\"\ntype Context struct{}\nfunc read(ctx context.Context) *Context { return nil }";
+    dir.write("ctx.go", src);
+    let index = index_repo_cached(&dir, None);
+    assert!(index.resolve_at_byte("Context", "ctx.go", 4, 22).is_none());
+    let hit = index.resolve_at_byte("Context", "ctx.go", 4, 32).unwrap();
+    assert!(hit.unique);
+    assert_eq!(
+        index
+            .references_for_address(&hit.best.address)
+            .unwrap()
+            .sites
+            .len(),
+        1
+    );
+}
