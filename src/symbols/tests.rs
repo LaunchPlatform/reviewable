@@ -4427,3 +4427,86 @@ fn semantic_queries_reach_calls_beyond_the_old_budget() {
     );
     assert_eq!(calls.iter().filter(|q| q.name == "update").count(), 4_002);
 }
+
+#[test]
+fn loop_bindings_only_collect_references_inside_the_loop() {
+    for (path, src) in [
+        (
+            "a.go",
+            "package a\nfunc f(item []int) {\nfor _, item := range item {\nread(item)\n}\nafter(item)\n}",
+        ),
+        (
+            "a.swift",
+            "func f(item: [Int]) {\nfor item in item where item > 0 {\nread(item)\n}\nafter(item)\n}",
+        ),
+        (
+            "A.java",
+            "class A { void f(int[] xs) {\nfor (int item : xs)\nread(item);\nfor (int item : xs) after(item);\n} }",
+        ),
+        (
+            "a.js",
+            "function f(item, xs) {\nfor (let item in xs) {\nread(item);\n}\nafter(item);\n}",
+        ),
+        (
+            "a.ts",
+            "function f(item: number, xs: number[]) {\nfor (const item of xs) {\nread(item);\n}\nafter(item);\n}",
+        ),
+    ] {
+        let temp = temp_dir();
+        temp.write(path, src);
+        let index = index_repo_cached(&temp, None);
+        let header = if path == "a.go" { 3 } else { 2 };
+        let target = |line| {
+            let col = value_col(line_text(src, line), "item");
+            index
+                .resolve_at_byte("item", path, line, col)
+                .filter(|hit| hit.unique)
+                .unwrap_or_else(|| panic!("missing item at {path} line {line}"))
+                .best
+        };
+        let binding = target(header + 1);
+        assert_eq!(binding.start_line, header, "{path}");
+        assert_eq!(target(header).address, binding.address, "{path}");
+        let refs = index.references_for_address(&binding.address).unwrap();
+        let lines: Vec<_> = refs.sites.iter().map(|site| site.line).collect();
+        if path == "a.swift" {
+            assert_eq!(lines, [header, header + 1]);
+        } else {
+            assert_eq!(lines, [header + 1], "{path}");
+        }
+        if path != "A.java" {
+            let outer = target(header - 1);
+            assert_eq!(target(header + 3).address, outer.address, "{path}");
+            if matches!(path, "a.swift" | "a.go") {
+                let iterable = line_text(src, header)
+                    .find("item {")
+                    .or_else(|| line_text(src, header).find("item where"))
+                    .unwrap();
+                assert_eq!(
+                    index
+                        .resolve_at_byte("item", path, header, u32::try_from(iterable).unwrap())
+                        .unwrap()
+                        .best
+                        .address,
+                    outer.address
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn go_range_assignment_and_bare_range_do_not_declare_names() {
+    let temp = temp_dir();
+    temp.write("a.go", "package a\nfunc f(xs []int, i int) {\nfor i = range xs { read(i) }\nfor range xs { read(xs) }\n}");
+    let index = index_repo_cached(&temp, None);
+    for name in ["xs", "i"] {
+        let lines: Vec<_> = index
+            .symbols
+            .iter()
+            .filter(|s| s.name == name)
+            .map(|s| s.start_line)
+            .collect();
+        assert_eq!(lines, [2], "{name}");
+    }
+}
