@@ -147,8 +147,10 @@ pub fn extract_tree(tree: &tree_sitter::Tree, lang: &dyn Language, src: &str) ->
         src,
         ..
     } = ctx;
+    let mut file = finish(strings, symbols, sites, src, field_spans, method_spans);
+    lang.refine_sites(&mut file, tree.root_node(), src);
     Extracted {
-        file: finish(strings, symbols, sites, src, field_spans, method_spans),
+        file,
         unhandled,
         truncated,
     }
@@ -635,6 +637,26 @@ fn maybe_ref(node: Node<'_>, ctx: &mut Ctx<'_>) {
         return;
     }
     let name = intern(ctx, text);
+    if let Some(usage @ (NameUse::Label | NameUse::QualifiedType)) = ctx.lang.name_use(node) {
+        let mut site = PackedSite {
+            origin: ctx.container,
+            name,
+            ref_kind: if matches!(usage, NameUse::Label) {
+                crate::model::REF_LABEL
+            } else {
+                REF_TYPE
+            },
+            form: 0,
+            pad: [0; 2],
+            start,
+            end: end_byte(node),
+            target: NONE,
+            qualifier: NONE,
+        };
+        site.constrain(NONE);
+        ctx.sites.push(site);
+        return;
+    }
     // A direct call keeps the symbol-identity form. A function passed into a
     // call is not that call: it is a value use, resolved to one address later.
     if direct_call(ctx.lang, node, ctx.src).is_none()
@@ -913,6 +935,9 @@ fn has_import_ancestor(lang: &dyn Language, node: Node<'_>) -> bool {
 /// reads `local`. Parentheses do not change the place: `(local) = 1` writes
 /// `local`, and `(self.field) = 1` writes `field`.
 fn is_write_target(lang: &dyn Language, node: Node<'_>) -> bool {
+    if lang.is_assignment_target(node) {
+        return true;
+    }
     if is_struct_field_init(node) {
         return true;
     }
@@ -1032,6 +1057,7 @@ fn record_occurrence(node: Node<'_>, ctx: &mut Ctx<'_>) {
         return;
     }
     match role {
+        NameUse::Label | NameUse::QualifiedType => {}
         NameUse::Field => ctx.field_spans.push((start, end)),
         NameUse::Method => ctx.method_spans.push((start, end)),
     }

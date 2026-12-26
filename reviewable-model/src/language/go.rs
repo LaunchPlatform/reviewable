@@ -73,6 +73,9 @@ impl Language for Go {
     }
 
     fn name_use(&self, node: Node<'_>) -> Option<NameUse> {
+        if node.kind() == "type_identifier" && node.parent()?.kind() == "qualified_type" {
+            return Some(NameUse::QualifiedType);
+        }
         if node.kind() == "field_identifier" {
             // Selectors are `selector_expression`, not `field_expression`, so a
             // method call's name stays a field use. The call reference is separate.

@@ -64,6 +64,10 @@ pub const ROLE_STATIC: u8 = 7;
 pub const ROLE_CONSTRUCTOR: u8 = 8;
 /// Synthetic Go receiver type placeholder role.
 pub const ROLE_RECEIVER: u8 = 9;
+/// A type parameter local to its declaration.
+pub const ROLE_TYPE_PARAM: u8 = 10;
+/// A label that must never become a variable reference.
+pub const REF_LABEL: u8 = 7;
 
 /// Direct call reference kind.
 pub const REF_CALL: u8 = 1;
@@ -125,6 +129,7 @@ pub fn role_name(role: u8) -> &'static str {
         ROLE_STATIC => "static",
         ROLE_CONSTRUCTOR => "constructor",
         ROLE_RECEIVER => "receiver",
+        ROLE_TYPE_PARAM => "type parameter",
         _ => "?",
     }
 }
@@ -138,6 +143,7 @@ pub fn ref_name(kind: u8) -> &'static str {
         REF_READ => "read",
         REF_IMPORT => "import",
         REF_VALUE => "value",
+        REF_LABEL => "label",
         _ => "?",
     }
 }
@@ -207,6 +213,17 @@ pub struct PackedSite {
     pub target: u32,
     /// String table id for the receiver or path qualifier, or [`NONE`].
     pub qualifier: u32,
+}
+
+impl PackedSite {
+    /// Preserve an explicit grammar decision, including a rejected bare-name fallback.
+    pub fn constrained(&self) -> bool {
+        self.pad[1] != 0
+    }
+    pub(crate) fn constrain(&mut self, target: u32) {
+        self.pad[1] = 1;
+        self.target = target;
+    }
 }
 
 /// Packed, archive-friendly symbol, reference, and call-graph model for one source file.
@@ -593,7 +610,7 @@ pub fn from_archived_bytes(bytes: &[u8]) -> Option<PackedFile> {
 pub fn kept_call_like(site: &PackedSite) -> bool {
     matches!(
         site.ref_kind,
-        REF_CALL | REF_TYPE | REF_IMPORT | REF_VALUE | REF_READ | REF_WRITE
+        REF_CALL | REF_TYPE | REF_IMPORT | REF_VALUE | REF_READ | REF_WRITE | REF_LABEL
     )
 }
 
@@ -686,7 +703,19 @@ fn remap_parent(mut id: u32, symbols: &[PackedSym], dropped: &[bool], new_id: &[
 fn link_targets(file: &mut PackedFile) {
     let count = file.sites.len();
     for index in 0..count {
+        if file.sites[index].constrained() {
+            continue;
+        }
         let kind = file.sites[index].ref_kind;
+        if kind == REF_TYPE {
+            let site = file.sites[index];
+            if let Some(id) =
+                resolve_kept(file, site.name, site.start, |s| s.role == ROLE_TYPE_PARAM).unique()
+            {
+                file.sites[index].constrain(id);
+                continue;
+            }
+        }
         if kind == REF_VALUE {
             if !link_function_value(file, index) {
                 file.sites[index].ref_kind = 0;
@@ -727,7 +756,7 @@ fn link_name_use(file: &PackedFile, index: usize) -> Option<u32> {
         return sole_kind(file, site.name, KIND_FIELD);
     }
     resolve_kept(file, site.name, site.start, |symbol| {
-        symbol.kind != KIND_FIELD
+        symbol.kind != KIND_FIELD && symbol.role != ROLE_TYPE_PARAM
     })
     .unique()
 }
@@ -1345,7 +1374,7 @@ pub fn resolve_kept(
             }
         } else if symbol.kind == KIND_VAR {
             // A scoped pattern cannot be a fallback outside its visibility range.
-            if symbol.scope_start == symbol.span_start {
+            if symbol.scope_start == symbol.span_start && symbol.role != ROLE_TYPE_PARAM {
                 idle_vars.push(id);
             }
         } else {

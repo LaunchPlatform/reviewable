@@ -212,6 +212,14 @@ impl SymbolIndex {
         if is_path_keyword(name) {
             return None;
         }
+        if let (Some(column), Some(&file_index)) = (column, self.file_at.get(from_file)) {
+            let byte = byte_for(&self.files[file_index].model, line, Some(column));
+            if let Some(site) = self.type_site_at(file_index, byte, name)
+                && site.constrained
+            {
+                return self.resolve_type(name, Some(site.target?));
+            }
+        }
         if role == NameRole::Field {
             return self.resolve_fields(name, from_file);
         }

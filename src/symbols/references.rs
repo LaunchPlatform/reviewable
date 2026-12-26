@@ -111,6 +111,7 @@ pub(super) struct StoredRef {
 /// A type position must never fall through to a value lookup, even if unresolved.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct TypeSite {
+    pub(super) constrained: bool,
     start: u32,
     end: u32,
     pub(super) target: Option<usize>,
@@ -238,8 +239,9 @@ impl SymbolIndex {
                     }
                     let target =
                         site_target(self, file_id, &file.path, site, spans.as_ref(), &maps);
-                    if site.ref_kind == REF_TYPE {
+                    if site.ref_kind == REF_TYPE || site.constrained() {
                         type_sites[file_index].push(TypeSite {
+                            constrained: site.constrained(),
                             start: site.start,
                             end: site.end,
                             target,
@@ -459,6 +461,9 @@ impl SymbolIndex {
             SourceAt::Code | SourceAt::OuterDoc { .. } | SourceAt::InnerDoc => {}
         }
         if let Some(site) = self.type_site_at(file_index, absolute, name) {
+            if site.constrained {
+                return Some(site.target.map_or(Pick::Missing, Pick::One));
+            }
             return Some(
                 site.target
                     .map_or_else(|| self.sole_symbol(name, is_type_symbol), Pick::One),
@@ -544,6 +549,9 @@ fn site_target(
     }
     if let Some(target) = maps.module_targets.get(&(path, site.start)) {
         return Some(*target);
+    }
+    if site.constrained() {
+        return index.symbol_position(file_id, site.target);
     }
     if matches!(site.ref_kind, REF_CALL | REF_VALUE) {
         return maps.calls.get(&(path, site.start)).copied();
