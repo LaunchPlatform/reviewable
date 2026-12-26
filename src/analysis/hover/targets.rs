@@ -1,4 +1,5 @@
 //! Only navigate to the analyzed blobs or locally installed Rust sources.
+use crate::analysis::Encoding;
 use crate::highlight::Highlighted;
 use serde_json::Value;
 use std::{
@@ -207,7 +208,7 @@ fn target(
     sources: &mut Sources,
     loc: &Value,
     ordinal: usize,
-    utf8: bool,
+    encoding: Encoding,
 ) -> Option<Target> {
     let uri = loc.get("targetUri").unwrap_or(&loc["uri"]).as_str()?;
     if !uri.starts_with("file:///") {
@@ -224,7 +225,7 @@ fn target(
     let end = usize::try_from(range["end"]["character"].as_u64()?).ok()?;
     let index = usize::try_from(row).ok()?;
     let extract = |line: &str| {
-        let name = if utf8 {
+        let name = if encoding == Encoding::Utf8 {
             line.get(start..end)?.to_owned()
         } else {
             let units: Vec<_> = line.encode_utf16().collect();
@@ -258,7 +259,7 @@ pub(super) fn resolve(
     text: &str,
     cancel: &AtomicBool,
 ) -> Vec<Target> {
-    resolve_encoded(root, sources, result, text, cancel, false)
+    resolve_encoded(root, sources, result, text, cancel, Encoding::Utf16)
 }
 pub(super) fn resolve_encoded(
     root: &Path,
@@ -266,7 +267,7 @@ pub(super) fn resolve_encoded(
     result: &Value,
     text: &str,
     cancel: &AtomicBool,
-    utf8: bool,
+    encoding: Encoding,
 ) -> Vec<Target> {
     let locations = result
         .as_array()
@@ -279,7 +280,7 @@ pub(super) fn resolve_encoded(
         .iter()
         .enumerate()
         .take_while(|_| !cancel.load(Ordering::Relaxed))
-        .filter_map(|(i, loc)| target(root, sources, loc, i, utf8))
+        .filter_map(|(i, loc)| target(root, sources, loc, i, encoding))
         .collect();
     let names: Vec<_> = targets.iter().map(|t| t.name.clone()).collect();
     targets.retain(|t| {

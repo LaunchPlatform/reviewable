@@ -2,6 +2,7 @@
 //! subprocess. The connection owns any PR checkout. Dropping the last
 //! client disconnects the queue without waiting on the UI thread.
 use super::{Conn, file_uri};
+use crate::analysis::Encoding;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -285,7 +286,7 @@ fn service_hover(
                 &reply["result"],
                 &info.text,
                 &req.cancel,
-                conn.utf8,
+                conn.encoding,
             );
         }
     }
@@ -298,7 +299,7 @@ fn query(
     req: &Request,
 ) -> Option<Info> {
     let uri = file_uri(&root.join(&req.file)).ok()?;
-    let character = if conn.utf8 {
+    let character = if conn.encoding == Encoding::Utf8 {
         sources.byte_column(&req.file, req.line, req.column)?
     } else {
         req.column

@@ -4,6 +4,7 @@ use super::{
     AnalysisOutcome, AnalysisProgress, AnalysisQuery, AnalysisStage, AnalyzerKind, Conn,
     DriveError, Server, file_uri,
 };
+use crate::analysis::Encoding;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -72,7 +73,19 @@ fn launch(root: &Path, kind: AnalyzerKind) -> Result<Conn, DriveError> {
             command.env("ArtifactsPath", dir.path());
             data = Some(dir);
         }
-        AnalyzerKind::Kotlin | AnalyzerKind::Ruby => {}
+        AnalyzerKind::Kotlin => {}
+        AnalyzerKind::Ruby => {
+            // Skip the launcher's bundle composition in the checkout. Only
+            // use dependencies that have already been prepared by the user.
+            let mut gemfile = root.join("Gemfile");
+            if !gemfile.is_file() {
+                let dir = tempfile::tempdir().map_err(|_| fail())?;
+                gemfile = dir.path().join("Gemfile");
+                std::fs::write(&gemfile, "").map_err(|_| fail())?;
+                data = Some(dir);
+            }
+            command.env("BUNDLE_GEMFILE", gemfile);
+        }
         AnalyzerKind::Java => {
             let dir = tempfile::tempdir().map_err(|_| fail())?;
             command.arg("-data").arg(dir.path());
@@ -106,7 +119,7 @@ fn launch(root: &Path, kind: AnalyzerKind) -> Result<Conn, DriveError> {
     Ok(Conn {
         kind,
         supports_type: false,
-        utf8: false,
+        encoding: Encoding::Utf16,
         _data: data,
         server: Some(server),
         stdin: Box::new(stdin),
@@ -142,7 +155,7 @@ impl Conn {
         Self {
             kind: AnalyzerKind::Swift,
             supports_type: false,
-            utf8: false,
+            encoding: Encoding::Utf16,
             _data: None,
             server: Some(server),
             stdin: Box::new(stdin),
@@ -255,7 +268,11 @@ impl Conn {
                 self.kind.server()
             )));
         }
-        self.utf8 = encoding == "utf-8";
+        self.encoding = if encoding == "utf-8" {
+            Encoding::Utf8
+        } else {
+            Encoding::Utf16
+        };
         let features = Features {
             definitions: advertised(&caps["definitionProvider"]),
             hover: advertised(&caps["hoverProvider"]),
@@ -360,7 +377,7 @@ mod tests {
             Conn {
                 kind: AnalyzerKind::Python,
                 supports_type: false,
-                utf8: false,
+                encoding: Encoding::Utf16,
                 inbox: None,
                 server: None,
                 _data: None,

@@ -697,11 +697,8 @@ mod language_tests {
         }
     }
 
-    #[test]
-    #[ignore = "requires a local server for REVIEWABLE_TEST_LANGUAGE"]
-    fn live_language_navigation() {
-        let lang = std::env::var("REVIEWABLE_TEST_LANGUAGE").unwrap();
-        let (path, src) = match lang.as_str() {
+    fn live_source(lang: &str) -> (&'static str, &'static str) {
+        match lang {
             "c" => (
                 "main.c",
                 "int ping(void){return 1;}\nint main(void){ /* 🐝 */ return ping(); }\n",
@@ -747,7 +744,14 @@ mod language_tests {
                 "func ping() -> Int { 1 }\nprint(\"🐝\", ping())\n",
             ),
             _ => panic!("unknown language"),
-        };
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a local server for REVIEWABLE_TEST_LANGUAGE"]
+    fn live_language_navigation() {
+        let lang = std::env::var("REVIEWABLE_TEST_LANGUAGE").unwrap();
+        let (path, src) = live_source(&lang);
         let dir = TempDir::with_files("lsp-live", &[(path, src)]);
         if lang == "csharp" {
             dir.write("Probe.csproj",r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>"#);
