@@ -3,6 +3,8 @@
 use super::scene::{Port, Scene};
 use crate::ui::kit;
 use egui::{Align2, CursorIcon, FontId, Pos2, Rect, Ui, vec2};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, VecDeque};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Start {
@@ -33,18 +35,54 @@ pub(super) struct Routes {
     limited: bool,
 }
 
+fn key(port: Port) -> (usize, usize) {
+    (port.panel, port.node)
+}
+
+// Count remaining calls backwards from the target. For a fixed first edge,
+// the rest of the route cannot go back through its caller.
+fn distances(scene: &Scene, start: Start) -> BTreeMap<(usize, usize), usize> {
+    let mut queue = VecDeque::new();
+    let mut distance = BTreeMap::new();
+    for link in &scene.links {
+        if scene.node(link.to).target && distance.insert(key(link.to), 0).is_none() {
+            queue.push_back(key(link.to));
+        }
+    }
+    while let Some(next) = queue.pop_front() {
+        for link in &scene.links {
+            let from = key(link.from);
+            if key(link.to) == next
+                && !distance.contains_key(&from)
+                && !matches!(start, Start::Edge(i) if key(scene.links[i].from) == from)
+            {
+                distance.insert(from, distance[&next] + 1);
+                queue.push_back(from);
+            }
+        }
+    }
+    distance
+}
+
 impl Routes {
     pub(super) fn find(scene: &Scene, start: Start) -> Self {
         let mut routes = Self::default();
-        let mut work = std::collections::VecDeque::new();
+        // Prioritize shortest possible total length, then scene order. Ties
+        // follow one branch to completion before expanding its siblings.
+        let remaining = distances(scene, start);
+        let mut work = BinaryHeap::new();
         for (i, l) in scene.links.iter().enumerate() {
-            if start == Start::Edge(i) || start == Start::Function(l.from.panel, l.from.node) {
-                work.push_back(vec![i]);
+            if (start == Start::Edge(i) || start == Start::Function(l.from.panel, l.from.node))
+                && let Some(&steps) = remaining.get(&key(l.to))
+            {
+                work.push(Reverse((1 + steps, vec![i])));
             }
         }
         // Bound both the result and the search on heavily branched graphs.
         for _ in 0..512 {
-            let Some(path) = work.pop_front() else { break };
+            let Some(Reverse((_, path))) = work.pop() else {
+                break;
+            };
             let to = scene.links[path[path.len() - 1]].to;
             if scene.node(to).target {
                 routes.paths.push(path);
@@ -60,10 +98,12 @@ impl Routes {
                 continue;
             }
             for (i, link) in scene.links.iter().enumerate() {
-                if (link.from.panel, link.from.node) == (to.panel, to.node) {
+                if key(link.from) == key(to)
+                    && let Some(&steps) = remaining.get(&key(link.to))
+                {
                     let mut next = path.clone();
                     next.push(i);
-                    work.push_back(next);
+                    work.push(Reverse((next.len() + steps, next)));
                 }
             }
         }
@@ -457,7 +497,48 @@ mod tests {
     }
 
     #[test]
+    fn dense_layers_still_offer_shortest_routes_before_the_budget_runs_out() {
+        let view = crate::ui::fixtures::shared_edge_view();
+        let (mut scene, _) = view.maps.visible(2, &std::collections::BTreeSet::new());
+        let template = scene
+            .links
+            .iter()
+            .copied()
+            .find(|l| scene.node(l.to).target)
+            .unwrap();
+        let caller = scene.node(template.from).clone();
+        scene.links.clear();
+        let mut previous = vec![template.to];
+        for width in [4, 3, 4, 4, 4, 1] {
+            let mut layer = Vec::new();
+            for _ in 0..width {
+                let nodes = &mut scene.panels[0].nodes;
+                let from = Port {
+                    panel: 0,
+                    node: nodes.len(),
+                    line: 1,
+                };
+                nodes.push(caller.clone());
+                for &to in &previous {
+                    scene.links.push(super::super::scene::Link {
+                        from,
+                        to,
+                        ..template
+                    });
+                }
+                layer.push(from);
+            }
+            previous = layer;
+        }
+        let routes = Routes::find(&scene, Start::Function(0, previous[0].node));
+        assert!(routes.limited);
+        assert_eq!(routes.paths.len(), 32);
+        assert!(routes.paths.iter().all(|path| path.len() == 6));
+    }
+
+    #[test]
     fn only_the_focused_map_steps_and_stops_at_the_target() {
+        use egui::Key::{ArrowLeft, ArrowRight, Escape};
         let ctx = egui::Context::default();
         let mut pin = Pin::new(Start::Edge(0));
         let mut press = |key: egui::Key, focused: usize| {
@@ -486,7 +567,6 @@ mod tests {
             .drop_without_applying_deltas();
             (pin.hop, clear)
         };
-        use egui::Key::{ArrowLeft, ArrowRight, Escape};
         assert_eq!(press(ArrowRight, 1), (0, false));
         assert_eq!(press(ArrowRight, 0), (1, false));
         assert_eq!(press(ArrowRight, 0), (2, false));
