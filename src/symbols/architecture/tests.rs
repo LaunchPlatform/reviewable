@@ -148,3 +148,16 @@ fn renamed_function_keeps_callers_but_duplicate_new_bodies_do_not_claim_it() {
         [None, None]
     );
 }
+
+#[test]
+fn skipped_blobs_are_disclosed_even_without_tree_truncation() {
+    let dir = TempDir::with_files("partial-report", &[("lib.rs", "pub fn kept() {}")]);
+    git(&dir, &["init", "-q"]);
+    commit(&dir);
+    dir.write("lib.rs", "pub fn kept() {} /*\r*/");
+    commit(&dir);
+    let report = compare(&dir, "HEAD^", "HEAD").unwrap();
+    assert_eq!(report.before.files_skipped, 0);
+    assert_eq!(report.after.files_skipped, 1);
+    assert!(!report.after.truncated);
+}

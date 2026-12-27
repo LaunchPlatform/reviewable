@@ -42,7 +42,7 @@ footer { font-size:14px }
 <button id="head">After</button><button id="out" aria-label="Zoom out">−</button>
 <button id="fit">Fit</button><button id="in" aria-label="Zoom in">+</button></nav>
 <main>
-<aside><button id="overview">All affected links</button><h2 id="heading"></h2><input id="search" type="search" placeholder="Filter files or functions" aria-label="Filter changes"><div id="list"></div></aside>
+<aside><button id="overview">Overview</button><h2 id="heading"></h2><input id="search" type="search" placeholder="Filter files or functions" aria-label="Filter changes"><div id="list"></div></aside>
 <div><section><h2 id="title"></h2><p id="locations"></p></section>
 <div id="map"><svg xmlns="http://www.w3.org/2000/svg" aria-label="File map of affected links"></svg></div>
 <section>
@@ -85,6 +85,7 @@ const entries = nodes.map((n,i) => ({i,def:n.after || n.before,tags:changes(n)})
 const rank = item => item.tags[0]?.startsWith("Likely") ? 0 : item.tags.length ? 1 : 2;
 entries.sort((a,b) => rank(a) - rank(b) || a.def.path.localeCompare(b.def.path));
 let focusId = null, page = 0, zoom = 1, t = 0, animation;
+const isolated = entries.filter(e => !incident[e.i].length).map(e => e.i);
 const pageSize = 14;
 function button(parent, name, action) {
     const b = document.createElement("button");
@@ -112,9 +113,11 @@ function select(i) {
     layout();
 }
 function summary() {
-    if (before.truncated || after.truncated) {
+    if (before.truncated || after.truncated || before.files_skipped || after.files_skipped) {
         $("warning").hidden = false;
-        $("warning").textContent = "Partial comparison. At least one index reached its limit. Missing definitions may appear as changes.";
+        $("warning").textContent = "Partial comparison. Skipped files　" + before.files_skipped + " → " + after.files_skipped +
+            (before.truncated || after.truncated ? ". Index limit reached" : "") +
+            ". Missing definitions may appear as changes.";
     }
     $("refs").textContent = before.commit.slice(0,10) + " → " + after.commit.slice(0,10);
     $("heading").textContent = nodes.length + " affected functions";
@@ -167,15 +170,16 @@ function layout() {
     $("map").scrollTo(0,0);
     $("overview").setAttribute("aria-pressed",!n);
     const start = page * pageSize;
+    const total = all.length + (n ? 0 : isolated.length);
     edges = all.slice(start,start+pageSize);
     visible = new Set(n ? [focusId] : []);
     for (const e of edges) {
         visible.add(e.a);
         visible.add(e.b);
     }
-    if (!visible.size) {
-        select(entries[0].i);
-        return;
+    if (!n && start + pageSize > all.length) {
+        const offset = start - all.length;
+        for (const id of isolated.slice(Math.max(0,offset),offset+pageSize)) visible.add(id);
     }
     const files = new Map();
     for (const id of visible) {
@@ -216,8 +220,8 @@ function layout() {
         cross("before","added")+" → "+cross("after","removed")+"　·　Select a curve to inspect its endpoints.";
     $("paging").replaceChildren();
     if (page) button($("paging"),"Previous",() => { page--; layout(); });
-    if (all.length > pageSize) $("paging").append((start+1)+"–"+(start+edges.length)+" of "+all.length);
-    if (start+edges.length < all.length) button($("paging"),"Next",() => { page++; layout(); });
+    if (total > pageSize) $("paging").append((start+1)+"–"+Math.min(total,start+pageSize)+" of "+total);
+    if (start+pageSize < total) button($("paging"),"Next",() => { page++; layout(); });
     resize();
 }
 function resize() {
@@ -272,6 +276,10 @@ function draw() {
         element(g,"rect",{x,y:y-19,width:299,height:38,rx:7,fill:moved?"#392c53":"#0d1726",
             stroke:moved?"#c6a9ff":id===focusId?"#69dfc8":"#496886","stroke-width":id===focusId?2:1});
         element(g,"text",{x:x+10,y:y+5,fill:"#ecf3ff","font-family":"monospace","font-size":14},short(d.line+"  "+label(d)));
+    }
+    if (!$("scene").childElementCount) {
+        element($("scene"),"text",{x:width/2,y:105,fill:"#b7cbe5","text-anchor":"middle"},
+            t===0 ? "Only present after the change" : "Only present before the change");
     }
     $("progress").value = t*1000;
     $("base").setAttribute("aria-pressed",t===0);

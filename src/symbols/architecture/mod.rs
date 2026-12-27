@@ -39,9 +39,13 @@ fn html(data: &str) -> String {
 fn compare(root: &Path, base: &str, head: &str) -> Result<Report, String> {
     let cancel = AtomicBool::new(false);
     let mut batch = IndexBatch::new(root, &cancel);
-    let mut load = |rev: &str| {
-        let oid =
-            git::commit_id(root, rev).ok_or_else(|| format!("Cannot resolve commit {rev:?}"))?;
+    // Pin both refs before starting either potentially long index build.
+    let resolve = |rev: &str| {
+        git::commit_id(root, rev).ok_or_else(|| format!("Cannot resolve commit {rev:?}"))
+    };
+    let base = resolve(base)?;
+    let head = resolve(head)?;
+    let mut load = |oid: String| {
         let IndexOutcome::Ready(index) = batch.build(Some(&oid), |_| {})? else {
             return Err("Index cancelled".to_owned());
         };
@@ -105,6 +109,7 @@ struct Snapshot {
 #[derive(Serialize)]
 struct Stats {
     truncated: bool,
+    files_skipped: usize,
     commit: String,
     functions: usize,
     links: usize,
@@ -163,6 +168,7 @@ impl Snapshot {
         cyclic_groups.sort();
         let stats = Stats {
             truncated: index.truncated,
+            files_skipped: index.files_skipped,
             commit,
             functions: functions.len(),
             links: links.len(),
