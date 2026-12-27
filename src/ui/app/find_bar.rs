@@ -10,6 +10,7 @@ use crate::ui::find::FindPlace;
 use crate::ui::find::FindReport;
 use crate::ui::find::SearchMatches;
 use crate::ui::text_view::painted_cells;
+use crate::ui::text_view::selection_query;
 use crate::ui::worker::Worker;
 
 #[derive(Default)]
@@ -200,7 +201,7 @@ impl DocumentFind {
             FindPlace::Single
         };
         code.preview = crate::ui::pulls::file_preview::Preview::default();
-        let selection = selection_query(center, mode, code);
+        let selection = selection_query(center, code.painted_mode(mode), code.selection);
         self.find.on_action(&FindAction::Open { place, selection });
         code.focused = false;
     }
@@ -340,26 +341,6 @@ impl DocumentFind {
     }
 }
 
-pub(in crate::ui) fn selection_query(
-    center: Option<&Center>,
-    mode: DiffMode,
-    code: &crate::ui::CodeState,
-) -> Option<String> {
-    let selection = code.selection?;
-    let (start, end) = crate::ui::text_view::ordered_locs(selection.anchor, selection.head);
-    let text = crate::ui::text_view::line_at(center?, mode, start.row, selection.side);
-    let line = crate::ui::text_view::slice_chars(
-        text,
-        start.col,
-        if start.row == end.row {
-            end.col
-        } else {
-            text.len()
-        },
-    );
-    (!line.is_empty()).then_some(line)
-}
-
 impl crate::ui::ReviewApp {
     pub(super) fn take_global_search_shortcut(&mut self, ctx: &egui::Context) {
         let shift_cmd = egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT);
@@ -387,7 +368,7 @@ impl crate::ui::ReviewApp {
             selection_query(
                 self.session.as_ref().map(|s| &s.center),
                 self.painted_diff_mode(),
-                &self.code,
+                self.code.selection,
             )
         } else {
             None
@@ -527,6 +508,39 @@ mod tests {
             .skip(start)
             .take(end.saturating_sub(start))
             .collect()
+    }
+
+    #[test]
+    fn local_find_and_project_search_share_the_seed_and_keep_it_without_selection() {
+        let dir = crate::test_support::TempDir::with_files("find-seed", &[("a.rs", "λ東é!")]);
+        let mut app = crate::ui::ReviewApp::new(None);
+        app.session = Some(crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            crate::symbols::SymbolIndex::default(),
+            "a.rs",
+            "λ東é!",
+        ));
+        app.diff_mode = DiffMode::Unified;
+        app.code.selection = Some(crate::ui::text_view::span_selection("λ東é!", 1, 3, 0, 0));
+        for _ in 0..2 {
+            app.open_find_here();
+            assert_eq!(app.search.find.query_on(FindPlace::Single), "東é");
+            app.open_project_search();
+            assert_eq!(app.global_search.query, "東é");
+            app.code.selection = None;
+        }
+    }
+
+    #[test]
+    fn menu_find_reads_the_painted_pane_while_split_closes() {
+        let mut code = crate::ui::CodeState::default();
+        code.split_reveal.advance(0.0, 1.0);
+        code.split_reveal.advance(0.1, 0.0);
+        code.selection = Some(crate::ui::text_view::span_selection("left", 0, 4, 0, 0));
+        let center = diff("@@ -1 +1 @@\n-left\n+right\n");
+        let mut search = super::DocumentFind::default();
+        search.open(DiffMode::Unified, Some(&center), &mut code);
+        assert_eq!(search.find.query_on(FindPlace::Single), "left");
     }
 
     #[test]

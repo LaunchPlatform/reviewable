@@ -677,7 +677,7 @@ impl PatchState {
     }
 
     pub(in crate::ui) fn menu_selection(&self, center: &Center) -> Option<String> {
-        crate::ui::app::find_bar::selection_query(Some(center), self.painted_mode(), &self.code)
+        super::selection_query(Some(center), self.painted_mode(), self.code.selection)
     }
 
     pub(in crate::ui) fn menu_document(
@@ -1249,6 +1249,23 @@ fn review_document(
         },
         reviewed,
     )
+}
+
+#[test]
+fn patch_find_and_project_search_read_the_still_visible_split_pane() {
+    let center = Center::diff(
+        "a.rs".into(),
+        crate::diff::parse_unified("@@ -1 +1 @@\n-λ東é!\n+left\n"),
+        crate::ui::DiffOrigin::GitHub,
+    );
+    let mut patch = PatchState::default();
+    patch.code.split_reveal.advance(0.0, 1.0);
+    patch.code.split_reveal.advance(0.1, 0.0);
+    patch.code.selection = Some(super::span_selection("λ東é!", 1, 3, 0, 0));
+    patch.open_find(&center);
+    let find = &patch.search.find;
+    assert_eq!(find.query_on(find.bar_place()), "東é");
+    assert_eq!(patch.menu_selection(&center).as_deref(), Some("東é"));
 }
 
 #[test]
