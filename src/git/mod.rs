@@ -291,6 +291,10 @@ pub(crate) fn branch_catalog(root: &Path) -> Result<BranchCatalog, GitError> {
     Ok(prefer_gix(|| oxide::catalog(root), || cli::catalog(root))?.value)
 }
 
+pub(crate) fn toplevel(start: &Path) -> Result<PathBuf, GitError> {
+    Ok(prefer_gix(|| oxide::toplevel(start), || cli::toplevel(start))?.value)
+}
+
 pub(crate) fn open_repo(path: &Path) -> Result<Repo, GitError> {
     let start = if path.is_file() {
         path.parent().unwrap_or(path)
@@ -303,7 +307,7 @@ pub(crate) fn open_repo(path: &Path) -> Result<Repo, GitError> {
             start.display()
         )));
     }
-    let root = prefer_gix(|| oxide::toplevel(start), || cli::toplevel(start))?.value;
+    let root = toplevel(start)?;
     let catalog = branch_catalog(&root)?;
     let branches = catalog.names;
     let remote_tips = catalog.remote_tips;
