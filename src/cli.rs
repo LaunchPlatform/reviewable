@@ -29,6 +29,7 @@ const CURRENT_LAUNCHER_SCHEMA: u32 = 2;
 
 /// Format for a local architecture comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ReportFormat {
     /// Self-contained interactive report.
     Html,
