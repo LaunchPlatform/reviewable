@@ -3007,6 +3007,18 @@ fn run(value: Result<App, Other>) { if let Ok(a) = value { a.apply(); } }",
 }
 
 #[test]
+fn receiver_sites_optional_self() {
+    assert_receiver_sites(
+        "struct App;
+impl App {
+    fn apply(&self) {}
+    fn run(value: Option<Self>) { if let Some(a) = value { a.apply(); } }
+}",
+        &[("apply", &[4])],
+    );
+}
+
+#[test]
 fn receiver_sites_variant_bindings() {
     assert_receiver_sites(
         "struct App; impl App { fn apply(&self) {} }
