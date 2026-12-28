@@ -697,7 +697,9 @@ impl DeletedRows<'_> {
         edits: Option<&crate::diff::Intraline>,
     ) {
         for geom in &self.visible {
-            let painter = super::row::code_painter(ui.painter(), geom.text_left);
+            let painter = ui
+                .painter()
+                .with_clip_rect(super::row::code_clip(geom.rect, geom.text_left));
             if let (Some(edits), Some(no)) = (edits, geom.line_no) {
                 super::row::paint_edits(
                     &painter,

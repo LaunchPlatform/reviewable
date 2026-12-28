@@ -292,10 +292,9 @@ impl<'a> PaintEnv<'a> {
     }
 }
 
-pub(super) fn code_painter(painter: &egui::Painter, text_left: f32) -> egui::Painter {
-    let mut clip = painter.clip_rect();
-    clip.set_left(text_left);
-    painter.with_clip_rect(clip)
+pub(super) fn code_clip(mut rect: egui::Rect, text_left: f32) -> egui::Rect {
+    rect.min.x = rect.left().max(text_left);
+    rect
 }
 
 fn paint_span_visuals(
@@ -312,7 +311,7 @@ fn paint_span_visuals(
     if bg != egui::Color32::TRANSPARENT {
         painter.rect_filled(ctx.span_rect, 0.0, bg);
     }
-    let code = code_painter(painter, ctx.text_left);
+    let code = painter.with_clip_rect(code_clip(ctx.span_rect, ctx.text_left));
     if let (Some(edits), Some(kind), Some(no)) = (env.edits, span.kind, span.no) {
         paint_edits(&code, galley, ctx.text_pos, edits, kind, no, shade);
     }
@@ -600,7 +599,8 @@ fn inspect_span_ident(
     let token = token_fragments(ctx.galley, ctx.text_pos, start, end)
         .into_iter()
         .find(|rect| rect.contains(pos))
-        .unwrap_or_else(|| token_rect(ctx.galley, ctx.text_pos, start, end));
+        .unwrap_or_else(|| token_rect(ctx.galley, ctx.text_pos, start, end))
+        .intersect(code_clip(ctx.span_rect, ctx.text_left).intersect(ui.clip_rect()));
     let byte = column_byte(span.text, start);
     let role = span.nav_line.map_or(NameRole::Value, |line_no| {
         index.map_or(NameRole::Value, |index| index.role_at(file, line_no, byte))
@@ -851,7 +851,7 @@ pub(super) fn allocate_code_row(
     size: egui::Vec2,
 ) -> (egui::Rect, egui::Response, f32) {
     let (id, mut rect) = ui.allocate_space(size);
-    let offset = (ui.clip_rect().left() - rect.left()).max(0.);
+    let offset = ui.clip_rect().left() - rect.left();
     rect = rect.translate(egui::vec2(offset, 0.));
     let response = ui.interact(rect, id, egui::Sense::click_and_drag());
     (rect, response, offset)
@@ -1465,7 +1465,9 @@ fn collect_marks(
 }
 
 fn paint_underline(ui: &egui::Ui, ctx: &SpanContext<'_>, start: usize, end: usize) {
-    let painter = code_painter(ui.painter(), ctx.text_left).with_clip_rect(ctx.span_rect);
+    let painter = ui
+        .painter()
+        .with_clip_rect(code_clip(ctx.span_rect, ctx.text_left));
     let galley = ctx.galley;
     let origin = ctx.text_pos;
     let color = ui.visuals().hyperlink_color;

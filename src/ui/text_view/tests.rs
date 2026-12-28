@@ -1060,6 +1060,10 @@ fn open_file_app() -> crate::ui::ReviewApp {
 }
 
 fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
+    paint_file_hit(app, ui);
+}
+
+fn paint_file_hit(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) -> Option<super::IdentHit> {
     let mut mode = app.diff_mode;
     let mut cmds = Vec::new();
 
@@ -1072,7 +1076,7 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
     let hunk_at = app.hunk_at;
     let hunk_index = app.hunk_index;
     let ratio = app.split_ratio;
-    super::paint_center(
+    let hit = super::paint_center(
         ui,
         &mut crate::ui::tab_bar::HistoryControls::default(),
         super::CenterPaint {
@@ -1116,6 +1120,7 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
         },
     );
     app.diff_mode = mode;
+    hit
 }
 
 /// One real frame: the same begin, paint, and finish the window uses.
@@ -4891,4 +4896,59 @@ fn horizontal_scroll_keeps_line_numbers_and_gutter_hits_in_place() {
         );
         assert!(super::selection::loc_at(&app.code.geoms, gutter_pos).is_none());
     }
+}
+
+#[test]
+fn horizontal_scroll_keeps_file_hover_and_trackpad_bounce_out_of_the_gutter() {
+    let mut app = open_file_app();
+    app.line_wrap = super::LineWrap::Scroll;
+    app.session.as_mut().expect("session").center = crate::ui::Center::file(
+        "lib.rs".to_owned(),
+        vec!["long_identifier".repeat(30)],
+        crate::ui::FileExtent::Full,
+    );
+    let ctx = egui::Context::default();
+    let frame = |app: &mut crate::ui::ReviewApp, events| {
+        let mut hit = None;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800., 400.),
+            )),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            app.begin_frame_selection(ui.ctx());
+            hit = paint_file_hit(app, ui);
+            app.finish_frame_selection(ui.ctx());
+        })
+        .drop_without_applying_deltas();
+        hit
+    };
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![]);
+    let row = &app.code.geoms[0];
+    let left = row.text_left;
+    let pos = egui::pos2(left + 15., row.rect.center().y);
+    let pan = |delta| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(delta, 0.),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Trackpad,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    frame(&mut app, pan(-80.));
+    let hit = frame(&mut app, vec![]).expect("visible part of identifier");
+    assert!(app.code.geoms[0].origin.x < left);
+    assert_eq!(hit.token.left(), left, "underline must stop at the gutter");
+    frame(&mut app, pan(240.));
+    frame(&mut app, vec![]);
+    assert!(app.code.geoms[0].origin.x > left, "exercise rubber banding");
+    assert_eq!(app.code.geoms[0].text_left, left);
 }

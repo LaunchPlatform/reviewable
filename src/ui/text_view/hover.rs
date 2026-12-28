@@ -202,8 +202,7 @@ pub(in crate::ui) fn relocated_token(
     let geom = geoms
         .iter()
         .find(|geom| geom.line_no == Some(anchor.line) && geom.side == anchor.side)?;
-    let mut visible = viewport.intersect(geom.rect);
-    visible.min.x = visible.left().max(geom.text_left);
+    let visible = super::row::code_clip(geom.rect, geom.text_left).intersect(viewport);
     token_fragments(&geom.galley, geom.origin, anchor.start, anchor.end)
         .into_iter()
         .map(|token| token.intersect(visible))
