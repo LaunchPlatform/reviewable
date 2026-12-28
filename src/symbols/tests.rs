@@ -2754,6 +2754,22 @@ fn run() {
 }
 
 #[test]
+fn receiver_sites_associated_return() {
+    assert_receiver_sites(
+        "struct App; impl App { fn apply(&self) {} }
+struct Builder; impl Builder { fn finish() -> App { App } }
+impl Default for App { fn default() -> Self { App } }
+struct Other; impl Other { fn default() -> u8 { 0 } }
+fn run() {
+    let a = Builder::finish(); a.apply();
+    let b = App::default(); b.apply();
+    Other::default().apply();
+}",
+        &[("apply", &[6, 7])],
+    );
+}
+
+#[test]
 fn rust_self_factory_excludes_external_namesakes_and_async_results() {
     let root = TempDir::with_files(
         "external-factory",
