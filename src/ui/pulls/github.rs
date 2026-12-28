@@ -433,8 +433,20 @@ fn avatar_url(author: &Value) -> Option<String> {
     crate::github::avatar::thumbnail(author["avatarUrl"].as_str()?)
 }
 
+fn stack_entry(entry: &Value) -> Option<super::StackEntry> {
+    let number = entry["stack"]["number"].as_u64()?;
+    let position = entry["position"].as_u64()?;
+    let size = entry["stack"]["size"].as_u64()?;
+    (number > 0 && (1..=size).contains(&position)).then_some(super::StackEntry {
+        number,
+        position,
+        size,
+    })
+}
+
 fn pull(p: &Value) -> Option<Pull> {
     Some(Pull {
+        stack: stack_entry(&p["stackEntry"]),
         pending_count: super::reviews::pending_count(p),
         number: p["number"].as_u64()?,
         title: string(&p["title"]),
@@ -497,7 +509,8 @@ const MERGE_CHECK: &str = concat!(
 const LIST: &str = "query($owner:String!,$name:String!){
   repository(owner:$owner,name:$name){
     pullRequests(first:100,states:[OPEN],orderBy:{field:CREATED_AT,direction:DESC}){
-      nodes{pending:reviews(first:1,states:[PENDING]){nodes{viewerDidAuthor comments(first:1){totalCount}}}
+      nodes{stackEntry{position stack{number size}}
+        pending:reviews(first:1,states:[PENDING]){nodes{viewerDidAuthor comments(first:1){totalCount}}}
         number title author{login avatarUrl ... on User{id}} repository{id nameWithOwner} isDraft baseRefName baseRefOid headRefName headRefOid
         commits(first:100){totalCount nodes{commit{oid messageHeadline}}}}
     }
@@ -635,6 +648,7 @@ fn execute_request(
         Request::Lookup(repo, n) => {
             let query = "query($owner:String!,$name:String!,$number:Int!){
                 repository(owner:$owner,name:$name){pullRequest(number:$number){
+                    stackEntry{position stack{number size}}
                     pending:reviews(first:1,states:[PENDING]){nodes{viewerDidAuthor comments(first:1){totalCount}}}
                     state number title author{login avatarUrl ... on User{id}} repository{id nameWithOwner}
                     isDraft baseRefName baseRefOid headRefName headRefOid
@@ -1144,6 +1158,7 @@ const DETAILS: &str = concat!("query($owner:String!,$name:String!,$number:Int!){
       viewer{login avatarUrl}
       repository(owner:$owner,name:$name){pullRequest(number:$number){
         ", merge_fields!(), "
+        stackEntry{position stack{number size}}
         id viewerDidAuthor viewerCanClose viewerCanReopen body createdAt url mergeable number title author{login avatarUrl ... on User{id}}
         isCrossRepository repository{id nameWithOwner viewerPermission defaultBranchRef{name}
             mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}
@@ -1520,6 +1535,44 @@ fn details(
 #[cfg(test)]
 mod tests {
     use super::{coordinates, list};
+
+    #[test]
+    fn open_list_groups_interleaved_stacks_without_renumbering_filtered_members() {
+        use crate::ui::pulls::State;
+        use serde_json::json;
+
+        let entry =
+            |number, position| json!({"position":position, "stack":{"number":number,"size":3}});
+        let row = |number, stack| json!({"number":number, "headRefOid":"abc", "stackEntry":stack});
+        let rows = list(&json!([
+            row(10, entry(1, 3)),
+            row(9, json!(null)),
+            row(8, entry(2, 2)),
+            row(7, entry(1, 1)),
+            row(6, entry(3, 0)),
+            row(5, entry(2, 1)),
+            row(4, entry(1, 2)),
+        ]))
+        .unwrap();
+        let mut state = State::default();
+        state.apply_response(
+            &egui::Context::default(),
+            &[],
+            Ok(super::Response::List("a/b".into(), rows)),
+        );
+        assert_eq!(
+            state
+                .open_pulls()
+                .map(|(_, p)| p.number)
+                .collect::<Vec<_>>(),
+            [7, 4, 10, 9, 5, 8, 6]
+        );
+        state.set_filter("#8".into());
+        let rows = state.zen_rows();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].label.contains("Stack #2 · 2/3"));
+        assert_eq!(state.zen_open(8), Some(crate::ui::pulls::Event::Open(5)));
+    }
 
     fn revision() -> super::Revision {
         super::Revision {

@@ -65,8 +65,22 @@ impl PullStatus {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct StackEntry {
+    number: u64,
+    position: u64,
+    size: u64,
+}
+
+impl StackEntry {
+    fn label(self) -> String {
+        format!("Stack #{} · {}/{}", self.number, self.position, self.size)
+    }
+}
+
 #[derive(Clone, Default)]
 struct Pull {
+    stack: Option<StackEntry>,
     pending_count: usize,
     number: u64,
     title: String,
@@ -413,6 +427,30 @@ impl State {
     pub(super) fn visible(&self) -> bool {
         self.selected.is_some()
     }
+
+    // Keep each stack at its first (newest) listing. Reorder the underlying
+    // rows once so the sidebar, keyboard navigation and Zen agree.
+    fn group_stacks(&mut self) {
+        if !self.list.iter().any(|p| p.stack.is_some()) {
+            return;
+        }
+        let selected = self.number();
+        let mut first = HashMap::new();
+        let order: HashMap<_, _> = self
+            .list
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let key = p.stack.map_or((i, 0), |entry| {
+                    (*first.entry(entry.number).or_insert(i), entry.position)
+                });
+                (p.number, key)
+            })
+            .collect();
+        self.list.sort_by_key(|p| order[&p.number]);
+        self.selected = selected.and_then(|n| self.list.iter().position(|p| p.number == n));
+    }
+
     // Keep stable indices for the active page, even after its row disappears.
     fn open_pulls(&self) -> impl DoubleEndedIterator<Item = (usize, &Pull)> {
         self.list
@@ -852,6 +890,7 @@ impl State {
                 }
                 self.repo = repo;
                 self.list = list;
+                self.group_stacks();
                 self.list_revision = self.list_revision.wrapping_add(1);
                 let authors = self
                     .open_pulls()
@@ -870,6 +909,7 @@ impl State {
             }
             Ok(Response::Found(pull)) => {
                 self.list.push(*pull);
+                self.group_stacks();
                 self.list_revision = self.list_revision.wrapping_add(1);
                 self.sync_trust(grants);
             }
@@ -965,7 +1005,9 @@ impl State {
             return;
         }
         self.choices.entry(pull.number).or_default().merge_wait = None;
-        if prior.status != pull.status
+        let stack_changed = prior.stack != pull.stack;
+        if stack_changed
+            || prior.status != pull.status
             || prior.title != pull.title
             || prior.author != pull.author
             || prior.branch != pull.branch
@@ -1027,6 +1069,9 @@ impl State {
         self.pictures.start(ctx, &pull.author, &details.avatars);
         pull.trusted = self.list[index].trusted;
         self.list[index] = pull;
+        if stack_changed {
+            self.group_stacks();
+        }
         self.details = Some(details);
         self.start_ranges(ctx);
         self.install_threads();
@@ -1863,6 +1908,24 @@ impl State {
         state.apply_cleanup(Some(github::CleanupReport::CheckedOut(
             "Remote branch removed. Local branch diff-shortcuts is checked out here.".into(),
         )));
+        state
+    }
+
+    pub(super) fn stacked_list_sample() -> Self {
+        let mut state = Self::list_sample();
+        for (index, position) in [(0, 3), (1, 2), (3, 1)] {
+            state.list[index].stack = Some(StackEntry {
+                number: 12,
+                position,
+                size: 3,
+            });
+        }
+        state.list[7].stack = Some(StackEntry {
+            number: 8,
+            position: 2,
+            size: 2,
+        });
+        state.group_stacks();
         state
     }
 
