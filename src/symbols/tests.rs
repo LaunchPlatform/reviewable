@@ -2973,6 +2973,24 @@ fn run(items: &[App], others: &[u8]) {
 }
 
 #[test]
+fn receiver_sites_variant_bindings() {
+    assert_receiver_sites(
+        "struct App; impl App { fn apply(&self) {} }
+struct Fault; impl Fault { fn log(&self) {} }
+fn run(value: Result<App, Fault>, maybe: Option<App>) {
+    if let Ok(a) = &value { a.apply(); }
+    match value {
+        Ok(a) => a.apply(),
+        Err(e) => e.log(),
+    }
+    match maybe { Some(a) => a.apply(), None => () }
+    if let Err(a) = value { a.apply(); }
+}",
+        &[("apply", &[4, 6, 9]), ("log", &[7])],
+    );
+}
+
+#[test]
 fn rust_self_factory_excludes_external_namesakes_and_async_results() {
     let root = TempDir::with_files(
         "external-factory",
