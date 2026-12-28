@@ -60,6 +60,13 @@ impl SymbolIndex {
         self.resolve_at_column(name, from_file, line, None, role)
     }
 
+    /// Whether the parser found a navigable name at this position.
+    pub(crate) fn identifier_at(&self, path: &str, line: u32, column: u32) -> bool {
+        self.packed(path).is_some_and(|file| {
+            super::packed::identifier_at(file, byte_on_line(file, line, column))
+        })
+    }
+
     /// Grammar role of the name that starts at `byte_col` on `line`.
     pub(crate) fn role_at(&self, path: &str, line: u32, byte_col: u32) -> NameRole {
         let Some(file) = self.packed(path) else {
@@ -186,11 +193,10 @@ impl SymbolIndex {
         if highlight_only(from_file) {
             return None;
         }
-        if let (Some(line), Some(column)) = (line, column) {
-            let file = self.packed(from_file)?;
-            if !super::packed::identifier_at(file, byte_on_line(file, line, column)) {
-                return None;
-            }
+        if let (Some(line), Some(column)) = (line, column)
+            && !self.identifier_at(from_file, line, column)
+        {
+            return None;
         }
         if let Some(best) = self.linked_symbol(from_file, line, column) {
             // A typed receiver determines the jump. Keep other fields with

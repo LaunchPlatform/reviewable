@@ -84,7 +84,6 @@ struct Ctx<'a> {
     strings: Vec<String>,
     symbols: Vec<PackedSym>,
     sites: Vec<PackedSite>,
-    identifier_spans: Vec<(u32, u32)>,
     function_docs: Vec<(u32, u32, u32)>,
     field_spans: Vec<(u32, u32)>,
     method_spans: Vec<(u32, u32)>,
@@ -123,7 +122,6 @@ pub fn extract_tree(tree: &tree_sitter::Tree, lang: &dyn Language, src: &str) ->
         strings: Vec::new(),
         symbols: Vec::new(),
         sites: Vec::new(),
-        identifier_spans: Vec::new(),
         function_docs: Vec::new(),
         field_spans: Vec::new(),
         method_spans: Vec::new(),
@@ -156,8 +154,7 @@ pub fn extract_tree(tree: &tree_sitter::Tree, lang: &dyn Language, src: &str) ->
         ..
     } = ctx;
     let mut file = finish(strings, symbols, sites, src, field_spans, method_spans);
-    ctx.identifier_spans.sort_unstable();
-    file.identifier_spans = ctx.identifier_spans;
+    file.identifier_spans = identifier_spans(tree.root_node(), lang);
     ctx.function_docs.sort_unstable();
     file.function_docs = ctx.function_docs;
     file.excluded_scopes = ctx.excluded_scopes;
@@ -166,6 +163,30 @@ pub fn extract_tree(tree: &tree_sitter::Tree, lang: &dyn Language, src: &str) ->
         file,
         unhandled,
         truncated,
+    }
+}
+
+/// The symbol walk skips some syntax, such as a type annotation beside an
+/// arrow function. Visit the original tree in source order so navigation
+/// includes those names and never depends on a synthetic macro expansion.
+fn identifier_spans(root: Node<'_>, lang: &dyn Language) -> Vec<(u32, u32)> {
+    let mut spans = Vec::new();
+    let mut cursor = root.walk();
+    loop {
+        let node = cursor.node();
+        let kind = node.kind();
+        if lang.is_ident(kind) || matches!(kind, "crate" | "super" | "self") {
+            if !node.is_missing() {
+                spans.push((start_byte(node), end_byte(node)));
+            }
+        } else if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return spans;
+            }
+        }
     }
 }
 
@@ -260,11 +281,6 @@ fn walk(node: Node<'_>, ctx: &mut Ctx<'_>) {
     }
     let kind = node.kind();
     let lang = ctx.lang;
-    let identifier = lang.is_ident(kind);
-    if identifier || matches!(kind, "crate" | "super" | "self") {
-        ctx.identifier_spans
-            .push((start_byte(node), end_byte(node)));
-    }
     // Bound repeated parsing of deeply nested macro arguments.
     if kind == "token_tree"
         && ctx.macro_depth < 16
@@ -319,7 +335,7 @@ fn walk(node: Node<'_>, ctx: &mut Ctx<'_>) {
             return;
         }
     }
-    if identifier {
+    if lang.is_ident(kind) {
         record_occurrence(node, ctx);
         maybe_ref(node, ctx);
         return;
@@ -625,8 +641,6 @@ fn emit_function_value(ctx: &mut Ctx<'_>, leaf: Node<'_>, value: Node<'_>) -> bo
         end_byte(value),
         start_byte(value),
     );
-    ctx.identifier_spans
-        .push((start_byte(leaf), end_byte(leaf)));
     ctx.def_bytes.insert(start_byte(leaf));
     let saved_container = ctx.container;
     let saved_end = ctx.scope_end;
@@ -697,8 +711,6 @@ fn walk_children_except(node: Node<'_>, ctx: &mut Ctx<'_>, skip_start: u32) {
                 && end_byte(child) <= skip_start.saturating_add(512)
                 && ctx.lang.is_ident(child.kind())
             {
-                ctx.identifier_spans
-                    .push((start_byte(child), end_byte(child)));
                 continue;
             }
             walk(child, ctx);

@@ -5195,7 +5195,7 @@ fn run() { later(); }";
             (false, false, false),
             "line {line}"
         );
-        assert!(index.occurrence_marks(path, line, col, "later").is_empty());
+        assert_eq!(index.occurrence_marks(path, line, col, "later"), Vec::new());
     }
     assert!(index.shows_toolbar(
         "later",
@@ -5248,4 +5248,16 @@ fn navigation_ignores_every_byte_inside_a_multibyte_character_literal() {
     }
     let call = u32::try_from(line.find("later").unwrap()).unwrap();
     assert!(index.resolve_at_byte("later", "lib.rs", 2, call).is_some());
+}
+
+#[test]
+fn typed_function_value_keeps_navigation_on_its_annotation() {
+    let path = "example.ts";
+    let source = "type Handler = () => void;\nconst run: Handler = () => {};";
+    let dir = TempDir::with_files("annotation", &[(path, source)]);
+    let index = index_repo_cached(&dir, None);
+    let hit = index.resolve_at_byte("Handler", path, 2, 11).unwrap();
+    assert!(hit.unique);
+    assert_eq!(hit.best.start_line, 1);
+    assert!(index.offers_references("Handler", path, Some(2), Some(11), NameRole::Value));
 }

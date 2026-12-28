@@ -601,9 +601,11 @@ fn inspect_span_ident(
     let role = span.nav_line.map_or(NameRole::Value, |line_no| {
         index.map_or(NameRole::Value, |index| index.role_at(file, line_no, byte))
     });
-    let code_line = span
-        .nav_line
-        .filter(|_| !in_string_or_comment(span.text, span.tokens, start, end));
+    // Highlight queries may color an entire template, including its expressions.
+    let code_line = span.nav_line.filter(|&line| match index {
+        Some(index) => index.identifier_at(file, line, byte),
+        None => !in_string_or_comment(span.text, span.tokens, start, end),
+    });
     let (definition, explain) = hover_target(index, file, &name, code_line, byte, role);
     let activation = span_activation(env.pointer, definition);
     let column = span.nav_line.map(|_| byte);
@@ -1513,12 +1515,12 @@ pub(super) fn hovered_underline_names(
         return Vec::new();
     };
     if let Some(byte) = at_byte {
-        let Some((name, start, end)) =
+        let Some((name, _, _)) =
             ident_at_byte(text, byte).or_else(|| path_keyword_at_byte(text, byte))
         else {
             return Vec::new();
         };
-        if name != hovered || in_string_or_comment(text, tokens, start, end) {
+        if name != hovered {
             return Vec::new();
         }
         if index
