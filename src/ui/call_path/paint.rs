@@ -750,7 +750,7 @@ fn avoid(path: Vec<Pos2>, rects: &[Rect], out: f32, into: f32) -> Vec<Pos2> {
                 }
                 result.push(start);
                 result.reverse();
-                return result;
+                return round_detour(&result, &obstacles, gap);
             }
             visited[i] = true;
             for (j, &point) in points.iter().enumerate() {
@@ -765,6 +765,47 @@ fn avoid(path: Vec<Pos2>, rects: &[Rect], out: f32, into: f32) -> Vec<Pos2> {
     // During transitions the port itself can be inside another panel.
     path
 }
+
+// Round each turn independently. Limiting the cut to half of each leg
+// keeps adjacent turns in order and leaves the port tangents horizontal.
+fn round_detour(path: &[Pos2], obstacles: &[Rect], gap: f32) -> Vec<Pos2> {
+    let clearance = (gap - 0.5).min(3.);
+    let mut result = vec![path[0]];
+    for &[prev, corner, next] in path.array_windows() {
+        let before = prev - corner;
+        let after = next - corner;
+        let mut cut = (before.length().min(after.length()) * 0.5).min(72.);
+        loop {
+            if cut < 0.5 {
+                result.push(corner);
+                break;
+            }
+            let a = corner + before.normalized() * cut;
+            let b = corner + after.normalized() * cut;
+            let arc = egui::epaint::QuadraticBezierShape::from_points_stroke(
+                [a, corner, b],
+                false,
+                Color32::TRANSPARENT,
+                Stroke::NONE,
+            )
+            .flatten(Some(0.05));
+            if arc.windows(2).all(|pair| {
+                obstacles
+                    .iter()
+                    .all(|r| !blocked(pair[0], pair[1], r.expand(clearance)))
+            }) {
+                result.extend(arc);
+                break;
+            }
+            // A wide arc can cut through a file or badge. Tighten just this turn.
+            cut *= 0.5;
+        }
+    }
+    result.push(path[path.len() - 1]);
+    result.dedup();
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -863,6 +904,33 @@ mod tests {
                 .iter()
                 .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == "helper"))
         );
+    }
+
+    #[test]
+    fn detours_turn_gradually_and_keep_horizontal_ports() {
+        let file = Rect::from_min_max(pos2(240., 70.), pos2(480., 240.));
+        // Take the upper route going right and the lower route going left.
+        for (start, end, side) in [
+            (pos2(160., 130.), pos2(600., 130.), 1.),
+            (pos2(600., 180.), pos2(160., 180.), -1.),
+        ] {
+            let path = avoid(vec![start, end], &[file], side, -side);
+            assert_eq!(path[0], start);
+            assert_eq!(path.last(), Some(&end));
+            let directions: Vec<_> = path
+                .windows(2)
+                .map(|pair| {
+                    assert!(!blocked(pair[0], pair[1], file.expand(3.)));
+                    assert!(!blocked(pair[0], pair[1], badge_band(file).expand(3.)));
+                    (pair[1] - pair[0]).normalized()
+                })
+                .collect();
+            assert_eq!(directions[0], vec2(side, 0.));
+            assert_eq!(directions.last(), Some(&vec2(side, 0.)));
+            for turn in directions.windows(2) {
+                assert!(turn[0].dot(turn[1]) > 0.94, "abrupt turn {turn:?}");
+            }
+        }
     }
 
     #[test]

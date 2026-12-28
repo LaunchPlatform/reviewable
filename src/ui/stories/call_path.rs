@@ -208,6 +208,10 @@ pub fn lookup(
     let key = crate::keys::normalize(query);
     records.get(&key).copied()
 }
+
+pub fn first_key(input: &str) -> Option<String> {
+    crate::import::load(input).into_iter().next()
+}
 ",
         ),
         (
@@ -294,7 +298,7 @@ impl StoryState for FileMap {
 
     fn ui(&mut self, ui: &mut egui::Ui) {
         let hint = if !self.sequence_only && self.last.is_empty() {
-            "Hover run to follow the highlighted caller. Click to pin the route and zoom in to see its scope."
+            "Choose Radial to see first_key call load around keys.rs. Click the curve to pin the route."
         } else {
             &self.last
         };
