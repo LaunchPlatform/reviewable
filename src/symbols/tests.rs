@@ -3061,6 +3061,87 @@ fn run(item: Option<App>) { match item { Some(value) => value.apply(), _ => () }
 }
 
 #[test]
+fn receiver_sites_chained_expressions() {
+    assert_receiver_sites(
+        "struct App; impl App { fn apply(&self) {} }
+struct Session; impl Session { fn active(&self) -> App { App } }
+fn run(items: &[App], maybe: Option<App>, session: Session) -> Option<()> {
+    items[0].apply();
+    (maybe?).apply();
+    session.active().apply();
+    maybe.apply();
+    Some(())
+}",
+        &[("apply", &[4, 5, 6])],
+    );
+}
+
+#[test]
+fn receiver_sites_try_index_and_unknown_transformations() {
+    assert_receiver_sites(
+        "struct App; impl App { fn apply(&self) {} }
+struct Other;
+struct Factory; impl Factory {
+    fn app(&self) -> App { App }
+    async fn later(&self) -> App { App }
+}
+fn run(result: Result<App, Other>, items: &[App], f: Factory) -> Result<(), Other> {
+    result?.apply();
+    (f.app()).apply();
+    items[0..1].apply();
+    f.later().apply();
+    Ok(())
+}",
+        &[("apply", &[8, 9])],
+    );
+}
+
+#[test]
+fn receiver_sites_verified_method_inputs_and_indices() {
+    assert_receiver_sites(
+        "struct App; impl App { fn apply(&self) {} }
+struct Session; impl Session { fn active(&self) -> App { App } }
+fn make() -> Session { Session }
+fn run(items: &[App], i: usize, session: &Session) {
+    items[i].apply();
+    let j: usize = 0; items[j].apply();
+    session.active().apply();
+    make().active().apply();
+}",
+        &[("apply", &[5, 6, 7, 8])],
+    );
+}
+
+#[test]
+fn receiver_sites_static_function_is_not_a_method() {
+    let src = "struct App; impl App { fn apply(&self) {} }
+struct Session; impl Session { fn active() -> App { App } }
+trait Active { fn active(&self) -> u8; }
+impl Active for Session { fn active(&self) -> u8 { 0 } }
+fn run(session: Session) { session.active().apply(); }";
+    let root = TempDir::with_files("static-method", &[("src/lib.rs", src)]);
+    let index = index_repo(&root);
+    let run = symbol(&index, "run", "src/lib.rs");
+    for (name, line) in [("apply", 1), ("active", 2)] {
+        let target = index
+            .symbols
+            .iter()
+            .find(|s| s.name == name && s.start_line == line)
+            .unwrap();
+        assert_eq!(
+            super::sites_for_edge(&index, &run.address, &target.address),
+            []
+        );
+        assert!(
+            index
+                .semantic_queries()
+                .iter()
+                .any(|q| q.name == name && crate::idx(q.start) == src.rfind(name).unwrap())
+        );
+    }
+}
+
+#[test]
 fn rust_self_factory_excludes_external_namesakes_and_async_results() {
     let root = TempDir::with_files(
         "external-factory",
