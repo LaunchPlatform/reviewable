@@ -1,5 +1,8 @@
 { pkgs, lib, ... }:
 let
+  host = pkgs.stdenv.hostPlatform;
+  target = lib.toUpper (builtins.replaceStrings [ "-" ] [ "_" ] host.rust.rustcTarget);
+  runnerVar = "CARGO_TARGET_${target}_RUNNER";
   linuxGuiLibs = lib.makeLibraryPath (
     with pkgs;
     [
@@ -15,8 +18,29 @@ let
       wayland
     ]
   );
+  guiSetup = lib.optionalString host.isLinux ''
+    # winit loads the display backend at runtime, including under cargo run.
+    gui_libs="${linuxGuiLibs}"
+    if [ -d /run/opengl-driver/lib ]; then
+      gui_libs="$gui_libs:/run/opengl-driver/lib"
+    fi
+    case "''${LD_LIBRARY_PATH-}:" in
+      "$gui_libs:"*) ;;
+      *) export LD_LIBRARY_PATH="$gui_libs''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+    esac
+    unset gui_libs
+  '';
 in
 {
+  # Cargo constructs its own loader path. Apply the GUI paths at exec time
+  # even if a shell reload or a parent process dropped LD_LIBRARY_PATH.
+  env = lib.optionalAttrs host.isLinux {
+    ${runnerVar} = toString (pkgs.writeShellScript "reviewable-gui-runner" ''
+      ${guiSetup}
+      exec "$@"
+    '');
+  };
+
   packages = [
     pkgs.gh
     pkgs.git
@@ -56,30 +80,19 @@ in
     '';
   };
 
-  enterTest = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-    python3 - <<'PYTHON'
+  enterTest = lib.optionalString host.isLinux ''
+    env -u LD_LIBRARY_PATH "$(printenv ${runnerVar})" python3 - <<'PYTHON'
     import ctypes
     import os
     if "${lib.getLib pkgs.wayland}/lib" not in os.environ.get("LD_LIBRARY_PATH", "").split(":"):
-        raise SystemExit("The shell did not export the Wayland library path")
+        raise SystemExit("The Cargo runner did not export the Wayland library path")
     for library in ("libwayland-client.so.0", "libxkbcommon.so.0", "libX11.so.6"):
         ctypes.CDLL(library)
     PYTHON
   '';
 
   enterShell = ''
-    ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-      # winit loads the display backend at runtime, including under cargo run.
-      gui_libs="${linuxGuiLibs}"
-      if [ -d /run/opengl-driver/lib ]; then
-        gui_libs="$gui_libs:/run/opengl-driver/lib"
-      fi
-      case "''${LD_LIBRARY_PATH-}:" in
-        "$gui_libs:"*) ;;
-        *) export LD_LIBRARY_PATH="$gui_libs''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
-      esac
-      unset gui_libs
-    ''}
+    ${guiSetup}
 
     # devenv evaluates stdout as shell code during zsh reloads.
     {

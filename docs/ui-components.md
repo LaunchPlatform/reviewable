@@ -2,7 +2,7 @@
 
 A component is a widget that paints from borrowed props and reports what the user did. It does not read `ReviewApp`, `Session`, or `Cmd`. The review window and the storybook host the same code. This page lists the components, describes the pattern, and explains how to add a story.
 
-In a devenv shell, `storybook` is shorthand for `cargo run --features storybook --bin storybook --`. Both forms inherit the Linux GUI libraries from the shell.
+In a devenv shell, `storybook` is shorthand for `cargo run --features storybook --bin storybook --`. On Linux both forms use the shell’s Cargo runner to load the GUI libraries.
 
 ```sh
 devenv shell -- storybook --review --component "Context" --story "Thinking" --component "Context" --story "Linked chat"
