@@ -336,21 +336,35 @@ impl Canvas<'_> {
                     accent,
                 );
             }
-            let links = self
-                .scene
-                .links
-                .iter()
-                .filter(|l| l.from.panel == slot || l.to.panel == slot)
-                .count();
             if rect.height() > 39. {
+                // A pinned route can outlive the space for its caller's label.
+                let hidden =
+                    caller.filter(|c| summary_row(rect, c.port.node) > rect.bottom() - 19.);
+                let at = rect.left_bottom() + vec2(5., -8.);
+                let links = self
+                    .scene
+                    .links
+                    .iter()
+                    .filter(|l| l.from.panel == slot || l.to.panel == slot)
+                    .count();
                 let word = if links == 1 { "link" } else { "links" };
                 p.text(
-                    rect.left_bottom() + vec2(5., -8.),
+                    at,
                     Align2::LEFT_CENTER,
                     format!("{links} {word}"),
                     FontId::proportional(10.),
-                    v.weak_text_color(),
+                    v.weak_text_color()
+                        .gamma_multiply(1. - hidden.map_or(0., |c| c.strength)),
                 );
+                if let Some(caller) = hidden {
+                    p.text(
+                        at,
+                        Align2::LEFT_CENTER,
+                        short_name(&self.scene.node(caller.port).name, rect.width() - 9.),
+                        FontId::monospace(10.),
+                        through_color(self.ui).gamma_multiply(caller.strength),
+                    );
+                }
             }
         } else {
             self.rows(slot, &p, caller);
@@ -375,11 +389,25 @@ impl Canvas<'_> {
         let detail = ((scale - 0.53) / 0.19).clamp(0., 1.);
         let pitch = screen_y(rect, panel, 1.) - screen_y(rect, panel, 0.);
         let target = panel.nodes.iter().find(|n| n.target);
+        let row_band = |i| {
+            Rect::from_center_size(
+                pos2(rect.center().x, screen_y(rect, panel, row_y(i))),
+                vec2(rect.width(), LINE * pitch),
+            )
+        };
+        // Mini labels can extend across several rows. Paint the entire scope
+        // first so no later row tints the preceding function's label.
+        if let Some(caller) = caller {
+            for (i, row) in panel.rows.iter().enumerate() {
+                if caller.scope.contains(&row.number) {
+                    caller.highlight(self.ui, p, row_band(i));
+                }
+            }
+        }
         let mut last_label = body(rect).top() - 7.;
         for (i, row) in panel.rows.iter().enumerate() {
-            let y = screen_y(rect, panel, row_y(i));
-            let band =
-                Rect::from_center_size(pos2(rect.center().x, y), vec2(rect.width(), LINE * pitch));
+            let band = row_band(i);
+            let y = band.center().y;
             let node = panel.nodes.iter().find(|node| node.line == row.number);
             let label_visible = detail < 1.
                 && node.is_some()
@@ -421,9 +449,6 @@ impl Canvas<'_> {
                     }),
                 );
                 p.line_segment([band.left_top(), band.left_bottom()], (6., ink));
-            }
-            if let Some(caller) = caller.filter(|c| c.scope.contains(&row.number)) {
-                caller.highlight(self.ui, p, band);
             }
             if detail < 1. {
                 let mut mini = p.clone();
@@ -770,6 +795,74 @@ mod tests {
         assert_eq!(second.scope, 10..=10);
         assert!(second.strength > fading.strength);
         assert!(frame(1.9).is_none());
+    }
+
+    fn crowded_panel(size: egui::Vec2) -> egui::FullOutput {
+        let view = crate::ui::fixtures::shared_edge_view();
+        let (mut scene, _) = view
+            .production_maps
+            .visible(2, &std::collections::BTreeSet::new());
+        let slot = scene
+            .links
+            .iter()
+            .position(|link| scene.node(link.from).name == "helper")
+            .unwrap();
+        let panel = &mut scene.panels[scene.links[slot].from.panel];
+        panel.depth = 1;
+        panel.rows.retain(|r| matches!(r.number, 1 | 10));
+        let caller = Caller::new(&scene, slot, 0.4);
+        let rect = Rect::from_min_size(pos2(20., 20.), size);
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            Canvas {
+                ui,
+                painter: ui.painter().clone(),
+                scene: &scene,
+                rects: &[rect],
+                trace: std::collections::BTreeSet::new(),
+                starts: std::collections::BTreeSet::new(),
+                selected: None,
+                through: None,
+                editor: None,
+            }
+            .panel(caller.port.panel, None, Some(&caller));
+        });
+        output.textures_delta.clear();
+        output
+    }
+
+    #[test]
+    fn compact_caller_does_not_paint_over_the_previous_label() {
+        let output = crowded_panel(vec2(122., 64.));
+        let mut main = None;
+        for shape in &output.shapes {
+            match &shape.shape {
+                Shape::Text(t) if t.galley.text() == "main" => {
+                    main = Some(t.visual_bounding_rect());
+                }
+                Shape::Rect(r) if r.fill.r() > r.fill.b() && r.fill.a() > 0 => {
+                    assert!(
+                        !main.is_some_and(|bounds| bounds.intersects(r.rect)),
+                        "covered main at {:?}",
+                        r.rect
+                    );
+                }
+                _ => {}
+            }
+        }
+        assert!(main.is_some());
+    }
+
+    #[test]
+    fn summary_still_identifies_a_caller_below_the_last_visible_row() {
+        let output = crowded_panel(vec2(90., 59.));
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == "helper"))
+        );
     }
 
     #[test]
