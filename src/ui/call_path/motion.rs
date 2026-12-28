@@ -179,7 +179,7 @@ impl Frame {
         for i in gone {
             old_canvas.painter = base.clone();
             old_canvas.painter.multiply_opacity(old.opacity[i]);
-            old_canvas.panel(i, None);
+            old_canvas.panel(i, None, None);
             old_canvas.badges(i, old.projection.1[i], &std::collections::BTreeSet::new());
         }
     }

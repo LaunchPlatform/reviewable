@@ -275,7 +275,7 @@ pub(in crate::ui) fn show(
     motion.departing(&canvas, &projection);
     let pointer = response.hover_pos();
     // Hit-test the exact geometry we paint, even while highlighting a call.
-    // Playback frames only move the pulse. Reuse the detours until a
+    // Playback does not change geometry. Reuse the detours until a
     // file moves, or expansion replaces the visible scene.
     if branches
         .geometry
@@ -399,10 +399,9 @@ pub(in crate::ui) fn show(
     canvas.painter.multiply_opacity(motion.link_opacity);
     let route = (!path.is_empty() && ui.style().animation_time > 0.)
         .then(|| id.with((path, state.pin.is_some())));
-    let pulse = state
-        .playback
-        .sample(route, path, ui.input(|i| i.time))
-        .and_then(|(slot, t)| super::motion::along(&curves[slot], t));
+    let hop = state.playback.sample(route, path, ui.input(|i| i.time));
+    let caller = hop.map(|(slot, t)| super::paint::Caller::new(scene, slot, t));
+    let pulse = hop.and_then(|(slot, t)| super::motion::along(&curves[slot], t));
     if route.is_some() {
         ui.ctx().request_repaint();
     }
@@ -428,7 +427,7 @@ pub(in crate::ui) fn show(
     for slot in (0..rects.len()).rev() {
         canvas.painter = base.clone();
         canvas.painter.multiply_opacity(motion.opacity[slot]);
-        canvas.panel(slot, file);
+        canvas.panel(slot, file, caller.as_ref().filter(|c| c.port.panel == slot));
     }
     for (slot, &count) in counts.iter().enumerate() {
         canvas.painter = base.clone();

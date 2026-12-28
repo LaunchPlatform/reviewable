@@ -293,7 +293,12 @@ impl StoryState for FileMap {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.add(egui::Label::new(&self.last).truncate());
+        let hint = if !self.sequence_only && self.last.is_empty() {
+            "Hover run to follow the highlighted caller. Click to pin the route and zoom in to see its scope."
+        } else {
+            &self.last
+        };
+        ui.add(egui::Label::new(hint).truncate());
         if let Some(view) = &self.view {
             if self.sequence_only {
                 crate::ui::call_path::map::sequence_story(ui, view);
