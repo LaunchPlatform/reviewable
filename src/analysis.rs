@@ -1663,6 +1663,29 @@ mod tests {
         }
     }
     #[test]
+    fn cold_hover_drain_preserves_only_pending_replies() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut conn = test_connection(rx);
+        conn.deferred.insert(17, None);
+        tx.send(json!({"id":17,"method":"workspace/configuration"}))
+            .unwrap();
+        tx.send(json!({"id":99,"result":null})).unwrap();
+        let reply = json!({"id":17,"result":{"uri":"file:///example.rs"}});
+        tx.send(reply.clone()).unwrap();
+        drop(tx);
+        assert!(!conn.drain(std::time::Duration::from_secs(1)));
+        assert_eq!(conn.deferred.len(), 1);
+        assert_eq!(conn.deferred[&17], Some(reply));
+    }
+
+    #[test]
+    fn hierarchy_selection_column_uses_the_same_range_as_the_line() {
+        let item = json!([{"range":{"start":{"line":1,"character":0}},
+            "selectionRange":{"start":{"line":2,"character":9}}}]);
+        assert_eq!(super::selection_column(&item), Some(9));
+    }
+
+    #[test]
     fn preempting_an_active_window_preserves_all_background_replies() {
         use std::sync::{atomic::AtomicBool, mpsc};
         let root = crate::test_support::TempDir::new("preempt");

@@ -361,6 +361,29 @@ mod tests {
     }
 
     #[test]
+    fn startup_failure_or_cancellation_preserves_syntax_navigation() {
+        for cancel in [true, false] {
+            let mut s = trusted();
+            let (tx, rx) = std::sync::mpsc::channel();
+            s.context.analysis.worker = Some(Worker::fixture(Arc::default(), rx));
+            s.viewer.get_mut().inspection_mut().current_path = Some(
+                crate::ui::fixtures::call_path_view("target", &[&["caller"]]),
+            );
+            if cancel {
+                s.cancel_review_analysis();
+            } else {
+                tx.send(Err("server unavailable".into())).ok().unwrap();
+                s.poll_review_analysis(
+                    &egui::Context::default(),
+                    Path::new("."),
+                    TrustChoice::Trusted,
+                );
+            }
+            assert!(s.viewer.get_mut().inspection_mut().current_path.is_some());
+        }
+    }
+
+    #[test]
     fn revocation_clears_the_partially_enriched_inspection() {
         let mut s = trusted();
         s.context.analysis.result = Some(Ok(Arc::default()));
