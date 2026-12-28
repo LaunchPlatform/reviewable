@@ -645,6 +645,23 @@ mod tests {
     }
 
     #[test]
+    fn reverting_a_detected_checkout_change_cannot_validate_mixed_links() {
+        let source = "fn demo() {}\n";
+        let dir = TempDir::with_files("reverted", &[("lib.rs", source)]);
+        let jobs = Provider::available(
+            &crate::symbols::index_repo(&dir),
+            SwiftBuildDescription::Absent,
+        );
+        let outcome = jobs[0].checked_with(&dir, None, &AtomicBool::default(), |valid| {
+            dir.write("lib.rs", "fn changed() {}");
+            assert!(!valid());
+            dir.write("lib.rs", source);
+            ready()
+        });
+        assert!(matches!(outcome, AnalysisOutcome::Failed(_)));
+    }
+
+    #[test]
     fn changed_workspace_invalidates_pending_results() {
         let dir = TempDir::with_files("provider-race", &[("lib.rs", "fn demo() {}\n")]);
         let jobs = Provider::available(

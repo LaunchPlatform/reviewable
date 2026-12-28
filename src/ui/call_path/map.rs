@@ -740,6 +740,43 @@ mod tests {
     }
 
     #[test]
+    fn refreshed_map_discards_old_links_but_preserves_layout() {
+        let ctx = egui::Context::default();
+        let mut view = crate::ui::fixtures::call_path_view("run", &[&["caller"]]);
+        let id = view.id;
+        for count in [1, 0, 1] {
+            let callers: &[&[&str]] = if count == 1 { &[&["caller"]] } else { &[] };
+            view = crate::ui::fixtures::call_path_view("run", callers);
+            view.id = id;
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                let key = ui.make_persistent_id(("file-map", false));
+                show(
+                    ui,
+                    &CallPathProps {
+                        view: &view,
+                        editor_symbol: None,
+                    },
+                    TestVisibility::ProductionOnly,
+                );
+                ui.data_mut(|data| {
+                    let branches = data
+                        .get_temp::<Branches>(key.with(("branches", 1_usize)))
+                        .unwrap();
+                    assert_eq!(branches.cached.unwrap().0.links.len(), count);
+                    if count == 0 {
+                        assert_eq!(
+                            data.get_temp::<Layout>(key.with("layout")),
+                            Some(Layout::Radial)
+                        );
+                    }
+                    data.insert_temp(key.with("layout"), Layout::Radial);
+                });
+            })
+            .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
     fn replacing_targets_releases_previous_file_maps() {
         let ctx = egui::Context::default();
         for name in ["first", "second", "third"] {

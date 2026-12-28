@@ -361,6 +361,21 @@ mod tests {
     }
 
     #[test]
+    fn revocation_clears_the_partially_enriched_inspection() {
+        let mut s = trusted();
+        s.context.analysis.result = Some(Ok(Arc::default()));
+        s.viewer.get_mut().inspection_mut().current_path = Some(
+            crate::ui::fixtures::call_path_view("target", &[&["caller"]]),
+        );
+        s.poll_review_analysis(
+            &egui::Context::default(),
+            Path::new("."),
+            TrustChoice::Syntax,
+        );
+        assert!(s.viewer.get_mut().inspection_mut().current_path.is_none());
+    }
+
+    #[test]
     fn both_grants_and_a_known_revision_are_required() {
         let mut s = trusted();
         assert!(s.can_analyze(TrustChoice::Trusted));
