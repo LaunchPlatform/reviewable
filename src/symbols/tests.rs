@@ -3077,6 +3077,26 @@ fn run(items: &[App], maybe: Option<App>, session: Session) -> Option<()> {
 }
 
 #[test]
+fn receiver_sites_try_index_and_unknown_transformations() {
+    assert_receiver_sites(
+        "struct App; impl App { fn apply(&self) {} }
+struct Other;
+struct Factory; impl Factory {
+    fn app(&self) -> App { App }
+    async fn later(&self) -> App { App }
+}
+fn run(result: Result<App, Other>, items: &[App], f: Factory) -> Result<(), Other> {
+    result?.apply();
+    (f.app()).apply();
+    items[0..1].apply();
+    f.later().apply();
+    Ok(())
+}",
+        &[("apply", &[8, 9])],
+    );
+}
+
+#[test]
 fn rust_self_factory_excludes_external_namesakes_and_async_results() {
     let root = TempDir::with_files(
         "external-factory",
