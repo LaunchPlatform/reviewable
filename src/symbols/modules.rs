@@ -1986,9 +1986,11 @@ fn harvest_result(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
     if node
         .child_by_field_name("parameters")
         .is_some_and(|params| {
-            params
-                .named_children(&mut params.walk())
-                .any(|p| p.kind() == "self_parameter")
+            params.named_children(&mut params.walk()).any(|p| {
+                p.kind() == "self_parameter"
+                    || p.child_by_field_name("pattern")
+                        .is_some_and(|pat| pat.kind() == "self")
+            })
         })
     {
         info.receiver_methods.insert(node_start(name));
@@ -2017,6 +2019,15 @@ pub(super) struct ReceiverContext<'a> {
 }
 
 impl ReceiverContext<'_> {
+    pub(super) fn receiverless(&self, index: &super::SymbolIndex, method: usize) -> bool {
+        let byte = index.name_byte(method);
+        self.infos
+            .get(&index.symbols[method].path)
+            .is_some_and(|info| {
+                info.impl_owners.contains_key(&byte) && !info.receiver_methods.contains(&byte)
+            })
+    }
+
     /// Follow a method only when its impl and result both have verified
     /// declarations. Arbitrary adapters and trait dispatch stay with the LSP.
     pub(super) fn method_result(

@@ -1091,6 +1091,11 @@ impl FileWalker<'_> {
                 .resolve(recv_type.base(), method, self.path, &self.index.symbols),
         };
         let Some(target_index) = target else { return };
+        // A dotted call cannot select an associated function without self.
+        // Keep the site available for trait resolution by rust-analyzer.
+        if self.types.receiverless(self.index, target_index) {
+            return;
+        }
         let start = u32::try_from(field.start_byte()).unwrap_or(u32::MAX);
         let end = u32::try_from(field.end_byte()).unwrap_or(u32::MAX);
         if !self.seen.insert((self.path.to_owned(), start)) {
