@@ -2680,6 +2680,56 @@ fn index_repo_reports_progress_and_stops_promptly_when_cancelled() {
 }
 
 #[test]
+fn rust_self_returning_factory_supplies_the_method_receiver() {
+    let root = TempDir::with_files(
+        "constructor-caller",
+        &[
+            (
+                "src/lib.rs",
+                "mod app; mod unrelated;
+use crate::app::ReviewApp;
+fn run() {
+    let mut app = ReviewApp::new();
+    app.apply();
+    ReviewApp::new().apply();
+}
+fn other() {
+    let app = ReviewApp::build_other();
+    app.apply();
+}
+",
+            ),
+            (
+                "src/app.rs",
+                "pub struct ReviewApp;
+impl ReviewApp {
+    pub fn new() -> Self { Self }
+    pub fn apply(&mut self) {}
+    pub fn build_other() -> crate::unrelated::Other { crate::unrelated::Other }
+}",
+            ),
+            (
+                "src/unrelated.rs",
+                "pub struct Other; impl Other { pub fn apply(&self) {} }",
+            ),
+        ],
+    );
+    let index = index_repo(&root);
+    let apply = symbol(&index, "apply", "src/app.rs");
+    let run = symbol(&index, "run", "src/lib.rs");
+    let unrelated = symbol(&index, "apply", "src/unrelated.rs");
+    let path = index.call_path_for(&apply.address);
+    assert_eq!(path.chains.len(), 1, "{path:?}");
+    assert!(chain_has(&path.chains[0], run));
+    let sites = super::sites_for_edge(&index, &run.address, &apply.address);
+    assert_eq!(sites.iter().map(|s| s.line).collect::<Vec<_>>(), [5, 6]);
+    assert_eq!(
+        super::sites_for_edge(&index, &run.address, &unrelated.address),
+        []
+    );
+}
+
+#[test]
 fn typed_closure_and_struct_field_method_calls_appear_in_call_path() {
     let state = "\
 pub struct NavState;
