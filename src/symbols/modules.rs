@@ -121,8 +121,23 @@ impl super::SymbolIndex {
         let Some(parsed) = parse_rust_files(&rust_files, cancel) else {
             return;
         };
-        let (syntax_calls, mut syntax_spans) =
-            super::rust_types::resolve_rust_method_calls(self, &parsed.trees, cancel);
+        let indexed_fn_names: HashSet<&str> = self
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.is_function())
+            .map(|symbol| symbol.name.as_str())
+            .collect();
+        let built = build_modules(
+            manifests,
+            (&parsed.present, parsed.infos),
+            &indexed_fn_names,
+            &parsed.trees,
+            self,
+            cancel,
+        );
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
         self.highlights = std::sync::Arc::new(super::references::highlights(
             &self.files,
             parsed.trees,
@@ -131,27 +146,7 @@ impl super::SymbolIndex {
         if cancel.load(Ordering::Relaxed) {
             return;
         }
-        let indexed_fn_names: HashSet<&str> = self
-            .symbols
-            .iter()
-            .filter(|symbol| symbol.is_function())
-            .map(|symbol| symbol.name.as_str())
-            .collect();
-        let syntax_resolved: HashSet<(&str, u32)> = syntax_calls
-            .iter()
-            .map(|call| (call.path.as_str(), call.start))
-            .collect();
-        let built = build_modules(
-            manifests,
-            (&parsed.present, parsed.infos),
-            &indexed_fn_names,
-            &syntax_resolved,
-            self,
-            cancel,
-        );
-        if cancel.load(Ordering::Relaxed) {
-            return;
-        }
+        let mut syntax_spans = built.syntax_spans;
         // Apply project-dependent bindings only to this snapshot. Blob and
         // tree archives must remain reusable with different crate roots.
         let tree = std::sync::Arc::make_mut(&mut self.tree);
@@ -188,7 +183,7 @@ impl super::SymbolIndex {
         self.modules.syntax_spans = syntax_spans;
         group_by_file(&mut self.modules.module_spans);
         group_by_file(&mut self.modules.syntax_spans);
-        self.modules.syntax_calls = syntax_calls;
+        self.modules.syntax_calls = built.syntax_calls;
         self.modules.queries = built.queries;
         self.modules.providers = self
             .files
@@ -579,6 +574,8 @@ pub(super) fn is_path_keyword(name: &str) -> bool {
 }
 
 struct Built {
+    syntax_calls: Vec<ResolvedCall>,
+    syntax_spans: Vec<SpanHit>,
     module_calls: Vec<(usize, Option<usize>)>,
     symbols: Vec<Symbol>,
     spans: Vec<SpanHit>,
@@ -651,6 +648,7 @@ enum TypeTarget {
 
 #[derive(Default)]
 struct FileInfo {
+    self_factories: HashSet<u32>,
     // Parameter name byte -> declared type, receiver byte -> dotted field.
     parameters: HashMap<u32, RawPath>,
     fields: HashMap<u32, Seg>,
@@ -912,7 +910,7 @@ fn build_modules(
     manifests: &BTreeMap<String, String>,
     (present, mut infos): (&BTreeSet<String>, BTreeMap<String, FileInfo>),
     indexed_fn_names: &HashSet<&str>,
-    syntax_resolved: &HashSet<(&str, u32)>,
+    trees: &[(&str, &str, tree_sitter::Tree)],
     index: &super::SymbolIndex,
     cancel: &AtomicBool,
 ) -> Built {
@@ -929,10 +927,19 @@ fn build_modules(
         bind_import_types(&mods, file, info);
     }
     let module_calls = module_calls(index, &mods, &infos, &libraries, &types, &mut spans, cancel);
+    // Resolve constructors first. Receiver inference must respect imports
+    // and any provisional targets rejected by the module walk.
+    let factories = factory_sites(index, &infos, &module_calls, cancel);
+    let (syntax_calls, syntax_spans) =
+        super::rust_types::resolve_rust_method_calls(index, trees, &factories, cancel);
+    let syntax_resolved: HashSet<(&str, u32)> = syntax_calls
+        .iter()
+        .map(|call| (call.path.as_str(), call.start))
+        .collect();
     let Some(unresolved_calls) = unresolved_calls(
         index,
         present,
-        syntax_resolved,
+        &syntax_resolved,
         indexed_fn_names,
         &module_calls,
         cancel,
@@ -1011,6 +1018,8 @@ fn build_modules(
         .map(|(path, info)| (path.clone(), info.tests.iter().copied().collect()))
         .collect();
     Built {
+        syntax_calls,
+        syntax_spans,
         module_calls,
         symbols,
         spans,
@@ -1220,6 +1229,39 @@ fn method_owner(index: &super::SymbolIndex, id: usize) -> Option<&str> {
         reviewable_model::model::KIND_IMPL | reviewable_model::model::KIND_TRAIT
     )
     .then(|| file.model.strings[crate::idx(parent.name)].as_str())
+}
+
+/// Only propagate a synchronous, inherent constructor's literal Self result.
+/// The call's target supplies the owner even for a renamed import.
+fn factory_sites<'a>(
+    index: &'a super::SymbolIndex,
+    infos: &BTreeMap<String, FileInfo>,
+    module_calls: &[(usize, Option<usize>)],
+    cancel: &AtomicBool,
+) -> HashMap<(&'a str, u32), &'a str> {
+    let overrides: HashMap<_, _> = module_calls.iter().copied().collect();
+    let mut factories = HashMap::new();
+    for (slot, call) in index.tree.calls.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        if call.value || call.form != reviewable_model::model::CALL_SCOPED {
+            continue;
+        }
+        let path = index.tree.paths[crate::idx(call.path_index)].as_str();
+        if infos.contains_key(path)
+            && let Some(id) = overrides
+                .get(&slot)
+                .copied()
+                .unwrap_or_else(|| provisional_target(index, call))
+            && let Some(info) = infos.get(&index.symbols[id].path)
+            && info.self_factories.contains(&index.name_byte(id))
+            && let Some(owner) = method_owner(index, id)
+        {
+            factories.insert((path, call.start), super::rust_types::type_key(owner));
+        }
+    }
+    factories
 }
 
 fn provisional_target(
@@ -1523,6 +1565,8 @@ fn take_queries_round_robin(queries: Vec<AnalysisQuery>, cap: usize) -> Vec<Anal
 
 fn empty_built() -> Built {
     Built {
+        syntax_calls: Vec::new(),
+        syntax_spans: Vec::new(),
         module_calls: Vec::new(),
         symbols: Vec::new(),
         spans: Vec::new(),
@@ -1806,6 +1850,21 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
     }
     if let Some((name, binding)) = type_binding(node, src) {
         info.bindings.entry(name).or_default().push(binding);
+    }
+    if node.kind() == "function_item"
+        && node
+            .child_by_field_name("return_type")
+            .is_some_and(|ty| node_text(src, ty) == "Self")
+        && let Some(name) = node.child_by_field_name("name")
+        && let Some(owner) = node.parent().and_then(|body| body.parent())
+        && owner.kind() == "impl_item"
+        && owner.child_by_field_name("trait").is_none()
+        && !node.named_children(&mut node.walk()).any(|n| {
+            n.kind() == "function_modifiers"
+                && node_text(src, n).split_whitespace().any(|m| m == "async")
+        })
+    {
+        info.self_factories.insert(node_start(name));
     }
     if matches!(node.kind(), "function_item" | "function_signature_item")
         && has_test_attribute(node, src)
