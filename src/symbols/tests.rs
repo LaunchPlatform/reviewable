@@ -2754,6 +2754,32 @@ fn run() {
 }
 
 #[test]
+fn receiver_sites_inherent_default_shadows_derive() {
+    assert_receiver_sites(
+        "#[derive(Default)]
+struct App; impl App { fn apply(&self) {} }
+struct Other; impl Other { fn other(&self) {} }
+mod child { impl super::App { pub fn default() -> super::Other { super::Other } } }
+fn run() {
+    App::default().other();
+    App::default().apply();
+}",
+        &[("apply", &[]), ("other", &[6])],
+    );
+}
+
+#[test]
+fn receiver_sites_associated_constant_shadows_derive() {
+    assert_receiver_sites(
+        "#[derive(Default)]
+struct App; impl App { fn apply(&self) {} const default: fn() -> Other = || Other; }
+struct Other;
+fn run() { App::default().apply(); }",
+        &[("apply", &[])],
+    );
+}
+
+#[test]
 fn receiver_sites_associated_return() {
     assert_receiver_sites(
         "struct App; impl App { fn apply(&self) {} }
