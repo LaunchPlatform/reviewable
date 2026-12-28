@@ -648,6 +648,7 @@ enum TypeTarget {
 
 #[derive(Default)]
 struct FileInfo {
+    returns: HashMap<u32, ReturnPath>,
     self_factories: HashMap<u32, Option<RawPath>>,
     // Parameter name byte -> declared type, receiver byte -> dotted field.
     parameters: HashMap<u32, RawPath>,
@@ -929,7 +930,7 @@ fn build_modules(
     let module_calls = module_calls(index, &mods, &infos, &libraries, &types, &mut spans, cancel);
     // Resolve constructors first. Receiver inference must respect imports
     // and any provisional targets rejected by the module walk.
-    let factories = factory_sites(index, &types, &module_calls, cancel);
+    let factories = factory_sites(index, &types, &mods, &infos, &module_calls, cancel);
     let (syntax_calls, syntax_spans) =
         super::rust_types::resolve_rust_method_calls(index, trees, &factories, cancel);
     let syntax_resolved: HashSet<(&str, u32)> = syntax_calls
@@ -1231,32 +1232,96 @@ fn method_owner(index: &super::SymbolIndex, id: usize) -> Option<&str> {
     .then(|| file.model.strings[crate::idx(parent.name)].as_str())
 }
 
-/// Only propagate a synchronous, inherent constructor's literal Self result.
-/// The call's target supplies the owner even for a renamed import.
+enum ReturnPath {
+    Named(RawPath),
+    Tuple(Vec<Option<RawPath>>),
+}
+
+fn synchronous(node: Node<'_>) -> bool {
+    !node.named_children(&mut node.walk()).any(|n| {
+        n.kind() == "function_modifiers" && n.children(&mut n.walk()).any(|m| m.kind() == "async")
+    })
+}
+
+fn return_path(node: Node<'_>, src: &str, file: &str) -> Option<ReturnPath> {
+    let ty = node.child_by_field_name("return_type")?;
+    if ty.kind() == "tuple_type" {
+        let items = ty
+            .named_children(&mut ty.walk())
+            .filter(|n| !matches!(n.kind(), "line_comment" | "block_comment"))
+            .map(|n| scoped_path(n, src, file))
+            .collect();
+        return Some(ReturnPath::Tuple(items));
+    }
+    scoped_path(ty, src, file).map(ReturnPath::Named)
+}
+
+/// Only use a verified module binding, or a resolved bare call to a function
+/// in the very same module. A provisional external namesake is insufficient.
 fn factory_sites<'a>(
     index: &'a super::SymbolIndex,
     types: &TypePaths<'_>,
+    mods: &ModuleTree,
+    infos: &BTreeMap<String, FileInfo>,
     module_calls: &[(usize, Option<usize>)],
     cancel: &AtomicBool,
-) -> HashMap<(&'a str, u32), &'a str> {
-    let mut factories = HashMap::new();
-    // Provisional name matches can point at a local namesake of an external
-    // type. Only propagate targets verified by the module walk.
-    for &(slot, target) in module_calls {
+) -> super::rust_types::Results<'a> {
+    use super::rust_types::LocalType;
+    use reviewable_model::model::{CALL_BARE, CALL_SCOPED};
+    let mut results = super::rust_types::Results::default();
+    let targets: HashMap<_, _> = module_calls.iter().copied().collect();
+    for (slot, call) in index.tree.calls.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let Some(id) = target else { continue };
-        let call = &index.tree.calls[slot];
-        if call.value || call.form != reviewable_model::model::CALL_SCOPED {
+        if call.value || !matches!(call.form, CALL_BARE | CALL_SCOPED) {
             continue;
         }
         let path = index.tree.paths[crate::idx(call.path_index)].as_str();
-        if let Some(&ty) = types.factory_owners.get(&id) {
-            factories.insert((path, call.start), index.symbols[ty].name.as_str());
+        let Some(source) = infos.get(path) else {
+            continue;
+        };
+        let id = match targets.get(&slot) {
+            Some(target) => *target,
+            None if call.form == CALL_BARE => provisional_target(index, call).filter(|&id| {
+                let def = &index.symbols[id];
+                def.path == path
+                    && mods
+                        .at(path, call.start)
+                        .is_some_and(|m| Some(m) == mods.at(path, index.name_byte(id)))
+                    && source
+                        .visible_binding(&call.name, path, call.start, mods)
+                        .is_none()
+            }),
+            _ => None,
+        };
+        let Some(id) = id else { continue };
+        let def = &index.symbols[id];
+        let Some(info) = infos.get(&def.path) else {
+            continue;
+        };
+        let resolve = |raw: &RawPath| {
+            let ty = types.resolve_type(raw, &raw.segments, mods, info)?;
+            Some(index.symbols[ty].name.clone())
+        };
+        let result = match info.returns.get(&index.name_byte(id)) {
+            Some(ReturnPath::Named(raw)) => resolve(raw).map(LocalType::Named),
+            Some(ReturnPath::Tuple(items)) => Some(LocalType::Tuple(
+                items
+                    .iter()
+                    .map(|item| item.as_ref().and_then(resolve))
+                    .collect(),
+            )),
+            None => types
+                .factory_owners
+                .get(&id)
+                .map(|&ty| LocalType::Named(index.symbols[ty].name.clone())),
+        };
+        if let Some(result) = result {
+            results.insert((path, call.start), result);
         }
     }
-    factories
+    results
 }
 
 fn provisional_target(
@@ -1847,6 +1912,14 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
         info.bindings.entry(name).or_default().push(binding);
     }
     if node.kind() == "function_item"
+        && module_item(node)
+        && synchronous(node)
+        && let Some(name) = node.child_by_field_name("name")
+        && let Some(result) = return_path(node, src, file)
+    {
+        info.returns.insert(node_start(name), result);
+    }
+    if node.kind() == "function_item"
         && node
             .child_by_field_name("return_type")
             .is_some_and(|ty| node_text(src, ty) == "Self")
@@ -1854,10 +1927,7 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
         && let Some(owner) = node.parent().and_then(|body| body.parent())
         && owner.kind() == "impl_item"
         && owner.child_by_field_name("trait").is_none()
-        && !node.named_children(&mut node.walk()).any(|n| {
-            n.kind() == "function_modifiers"
-                && n.children(&mut n.walk()).any(|m| m.kind() == "async")
-        })
+        && synchronous(node)
     {
         let path = owner
             .child_by_field_name("type")
