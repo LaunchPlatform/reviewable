@@ -1245,7 +1245,7 @@ fn synchronous(node: Node<'_>) -> bool {
 
 fn return_path(node: Node<'_>, src: &str, file: &str) -> Option<ReturnPath> {
     let ty = node.child_by_field_name("return_type")?;
-    if ty.kind() == "tuple_type" {
+    if ty.kind() == "tuple_type" && ty.children(&mut ty.walk()).any(|n| n.kind() == ",") {
         let items = ty
             .named_children(&mut ty.walk())
             .filter(|n| !matches!(n.kind(), "line_comment" | "block_comment"))
@@ -1285,13 +1285,17 @@ fn factory_sites<'a>(
             Some(target) => *target,
             None if call.form == CALL_BARE => provisional_target(index, call).filter(|&id| {
                 let def = &index.symbols[id];
-                def.path == path
-                    && mods
-                        .at(path, call.start)
-                        .is_some_and(|m| Some(m) == mods.at(path, index.name_byte(id)))
-                    && source
-                        .visible_binding(&call.name, path, call.start, mods)
-                        .is_none()
+                let Some(owner) = mods.at(&def.path, index.name_byte(id)) else {
+                    return false;
+                };
+                match source.visible_binding(&call.name, path, call.start, mods) {
+                    Some(TypeTarget::Import {
+                        module: Some(module),
+                        original,
+                    }) => *module == owner && original == &def.name,
+                    None => mods.at(path, call.start) == Some(owner),
+                    _ => false,
+                }
             }),
             _ => None,
         };

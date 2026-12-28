@@ -495,7 +495,14 @@ impl FileWalker<'_> {
                 return;
             }
             "block" => {
-                self.scopes.push(HashMap::new());
+                // Block items shadow outer functions even before the declaration.
+                let items = node
+                    .named_children(&mut node.walk())
+                    .filter(|n| matches!(n.kind(), "const_item" | "static_item" | "function_item"))
+                    .filter_map(|n| n.child_by_field_name("name"))
+                    .map(|n| (text(self.src, n).to_owned(), None))
+                    .collect();
+                self.scopes.push(items);
                 self.walk_children(node);
                 self.scopes.pop();
                 return;
@@ -706,7 +713,8 @@ impl FileWalker<'_> {
                     .children(&mut pat.walk())
                     .filter(|n| (n.is_named() || n.kind() == "_") && !is_comment_kind(n.kind()))
                     .collect();
-                if parts.len() != items.len()
+                if !pat.children(&mut pat.walk()).any(|n| n.kind() == ",")
+                    || parts.len() != items.len()
                     || parts.iter().any(|n| n.kind() == "remaining_field_pattern")
                 {
                     return self.shadow_pattern_idents(pat);
