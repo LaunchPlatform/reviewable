@@ -4858,12 +4858,30 @@ fn horizontal_scroll_keeps_line_numbers_and_gutter_hits_in_place() {
                 })
                 .unwrap_or_else(|| panic!("missing painted text {label:?}"))
         };
-        let result = (position("    1").0, position("+   2").0, position(&long));
+        let code = position(&long);
+        let faded = output.shapes.iter().any(|shape| {
+            let egui::Shape::Mesh(mesh) = &shape.shape else {
+                return false;
+            };
+            let bounds = mesh.calc_bounds();
+            (bounds.left() - code.1.left()).abs() < 0.5
+                && bounds.contains(code.1.left_center())
+                && mesh
+                    .vertices
+                    .iter()
+                    .any(|v| (v.pos.x - bounds.left()).abs() < 0.5 && v.color.a() > 0)
+                && mesh
+                    .vertices
+                    .iter()
+                    .any(|v| (v.pos.x - bounds.right()).abs() < 0.5 && v.color.a() == 0)
+        });
+        let result = (position("    1").0, position("+   2").0, code, faded);
         output.drop_without_applying_deltas();
         result
     };
     paint(&mut app, vec![]);
-    let (short, added, (origin, _)) = paint(&mut app, vec![]);
+    let (short, added, (origin, _), faded) = paint(&mut app, vec![]);
+    assert!(!faded, "the start of the line should be fully legible");
     let pointer = app.code.viewport.expect("viewport").center();
     paint(
         &mut app,
@@ -4878,12 +4896,13 @@ fn horizontal_scroll_keeps_line_numbers_and_gutter_hits_in_place() {
             },
         ],
     );
-    let (first, second, (scrolled, clip)) = paint(&mut app, vec![]);
+    let (first, second, (scrolled, clip), faded) = paint(&mut app, vec![]);
     assert!(
         scrolled.x < origin.x - 100.,
         "code should scroll past the gutter"
     );
     assert_eq!((first, second), (short, added));
+    assert!(faded, "clipped code should fade at the gutter");
     assert!(
         clip.left() >= origin.x,
         "code must be clipped at the gutter"

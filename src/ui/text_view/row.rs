@@ -297,6 +297,33 @@ pub(super) fn code_clip(mut rect: egui::Rect, text_left: f32) -> egui::Rect {
     rect
 }
 
+/// Fade only the visible continuation of a clipped line. Ramp up over
+/// roughly two characters as the first glyph slips behind the gutter.
+pub(super) fn paint_left_fade(
+    painter: &egui::Painter,
+    origin: egui::Pos2,
+    galley: &egui::Galley,
+    background: egui::Color32,
+) {
+    let mut edge = painter.clip_rect();
+    let offset = edge.left() - origin.x;
+    let hidden = offset - galley.mesh_bounds.left().max(0.);
+    if hidden <= 0. || offset >= galley.mesh_bounds.right() {
+        return;
+    }
+    let width = galley.rows[0].height();
+    edge.set_width(width.min(edge.width()));
+    let strength = 0.8 * (hidden / width).min(1.);
+    painter.add(egui::Shape::gradient_rect(
+        edge,
+        egui::Direction::LeftToRight,
+        [
+            background.gamma_multiply(strength),
+            egui::Color32::TRANSPARENT,
+        ],
+    ));
+}
+
 fn paint_span_visuals(
     ui: &egui::Ui,
     painter: &egui::Painter,
@@ -404,6 +431,12 @@ fn paint_span_visuals(
         },
         shade,
     );
+    let background = if bg == egui::Color32::TRANSPARENT {
+        ui.visuals().extreme_bg_color
+    } else {
+        bg
+    };
+    paint_left_fade(painter, ctx.text_pos, galley, background);
 }
 
 fn paint_source_flash(

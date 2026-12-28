@@ -726,6 +726,12 @@ impl DeletedRows<'_> {
                 crate::ui::appearance::Shade::current(ui),
             );
             painter.galley(geom.origin, std::sync::Arc::clone(&geom.galley), self.color);
+            super::row::paint_left_fade(
+                &painter,
+                geom.origin,
+                &geom.galley,
+                deletion_paint(ui).frame_fill,
+            );
         }
     }
 }
