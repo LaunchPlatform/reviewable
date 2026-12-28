@@ -113,13 +113,14 @@ impl PatchState {
         &mut self.code.preview
     }
 
-    pub(in crate::ui) fn restore_syntax(&mut self, had_semantics: bool) {
-        if had_semantics {
-            self.panes.refresh = None;
-            self.panes.current_path = None;
-            self.panes.current_refs = None;
-            self.panes.current = None;
-        }
+    pub(in crate::ui) fn discard_semantic_inspection(&mut self) {
+        self.panes.refresh = None;
+        self.panes.current_path = None;
+        self.panes.current_refs = None;
+        self.panes.current = None;
+    }
+
+    pub(in crate::ui) fn restore_syntax(&mut self) {
         self.interactive = std::sync::Weak::new();
         self.interactions.hover = None;
         self.code.type_hover = None;

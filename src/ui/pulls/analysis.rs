@@ -63,9 +63,11 @@ impl State {
     ) {
         if !self.can_analyze(trust) {
             if self.context.analysis.eligible || self.context.analysis.result.is_some() {
-                self.viewer
-                    .get_mut()
-                    .restore_syntax(matches!(self.context.analysis.result, Some(Ok(_))));
+                let viewer = self.viewer.get_mut();
+                if matches!(self.context.analysis.result, Some(Ok(_))) {
+                    viewer.discard_semantic_inspection();
+                }
+                viewer.restore_syntax();
             }
             self.context.analysis = Analysis::default();
             return;
@@ -126,7 +128,11 @@ impl State {
                     .inspection_mut()
                     .refresh_async(ctx, index);
             } else {
-                self.viewer.get_mut().restore_syntax(had_partial);
+                let viewer = self.viewer.get_mut();
+                if had_partial {
+                    viewer.discard_semantic_inspection();
+                }
+                viewer.restore_syntax();
             }
         }
         if analysis.worker.is_some() || analysis.result.is_some() {
@@ -212,9 +218,11 @@ impl State {
         if analysis.worker.take().is_some() {
             analysis.stages = None;
             analysis.interactive = None;
-            self.viewer
-                .get_mut()
-                .restore_syntax(matches!(analysis.result, Some(Ok(_))));
+            let viewer = self.viewer.get_mut();
+            if matches!(analysis.result, Some(Ok(_))) {
+                viewer.discard_semantic_inspection();
+            }
+            viewer.restore_syntax();
             analysis.result = Some(Err("PR analysis cancelled.".into()));
         }
     }
