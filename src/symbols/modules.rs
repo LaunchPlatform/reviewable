@@ -935,8 +935,13 @@ fn build_modules(
     // Resolve constructors first. Receiver inference must respect imports
     // and any provisional targets rejected by the module walk.
     let factories = factory_sites(index, &types, &mods, &infos, &module_calls, cancel);
+    let context = ReceiverContext {
+        paths: &types,
+        mods: &mods,
+        infos: &infos,
+    };
     let (syntax_calls, syntax_spans) =
-        super::rust_types::resolve_rust_method_calls(index, trees, &factories, &types, cancel);
+        super::rust_types::resolve_rust_method_calls(index, trees, &factories, &context, cancel);
     let syntax_resolved: HashSet<(&str, u32)> = syntax_calls
         .iter()
         .map(|call| (call.path.as_str(), call.start))
@@ -1977,6 +1982,31 @@ fn harvest_result(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
         && let Some(result) = return_path(node, src, file)
     {
         info.returns.insert(node_start(name), result);
+    }
+}
+
+/// Resolve type annotations in the module that contains the annotation.
+pub(super) struct ReceiverContext<'a> {
+    pub(super) paths: &'a TypePaths<'a>,
+    mods: &'a ModuleTree,
+    infos: &'a BTreeMap<String, FileInfo>,
+}
+
+impl ReceiverContext<'_> {
+    pub(super) fn declaration(&self, node: Node<'_>, src: &str, file: &str) -> Option<usize> {
+        let raw = scoped_path(node, src, file)?;
+        self.paths
+            .resolve_type(&raw, &raw.segments, self.mods, self.infos.get(file)?)
+    }
+
+    pub(super) fn unshadowed(&self, name: &str, node: Node<'_>, file: &str) -> bool {
+        self.infos.get(file).is_some_and(|info| {
+            !info.bindings.get(name).is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item.scope.contains(&node_start(node)))
+            })
+        })
     }
 }
 

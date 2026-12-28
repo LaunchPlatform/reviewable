@@ -2909,6 +2909,70 @@ impl App { fn run(&self) { self.pulls.open(); } }",
 }
 
 #[test]
+fn receiver_sites_collection_preserves_extension_method() {
+    let source = "struct App; impl App { fn apply(&self) {} }
+trait Refresh { fn refresh(&self); }
+impl Refresh for Vec<App> { fn refresh(&self) {} }
+fn run(items: Vec<App>) {
+    items.refresh();
+    for a in &items { a.apply(); }
+}";
+    let root = TempDir::with_files("vec-method", &[("src/lib.rs", source)]);
+    let index = index_repo(&root);
+    let run = symbol(&index, "run", "src/lib.rs");
+    let target = index
+        .symbols
+        .iter()
+        .find(|s| s.name == "refresh" && s.start_line == 3)
+        .unwrap();
+    let sites = super::sites_for_edge(&index, &run.address, &target.address);
+    assert_eq!(sites.iter().map(|site| site.line).collect::<Vec<_>>(), [5]);
+    assert_receiver_sites(source, &[("apply", &[6])]);
+}
+
+#[test]
+fn receiver_sites_custom_iterator_stays_with_analyzer() {
+    let src = "struct App; impl App { fn apply(&self){} }
+struct Other; impl Other { fn apply(&self){} }
+trait Custom { fn iter(&self) -> std::iter::Once<Other>; }
+impl Custom for Vec<App> { fn iter(&self) -> std::iter::Once<Other> { std::iter::once(Other) } }
+fn run(v: Vec<App>) { v.iter().for_each(|x| x.apply()); }";
+    let root = TempDir::with_files("custom-iter", &[("src/lib.rs", src)]);
+    let index = index_repo(&root);
+    let run = symbol(&index, "run", "src/lib.rs");
+    let app = index
+        .symbols
+        .iter()
+        .find(|s| s.name == "apply" && s.start_line == 1)
+        .unwrap();
+    assert_eq!(
+        super::sites_for_edge(&index, &run.address, &app.address),
+        []
+    );
+    assert!(
+        index
+            .semantic_queries()
+            .iter()
+            .any(|q| q.name == "apply" && crate::idx(q.start) == src.rfind("apply").unwrap())
+    );
+}
+
+#[test]
+fn receiver_sites_iterators() {
+    assert_receiver_sites(
+        "struct App; impl App { fn apply(&self) {} }
+fn run(items: &[App], others: &[u8]) {
+    for item in items { item.apply(); }
+    items.iter().for_each(|item| item.apply());
+    let _ = items.iter().map(|item| item.apply());
+    others.iter().for_each(|item| item.apply());
+    items.iter().map(|_| 0).for_each(|item| item.apply());
+}",
+        &[("apply", &[3, 4, 5])],
+    );
+}
+
+#[test]
 fn rust_self_factory_excludes_external_namesakes_and_async_results() {
     let root = TempDir::with_files(
         "external-factory",
