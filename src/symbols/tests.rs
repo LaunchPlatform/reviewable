@@ -2810,6 +2810,22 @@ fn run() {
 }
 
 #[test]
+fn receiver_sites_nested_fields() {
+    assert_receiver_sites(
+        "struct App; impl App { fn apply(&self) {} }
+struct Session { app: Option<App> }
+struct Shell { session: Session }
+struct Other { app: Option<u8> }
+fn run(shell: Shell, other: Other) {
+    if let Some(app) = shell.session.app { app.apply(); }
+    shell.session.app.apply();
+    if let Some(app) = other.app { app.apply(); }
+}",
+        &[("apply", &[6])],
+    );
+}
+
+#[test]
 fn rust_self_factory_excludes_external_namesakes_and_async_results() {
     let root = TempDir::with_files(
         "external-factory",
