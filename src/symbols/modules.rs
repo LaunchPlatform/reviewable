@@ -929,7 +929,7 @@ fn build_modules(
     let module_calls = module_calls(index, &mods, &infos, &libraries, &types, &mut spans, cancel);
     // Resolve constructors first. Receiver inference must respect imports
     // and any provisional targets rejected by the module walk.
-    let factories = factory_sites(index, &infos, &module_calls, cancel);
+    let factories = factory_sites(index, &types, &module_calls, cancel);
     let (syntax_calls, syntax_spans) =
         super::rust_types::resolve_rust_method_calls(index, trees, &factories, cancel);
     let syntax_resolved: HashSet<(&str, u32)> = syntax_calls
@@ -1235,7 +1235,7 @@ fn method_owner(index: &super::SymbolIndex, id: usize) -> Option<&str> {
 /// The call's target supplies the owner even for a renamed import.
 fn factory_sites<'a>(
     index: &'a super::SymbolIndex,
-    infos: &BTreeMap<String, FileInfo>,
+    types: &TypePaths<'_>,
     module_calls: &[(usize, Option<usize>)],
     cancel: &AtomicBool,
 ) -> HashMap<(&'a str, u32), &'a str> {
@@ -1252,11 +1252,8 @@ fn factory_sites<'a>(
             continue;
         }
         let path = index.tree.paths[crate::idx(call.path_index)].as_str();
-        if let Some(info) = infos.get(&index.symbols[id].path)
-            && info.self_factories.contains_key(&index.name_byte(id))
-            && let Some(owner) = method_owner(index, id)
-        {
-            factories.insert((path, call.start), super::rust_types::type_key(owner));
+        if let Some(&ty) = types.factory_owners.get(&id) {
+            factories.insert((path, call.start), index.symbols[ty].name.as_str());
         }
     }
     factories
@@ -2110,6 +2107,7 @@ struct TypePaths<'a> {
     fields: HashMap<(usize, &'a str), Option<usize>>,
     variants: HashMap<(usize, &'a str), Option<usize>>,
     methods: HashMap<(usize, &'a str), Option<usize>>,
+    factory_owners: HashMap<usize, usize>,
     declarations: HashMap<(&'a str, u32), usize>,
     names: HashSet<&'a str>,
 }
@@ -2178,12 +2176,20 @@ impl<'a> TypePaths<'a> {
             let local = paths
                 .definitions
                 .get(&(symbol.path.as_str(), module, owner));
-            let factory_owner = || {
-                let info = infos.get(&symbol.path)?;
-                let raw = info.self_factories.get(&index.name_byte(slot))?.as_ref()?;
+            let factory = infos.get(&symbol.path).and_then(|info| {
+                let raw = info.self_factories.get(&index.name_byte(slot))?;
+                Some((info, raw))
+            });
+            let ty = local.copied().unwrap_or_else(|| {
+                let (info, raw) = factory?;
+                let raw = raw.as_ref()?;
                 paths.resolve_type(raw, &raw.segments, mods, info)
-            };
-            if let Some(ty) = local.copied().unwrap_or_else(factory_owner) {
+            });
+            if let Some(ty) = ty {
+                // The impl may use an alias. Propagate the declaration's identity.
+                if factory.is_some() {
+                    paths.factory_owners.insert(slot, ty);
+                }
                 paths
                     .methods
                     .entry((ty, &symbol.name))
