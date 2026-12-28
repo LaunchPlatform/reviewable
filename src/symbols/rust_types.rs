@@ -448,7 +448,7 @@ pub(super) enum LocalType {
     Tuple(Vec<Option<String>>),
     Declared(String, usize),
     Named(String),
-    Optional(Box<LocalType>),
+    Optional(Box<Self>),
 }
 
 pub(super) type Results<'a> = HashMap<(&'a str, u32), LocalType>;
@@ -925,7 +925,16 @@ impl FileWalker<'_> {
             return;
         };
         let target = match &recv_type {
-            LocalType::Declared(_, id) => self.types.method(*id, method),
+            LocalType::Declared(name, id) => self.types.method(*id, method).or_else(|| {
+                // Preserve unique trait and re-exported impls outside the module
+                // table, but never accept an alias known to name another type.
+                if self.lookup.type_defs.get(name) != Some(&1) {
+                    return None;
+                }
+                self.lookup
+                    .resolve(name, method, self.path, &self.index.symbols)
+                    .filter(|&slot| self.types.compatible_method(*id, slot))
+            }),
             _ => self
                 .lookup
                 .resolve(recv_type.base(), method, self.path, &self.index.symbols),

@@ -2307,6 +2307,7 @@ pub(super) struct TypePaths<'a> {
     variants: HashMap<(usize, &'a str), Option<usize>>,
     methods: HashMap<(usize, &'a str), Option<usize>>,
     uncertain_defaults: HashSet<usize>,
+    method_owners: HashMap<usize, usize>,
     factory_owners: HashMap<usize, usize>,
     declarations: HashMap<(&'a str, u32), usize>,
     names: HashSet<&'a str>,
@@ -2315,6 +2316,12 @@ pub(super) struct TypePaths<'a> {
 impl<'a> TypePaths<'a> {
     pub(super) fn receiver_field(&self, owner: &str, field: &str) -> Option<(usize, bool)> {
         self.receiver_fields.get(&(owner, field)).copied()
+    }
+
+    pub(super) fn compatible_method(&self, ty: usize, target: usize) -> bool {
+        self.method_owners
+            .get(&target)
+            .is_none_or(|owner| *owner == ty)
     }
 
     pub(super) fn method(&self, ty: usize, method: &str) -> Option<usize> {
@@ -2422,6 +2429,7 @@ impl<'a> TypePaths<'a> {
                     .flatten()
             };
             if let Some(ty) = ty {
+                paths.method_owners.insert(slot, ty);
                 if info.self_factories.contains(&at) {
                     paths.factory_owners.insert(slot, ty);
                 }
