@@ -445,7 +445,10 @@ fn collect_param_node_types(
 /// resolve to a method on the value bound by Some.
 #[derive(Clone)]
 pub(super) enum LocalType {
-    Sequence(usize),
+    Sequence {
+        collection: &'static str,
+        item: usize,
+    },
     Tuple(Vec<Option<String>>),
     Declared(String, usize),
     Named(String),
@@ -458,7 +461,8 @@ impl LocalType {
     fn base(&self) -> &str {
         match self {
             Self::Declared(name, _) | Self::Named(name) => name,
-            Self::Tuple(_) | Self::Sequence(_) => "",
+            Self::Tuple(_) => "",
+            Self::Sequence { collection, .. } => collection,
             Self::Optional(_) => "Option",
         }
     }
@@ -572,7 +576,7 @@ impl FileWalker<'_> {
         if let Some(pat) = node.child_by_field_name("pattern") {
             let item = node
                 .child_by_field_name("value")
-                .and_then(|value| self.iter_item(value, true));
+                .and_then(|value| self.iter_item(value));
             self.bind_pattern(pat, item);
         }
         if let Some(body) = node.child_by_field_name("body") {
@@ -656,7 +660,7 @@ impl FileWalker<'_> {
         }
     }
 
-    fn sequence_element(&self, mut node: Node<'_>) -> Option<usize> {
+    fn sequence_type(&self, mut node: Node<'_>) -> Option<LocalType> {
         while node.kind() == "reference_type" {
             node = node.child_by_field_name("type")?;
         }
@@ -670,29 +674,40 @@ impl FileWalker<'_> {
             }
             _ => return None,
         };
-        self.types.declaration(element, self.src, self.path)
+        let item = self.types.declaration(element, self.src, self.path)?;
+        let collection = if node.kind() == "generic_type" {
+            "Vec"
+        } else {
+            ""
+        };
+        Some(LocalType::Sequence { collection, item })
     }
 
     // Only direct standard iterators preserve the declared element type.
     // In particular, don't carry it through a preceding map or flat_map.
-    fn iter_item(&self, value: Node<'_>, allow_collection: bool) -> Option<LocalType> {
-        let source = if value.kind() == "call_expression" {
+    fn iter_item(&self, value: Node<'_>) -> Option<LocalType> {
+        let (source, adapter) = if value.kind() == "call_expression" {
             let func = value.child_by_field_name("function")?;
-            if !matches!(
-                text(self.src, func.child_by_field_name("field")?),
-                "iter" | "iter_mut" | "into_iter"
-            ) {
+            let adapter = text(self.src, func.child_by_field_name("field")?);
+            if !matches!(adapter, "iter" | "iter_mut" | "into_iter") {
                 return None;
             }
-            func.child_by_field_name("value")?
-        } else if allow_collection {
-            value
+            (func.child_by_field_name("value")?, Some(adapter))
         } else {
+            (value, None)
+        };
+        let LocalType::Sequence { collection, item } = self.infer_expr_type(source)? else {
             return None;
         };
-        let LocalType::Sequence(item) = self.infer_expr_type(source)? else {
+        // A trait method directly on Vec can win over slice autoderef.
+        if let Some(name) = adapter
+            && self
+                .lookup
+                .methods
+                .contains_key(&(collection.to_owned(), name.to_owned()))
+        {
             return None;
-        };
+        }
         Some(LocalType::Declared(
             self.index.symbols[item].name.clone(),
             item,
@@ -700,8 +715,8 @@ impl FileWalker<'_> {
     }
 
     fn declared_type(&self, node: Node<'_>) -> Option<LocalType> {
-        if let Some(item) = self.sequence_element(node) {
-            return Some(LocalType::Sequence(item));
+        if let Some(ty) = self.sequence_type(node) {
+            return Some(ty);
         }
         let owner = self.impl_owner.as_deref();
         if node.kind() == "generic_type"
@@ -892,7 +907,8 @@ impl FileWalker<'_> {
                     ) {
                     unwrapped
                         .child_by_field_name("value")
-                        .and_then(|v| self.iter_item(v, false))
+                        .filter(|v| v.kind() == "call_expression")
+                        .and_then(|v| self.iter_item(v))
                 } else {
                     None
                 };

@@ -2945,7 +2945,10 @@ fn run(v: Vec<App>) { v.iter().for_each(|x| x.apply()); }";
         .iter()
         .find(|s| s.name == "apply" && s.start_line == 1)
         .unwrap();
-    assert!(super::sites_for_edge(&index, &run.address, &app.address).is_empty());
+    assert_eq!(
+        super::sites_for_edge(&index, &run.address, &app.address),
+        []
+    );
     assert!(
         index
             .semantic_queries()
