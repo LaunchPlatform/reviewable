@@ -84,6 +84,8 @@ struct Ctx<'a> {
     strings: Vec<String>,
     symbols: Vec<PackedSym>,
     sites: Vec<PackedSite>,
+    identifier_spans: Vec<(u32, u32)>,
+    function_docs: Vec<(u32, u32, u32)>,
     field_spans: Vec<(u32, u32)>,
     method_spans: Vec<(u32, u32)>,
     excluded_scopes: Vec<(u32, u32)>,
@@ -121,6 +123,8 @@ pub fn extract_tree(tree: &tree_sitter::Tree, lang: &dyn Language, src: &str) ->
         strings: Vec::new(),
         symbols: Vec::new(),
         sites: Vec::new(),
+        identifier_spans: Vec::new(),
+        function_docs: Vec::new(),
         field_spans: Vec::new(),
         method_spans: Vec::new(),
         excluded_scopes: Vec::new(),
@@ -152,6 +156,10 @@ pub fn extract_tree(tree: &tree_sitter::Tree, lang: &dyn Language, src: &str) ->
         ..
     } = ctx;
     let mut file = finish(strings, symbols, sites, src, field_spans, method_spans);
+    ctx.identifier_spans.sort_unstable();
+    file.identifier_spans = ctx.identifier_spans;
+    ctx.function_docs.sort_unstable();
+    file.function_docs = ctx.function_docs;
     file.excluded_scopes = ctx.excluded_scopes;
     lang.refine_sites(&mut file, tree.root_node(), src);
     Extracted {
@@ -252,6 +260,11 @@ fn walk(node: Node<'_>, ctx: &mut Ctx<'_>) {
     }
     let kind = node.kind();
     let lang = ctx.lang;
+    let identifier = lang.is_ident(kind);
+    if identifier || matches!(kind, "crate" | "super" | "self") {
+        ctx.identifier_spans
+            .push((start_byte(node), end_byte(node)));
+    }
     // Bound repeated parsing of deeply nested macro arguments.
     if kind == "token_tree"
         && ctx.macro_depth < 16
@@ -306,7 +319,7 @@ fn walk(node: Node<'_>, ctx: &mut Ctx<'_>) {
             return;
         }
     }
-    if lang.is_ident(kind) {
+    if identifier {
         record_occurrence(node, ctx);
         maybe_ref(node, ctx);
         return;
@@ -433,6 +446,12 @@ fn emit_container(
 ) {
     let span_start = start_byte(node);
     let span_end = end_byte(node);
+    if kind == KIND_FN && name_node.is_some() {
+        for doc in ctx.lang.function_docs(node) {
+            ctx.function_docs
+                .push((start_byte(doc), end_byte(doc), span_start));
+        }
+    }
     let sig_end = node
         .child_by_field_name("body")
         .map_or(span_end, start_byte);
@@ -606,6 +625,8 @@ fn emit_function_value(ctx: &mut Ctx<'_>, leaf: Node<'_>, value: Node<'_>) -> bo
         end_byte(value),
         start_byte(value),
     );
+    ctx.identifier_spans
+        .push((start_byte(leaf), end_byte(leaf)));
     ctx.def_bytes.insert(start_byte(leaf));
     let saved_container = ctx.container;
     let saved_end = ctx.scope_end;
@@ -676,6 +697,8 @@ fn walk_children_except(node: Node<'_>, ctx: &mut Ctx<'_>, skip_start: u32) {
                 && end_byte(child) <= skip_start.saturating_add(512)
                 && ctx.lang.is_ident(child.kind())
             {
+                ctx.identifier_spans
+                    .push((start_byte(child), end_byte(child)));
                 continue;
             }
             walk(child, ctx);

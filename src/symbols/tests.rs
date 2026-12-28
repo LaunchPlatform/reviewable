@@ -5161,3 +5161,91 @@ fn standard(input: std::option::Option<Caller>) {
         "{path:?}"
     );
 }
+
+#[test]
+fn fixture_text_does_not_navigate_to_a_real_method() {
+    let path = "src/tests.rs";
+    let src = r##"fn test() {
+    let _ = "struct App;
+async fn later() -> App { App }
+fn run() { later(); }";
+    let _ = r#"later"#;
+    // later
+    strip.later();
+}"##;
+    let dir = TempDir::with_files(
+        "fixture",
+        &[
+            (path, src),
+            (
+                "src/history.rs",
+                "struct Strip; impl Strip { fn later(&self) {} }",
+            ),
+        ],
+    );
+    let index = index_repo_cached(&dir, None);
+    for (line, col) in [(3, 9), (4, 11), (5, 15), (6, 7)] {
+        let role = index.role_at(path, line, col);
+        assert_eq!(
+            (
+                index.shows_toolbar("later", path, Some(line), Some(col), role),
+                index.offers_references("later", path, Some(line), Some(col), role),
+                index.resolve_at_byte("later", path, line, col).is_some()
+            ),
+            (false, false, false),
+            "line {line}"
+        );
+        assert!(index.occurrence_marks(path, line, col, "later").is_empty());
+    }
+    assert!(index.shows_toolbar(
+        "later",
+        "src/history.rs",
+        Some(1),
+        Some(30),
+        NameRole::Value
+    ));
+}
+
+#[test]
+fn template_navigation_only_resolves_interpolated_identifiers() {
+    for (path, source) in [
+        (
+            "example.js",
+            "function ping() {}\nconst s = `ping ${ping()}`;",
+        ),
+        ("example.py", "def ping(): pass\ns = f'ping {ping()}'"),
+        ("example.rb", "def ping; end\ns = \"ping #{ping()}\""),
+    ] {
+        let dir = TempDir::with_files("interpolation", &[(path, source)]);
+        let index = index_repo_cached(&dir, None);
+        let line = source.lines().nth(1).unwrap();
+        let text = u32::try_from(line.find("ping").unwrap()).unwrap();
+        let call = u32::try_from(line.rfind("ping").unwrap()).unwrap();
+        assert!(
+            index.resolve_at_byte("ping", path, 2, text).is_none(),
+            "{path}"
+        );
+        assert!(
+            index.shows_toolbar("ping", path, Some(2), Some(call), NameRole::Value),
+            "{path}"
+        );
+        assert!(
+            index.offers_references("ping", path, Some(2), Some(call), NameRole::Value),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn navigation_ignores_every_byte_inside_a_multibyte_character_literal() {
+    let source = "fn later() {}\nfn render() { TextWrapping { max_rows: 1, break_anywhere: true, overflow_character: Some('…') }; later(); }";
+    let dir = TempDir::with_files("utf8", &[("lib.rs", source)]);
+    let index = index_repo_cached(&dir, None);
+    let line = source.lines().nth(1).unwrap();
+    let offset = u32::try_from(line.find('…').unwrap()).unwrap();
+    for col in offset..offset + 3 {
+        assert!(index.resolve_at_byte("later", "lib.rs", 2, col).is_none());
+    }
+    let call = u32::try_from(line.find("later").unwrap()).unwrap();
+    assert!(index.resolve_at_byte("later", "lib.rs", 2, call).is_some());
+}

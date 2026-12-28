@@ -101,6 +101,41 @@ impl Language for Rust {
         }
     }
 
+    fn function_docs<'a>(&self, function: Node<'a>) -> Vec<Node<'a>> {
+        let mut docs = Vec::new();
+        let mut previous = function.prev_named_sibling();
+        while let Some(node) = previous {
+            match node.kind() {
+                "attribute_item" => {}
+                "line_comment" | "block_comment" => {
+                    if node.child_by_field_name("inner").is_some() {
+                        break;
+                    }
+                    if node.child_by_field_name("outer").is_some() {
+                        docs.push(node);
+                    }
+                }
+                _ => break,
+            }
+            previous = node.prev_named_sibling();
+        }
+        if let Some(body) = function.child_by_field_name("body") {
+            let mut cursor = body.walk();
+            for child in body.named_children(&mut cursor) {
+                if !matches!(
+                    child.kind(),
+                    "line_comment" | "block_comment" | "inner_attribute_item"
+                ) {
+                    break;
+                }
+                if child.child_by_field_name("inner").is_some() {
+                    docs.push(child);
+                }
+            }
+        }
+        docs
+    }
+
     fn macro_expressions(&self, node: Node<'_>, src: &str) -> Option<(String, u32)> {
         let invocation = node.parent()?;
         if invocation.kind() != "macro_invocation" {

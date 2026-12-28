@@ -186,6 +186,12 @@ impl SymbolIndex {
         if highlight_only(from_file) {
             return None;
         }
+        if let (Some(line), Some(column)) = (line, column) {
+            let file = self.packed(from_file)?;
+            if !super::packed::identifier_at(file, byte_on_line(file, line, column)) {
+                return None;
+            }
+        }
         if let Some(best) = self.linked_symbol(from_file, line, column) {
             // A typed receiver determines the jump. Keep other fields with
             // this spelling available in Context.
