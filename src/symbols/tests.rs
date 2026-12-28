@@ -2679,6 +2679,80 @@ fn index_repo_reports_progress_and_stops_promptly_when_cancelled() {
     assert!(!mid_stages.contains(&super::IndexStage::ResolvingModules));
 }
 
+// Assert exact lines so shadowed or ambiguous receivers cannot silently add edges.
+fn assert_receiver_sites(source: &str, cases: &[(&str, &[u32])]) {
+    let root = TempDir::with_files("receiver-sites", &[("src/lib.rs", source)]);
+    let index = index_repo(&root);
+    let run = symbol(&index, "run", "src/lib.rs");
+    for (method, expected) in cases {
+        let target = symbol(&index, method, "src/lib.rs");
+        let sites = super::sites_for_edge(&index, &run.address, &target.address);
+        assert_eq!(
+            sites.iter().map(|s| s.line).collect::<Vec<_>>(),
+            *expected,
+            "{method}"
+        );
+    }
+}
+
+#[test]
+fn receiver_sites_local_items_and_grouped_bindings() {
+    assert_receiver_sites(
+        "struct App; impl App { fn apply(&self) {} }
+struct Other; fn other() -> Other { Other }
+fn make() -> App { App }
+fn single() -> (App,) { (App,) }
+fn run() {
+    { make().apply(); const make: fn() -> Other = other; }
+    { static make: fn() -> Other = other; make().apply(); }
+    let (a) = single(); a.apply();
+    let (b,) = single(); b.apply();
+}",
+        &[("apply", &[9])],
+    );
+}
+
+#[test]
+fn receiver_sites_imported_return() {
+    let root = TempDir::with_files(
+        "imported-result",
+        &[
+            (
+                "src/lib.rs",
+                "mod app; use app::make; fn run() { make().apply(); }",
+            ),
+            (
+                "src/app.rs",
+                "pub struct App; impl App { pub fn apply(&self) {} } pub fn make() -> App { App }",
+            ),
+        ],
+    );
+    let index = index_repo(&root);
+    let run = symbol(&index, "run", "src/lib.rs");
+    let target = symbol(&index, "apply", "src/app.rs");
+    assert_eq!(
+        super::sites_for_edge(&index, &run.address, &target.address).len(),
+        1
+    );
+}
+
+#[test]
+fn receiver_sites_free_return() {
+    assert_receiver_sites(
+        "struct App; impl App { fn apply(&self) {} }
+fn make() -> App { App }
+fn pair() -> (u8, App) { (0, App) }
+async fn later() -> App { App }
+fn run() {
+    let a = make(); a.apply();
+    let (_, mut b) = pair(); b.apply();
+    let future = later(); future.apply();
+    let make = || 0; make().apply();
+}",
+        &[("apply", &[6, 7])],
+    );
+}
+
 #[test]
 fn rust_self_factory_excludes_external_namesakes_and_async_results() {
     let root = TempDir::with_files(
@@ -5085,79 +5159,5 @@ fn standard(input: std::option::Option<Caller>) {
     assert!(
         path.chains.iter().any(|chain| chain_has(chain, standard)),
         "{path:?}"
-    );
-}
-
-// Assert exact lines so shadowed or ambiguous receivers cannot silently add edges.
-fn assert_receiver_sites(source: &str, cases: &[(&str, &[u32])]) {
-    let root = TempDir::with_files("receiver-sites", &[("src/lib.rs", source)]);
-    let index = index_repo(&root);
-    let run = symbol(&index, "run", "src/lib.rs");
-    for (method, expected) in cases {
-        let target = symbol(&index, method, "src/lib.rs");
-        let sites = super::sites_for_edge(&index, &run.address, &target.address);
-        assert_eq!(
-            sites.iter().map(|s| s.line).collect::<Vec<_>>(),
-            *expected,
-            "{method}"
-        );
-    }
-}
-
-#[test]
-fn receiver_sites_local_items_and_grouped_bindings() {
-    assert_receiver_sites(
-        "struct App; impl App { fn apply(&self) {} }
-struct Other; fn other() -> Other { Other }
-fn make() -> App { App }
-fn single() -> (App,) { (App,) }
-fn run() {
-    { make().apply(); const make: fn() -> Other = other; }
-    { static make: fn() -> Other = other; make().apply(); }
-    let (a) = single(); a.apply();
-    let (b,) = single(); b.apply();
-}",
-        &[("apply", &[9])],
-    );
-}
-
-#[test]
-fn receiver_sites_imported_return() {
-    let root = TempDir::with_files(
-        "imported-result",
-        &[
-            (
-                "src/lib.rs",
-                "mod app; use app::make; fn run() { make().apply(); }",
-            ),
-            (
-                "src/app.rs",
-                "pub struct App; impl App { pub fn apply(&self) {} } pub fn make() -> App { App }",
-            ),
-        ],
-    );
-    let index = index_repo(&root);
-    let run = symbol(&index, "run", "src/lib.rs");
-    let target = symbol(&index, "apply", "src/app.rs");
-    assert_eq!(
-        super::sites_for_edge(&index, &run.address, &target.address).len(),
-        1
-    );
-}
-
-#[test]
-fn receiver_sites_free_return() {
-    assert_receiver_sites(
-        "struct App; impl App { fn apply(&self) {} }
-fn make() -> App { App }
-fn pair() -> (u8, App) { (0, App) }
-async fn later() -> App { App }
-fn run() {
-    let a = make(); a.apply();
-    let (_, mut b) = pair(); b.apply();
-    let future = later(); future.apply();
-    let make = || 0; make().apply();
-}",
-        &[("apply", &[6, 7])],
     );
 }
