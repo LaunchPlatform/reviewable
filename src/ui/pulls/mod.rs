@@ -65,8 +65,22 @@ impl PullStatus {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct StackEntry {
+    number: u64,
+    position: u64,
+    size: u64,
+}
+
+impl StackEntry {
+    fn label(self) -> String {
+        format!("Stack {} · {}/{}", self.number, self.position, self.size)
+    }
+}
+
 #[derive(Clone, Default)]
 struct Pull {
+    stack: Option<StackEntry>,
     pending_count: usize,
     number: u64,
     title: String,
@@ -413,6 +427,62 @@ impl State {
     pub(super) fn visible(&self) -> bool {
         self.selected.is_some()
     }
+
+    // Keep each stack at its first (newest) listing. Reorder the underlying
+    // rows once so the sidebar, keyboard navigation and Zen agree.
+    fn group_stacks(&mut self) {
+        if !self.list.iter().any(|p| p.stack.is_some()) {
+            return;
+        }
+        let selected = self.number();
+        let mut first = HashMap::new();
+        let order: HashMap<_, _> = self
+            .list
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let key = p.stack.map_or((i, 0), |entry| {
+                    (*first.entry(entry.number).or_insert(i), entry.position)
+                });
+                (p.number, key)
+            })
+            .collect();
+        self.list.sort_by_key(|p| order[&p.number]);
+        self.selected = selected.and_then(|n| self.list.iter().position(|p| p.number == n));
+    }
+
+    // Details include the full stack, even when only a subset is in the list.
+    // An insertion can change sibling positions without moving the selected PR.
+    fn sync_stack(&mut self, plan: &github::MergePlan) -> bool {
+        let Some(entry) = self.current().and_then(|p| p.stack) else {
+            return false;
+        };
+        let (below, above): (&[_], &[_]) = match plan {
+            github::MergePlan::Stack {
+                pulls, remaining, ..
+            } => (pulls, remaining),
+            github::MergePlan::History { members, .. } => (members, &[]),
+            _ => return false,
+        };
+        let positions: HashMap<_, _> = below
+            .iter()
+            .chain(above)
+            .zip(1_u64..)
+            .map(|(p, position)| (p.number, position))
+            .collect();
+        let mut changed = false;
+        for p in &mut self.list {
+            let next = match positions.get(&p.number) {
+                Some(&position) => Some(StackEntry { position, ..entry }),
+                None if p.stack.is_some_and(|old| old.number == entry.number) => None,
+                None => continue,
+            };
+            changed |= p.stack != next;
+            p.stack = next;
+        }
+        changed
+    }
+
     // Keep stable indices for the active page, even after its row disappears.
     fn open_pulls(&self) -> impl DoubleEndedIterator<Item = (usize, &Pull)> {
         self.list
@@ -852,6 +922,7 @@ impl State {
                 }
                 self.repo = repo;
                 self.list = list;
+                self.group_stacks();
                 self.list_revision = self.list_revision.wrapping_add(1);
                 let authors = self
                     .open_pulls()
@@ -870,6 +941,7 @@ impl State {
             }
             Ok(Response::Found(pull)) => {
                 self.list.push(*pull);
+                self.group_stacks();
                 self.list_revision = self.list_revision.wrapping_add(1);
                 self.sync_trust(grants);
             }
@@ -965,14 +1037,12 @@ impl State {
             return;
         }
         self.choices.entry(pull.number).or_default().merge_wait = None;
-        if prior.status != pull.status
+        let stack_changed = prior.stack != pull.stack;
+        let row_changed = prior.status != pull.status
             || prior.title != pull.title
             || prior.author != pull.author
             || prior.branch != pull.branch
-            || prior.base != pull.base
-        {
-            self.list_revision = self.list_revision.wrapping_add(1);
-        }
+            || prior.base != pull.base;
         if prior.status != pull.status
             || prior.head != pull.head
             || prior.base != pull.base
@@ -1027,6 +1097,13 @@ impl State {
         self.pictures.start(ctx, &pull.author, &details.avatars);
         pull.trusted = self.list[index].trusted;
         self.list[index] = pull;
+        let siblings_changed = self.sync_stack(&details.plan);
+        if stack_changed || siblings_changed {
+            self.group_stacks();
+        }
+        if row_changed || stack_changed || siblings_changed {
+            self.list_revision = self.list_revision.wrapping_add(1);
+        }
         self.details = Some(details);
         self.start_ranges(ctx);
         self.install_threads();
@@ -1866,6 +1943,24 @@ impl State {
         state
     }
 
+    pub(super) fn stacked_list_sample() -> Self {
+        let mut state = Self::list_sample();
+        for (index, position) in [(0, 3), (1, 2), (3, 1)] {
+            state.list[index].stack = Some(StackEntry {
+                number: 12,
+                position,
+                size: 3,
+            });
+        }
+        state.list[7].stack = Some(StackEntry {
+            number: 8,
+            position: 2,
+            size: 2,
+        });
+        state.group_stacks();
+        state
+    }
+
     pub(super) fn list_sample() -> Self {
         let mut state = Self::sample();
         state.repo = "LaunchPlatform/reviewable".into();
@@ -2542,6 +2637,47 @@ mod tests {
                 .unwrap()
                 .title
                 .contains("Continue across files")
+        );
+    }
+
+    #[test]
+    fn joining_a_stack_on_details_refresh_moves_the_selection_with_the_pr() {
+        let mut state = State::stacked_list_sample();
+        state.selected = Some(4);
+        let mut changed = state.current().unwrap().clone();
+        assert_eq!(changed.number, 156);
+        changed.stack = Some(super::StackEntry {
+            number: 12,
+            position: 2,
+            size: 4,
+        });
+        let member = |number| super::github::StackPull {
+            number,
+            title: String::new(),
+            head: String::new(),
+            status: super::PullStatus::Open,
+        };
+        let mut details = State::sample().details.unwrap();
+        details.plan = super::github::MergePlan::Stack {
+            id: "fixture".into(),
+            base: "main".into(),
+            pulls: vec![member(157), member(156)],
+            remaining: vec![member(159), member(160)],
+        };
+        state.install_details(&egui::Context::default(), changed, details);
+        assert_eq!(state.number(), Some(156));
+        assert_eq!(state.selected, Some(1));
+        let members = state
+            .list
+            .iter()
+            .filter_map(|p| {
+                let entry = p.stack.filter(|entry| entry.number == 12)?;
+                Some((p.number, entry.position, entry.size))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            members,
+            [(157, 1, 4), (156, 2, 4), (159, 3, 4), (160, 4, 4)]
         );
     }
 

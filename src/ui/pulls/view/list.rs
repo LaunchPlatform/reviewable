@@ -246,6 +246,40 @@ fn controls(ui: &mut Ui, p: &Pull, face: &FontId, s: &State) -> (Response, Optio
         size,
         color,
     );
+    if let Some(entry) = p.stack {
+        let color = if ui.visuals().dark_mode {
+            ui.visuals().hyperlink_color
+        } else {
+            ui.visuals()
+                .hyperlink_color
+                .lerp_to_gamma(ui.visuals().strong_text_color(), 0.55)
+        };
+        let text = ui.painter().layout_no_wrap(
+            format!("{}/{}", entry.position, entry.size),
+            face.clone(),
+            color,
+        );
+        let (area, response) =
+            ui.allocate_exact_size(vec2(text.size().x + 20. * unit, 21. * unit), Sense::hover());
+        icon(
+            ui,
+            "stack",
+            Rect::from_center_size(
+                area.left_center() + vec2(7. * unit, 0.),
+                vec2(15., 15.) * unit,
+            ),
+            color,
+        );
+        ui.painter().galley(
+            area.left_center() + vec2(17. * unit, -text.size().y / 2.),
+            text,
+            color,
+        );
+        response.on_hover_text(format!(
+            "GitHub stack #{} · PR {} of {} from the base branch",
+            entry.number, entry.position, entry.size
+        ));
+    }
     let pending = (p.pending_count > 0).then(|| {
         let (fill, ink) = if ui.visuals().dark_mode {
             (
@@ -477,6 +511,7 @@ fn row_menu(ui: &mut Ui, s: &State, i: usize, p: &Pull) -> Option<Event> {
 fn allocate_row(ui: &mut Ui, p: &Pull, unit: f32, fraction: f32) -> (Rect, Response) {
     // Move counts below the author when the handle would be reduced to an ellipsis.
     let minimum = 192.
+        + if p.stack.is_some() { 54. } else { 0. }
         + if p.pending_count > 0 { 40. } else { 0. }
         + if p.status == PullStatus::Draft {
             44.
@@ -521,7 +556,10 @@ fn row(
             egui::Role::Button,
             ui.is_enabled(),
             selected,
-            format!("#{} {}", p.number, p.title),
+            p.stack.map_or_else(
+                || format!("#{} {}", p.number, p.title),
+                |entry| format!("#{} {} · {}", p.number, p.title, entry.label()),
+            ),
         )
     });
     let reveal = ui.make_persistent_id("reveal-pull");
@@ -876,6 +914,31 @@ mod tests {
             (None, vec![])
         );
         frame(ctx, s, vec![pointer(false)])
+    }
+
+    #[test]
+    fn filtered_stack_badge_keeps_position_and_opens_the_correct_row() {
+        let ctx = Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut s = State::stacked_list_sample();
+        assert_eq!(s.number(), Some(159));
+        s.set_filter("#160".into());
+        let (_, out) = paint(&ctx, &s, vec![]);
+        let badge = out
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == "3/3" => {
+                    Some(t.pos + t.galley.size() / 2.)
+                }
+                _ => None,
+            })
+            .expect("original stack position after filtering");
+        out.drop_without_applying_deltas();
+        assert_eq!(
+            click(&ctx, &s, badge, egui::PointerButton::Primary).0,
+            Some(Event::Open(2))
+        );
     }
 
     #[test]

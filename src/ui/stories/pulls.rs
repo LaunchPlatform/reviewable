@@ -54,10 +54,10 @@ fn overview() -> Vec<Story> {
         ),
         pull_story(
             COMPONENT,
-            &["pull-requests", "list"],
+            &["pull-requests", "list", "stack"],
             GROUP,
             "Search open PRs",
-            || Box::new(Fixture(State::list_sample(), Layout::List)),
+            || Box::new(Fixture(State::stacked_list_sample(), Layout::List)),
         ),
         pull_story(
             COMPONENT,
@@ -575,10 +575,10 @@ impl StoryState for Fixture {
             return;
         }
         if matches!(self.1, Layout::List) {
-            ui.set_max_width(328.);
+            ui.set_max_width(ui.available_width().min(328.));
             if let Some(SidebarEvent::PullRequest(action)) = pulls::column(ui, &self.0, 0.85) {
                 if action == Event::Refresh {
-                    self.0 = State::list_sample();
+                    self.0 = State::stacked_list_sample();
                 } else {
                     self.0.preview(action, ui.ctx());
                 }

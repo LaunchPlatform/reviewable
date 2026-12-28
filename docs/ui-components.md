@@ -113,6 +113,8 @@ Try **Branch picker** to filter and select branches, **File icons** to check Set
 
 Type `#` to see tag suggestions. Narrow them by typing, then click a suggestion or use the arrow keys and Enter or Tab. Click a colored badge beneath a story or beside its preview title to toggle an exact tag such as `#stack`. Selected tags appear as pills inside the search field. An exact tag becomes a pill immediately. If a longer tag starts with the same name, press Space to choose the shorter one. Click its **×** to remove just that tag, or press Backspace with no text left to remove the last pill. Matching stories must have every selected tag. Add `integrations` in search to narrow that list to pages. Filtering keeps the current preview open. Click **×** beside the field or press Escape in the search field to clear all terms and reveal the current story again. **Foundations → Tag badges** shows the full palette of catalog tags.
 
+In **Pull requests → Search open PRs**, GitHub stacks appear together, starting with the PR closest to the base branch. Hover over a stack icon to see its stack number. Filter by `#159` to see how the position stays relative to the full stack.
+
 Open **PR stack** to inspect the diagram on its own. Adjust the width and click a sibling to see which PR would open. **PR stack pages** shows the same diagram in the full overview and merge confirmation. Search for `#status` to compare **Badge and reviewer decisions** with the review status pages. Other PR sections cover changes, actions and review.
 
 Mermaid examples are grouped by flows, models, planning, charts, maps, and sequences. The original category names, including `Mermaid diagrams` and `Pull requests`, still work in search and with `--component`.
