@@ -429,7 +429,7 @@ impl super::SymbolIndex {
         out
     }
 
-    // The LSP adapter currently retains only a target line. A provider may
+    // Use the name column when multiple declarations share a line. We may
     // augment an exact, unique declaration in this index, never manufacture
     // a target from a same-named comment, a signature range, or a substring.
     fn match_indexed_symbol(&self, selection: &SemanticLink) -> Option<usize> {

@@ -922,9 +922,9 @@ impl<'a> Document<'a> {
 fn selection_column(result: &Value) -> Option<u32> {
     let item = result.get(0).unwrap_or(result);
     let range = item
-        .get("range")
+        .get("selectionRange")
         .or_else(|| item.get("targetSelectionRange"))
-        .or_else(|| item.get("selectionRange"))?;
+        .or_else(|| item.get("range"))?;
     u32::try_from(range.pointer("/start/character")?.as_u64()?).ok()
 }
 
@@ -1242,7 +1242,16 @@ impl Conn {
         let deadline = Instant::now() + budget;
         while Instant::now() < deadline {
             match self.rx.recv_timeout(Duration::from_millis(40)) {
-                Ok(message) => self.note(&message),
+                Ok(message) => {
+                    self.note(&message);
+                    // A cold hover may retry while definitions are in flight.
+                    if message.get("method").is_none()
+                        && let Some(id) = message.get("id").and_then(Value::as_i64)
+                        && let Some(slot) = self.deferred.get_mut(&id)
+                    {
+                        slot.get_or_insert(message);
+                    }
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => return true,
                 Err(mpsc::RecvTimeoutError::Disconnected) => return false,
             }

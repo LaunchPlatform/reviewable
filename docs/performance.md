@@ -158,7 +158,7 @@ and standard library sources are present. Otherwise normal host lookup applies.
 Set `REVIEWABLE_PR_TOOLCHAIN=default` to use host selection, including when a
 newer Cargo is needed. This choice does not change checkout toolchain selection.
 `REVIEWABLE_RA_WINDOW` overrides the default of twice the worker count, up to
-128. The existing query limit is optional. For the original machine, try 16 index
+128. For the original machine, try 16 index
 workers and 24 analyzer workers with automatic priming and no query limit.
 Automatic worker sizing remains capped at 16 for general use.
 
@@ -265,11 +265,14 @@ One inventory is keyed by file and byte. The worker promotes the visible file
 and calls spelling the open path's target, reserving every fourth dispatch for
 the original order (unresolved project functions first). Spelling only affects
 scheduling. A link still needs an unambiguous server reply and a unique indexed
-declaration. An interactive hover drains the outstanding window before using
-the same connection. A transient cancellation gets one retry with a fresh ID.
+declaration. Interactive hovers interrupt background dispatch on the same
+connection. The reader parks at most one reply per pending definition while
+serving a hover. A transient cancellation gets one retry with a fresh ID.
 
 The worker drains the window and publishes cumulative snapshots after about
 128, 1,024 and 8,192 accepted local links, continuing at eightfold intervals.
+For sparse results the first checkpoint also fires after 2,048 completed
+positions if any links are available. Both thresholds grow together.
 The final result includes all successful replies. Each checkpoint rebuilds
 the graph and references together. More frequent copies cost memory and delay
 the next request. Progress notifications are throttled separately. Switching
@@ -289,3 +292,92 @@ review. Neither a reference nor a matching name alone proves a call.
 | Syntax | 16,034 | 4,812 | 22 | 18,116 | 18,513 |
 | Master | 20,825 | 21 | 22 | 24,637 | 25,119 |
 | Master with explicit zero limit | 20,825 | 21 | 22 | 24,637 | 25,119 |
+| Progressive | 20,842 | 4 | 22 | 24,661 | 25,143 |
+
+| Configuration | First semantic publication (s) | Complete (s) | Peak RSS (MiB) | Peak CPU (%) |
+| --- | ---: | ---: | ---: | ---: |
+| Syntax | — | 59.13 | 549 | 246.7 |
+| Master | 124.89 | 125.39 | 5,632 | 303.8 |
+| Master with explicit zero limit | 137.09 | 137.37 | 5,644 | 314.8 |
+| Progressive | 67.83 | 142.11 | 5,785 | 301.7 |
+
+Each run indexed 363 files (345 Rust), skipping none. Syntax sent zero
+requests. All three server runs issued and received 45,830 of 45,830 eligible
+requests, with at most six pending, zero timeouts and zero failures.
+Master classified 899 empty responses, 822 multiple destinations and 20,206
+external or invalid results. Both master runs accepted 23,903 local links and
+applied 20,242. Progressive accepted 23,903 and applied 20,309. The remaining
+3,594 lacked a unique matching indexed target. The aggregate analyzer rejection
+split was measured on master with the audit instrumentation.
+
+The independent uses with ambiguous, missing or different definitions were
+1,594 / 5,341 / 121 for syntax, 456 / 16 / 63 for both master runs and
+449 / 0 / 62 for progressive. Reference membership counts an expected site
+even if additional references are present.
+
+* Syntax missed 3,828 method calls, 271 qualified calls, 692 bare calls
+  and 21 callbacks. Master recovered 4,791 sites.
+* Master still missed 16 method calls and one qualified call. The server
+  supplied a local link but projecting to a line lost the distinction between
+  a function and its same-named parameter, for example `fn ui(&self, ui: …)`.
+  Using the exact name column when needed recovered all 17. The progressive
+  scheduler alone had the same coverage as master.
+* The last four are callback arguments outside the selected query set.
+  They are `then(build)` in diagnostics.rs, `skip_dir` in git/snapshot.rs,
+  `LazyLock::new(mermaid)` in stories/annotations/diagrams.rs and
+  `and_then(before_path)` in text_view/mod.rs. Three have a unique definition,
+  one is ambiguous. Passing a function value does not guarantee invocation.
+  No comparable missing caller was attributable to request exhaustion or
+  a missing server reply. The inventory cannot quantify sites the server
+  itself failed to discover.
+* All four runs disagreed at 16 bare, two qualified and four method sites.
+  The progressive disagreements involve annotation-story `click` helpers and
+  reviewable-ai forwarding functions. The four method sites include both
+  the expected and a competing edge. These count against correctness.
+
+Single uncached debug samples on Linux with four CPUs, Rust 1.99.1, three
+analyzer workers and concurrent compilation. Time starts before indexing and
+ends after shutdown, excluding scoring. The progressive worker exposed 121,
+993 and 7,480 applied targets at 67.83, 79.74 and 135.08 seconds before
+final publication at 141.67 seconds. These are index availability times.
+They do not measure frame latency. Sampling the process tree every 250 ms
+includes scoring, may count shared memory twice and uses 100% per core.
+The earlier result came with higher peak memory and a longer complete run.
+Use repeated isolated samples for throughput comparisons.
+
+#### Repeating the progressive measurement
+
+Run [the audit instructions](https://github.com/LaunchPlatform/reviewable/blob/fd4545da13e04a7e5aa80c0257cfc7e61b2bb696/docs/rust-coverage.md)
+at the linked revision first. In the same shell, set `progressive` to the
+revision under test. The following creates a disposable instrumented checkout.
+The probe retains the latest preview and focuses a representative file and
+call target throughout. Reuse the existing archive, trust grant and inventory.
+Use the same resource sampler with the new binary.
+
+```bash
+git worktree add --detach "$run/instrumented" "$progressive"
+cd "$run/instrumented"
+git show fd4545da13e04a7e5aa80c0257cfc7e61b2bb696:src/symbols/audit.rs > src/symbols/audit.rs
+python3 - <<'PY'
+from pathlib import Path
+p = Path("src/symbols/audit.rs")
+s = p.read_text()
+old = "let (result, client) = provider.run(Workspace::Checkout(&root, None), &cancel, |_| {});"
+assert s.count(old) == 1
+p.write_text(s.replace(old, """
+let mut live = None;
+let (result, client) = provider.run_interactive(
+    Workspace::Checkout(&root, None), &cancel, |_| {},
+    |client| client.focus.update("src/analysis.rs", "query_definitions"),
+    Some(crate::analysis::schedule::Sweep { publish: &mut |batch| {
+        let mut preview = index.clone();
+        preview.replace_semantic(AnalyzerKind::Rust, batch);
+        println!("preview {} {:?}", preview.semantic_target_count(), start.elapsed());
+        live = Some(preview);
+        Ok(())
+    }}),
+);
+"""))
+PY
+probe
+```
