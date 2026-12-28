@@ -49,3 +49,34 @@ inferring that either implementation is incorrect. Counts for no local link
 include external, empty, ambiguous and unsupported responses. The difference
 between local and applied includes targets without a unique indexed path,
 name and line. Timing diagnostics contain aggregate counts only.
+
+## Resource sampling
+
+Build once with `cargo test --lib --locked --no-run --message-format=json`.
+Use the executable field of the reviewable library test artifact, setting
+`binary` to that path. To sample the whole process tree with psutil, run
+the following in place of each probe invocation. One occupied core is 100%.
+The peak covers the entire test, including scoring. The printed publication
+time excludes scoring. A sum of resident sets can count shared pages twice.
+
+```bash
+python3 - "$binary" <<'PY'
+import psutil, sys, time
+process = psutil.Popen([sys.argv[1], "symbols::audit::rust_coverage", "--ignored", "--nocapture"])
+seen = {}
+peak = cpu = 0
+while process.poll() is None:
+    rss = usage = 0
+    for child in [process, *process.children(recursive=True)]:
+        try:
+            rss += child.memory_info().rss
+            usage += seen.setdefault(child.pid, child).cpu_percent()
+        except psutil.NoSuchProcess:
+            pass
+    peak = max(peak, rss)
+    cpu = max(cpu, usage)
+    time.sleep(0.25)
+print(peak // 2**20, "MiB", cpu, "%")
+sys.exit(process.returncode)
+PY
+```
