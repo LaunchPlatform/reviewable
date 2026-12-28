@@ -2016,6 +2016,9 @@ impl ReceiverContext<'_> {
             }
             ty = scope.child_by_field_name("type")?;
         }
+        if ty.kind() == "generic_type" {
+            ty = ty.child_by_field_name("type")?;
+        }
         let raw = scoped_path(ty, src, file)?;
         self.paths
             .resolve_type(&raw, &raw.segments, self.mods, self.infos.get(file)?)
