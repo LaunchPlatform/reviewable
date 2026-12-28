@@ -9,7 +9,8 @@ Makes code review so enjoyable, you'll beg for more.
 ## Features
 
 - **Secure by default.** You shouldn’t have to trust a project to review it. Opening a fresh clone in Reviewable won’t run its code on your machine.
-- **Call path to here.** A diagram of how the code reached this function, from the names in the tree.
+- **Call path to here.** The Call paths tab maps callers by file. Green marks the target. Caller files and their outgoing lines shift from cyan through blue to muted lavender with distance. Hop labels count the fewest calls from each file to the target. Choose **Layered** or **Radial**, show up to six layers, or use **+N** and **−** to expand and fold individual branches. Scroll to zoom and drag to pan.
+- **Follow a route.** Hover a call to preview it or click to pin it. An amber pulse follows the numbered calls in order. Other routes through the selected call stay highlighted. **Route** cycles through available paths. A **+** after the count indicates a limited search. Use **←** and **→** to step between calls, double-click a line to zoom to its other end, or press **Esc** to clear the route. In the bottom strip, click a function to open its definition or an arrow to cycle through call sites. Right-click a function to make it the target, focus it on the map, or open its definition.
 - **Jump to the call.** Click a path and land on the line that called it.
 - **Zen mode.** Vim-like keys and a nav map. H, J, K, and L move through the changes.
 - **Zen fullscreen.** F fills the screen and keeps the Context column. At hunk level, Tab and Shift+Tab cycle through Unified, Split right and Split left.
@@ -212,7 +213,9 @@ devenv shell
 run /path/to/repo
 ```
 
-`run` builds Reviewable and opens it. Use `storybook` to open the component catalog or `storybook --list` to list stories. On Linux both commands set the library path for Wayland, X11, keyboard input and graphics. `devenv shell -- run /path/to/repo` does the same without staying in the shell.
+`run` builds Reviewable and opens it. Use `storybook` to open the component catalog or `storybook --list` to list stories. To launch Reviewable without staying in the shell, use `devenv shell -- run /path/to/repo`.
+
+On Linux, devenv configures a native Cargo runner that supplies Wayland, X11, keyboard and graphics libraries when a binary starts. After updating, open a fresh `devenv shell` or run `direnv reload`. With `cargo run --features storybook --bin storybook`, look for `reviewable-gui-runner` in Cargo’s `Running` line.
 
 With [direnv](https://direnv.net/), `direnv allow` once, then `run /path/to/repo` from the repo directory.
 

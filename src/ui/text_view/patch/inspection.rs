@@ -309,12 +309,20 @@ impl PatchState {
             {
                 (ContextPane::Current, path.clone(), *line, None)
             }
-            ContextEvent::CycleEdge { pane, from, to } => {
+            ContextEvent::CycleEdge { pane, .. } | ContextEvent::Retarget { pane, .. } => {
                 let index = match pane {
                     ContextPane::Current => {
                         self.project.as_deref().unwrap_or(&self.reviewed.current)
                     }
                     ContextPane::Before => &self.reviewed.before,
+                };
+                let ContextEvent::CycleEdge { from, to, .. } = event else {
+                    if let ContextEvent::Retarget { address, .. } = event
+                        && let Some(view) = call_path::CallPathView::retarget(index, address)
+                    {
+                        panel::place_call_path(&mut self.panes, *pane, view);
+                    }
+                    return true;
                 };
                 let sites = crate::symbols::sites_for_edge(index, from, to);
                 let cursor =

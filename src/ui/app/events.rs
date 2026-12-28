@@ -523,6 +523,9 @@ pub(in crate::ui) fn show_context(
                 address,
                 pane,
             }),
+            ContextEvent::Retarget { address, pane } => {
+                cmds.push(Cmd::RetargetCallPath { address, pane });
+            }
             ContextEvent::CycleEdge { from, to, pane } => {
                 cmds.push(Cmd::CycleEdge { from, to, pane });
             }

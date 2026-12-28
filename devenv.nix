@@ -1,5 +1,7 @@
 { pkgs, lib, ... }:
 let
+  host = pkgs.stdenv.hostPlatform;
+  runnerVar = "CARGO_TARGET_${host.rust.cargoEnvVarTarget}_RUNNER";
   linuxGuiLibs = lib.makeLibraryPath (
     with pkgs;
     [
@@ -15,18 +17,29 @@ let
       wayland
     ]
   );
-  guiCommand = args: ''
-    ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-      gui_libs="${linuxGuiLibs}"
-      if [ -d /run/opengl-driver/lib ]; then
-        gui_libs="$gui_libs:/run/opengl-driver/lib"
-      fi
-      export LD_LIBRARY_PATH="$gui_libs''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    ''}
-    exec cargo run ${args} -- "$@"
+  guiSetup = lib.optionalString host.isLinux ''
+    # winit loads the display backend at runtime, including under cargo run.
+    gui_libs="${linuxGuiLibs}"
+    if [ -d /run/opengl-driver/lib ]; then
+      gui_libs="$gui_libs:/run/opengl-driver/lib"
+    fi
+    case "''${LD_LIBRARY_PATH-}:" in
+      "$gui_libs:"*) ;;
+      *) export LD_LIBRARY_PATH="$gui_libs''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+    esac
+    unset gui_libs
   '';
 in
 {
+  # Cargo constructs its own loader path. Apply the GUI paths at exec time
+  # even if a shell reload or a parent process dropped LD_LIBRARY_PATH.
+  env = lib.optionalAttrs host.isLinux {
+    ${runnerVar} = toString (pkgs.writeShellScript "reviewable-gui-runner" ''
+      ${guiSetup}
+      exec "$@"
+    '');
+  };
+
   packages = [
     pkgs.gh
     pkgs.git
@@ -44,12 +57,12 @@ in
 
   scripts.run = {
     description = "Build and launch Reviewable";
-    exec = guiCommand "--bin reviewable";
+    exec = ''exec cargo run --bin reviewable -- "$@"'';
   };
 
   scripts.storybook = {
     description = "Build and launch the component storybook";
-    exec = guiCommand "--features storybook --bin storybook";
+    exec = ''exec cargo run --features storybook --bin storybook -- "$@"'';
   };
 
   scripts.release = {
@@ -66,7 +79,22 @@ in
     '';
   };
 
+  enterTest = lib.optionalString host.isLinux ''
+    # Check the runner for the installed compiler's host independently of nixpkgs.
+    host_target=$(rustc -vV | sed -n 's/^host: //p' | tr '[:lower:]-' '[:upper:]_')
+    env -u LD_LIBRARY_PATH "$(printenv "CARGO_TARGET_''${host_target}_RUNNER")" python3 - <<'PYTHON'
+    import ctypes
+    import os
+    if "${lib.getLib pkgs.wayland}/lib" not in os.environ.get("LD_LIBRARY_PATH", "").split(":"):
+        raise SystemExit("The Cargo runner did not export the Wayland library path")
+    for library in ("libwayland-client.so.0", "libxkbcommon.so.0", "libX11.so.6"):
+        ctypes.CDLL(library)
+    PYTHON
+  '';
+
   enterShell = ''
+    ${guiSetup}
+
     # devenv evaluates stdout as shell code during zsh reloads.
     {
       echo "rustc $(rustc --version)"

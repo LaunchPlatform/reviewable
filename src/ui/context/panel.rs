@@ -122,6 +122,7 @@ impl ContextUiState {
             ContextEvent::Restore => self.expanded = false,
             ContextEvent::StackRatio(ratio) => self.stack_ratio = *ratio,
             ContextEvent::OpenSymbol { .. }
+            | ContextEvent::Retarget { .. }
             | ContextEvent::CycleEdge { .. }
             | ContextEvent::OpenReference { .. } => return false,
         }
@@ -158,6 +159,10 @@ pub(in crate::ui) enum ContextEvent {
         path: String,
         line: u32,
         name: String,
+        address: String,
+        pane: ContextPane,
+    },
+    Retarget {
         address: String,
         pane: ContextPane,
     },
@@ -753,6 +758,7 @@ impl ContextEvent {
                 address,
                 pane,
             },
+            CallPathEvent::Retarget(address) => Self::Retarget { address, pane },
             CallPathEvent::CycleEdge { from, to } => Self::CycleEdge { from, to, pane },
         }
     }
@@ -801,8 +807,18 @@ fn show_call_path(
         view,
         editor_symbol,
     };
-    let report = ui
-        .push_id(pane_salt(pane), |ui| crate::ui::call_path::show(ui, &props))
+    // Keep both revisions usable when the divider leaves only enough
+    // room for the controls. The scrollbar also works over a zoomable map.
+    let height = ui.available_height();
+    let report = egui::ScrollArea::vertical()
+        .id_salt(("call-path-scroll", pane_salt(pane)))
+        .min_scrolled_height(0.)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_max_height(height.max(300.));
+            ui.push_id(pane_salt(pane), |ui| crate::ui::call_path::show(ui, &props))
+                .inner
+        })
         .inner;
     events.extend(
         report
@@ -1397,6 +1413,56 @@ mod tests {
         crate::ui::fixtures::call_path_view(target, &[&[caller]])
     }
 
+    #[test]
+    fn short_call_path_pane_scrolls_to_map_controls() {
+        let ctx = egui::Context::default();
+        let view = path_for("target", "caller");
+        let mut visible = false;
+        for tick in 0..12 {
+            let mut events = vec![egui::Event::PointerMoved(egui::pos2(30., 15.))];
+            if tick == 2 {
+                events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., -300.),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400., 110.),
+                    )),
+                    events,
+                    time: Some(f64::from(tick) * 0.05),
+                    ..Default::default()
+                },
+                |ui| {
+                    super::show_call_path(
+                        ui,
+                        &view,
+                        super::ContextPane::Current,
+                        None,
+                        &mut Vec::new(),
+                    );
+                },
+            );
+            visible |= output.shapes.iter().any(|shape| {
+                let egui::Shape::Text(text) = &shape.shape else {
+                    return false;
+                };
+                text.galley.text().contains("Click a call")
+                    && text.visual_bounding_rect().center().y < 110.
+                    && shape
+                        .clip_rect
+                        .contains(text.visual_bounding_rect().center())
+            });
+            output.drop_without_applying_deltas();
+        }
+        assert!(visible, "cannot scroll to the route strip");
+    }
     fn caller_name(view: &super::CallPathView) -> &str {
         view.path.chains[0][0].name.as_str()
     }

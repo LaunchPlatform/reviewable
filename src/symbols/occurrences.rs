@@ -25,6 +25,34 @@ pub(crate) struct SymbolMark {
 }
 
 impl SymbolIndex {
+    /// Read a single indexed row without scanning or parsing the source.
+    pub(crate) fn map_line(
+        &self,
+        path: &str,
+        line: u32,
+    ) -> Option<(&str, &[crate::highlight::TokenSpan])> {
+        let file = self.files.get(*self.file_at.get(path)?)?;
+        let row = crate::idx(line.checked_sub(1)?);
+        file.model.newlines.get(row)?;
+        let spans = self
+            .highlights
+            .get(path)
+            .and_then(|highlight| highlight.lines.get(row))
+            .map_or(&[][..], Vec::as_slice);
+        Some((self.line_text(path, line)?, spans))
+    }
+
+    /// The overview draws one connection per resolved edge. The editor can
+    /// still cycle through every occurrence via the normal edge event.
+    pub(crate) fn map_call_line(&self, from: &str, to: &str) -> Option<u32> {
+        let caller = self.function_index_by_address(from)?;
+        let target = self.function_index_by_address(to)?;
+        let &(start, _) = self.call_graph.edge_spans.get(&(caller, target))?.first()?;
+        let path = &self.symbols.get(caller)?.path;
+        let file = self.files.get(*self.file_at.get(path)?)?;
+        Some(line_of_byte(&file.model, start))
+    }
+
     /// Source line `line` (1-based), without the trailing newline.
     pub(crate) fn line_text(&self, path: &str, line: u32) -> Option<&str> {
         let file = self.files.get(*self.file_at.get(path)?)?;
@@ -797,8 +825,9 @@ mod tests {
             SourceAt::String
         ));
 
-        // The byte in the middle of Some('…') in this file is what crashed the app.
-        let call_path = include_str!("../ui/call_path.rs");
+        // Preserve the original crash input independently of the old call diagram.
+        let call_path =
+            "TextWrapping { max_rows: 1, break_anywhere: true, overflow_character: Some('…') }";
         let at = call_path.find("Some('…')").unwrap();
         let mid = at + "Some('".len() + 1;
         assert!(!call_path.is_char_boundary(mid));

@@ -1,4 +1,4 @@
-//! Call-path diagram stories. Each diagram is laid out once, as the app does when it stores a path.
+//! Call path stories with offline caller walks and source excerpts.
 
 use super::Story;
 use super::StoryState;
@@ -10,6 +10,8 @@ const GROUP: &str = "Call path";
 
 pub(super) fn stories() -> Vec<Story> {
     vec![
+        file_map(),
+        hop_sequence(),
         Story {
             folder: "Components/Code",
             tags: &["navigation", "graph"],
@@ -144,5 +146,186 @@ impl StoryState for Fixture {
         if let Some(event) = report.events.last() {
             self.last = format!("{event:?}");
         }
+    }
+}
+
+fn file_map() -> Story {
+    Story {
+        folder: "Components/Code",
+        tags: &["navigation", "graph"],
+        group: GROUP,
+        name: "File map",
+        make: || Box::<FileMap>::default(),
+    }
+}
+
+#[derive(Default)]
+struct FileMap {
+    sequence_only: bool,
+    job: Option<crate::ui::worker::Worker<(CallPathView, crate::symbols::SymbolIndex)>>,
+    index: Option<crate::symbols::SymbolIndex>,
+    view: Option<CallPathView>,
+    last: String,
+}
+
+fn sample(cancel: &std::sync::atomic::AtomicBool) -> (CallPathView, crate::symbols::SymbolIndex) {
+    let sources = [
+        (
+            "src/main.rs",
+            r"mod api;
+mod import;
+mod cli;
+mod search;
+mod app;
+mod keys;
+
+fn main() {
+    let input = std::env::args().nth(1).unwrap_or_default();
+    cli::run(&input, &input);
+}
+",
+        ),
+        (
+            "src/keys.rs",
+            r"/// Canonical form used for lookups.
+pub fn normalize(key: &str) -> String {
+    key.trim().to_lowercase()
+}
+
+pub fn matches(left: &str, right: &str) -> bool {
+    normalize(left) == normalize(right)
+}
+",
+        ),
+        (
+            "src/api.rs",
+            r"use std::collections::HashMap;
+
+pub fn lookup(
+    records: &HashMap<String, usize>,
+    query: &str,
+) -> Option<usize> {
+    let key = crate::keys::normalize(query);
+    records.get(&key).copied()
+}
+",
+        ),
+        (
+            "src/import.rs",
+            r"pub fn load(input: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    for line in input.lines() {
+        let key = crate::keys::normalize(line);
+        if !key.is_empty() {
+            keys.push(key);
+        }
+    }
+    keys
+}
+",
+        ),
+        (
+            "src/app.rs",
+            r"pub fn on_submit(text: &str, query: &str) -> bool {
+    crate::search::contains(text, query)
+}
+",
+        ),
+        (
+            "src/search.rs",
+            r"pub fn contains(text: &str, query: &str) -> bool {
+    crate::cli::run(text, query).is_some()
+}
+",
+        ),
+        (
+            "src/cli.rs",
+            r"use std::collections::HashMap;
+
+pub fn run(input: &str, query: &str) -> Option<usize> {
+    let keys = crate::import::load(input);
+    let mut records = HashMap::new();
+    for (i, key) in keys.into_iter().enumerate() {
+        records.insert(key, i);
+    }
+    crate::api::lookup(&records, query)
+}
+",
+        ),
+    ]
+    .into_iter()
+    .map(|(p, s)| (p.to_owned(), s.to_owned()))
+    .collect();
+    let index = crate::symbols::SymbolIndex::reviewed_tree(
+        &sources,
+        "abc",
+        crate::git::review::Retention::Session,
+        cancel,
+    );
+    let address = index
+        .symbols
+        .iter()
+        .find(|n| n.name == "normalize")
+        .map_or("", |n| n.address.as_str());
+    (
+        CallPathView::new(index.call_path_for(address), &index),
+        index,
+    )
+}
+
+impl StoryState for FileMap {
+    fn logic(&mut self, ctx: &egui::Context) {
+        use crate::ui::worker::Worker;
+        if let Some(result) = Worker::poll(&mut self.job) {
+            match result {
+                Ok((view, index)) => {
+                    self.view = Some(view);
+                    self.index = Some(index);
+                }
+                Err(error) => self.last = error.to_string(),
+            }
+        } else if self.view.is_none() && self.job.is_none() && self.last.is_empty() {
+            match Worker::start("map-story", ctx.clone(), sample) {
+                Ok(job) => self.job = Some(job),
+                Err(error) => self.last = error.to_string(),
+            }
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.add(egui::Label::new(&self.last).truncate());
+        if let Some(view) = &self.view {
+            if self.sequence_only {
+                crate::ui::call_path::map::sequence_story(ui, view);
+                return;
+            }
+            let props = CallPathProps {
+                view,
+                editor_symbol: None,
+            };
+            let report = crate::ui::call_path::show(ui, &props);
+            if let Some(crate::ui::call_path::CallPathEvent::Retarget(address)) =
+                report.events.last()
+                && let Some(index) = &self.index
+            {
+                self.view = CallPathView::retarget(index, address);
+            }
+            if let Some(event) = report.events.last() {
+                self.last = format!("{event:?}");
+            }
+        }
+    }
+}
+
+fn hop_sequence() -> Story {
+    Story {
+        name: "Hop sequence",
+        make: || {
+            Box::new(FileMap {
+                sequence_only: true,
+                ..FileMap::default()
+            })
+        },
+        ..file_map()
     }
 }
