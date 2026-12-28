@@ -83,6 +83,19 @@ fn pan(previous: f32, width: f32, block: Rect) -> f32 {
         .max(0.)
 }
 
+/// egui scrolls to the viewport edge. Reserve the fixed gutter when
+/// revealing a target that has moved behind it.
+pub(super) fn reveal(ui: &Ui, painter: &Painter, mut target: Rect, margin: f32) {
+    let viewport = ui.clip_rect();
+    let left = painter.clip_rect().left();
+    if target.left() < left {
+        target.min.x -= left - viewport.left();
+    }
+    if !viewport.contains_rect(target) {
+        ui.scroll_to_rect(target.expand(margin), None);
+    }
+}
+
 impl Row<'_> {
     pub(super) fn block(&self, range: std::ops::Range<usize>) -> Rect {
         let mut rect = super::wrap::visual_char_rects(self.galley, range.start, range.end)
@@ -162,8 +175,8 @@ impl Row<'_> {
             data.insert_temp(motion, cursor);
             prev != Some(cursor)
         });
-        if moved && !ui.clip_rect().contains_rect(target) {
-            ui.scroll_to_rect(target.expand(4.), None);
+        if moved {
+            reveal(ui, painter, target, 4.);
         }
         // Animate the emphasis only. The endpoint must match the selection on every frame.
         let rect = target;

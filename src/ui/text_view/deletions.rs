@@ -113,7 +113,7 @@ pub(super) fn paint_deletion_marks(
     };
     let row_rect = row.rect;
     // All chips on this row share the same gutter, regardless of chip width.
-    let gutter_left = row.origin.x - env.metrics.gutter_w;
+    let gutter_left = row.text_left - env.metrics.gutter_w;
     let paint = deletion_paint(ui);
     let mut x = row_rect.left() + 2.0;
     for &index in row_marks {
@@ -129,6 +129,9 @@ pub(super) fn paint_deletion_marks(
         );
         let id = ui.make_persistent_id(("unified-deletion-mark", index));
         let open = *env.open_deletion == Some(index);
+        if open && !env.wrap.is_wrap() {
+            ui.set_min_width(ui.clip_rect().width() + env.code.deletion_position.popup_overflow);
+        }
         let tip = if open {
             "Hide deleted lines".to_owned()
         } else if mark.lines.len() == 1 {
@@ -169,6 +172,10 @@ pub(in crate::ui) struct DeletionPosition {
     // Both edges in code rows, relative to the initial top of the popup.
     rows: Option<egui::Rangef>,
     motion: Motion,
+    // Wrapped lines have no corresponding horizontal position.
+    pub(super) painted_x: Option<f32>,
+    popup_overflow: f32,
+    pub(super) pending_x: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -477,7 +484,12 @@ pub(super) fn show_deletion_frame(
                 // The area's previous size must not cap a growing scroll viewport.
                 ui.set_height(height);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                egui::ScrollArea::both()
+                let mut area = egui::ScrollArea::both();
+                let shared_x = code.deletion_position.painted_x;
+                if let Some(x) = shared_x {
+                    area = area.horizontal_scroll_offset(x);
+                }
+                let output = area
                     .min_scrolled_width(1.0)
                     .min_scrolled_height(1.0)
                     .auto_shrink([false, true])
@@ -504,7 +516,40 @@ pub(super) fn show_deletion_frame(
                         }
                         rows.select(ui, &mut code.deletion_selection);
                         rows.paint(ui, mark, code.deletion_selection, highlights.edits);
+                        // Share the larger travel distance, accounting for the
+                        // floating frame's own margins and scrollbar.
+                        let natural = ui.min_size().x;
+                        if shared_x.is_some() {
+                            let widest = code
+                                .geoms
+                                .iter()
+                                .map(|g| g.rect.width())
+                                .fold(pane.width(), f32::max);
+                            ui.set_min_width(ui.clip_rect().width() + (widest - pane.width()));
+                        }
+                        natural
                     });
+                if let Some(x) = shared_x {
+                    let position = &mut code.deletion_position;
+                    let overflow = (output.inner - output.inner_rect.width()).max(0.);
+                    if (overflow - position.popup_overflow).abs() > 0.01 {
+                        position.popup_overflow = overflow;
+                        ctx.request_repaint();
+                    }
+                    let next = output.state.unclamped_offset().x;
+                    // The popup also springs back during a diff overscroll.
+                    // Only its own gesture should drive the document.
+                    if (next - x).abs() > 0.01
+                        && (ui.ui_contains_pointer()
+                            || ctx
+                                .dragged_id()
+                                .and_then(|id| ctx.read_response(id))
+                                .is_some_and(|drag| drag.layer_id == ui.layer_id()))
+                    {
+                        position.pending_x = Some(next);
+                        ctx.request_repaint();
+                    }
+                }
             });
             paint_handle(ui, id.with(Grip::Move), popup.response.rect, &paint, active);
             paint_resize_grips(ui, id, popup.response.rect, &paint, active);
@@ -630,10 +675,8 @@ impl DeletedRows<'_> {
         ));
         let text_x = self.inset + metrics.gutter_w;
         let width = ui.available_width().max(text_x + galley.size().x);
-        let (rect, response) = ui.allocate_exact_size(
-            egui::vec2(width, metrics.row_h),
-            egui::Sense::click_and_drag(),
-        );
+        let (rect, response, scroll_x) =
+            super::row::allocate_code_row(ui, egui::vec2(width, metrics.row_h));
         let response = response.on_hover_cursor(egui::CursorIcon::Text);
         response.widget_info(|| {
             let label = super::row::gutter_label(span.kind, span.no);
@@ -646,10 +689,10 @@ impl DeletedRows<'_> {
         if !ui.is_rect_visible(rect) {
             return response;
         }
-        let origin = rect.min + egui::vec2(text_x, 1.0);
+        let origin = rect.min + egui::vec2(text_x - scroll_x, 1.0);
         super::row::paint_gutter_label(ui.painter(), rect, self.inset, &span, &metrics.font, color);
         self.visible.push(RowGeom {
-            text_left: origin.x,
+            text_left: rect.left() + text_x,
             id: response.id,
             row,
             side: 0,
@@ -699,9 +742,12 @@ impl DeletedRows<'_> {
         edits: Option<&crate::diff::Intraline>,
     ) {
         for geom in &self.visible {
+            let painter = ui
+                .painter()
+                .with_clip_rect(super::row::code_clip(geom.rect, geom.text_left));
             if let (Some(edits), Some(no)) = (edits, geom.line_no) {
                 super::row::paint_edits(
-                    ui.painter(),
+                    &painter,
                     &geom.galley,
                     geom.origin,
                     edits,
@@ -711,7 +757,7 @@ impl DeletedRows<'_> {
                 );
             }
             selection::paint_text_selection(
-                ui.painter(),
+                &painter,
                 &selection::SelPaint {
                     galley: &geom.galley,
                     origin: geom.origin,
@@ -724,8 +770,13 @@ impl DeletedRows<'_> {
                 },
                 crate::ui::appearance::Shade::current(ui),
             );
-            ui.painter()
-                .galley(geom.origin, std::sync::Arc::clone(&geom.galley), self.color);
+            painter.galley(geom.origin, std::sync::Arc::clone(&geom.galley), self.color);
+            super::row::paint_left_fade(
+                &painter,
+                geom.origin,
+                &geom.galley,
+                deletion_paint(ui).frame_fill,
+            );
         }
     }
 }

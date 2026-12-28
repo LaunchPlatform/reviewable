@@ -1060,6 +1060,10 @@ fn open_file_app() -> crate::ui::ReviewApp {
 }
 
 fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
+    paint_file_hit(app, ui);
+}
+
+fn paint_file_hit(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) -> Option<super::IdentHit> {
     let mut mode = app.diff_mode;
     let mut cmds = Vec::new();
 
@@ -1072,7 +1076,7 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
     let hunk_at = app.hunk_at;
     let hunk_index = app.hunk_index;
     let ratio = app.split_ratio;
-    super::paint_center(
+    let hit = super::paint_center(
         ui,
         &mut crate::ui::tab_bar::HistoryControls::default(),
         super::CenterPaint {
@@ -1116,6 +1120,7 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
         },
     );
     app.diff_mode = mode;
+    hit
 }
 
 /// One real frame: the same begin, paint, and finish the window uses.
@@ -4824,4 +4829,239 @@ fn modifier_underline_distinguishes_template_text_from_a_local_use() {
     };
     assert_eq!(names(12), Vec::<String>::new());
     assert_eq!(names(19), vec!["item".to_owned()]);
+}
+
+#[test]
+fn horizontal_scroll_keeps_line_numbers_and_gutter_hits_in_place() {
+    let mut app = open_file_app();
+    let long = "value + ".repeat(80);
+    let patch = format!("@@ -1,2 +1,2 @@\n short\n-old\n+{long}\n");
+    app.session.as_mut().expect("session").center = crate::ui::Center::diff(
+        "lib.rs".to_owned(),
+        crate::diff::parse_unified(&patch),
+        crate::ui::DiffOrigin::Gitoxide,
+    );
+    app.diff_mode = crate::ui::DiffMode::Unified;
+    app.line_wrap = super::LineWrap::Scroll;
+    let ctx = egui::Context::default();
+    let paint = |app: &mut crate::ui::ReviewApp, events| {
+        let output = paint_deletion_input(&ctx, app, events);
+        let position = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some((t.pos, shape.clip_rect))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing painted text {label:?}"))
+        };
+        let code = position(&long);
+        let faded = output.shapes.iter().any(|shape| {
+            let egui::Shape::Mesh(mesh) = &shape.shape else {
+                return false;
+            };
+            let bounds = mesh.calc_bounds();
+            (bounds.left() - code.1.left()).abs() < 0.5
+                && bounds.contains(code.1.left_center())
+                && mesh
+                    .vertices
+                    .iter()
+                    .any(|v| (v.pos.x - bounds.left()).abs() < 0.5 && v.color.a() > 0)
+                && mesh
+                    .vertices
+                    .iter()
+                    .any(|v| (v.pos.x - bounds.right()).abs() < 0.5 && v.color.a() == 0)
+        });
+        let result = (position("    1").0, position("+   2").0, code, faded);
+        output.drop_without_applying_deltas();
+        result
+    };
+    paint(&mut app, vec![]);
+    let (short, added, (origin, _), faded) = paint(&mut app, vec![]);
+    assert!(!faded, "the start of the line should be fully legible");
+    let pointer = app.code.viewport.expect("viewport").center();
+    paint(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(pointer),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(-1800., 0.),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let (first, second, (scrolled, clip), faded) = paint(&mut app, vec![]);
+    assert!(
+        scrolled.x < origin.x - 100.,
+        "code should scroll past the gutter"
+    );
+    assert_eq!((first, second), (short, added));
+    assert!(faded, "clipped code should fade at the gutter");
+    assert!(
+        clip.left() >= origin.x,
+        "code must be clipped at the gutter"
+    );
+    for (pos, line) in [(short, 1), (added, 2)] {
+        let gutter_pos = pos + egui::vec2(8., 5.);
+        assert_eq!(
+            super::selection::gutter_line_at(&app.code.geoms, gutter_pos),
+            Some((0, line))
+        );
+        assert!(super::selection::loc_at(&app.code.geoms, gutter_pos).is_none());
+    }
+}
+
+#[test]
+fn horizontal_scroll_keeps_file_hover_and_trackpad_bounce_out_of_the_gutter() {
+    let mut app = open_file_app();
+    app.line_wrap = super::LineWrap::Scroll;
+    app.session.as_mut().expect("session").center = crate::ui::Center::file(
+        "lib.rs".to_owned(),
+        vec!["long_identifier".repeat(30)],
+        crate::ui::FileExtent::Full,
+    );
+    let ctx = egui::Context::default();
+    let frame = |app: &mut crate::ui::ReviewApp, events| {
+        let mut hit = None;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800., 400.),
+            )),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            app.begin_frame_selection(ui.ctx());
+            hit = paint_file_hit(app, ui);
+            app.finish_frame_selection(ui.ctx());
+        })
+        .drop_without_applying_deltas();
+        hit
+    };
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![]);
+    let row = &app.code.geoms[0];
+    let left = row.text_left;
+    let pos = egui::pos2(left + 15., row.rect.center().y);
+    let pan = |delta| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(delta, 0.),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Trackpad,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    frame(&mut app, pan(-80.));
+    let hit = frame(&mut app, vec![]).expect("visible part of identifier");
+    assert!(app.code.geoms[0].origin.x < left);
+    assert_eq!(hit.token.left(), left, "underline must stop at the gutter");
+    frame(&mut app, pan(240.));
+    frame(&mut app, vec![]);
+    assert!(app.code.geoms[0].origin.x > left, "exercise rubber banding");
+    assert_eq!(app.code.geoms[0].text_left, left);
+}
+
+#[test]
+fn deleted_lines_share_horizontal_scroll_with_the_diff() {
+    let mut app = open_file_app();
+    let old = format!("old_{}", "abcdefghij".repeat(45));
+    let new = format!("new_{}", "abcdefghij".repeat(20));
+    let patch = format!("@@ -1 +1 @@\n-{old}\n+{new}\n");
+    app.session.as_mut().expect("session").center = crate::ui::Center::diff(
+        "lib.rs".to_owned(),
+        crate::diff::parse_unified(&patch),
+        crate::ui::DiffOrigin::Gitoxide,
+    );
+    app.diff_mode = crate::ui::DiffMode::Unified;
+    app.line_wrap = super::LineWrap::Scroll;
+    let ctx = egui::Context::default();
+    let paint = |app: &mut crate::ui::ReviewApp, events| {
+        let output = paint_deletion_input(&ctx, app, events);
+        let x = |label: &str| {
+            output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos.x),
+                _ => None,
+            })
+        };
+        let result = (x(&new), x(&old), x("+   1"), x("-   1"));
+        output.drop_without_applying_deltas();
+        result
+    };
+    let wheel = |pos, dx| {
+        // Start each gesture explicitly so egui doesn't smooth successive
+        // wheel events together when the direction changes.
+        let event = |phase, x| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(x, 0.),
+            phase,
+            source: egui::MouseWheelSource::Trackpad,
+            modifiers: egui::Modifiers::NONE,
+        };
+        vec![
+            egui::Event::PointerMoved(pos),
+            event(egui::TouchPhase::Start, 0.),
+            event(egui::TouchPhase::Move, dx),
+        ]
+    };
+    paint(&mut app, vec![]);
+    let (start, _, gutter, _) = paint(&mut app, vec![]);
+    let pane = app.code.viewport.expect("diff").center();
+    paint(&mut app, wheel(pane, -180.));
+    app.open_deletion = Some(0);
+    paint(&mut app, vec![]);
+    let aligned = |app: &mut crate::ui::ReviewApp| {
+        let (added, deleted, plus, minus) = paint(app, vec![]);
+        assert_eq!((plus, minus), (gutter, gutter));
+        assert_eq!(added, deleted, "old and new columns must line up");
+        added.expect("added line")
+    };
+    let opened = aligned(&mut app);
+    assert!(opened < start.expect("initial line") - 10.);
+    let popup = app.deletion_popup.expect("popup").center();
+    paint(&mut app, wheel(popup, -240.));
+    let moved = aligned(&mut app);
+    assert!(moved < opened - 10., "the popup should scroll the diff");
+    paint(&mut app, wheel(pane, 120.));
+    assert!(
+        aligned(&mut app) > moved + 10.,
+        "the diff should scroll the popup"
+    );
+    let before = aligned(&mut app);
+    for _ in 0..8 {
+        paint(&mut app, wheel(popup, -0.25));
+        aligned(&mut app);
+    }
+    assert!(
+        aligned(&mut app) < before - 1.,
+        "small trackpad movements should accumulate"
+    );
+    // Reverse a trackpad gesture before the left-edge bounce settles.
+    paint(&mut app, wheel(pane, 450.));
+    let (bounced, old_x, _, _) = paint(&mut app, wheel(pane, -240.));
+    assert_eq!(bounced, old_x);
+    assert!(bounced.expect("bounced row") > start.expect("initial line"));
+    assert!(
+        aligned(&mut app) < start.expect("initial line"),
+        "the popup must not undo a reversal in the diff"
+    );
+    // The deletion extends far beyond the right edge of the replacement.
+    for _ in 0..8 {
+        paint(&mut app, wheel(popup, -300.));
+        aligned(&mut app);
+    }
+    assert!(
+        aligned(&mut app) < -800.,
+        "the shorter replacement must not cap scrolling"
+    );
 }

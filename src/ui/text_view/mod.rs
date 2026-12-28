@@ -1148,15 +1148,21 @@ pub(super) fn show_diff(
             minimap: minimap_scroll,
             total_rows,
             horizontal: document::horizontal_scroll(env.wrap),
+            popup_x: env.code.deletion_position.pending_x.take(),
         },
         CodeWheel {
             hover_bar: env.hover_bar,
             sticky: env.code.sticky_rects,
             prior_viewport: env.prior_viewport,
         },
-        |ui, placed| {
-            // Capture the painted origin before egui updates the scroll offset for the next frame.
-            origin.get_or_insert_with(|| ui.cursor().top() - placed.y);
+        |ui, placed, visible| {
+            // egui updates the offset after painting. Share the current frame's
+            // unrounded offset so small trackpad movements accumulate.
+            origin.get_or_insert_with(|| {
+                env.code.deletion_position.painted_x =
+                    (!env.wrap.is_wrap()).then_some(visible.left());
+                ui.cursor().top() - placed.y
+            });
             paint_diff_strip(
                 ui,
                 path,
@@ -1388,13 +1394,14 @@ pub(super) fn show_file(
             minimap: minimap_scroll,
             total_rows,
             horizontal: document::horizontal_scroll(env.wrap),
+            popup_x: None,
         },
         CodeWheel {
             hover_bar: env.hover_bar,
             sticky: env.code.sticky_rects,
             prior_viewport: env.prior_viewport,
         },
-        |ui, placed| match placed.strip {
+        |ui, placed, _| match placed.strip {
             super::viewer::Strip::Code {
                 row: index, folded, ..
             } => {

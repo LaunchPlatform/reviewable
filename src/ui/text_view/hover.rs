@@ -202,12 +202,11 @@ pub(in crate::ui) fn relocated_token(
     let geom = geoms
         .iter()
         .find(|geom| geom.line_no == Some(anchor.line) && geom.side == anchor.side)?;
-    if !viewport.intersects(geom.rect) {
-        return None;
-    }
+    let visible = super::row::code_clip(geom.rect, geom.text_left).intersect(viewport);
     token_fragments(&geom.galley, geom.origin, anchor.start, anchor.end)
         .into_iter()
-        .find(|token| viewport.intersects(*token))
+        .map(|token| token.intersect(visible))
+        .find(egui::Rect::is_positive)
 }
 
 pub(in crate::ui) fn anchored_underline(token: egui::Rect) -> [egui::Pos2; 2] {
