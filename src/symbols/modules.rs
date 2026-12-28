@@ -649,8 +649,10 @@ enum TypeTarget {
 #[derive(Default)]
 struct FileInfo {
     derived_defaults: HashSet<u32>,
+    uncertain_defaults: Vec<RawPath>,
     returns: HashMap<u32, ReturnPath>,
-    self_factories: HashMap<u32, Option<RawPath>>,
+    impl_owners: HashMap<u32, RawPath>,
+    self_factories: HashSet<u32>,
     // Parameter name byte -> declared type, receiver byte -> dotted field.
     parameters: HashMap<u32, RawPath>,
     fields: HashMap<u32, Seg>,
@@ -1361,6 +1363,7 @@ fn factory_sites<'a>(
             if let Some((method, prefix)) = raw.segments.split_last()
                 && method.name == "default"
                 && let Some(ty) = types.resolve_type(raw, prefix, mods, info)
+                && !types.uncertain_defaults.contains(&ty)
                 && !types.methods.contains_key(&(ty, "default"))
                 && let Some(def) = infos.get(&index.symbols[ty].path)
                 && def.derived_defaults.contains(&index.name_byte(ty))
@@ -1928,6 +1931,54 @@ fn named_export(node: Node<'_>, src: &str, parent: ImportRoot) -> Option<Export>
     })
 }
 
+fn harvest_result(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
+    let Some(name) = node.child_by_field_name("name") else {
+        return;
+    };
+    let owner = node
+        .parent()
+        .and_then(|body| body.parent())
+        .filter(|n| n.kind() == "impl_item");
+    let trait_name = owner
+        .and_then(|n| n.child_by_field_name("trait"))
+        .map(|n| node_text(src, n));
+    if trait_name.is_some()
+        && !(node_text(src, name) == "default"
+            && matches!(
+                trait_name,
+                Some("Default" | "std::default::Default" | "core::default::Default")
+            ))
+    {
+        return;
+    }
+    // Even a non-function or an async method can hide a derived default.
+    if let Some(ty) = owner.and_then(|n| n.child_by_field_name("type"))
+        && let Some(raw) = scoped_path(ty, src, file)
+    {
+        if node.kind() == "const_item" {
+            if node_text(src, name) == "default" {
+                info.uncertain_defaults.push(raw);
+            }
+            return;
+        }
+        info.impl_owners.insert(node_start(name), raw);
+    }
+    if node.kind() != "function_item" || !synchronous(node) {
+        return;
+    }
+    if owner.is_some()
+        && node
+            .child_by_field_name("return_type")
+            .is_some_and(|ty| node_text(src, ty) == "Self")
+    {
+        info.self_factories.insert(node_start(name));
+    } else if (module_item(node) || owner.is_some())
+        && let Some(result) = return_path(node, src, file)
+    {
+        info.returns.insert(node_start(name), result);
+    }
+}
+
 fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
     if node.kind() == "parameter"
         && let Some(name) = node.child_by_field_name("pattern")
@@ -1968,36 +2019,16 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
     {
         info.derived_defaults.insert(node_start(name));
     }
-    if node.kind() == "function_item"
-        && synchronous(node)
-        && let Some(name) = node.child_by_field_name("name")
-        && let Some(ty) = node.child_by_field_name("return_type")
+    // Incomplete impls may hide a default override from the grammar.
+    if node.kind() == "impl_item"
+        && node.has_error()
+        && let Some(ty) = node.child_by_field_name("type")
+        && let Some(raw) = scoped_path(ty, src, file)
     {
-        let owner = node
-            .parent()
-            .and_then(|body| body.parent())
-            .filter(|n| n.kind() == "impl_item");
-        let trait_name = owner
-            .and_then(|n| n.child_by_field_name("trait"))
-            .map(|n| node_text(src, n));
-        if node_text(src, ty) == "Self"
-            && let Some(owner) = owner
-            && (trait_name.is_none()
-                || (node_text(src, name) == "default"
-                    && matches!(
-                        trait_name,
-                        Some("Default" | "std::default::Default" | "core::default::Default")
-                    )))
-        {
-            let path = owner
-                .child_by_field_name("type")
-                .and_then(|ty| scoped_path(ty, src, file));
-            info.self_factories.insert(node_start(name), path);
-        } else if (module_item(node) || (owner.is_some() && trait_name.is_none()))
-            && let Some(result) = return_path(node, src, file)
-        {
-            info.returns.insert(node_start(name), result);
-        }
+        info.uncertain_defaults.push(raw);
+    }
+    if matches!(node.kind(), "function_item" | "const_item") {
+        harvest_result(node, src, file, info);
     }
     if matches!(node.kind(), "function_item" | "function_signature_item")
         && has_test_attribute(node, src)
@@ -2242,6 +2273,7 @@ struct TypePaths<'a> {
     fields: HashMap<(usize, &'a str), Option<usize>>,
     variants: HashMap<(usize, &'a str), Option<usize>>,
     methods: HashMap<(usize, &'a str), Option<usize>>,
+    uncertain_defaults: HashSet<usize>,
     factory_owners: HashMap<usize, usize>,
     declarations: HashMap<(&'a str, u32), usize>,
     names: HashSet<&'a str>,
@@ -2301,28 +2333,29 @@ impl<'a> TypePaths<'a> {
         // across impls and resolve explicit factory owners like super::App
         // against the module where the impl was written.
         for (slot, symbol) in index.symbols.iter().enumerate() {
+            let Some(info) = infos.get(&symbol.path) else {
+                continue;
+            };
+            let at = index.name_byte(slot);
+            let raw = info.impl_owners.get(&at);
             if !symbol.is_function() {
                 continue;
             }
             let Some(owner) = method_owner(index, slot) else {
                 continue;
             };
-            let module = mods.at(&symbol.path, index.name_byte(slot));
-            let local = paths
-                .definitions
-                .get(&(symbol.path.as_str(), module, owner));
-            let factory = infos.get(&symbol.path).and_then(|info| {
-                let raw = info.self_factories.get(&index.name_byte(slot))?;
-                Some((info, raw))
-            });
-            let ty = local.copied().unwrap_or_else(|| {
-                let (info, raw) = factory?;
-                let raw = raw.as_ref()?;
+            let module = mods.at(&symbol.path, at);
+            let ty = if let Some(raw) = raw {
                 paths.resolve_type(raw, &raw.segments, mods, info)
-            });
+            } else {
+                paths
+                    .definitions
+                    .get(&(symbol.path.as_str(), module, owner))
+                    .copied()
+                    .flatten()
+            };
             if let Some(ty) = ty {
-                // The impl may use an alias. Propagate the declaration's identity.
-                if factory.is_some() {
+                if info.self_factories.contains(&at) {
                     paths.factory_owners.insert(slot, ty);
                 }
                 paths
@@ -2330,6 +2363,13 @@ impl<'a> TypePaths<'a> {
                     .entry((ty, &symbol.name))
                     .and_modify(|target| *target = None)
                     .or_insert(Some(slot));
+            }
+        }
+        for info in infos.values() {
+            for raw in &info.uncertain_defaults {
+                if let Some(ty) = paths.resolve_type(raw, &raw.segments, mods, info) {
+                    paths.uncertain_defaults.insert(ty);
+                }
             }
         }
         paths
