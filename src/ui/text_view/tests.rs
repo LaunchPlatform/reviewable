@@ -5046,6 +5046,15 @@ fn deleted_lines_share_horizontal_scroll_with_the_diff() {
         aligned(&mut app) < before - 1.,
         "small trackpad movements should accumulate"
     );
+    // Reverse a trackpad gesture before the left-edge bounce settles.
+    paint(&mut app, wheel(pane, 450.));
+    let (bounced, old_x, _, _) = paint(&mut app, wheel(pane, -240.));
+    assert_eq!(bounced, old_x);
+    assert!(bounced.expect("bounced row") > start.expect("initial line"));
+    assert!(
+        aligned(&mut app) < start.expect("initial line"),
+        "the popup must not undo a reversal in the diff"
+    );
     // The deletion extends far beyond the right edge of the replacement.
     for _ in 0..8 {
         paint(&mut app, wheel(popup, -300.));

@@ -537,7 +537,15 @@ pub(super) fn show_deletion_frame(
                         ctx.request_repaint();
                     }
                     let next = output.state.unclamped_offset().x;
-                    if (next - x).abs() > 0.01 {
+                    // The popup also springs back during a diff overscroll.
+                    // Only its own gesture should drive the document.
+                    if (next - x).abs() > 0.01
+                        && (ui.ui_contains_pointer()
+                            || ctx
+                                .dragged_id()
+                                .and_then(|id| ctx.read_response(id))
+                                .is_some_and(|drag| drag.layer_id == ui.layer_id()))
+                    {
                         position.pending_x = Some(next);
                         ctx.request_repaint();
                     }
