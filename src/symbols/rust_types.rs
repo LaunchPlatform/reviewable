@@ -451,20 +451,6 @@ impl LocalType {
             Self::Optional(_) => "Option",
         }
     }
-
-    fn declared(node: Node<'_>, src: &str, owner: Option<&str>) -> Option<Self> {
-        if node.kind() == "generic_type"
-            && matches!(
-                text(src, node.child_by_field_name("type")?),
-                "Option" | "std::option::Option" | "core::option::Option"
-            )
-            && let Some(arg) = sole_argument(node.child_by_field_name("type_arguments")?, None)
-            && let Some(inner) = base_type_name(arg, src, owner)
-        {
-            return Some(Self::Optional(inner));
-        }
-        base_type_name(node, src, owner).map(Self::Named)
-    }
 }
 
 struct FileWalker<'a> {
@@ -548,7 +534,7 @@ impl FileWalker<'_> {
             self.walk(alt);
         }
         let ty = if let Some(ty_node) = node.child_by_field_name("type") {
-            LocalType::declared(ty_node, self.src, self.impl_owner.as_deref())
+            self.declared_type(ty_node)
         } else {
             node.child_by_field_name("value")
                 .and_then(|value| self.infer_expr_type(value))
@@ -647,6 +633,32 @@ impl FileWalker<'_> {
         }
     }
 
+    fn declared_type(&self, node: Node<'_>) -> Option<LocalType> {
+        let owner = self.impl_owner.as_deref();
+        if node.kind() == "generic_type"
+            && self.is_standard_option(text(self.src, node.child_by_field_name("type")?))
+            && let Some(arg) = sole_argument(node.child_by_field_name("type_arguments")?, None)
+            && let Some(inner) = base_type_name(arg, self.src, owner)
+        {
+            return Some(LocalType::Optional(inner));
+        }
+        base_type_name(node, self.src, owner).map(LocalType::Named)
+    }
+
+    fn is_standard_option(&self, name: &str) -> bool {
+        match name {
+            "std::option::Option" | "core::option::Option" => true,
+            // A local Option<T> need not store T in its Some variant.
+            "Option" => !self.index.by_name.get(name).is_some_and(|ids| {
+                ids.iter().any(|&id| {
+                    let symbol = &self.index.symbols[id];
+                    symbol.path == self.path && is_type_def_kind(&symbol.kind)
+                })
+            }),
+            _ => false,
+        }
+    }
+
     fn bind_fn_params(&mut self, params: Node<'_>) {
         let mut cursor = params.walk();
         for child in params.named_children(&mut cursor) {
@@ -655,7 +667,7 @@ impl FileWalker<'_> {
             }
             let ty = child
                 .child_by_field_name("type")
-                .and_then(|ty| LocalType::declared(ty, self.src, self.impl_owner.as_deref()));
+                .and_then(|ty| self.declared_type(ty));
             if let Some(pat) = child.child_by_field_name("pattern") {
                 self.bind_pattern(pat, ty);
             }
@@ -833,9 +845,7 @@ impl FileWalker<'_> {
                 if child.kind() == "parameter" {
                     let ty = child
                         .child_by_field_name("type")
-                        .and_then(|ty| {
-                            LocalType::declared(ty, self.src, self.impl_owner.as_deref())
-                        })
+                        .and_then(|ty| self.declared_type(ty))
                         .or(inferred);
                     if let Some(pat) = child.child_by_field_name("pattern") {
                         self.bind_pattern(pat, ty);

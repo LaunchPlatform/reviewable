@@ -4913,3 +4913,38 @@ fn unrelated(input: Result<Other, Caller>) {
     let sites = super::sites_for_edge(&index, &shadowed.address, &method.address);
     assert_eq!(sites.iter().map(|s| s.line).collect::<Vec<_>>(), [10]);
 }
+
+#[test]
+fn rust_option_callers_do_not_unwrap_a_local_option_enum() {
+    let temp = TempDir::with_files(
+        "local-option",
+        &[(
+            "src/lib.rs",
+            "struct Caller;
+impl Caller { fn highlight(&self) {} }
+struct Other;
+impl Other { fn highlight(&self) {} }
+enum Option<T> { Some(Other), None(T) }
+use Option::Some;
+fn custom(input: Option<Caller>) {
+    if let Some(value) = input { value.highlight(); }
+}
+fn standard(input: std::option::Option<Caller>) {
+    if let std::option::Option::Some(value) = input { value.highlight(); }
+}",
+        )],
+    );
+    let index = index_repo(&temp);
+    let method = symbol(&index, "highlight", "src/lib.rs");
+    let path = index.call_path_for(&method.address);
+    let custom = symbol(&index, "custom", "src/lib.rs");
+    let standard = symbol(&index, "standard", "src/lib.rs");
+    assert!(
+        !path.chains.iter().any(|chain| chain_has(chain, custom)),
+        "{path:?}"
+    );
+    assert!(
+        path.chains.iter().any(|chain| chain_has(chain, standard)),
+        "{path:?}"
+    );
+}
