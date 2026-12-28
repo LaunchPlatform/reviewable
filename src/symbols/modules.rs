@@ -648,7 +648,7 @@ enum TypeTarget {
 
 #[derive(Default)]
 struct FileInfo {
-    self_factories: HashSet<u32>,
+    self_factories: HashMap<u32, Option<RawPath>>,
     // Parameter name byte -> declared type, receiver byte -> dotted field.
     parameters: HashMap<u32, RawPath>,
     fields: HashMap<u32, Seg>,
@@ -919,13 +919,13 @@ fn build_modules(
     let mut spans = Vec::new();
     let mut queries = Vec::new();
     let mut seen = HashSet::new();
-    let types = TypePaths::new(index, &mods);
     for (file, info) in &mut infos {
         if cancel.load(Ordering::Relaxed) {
             return empty_built();
         }
         bind_import_types(&mods, file, info);
     }
+    let types = TypePaths::new(index, &mods, &infos);
     let module_calls = module_calls(index, &mods, &infos, &libraries, &types, &mut spans, cancel);
     // Resolve constructors first. Receiver inference must respect imports
     // and any provisional targets rejected by the module walk.
@@ -1253,7 +1253,7 @@ fn factory_sites<'a>(
         }
         let path = index.tree.paths[crate::idx(call.path_index)].as_str();
         if let Some(info) = infos.get(&index.symbols[id].path)
-            && info.self_factories.contains(&index.name_byte(id))
+            && info.self_factories.contains_key(&index.name_byte(id))
             && let Some(owner) = method_owner(index, id)
         {
             factories.insert((path, call.start), super::rust_types::type_key(owner));
@@ -1862,7 +1862,10 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
                 && n.children(&mut n.walk()).any(|m| m.kind() == "async")
         })
     {
-        info.self_factories.insert(node_start(name));
+        let path = owner
+            .child_by_field_name("type")
+            .and_then(|ty| scoped_path(ty, src, file));
+        info.self_factories.insert(node_start(name), path);
     }
     if matches!(node.kind(), "function_item" | "function_signature_item")
         && has_test_attribute(node, src)
@@ -2112,7 +2115,11 @@ struct TypePaths<'a> {
 }
 
 impl<'a> TypePaths<'a> {
-    fn new(index: &'a super::SymbolIndex, mods: &ModuleTree) -> Self {
+    fn new(
+        index: &'a super::SymbolIndex,
+        mods: &ModuleTree,
+        infos: &BTreeMap<String, FileInfo>,
+    ) -> Self {
         use reviewable_model::model::KIND_ENUM;
         use reviewable_model::model::KIND_FIELD;
         use reviewable_model::model::KIND_MOD;
@@ -2157,8 +2164,9 @@ impl<'a> TypePaths<'a> {
                     .or_insert(Some(slot));
             }
         }
-        // An inherent impl can precede its declaration. Only associate a
-        // simple owner in the same module, and retain ambiguity across impls.
+        // An inherent impl can precede its declaration. Retain ambiguity
+        // across impls and resolve explicit factory owners like super::App
+        // against the module where the impl was written.
         for (slot, symbol) in index.symbols.iter().enumerate() {
             if !symbol.is_function() {
                 continue;
@@ -2167,10 +2175,15 @@ impl<'a> TypePaths<'a> {
                 continue;
             };
             let module = mods.at(&symbol.path, index.name_byte(slot));
-            if let Some(&Some(ty)) = paths
+            let local = paths
                 .definitions
-                .get(&(symbol.path.as_str(), module, owner))
-            {
+                .get(&(symbol.path.as_str(), module, owner));
+            let factory_owner = || {
+                let info = infos.get(&symbol.path)?;
+                let raw = info.self_factories.get(&index.name_byte(slot))?.as_ref()?;
+                paths.resolve_type(raw, &raw.segments, mods, info)
+            };
+            if let Some(ty) = local.copied().unwrap_or_else(factory_owner) {
                 paths
                     .methods
                     .entry((ty, &symbol.name))
