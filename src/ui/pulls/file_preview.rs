@@ -298,6 +298,7 @@ impl Preview {
             self.ready = result.ok().flatten();
         }
         self.layout.poll();
+        self.comparison_layout.poll();
         if let Some(doc) = &self.ready {
             self.images.set_rules(rules);
             self.images.poll(ctx, doc.sources.iter());
@@ -364,6 +365,7 @@ impl Preview {
                 parse(&center, Project::Local(Arc::from(Path::new("."))), "a".into(), "b".into(), None, cancel)
             }).ok();
         }
+        self.comparison_layout.poll();
         if let Some(Ok(doc)) = Worker::poll(&mut self.pending) {
             self.ready = doc;
         }
@@ -425,7 +427,7 @@ impl Preview {
             }
             return;
         };
-        let jump = (self.last != Some((layout, focus)))
+        let jump = (self.restore_y.is_none() && self.last != Some((layout, focus)))
             .then_some(focus)
             .flatten();
         self.last = Some((layout, focus));
@@ -437,53 +439,53 @@ impl Preview {
         }
         let scroll = scroll.show(ui, |ui| {
             let size = egui::TextStyle::Body.resolve(ui.style()).size.max(16.);
-                let columns = if doc.comparison.is_some() && layout != Layout::Unified {
-                    2.
-                } else {
-                    1.
-                };
-                let width = (ui.available_width() - 32.).clamp(0., size * 46. * columns);
-                let gutter = (ui.available_width() - width) * 0.5;
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.;
-                    ui.add_space(gutter);
-                    ui.vertical(|ui| {
-                        ui.set_width(width);
-                        ui.add_space(18.);
-                        ui.spacing_mut().item_spacing = egui::vec2(8., 12.);
-                        let blocked = self.images.blocked_origins(&doc.sources);
-                        if !blocked.is_empty() {
-                            warning(ui, &blocked, &mut self.images, &mut self.action);
+            let columns = if doc.comparison.is_some() && layout != Layout::Unified {
+                2.
+            } else {
+                1.
+            };
+            let width = (ui.available_width() - 32.).clamp(0., size * 46. * columns);
+            let gutter = (ui.available_width() - width) * 0.5;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.;
+                ui.add_space(gutter);
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    ui.add_space(18.);
+                    ui.spacing_mut().item_spacing = egui::vec2(8., 12.);
+                    let blocked = self.images.blocked_origins(&doc.sources);
+                    if !blocked.is_empty() {
+                        warning(ui, &blocked, &mut self.images, &mut self.action);
+                    }
+                    if doc.sources.len() > MAX_IMAGES {
+                        ui.weak("Only the first 12 images are eligible to load.");
+                    }
+                    if let Some((before, rows)) = &doc.comparison {
+                        Markdown::preview_style(ui, size);
+                        diff::View {
+                            before,
+                            after: &doc.after,
+                            images: &self.images,
+                            selection: &self.selection,
+                            layout,
+                            focus,
+                            measurements: &mut self.comparison_layout,
+                            gutter,
                         }
-                        if doc.sources.len() > MAX_IMAGES {
-                            ui.weak("Only the first 12 images are eligible to load.");
-                        }
-                        if let Some((before, rows)) = &doc.comparison {
-                            Markdown::preview_style(ui, size);
-                            diff::View {
-                                before,
-                                after: &doc.after,
-                                images: &self.images,
-                                selection: &self.selection,
-                                layout,
-                                focus,
-                                measurements: &mut self.comparison_layout,
-                                gutter,
-                            }
-                            .show(ui, rows, jump);
-                        } else {
-                            doc.after.show_preview(
-                                ui,
-                                &self.images,
-                                size,
-                                &self.selection,
-                                &mut self.layout,
-                            );
-                        }
-                        ui.add_space(24.);
-                    });
+                        .show(ui, rows, jump);
+                    } else {
+                        doc.after.show_preview(
+                            ui,
+                            &self.images,
+                            size,
+                            &self.selection,
+                            &mut self.layout,
+                        );
+                    }
+                    ui.add_space(24.);
                 });
             });
+        });
         crate::ui::context::quotes::preview_position(ui.ctx(), scroll.state.clamped_offset().y);
         self.selection.menu(
             ui,
@@ -556,6 +558,7 @@ mod tests {
                     Project::GitHub("owner/repo".into()),
                     String::new(),
                     String::new(),
+                    None,
                 )
             });
             let frame = egui::RawInput {
@@ -565,7 +568,7 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            ctx.run_ui(frame, |ui| preview.show(ui, Layout::Unified,None))
+            ctx.run_ui(frame, |ui| preview.show(ui, Layout::Unified, None))
                 .drop_without_applying_deltas();
             if preview.ready.is_some() {
                 attempts += 1;

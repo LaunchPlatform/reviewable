@@ -167,9 +167,10 @@ pub(super) fn align(
             ..Row::default()
         };
         if !row.hunks.is_empty() {
-            for (old_block, new_block) in std::sync::Arc::get_mut(&mut before.document)?.0[row.before.clone()]
-                .iter_mut()
-                .zip(&mut std::sync::Arc::get_mut(&mut after.document)?.0[row.after.clone()])
+            for (old_block, new_block) in std::sync::Arc::get_mut(&mut before.document)?.0
+                [row.before.clone()]
+            .iter_mut()
+            .zip(&mut std::sync::Arc::get_mut(&mut after.document)?.0[row.after.clone()])
             {
                 if cancel.load(Ordering::Relaxed) {
                     return None;
@@ -233,6 +234,15 @@ pub(super) struct Measurements {
     before_context: super::super::markdown::Layout,
     after: super::super::markdown::Layout,
     context: super::super::markdown::Layout,
+}
+
+impl Measurements {
+    pub(super) fn poll(&mut self) {
+        self.before.poll();
+        self.before_context.poll();
+        self.after.poll();
+        self.context.poll();
+    }
 }
 
 pub(super) struct View<'a> {

@@ -171,7 +171,14 @@ pub(in crate::ui::pulls) fn highlight(
     if ranges.is_empty() {
         return;
     }
-    let fill = edit_color(kind, if style.visuals.dark_mode { Shade::Dark } else { Shade::Light });
+    let fill = edit_color(
+        kind,
+        if style.visuals.dark_mode {
+            Shade::Dark
+        } else {
+            Shade::Light
+        },
+    );
     for section in job.sections.split_off(start) {
         let mut pos = section.byte_range.start.0;
         let end = section.byte_range.end.0;

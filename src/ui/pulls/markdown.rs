@@ -497,7 +497,8 @@ fn text_job(
     let mut job = egui::text::LayoutJob::default();
     let append = |job: &mut egui::text::LayoutJob, span: RichText| {
         span.append_to(
-            job, style,
+            job,
+            style,
             egui::FontSelection::Default,
             egui::Align::Center,
         );

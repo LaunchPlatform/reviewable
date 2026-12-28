@@ -484,7 +484,6 @@ fn preview_header(
     chrome: CenterChrome,
     change: Option<&crate::git::ChangedFile>,
     code: &mut CodeState,
-    focus: Option<usize>,
 ) -> bool {
     if chrome != CenterChrome::Code
         && let Some(super::context::quotes::Restore { y }) =
@@ -509,14 +508,7 @@ fn preview_header(
         code.preview.toggle(center);
         ui.ctx().request_repaint();
     }
-    if active {
-        code.viewport = None;
-        code.selection = None;
-        code.focused = false;
-        code.preview.show(ui, code.preview.layout(*mode), focus);
-        return true;
-    }
-    false
+    active
 }
 
 // Both local and remote documents use the same editor and review controls.
@@ -560,7 +552,12 @@ fn paint_document(
     // left pane, or close it, while the scroll lands on the same row.
     let paint_mode = code.begin_layout(ui.ctx(), *view.mode);
     let reveal = code.split_reveal.shown();
-    if preview_header(ui, history, center, view.mode, chrome, change, code, focus) {
+    if preview_header(ui, history, center, view.mode, chrome, change, code) {
+        code.viewport = None;
+        code.selection = None;
+        code.focused = false;
+        code.preview
+            .show(ui, code.preview.layout(*view.mode), focus);
         *open_deletion = None;
         *search = super::app::find_bar::DocumentFind::default();
         return None;

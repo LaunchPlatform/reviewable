@@ -731,10 +731,10 @@ fn mode_buttons(ui: &mut Ui, current: &mut DiffMode, mut linked: Option<&mut boo
         };
         if ui
             .add(
-                egui::Button::new(mode_label(ui, "code", label))
-                    .selected(*active)
+                kit::choice::button(ui, (*active).into(), mode_label(ui, "code", label))
                     .min_size(vec2(30., 30.)),
             )
+            .accessible_name("Source + Preview")
             .on_hover_text("Source + Preview · Compare unified changes with rendered Markdown")
             .clicked()
         {
@@ -745,8 +745,7 @@ fn mode_buttons(ui: &mut Ui, current: &mut DiffMode, mut linked: Option<&mut boo
     let room = ui.available_width();
     for mode in [DiffMode::Split, DiffMode::Unified] {
         let split = mode == DiffMode::Split;
-        let selected =
-            (*current == mode && !linked.as_deref().copied().unwrap_or_default()).into();
+        let selected = (*current == mode && !linked.as_deref().copied().unwrap_or_default()).into();
         let label = if split { "Split" } else { "Unified" };
         let button = if room < 170. || (linked.is_some() && room < 220.) {
             let icon = if split { "columns" } else { "rectangle" };

@@ -104,17 +104,21 @@ impl Selection {
         area.container_context_menu(|ui| {
             self.copy_item(ui);
             if let Some(old) = before
-                && crate::ui::kit::menu_button(ui,"file-code","Copy Markdown before").clicked()
+                && crate::ui::kit::menu_button(ui, "file-code", "Copy Markdown before").clicked()
             {
                 ui.ctx().copy_text(old.to_owned());
                 ui.close();
             }
-            if crate::ui::kit::menu_button(ui,"file-code",if before.is_some() {
+            if crate::ui::kit::menu_button(
+                ui,
+                "file-code",
+                if before.is_some() {
                     "Copy Markdown after"
                 } else {
                     "Copy Markdown source"
-                })
-                .clicked()
+                },
+            )
+            .clicked()
             {
                 ui.ctx().copy_text(source.to_owned());
                 ui.close();
