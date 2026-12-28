@@ -1,8 +1,7 @@
 { pkgs, lib, ... }:
 let
   host = pkgs.stdenv.hostPlatform;
-  target = lib.toUpper (builtins.replaceStrings [ "-" ] [ "_" ] host.rust.rustcTarget);
-  runnerVar = "CARGO_TARGET_${target}_RUNNER";
+  runnerVar = "CARGO_TARGET_${host.rust.cargoEnvVarTarget}_RUNNER";
   linuxGuiLibs = lib.makeLibraryPath (
     with pkgs;
     [
@@ -81,7 +80,9 @@ in
   };
 
   enterTest = lib.optionalString host.isLinux ''
-    env -u LD_LIBRARY_PATH "$(printenv ${runnerVar})" python3 - <<'PYTHON'
+    # Check the runner for the installed compiler's host independently of nixpkgs.
+    host_target=$(rustc -vV | sed -n 's/^host: //p' | tr '[:lower:]-' '[:upper:]_')
+    env -u LD_LIBRARY_PATH "$(printenv "CARGO_TARGET_''${host_target}_RUNNER")" python3 - <<'PYTHON'
     import ctypes
     import os
     if "${lib.getLib pkgs.wayland}/lib" not in os.environ.get("LD_LIBRARY_PATH", "").split(":"):
