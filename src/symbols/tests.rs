@@ -2810,6 +2810,105 @@ fn run() {
 }
 
 #[test]
+fn receiver_sites_field_alias_keeps_the_declaration() {
+    let root = TempDir::with_files(
+        "field-alias",
+        &[
+            (
+                "src/lib.rs",
+                "mod data; mod wrong; use data::State as Alias;
+impl Alias { fn open(&self) {} }
+struct Other; struct Shell { state: Alias }
+fn run(shell: Shell) { shell.state.open(); }",
+            ),
+            ("src/data.rs", "pub struct State;"),
+            (
+                "src/wrong.rs",
+                "use super::Other as State; impl State { pub fn open(&self) {} }",
+            ),
+        ],
+    );
+    let index = index_repo(&root);
+    let run = symbol(&index, "run", "src/lib.rs");
+    for (file, count) in [("src/wrong.rs", 0), ("src/lib.rs", 1)] {
+        let target = symbol(&index, "open", file);
+        assert_eq!(
+            super::sites_for_edge(&index, &run.address, &target.address).len(),
+            count
+        );
+    }
+}
+
+#[test]
+fn receiver_sites_qualified_optional_field() {
+    assert_receiver_sites(
+        "struct Option; struct App; impl App { fn apply(&self) {} }
+struct Shell { app: std::option::Option<App> }
+fn run(shell: Shell) { if let Some(a) = shell.app { a.apply(); } }",
+        &[("apply", &[3])],
+    );
+}
+
+#[test]
+fn receiver_sites_field_retains_unique_trait_method() {
+    assert_receiver_sites(
+        "struct App; impl Clone for App { fn clone(&self) -> Self { App } }
+struct Shell { app: App }
+fn run(s: Shell) { let _ = s.app.clone(); }",
+        &[("clone", &[3])],
+    );
+}
+
+#[test]
+fn receiver_sites_nested_fields() {
+    assert_receiver_sites(
+        "struct App; impl App { fn apply(&self) {} }
+struct Session { app: Option<App> }
+struct Shell { session: Session }
+struct Other { app: Option<u8> }
+fn run(shell: Shell, other: Other) {
+    if let Some(app) = shell.session.app { app.apply(); }
+    shell.session.app.apply();
+    if let Some(app) = other.app { app.apply(); }
+}",
+        &[("apply", &[6])],
+    );
+}
+
+#[test]
+fn receiver_sites_field_owner_selects_the_right_module() {
+    let root = TempDir::with_files(
+        "module-field",
+        &[
+            (
+                "src/lib.rs",
+                "mod pulls; mod other;
+struct App { pulls: pulls::State }
+impl App { fn run(&self) { self.pulls.open(); } }",
+            ),
+            ("src/pulls.rs", "mod commands; pub struct State;"),
+            (
+                "src/pulls/commands.rs",
+                "use super::State; impl State { pub fn open(&self) {} }",
+            ),
+            (
+                "src/other.rs",
+                "pub struct State; impl State { pub fn open(&self) {} }",
+            ),
+        ],
+    );
+    let index = index_repo(&root);
+    let run = symbol(&index, "run", "src/lib.rs");
+    for (file, count) in [("src/pulls/commands.rs", 1), ("src/other.rs", 0)] {
+        let target = symbol(&index, "open", file);
+        assert_eq!(
+            super::sites_for_edge(&index, &run.address, &target.address).len(),
+            count
+        );
+    }
+}
+
+#[test]
 fn rust_self_factory_excludes_external_namesakes_and_async_results() {
     let root = TempDir::with_files(
         "external-factory",

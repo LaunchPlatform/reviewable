@@ -648,6 +648,7 @@ enum TypeTarget {
 
 #[derive(Default)]
 struct FileInfo {
+    field_types: HashMap<u32, FieldPath>,
     derived_defaults: HashSet<u32>,
     uncertain_defaults: Vec<RawPath>,
     returns: HashMap<u32, ReturnPath>,
@@ -935,7 +936,7 @@ fn build_modules(
     // and any provisional targets rejected by the module walk.
     let factories = factory_sites(index, &types, &mods, &infos, &module_calls, cancel);
     let (syntax_calls, syntax_spans) =
-        super::rust_types::resolve_rust_method_calls(index, trees, &factories, cancel);
+        super::rust_types::resolve_rust_method_calls(index, trees, &factories, &types, cancel);
     let syntax_resolved: HashSet<(&str, u32)> = syntax_calls
         .iter()
         .map(|call| (call.path.as_str(), call.start))
@@ -1979,7 +1980,38 @@ fn harvest_result(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
     }
 }
 
+struct FieldPath {
+    ty: RawPath,
+    optional: bool,
+    bare_option: bool,
+}
+
+fn field_path(node: Node<'_>, src: &str, file: &str) -> Option<FieldPath> {
+    let mut ty = node.child_by_field_name("type")?;
+    let optional = ty.kind() == "generic_type"
+        && matches!(
+            node_text(src, ty.child_by_field_name("type")?),
+            "Option" | "std::option::Option" | "core::option::Option"
+        );
+    let bare_option = optional && node_text(src, ty.child_by_field_name("type")?) == "Option";
+    if optional {
+        let args = ty.child_by_field_name("type_arguments")?;
+        ty = args.named_child(0)?;
+    }
+    Some(FieldPath {
+        ty: scoped_path(ty, src, file)?,
+        optional,
+        bare_option,
+    })
+}
+
 fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
+    if node.kind() == "field_declaration"
+        && let Some(name) = node.child_by_field_name("name")
+        && let Some(path) = field_path(node, src, file)
+    {
+        info.field_types.insert(node_start(name), path);
+    }
     if node.kind() == "parameter"
         && let Some(name) = node.child_by_field_name("pattern")
         && name.kind() == "identifier"
@@ -2268,18 +2300,59 @@ fn collect_use_idents(node: Node<'_>, src: &str, file: &str, out: &mut Vec<Analy
 /// enum definitions. Field accesses on typed parameters also need the module
 /// tree to identify their struct. Keep both links out of the blob cache.
 #[derive(Default)]
-struct TypePaths<'a> {
+pub(super) struct TypePaths<'a> {
+    receiver_fields: HashMap<(&'a str, &'a str), (usize, bool)>,
     definitions: HashMap<(&'a str, Option<usize>, &'a str), Option<usize>>,
     fields: HashMap<(usize, &'a str), Option<usize>>,
     variants: HashMap<(usize, &'a str), Option<usize>>,
     methods: HashMap<(usize, &'a str), Option<usize>>,
     uncertain_defaults: HashSet<usize>,
+    method_owners: HashMap<usize, usize>,
     factory_owners: HashMap<usize, usize>,
     declarations: HashMap<(&'a str, u32), usize>,
     names: HashSet<&'a str>,
 }
 
 impl<'a> TypePaths<'a> {
+    pub(super) fn receiver_field(&self, owner: &str, field: &str) -> Option<(usize, bool)> {
+        self.receiver_fields.get(&(owner, field)).copied()
+    }
+
+    pub(super) fn compatible_method(&self, ty: usize, target: usize) -> bool {
+        self.method_owners
+            .get(&target)
+            .is_none_or(|owner| *owner == ty)
+    }
+
+    pub(super) fn method(&self, ty: usize, method: &str) -> Option<usize> {
+        self.methods.get(&(ty, method)).copied().flatten()
+    }
+
+    fn collect_receiver_fields(
+        &mut self,
+        index: &'a super::SymbolIndex,
+        mods: &ModuleTree,
+        infos: &BTreeMap<String, FileInfo>,
+    ) {
+        for (&(owner, field), &target) in &self.fields {
+            let Some(target) = target else { continue };
+            let Some(info) = infos.get(&index.symbols[target].path) else {
+                continue;
+            };
+            let Some(path) = info.field_types.get(&index.name_byte(target)) else {
+                continue;
+            };
+            let raw = &path.ty;
+            if path.bare_option && info.visible_type("Option", raw, mods).is_some() {
+                continue;
+            }
+            if let Some(ty) = self.resolve_type(raw, &raw.segments, mods, info) {
+                self.receiver_fields
+                    .insert((&index.symbols[owner].name, field), (ty, path.optional));
+            }
+        }
+    }
+
     fn new(
         index: &'a super::SymbolIndex,
         mods: &ModuleTree,
@@ -2329,6 +2402,7 @@ impl<'a> TypePaths<'a> {
                     .or_insert(Some(slot));
             }
         }
+        paths.collect_receiver_fields(index, mods, infos);
         // An inherent impl can precede its declaration. Retain ambiguity
         // across impls and resolve explicit factory owners like super::App
         // against the module where the impl was written.
@@ -2355,6 +2429,7 @@ impl<'a> TypePaths<'a> {
                     .flatten()
             };
             if let Some(ty) = ty {
+                paths.method_owners.insert(slot, ty);
                 if info.self_factories.contains(&at) {
                     paths.factory_owners.insert(slot, ty);
                 }

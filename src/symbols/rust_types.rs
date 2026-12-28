@@ -27,6 +27,7 @@ use super::SymbolIndex;
 use super::modules::ResolvedCall;
 use super::modules::SpanHit;
 use super::modules::SpanTarget;
+use super::modules::TypePaths;
 
 type CallbackKey = (Option<String>, String, usize);
 type CallbackParams = Vec<Option<String>>;
@@ -165,6 +166,7 @@ pub(super) fn resolve_rust_method_calls(
     index: &SymbolIndex,
     files: &[(&str, &str, tree_sitter::Tree)],
     factories: &Results<'_>,
+    types: &TypePaths<'_>,
     cancel: &AtomicBool,
 ) -> (Vec<ResolvedCall>, Vec<SpanHit>) {
     let mut catalog = TypeCatalog::default();
@@ -187,6 +189,7 @@ pub(super) fn resolve_rust_method_calls(
                 catalog: &catalog,
                 lookup: &lookup,
                 factories,
+                types,
                 path,
                 src: source,
                 impl_owner: None,
@@ -443,8 +446,9 @@ fn collect_param_node_types(
 #[derive(Clone)]
 pub(super) enum LocalType {
     Tuple(Vec<Option<String>>),
+    Declared(String, usize),
     Named(String),
-    Optional(String),
+    Optional(Box<Self>),
 }
 
 pub(super) type Results<'a> = HashMap<(&'a str, u32), LocalType>;
@@ -452,7 +456,7 @@ pub(super) type Results<'a> = HashMap<(&'a str, u32), LocalType>;
 impl LocalType {
     fn base(&self) -> &str {
         match self {
-            Self::Named(name) => name,
+            Self::Declared(name, _) | Self::Named(name) => name,
             Self::Tuple(_) => "",
             Self::Optional(_) => "Option",
         }
@@ -464,6 +468,7 @@ struct FileWalker<'a> {
     catalog: &'a TypeCatalog,
     lookup: &'a MethodLookup,
     factories: &'a Results<'a>,
+    types: &'a TypePaths<'a>,
     path: &'a str,
     src: &'a str,
     impl_owner: Option<String>,
@@ -654,7 +659,7 @@ impl FileWalker<'_> {
             && let Some(arg) = sole_argument(node.child_by_field_name("type_arguments")?, None)
             && let Some(inner) = base_type_name(arg, self.src, owner)
         {
-            return Some(LocalType::Optional(inner));
+            return Some(LocalType::Optional(Box::new(LocalType::Named(inner))));
         }
         base_type_name(node, self.src, owner).map(LocalType::Named)
     }
@@ -738,7 +743,7 @@ impl FileWalker<'_> {
                     )
                     && let Some(binding) = sole_argument(pat, Some(variant))
                 {
-                    self.bind_pattern(binding, Some(LocalType::Named(inner)));
+                    self.bind_pattern(binding, Some(*inner));
                 } else {
                     self.shadow_pattern_idents(pat);
                 }
@@ -919,12 +924,22 @@ impl FileWalker<'_> {
         let Some(recv_type) = self.infer_expr_type(value) else {
             return;
         };
-        let Some(target_index) =
-            self.lookup
-                .resolve(recv_type.base(), method, self.path, &self.index.symbols)
-        else {
-            return;
+        let target = match &recv_type {
+            LocalType::Declared(name, id) => self.types.method(*id, method).or_else(|| {
+                // Preserve unique trait and re-exported impls outside the module
+                // table, but never accept an alias known to name another type.
+                if self.lookup.type_defs.get(name) != Some(&1) {
+                    return None;
+                }
+                self.lookup
+                    .resolve(name, method, self.path, &self.index.symbols)
+                    .filter(|&slot| self.types.compatible_method(*id, slot))
+            }),
+            _ => self
+                .lookup
+                .resolve(recv_type.base(), method, self.path, &self.index.symbols),
         };
+        let Some(target_index) = target else { return };
         let start = u32::try_from(field.start_byte()).unwrap_or(u32::MAX);
         let end = u32::try_from(field.end_byte()).unwrap_or(u32::MAX);
         if !self.seen.insert((self.path.to_owned(), start)) {
@@ -1032,6 +1047,17 @@ impl FileWalker<'_> {
             "field_expression" => {
                 let base = self.infer_expr_type(expr.child_by_field_name("value")?)?;
                 let field = text(self.src, expr.child_by_field_name("field")?);
+                if self.lookup.type_defs.get(base.base()) == Some(&1)
+                    && let Some((id, optional)) = self.types.receiver_field(base.base(), field)
+                {
+                    // Keep the declaration even when an impl uses an alias.
+                    let payload = LocalType::Declared(self.index.symbols[id].name.clone(), id);
+                    return Some(if optional {
+                        LocalType::Optional(Box::new(payload))
+                    } else {
+                        payload
+                    });
+                }
                 self.catalog
                     .field_type(base.base(), field)
                     .map(|name| LocalType::Named(name.to_owned()))
