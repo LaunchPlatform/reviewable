@@ -5702,3 +5702,30 @@ fn nested() { use crate::other::git; git(); }",
         assert_eq!(sites.iter().map(|s| s.line).collect::<Vec<_>>(), lines);
     }
 }
+
+#[test]
+fn local_callable_items_shadow_an_import_alias() {
+    let root = TempDir::with_files(
+        "callable-items",
+        &[
+            (
+                "src/lib.rs",
+                "mod tools;
+use crate::tools::run as ACTION;
+fn other() {}
+fn direct() { ACTION(); }
+fn shadow() { const ACTION: fn() = other; ACTION(); }
+fn global() { static ACTION: fn() = other; ACTION(); }",
+            ),
+            ("src/tools.rs", "pub fn run() {}"),
+        ],
+    );
+    let index = index_repo(&root);
+    let target = symbol(&index, "run", "src/tools.rs");
+    let path = index.call_path_for(&target.address);
+    assert_eq!(path.chains.len(), 1, "{path:?}");
+    assert!(chain_has(
+        &path.chains[0],
+        symbol(&index, "direct", "src/lib.rs")
+    ));
+}
