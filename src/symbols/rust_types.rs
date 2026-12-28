@@ -6,6 +6,9 @@
 //! whose parameter carries a `Fn`/`FnMut`/`FnOnce` signature) and when that
 //! receiver type uniquely owns one indexed method of that name.
 //!
+//! A local declared as `Option<T>` retains `T` through `.filter(...)` and
+//! exposes it only to the binding inside a matching `Some` pattern.
+//!
 //! Unknown receivers stay unresolved: this never guesses by display name alone.
 
 use std::collections::HashMap;
@@ -433,6 +436,23 @@ fn collect_param_node_types(
     out
 }
 
+/// Keep the payload separate: a method on the Option itself must never
+/// resolve to a method on the value bound by Some.
+#[derive(Clone)]
+enum LocalType {
+    Named(String),
+    Optional(String),
+}
+
+impl LocalType {
+    fn base(&self) -> &str {
+        match self {
+            Self::Named(name) => name,
+            Self::Optional(_) => "Option",
+        }
+    }
+}
+
 struct FileWalker<'a> {
     index: &'a SymbolIndex,
     catalog: &'a TypeCatalog,
@@ -440,7 +460,7 @@ struct FileWalker<'a> {
     path: &'a str,
     src: &'a str,
     impl_owner: Option<String>,
-    scopes: Vec<HashMap<String, Option<String>>>,
+    scopes: Vec<HashMap<String, Option<LocalType>>>,
     calls: &'a mut Vec<ResolvedCall>,
     spans: &'a mut Vec<SpanHit>,
     seen: &'a mut HashSet<(String, u32)>,
@@ -514,7 +534,7 @@ impl FileWalker<'_> {
             self.walk(alt);
         }
         let ty = if let Some(ty_node) = node.child_by_field_name("type") {
-            base_type_name(ty_node, self.src, self.impl_owner.as_deref())
+            self.declared_type(ty_node)
         } else {
             node.child_by_field_name("value")
                 .and_then(|value| self.infer_expr_type(value))
@@ -566,11 +586,12 @@ impl FileWalker<'_> {
     fn walk_condition(&mut self, cond: Node<'_>) {
         match cond.kind() {
             "let_condition" => {
-                if let Some(value) = cond.child_by_field_name("value") {
-                    self.walk(value);
+                let value = cond.child_by_field_name("value");
+                if let Some(expr) = value {
+                    self.walk(expr);
                 }
                 if let Some(pat) = cond.child_by_field_name("pattern") {
-                    self.shadow_pattern_idents(pat);
+                    self.bind_pattern(pat, value.and_then(|v| self.infer_expr_type(v)));
                 }
             }
             "let_chain" => {
@@ -612,6 +633,32 @@ impl FileWalker<'_> {
         }
     }
 
+    fn declared_type(&self, node: Node<'_>) -> Option<LocalType> {
+        let owner = self.impl_owner.as_deref();
+        if node.kind() == "generic_type"
+            && self.is_standard_option(text(self.src, node.child_by_field_name("type")?))
+            && let Some(arg) = sole_argument(node.child_by_field_name("type_arguments")?, None)
+            && let Some(inner) = base_type_name(arg, self.src, owner)
+        {
+            return Some(LocalType::Optional(inner));
+        }
+        base_type_name(node, self.src, owner).map(LocalType::Named)
+    }
+
+    fn is_standard_option(&self, name: &str) -> bool {
+        match name {
+            "std::option::Option" | "core::option::Option" => true,
+            // A local Option<T> need not store T in its Some variant.
+            "Option" => !self.index.by_name.get(name).is_some_and(|ids| {
+                ids.iter().any(|&id| {
+                    let symbol = &self.index.symbols[id];
+                    symbol.path == self.path && is_type_def_kind(&symbol.kind)
+                })
+            }),
+            _ => false,
+        }
+    }
+
     fn bind_fn_params(&mut self, params: Node<'_>) {
         let mut cursor = params.walk();
         for child in params.named_children(&mut cursor) {
@@ -620,14 +667,14 @@ impl FileWalker<'_> {
             }
             let ty = child
                 .child_by_field_name("type")
-                .and_then(|ty| base_type_name(ty, self.src, self.impl_owner.as_deref()));
+                .and_then(|ty| self.declared_type(ty));
             if let Some(pat) = child.child_by_field_name("pattern") {
                 self.bind_pattern(pat, ty);
             }
         }
     }
 
-    fn bind_pattern(&mut self, pat: Node<'_>, ty: Option<String>) {
+    fn bind_pattern(&mut self, pat: Node<'_>, ty: Option<LocalType>) {
         match pat.kind() {
             "identifier" => {
                 let name = text(self.src, pat);
@@ -638,6 +685,23 @@ impl FileWalker<'_> {
             "mut_pattern" | "ref_pattern" | "reference_pattern" => {
                 if let Some(inner) = first_named_child(pat) {
                     self.bind_pattern(inner, ty);
+                }
+            }
+            "tuple_struct_pattern" => {
+                if let Some(LocalType::Optional(inner)) = ty
+                    && let Some(variant) = pat.child_by_field_name("type")
+                    && matches!(
+                        text(self.src, variant),
+                        "Some"
+                            | "Option::Some"
+                            | "std::option::Option::Some"
+                            | "core::option::Option::Some"
+                    )
+                    && let Some(binding) = sole_argument(pat, Some(variant))
+                {
+                    self.bind_pattern(binding, Some(LocalType::Named(inner)));
+                } else {
+                    self.shadow_pattern_idents(pat);
                 }
             }
             _ => self.shadow_pattern_idents(pat),
@@ -687,16 +751,16 @@ impl FileWalker<'_> {
         }
     }
 
-    fn insert_binding(&mut self, name: String, ty: Option<String>) {
+    fn insert_binding(&mut self, name: String, ty: Option<LocalType>) {
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(name, ty);
         }
     }
 
-    fn lookup_var(&self, name: &str) -> Option<&str> {
+    fn lookup_var(&self, name: &str) -> Option<&LocalType> {
         for scope in self.scopes.iter().rev() {
             if let Some(entry) = scope.get(name) {
-                return entry.as_deref();
+                return entry.as_ref();
             }
         }
         None
@@ -740,7 +804,8 @@ impl FileWalker<'_> {
             "field_expression" => {
                 let owner = func
                     .child_by_field_name("value")
-                    .and_then(|value| self.infer_expr_type(value));
+                    .and_then(|value| self.infer_expr_type(value))
+                    .map(|ty| ty.base().to_owned());
                 let name = func
                     .child_by_field_name("field")
                     .map(|field| text(self.src, field).to_owned());
@@ -775,11 +840,12 @@ impl FileWalker<'_> {
                 }
                 let inferred = inferred_params
                     .and_then(|list| list.get(index))
-                    .and_then(Clone::clone);
+                    .and_then(Clone::clone)
+                    .map(LocalType::Named);
                 if child.kind() == "parameter" {
                     let ty = child
                         .child_by_field_name("type")
-                        .and_then(|ty| base_type_name(ty, self.src, self.impl_owner.as_deref()))
+                        .and_then(|ty| self.declared_type(ty))
                         .or(inferred);
                     if let Some(pat) = child.child_by_field_name("pattern") {
                         self.bind_pattern(pat, ty);
@@ -816,7 +882,7 @@ impl FileWalker<'_> {
         };
         let Some(target_index) =
             self.lookup
-                .resolve(&recv_type, method, self.path, &self.index.symbols)
+                .resolve(recv_type.base(), method, self.path, &self.index.symbols)
         else {
             return;
         };
@@ -890,20 +956,33 @@ impl FileWalker<'_> {
         best.map(|(_, caller)| caller)
     }
 
-    fn infer_expr_type(&self, expr: Node<'_>) -> Option<String> {
+    fn infer_expr_type(&self, expr: Node<'_>) -> Option<LocalType> {
         match expr.kind() {
-            "self" => self.impl_owner.clone(),
-            "identifier" => self.lookup_var(text(self.src, expr)).map(str::to_owned),
+            "self" => self.impl_owner.clone().map(LocalType::Named),
+            "identifier" => self.lookup_var(text(self.src, expr)).cloned(),
+            "call_expression" => {
+                // Only Option::filter is known to preserve the payload here.
+                let func = expr.child_by_field_name("function")?;
+                if func.kind() != "field_expression"
+                    || text(self.src, func.child_by_field_name("field")?) != "filter"
+                {
+                    return None;
+                }
+                self.infer_expr_type(func.child_by_field_name("value")?)
+                    .filter(|ty| matches!(ty, LocalType::Optional(_)))
+            }
             "field_expression" => {
                 let base = self.infer_expr_type(expr.child_by_field_name("value")?)?;
                 let field = text(self.src, expr.child_by_field_name("field")?);
-                self.catalog.field_type(&base, field).map(str::to_owned)
+                self.catalog
+                    .field_type(base.base(), field)
+                    .map(|name| LocalType::Named(name.to_owned()))
             }
             "reference_expression" => self.infer_expr_type(expr.child_by_field_name("value")?),
             "parenthesized_expression" => self.infer_expr_type(first_named_child(expr)?),
             "struct_expression" => {
                 let name = expr.child_by_field_name("name")?;
-                base_type_name(name, self.src, self.impl_owner.as_deref())
+                base_type_name(name, self.src, self.impl_owner.as_deref()).map(LocalType::Named)
             }
             _ => None,
         }
@@ -959,6 +1038,15 @@ fn base_type_name(node: Node<'_>, src: &str, impl_owner: Option<&str>) -> Option
 
 fn is_comment_kind(kind: &str) -> bool {
     matches!(kind, "line_comment" | "block_comment")
+}
+
+fn sole_argument<'a>(node: Node<'a>, constructor: Option<Node<'a>>) -> Option<Node<'a>> {
+    let mut cursor = node.walk();
+    let mut args = node
+        .named_children(&mut cursor)
+        .filter(|child| Some(*child) != constructor && !is_comment_kind(child.kind()));
+    let arg = args.next()?;
+    args.next().is_none().then_some(arg)
 }
 
 fn first_named_child(node: Node<'_>) -> Option<Node<'_>> {
