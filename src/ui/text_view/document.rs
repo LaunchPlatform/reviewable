@@ -142,6 +142,7 @@ pub(super) struct DocumentScroll {
     pub(super) minimap: Option<crate::ui::PendingMinimapScroll>,
     pub(super) total_rows: usize,
     pub(super) horizontal: HorizontalScroll,
+    pub(super) popup_x: Option<f32>,
 }
 
 /// Sideways scroll while lines wrap, or while they stay on one row.
@@ -240,7 +241,7 @@ pub(super) fn scroll_document(
     layout: &crate::ui::viewer::ViewerLayout,
     scroll: DocumentScroll,
     wheel: CodeWheel,
-    mut draw: impl FnMut(&mut egui::Ui, &crate::ui::viewer::PlacedStrip) -> Option<IdentHit>,
+    mut draw: impl FnMut(&mut egui::Ui, &crate::ui::viewer::PlacedStrip, egui::Rect) -> Option<IdentHit>,
 ) -> (Option<IdentHit>, Option<egui::Rect>, Option<egui::Vec2>) {
     if layout.strips.is_empty() {
         return (None, None, None);
@@ -256,6 +257,8 @@ pub(super) fn scroll_document(
         let y = egui::scroll_area::State::load(ui.ctx(), scroll_id)
             .map_or(0.0, |state| state.unclamped_offset().y);
         area = area.scroll_offset(egui::vec2(0.0, y));
+    } else if let Some(x) = scroll.popup_x {
+        area = area.horizontal_scroll_offset(x);
     }
     let instant = scroll.jump.is_some_and(|req| req.motion.instant());
     let overlays: Vec<egui::Rect> = wheel
@@ -334,7 +337,7 @@ pub(super) fn scroll_document(
                 }
             }
             for placed in &layout.strips[range] {
-                if let Some(next) = draw(ui, placed) {
+                if let Some(next) = draw(ui, placed, viewport) {
                     hit = Some(next);
                 }
             }

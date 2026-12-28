@@ -129,6 +129,9 @@ pub(super) fn paint_deletion_marks(
         );
         let id = ui.make_persistent_id(("unified-deletion-mark", index));
         let open = *env.open_deletion == Some(index);
+        if open && !env.wrap.is_wrap() {
+            ui.set_min_width(ui.clip_rect().width() + env.code.deletion_position.popup_overflow);
+        }
         let tip = if open {
             "Hide deleted lines".to_owned()
         } else if mark.lines.len() == 1 {
@@ -169,6 +172,10 @@ pub(in crate::ui) struct DeletionPosition {
     // Both edges in code rows, relative to the initial top of the popup.
     rows: Option<egui::Rangef>,
     motion: Motion,
+    // Wrapped lines have no corresponding horizontal position.
+    pub(super) painted_x: Option<f32>,
+    popup_overflow: f32,
+    pub(super) pending_x: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -477,7 +484,12 @@ pub(super) fn show_deletion_frame(
                 // The area's previous size must not cap a growing scroll viewport.
                 ui.set_height(height);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                egui::ScrollArea::both()
+                let mut area = egui::ScrollArea::both();
+                let shared_x = code.deletion_position.painted_x;
+                if let Some(x) = shared_x {
+                    area = area.horizontal_scroll_offset(x);
+                }
+                let output = area
                     .min_scrolled_width(1.0)
                     .min_scrolled_height(1.0)
                     .auto_shrink([false, true])
@@ -504,7 +516,32 @@ pub(super) fn show_deletion_frame(
                         }
                         rows.select(ui, &mut code.deletion_selection);
                         rows.paint(ui, mark, code.deletion_selection, highlights.edits);
+                        // Share the larger travel distance, accounting for the
+                        // floating frame's own margins and scrollbar.
+                        let natural = ui.min_size().x;
+                        if shared_x.is_some() {
+                            let widest = code
+                                .geoms
+                                .iter()
+                                .map(|g| g.rect.width())
+                                .fold(pane.width(), f32::max);
+                            ui.set_min_width(ui.clip_rect().width() + (widest - pane.width()));
+                        }
+                        natural
                     });
+                if let Some(x) = shared_x {
+                    let position = &mut code.deletion_position;
+                    let overflow = (output.inner - output.inner_rect.width()).max(0.);
+                    if (overflow - position.popup_overflow).abs() > 0.01 {
+                        position.popup_overflow = overflow;
+                        ctx.request_repaint();
+                    }
+                    let next = output.state.unclamped_offset().x;
+                    if (next - x).abs() > 0.01 {
+                        position.pending_x = Some(next);
+                        ctx.request_repaint();
+                    }
+                }
             });
             paint_handle(ui, id.with(Grip::Move), popup.response.rect, &paint, active);
             paint_resize_grips(ui, id, popup.response.rect, &paint, active);

@@ -168,8 +168,8 @@ impl NestedMethod {
          self.cancel_document_jobs();
          self.cancel_global_search();
          self.cancel_view_load();
--        self.pulls.clear();
-+        self.pulls.reset_project();
+-        self.pulls.clear_project(session.repository(), session.base_branch(), session.target_branch(), session.review_oid(), session.pull_request(), session.settings());
++        self.pulls.reset_project(session.repository(), session.base_branch(), session.review_branch(), session.review_oid(), session.pull_request(), session.settings());
          self.hover = None;
          self.edge_cursor = None;
          self.before_edge = None;
@@ -190,7 +190,7 @@ impl NestedMethod {
 
 impl StoryState for NestedMethod {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.label("Scroll until the impl covers the method, then click the method pin. Narrow the window and scroll right to see the code fade beside the fixed line numbers.");
+        ui.label("Scroll until the impl covers the method, then click the method pin. Click −1 on line 9 and scroll either row sideways. Both lines should move together and fade beside the fixed numbers.");
         self.viewer.poll(ui.ctx());
         ui.allocate_ui(egui::vec2(ui.available_width(), 180.0), |ui| {
             self.viewer

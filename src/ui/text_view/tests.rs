@@ -4971,3 +4971,88 @@ fn horizontal_scroll_keeps_file_hover_and_trackpad_bounce_out_of_the_gutter() {
     assert!(app.code.geoms[0].origin.x > left, "exercise rubber banding");
     assert_eq!(app.code.geoms[0].text_left, left);
 }
+
+#[test]
+fn deleted_lines_share_horizontal_scroll_with_the_diff() {
+    let mut app = open_file_app();
+    let old = format!("old_{}", "abcdefghij".repeat(45));
+    let new = format!("new_{}", "abcdefghij".repeat(20));
+    let patch = format!("@@ -1 +1 @@\n-{old}\n+{new}\n");
+    app.session.as_mut().expect("session").center = crate::ui::Center::diff(
+        "lib.rs".to_owned(),
+        crate::diff::parse_unified(&patch),
+        crate::ui::DiffOrigin::Gitoxide,
+    );
+    app.diff_mode = crate::ui::DiffMode::Unified;
+    app.line_wrap = super::LineWrap::Scroll;
+    let ctx = egui::Context::default();
+    let paint = |app: &mut crate::ui::ReviewApp, events| {
+        let output = paint_deletion_input(&ctx, app, events);
+        let x = |label: &str| {
+            output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos.x),
+                _ => None,
+            })
+        };
+        let result = (x(&new), x(&old), x("+   1"), x("-   1"));
+        output.drop_without_applying_deltas();
+        result
+    };
+    let wheel = |pos, dx| {
+        // Start each gesture explicitly so egui doesn't smooth successive
+        // wheel events together when the direction changes.
+        let event = |phase, x| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(x, 0.),
+            phase,
+            source: egui::MouseWheelSource::Trackpad,
+            modifiers: egui::Modifiers::NONE,
+        };
+        vec![
+            egui::Event::PointerMoved(pos),
+            event(egui::TouchPhase::Start, 0.),
+            event(egui::TouchPhase::Move, dx),
+        ]
+    };
+    paint(&mut app, vec![]);
+    let (start, _, gutter, _) = paint(&mut app, vec![]);
+    let pane = app.code.viewport.expect("diff").center();
+    paint(&mut app, wheel(pane, -180.));
+    app.open_deletion = Some(0);
+    paint(&mut app, vec![]);
+    let aligned = |app: &mut crate::ui::ReviewApp| {
+        let (added, deleted, plus, minus) = paint(app, vec![]);
+        assert_eq!((plus, minus), (gutter, gutter));
+        assert_eq!(added, deleted, "old and new columns must line up");
+        added.expect("added line")
+    };
+    let opened = aligned(&mut app);
+    assert!(opened < start.expect("initial line") - 10.);
+    let popup = app.deletion_popup.expect("popup").center();
+    paint(&mut app, wheel(popup, -240.));
+    let moved = aligned(&mut app);
+    assert!(moved < opened - 10., "the popup should scroll the diff");
+    paint(&mut app, wheel(pane, 120.));
+    assert!(
+        aligned(&mut app) > moved + 10.,
+        "the diff should scroll the popup"
+    );
+    let before = aligned(&mut app);
+    for _ in 0..8 {
+        paint(&mut app, wheel(popup, -0.25));
+        aligned(&mut app);
+    }
+    assert!(
+        aligned(&mut app) < before - 1.,
+        "small trackpad movements should accumulate"
+    );
+    // The deletion extends far beyond the right edge of the replacement.
+    for _ in 0..8 {
+        paint(&mut app, wheel(popup, -300.));
+        aligned(&mut app);
+    }
+    assert!(
+        aligned(&mut app) < -800.,
+        "the shorter replacement must not cap scrolling"
+    );
+}
