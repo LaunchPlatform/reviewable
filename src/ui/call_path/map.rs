@@ -3,7 +3,7 @@
 use super::camera::{self, Camera, Layout, Plane, WIDTH, port_y};
 use super::paint::Canvas;
 use super::route::{self, Action, Pin, Routes, Start};
-use super::scene::{Link, Port, Scene};
+use super::scene::{DEFAULT_DEPTH, Link, Port, Scene};
 use super::{CallPathEvent, CallPathProps, CallPathReport, TestVisibility};
 use crate::symbols::CallEdgeKind;
 use crate::ui::kit;
@@ -143,7 +143,10 @@ fn controls(ui: &mut Ui, key: egui::Id, max: usize) -> (usize, Layout, f32, bool
     let mut layout = ui
         .data(|d| d.get_temp::<Layout>(mode_key))
         .unwrap_or_default();
-    let mut layers = ui.data(|d| d.get_temp::<usize>(key)).unwrap_or(2).min(max);
+    let mut layers = ui
+        .data(|d| d.get_temp::<usize>(key))
+        .unwrap_or(DEFAULT_DEPTH)
+        .min(max);
     let mut factor = 1.;
     let mut reset = false;
     ui.horizontal_wrapped(|ui| {
@@ -157,13 +160,17 @@ fn controls(ui: &mut Ui, key: egui::Id, max: usize) -> (usize, Layout, f32, bool
         }
         ui.separator();
         ui.label("Layers");
-        if let Some(n) = kit::choice::group(
-            ui,
-            layers,
-            &[(1, "1"), (2, "2"), (3, "3"), (4, "4"), (5, "5"), (6, "6")][..max],
-        ) {
-            layers = n;
-            ui.data_mut(|d| d.insert_temp(key, n));
+        let previous = layers;
+        egui::ComboBox::from_id_salt(key.with("layers"))
+            .width(80.)
+            .selected_text(format!("{layers} of {max}"))
+            .show_ui(ui, |ui| {
+                for n in 1..=max {
+                    ui.selectable_value(&mut layers, n, n.to_string());
+                }
+            });
+        if layers != previous {
+            ui.data_mut(|d| d.insert_temp(key, layers));
         }
         ui.separator();
         if kit::icon_button(ui, "minus", "Zoom out").clicked() {
@@ -682,6 +689,23 @@ pub(in crate::ui) fn sequence_story(ui: &mut Ui, view: &super::CallPathView) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layer_picker_opens_at_six_and_honors_a_deeper_selection() {
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let key = ui.make_persistent_id("deep");
+            assert_eq!(controls(ui, key, 20).0, 6);
+            ui.data_mut(|d| d.insert_temp(key, 17_usize));
+        })
+        .drop_without_applying_deltas();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let key = ui.make_persistent_id("deep");
+            assert_eq!(controls(ui, key, 20).0, 17);
+            assert_eq!(controls(ui, key.with("short"), 3).0, 3);
+        })
+        .drop_without_applying_deltas();
+    }
 
     #[test]
     fn clicking_a_shared_call_again_keeps_the_inspected_caller() {

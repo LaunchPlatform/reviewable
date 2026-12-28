@@ -24,6 +24,11 @@ pub(super) struct Plane {
     depth: f32,
 }
 
+// Cap perspective so even the outermost file can zoom to reading size.
+fn perspective(depth: usize) -> f32 {
+    count_f32(depth.min(6)) * 0.115
+}
+
 impl Plane {
     fn at(self, zoom: f32) -> Rect {
         let t = ((zoom - 0.40) / 0.48).clamp(0., 1.);
@@ -142,7 +147,7 @@ fn radial(scene: &Scene, viewport: Vec2) -> Vec<Plane> {
         planes.push(Plane {
             compact,
             bounds: Rect::from_center_size(center, vec2(WIDTH, h)),
-            depth: count_f32(panel.depth) * 0.115,
+            depth: perspective(panel.depth),
         });
     }
     planes
@@ -199,7 +204,7 @@ fn layered(scene: &Scene) -> Vec<Plane> {
         planes.push(Plane {
             bounds: Rect::NOTHING,
             compact: Rect::NOTHING,
-            depth: count_f32(panel.depth) * 0.115,
+            depth: perspective(panel.depth),
         });
     }
     // Wide graphs have room to grow vertically. Keep enough height for
@@ -457,6 +462,18 @@ mod tests {
         scene.panels.truncate(6);
         for (a, b) in radial(&scene, size).iter().zip(both) {
             assert_eq!(a.compact, b.compact);
+        }
+    }
+
+    #[test]
+    fn deepest_file_still_zooms_to_reading_size() {
+        let mut scene = branches();
+        scene.panels.last_mut().unwrap().depth = super::super::scene::MAX_DEPTH;
+        for layout in [Layout::Layered, Layout::Radial] {
+            let planes = layout.arrange(&scene, vec2(1120., 680.));
+            let plane = *planes.last().unwrap();
+            let camera = Camera::focus(plane, 50., 1120.);
+            assert!(camera.project(plane, Pos2::ZERO).width() >= WIDTH);
         }
     }
 

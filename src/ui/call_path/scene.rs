@@ -45,8 +45,9 @@ pub(super) struct Scene {
     pub links: Vec<Link>,
 }
 
-pub(super) const MAX_DEPTH: usize = 6;
-const MAX_EDGES: usize = 96;
+pub(super) const DEFAULT_DEPTH: usize = 6;
+pub(super) const MAX_DEPTH: usize = 20;
+pub(super) const MAX_EDGES: usize = 96;
 
 // Recognize conventional launch functions from indexed source, never from
 // missing callers: a layer limit or a hidden test can also make a root.
@@ -165,7 +166,8 @@ impl Scene {
             .filter(|l| l.depth == 2)
             .map(|l| known[&self.node(l.from).id])
             .collect();
-        for depth in 3..=MAX_DEPTH {
+        // Probe the boundary for an eligible caller before reporting truncation.
+        for depth in 3..=MAX_DEPTH + 1 {
             let mut next = Vec::new();
             for to in frontier {
                 let address = self.node(to).id.clone();
@@ -177,7 +179,7 @@ impl Scene {
                     .filter(|site| visibility == TestVisibility::IncludeTests || !site.test)
                     .filter(|site| site.address != address);
                 for (rank, site) in callers.enumerate() {
-                    if self.links.len() >= MAX_EDGES {
+                    if depth > MAX_DEPTH || self.links.len() >= MAX_EDGES {
                         self.limited = true;
                         return;
                     }
@@ -484,14 +486,14 @@ fn test_caller(){b2();}
             .iter()
             .position(|p| p.path == "src/a.rs")
             .unwrap();
-        assert_eq!(hidden[a], 4, "a3 through a6 unfold together");
-        assert_eq!(hidden.iter().sum::<usize>(), 5);
+        assert_eq!(hidden[a], 5, "a3 through a7 unfold together");
+        assert_eq!(hidden.iter().sum::<usize>(), 6);
         let (branch, _) = full.visible(2, &["src/a.rs".to_owned()].into());
         assert!(
             branch
                 .links
                 .iter()
-                .any(|l| branch.node(l.from).name == "a3")
+                .any(|l| branch.node(l.from).name == "a7")
         );
         assert!(
             !branch
@@ -502,7 +504,7 @@ fn test_caller(){b2();}
         let deepest = full
             .links
             .iter()
-            .find(|l| full.node(l.from).name == "a6")
+            .find(|l| full.node(l.from).name == "a7")
             .unwrap();
         let routes = super::super::route::Routes::find(
             &full,
@@ -514,20 +516,15 @@ fn test_caller(){b2();}
                 .iter()
                 .map(|&i| full.node(full.links[i].from).name.as_str())
                 .collect::<Vec<_>>(),
-            ["a6", "a5", "a4", "a3", "a2", "a1"]
+            ["a7", "a6", "a5", "a4", "a3", "a2", "a1"]
         );
-        assert_eq!(trace.len(), 6);
+        assert!(!full.limited);
         assert!(
             trace
                 .iter()
                 .all(|&i| full.node(full.links[i].from).path == "src/a.rs")
         );
-        assert!(
-            !full
-                .links
-                .iter()
-                .any(|l| full.node(l.from).test || full.node(l.from).name == "a7")
-        );
+        assert!(!full.links.iter().any(|l| full.node(l.from).test));
         let tests = Scene::build(&graph, &index, super::TestVisibility::IncludeTests);
         assert!(
             tests
@@ -535,6 +532,35 @@ fn test_caller(){b2();}
                 .iter()
                 .any(|l| tests.node(l.from).name == "test_caller")
         );
+    }
+
+    #[test]
+    fn depth_warning_only_appears_when_a_caller_was_cut_off() {
+        use std::fmt::Write as _;
+        let root = TempDir::new("depth-limit");
+        let mut source = String::from("fn step0() {}\n");
+        for depth in 1..=20 {
+            writeln!(source, "fn step{depth}() {{ step{}(); }}", depth - 1).unwrap();
+        }
+        source.push_str("#[test]\nfn outer() { step20(); }");
+        root.write("src/lib.rs", &source);
+        let index = index_repo(&root);
+        let graph = crate::graph::diagram(&index.textual_call_path("step0"), &index);
+        for visibility in [
+            super::TestVisibility::ProductionOnly,
+            super::TestVisibility::IncludeTests,
+        ] {
+            let full = Scene::build(&graph, &index, visibility);
+            assert_eq!(full.links.len(), 20);
+            assert_eq!(full.node(full.links[19].from).name, "step20");
+            assert_eq!(
+                full.limited,
+                visibility == super::TestVisibility::IncludeTests
+            );
+            let (initial, hidden) = full.visible(6, &std::collections::BTreeSet::new());
+            assert_eq!(initial.links.len(), 6);
+            assert_eq!(hidden, [14]);
+        }
     }
 
     #[test]

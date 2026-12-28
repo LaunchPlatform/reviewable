@@ -91,9 +91,17 @@ pub(in crate::ui) struct CallPathReport {
 fn toolbar(ui: &mut egui::Ui) -> TestVisibility {
     let tests_id = ui.make_persistent_id("call-path-show-tests");
     let mut show_tests = remembered_show_tests(ui.data(|data| data.get_temp(tests_id)));
-    if ui.checkbox(&mut show_tests, "Show tests").changed() {
-        ui.data_mut(|data| data.insert_temp(tests_id, show_tests));
-    }
+    ui.horizontal_wrapped(|ui| {
+        if ui.checkbox(&mut show_tests, "Show tests").changed() {
+            ui.data_mut(|data| data.insert_temp(tests_id, show_tests));
+        }
+        super::kit::icon(ui, "info", 15.);
+        ui.label(format!(
+            "Up to {} layers and {} links. Analysis can miss callers.",
+            scene::MAX_DEPTH, scene::MAX_EDGES
+        ))
+        .on_hover_text("The map also limits callers per function. Indirect calls and dynamic dispatch can be hard to resolve.");
+    });
 
     if show_tests {
         TestVisibility::IncludeTests
@@ -135,7 +143,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CallPathProps<'_>) -> CallP
         ui.label("No callers found.");
     }
     if truncated || scene.limited {
-        ui.weak("Not every caller is shown.");
+        ui.label("Some callers were omitted because the search reached a limit.");
     }
     map::show(ui, props, visibility)
 }

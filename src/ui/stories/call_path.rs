@@ -11,6 +11,16 @@ const GROUP: &str = "Call path";
 pub(super) fn stories() -> Vec<Story> {
     vec![
         file_map(),
+        Story {
+            name: "Deep callers",
+            make: || {
+                Box::new(FileMap {
+                    deep: true,
+                    ..FileMap::default()
+                })
+            },
+            ..file_map()
+        },
         hop_sequence(),
         Story {
             folder: "Components/Code",
@@ -162,14 +172,18 @@ fn file_map() -> Story {
 #[derive(Default)]
 struct FileMap {
     sequence_only: bool,
+    deep: bool,
     job: Option<crate::ui::worker::Worker<(CallPathView, crate::symbols::SymbolIndex)>>,
     index: Option<crate::symbols::SymbolIndex>,
     view: Option<CallPathView>,
     last: String,
 }
 
-fn sample(cancel: &std::sync::atomic::AtomicBool) -> (CallPathView, crate::symbols::SymbolIndex) {
-    let sources = [
+fn sample(
+    deep: bool,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> (CallPathView, crate::symbols::SymbolIndex) {
+    let mut sources: std::collections::BTreeMap<_, _> = [
         (
             "src/main.rs",
             r"mod api;
@@ -260,6 +274,30 @@ pub fn run(input: &str, query: &str) -> Option<usize> {
     .into_iter()
     .map(|(p, s)| (p.to_owned(), s.to_owned()))
     .collect();
+    if deep {
+        sources.insert(
+            "src/main.rs".into(),
+            r"mod api;
+mod import;
+mod cli;
+mod search;
+mod app;
+mod keys;
+mod events;
+
+fn main() { events::start(); }
+"
+            .into(),
+        );
+        sources.insert(
+            "src/events.rs".into(),
+            r#"pub fn start() { listen(); }
+fn listen() { dispatch(); }
+fn dispatch() { crate::app::on_submit("records", "query"); }
+"#
+            .into(),
+        );
+    }
     let index = crate::symbols::SymbolIndex::reviewed_tree(
         &sources,
         "abc",
@@ -289,7 +327,8 @@ impl StoryState for FileMap {
                 Err(error) => self.last = error.to_string(),
             }
         } else if self.view.is_none() && self.job.is_none() && self.last.is_empty() {
-            match Worker::start("map-story", ctx.clone(), sample) {
+            let deep = self.deep;
+            match Worker::start("map-story", ctx.clone(), move |cancel| sample(deep, cancel)) {
                 Ok(job) => self.job = Some(job),
                 Err(error) => self.last = error.to_string(),
             }
@@ -297,7 +336,9 @@ impl StoryState for FileMap {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
-        let hint = if !self.sequence_only && self.last.is_empty() {
+        let hint = if self.deep && self.last.is_empty() {
+            "Expand events.rs or choose 8 layers to trace the call back to main."
+        } else if !self.sequence_only && self.last.is_empty() {
             "Choose Radial to see first_key call load around keys.rs. Click the curve to pin the route."
         } else {
             &self.last
