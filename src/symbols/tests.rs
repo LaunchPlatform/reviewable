@@ -2850,6 +2850,16 @@ fn run(shell: Shell) { if let Some(a) = shell.app { a.apply(); } }",
 }
 
 #[test]
+fn receiver_sites_field_retains_unique_trait_method() {
+    assert_receiver_sites(
+        "struct App; impl Clone for App { fn clone(&self) -> Self { App } }
+struct Shell { app: App }
+fn run(s: Shell) { let _ = s.app.clone(); }",
+        &[("clone", &[3])],
+    );
+}
+
+#[test]
 fn receiver_sites_nested_fields() {
     assert_receiver_sites(
         "struct App; impl App { fn apply(&self) {} }
