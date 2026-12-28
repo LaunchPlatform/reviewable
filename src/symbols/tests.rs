@@ -2770,6 +2770,20 @@ fn run() {
 }
 
 #[test]
+fn receiver_sites_derived_default() {
+    assert_receiver_sites(
+        "#[derive(Debug, Default)]
+struct Model;
+impl Model { fn show(&self) {} }
+fn run() {
+    let view = Model::default(); view.show();
+    let other = Default::default(); other.show();
+}",
+        &[("show", &[5])],
+    );
+}
+
+#[test]
 fn rust_self_factory_excludes_external_namesakes_and_async_results() {
     let root = TempDir::with_files(
         "external-factory",
