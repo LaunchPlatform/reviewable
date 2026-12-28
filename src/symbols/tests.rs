@@ -2826,6 +2826,39 @@ fn run(shell: Shell, other: Other) {
 }
 
 #[test]
+fn receiver_sites_field_owner_selects_the_right_module() {
+    let root = TempDir::with_files(
+        "module-field",
+        &[
+            (
+                "src/lib.rs",
+                "mod pulls; mod other;
+struct App { pulls: pulls::State }
+impl App { fn run(&self) { self.pulls.open(); } }",
+            ),
+            ("src/pulls.rs", "mod commands; pub struct State;"),
+            (
+                "src/pulls/commands.rs",
+                "use super::State; impl State { pub fn open(&self) {} }",
+            ),
+            (
+                "src/other.rs",
+                "pub struct State; impl State { pub fn open(&self) {} }",
+            ),
+        ],
+    );
+    let index = index_repo(&root);
+    let run = symbol(&index, "run", "src/lib.rs");
+    for (file, count) in [("src/pulls/commands.rs", 1), ("src/other.rs", 0)] {
+        let target = symbol(&index, "open", file);
+        assert_eq!(
+            super::sites_for_edge(&index, &run.address, &target.address).len(),
+            count
+        );
+    }
+}
+
+#[test]
 fn rust_self_factory_excludes_external_namesakes_and_async_results() {
     let root = TempDir::with_files(
         "external-factory",
