@@ -1067,7 +1067,9 @@ fn resolve_scoped_call(file: &PackedFile, site: &PackedSite) -> ResolvedId {
     resolve_bare_call(file, site)
 }
 
-fn value_hides(file: &PackedFile, name: u32, byte: u32) -> bool {
+/// Whether a local value shadows a bare call at this byte, including calls
+/// whose imported target can only be identified in the project index.
+pub fn value_hides(file: &PackedFile, name: u32, byte: u32) -> bool {
     // Only a local whose scope covers this byte hides the call. A `let show`
     // in another function is a different symbol, not a reason to drop every
     // `show()` in the file.

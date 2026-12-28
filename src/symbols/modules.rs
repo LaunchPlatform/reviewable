@@ -1437,6 +1437,22 @@ fn call_sites<'a>(
         if call.form == CALL_SCOPED {
             sites.insert((path.as_str(), call.start), slot);
         } else if call.form == CALL_BARE
+            && !call.value
+            && call.target.is_empty()
+            && let Some(TypeTarget::Import {
+                module: Some(owner),
+                original,
+            }) = infos[path].visible_binding(&call.name, path, call.start, mods)
+            && let Some(&Some(target)) = values.get(&(*owner, original.as_str()))
+            && index.symbols[target].is_function()
+            && let Some(file) = index.packed(path)
+            && let Some(name) = super::packed::string_id(file, &call.name)
+            && !reviewable_model::model::value_hides(file, name, call.start)
+        {
+            // A file-local tie can be resolved by a named import. Never
+            // choose among candidates by display name or cross a local.
+            bindings.push((slot, Some(target)));
+        } else if call.form == CALL_BARE
             && let Some(id) = provisional_target(index, call)
             && method_owner(index, id).is_some()
             && let Some(module) = mods.at(path, call.start)
