@@ -215,7 +215,7 @@ run /path/to/repo
 
 `run` builds Reviewable and opens it. Use `storybook` to open the component catalog or `storybook --list` to list stories. To launch Reviewable without staying in the shell, use `devenv shell -- run /path/to/repo`.
 
-On Linux the shell sets the library path for Wayland, X11, keyboard input and graphics, so direct commands such as `cargo run --features storybook --bin storybook` work too. After updating, re-enter the shell or run `direnv reload`.
+On Linux, devenv configures a native Cargo runner that supplies Wayland, X11, keyboard and graphics libraries when a binary starts. After updating, open a fresh `devenv shell` or run `direnv reload`. With `cargo run --features storybook --bin storybook`, look for `reviewable-gui-runner` in Cargo’s `Running` line.
 
 With [direnv](https://direnv.net/), `direnv allow` once, then `run /path/to/repo` from the repo directory.
 
