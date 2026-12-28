@@ -448,7 +448,7 @@ pub(super) enum LocalType {
     Tuple(Vec<Option<String>>),
     Declared(String, usize),
     Named(String),
-    Optional(String),
+    Optional(Box<LocalType>),
 }
 
 pub(super) type Results<'a> = HashMap<(&'a str, u32), LocalType>;
@@ -659,7 +659,7 @@ impl FileWalker<'_> {
             && let Some(arg) = sole_argument(node.child_by_field_name("type_arguments")?, None)
             && let Some(inner) = base_type_name(arg, self.src, owner)
         {
-            return Some(LocalType::Optional(inner));
+            return Some(LocalType::Optional(Box::new(LocalType::Named(inner))));
         }
         base_type_name(node, self.src, owner).map(LocalType::Named)
     }
@@ -743,7 +743,7 @@ impl FileWalker<'_> {
                     )
                     && let Some(binding) = sole_argument(pat, Some(variant))
                 {
-                    self.bind_pattern(binding, Some(LocalType::Named(inner)));
+                    self.bind_pattern(binding, Some(*inner));
                 } else {
                     self.shadow_pattern_idents(pat);
                 }
@@ -1041,16 +1041,13 @@ impl FileWalker<'_> {
                 if self.lookup.type_defs.get(base.base()) == Some(&1)
                     && let Some((id, optional)) = self.types.receiver_field(base.base(), field)
                 {
-                    let name = &self.index.symbols[id].name;
-                    if optional {
-                        return (self.lookup.type_defs.get(name) == Some(&1))
-                            .then(|| LocalType::Optional(name.clone()));
-                    }
-                    if self.lookup.type_defs.get(name) != Some(&1) {
-                        // Keep the module identity of fields such as pulls::State.
-                        return Some(LocalType::Declared(name.clone(), id));
-                    }
-                    return Some(LocalType::Named(name.clone()));
+                    // Keep the declaration even when an impl uses an alias.
+                    let payload = LocalType::Declared(self.index.symbols[id].name.clone(), id);
+                    return Some(if optional {
+                        LocalType::Optional(Box::new(payload))
+                    } else {
+                        payload
+                    });
                 }
                 self.catalog
                     .field_type(base.base(), field)

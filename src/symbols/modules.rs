@@ -1983,6 +1983,7 @@ fn harvest_result(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
 struct FieldPath {
     ty: RawPath,
     optional: bool,
+    bare_option: bool,
 }
 
 fn field_path(node: Node<'_>, src: &str, file: &str) -> Option<FieldPath> {
@@ -1992,6 +1993,7 @@ fn field_path(node: Node<'_>, src: &str, file: &str) -> Option<FieldPath> {
             node_text(src, ty.child_by_field_name("type")?),
             "Option" | "std::option::Option" | "core::option::Option"
         );
+    let bare_option = optional && node_text(src, ty.child_by_field_name("type")?) == "Option";
     if optional {
         let args = ty.child_by_field_name("type_arguments")?;
         ty = args.named_child(0)?;
@@ -1999,6 +2001,7 @@ fn field_path(node: Node<'_>, src: &str, file: &str) -> Option<FieldPath> {
     Some(FieldPath {
         ty: scoped_path(ty, src, file)?,
         optional,
+        bare_option,
     })
 }
 
@@ -2333,7 +2336,7 @@ impl<'a> TypePaths<'a> {
                 continue;
             };
             let raw = &path.ty;
-            if path.optional && info.visible_type("Option", raw, mods).is_some() {
+            if path.bare_option && info.visible_type("Option", raw, mods).is_some() {
                 continue;
             }
             if let Some(ty) = self.resolve_type(raw, &raw.segments, mods, info) {
