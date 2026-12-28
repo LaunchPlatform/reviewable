@@ -1239,22 +1239,20 @@ fn factory_sites<'a>(
     module_calls: &[(usize, Option<usize>)],
     cancel: &AtomicBool,
 ) -> HashMap<(&'a str, u32), &'a str> {
-    let overrides: HashMap<_, _> = module_calls.iter().copied().collect();
     let mut factories = HashMap::new();
-    for (slot, call) in index.tree.calls.iter().enumerate() {
+    // Provisional name matches can point at a local namesake of an external
+    // type. Only propagate targets verified by the module walk.
+    for &(slot, target) in module_calls {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
+        let Some(id) = target else { continue };
+        let call = &index.tree.calls[slot];
         if call.value || call.form != reviewable_model::model::CALL_SCOPED {
             continue;
         }
         let path = index.tree.paths[crate::idx(call.path_index)].as_str();
-        if infos.contains_key(path)
-            && let Some(id) = overrides
-                .get(&slot)
-                .copied()
-                .unwrap_or_else(|| provisional_target(index, call))
-            && let Some(info) = infos.get(&index.symbols[id].path)
+        if let Some(info) = infos.get(&index.symbols[id].path)
             && info.self_factories.contains(&index.name_byte(id))
             && let Some(owner) = method_owner(index, id)
         {
@@ -1861,7 +1859,7 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
         && owner.child_by_field_name("trait").is_none()
         && !node.named_children(&mut node.walk()).any(|n| {
             n.kind() == "function_modifiers"
-                && node_text(src, n).split_whitespace().any(|m| m == "async")
+                && n.children(&mut n.walk()).any(|m| m.kind() == "async")
         })
     {
         info.self_factories.insert(node_start(name));
