@@ -3061,6 +3061,22 @@ fn run(item: Option<App>) { match item { Some(value) => value.apply(), _ => () }
 }
 
 #[test]
+fn receiver_sites_chained_expressions() {
+    assert_receiver_sites(
+        "struct App; impl App { fn apply(&self) {} }
+struct Session; impl Session { fn active(&self) -> App { App } }
+fn run(items: &[App], maybe: Option<App>, session: Session) -> Option<()> {
+    items[0].apply();
+    (maybe?).apply();
+    session.active().apply();
+    maybe.apply();
+    Some(())
+}",
+        &[("apply", &[4, 5, 6])],
+    );
+}
+
+#[test]
 fn rust_self_factory_excludes_external_namesakes_and_async_results() {
     let root = TempDir::with_files(
         "external-factory",
