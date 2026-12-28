@@ -15,16 +15,6 @@ let
       wayland
     ]
   );
-  guiCommand = args: ''
-    ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-      gui_libs="${linuxGuiLibs}"
-      if [ -d /run/opengl-driver/lib ]; then
-        gui_libs="$gui_libs:/run/opengl-driver/lib"
-      fi
-      export LD_LIBRARY_PATH="$gui_libs''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    ''}
-    exec cargo run ${args} -- "$@"
-  '';
 in
 {
   packages = [
@@ -44,12 +34,12 @@ in
 
   scripts.run = {
     description = "Build and launch Reviewable";
-    exec = guiCommand "--bin reviewable";
+    exec = ''exec cargo run --bin reviewable -- "$@"'';
   };
 
   scripts.storybook = {
     description = "Build and launch the component storybook";
-    exec = guiCommand "--features storybook --bin storybook";
+    exec = ''exec cargo run --features storybook --bin storybook -- "$@"'';
   };
 
   scripts.release = {
@@ -66,7 +56,28 @@ in
     '';
   };
 
+  enterTest = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+    python3 - <<'PYTHON'
+    import ctypes
+    for library in ("libwayland-client.so.0", "libxkbcommon.so.0", "libX11.so.6"):
+        ctypes.CDLL(library)
+    PYTHON
+  '';
+
   enterShell = ''
+    ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+      # winit loads the display backend at runtime, including under cargo run.
+      gui_libs="${linuxGuiLibs}"
+      if [ -d /run/opengl-driver/lib ]; then
+        gui_libs="$gui_libs:/run/opengl-driver/lib"
+      fi
+      case "''${LD_LIBRARY_PATH-}:" in
+        "$gui_libs:"*) ;;
+        *) export LD_LIBRARY_PATH="$gui_libs''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+      esac
+      unset gui_libs
+    ''}
+
     # devenv evaluates stdout as shell code during zsh reloads.
     {
       echo "rustc $(rustc --version)"
