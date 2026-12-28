@@ -680,6 +680,17 @@ impl FileInfo {
         at: u32,
         mods: &ModuleTree,
     ) -> Option<&TypeTarget> {
+        self.nearest_binding(name, file, at, mods)
+            .map(|b| &b.target)
+    }
+
+    fn nearest_binding(
+        &self,
+        name: &str,
+        file: &str,
+        at: u32,
+        mods: &ModuleTree,
+    ) -> Option<&TypeBinding> {
         let visible = self
             .bindings
             .get(name)?
@@ -699,7 +710,7 @@ impl FileInfo {
         if mods.at(file, nearest.at) != mods.at(file, at) {
             return None;
         }
-        Some(&nearest.target)
+        Some(nearest)
     }
 }
 
@@ -1997,6 +2008,26 @@ impl ReceiverContext<'_> {
         let raw = scoped_path(node, src, file)?;
         self.paths
             .resolve_type(&raw, &raw.segments, self.mods, self.infos.get(file)?)
+    }
+
+    pub(super) fn standard_wrapper(&self, name: &str, node: Node<'_>, file: &str) -> bool {
+        if self.unshadowed(name, node, file) {
+            return true;
+        }
+        let Some(info) = self.infos.get(file) else {
+            return false;
+        };
+        let Some(binding) = info.nearest_binding(name, file, node_start(node), self.mods) else {
+            return false;
+        };
+        // An explicit standard import is equivalent to the prelude. Leave
+        // aliases and grouped re-exports to semantic resolution.
+        info.imports.iter().any(|import| {
+            import.at == binding.at
+                && matches!(&import.tree.item, ExportItem::Name { original, .. } if original == name)
+                && matches!(import.tree.prefix.as_slice(), [root, module]
+                    if matches!(root.name.as_str(), "std" | "core") && matches!((module.name.as_str(), name), ("option", "Option") | ("result", "Result")))
+        })
     }
 
     pub(super) fn unshadowed(&self, name: &str, node: Node<'_>, file: &str) -> bool {

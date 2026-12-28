@@ -734,7 +734,7 @@ impl FileWalker<'_> {
         }
         match text(self.src, node.child_by_field_name("type")?) {
             "std::result::Result" | "core::result::Result" => {}
-            "Result" if self.types.unshadowed("Result", node, self.path) => {}
+            "Result" if self.types.standard_wrapper("Result", node, self.path) => {}
             _ => return None,
         }
         let args = node.child_by_field_name("type_arguments")?;
@@ -750,6 +750,9 @@ impl FileWalker<'_> {
 
     fn variant_payload(&self, variant: Node<'_>, ty: LocalType) -> Option<LocalType> {
         let name = text(self.src, variant);
+        if variant.kind() == "identifier" && !self.types.unshadowed(name, variant, self.path) {
+            return None;
+        }
         let id = match (ty, name) {
             (
                 LocalType::Optional(inner),
@@ -781,10 +784,15 @@ impl FileWalker<'_> {
         let owner = self.impl_owner.as_deref();
         if node.kind() == "generic_type"
             && self.is_standard_option(node.child_by_field_name("type")?)
-            && let Some(arg) = sole_argument(node.child_by_field_name("type_arguments")?, None)
-            && let Some(inner) = base_type_name(arg, self.src, owner)
+            && let Some(mut arg) = sole_argument(node.child_by_field_name("type_arguments")?, None)
         {
-            return Some(LocalType::Optional(Box::new(LocalType::Named(inner))));
+            while arg.kind() == "reference_type" {
+                arg = arg.child_by_field_name("type")?;
+            }
+            if let Some(id) = self.types.declaration(arg, self.src, self.path) {
+                let payload = LocalType::Declared(self.index.symbols[id].name.clone(), id);
+                return Some(LocalType::Optional(Box::new(payload)));
+            }
         }
         base_type_name(node, self.src, owner).map(LocalType::Named)
     }
@@ -793,7 +801,7 @@ impl FileWalker<'_> {
         match text(self.src, node) {
             "std::option::Option" | "core::option::Option" => true,
             // A locally declared or imported Option may use a different payload.
-            "Option" => self.types.unshadowed("Option", node, self.path),
+            "Option" => self.types.standard_wrapper("Option", node, self.path),
             _ => false,
         }
     }
