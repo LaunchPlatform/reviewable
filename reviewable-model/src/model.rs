@@ -273,6 +273,10 @@ pub struct PackedFile {
     pub callee_ids: Vec<u32>,
     /// Two `u32`s per symbol: start and end into [`Self::callee_ids`].
     pub callee_range: Vec<u32>,
+    /// Sorted half-open spans of parsed identifiers and navigable path keywords.
+    pub identifier_spans: Vec<(u32, u32)>,
+    /// Documentation start, end and the documented function's syntax start byte.
+    pub function_docs: Vec<(u32, u32, u32)>,
     /// Inclusive-exclusive byte spans of field and attribute names.
     pub field_spans: Vec<(u32, u32)>,
     /// Inclusive-exclusive byte spans of `obj.name(` callees.
@@ -383,6 +387,8 @@ pub fn index_file(
         callee_ids: Vec::new(),
         callee_range: empty_ranges,
         overloads: Vec::new(),
+        identifier_spans: Vec::new(),
+        function_docs: Vec::new(),
         excluded_scopes: Vec::new(),
         field_spans,
         method_spans,
@@ -699,6 +705,8 @@ pub fn publish(file: PackedFile) -> PackedFile {
         field_spans,
         method_spans,
     );
+    packed.identifier_spans = file.identifier_spans;
+    packed.function_docs = file.function_docs;
     packed.excluded_scopes = file.excluded_scopes;
     packed.overloads = file
         .overloads

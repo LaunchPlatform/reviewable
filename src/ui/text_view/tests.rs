@@ -4802,3 +4802,26 @@ fn navigation_during_hunk_scan_stops_before_building_the_unified_model() {
     assert!(result.is_none());
     assert_eq!(ticks, 1);
 }
+
+#[test]
+fn modifier_underline_distinguishes_template_text_from_a_local_use() {
+    let path = "template.js";
+    let source = "function f(item) {\n    return `item ${item}`;\n}";
+    let dir = crate::test_support::TempDir::with_files("template", &[(path, source)]);
+    let index = crate::symbols::index_repo(&dir);
+    let line = source.lines().nth(1).unwrap();
+    let highlight = crate::highlight::highlight_source(path, source).unwrap();
+    let names = |at| {
+        super::row::hovered_underline_names(
+            line,
+            &highlight.lines[1],
+            &index,
+            path,
+            2,
+            Some("item"),
+            Some(at),
+        )
+    };
+    assert_eq!(names(12), Vec::<String>::new());
+    assert_eq!(names(19), vec!["item".to_owned()]);
+}

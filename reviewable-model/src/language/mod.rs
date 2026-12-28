@@ -284,6 +284,11 @@ pub trait Language: Send + Sync {
         syntax::is_ident(kind)
     }
 
+    /// Documentation comments attached to this function by the grammar.
+    fn function_docs<'a>(&self, _function: Node<'a>) -> Vec<Node<'a>> {
+        Vec::new()
+    }
+
     /// Whether an error wrapper can contain independent functions or namespaces.
     fn recover_definitions(&self, _error: Node<'_>) -> bool {
         false

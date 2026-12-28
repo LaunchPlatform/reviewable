@@ -10,6 +10,13 @@ pub(super) fn string_id(file: &PackedFile, name: &str) -> Option<u32> {
         .map(|index| u32::try_from(index).unwrap_or(NONE))
 }
 
+/// Only a parsed name may fall back to a repository-wide spelling match.
+pub(super) fn identifier_at(file: &PackedFile, byte: u32) -> bool {
+    let spans = &file.identifier_spans;
+    let past = spans.partition_point(|&(start, _)| start <= byte);
+    past > 0 && byte < spans[past - 1].1
+}
+
 pub(super) fn span_hit(spans: &[(u32, u32)], byte: u32) -> bool {
     spans
         .iter()

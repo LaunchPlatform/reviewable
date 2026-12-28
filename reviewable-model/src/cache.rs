@@ -20,7 +20,8 @@ use crate::tree::TreeModel;
 /// On-disk cache format generation embedded in cache paths.
 ///
 /// `v20` records Python context manager aliases.
-pub const FORMAT_VERSION: &str = "v20";
+/// `v21` records parsed names and function documentation for navigation.
+pub const FORMAT_VERSION: &str = "v21";
 
 /// Disk-backed cache storing archived [`PackedFile`] and [`TreeModel`] payloads.
 #[derive(Debug)]
