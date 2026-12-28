@@ -5105,6 +5105,47 @@ fn assert_receiver_sites(source: &str, cases: &[(&str, &[u32])]) {
 }
 
 #[test]
+fn receiver_sites_local_items_and_grouped_bindings() {
+    assert_receiver_sites(
+        "struct App; impl App { fn apply(&self) {} }
+struct Other; fn other() -> Other { Other }
+fn make() -> App { App }
+fn single() -> (App,) { (App,) }
+fn run() {
+    { make().apply(); const make: fn() -> Other = other; }
+    { static make: fn() -> Other = other; make().apply(); }
+    let (a) = single(); a.apply();
+    let (b,) = single(); b.apply();
+}",
+        &[("apply", &[9])],
+    );
+}
+
+#[test]
+fn receiver_sites_imported_return() {
+    let root = TempDir::with_files(
+        "imported-result",
+        &[
+            (
+                "src/lib.rs",
+                "mod app; use app::make; fn run() { make().apply(); }",
+            ),
+            (
+                "src/app.rs",
+                "pub struct App; impl App { pub fn apply(&self) {} } pub fn make() -> App { App }",
+            ),
+        ],
+    );
+    let index = index_repo(&root);
+    let run = symbol(&index, "run", "src/lib.rs");
+    let target = symbol(&index, "apply", "src/app.rs");
+    assert_eq!(
+        super::sites_for_edge(&index, &run.address, &target.address).len(),
+        1
+    );
+}
+
+#[test]
 fn receiver_sites_free_return() {
     assert_receiver_sites(
         "struct App; impl App { fn apply(&self) {} }
