@@ -2973,6 +2973,94 @@ fn run(items: &[App], others: &[u8]) {
 }
 
 #[test]
+fn receiver_sites_standard_import_and_opaque_payload() {
+    assert_receiver_sites(
+        "use std::option::Option;
+struct App; impl App { fn apply(&self) {} }
+fn run(value: Option<App>) {
+    if let Some(a) = value.filter(|_| true) { a.apply(); }
+}",
+        &[("apply", &[4])],
+    );
+}
+
+#[test]
+fn receiver_sites_generic_payload_is_not_a_concrete_namesake() {
+    assert_receiver_sites(
+        "struct App; impl App { fn apply(&self) {} }
+fn run<App>(value: Option<App>) {
+    match value { Some(a) => a.apply(), _ => () }
+}",
+        &[("apply", &[])],
+    );
+}
+
+#[test]
+fn receiver_sites_renamed_result_variants_defer_to_analyzer() {
+    assert_receiver_sites(
+        "use std::result::Result::{Err as Ok, Ok as Err};
+struct App; impl App { fn apply(&self) {} }
+struct Other;
+fn run(value: Result<App, Other>) { if let Ok(a) = value { a.apply(); } }",
+        &[("apply", &[])],
+    );
+}
+
+#[test]
+fn receiver_sites_optional_self() {
+    assert_receiver_sites(
+        "struct App;
+impl App {
+    fn apply(&self) {}
+    fn run(value: Option<Self>) { if let Some(a) = value { a.apply(); } }
+}",
+        &[("apply", &[4])],
+    );
+}
+
+#[test]
+fn receiver_sites_variant_bindings() {
+    assert_receiver_sites(
+        "struct App; impl App { fn apply(&self) {} }
+struct Fault; impl Fault { fn log(&self) {} }
+fn run(value: Result<App, Fault>, maybe: Option<App>) {
+    if let Ok(a) = &value { a.apply(); }
+    match value {
+        Ok(a) => a.apply(),
+        Err(e) => e.log(),
+    }
+    match maybe { Some(a) => a.apply(), None => () }
+    if let Err(a) = value { a.apply(); }
+}",
+        &[("apply", &[4, 6, 9]), ("log", &[7])],
+    );
+}
+
+#[test]
+fn receiver_sites_imported_option_is_not_the_standard_wrapper() {
+    let src = "mod fake; use fake::Option; use fake::Option::Some;
+struct App; impl App { fn apply(&self) {} }
+fn run(item: Option<App>) { match item { Some(value) => value.apply(), _ => () } }";
+    let root = TempDir::with_files(
+        "imported-option",
+        &[
+            ("src/lib.rs", src),
+            (
+                "src/fake.rs",
+                "pub enum Option<T> { Some(Other), Value(T) } pub struct Other; impl Other { pub fn apply(&self) {} }",
+            ),
+        ],
+    );
+    let index = index_repo(&root);
+    let run = symbol(&index, "run", "src/lib.rs");
+    let app = symbol(&index, "apply", "src/lib.rs");
+    assert_eq!(
+        super::sites_for_edge(&index, &run.address, &app.address),
+        []
+    );
+}
+
+#[test]
 fn rust_self_factory_excludes_external_namesakes_and_async_results() {
     let root = TempDir::with_files(
         "external-factory",
@@ -5378,6 +5466,17 @@ fn standard(input: std::option::Option<Caller>) {
     assert!(
         path.chains.iter().any(|chain| chain_has(chain, standard)),
         "{path:?}"
+    );
+}
+
+#[test]
+fn receiver_sites_borrowed_generic_payload() {
+    assert_receiver_sites(
+        "struct App<T>(T); impl<T> App<T> { fn apply(&self) {} }
+fn run(value: Option<&App<u8>>) {
+    if let Some(a) = value { a.apply(); }
+}",
+        &[("apply", &[3])],
     );
 }
 

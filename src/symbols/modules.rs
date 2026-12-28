@@ -680,6 +680,17 @@ impl FileInfo {
         at: u32,
         mods: &ModuleTree,
     ) -> Option<&TypeTarget> {
+        self.nearest_binding(name, file, at, mods)
+            .map(|b| &b.target)
+    }
+
+    fn nearest_binding(
+        &self,
+        name: &str,
+        file: &str,
+        at: u32,
+        mods: &ModuleTree,
+    ) -> Option<&TypeBinding> {
         let visible = self
             .bindings
             .get(name)?
@@ -699,7 +710,7 @@ impl FileInfo {
         if mods.at(file, nearest.at) != mods.at(file, at) {
             return None;
         }
-        Some(&nearest.target)
+        Some(nearest)
     }
 }
 
@@ -1994,9 +2005,43 @@ pub(super) struct ReceiverContext<'a> {
 
 impl ReceiverContext<'_> {
     pub(super) fn declaration(&self, node: Node<'_>, src: &str, file: &str) -> Option<usize> {
-        let raw = scoped_path(node, src, file)?;
+        let mut ty = node;
+        if node_text(src, node) == "Self" {
+            let mut scope = node.parent()?;
+            while scope.kind() != "impl_item" {
+                if scope.kind() == "trait_item" {
+                    return None;
+                }
+                scope = scope.parent()?;
+            }
+            ty = scope.child_by_field_name("type")?;
+        }
+        if ty.kind() == "generic_type" {
+            ty = ty.child_by_field_name("type")?;
+        }
+        let raw = scoped_path(ty, src, file)?;
         self.paths
             .resolve_type(&raw, &raw.segments, self.mods, self.infos.get(file)?)
+    }
+
+    pub(super) fn standard_wrapper(&self, name: &str, node: Node<'_>, file: &str) -> bool {
+        if self.unshadowed(name, node, file) {
+            return true;
+        }
+        let Some(info) = self.infos.get(file) else {
+            return false;
+        };
+        let Some(binding) = info.nearest_binding(name, file, node_start(node), self.mods) else {
+            return false;
+        };
+        // An explicit standard import is equivalent to the prelude. Leave
+        // aliases and grouped re-exports to semantic resolution.
+        info.imports.iter().any(|import| {
+            import.at == binding.at
+                && matches!(&import.tree.item, ExportItem::Name { original, .. } if original == name)
+                && matches!(import.tree.prefix.as_slice(), [root, module]
+                    if matches!(root.name.as_str(), "std" | "core") && matches!((module.name.as_str(), name), ("option", "Option") | ("result", "Result")))
+        })
     }
 
     pub(super) fn unshadowed(&self, name: &str, node: Node<'_>, file: &str) -> bool {
