@@ -292,6 +292,12 @@ impl<'a> PaintEnv<'a> {
     }
 }
 
+pub(super) fn code_painter(painter: &egui::Painter, text_left: f32) -> egui::Painter {
+    let mut clip = painter.clip_rect();
+    clip.set_left(text_left);
+    painter.with_clip_rect(clip)
+}
+
 fn paint_span_visuals(
     ui: &egui::Ui,
     painter: &egui::Painter,
@@ -306,11 +312,7 @@ fn paint_span_visuals(
     if bg != egui::Color32::TRANSPARENT {
         painter.rect_filled(ctx.span_rect, 0.0, bg);
     }
-    let mut clip = painter.clip_rect();
-    if ctx.text_pos.x < ctx.text_left {
-        clip.set_left(ctx.text_left);
-    }
-    let code = painter.with_clip_rect(clip);
+    let code = code_painter(painter, ctx.text_left);
     if let (Some(edits), Some(kind), Some(no)) = (env.edits, span.kind, span.no) {
         paint_edits(&code, galley, ctx.text_pos, edits, kind, no, shade);
     }
@@ -326,7 +328,11 @@ fn paint_span_visuals(
             }
             .paint(
                 ui,
-                &code,
+                if cursor.mode == crate::ui::nav::LineMode::Lines {
+                    painter
+                } else {
+                    &code
+                },
                 cursor,
                 ui.make_persistent_id(("zen-cursor", env.tab_id, ctx.side)),
             );
@@ -426,11 +432,9 @@ fn paint_source_flash(
             }
             .block(cols.clone());
             // Keep the start visible when the selection exceeds the viewport.
-            let width = (ui.clip_rect().width() - 24.).max(1.);
+            let width = (painter.clip_rect().width() - 24.).max(1.);
             target.set_width(target.width().min(width));
-            if !ui.clip_rect().contains_rect(target) {
-                ui.scroll_to_rect(target.expand(8.), None);
-            }
+            super::cursor::reveal(ui, painter, target, 8.);
         }
         paint_token_wash(
             painter,
@@ -590,7 +594,7 @@ fn inspect_span_ident(
         .iter()
         .any(|found| found == &name)
     {
-        paint_underline(ui, ctx.galley, ctx.text_pos, start, end);
+        paint_underline(ui, ctx, start, end);
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let token = token_fragments(ctx.galley, ctx.text_pos, start, end)
@@ -840,6 +844,19 @@ fn row_ownership(response: &egui::Response, env: &PaintEnv<'_>) -> PointerOwners
     }
 }
 
+/// Measure the full line for the scrollbar, but keep the row and its hit
+/// target across the viewport even when a short line has scrolled out.
+pub(super) fn allocate_code_row(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+) -> (egui::Rect, egui::Response, f32) {
+    let (id, mut rect) = ui.allocate_space(size);
+    let offset = (ui.clip_rect().left() - rect.left()).max(0.);
+    rect = rect.translate(egui::vec2(offset, 0.));
+    let response = ui.interact(rect, id, egui::Sense::click_and_drag());
+    (rect, response, offset)
+}
+
 pub(super) fn paint_row(
     ui: &mut egui::Ui,
     file: &str,
@@ -853,8 +870,7 @@ pub(super) fn paint_row(
     let gutter_extra = env.gutter_extra;
 
     let (galleys, widths, total, gap) = layout_row_spans(ui, spans, available, env);
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(total, height), egui::Sense::click_and_drag());
+    let (rect, response, scroll_x) = allocate_code_row(ui, egui::vec2(total, height));
     let ownership = row_ownership(&response, env);
     let pointer = response
         .hover_pos()
@@ -888,7 +904,7 @@ pub(super) fn paint_row(
         } else {
             0.
         };
-        let text_pos = egui::pos2(text_left - offset, text_y);
+        let text_pos = egui::pos2(text_left - scroll_x - offset, text_y);
         if let Some(pos) = pointer {
             hover_code_cursor(ui, pos, span_rect, text_left, span.no);
         }
@@ -1448,20 +1464,17 @@ fn collect_marks(
     }
 }
 
-pub(super) fn paint_underline(
-    ui: &egui::Ui,
-    galley: &egui::Galley,
-    origin: egui::Pos2,
-    start: usize,
-    end: usize,
-) {
+fn paint_underline(ui: &egui::Ui, ctx: &SpanContext<'_>, start: usize, end: usize) {
+    let painter = code_painter(ui.painter(), ctx.text_left).with_clip_rect(ctx.span_rect);
+    let galley = ctx.galley;
+    let origin = ctx.text_pos;
     let color = ui.visuals().hyperlink_color;
     if galley.rows.len() > 1 {
         let stroke = egui::Stroke::new(1.0, color);
         for local in super::wrap::visual_char_rects(galley, start, end) {
             let rect = local.translate(origin.to_vec2());
             let y = rect.bottom() - 1.0;
-            ui.painter().line_segment(
+            painter.line_segment(
                 [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
                 stroke,
             );
@@ -1473,7 +1486,7 @@ pub(super) fn paint_underline(
     let y = origin.y + start_pos.max.y - 1.0;
     let x0 = origin.x + start_pos.min.x;
     let x1 = (origin.x + end_pos.min.x).max(x0 + 4.0);
-    ui.painter().line_segment(
+    painter.line_segment(
         [egui::pos2(x0, y), egui::pos2(x1, y)],
         egui::Stroke::new(1.0, color),
     );

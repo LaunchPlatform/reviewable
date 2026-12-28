@@ -4825,3 +4825,70 @@ fn modifier_underline_distinguishes_template_text_from_a_local_use() {
     assert_eq!(names(12), Vec::<String>::new());
     assert_eq!(names(19), vec!["item".to_owned()]);
 }
+
+#[test]
+fn horizontal_scroll_keeps_line_numbers_and_gutter_hits_in_place() {
+    let mut app = open_file_app();
+    let long = "value + ".repeat(80);
+    let patch = format!("@@ -1,2 +1,2 @@\n short\n-old\n+{long}\n");
+    app.session.as_mut().expect("session").center = crate::ui::Center::diff(
+        "lib.rs".to_owned(),
+        crate::diff::parse_unified(&patch),
+        crate::ui::DiffOrigin::Gitoxide,
+    );
+    app.diff_mode = crate::ui::DiffMode::Unified;
+    app.line_wrap = super::LineWrap::Scroll;
+    let ctx = egui::Context::default();
+    let paint = |app: &mut crate::ui::ReviewApp, events| {
+        let output = paint_deletion_input(&ctx, app, events);
+        let position = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some((t.pos, shape.clip_rect))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing painted text {label:?}"))
+        };
+        let result = (position("    1").0, position("+   2").0, position(&long));
+        output.drop_without_applying_deltas();
+        result
+    };
+    paint(&mut app, vec![]);
+    let (short, added, (origin, _)) = paint(&mut app, vec![]);
+    let pointer = app.code.viewport.expect("viewport").center();
+    paint(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(pointer),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(-1800., 0.),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let (first, second, (scrolled, clip)) = paint(&mut app, vec![]);
+    assert!(
+        scrolled.x < origin.x - 100.,
+        "code should scroll past the gutter"
+    );
+    assert_eq!((first, second), (short, added));
+    assert!(
+        clip.left() >= origin.x,
+        "code must be clipped at the gutter"
+    );
+    for (pos, line) in [(short, 1), (added, 2)] {
+        let gutter_pos = pos + egui::vec2(8., 5.);
+        assert_eq!(
+            super::selection::gutter_line_at(&app.code.geoms, gutter_pos),
+            Some((0, line))
+        );
+        assert!(super::selection::loc_at(&app.code.geoms, gutter_pos).is_none());
+    }
+}

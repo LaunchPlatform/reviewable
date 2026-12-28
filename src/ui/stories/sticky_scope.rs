@@ -190,7 +190,7 @@ impl NestedMethod {
 
 impl StoryState for NestedMethod {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.label("Scroll until the impl covers the method, then click the method pin.");
+        ui.label("Scroll until the impl covers the method, then click the method pin. Narrow the window and scroll right to check the line numbers.");
         self.viewer.poll(ui.ctx());
         ui.allocate_ui(egui::vec2(ui.available_width(), 180.0), |ui| {
             self.viewer

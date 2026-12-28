@@ -113,7 +113,7 @@ pub(super) fn paint_deletion_marks(
     };
     let row_rect = row.rect;
     // All chips on this row share the same gutter, regardless of chip width.
-    let gutter_left = row.origin.x - env.metrics.gutter_w;
+    let gutter_left = row.text_left - env.metrics.gutter_w;
     let paint = deletion_paint(ui);
     let mut x = row_rect.left() + 2.0;
     for &index in row_marks {
@@ -630,10 +630,8 @@ impl DeletedRows<'_> {
         ));
         let text_x = self.inset + metrics.gutter_w;
         let width = ui.available_width().max(text_x + galley.size().x);
-        let (rect, response) = ui.allocate_exact_size(
-            egui::vec2(width, metrics.row_h),
-            egui::Sense::click_and_drag(),
-        );
+        let (rect, response, scroll_x) =
+            super::row::allocate_code_row(ui, egui::vec2(width, metrics.row_h));
         let response = response.on_hover_cursor(egui::CursorIcon::Text);
         response.widget_info(|| {
             let label = super::row::gutter_label(span.kind, span.no);
@@ -646,10 +644,10 @@ impl DeletedRows<'_> {
         if !ui.is_rect_visible(rect) {
             return response;
         }
-        let origin = rect.min + egui::vec2(text_x, 1.0);
+        let origin = rect.min + egui::vec2(text_x - scroll_x, 1.0);
         super::row::paint_gutter_label(ui.painter(), rect, self.inset, &span, &metrics.font, color);
         self.visible.push(RowGeom {
-            text_left: origin.x,
+            text_left: rect.left() + text_x,
             id: response.id,
             row,
             side: 0,
@@ -699,9 +697,10 @@ impl DeletedRows<'_> {
         edits: Option<&crate::diff::Intraline>,
     ) {
         for geom in &self.visible {
+            let painter = super::row::code_painter(ui.painter(), geom.text_left);
             if let (Some(edits), Some(no)) = (edits, geom.line_no) {
                 super::row::paint_edits(
-                    ui.painter(),
+                    &painter,
                     &geom.galley,
                     geom.origin,
                     edits,
@@ -711,7 +710,7 @@ impl DeletedRows<'_> {
                 );
             }
             selection::paint_text_selection(
-                ui.painter(),
+                &painter,
                 &selection::SelPaint {
                     galley: &geom.galley,
                     origin: geom.origin,
@@ -724,8 +723,7 @@ impl DeletedRows<'_> {
                 },
                 crate::ui::appearance::Shade::current(ui),
             );
-            ui.painter()
-                .galley(geom.origin, std::sync::Arc::clone(&geom.galley), self.color);
+            painter.galley(geom.origin, std::sync::Arc::clone(&geom.galley), self.color);
         }
     }
 }
