@@ -790,6 +790,12 @@ impl FileWalker<'_> {
         if node.kind() == "type_identifier"
             && let Some(id) = self.types.declaration(node, self.src, self.path)
         {
+            // A bare annotation retains the existing cross-file ambiguity
+            // rule. Qualified fields have separate declaration evidence.
+            let symbol = &self.index.symbols[id];
+            if self.lookup.type_defs.get(&symbol.name) != Some(&1) && symbol.path != self.path {
+                return None;
+            }
             return Some(self.declared(id));
         }
         let owner = self.impl_owner.as_deref();
