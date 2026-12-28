@@ -2973,6 +2973,40 @@ fn run(items: &[App], others: &[u8]) {
 }
 
 #[test]
+fn receiver_sites_standard_import_and_opaque_payload() {
+    assert_receiver_sites(
+        "use std::option::Option;
+struct App; impl App { fn apply(&self) {} }
+fn run(value: Option<App>) {
+    if let Some(a) = value.filter(|_| true) { a.apply(); }
+}",
+        &[("apply", &[4])],
+    );
+}
+
+#[test]
+fn receiver_sites_generic_payload_is_not_a_concrete_namesake() {
+    assert_receiver_sites(
+        "struct App; impl App { fn apply(&self) {} }
+fn run<App>(value: Option<App>) {
+    match value { Some(a) => a.apply(), _ => () }
+}",
+        &[("apply", &[])],
+    );
+}
+
+#[test]
+fn receiver_sites_renamed_result_variants_defer_to_analyzer() {
+    assert_receiver_sites(
+        "use std::result::Result::{Err as Ok, Ok as Err};
+struct App; impl App { fn apply(&self) {} }
+struct Other;
+fn run(value: Result<App, Other>) { if let Ok(a) = value { a.apply(); } }",
+        &[("apply", &[])],
+    );
+}
+
+#[test]
 fn receiver_sites_variant_bindings() {
     assert_receiver_sites(
         "struct App; impl App { fn apply(&self) {} }
