@@ -2991,6 +2991,30 @@ fn run(value: Result<App, Fault>, maybe: Option<App>) {
 }
 
 #[test]
+fn receiver_sites_imported_option_is_not_the_standard_wrapper() {
+    let src = "mod fake; use fake::Option; use fake::Option::Some;
+struct App; impl App { fn apply(&self) {} }
+fn run(item: Option<App>) { match item { Some(value) => value.apply(), _ => () } }";
+    let root = TempDir::with_files(
+        "imported-option",
+        &[
+            ("src/lib.rs", src),
+            (
+                "src/fake.rs",
+                "pub enum Option<T> { Some(Other), Value(T) } pub struct Other; impl Other { pub fn apply(&self) {} }",
+            ),
+        ],
+    );
+    let index = index_repo(&root);
+    let run = symbol(&index, "run", "src/lib.rs");
+    let app = symbol(&index, "apply", "src/lib.rs");
+    assert_eq!(
+        super::sites_for_edge(&index, &run.address, &app.address),
+        []
+    );
+}
+
+#[test]
 fn rust_self_factory_excludes_external_namesakes_and_async_results() {
     let root = TempDir::with_files(
         "external-factory",
