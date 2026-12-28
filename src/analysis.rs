@@ -1011,7 +1011,7 @@ fn query_definitions(
         let query = &queries[slot];
         let location = query_location(query, message.get("result"), root);
         if let Some(stats) = &mut stats {
-            stats.reply(sent, &message, location.is_some());
+            stats.reply(sent, &message, location.as_ref());
         }
         if let Some((target_file, target_line)) = location {
             links.push((

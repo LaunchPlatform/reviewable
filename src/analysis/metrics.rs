@@ -43,7 +43,12 @@ impl<'a> Stats<'a> {
     pub(super) fn timeout(&mut self) {
         self.timeout += 1;
     }
-    pub(super) fn reply(&mut self, sent: Instant, message: &serde_json::Value, accepted: bool) {
+    pub(super) fn reply(
+        &mut self,
+        sent: Instant,
+        message: &serde_json::Value,
+        accepted: Option<&(String, u32)>,
+    ) {
         self.samples.push(sent.elapsed().as_micros());
         if let Some(error) = message.get("error") {
             if matches!(error["code"].as_i64(), Some(-32802..=-32800)) {
@@ -51,7 +56,7 @@ impl<'a> Stats<'a> {
             } else {
                 self.failed += 1;
             }
-        } else if !accepted {
+        } else if accepted.is_none() {
             match &message["result"] {
                 serde_json::Value::Null => self.empty += 1,
                 serde_json::Value::Array(items) if items.is_empty() => self.empty += 1,

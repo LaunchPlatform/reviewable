@@ -124,6 +124,11 @@ def references(server, root, functions):
             yield (loc["uri"], pos["line"], pos["character"]), key
 
 
+def is_use(row):
+    # A trait default can report implementing declarations as references.
+    return row["caller"] != row["byte"]
+
+
 def main():
     args = argparse.ArgumentParser()
     args.add_argument("--trusted-root", required=True, type=Path)
@@ -139,7 +144,7 @@ def main():
         finally:
             server.kill()
     for use, targets in sorted(found.items()):
-        if len(targets) == 1:
+        if len(targets) == 1 and is_use(names[use]):
             target = names[next(iter(targets))]
             print(json.dumps(dict(**names[use], target=[target["path"], target["byte"]])))
 

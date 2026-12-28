@@ -267,6 +267,7 @@ fn rust_coverage() {
     assert!(!index.truncated);
     let mut local = HashSet::new();
     let trusted = std::env::var_os("REVIEWABLE_AUDIT_TRUSTED_ROOT");
+    let attempted = trusted.is_some();
     if let Some(path) = trusted {
         assert_eq!(
             root.canonicalize().unwrap(),
@@ -294,7 +295,7 @@ fn rust_coverage() {
         .map(|q| (q.file.clone(), q.start))
         .collect();
     println!(
-        "files={} skipped={} eligible={} local={} applied={} elapsed={:?}",
+        "files={} skipped={} selected={} local={} applied={} elapsed={:?}",
         index.files_indexed,
         index.files_skipped,
         queries.len(),
@@ -323,7 +324,17 @@ fn rust_coverage() {
     for line in std::fs::read_to_string(oracle).unwrap().lines() {
         let e: Expected = serde_json::from_str(line).unwrap();
         let p = e.probe;
+        assert_ne!(e.caller, Some(e.byte), "declaration in inventory");
+        let file = &index.files[index.file_at[&p.path]];
+        assert_eq!(packed::line_start(&file.model, p.line) + p.column, e.byte);
+        assert!(
+            index.files[index.file_at[&e.target.0]].source[crate::idx(e.target.1)..]
+                .starts_with(&p.name)
+        );
         let Some(&target) = functions.get(&(e.target.0.as_str(), e.target.1)) else {
+            *counts
+                .entry("excluded unindexed".to_owned())
+                .or_insert(0usize) += 1;
             continue;
         };
         let text = index.line_text(&p.path, p.line).unwrap();
@@ -371,8 +382,10 @@ fn rust_coverage() {
             "correct"
         };
         let pos = (p.path, e.byte);
-        let reason = if !queries.contains(&pos) {
-            "ineligible"
+        let reason = if !attempted {
+            "not_attempted"
+        } else if !queries.contains(&pos) {
+            "not_selected"
         } else if local.contains(&pos) {
             "local"
         } else {
@@ -382,5 +395,6 @@ fn rust_coverage() {
             .entry(format!("edge {edge} {} {reason}", e.kind))
             .or_default() += 1;
     }
+    assert!(!references.is_empty(), "no comparable function uses");
     println!("COVERAGE {}", json!(counts));
 }

@@ -31,3 +31,7 @@ class OracleTest(unittest.TestCase):
                              ["method", "qualified"])
             self.assertEqual([v["kind"] for v in names.values() if v["name"] == "cb"],
                              ["callback"])
+            source.write_text("trait T { fn run() {} } impl T for X { fn run() {} }", encoding="utf-8")
+            names, functions = oracle.inventory(root)
+            self.assertEqual(len(functions), 2)
+            self.assertFalse(oracle.is_use(names[functions[1]]))
