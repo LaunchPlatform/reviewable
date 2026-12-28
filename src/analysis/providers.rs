@@ -268,7 +268,7 @@ impl Provider {
         cancel: &AtomicBool,
         report: impl FnMut(AnalysisProgress),
     ) -> (AnalysisOutcome, Option<Arc<super::hover::Client>>) {
-        self.run_interactive(workspace, cancel, report, |_| {})
+        self.run_interactive(workspace, cancel, report, |_| {}, None)
     }
 
     pub(crate) fn run_interactive(
@@ -277,32 +277,53 @@ impl Provider {
         cancel: &AtomicBool,
         mut report: impl FnMut(AnalysisProgress),
         ready: impl FnOnce(Arc<super::hover::Client>),
+        mut sweep: Option<super::schedule::Sweep<'_>>,
     ) -> (AnalysisOutcome, Option<Arc<super::hover::Client>>) {
         let (root, oid) = match &workspace {
             Workspace::Checkout(root, oid) => (*root, *oid),
             Workspace::PullRequest(dir) => (dir.path(), None),
         };
-        let inbox = matches!(workspace, Workspace::PullRequest(_))
+        let pull_request = matches!(workspace, Workspace::PullRequest(_));
+        let inbox = (pull_request || (self.kind == AnalyzerKind::Rust && sweep.is_some()))
             .then(|| super::hover::Inbox::new(self.files.clone()));
         let mut publish = inbox.as_ref().map(|i| (ready, Arc::clone(&i.client)));
         let mut connection = None;
-        let outcome = self.checked(root, oid, cancel, || match self.kind {
-            AnalyzerKind::Rust => super::index_with_rust_analyzer_with_progress(
-                root,
-                &self.files,
-                &self.queries,
-                cancel,
-                inbox,
-                |progress| {
-                    if progress.stage == super::AnalysisStage::Querying
-                        && let Some((ready, client)) = publish.take()
+        let outcome = self.checked_with(root, oid, cancel, |valid| match self.kind {
+            AnalyzerKind::Rust => {
+                let active = sweep.is_some();
+                let mut forward = |mut links: Vec<crate::symbols::SemanticLink>| {
+                    if let Some(active) = &mut sweep
+                        && valid()
                     {
-                        ready(client);
+                        links.retain(|link| self.kind.source(&link.target_file));
+                        (active.publish)(links);
                     }
-                    report(progress);
-                },
-                |conn| connection = Some(conn),
-            ),
+                };
+                super::index_with_rust_analyzer_with_progress(
+                    root,
+                    &self.files,
+                    &self.queries,
+                    cancel,
+                    super::Launch {
+                        inbox,
+                        pull_request,
+                        toolchain: None,
+                        sweep: active.then_some(super::schedule::Sweep {
+                            publish: &mut forward,
+                        }),
+                    },
+                    |progress| {
+                        if progress.stage == super::AnalysisStage::Querying
+                            && let Some((ready, client)) = publish.take()
+                            && valid()
+                        {
+                            ready(client);
+                        }
+                        report(progress);
+                    },
+                    |conn| connection = Some(conn),
+                )
+            }
             AnalyzerKind::Swift => crate::sourcekit::index_with_hover(
                 root,
                 &self.files,
@@ -335,12 +356,23 @@ impl Provider {
         (outcome, hover)
     }
 
+    #[cfg(test)]
     fn checked(
         &self,
         root: &Path,
         oid: Option<&str>,
         cancel: &AtomicBool,
         run: impl FnOnce() -> AnalysisOutcome,
+    ) -> AnalysisOutcome {
+        self.checked_with(root, oid, cancel, |_| run())
+    }
+
+    fn checked_with(
+        &self,
+        root: &Path,
+        oid: Option<&str>,
+        cancel: &AtomicBool,
+        run: impl FnOnce(&dyn Fn() -> bool) -> AnalysisOutcome,
     ) -> AnalysisOutcome {
         let incompatible = || {
             if cancel.load(Ordering::Relaxed) {
@@ -376,11 +408,14 @@ impl Provider {
         if cancel.load(Ordering::Relaxed) {
             return AnalysisOutcome::Cancelled;
         }
-        let mut result = run();
+        let valid = || {
+            !cancel.load(Ordering::Relaxed)
+                && self.checkout(root, cancel).as_ref() == Some(&before)
+                && crate::git::commit_id(root, "HEAD") == head
+        };
+        let mut result = run(&valid);
         if let AnalysisOutcome::Ready(links) = &mut result {
-            if self.checkout(root, cancel).as_ref() != Some(&before)
-                || crate::git::commit_id(root, "HEAD") != head
-            {
+            if !valid() {
                 return incompatible();
             }
             // Other languages were not covered by this workspace check.

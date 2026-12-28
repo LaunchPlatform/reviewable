@@ -309,11 +309,10 @@ pub(in crate::ui) fn refresh_current(
     {
         panes.current_refs = index.references_for_address(&list.address);
     }
-    if let Some(view) = &panes.current_path
+    if let Some(view) = &mut panes.current_path
         && !view.path.address.is_empty()
     {
-        let refreshed = index.call_path_for(&view.path.address);
-        panes.current_path = Some(CallPathView::new(refreshed, index));
+        view.refresh(index);
     }
 }
 

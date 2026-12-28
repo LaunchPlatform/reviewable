@@ -112,6 +112,24 @@ fn toolbar(ui: &mut egui::Ui) -> TestVisibility {
 }
 
 impl CallPathView {
+    /// The same target in the same revision retains layout, zoom and pan.
+    pub(in crate::ui) fn refresh(&mut self, index: &SymbolIndex) {
+        let path = index.call_path_for(&self.path.address);
+        if self.path.truncated == path.truncated
+            && self.path.chains.len() == path.chains.len()
+            && self.path.chains.iter().zip(&path.chains).all(|(old, new)| {
+                old.iter()
+                    .map(|s| &s.address)
+                    .eq(new.iter().map(|s| &s.address))
+            })
+        {
+            self.path = path;
+            return;
+        }
+        let id = self.id;
+        *self = Self::new(path, index);
+        self.id = id;
+    }
     fn scene(&self, visibility: TestVisibility) -> &scene::Scene {
         match visibility {
             TestVisibility::IncludeTests => &self.maps,
@@ -327,6 +345,46 @@ pub(super) fn open_path(session: &super::Session) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn enrichment_adds_a_caller_without_resetting_the_map() {
+        use crate::symbols::SemanticLink;
+        let source = "struct A; impl A { fn run(&self) {} }\nstruct B; impl B { fn run(&self) {} }\nfn caller(x: Unknown) { x.run(); }";
+        let temp =
+            crate::test_support::TempDir::with_files("progressive-path", &[("lib.rs", source)]);
+        let mut index = crate::symbols::index_repo(&temp);
+        let address = index
+            .symbols
+            .iter()
+            .find(|s| s.name == "run" && s.start_line == 1)
+            .unwrap()
+            .address
+            .clone();
+        let mut view = super::CallPathView::new(index.call_path_for(&address), &index);
+        let id = view.id;
+        assert!(view.path.chains.is_empty());
+        let start = u32::try_from(source.rfind("run").unwrap()).unwrap();
+        index.replace_semantic(
+            crate::analysis::AnalyzerKind::Rust,
+            vec![SemanticLink {
+                file: "lib.rs".into(),
+                start,
+                end: start + 3,
+                target_file: "lib.rs".into(),
+                target_line: 1,
+                target_name: "run".into(),
+            }],
+        );
+        view.refresh(&index);
+        assert_eq!(view.id, id);
+        assert_eq!(view.path.chains[0][0].name, "caller");
+        let other = index
+            .symbols
+            .iter()
+            .find(|s| s.name == "run" && s.start_line == 2)
+            .unwrap();
+        assert!(index.call_path_for(&other.address).chains.is_empty());
+    }
+
     #[test]
     fn edge_and_arrow_share_one_cycle() {
         let sites = vec![

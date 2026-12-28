@@ -346,7 +346,15 @@ pub(super) fn index(
             }
         }
         let links = if features.definitions {
-            super::query_definitions(&mut conn, &root, &docs, queries, cancel, &mut report, 8)?
+            super::query_definitions(
+                &mut conn,
+                &root,
+                &docs,
+                queries,
+                cancel,
+                &mut report,
+                (8, None),
+            )?
         } else {
             Vec::new()
         };

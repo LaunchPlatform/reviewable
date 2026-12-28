@@ -18,6 +18,7 @@ use std::{
 type ResultIndex = Result<Arc<SymbolIndex>, String>;
 
 enum Update {
+    Partial(Arc<SymbolIndex>),
     Stage(AnalyzerKind),
     Progress(crate::analysis::AnalysisProgress),
     Interactive(Arc<crate::analysis::hover::Client>),
@@ -64,7 +65,26 @@ impl State {
             self.context.analysis = Analysis::default();
             return;
         }
+        if let Some(client) = &self.context.analysis.interactive {
+            let file = self
+                .browsed_path()
+                .or_else(|| {
+                    self.changes()?
+                        .files
+                        .get(self.file?)
+                        .map(|f| f.path.as_str())
+                })
+                .unwrap_or_default();
+            let mut viewer = self.viewer.borrow_mut();
+            let target = viewer
+                .inspection_mut()
+                .current_path
+                .as_ref()
+                .map_or("", |view| view.path.target.as_str());
+            client.focus.update(file, target);
+        }
         let analysis = &mut self.context.analysis;
+        let mut changed = false;
         analysis.eligible = true;
         if let Some(stages) = &analysis.stages {
             for stage in stages.try_iter() {
@@ -76,6 +96,10 @@ impl State {
                     Update::Progress(value) => {
                         analysis.progress = crate::ui::app::format_analysis_progress(value);
                     }
+                    Update::Partial(index) => {
+                        analysis.result = Some(Ok(index));
+                        changed = true;
+                    }
                     Update::Interactive(client) => analysis.interactive = Some(client),
                 }
             }
@@ -83,7 +107,20 @@ impl State {
         if let Some(done) = Worker::poll(&mut analysis.worker) {
             analysis.stages = None;
             analysis.interactive = None;
+            changed = true;
             analysis.result = Some(done.unwrap_or_else(|_| Err("PR analysis stopped.".into())));
+        }
+        if changed
+            && let Some(index) = analysis
+                .result
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .or(self.context.index.as_ref())
+        {
+            crate::ui::context::panel::refresh_current(
+                self.viewer.get_mut().inspection_mut(),
+                index,
+            );
         }
         if analysis.worker.is_some() || analysis.result.is_some() {
             return;
@@ -130,6 +167,9 @@ impl State {
 
     pub(super) fn analysis_status(&self) -> (&'static str, &str) {
         match &self.context.analysis.result {
+            Some(Ok(_)) if self.context.analysis.worker.is_some() => {
+                ("Trusted", "Resolving names for this PR revision")
+            }
             Some(Ok(_)) => ("Analyzed", "Language server results for this PR revision"),
             Some(Err(message)) => ("Syntax only", message),
             None if self.context.analysis.eligible && self.context.error.is_none() => {
@@ -166,6 +206,12 @@ impl State {
             analysis.stages = None;
             analysis.interactive = None;
             analysis.result = Some(Err("PR analysis cancelled.".into()));
+            if let Some(index) = &self.context.index {
+                crate::ui::context::panel::refresh_current(
+                    self.viewer.get_mut().inspection_mut(),
+                    index,
+                );
+            }
         }
     }
 }
@@ -208,6 +254,19 @@ fn analyze(
                         }
                     },
                     |client| stage(Update::Interactive(client)),
+                    Some(crate::analysis::schedule::Sweep {
+                        publish: &mut |links| {
+                            let mut partial = Arc::clone(&index);
+                            Arc::make_mut(&mut partial).replace_semantic_cancellable(
+                                AnalyzerKind::Rust,
+                                links,
+                                cancel,
+                            );
+                            if !cancel.load(Ordering::Relaxed) {
+                                stage(Update::Partial(partial));
+                            }
+                        },
+                    }),
                 ),
                 Err(err) => (
                     AnalysisOutcome::Failed(format!("Could not prepare the PR sources. {err}")),

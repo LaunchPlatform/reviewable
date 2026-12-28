@@ -11,6 +11,7 @@ use std::time::Duration;
 
 #[derive(Debug)]
 pub(crate) struct Client {
+    pub(crate) focus: super::schedule::Focus,
     tx: mpsc::SyncSender<Request>,
     #[cfg(test)]
     worker: Option<std::thread::JoinHandle<()>>,
@@ -71,7 +72,11 @@ impl Client {
 
     #[cfg(test)]
     fn fixture(tx: mpsc::SyncSender<Request>) -> Self {
-        Self { tx, worker: None }
+        Self {
+            tx,
+            worker: None,
+            focus: super::schedule::Focus::default(),
+        }
     }
 
     #[cfg(test)]
@@ -129,6 +134,7 @@ impl Inbox {
         let (tx, rx) = mpsc::sync_channel(2);
         Self {
             client: Arc::new(Client {
+                focus: super::schedule::Focus::default(),
                 tx,
                 #[cfg(test)]
                 worker: None,

@@ -113,7 +113,6 @@ impl PatchState {
         &mut self.code.preview
     }
 
-    #[cfg(test)]
     pub(in crate::ui) fn inspection_mut(&mut self) -> &mut panel::ContextPanes {
         &mut self.panes
     }

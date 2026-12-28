@@ -60,6 +60,7 @@ fn measure_pr() {
                     );
                 }
             },
+            None,
         );
         let received = start.elapsed();
         let AnalysisOutcome::Ready(links) = outcome else {

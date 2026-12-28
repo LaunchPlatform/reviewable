@@ -10,6 +10,7 @@
 
 pub(crate) mod hover;
 mod metrics;
+pub(crate) mod schedule;
 mod services;
 use crate::timing::detail;
 pub(crate) mod providers;
@@ -172,7 +173,7 @@ fn index_with_rust_analyzer_with_progress<F>(
     files: &[(String, String)],
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
-    inbox: Option<hover::Inbox>,
+    mut launch: Launch<'_>,
     mut report: F,
     connected: impl FnOnce(Conn),
 ) -> AnalysisOutcome
@@ -188,10 +189,11 @@ where
         total: None,
         analyzer: AnalyzerKind::Rust,
     });
-    let preferred = inbox
-        .as_ref()
-        .and_then(|_| installed_pr_analyzer(root, cancel));
-    let toolchain = preferred.as_ref().map(|(_, channel)| *channel);
+    let preferred = launch
+        .pull_request
+        .then_some(())
+        .and_then(|()| installed_pr_analyzer(root, cancel));
+    launch.toolchain = preferred.as_ref().map(|(_, channel)| *channel);
     let bin = match preferred.map_or_else(
         || resolve_rust_analyzer_cancellable(root, cancel),
         |(path, _)| Ok(path),
@@ -210,15 +212,7 @@ where
         analyzer: AnalyzerKind::Rust,
     });
     let root = analyzer_root(root);
-    match drive(
-        &bin,
-        &root,
-        files,
-        queries,
-        cancel,
-        &mut report,
-        Launch { inbox, toolchain },
-    ) {
+    match drive(&bin, &root, files, queries, cancel, &mut report, launch) {
         Ok((links, conn)) => {
             connected(conn);
             AnalysisOutcome::Ready(links)
@@ -537,7 +531,9 @@ fn installed_pr_analyzer(root: &Path, cancel: &AtomicBool) -> Option<(PathBuf, &
 }
 
 #[derive(Default)]
-struct Launch {
+struct Launch<'a> {
+    pull_request: bool,
+    sweep: Option<schedule::Sweep<'a>>,
     inbox: Option<hover::Inbox>,
     toolchain: Option<&'static str>,
 }
@@ -549,7 +545,7 @@ fn drive<F>(
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
     report: &mut F,
-    launch: Launch,
+    launch: Launch<'_>,
 ) -> Result<(Vec<SemanticLink>, Conn), DriveError>
 where
     F: FnMut(AnalysisProgress),
@@ -613,7 +609,15 @@ where
     };
     let mut server = Server(child);
     let result = server.during_indexing(cancel, Arc::clone(&conn.writing), || {
-        drive_conn(&mut conn, root, files, queries, cancel, report)
+        drive_conn(
+            &mut conn,
+            root,
+            files,
+            queries,
+            cancel,
+            report,
+            launch.sweep,
+        )
     });
     if matches!(&result, Err(DriveError::Failed(_))) {
         event(
@@ -712,6 +716,7 @@ fn drive_conn<F>(
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
     report: &mut F,
+    sweep: Option<schedule::Sweep<'_>>,
 ) -> Result<Vec<SemanticLink>, DriveError>
 where
     F: FnMut(AnalysisProgress),
@@ -745,7 +750,15 @@ where
         .filter(|&v| v > 0)
         .map_or(threads * 2, |v| v.min(128));
     detail(format_args!("window={window}"));
-    query_definitions(conn, root, &documents, queries, cancel, report, window)
+    query_definitions(
+        conn,
+        root,
+        &documents,
+        queries,
+        cancel,
+        report,
+        (window, sweep),
+    )
 }
 
 fn initialize_server(
@@ -936,22 +949,27 @@ fn query_definitions(
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
     report: &mut impl FnMut(AnalysisProgress),
-    window: usize,
+    (window, mut sweep): (usize, Option<schedule::Sweep<'_>>),
 ) -> Result<Vec<SemanticLink>, DriveError> {
     let _timing = crate::timing::Stage::worker("language-definitions");
-    let total = queries.len();
+    let focus = conn.inbox.as_ref().map(|i| i.client.focus.clone());
+    let mut schedule = schedule::Schedule::new(queries, focus.as_ref());
+    let total = schedule.total();
     let mut report_progress = definition_progress(conn.kind, total, report);
     report_progress(0);
     // IDs increase in send order. Bound the window and the time spent waiting
     // for its oldest request even when newer replies keep arriving.
     let mut stats = crate::timing::enabled().then(|| metrics::Stats::new(cancel));
     let mut pending = std::collections::BTreeMap::new();
-    let mut links = Vec::new();
+    let mut links: Vec<(usize, SemanticLink)> = Vec::new();
     // Stop refilling on interactive demand. Drain outstanding replies before
     // handing over the stream so wait_id cannot consume a definition reply.
     let mut inbox = conn.inbox.take();
-    let mut next = 0;
-    while next < total || !pending.is_empty() {
+    let mut completed = 0;
+    let mut checkpoint = 128;
+    let mut retries = std::collections::VecDeque::new();
+    let mut used_retry = vec![false; queries.len()];
+    while completed < total {
         if cancel.load(Ordering::Relaxed) {
             return Err(DriveError::Cancelled);
         }
@@ -962,12 +980,28 @@ fn query_definitions(
         {
             active.serve(conn, root);
         }
-        if (!interactive || pending.is_empty()) && next < total && pending.len() < window {
-            let slot = next;
-            next += 1;
+        // Drain before rebuilding so the time spent publishing never counts
+        // against the deadline of a request in flight.
+        let checkpoint_due = sweep.is_some() && links.len() >= checkpoint;
+        if checkpoint_due
+            && pending.is_empty()
+            && let Some(active) = &mut sweep
+        {
+            (active.publish)(links.iter().map(|(_, link)| link.clone()).collect());
+            checkpoint = checkpoint.saturating_mul(8);
+            continue;
+        }
+        if !checkpoint_due
+            && (!interactive || pending.is_empty())
+            && pending.len() < window
+            && let Some(slot) = retries
+                .pop_front()
+                .or_else(|| schedule.next(focus.as_ref()))
+        {
             let query = &queries[slot];
             let Some(doc) = documents.get(query.file.as_str()) else {
-                report_progress(next - pending.len());
+                completed += 1;
+                report_progress(completed);
                 continue;
             };
             let (line, character) = doc.position(query.start, conn.encoding);
@@ -1002,7 +1036,8 @@ fn query_definitions(
             pending.remove(&oldest);
             conn.notify("$/cancelRequest", &json!({"id":oldest}))
                 .map_err(DriveError::Failed)?;
-            report_progress(next - pending.len());
+            completed += 1;
+            report_progress(completed);
             continue;
         };
         let Some((slot, sent)) = pending.remove(&id) else {
@@ -1025,8 +1060,19 @@ fn query_definitions(
                     target_name: query.name.clone(),
                 },
             ));
+        } else if conn.kind == AnalyzerKind::Rust
+            && !used_retry[slot]
+            && matches!(
+                message.pointer("/error/code").and_then(Value::as_i64),
+                Some(-32802..=-32800)
+            )
+        {
+            used_retry[slot] = true;
+            retries.push_back(slot);
+            continue;
         }
-        report_progress(next - pending.len());
+        completed += 1;
+        report_progress(completed);
     }
     if cancel.load(Ordering::Relaxed) {
         return Err(DriveError::Cancelled);
@@ -1464,7 +1510,7 @@ mod tests {
                     assert_eq!(ticket.text(), Some("fn foo()"));
                 }
             },
-            2,
+            (2, None),
         ) else {
             panic!("lost definition reply")
         };
@@ -1520,7 +1566,7 @@ mod tests {
             &queries,
             &AtomicBool::new(false),
             &mut |p| counts.push(p.completed),
-            2,
+            (2, None),
         ) else {
             panic!("lost a reply")
         };
@@ -1534,19 +1580,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn cancelled_definition_retries_without_replaying_completed_positions() {
-        use std::sync::{Arc, Mutex, atomic::AtomicBool, mpsc};
-        let root = crate::test_support::TempDir::new("replies");
-        let uri = super::file_uri(&root.join("target.rs")).unwrap();
-        let (tx, rx) = mpsc::channel();
-        tx.send(json!({"id":1,"error":{"code":-32801}})).unwrap();
-        for (id, line) in [(2, 9), (3, 3)] {
-            tx.send(json!({"id":id,"result":{"uri":uri,"range":{"start":{"line":line}}}}))
-                .unwrap();
-        }
-        drop(tx);
-        let mut conn = super::Conn {
+    fn test_connection(rx: std::sync::mpsc::Receiver<serde_json::Value>) -> super::Conn {
+        use std::sync::{Arc, Mutex};
+        super::Conn {
             kind: super::AnalyzerKind::Rust,
             _data: None,
             supports_type: true,
@@ -1560,7 +1596,21 @@ mod tests {
             next: 1,
             quiescent: false,
             stderr: Arc::new(Mutex::new(String::new())),
-        };
+        }
+    }
+    #[test]
+    fn cancelled_definition_retries_without_replaying_completed_positions() {
+        use std::sync::{atomic::AtomicBool, mpsc};
+        let root = crate::test_support::TempDir::new("replies");
+        let uri = super::file_uri(&root.join("target.rs")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        tx.send(json!({"id":1,"error":{"code":-32801}})).unwrap();
+        for (id, line) in [(2, 9), (3, 3)] {
+            tx.send(json!({"id":id,"result":{"uri":uri,"range":{"start":{"line":line}}}}))
+                .unwrap();
+        }
+        drop(tx);
+        let mut conn = test_connection(rx);
         let doc = super::Document::new("a\r\n😀b", uri);
         assert_eq!(doc.position(7, Encoding::Utf16), (1, 2));
         assert_eq!(doc.position(7, Encoding::Utf8), (1, 4));
@@ -1580,12 +1630,12 @@ mod tests {
             &queries,
             &AtomicBool::new(false),
             &mut |p| counts.push(p.completed),
-            2,
+            (2, None),
         ) else {
             panic!("lost a reply")
         };
         assert_eq!(counts.last(), Some(&2));
-        assert_eq!(conn.next,4);
+        assert_eq!(conn.next, 4);
         assert_eq!(
             links
                 .iter()
@@ -1593,6 +1643,58 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(0, 4), (7, 10)]
         );
+    }
+
+    #[test]
+    fn publishes_a_partial_snapshot_and_honors_cancellation_before_refilling() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+        let root = crate::test_support::TempDir::new("partial");
+        let uri = super::file_uri(&root.join("lib.rs")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        for id in 1..=5000 {
+            tx.send(json!({"id":id,"result":{"uri":uri,"range":{"start":{"line":9}}}}))
+                .unwrap();
+        }
+        drop(tx);
+        let mut conn = test_connection(rx);
+        let source = "f ".repeat(5000);
+        let docs =
+            std::collections::HashMap::from([("lib.rs", super::Document::new(&source, uri))]);
+        let queries: Vec<_> = (0..5000)
+            .map(|i| super::AnalysisQuery {
+                file: "lib.rs".into(),
+                name: "f".into(),
+                start: i * 2,
+                end: i * 2 + 1,
+                macro_call: false,
+            })
+            .collect();
+        let cancel = AtomicBool::default();
+        let mut published = 0;
+        let result = super::query_definitions(
+            &mut conn,
+            &root,
+            &docs,
+            &queries,
+            &cancel,
+            &mut |_| {},
+            (
+                6,
+                Some(super::schedule::Sweep {
+                    publish: &mut |links| {
+                        published = links.len();
+                        assert!(links.iter().all(|l| l.target_line == 10));
+                        cancel.store(true, Ordering::Relaxed);
+                    },
+                }),
+            ),
+        );
+        assert!(matches!(result, Err(super::DriveError::Cancelled)));
+        assert!((1..5000).contains(&published));
+        assert_eq!(usize::try_from(conn.next).unwrap(), published + 1);
     }
 
     #[test]
@@ -1843,7 +1945,7 @@ fn quoted() { quote_only!(click()); }
             &index.rust_sources(),
             index.semantic_queries(),
             &std::sync::atomic::AtomicBool::new(false),
-            None,
+            super::Launch::default(),
             |_| {},
             drop,
         );
@@ -1868,7 +1970,7 @@ fn quoted() { quote_only!(click()); }
             &[],
             &[],
             &cancel,
-            None,
+            super::Launch::default(),
             |progress| {
                 stages.push(progress.stage);
             },

@@ -409,13 +409,54 @@ fn run_trusted_analysis(
     let providers = crate::analysis::providers::Provider::available(&index, swift_build);
     let cumulative = std::sync::Mutex::new(index);
     let run = |provider: &crate::analysis::providers::Provider| {
-        let (outcome, hover) = provider.run(
+        // All providers share this snapshot. Serialize replacement and enqueue
+        // together so a late partial cannot erase another language's result.
+        let install = |links: Option<Vec<crate::symbols::SemanticLink>>, hover| {
+            let Ok(mut index) = cumulative.lock() else {
+                return;
+            };
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            if let Some(client) = hover {
+                Arc::make_mut(&mut index).set_hover(provider.kind, client);
+            }
+            if let Some(links) = links {
+                Arc::make_mut(&mut index).replace_semantic_cancellable(
+                    provider.kind,
+                    links,
+                    cancel,
+                );
+            }
+            if !cancel.load(Ordering::Relaxed) {
+                let _ = tx.send(AnalysisUpdate::Provider {
+                    root: root.to_path_buf(),
+                    oid: oid.map(str::to_owned),
+                    index: Arc::clone(&index),
+                });
+                wake_ui(notify);
+            }
+        };
+        let mut publish = |links| install(Some(links), None);
+        let rust = provider.kind == crate::analysis::AnalyzerKind::Rust;
+        let mut last = None;
+        let (outcome, hover) = provider.run_interactive(
             crate::analysis::providers::Workspace::Checkout(root, oid),
             cancel,
             |progress| {
-                let _ = tx.send(AnalysisUpdate::Progress(progress));
-                wake_ui(notify);
+                if progress.completed == 0
+                    || Some(progress.completed) == progress.total
+                    || last.is_none_or(|at: std::time::Instant| at.elapsed().as_millis() >= 100)
+                {
+                    last = Some(std::time::Instant::now());
+                    let _ = tx.send(AnalysisUpdate::Progress(progress));
+                    wake_ui(notify);
+                }
             },
+            |client| install(None, Some(Some(client))),
+            rust.then_some(crate::analysis::schedule::Sweep {
+                publish: &mut publish,
+            }),
         );
         if cancel.load(Ordering::Relaxed) {
             return None;
@@ -425,30 +466,14 @@ fn run_trusted_analysis(
             AnalysisOutcome::Cancelled => return None,
             AnalysisOutcome::Failed(message) => (Vec::new(), Some(message)),
         };
-        // Keep the rebuild and send in one critical section. The
-        // servers can finish in either order, but the later publication
-        // must always contain the other provider's completed changes.
-        let Ok(mut guard) = cumulative.lock() else {
-            return Some("Name resolution stopped.".to_owned());
-        };
-        let index: &mut Arc<crate::symbols::SymbolIndex> = &mut guard;
-        if cancel.load(Ordering::Relaxed)
-            || (links.is_empty() && hover.is_none() && !index.has_semantic(provider.kind))
+        if !links.is_empty()
+            || hover.is_some()
+            || cumulative.lock().is_ok_and(|index| {
+                index.has_semantic(provider.kind) || (rust && index.rust_hover.is_some())
+            })
         {
-            return note;
+            install(Some(links), Some(hover));
         }
-        Arc::make_mut(index).set_hover(provider.kind, hover);
-        Arc::make_mut(index).replace_semantic_cancellable(provider.kind, links, cancel);
-        if cancel.load(Ordering::Relaxed) {
-            return None;
-        }
-        let _ = tx.send(AnalysisUpdate::Provider {
-            root: root.to_path_buf(),
-            oid: oid.map(str::to_owned),
-            index: Arc::clone(index),
-        });
-        drop(guard);
-        wake_ui(notify);
         note
     };
     if let [provider] = providers.as_slice() {
@@ -1240,6 +1265,7 @@ impl crate::ui::ReviewApp {
     pub(super) fn cancel_analysis(&mut self) {
         if let Some(wait) = self.analysis_wait.take() {
             wait.cancel.store(true, Ordering::Relaxed);
+            self.restore_syntax_index();
         }
         self.analysis_generation = self.analysis_generation.saturating_add(1);
         self.analysis_note.clear();
@@ -1359,6 +1385,18 @@ impl crate::ui::ReviewApp {
             return;
         }
 
+        if let Some(session) = &self.session
+            && let Some(client) = session.index.rust_hover.as_ref()
+        {
+            let file = crate::ui::call_path::open_path(session);
+            let target = session
+                .context
+                .current_path
+                .as_ref()
+                .map_or("", |view| view.path.target.as_str());
+            client.focus.update(&file, target);
+        }
+
         for update in updates {
             match update {
                 crate::ui::AnalysisUpdate::Progress(progress) => {
@@ -1380,8 +1418,10 @@ impl crate::ui::ReviewApp {
                         if session.syntax_index.is_none() {
                             session.syntax_index = Some(Arc::clone(&session.index));
                         }
+                        let edge = self.edge_cursor.take();
                         session.index = index;
                         self.refresh_current_analysis();
+                        self.edge_cursor = edge;
                     }
                 }
                 crate::ui::AnalysisUpdate::Done(note) => {
@@ -1395,6 +1435,7 @@ impl crate::ui::ReviewApp {
 
         if disconnected {
             self.analysis_wait = None;
+            self.restore_syntax_index();
             if generation == self.analysis_generation {
                 "Name resolution stopped.".clone_into(&mut self.analysis_note);
             }

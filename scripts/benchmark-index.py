@@ -115,8 +115,7 @@ def main():
                     row["window"] = env.get("REVIEWABLE_RA_WINDOW", "auto")
                     row["pr_toolchain"] = env.get("REVIEWABLE_PR_TOOLCHAIN", "auto")
                     row.update(run=run + 1, threads=n, phase=phase, debug=args.debug,
-                               priming=env.get("REVIEWABLE_RA_PRIME", "auto"),
-                               query_limit=env.get("REVIEWABLE_RA_QUERY_LIMIT", "0"))
+                               priming=env.get("REVIEWABLE_RA_PRIME", "auto"))
                     rows.append(row)
                     print(f"{n or 'auto':>7} {phase:9} {row['elapsed_s']:7.3f} {row['cpu_s']:7.2f}"
                           f" {row['avg_cores']:7.2f} {row['peak_rss_mib']:9.1f} {row['files']:6}"
