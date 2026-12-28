@@ -825,8 +825,9 @@ mod tests {
             SourceAt::String
         ));
 
-        // The byte in the middle of Some('…') in this file is what crashed the app.
-        let call_path = include_str!("../ui/call_path.rs");
+        // Preserve the original crash input independently of the old call diagram.
+        let call_path =
+            "TextWrapping { max_rows: 1, break_anywhere: true, overflow_character: Some('…') }";
         let at = call_path.find("Some('…')").unwrap();
         let mid = at + "Some('".len() + 1;
         assert!(!call_path.is_char_boundary(mid));

@@ -617,6 +617,16 @@ impl Canvas<'_> {
         ));
     }
 }
+// Reserve the badge area even when a hover hides the distance label.
+// The curve under the pointer must stay put.
+pub(super) fn badge_band(file: Rect) -> Rect {
+    let button = badge(file);
+    Rect::from_min_max(
+        pos2(file.left(), button.top()),
+        pos2(button.right(), file.top()),
+    )
+}
+
 // A segment intersects a rectangle iff their projections overlap on both
 // axes and the rectangle straddles the line through the segment.
 fn blocked(a: Pos2, b: Pos2, r: Rect) -> bool {
@@ -631,24 +641,26 @@ fn blocked(a: Pos2, b: Pos2, r: Rect) -> bool {
 /// chain of padded file corners between the two horizontal port stubs.
 fn avoid(path: Vec<Pos2>, rects: &[Rect], out: f32, into: f32) -> Vec<Pos2> {
     if !path.windows(2).any(|pair| {
-        rects
-            .iter()
-            .any(|r| blocked(pair[0], pair[1], r.shrink(0.5)))
+        rects.iter().any(|r| {
+            blocked(pair[0], pair[1], r.shrink(0.5))
+                || blocked(pair[0], pair[1], badge_band(*r).expand(3.))
+        })
     }) {
         return path;
     }
+    let obstacles: Vec<_> = rects.iter().flat_map(|&r| [r, badge_band(r)]).collect();
     let start = path[0];
     let end = path[path.len() - 1];
     for gap in [10., 4., 1.] {
         let a = start + vec2(out * gap, 0.);
         let b = end + vec2(into * gap, 0.);
-        let walls: Vec<_> = rects.iter().map(|r| r.expand(gap - 0.5)).collect();
+        let walls: Vec<_> = obstacles.iter().map(|r| r.expand(gap - 0.5)).collect();
         let clear = |p, q| !walls.iter().any(|&r| blocked(p, q, r));
         if !clear(a, a) || !clear(b, b) {
             continue;
         }
         let mut points = vec![a, b];
-        for r in rects {
+        for r in &obstacles {
             let r = r.expand(gap);
             points.extend([
                 r.left_top(),
@@ -696,6 +708,21 @@ fn avoid(path: Vec<Pos2>, rects: &[Rect], out: f32, into: f32) -> Vec<Pos2> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn top_detour_clears_branch_controls() {
+        let file = Rect::from_min_max(pos2(240., 70.), pos2(480., 240.));
+        let path = avoid(vec![pos2(160., 130.), pos2(600., 130.)], &[file], 1., -1.);
+        for pair in path.windows(2) {
+            for i in 0..=200 {
+                let point = pair[0].lerp(pair[1], crate::count_f32(i) / 200.);
+                assert!(
+                    !badge(file).expand(3.).contains(point),
+                    "branch control obscures {point:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_long_call_clears_the_intervening_file() {
         let mut path = crate::ui::fixtures::call_path("target", &[&["caller", "target"]]);

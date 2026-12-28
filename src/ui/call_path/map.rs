@@ -88,9 +88,15 @@ impl State {
     }
 }
 
+struct Geometry {
+    rects: Vec<egui::Rect>,
+    curves: Vec<Vec<Pos2>>,
+}
+
 #[derive(Clone, Default)]
 struct Branches {
     expanded: BTreeSet<String>,
+    geometry: Option<Arc<Geometry>>,
     routes: Option<(Start, Arc<Routes>)>,
     cached: Option<Arc<(Scene, Vec<usize>)>>,
     revision: u64,
@@ -269,7 +275,25 @@ pub(in crate::ui) fn show(
     motion.departing(&canvas, &projection);
     let pointer = response.hover_pos();
     // Hit-test the exact geometry we paint, even while highlighting a call.
-    let mut curves: Vec<_> = scene.links.iter().map(|link| canvas.curve(link)).collect();
+    // Playback frames only move the pulse. Reuse the detours until a
+    // file moves, or expansion replaces the visible scene.
+    if branches
+        .geometry
+        .as_ref()
+        .is_some_and(|g| g.rects != *rects)
+    {
+        branches.geometry = None;
+    }
+    let mut curves = branches
+        .geometry
+        .get_or_insert_with(|| {
+            Arc::new(Geometry {
+                rects: rects.clone(),
+                curves: scene.links.iter().map(|link| canvas.curve(link)).collect(),
+            })
+        })
+        .curves
+        .clone();
     let badge = pointer.and_then(|p| {
         rects.iter().enumerate().position(|(i, &r)| {
             (counts[i] > 0 || branches.expanded.contains(&scene.panels[i].path))
@@ -428,6 +452,7 @@ pub(in crate::ui) fn show(
                 branches.expanded.insert(path.clone());
             }
             branches.cached = None;
+            branches.geometry = None;
             branches.routes = None;
             branches.revision += 1;
             ui.ctx().request_repaint();

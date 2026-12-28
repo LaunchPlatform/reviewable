@@ -348,7 +348,9 @@ impl Routes {
 fn position(points: &[Pos2], panels: &[Rect], used: &[Pos2], clip: Rect) -> Option<(Pos2, Pos2)> {
     let free = |p: Pos2| {
         clip.shrink(10.).contains(p)
-            && !panels.iter().any(|r| r.expand(9.).contains(p))
+            && !panels.iter().any(|r| {
+                r.expand(9.).contains(p) || super::paint::badge_band(*r).expand(10.).contains(p)
+            })
             && used.iter().all(|a| a.distance(p) > 21.)
     };
     let mid = *points.get(points.len() / 2)?;
