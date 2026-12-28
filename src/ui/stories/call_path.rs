@@ -15,7 +15,7 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Deep callers",
             make: || {
                 Box::new(FileMap {
-                    deep: true,
+                    example: Example::Deep,
                     ..FileMap::default()
                 })
             },
@@ -169,10 +169,17 @@ fn file_map() -> Story {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Example {
+    #[default]
+    Map,
+    Deep,
+    Sequence,
+}
+
 #[derive(Default)]
 struct FileMap {
-    sequence_only: bool,
-    deep: bool,
+    example: Example,
     job: Option<crate::ui::worker::Worker<(CallPathView, crate::symbols::SymbolIndex)>>,
     index: Option<crate::symbols::SymbolIndex>,
     view: Option<CallPathView>,
@@ -180,7 +187,7 @@ struct FileMap {
 }
 
 fn sample(
-    deep: bool,
+    example: Example,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> (CallPathView, crate::symbols::SymbolIndex) {
     let mut sources: std::collections::BTreeMap<_, _> = [
@@ -274,7 +281,7 @@ pub fn run(input: &str, query: &str) -> Option<usize> {
     .into_iter()
     .map(|(p, s)| (p.to_owned(), s.to_owned()))
     .collect();
-    if deep {
+    if example == Example::Deep {
         sources.insert(
             "src/main.rs".into(),
             r"mod api;
@@ -327,8 +334,10 @@ impl StoryState for FileMap {
                 Err(error) => self.last = error.to_string(),
             }
         } else if self.view.is_none() && self.job.is_none() && self.last.is_empty() {
-            let deep = self.deep;
-            match Worker::start("map-story", ctx.clone(), move |cancel| sample(deep, cancel)) {
+            let example = self.example;
+            match Worker::start("map-story", ctx.clone(), move |cancel| {
+                sample(example, cancel)
+            }) {
                 Ok(job) => self.job = Some(job),
                 Err(error) => self.last = error.to_string(),
             }
@@ -336,16 +345,16 @@ impl StoryState for FileMap {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
-        let hint = if self.deep && self.last.is_empty() {
+        let hint = if self.example == Example::Deep && self.last.is_empty() {
             "Expand events.rs or choose 8 layers to trace the call back to main."
-        } else if !self.sequence_only && self.last.is_empty() {
+        } else if self.example == Example::Map && self.last.is_empty() {
             "Choose Radial to see first_key call load around keys.rs. Click the curve to pin the route."
         } else {
             &self.last
         };
         ui.add(egui::Label::new(hint).truncate());
         if let Some(view) = &self.view {
-            if self.sequence_only {
+            if self.example == Example::Sequence {
                 crate::ui::call_path::map::sequence_story(ui, view);
                 return;
             }
@@ -372,7 +381,7 @@ fn hop_sequence() -> Story {
         name: "Hop sequence",
         make: || {
             Box::new(FileMap {
-                sequence_only: true,
+                example: Example::Sequence,
                 ..FileMap::default()
             })
         },

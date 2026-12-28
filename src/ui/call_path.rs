@@ -95,12 +95,13 @@ fn toolbar(ui: &mut egui::Ui) -> TestVisibility {
         if ui.checkbox(&mut show_tests, "Show tests").changed() {
             ui.data_mut(|data| data.insert_temp(tests_id, show_tests));
         }
-        super::kit::icon(ui, "info", 15.);
+        let details = "The map also limits callers per function. Indirect calls and dynamic dispatch can be hard to resolve.";
+        ui.label(super::kit::icon_control("info", "ⓘ", 15.)).on_hover_text(details);
         ui.label(format!(
             "Up to {} layers and {} links. Analysis can miss callers.",
             scene::MAX_DEPTH, scene::MAX_EDGES
         ))
-        .on_hover_text("The map also limits callers per function. Indirect calls and dynamic dispatch can be hard to resolve.");
+        .on_hover_text(details);
     });
 
     if show_tests {
