@@ -38,6 +38,7 @@ pub(super) struct Link {
 
 #[derive(Debug, Default)]
 pub(super) struct Scene {
+    pub scopes: BTreeMap<String, std::ops::RangeInclusive<u32>>,
     pub entries: BTreeSet<String>,
     pub limited: bool,
     pub panels: Vec<Panel>,
@@ -221,6 +222,7 @@ impl Scene {
     pub(super) fn visible(&self, layers: usize, expanded: &BTreeSet<String>) -> (Self, Vec<usize>) {
         let mut out = Self {
             entries: self.entries.clone(),
+            scopes: self.scopes.clone(),
             ..Self::default()
         };
         let mut ports = BTreeMap::new();
@@ -293,8 +295,12 @@ impl Scene {
     }
 
     fn place(&mut self, node: &CallNode, depth: usize, index: &SymbolIndex) -> Port {
-        if index.symbol_by_address(&node.id).is_some_and(is_entry) {
-            self.entries.insert(node.id.clone());
+        if let Some(symbol) = index.symbol_by_address(&node.id) {
+            self.scopes
+                .insert(node.id.clone(), symbol.start_line..=symbol.end_line);
+            if is_entry(symbol) {
+                self.entries.insert(node.id.clone());
+            }
         }
         let mut definition = node.clone();
         if let Some(mark) = index.definition_mark(&node.id) {
@@ -326,6 +332,14 @@ impl Scene {
         };
         nodes.push(definition);
         port
+    }
+
+    pub(super) fn scope(&self, port: Port) -> std::ops::RangeInclusive<u32> {
+        let node = self.node(port);
+        self.scopes
+            .get(&node.id)
+            .cloned()
+            .unwrap_or(node.line..=node.line)
     }
 
     pub(super) fn node(&self, port: Port) -> &CallNode {
@@ -378,6 +392,32 @@ mod tests {
     use super::Scene;
     use crate::symbols::index_repo;
     use crate::test_support::TempDir;
+
+    #[test]
+    fn projected_caller_scope_includes_code_after_the_call_but_not_its_neighbor() {
+        let root = TempDir::new("caller-scope");
+        root.write(
+            "src/lib.rs",
+            "fn target() {}
+fn caller() {
+    target();
+    let _ = 1;
+}
+fn neighbor() { target(); }",
+        );
+        let index = index_repo(&root);
+        let path = index.production_call_path(&index.textual_call_path("target"));
+        let graph = crate::graph::diagram(&path, &index);
+        let full = Scene::build(&graph, &index, super::TestVisibility::ProductionOnly);
+        let (scene, _) = full.visible(1, &std::collections::BTreeSet::new());
+        let link = scene
+            .links
+            .iter()
+            .find(|l| scene.node(l.from).name == "caller")
+            .unwrap();
+        assert_eq!(link.from.line, 3);
+        assert_eq!(scene.scope(link.from), 2..=5);
+    }
 
     #[test]
     fn the_entry_badge_follows_the_binary_not_every_outer_caller() {
