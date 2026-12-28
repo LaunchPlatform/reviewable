@@ -4,6 +4,7 @@ all-features = true
 [advisories]
 yanked = "deny"
 ignore = [
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5.19.1 backports the fix (z-galaxy/zbus#2264). Remove with the bans below once RustSec recognizes the backport." },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser comes in through winit's sctk-adwaita title bar fonts; dropped when an eframe upgrade drops it" },
     { id = "RUSTSEC-2026-0370", reason = "zvariant comes in through accesskit's AT-SPI bridge in eframe; dropped when an eframe upgrade drops it" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names comes in through accesskit's AT-SPI bridge in eframe; dropped when an eframe upgrade drops it" },
@@ -37,6 +38,11 @@ exceptions = [
 ignore = true
 
 [bans]
+# Enforce RUSTSEC-2026-0724 while RustSec only lists the 6.9.0 fix.
+deny = [
+    { name = "zbus", version = "<5.19.1" },
+    { name = "zbus", version = ">=6.0.0, <6.9.0" },
+]
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
