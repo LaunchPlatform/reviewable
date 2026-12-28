@@ -59,6 +59,9 @@ in
   enterTest = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
     python3 - <<'PYTHON'
     import ctypes
+    import os
+    if "${lib.getLib pkgs.wayland}/lib" not in os.environ.get("LD_LIBRARY_PATH", "").split(":"):
+        raise SystemExit("The shell did not export the Wayland library path")
     for library in ("libwayland-client.so.0", "libxkbcommon.so.0", "libX11.so.6"):
         ctypes.CDLL(library)
     PYTHON
