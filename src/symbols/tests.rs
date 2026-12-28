@@ -4827,3 +4827,89 @@ fn navigation_evidence_bare_callback_excludes_methods() {
         );
     }
 }
+
+#[test]
+fn rust_option_callers_resolve_plain_and_filtered_some_at_each_site() {
+    let temp = TempDir::with_files(
+        "option-callers",
+        &[
+            (
+                "src/paint.rs",
+                "struct Caller;
+impl Caller { fn highlight(&self) {} }
+struct Canvas;
+impl Canvas {
+    fn panel(&self, caller: Option<&Caller>) {
+        if let Some(caller) = caller.filter(|_| true) {
+            caller.highlight();
+        }
+    }
+    fn rows(&self, caller: Option<&Caller>) {
+        if let Some(caller) = caller {
+            caller.highlight();
+        }
+        if let Some(caller) = caller.filter(|_| true) {
+            caller.highlight();
+        }
+    }
+}",
+            ),
+            ("src/code.rs", "fn highlight() {}"),
+        ],
+    );
+    let index = &index_repo(&temp);
+    let method = symbol(index, "highlight", "src/paint.rs");
+    let unrelated = symbol(index, "highlight", "src/code.rs");
+    let path = index.call_path_for(&method.address);
+    for (name, lines) in [("panel", &[7][..]), ("rows", &[12, 15][..])] {
+        let caller = symbol(index, name, "src/paint.rs");
+        assert!(
+            path.chains.iter().any(|chain| chain_has(chain, caller)),
+            "missing {name} in {path:?}"
+        );
+        let sites = super::sites_for_edge(index, &caller.address, &method.address);
+        assert_eq!(sites.iter().map(|s| s.line).collect::<Vec<_>>(), lines);
+        assert_eq!(
+            super::sites_for_edge(index, &caller.address, &unrelated.address),
+            []
+        );
+    }
+}
+
+#[test]
+fn rust_option_callers_do_not_guess_through_map_or_unrelated_patterns() {
+    let temp = TempDir::with_files(
+        "option-shadow",
+        &[(
+            "src/lib.rs",
+            "struct Caller;
+impl Caller { fn highlight(&self) {} }
+struct Other;
+impl Other { fn highlight(&self) {} }
+fn changed(caller: Option<Caller>) {
+    if let Some(caller) = caller.map(|_| Other) { caller.highlight(); }
+}
+fn shadowed(caller: Caller, other: Option<Other>) {
+    if let Some(caller) = other { caller.highlight(); }
+    caller.highlight();
+}
+fn unrelated(input: Result<Other, Caller>) {
+    if let Ok(caller) = input { caller.highlight(); }
+}",
+        )],
+    );
+    let index = index_repo(&temp);
+    let method = index
+        .symbols
+        .iter()
+        .find(|s| s.name == "highlight" && s.start_line == 2)
+        .unwrap();
+    let path = index.call_path_for(&method.address);
+    for name in ["changed", "unrelated"] {
+        let caller = symbol(&index, name, "src/lib.rs");
+        assert!(!path.chains.iter().any(|chain| chain_has(chain, caller)));
+    }
+    let shadowed = symbol(&index, "shadowed", "src/lib.rs");
+    let sites = super::sites_for_edge(&index, &shadowed.address, &method.address);
+    assert_eq!(sites.iter().map(|s| s.line).collect::<Vec<_>>(), [10]);
+}
