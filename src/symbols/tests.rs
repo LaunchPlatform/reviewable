@@ -3114,14 +3114,31 @@ fn run(items: &[App], i: usize, session: &Session) {
 
 #[test]
 fn receiver_sites_static_function_is_not_a_method() {
-    assert_receiver_sites(
-        "struct App; impl App { fn apply(&self) {} }
+    let src = "struct App; impl App { fn apply(&self) {} }
 struct Session; impl Session { fn active() -> App { App } }
 trait Active { fn active(&self) -> u8; }
 impl Active for Session { fn active(&self) -> u8 { 0 } }
-fn run(session: Session) { session.active().apply(); }",
-        &[("apply", &[])],
-    );
+fn run(session: Session) { session.active().apply(); }";
+    let root = TempDir::with_files("static-method", &[("src/lib.rs", src)]);
+    let index = index_repo(&root);
+    let run = symbol(&index, "run", "src/lib.rs");
+    for (name, line) in [("apply", 1), ("active", 2)] {
+        let target = index
+            .symbols
+            .iter()
+            .find(|s| s.name == name && s.start_line == line)
+            .unwrap();
+        assert_eq!(
+            super::sites_for_edge(&index, &run.address, &target.address),
+            []
+        );
+        assert!(
+            index
+                .semantic_queries()
+                .iter()
+                .any(|q| q.name == name && crate::idx(q.start) == src.rfind(name).unwrap())
+        );
+    }
 }
 
 #[test]
