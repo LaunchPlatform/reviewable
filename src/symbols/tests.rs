@@ -4998,3 +4998,37 @@ fn standard(input: std::option::Option<Caller>) {
         "{path:?}"
     );
 }
+
+#[test]
+fn rust_self_factory_excludes_external_namesakes_and_async_results() {
+    let root = TempDir::with_files(
+        "external-factory",
+        &[
+            (
+                "src/lib.rs",
+                "mod local;
+use std::time::Instant;
+fn tick() { Instant::now().elapsed(); }
+use std::future::IntoFuture;
+struct Job;
+impl Job {
+    async/* gap */unsafe fn new() -> Self { Self }
+    fn into_future(&self) {}
+}
+unsafe fn launch() { let future = Job::new(); let _ = future.into_future(); }",
+            ),
+            (
+                "src/local.rs",
+                "pub struct Instant; impl Instant {
+    pub fn now() -> Self { Self }
+    pub fn elapsed(&self) {}
+}",
+            ),
+        ],
+    );
+    let index = index_repo(&root);
+    for (name, file) in [("into_future", "src/lib.rs"), ("elapsed", "src/local.rs")] {
+        let path = index.call_path_for(&symbol(&index, name, file).address);
+        assert!(path.chains.is_empty(), "{path:?}");
+    }
+}
