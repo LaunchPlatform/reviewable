@@ -451,6 +451,38 @@ impl State {
         self.selected = selected.and_then(|n| self.list.iter().position(|p| p.number == n));
     }
 
+    // Details include the full stack, even when only a subset is in the list.
+    // An insertion can change sibling positions without moving the selected PR.
+    fn sync_stack(&mut self, plan: &github::MergePlan) -> bool {
+        let Some(entry) = self.current().and_then(|p| p.stack) else {
+            return false;
+        };
+        let (below, above): (&[_], &[_]) = match plan {
+            github::MergePlan::Stack {
+                pulls, remaining, ..
+            } => (pulls, remaining),
+            github::MergePlan::History { members, .. } => (members, &[]),
+            _ => return false,
+        };
+        let positions: HashMap<_, _> = below
+            .iter()
+            .chain(above)
+            .zip(1_u64..)
+            .map(|(p, position)| (p.number, position))
+            .collect();
+        let mut changed = false;
+        for p in &mut self.list {
+            let next = match positions.get(&p.number) {
+                Some(&position) => Some(StackEntry { position, ..entry }),
+                None if p.stack.is_some_and(|old| old.number == entry.number) => None,
+                None => continue,
+            };
+            changed |= p.stack != next;
+            p.stack = next;
+        }
+        changed
+    }
+
     // Keep stable indices for the active page, even after its row disappears.
     fn open_pulls(&self) -> impl DoubleEndedIterator<Item = (usize, &Pull)> {
         self.list
@@ -1006,15 +1038,11 @@ impl State {
         }
         self.choices.entry(pull.number).or_default().merge_wait = None;
         let stack_changed = prior.stack != pull.stack;
-        if stack_changed
-            || prior.status != pull.status
+        let row_changed = prior.status != pull.status
             || prior.title != pull.title
             || prior.author != pull.author
             || prior.branch != pull.branch
-            || prior.base != pull.base
-        {
-            self.list_revision = self.list_revision.wrapping_add(1);
-        }
+            || prior.base != pull.base;
         if prior.status != pull.status
             || prior.head != pull.head
             || prior.base != pull.base
@@ -1069,8 +1097,12 @@ impl State {
         self.pictures.start(ctx, &pull.author, &details.avatars);
         pull.trusted = self.list[index].trusted;
         self.list[index] = pull;
-        if stack_changed {
+        let siblings_changed = self.sync_stack(&details.plan);
+        if stack_changed || siblings_changed {
             self.group_stacks();
+        }
+        if row_changed || stack_changed || siblings_changed {
+            self.list_revision = self.list_revision.wrapping_add(1);
         }
         self.details = Some(details);
         self.start_ranges(ctx);
@@ -2616,17 +2648,37 @@ mod tests {
         assert_eq!(changed.number, 156);
         changed.stack = Some(super::StackEntry {
             number: 12,
-            position: 4,
+            position: 2,
             size: 4,
         });
-        state.install_details(
-            &egui::Context::default(),
-            changed,
-            State::sample().details.unwrap(),
-        );
+        let member = |number| super::github::StackPull {
+            number,
+            title: String::new(),
+            head: String::new(),
+            status: super::PullStatus::Open,
+        };
+        let mut details = State::sample().details.unwrap();
+        details.plan = super::github::MergePlan::Stack {
+            id: "fixture".into(),
+            base: "main".into(),
+            pulls: vec![member(157), member(156)],
+            remaining: vec![member(159), member(160)],
+        };
+        state.install_details(&egui::Context::default(), changed, details);
         assert_eq!(state.number(), Some(156));
-        assert_eq!(state.selected, Some(3));
-        assert_eq!(state.list[4].number, 158);
+        assert_eq!(state.selected, Some(1));
+        let members = state
+            .list
+            .iter()
+            .filter_map(|p| {
+                let entry = p.stack.filter(|entry| entry.number == 12)?;
+                Some((p.number, entry.position, entry.size))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            members,
+            [(157, 1, 4), (156, 2, 4), (159, 3, 4), (160, 4, 4)]
+        );
     }
 
     #[test]
