@@ -1599,6 +1599,52 @@ mod tests {
         }
     }
     #[test]
+    fn server_name_byte_distinguishes_the_method_from_its_parameter() {
+        use std::sync::{atomic::AtomicBool, mpsc};
+        let source =
+            "struct A; impl A { fn ui(&self, ui: u8) {} }\nfn caller(x: Unknown) { x.ui(0); }";
+        let root = crate::test_support::TempDir::with_files("same-line", &[("lib.rs", source)]);
+        let mut index = crate::symbols::index_repo(&root);
+        let uri = super::file_uri(&root.join("lib.rs")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let column = source.find("ui(").unwrap();
+        tx.send(
+            json!({"id":1,"result":{"uri":uri,"range":{"start":{"line":0,"character":column}}}}),
+        )
+        .unwrap();
+        drop(tx);
+        let mut conn = test_connection(rx);
+        let docs = std::collections::HashMap::from([("lib.rs", super::Document::new(source, uri))]);
+        let start = u32::try_from(source.rfind("ui(").unwrap()).unwrap();
+        let queries = [super::AnalysisQuery {
+            file: "lib.rs".into(),
+            name: "ui".into(),
+            start,
+            end: start + 2,
+            macro_call: false,
+        }];
+        let Ok(links) = super::query_definitions(
+            &mut conn,
+            &root,
+            &docs,
+            &queries,
+            &AtomicBool::default(),
+            &mut |_| {},
+            (2, None),
+        ) else {
+            panic!("lost reply")
+        };
+        index.replace_semantic(super::AnalyzerKind::Rust, links);
+        let method = index
+            .symbols
+            .iter()
+            .find(|s| s.name == "ui" && s.is_function())
+            .unwrap();
+        let path = index.call_path_for(&method.address);
+        assert_eq!(path.chains.len(), 1);
+        assert_eq!(path.chains[0][0].name, "caller");
+    }
+    #[test]
     fn cancelled_definition_retries_without_replaying_completed_positions() {
         use std::sync::{atomic::AtomicBool, mpsc};
         let root = crate::test_support::TempDir::new("replies");
