@@ -2680,6 +2680,65 @@ fn index_repo_reports_progress_and_stops_promptly_when_cancelled() {
 }
 
 #[test]
+fn rust_self_factory_excludes_external_namesakes_and_async_results() {
+    let root = TempDir::with_files(
+        "external-factory",
+        &[
+            (
+                "src/lib.rs",
+                "mod local;
+use std::time::Instant;
+fn tick() { Instant::now().elapsed(); }
+use std::future::IntoFuture;
+struct Job;
+impl Job {
+    async/* gap */unsafe fn new() -> Self { Self }
+    fn into_future(&self) {}
+}
+unsafe fn launch() { let future = Job::new(); let _ = future.into_future(); }",
+            ),
+            (
+                "src/local.rs",
+                "pub struct Instant; impl Instant {
+    pub fn now() -> Self { Self }
+    pub fn elapsed(&self) {}
+}",
+            ),
+        ],
+    );
+    let index = index_repo(&root);
+    for (name, file) in [("into_future", "src/lib.rs"), ("elapsed", "src/local.rs")] {
+        let path = index.call_path_for(&symbol(&index, name, file).address);
+        assert!(path.chains.is_empty(), "{path:?}");
+    }
+}
+
+#[test]
+fn rust_self_factory_can_be_implemented_in_a_child_module() {
+    let root = TempDir::with_files(
+        "child-impl",
+        &[
+            ("src/lib.rs", "mod app; mod commands; pub struct ReviewApp;"),
+            (
+                "src/app.rs",
+                "impl super::ReviewApp { pub fn new() -> Self { Self } }",
+            ),
+            (
+                "src/commands.rs",
+                "use crate::ReviewApp;
+impl ReviewApp { fn apply(&self) {} }
+fn run() { let app = ReviewApp::new(); app.apply(); }",
+            ),
+        ],
+    );
+    let index = index_repo(&root);
+    let apply = symbol(&index, "apply", "src/commands.rs");
+    let run = symbol(&index, "run", "src/commands.rs");
+    let sites = super::sites_for_edge(&index, &run.address, &apply.address);
+    assert_eq!(sites.iter().map(|s| s.line).collect::<Vec<_>>(), [3]);
+}
+
+#[test]
 fn rust_self_returning_factory_supplies_the_method_receiver() {
     let root = TempDir::with_files(
         "constructor-caller",
@@ -4997,38 +5056,4 @@ fn standard(input: std::option::Option<Caller>) {
         path.chains.iter().any(|chain| chain_has(chain, standard)),
         "{path:?}"
     );
-}
-
-#[test]
-fn rust_self_factory_excludes_external_namesakes_and_async_results() {
-    let root = TempDir::with_files(
-        "external-factory",
-        &[
-            (
-                "src/lib.rs",
-                "mod local;
-use std::time::Instant;
-fn tick() { Instant::now().elapsed(); }
-use std::future::IntoFuture;
-struct Job;
-impl Job {
-    async/* gap */unsafe fn new() -> Self { Self }
-    fn into_future(&self) {}
-}
-unsafe fn launch() { let future = Job::new(); let _ = future.into_future(); }",
-            ),
-            (
-                "src/local.rs",
-                "pub struct Instant; impl Instant {
-    pub fn now() -> Self { Self }
-    pub fn elapsed(&self) {}
-}",
-            ),
-        ],
-    );
-    let index = index_repo(&root);
-    for (name, file) in [("into_future", "src/lib.rs"), ("elapsed", "src/local.rs")] {
-        let path = index.call_path_for(&symbol(&index, name, file).address);
-        assert!(path.chains.is_empty(), "{path:?}");
-    }
 }
