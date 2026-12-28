@@ -1535,6 +1535,67 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_definition_retries_without_replaying_completed_positions() {
+        use std::sync::{Arc, Mutex, atomic::AtomicBool, mpsc};
+        let root = crate::test_support::TempDir::new("replies");
+        let uri = super::file_uri(&root.join("target.rs")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        tx.send(json!({"id":1,"error":{"code":-32801}})).unwrap();
+        for (id, line) in [(2, 9), (3, 3)] {
+            tx.send(json!({"id":id,"result":{"uri":uri,"range":{"start":{"line":line}}}}))
+                .unwrap();
+        }
+        drop(tx);
+        let mut conn = super::Conn {
+            kind: super::AnalyzerKind::Rust,
+            _data: None,
+            supports_type: true,
+            encoding: Encoding::Utf16,
+            inbox: None,
+            snapshot: None,
+            server: None,
+            writing: Arc::default(),
+            stdin: Box::new(std::io::sink()),
+            rx,
+            next: 1,
+            quiescent: false,
+            stderr: Arc::new(Mutex::new(String::new())),
+        };
+        let doc = super::Document::new("a\r\n😀b", uri);
+        assert_eq!(doc.position(7, Encoding::Utf16), (1, 2));
+        assert_eq!(doc.position(7, Encoding::Utf8), (1, 4));
+        let docs = std::collections::HashMap::from([("lib.rs", doc)]);
+        let queries = [(0, "a"), (7, "b"), (7, "b")].map(|(start, name)| super::AnalysisQuery {
+            macro_call: false,
+            file: "lib.rs".into(),
+            start,
+            end: start + 1,
+            name: name.into(),
+        });
+        let mut counts = Vec::new();
+        let Ok(links) = super::query_definitions(
+            &mut conn,
+            &root,
+            &docs,
+            &queries,
+            &AtomicBool::new(false),
+            &mut |p| counts.push(p.completed),
+            2,
+        ) else {
+            panic!("lost a reply")
+        };
+        assert_eq!(counts.last(), Some(&2));
+        assert_eq!(conn.next,4);
+        assert_eq!(
+            links
+                .iter()
+                .map(|link| (link.start, link.target_line))
+                .collect::<Vec<_>>(),
+            [(0, 4), (7, 10)]
+        );
+    }
+
+    #[test]
     fn trust_choice_round_trips_and_ignores_a_different_root() {
         let dir = crate::test_support::TempDir::new("trust");
         let root = crate::test_support::TempDir::new("trust-root");
