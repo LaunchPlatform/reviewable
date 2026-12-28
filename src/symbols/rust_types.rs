@@ -771,7 +771,16 @@ impl FileWalker<'_> {
         Some(self.declared(id))
     }
 
-    fn declared_type(&self, node: Node<'_>) -> Option<LocalType> {
+    fn declared_type(&self, mut node: Node<'_>) -> Option<LocalType> {
+        while node.kind() == "reference_type" {
+            node = node.child_by_field_name("type")?;
+        }
+        if node.kind() == "primitive_type"
+            && text(self.src, node) == "usize"
+            && self.types.unshadowed("usize", node, self.path)
+        {
+            return Some(LocalType::Named("usize".to_owned()));
+        }
         if let Some(result) = self.result_type(node) {
             return Some(result);
         }
@@ -1194,7 +1203,7 @@ impl FileWalker<'_> {
                     let name = func.child_by_field_name("name").unwrap_or(func);
                     let start = u32::try_from(name.start_byte()).ok()?;
                     let result = self.factories.get(&(self.path, start))?;
-                    if let LocalType::Named(owner) = result
+                    if let LocalType::Named(owner) | LocalType::Declared(owner, _) = result
                         && self.lookup.type_defs.get(owner) != Some(&1)
                     {
                         return None;

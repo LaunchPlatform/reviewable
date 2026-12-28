@@ -652,6 +652,7 @@ struct FileInfo {
     derived_defaults: HashSet<u32>,
     uncertain_defaults: Vec<RawPath>,
     returns: HashMap<u32, ReturnPath>,
+    receiver_methods: HashSet<u32>,
     impl_owners: HashMap<u32, RawPath>,
     self_factories: HashSet<u32>,
     // Parameter name byte -> declared type, receiver byte -> dotted field.
@@ -1354,7 +1355,9 @@ fn factory_sites<'a>(
             Some(index.symbols[ty].name.clone())
         };
         let result = match info.returns.get(&index.name_byte(id)) {
-            Some(ReturnPath::Named(raw)) => resolve(raw).map(LocalType::Named),
+            Some(ReturnPath::Named(raw)) => types
+                .resolve_type(raw, &raw.segments, mods, info)
+                .map(|ty| LocalType::Declared(index.symbols[ty].name.clone(), ty)),
             Some(ReturnPath::Tuple(items)) => Some(LocalType::Tuple(
                 items
                     .iter()
@@ -1364,7 +1367,7 @@ fn factory_sites<'a>(
             None => types
                 .factory_owners
                 .get(&id)
-                .map(|&ty| LocalType::Named(index.symbols[ty].name.clone())),
+                .map(|&ty| LocalType::Declared(index.symbols[ty].name.clone(), ty)),
         };
         if let Some(result) = result {
             results.insert((path, call.start), result);
@@ -1980,6 +1983,16 @@ fn harvest_result(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
         }
         info.impl_owners.insert(node_start(name), raw);
     }
+    if node
+        .child_by_field_name("parameters")
+        .is_some_and(|params| {
+            params
+                .named_children(&mut params.walk())
+                .any(|p| p.kind() == "self_parameter")
+        })
+    {
+        info.receiver_methods.insert(node_start(name));
+    }
     if node.kind() != "function_item" || !synchronous(node) {
         return;
     }
@@ -2013,10 +2026,13 @@ impl ReceiverContext<'_> {
         name: &str,
     ) -> Option<usize> {
         let method = self.paths.method(owner, name)?;
+        let info = self.infos.get(&index.symbols[method].path)?;
+        if !info.receiver_methods.contains(&index.name_byte(method)) {
+            return None;
+        }
         if let Some(id) = self.paths.factory_owners.get(&method) {
             return Some(*id);
         }
-        let info = self.infos.get(&index.symbols[method].path)?;
         let ReturnPath::Named(raw) = info.returns.get(&index.name_byte(method))? else {
             return None;
         };
