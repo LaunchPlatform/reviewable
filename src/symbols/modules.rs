@@ -677,6 +677,7 @@ struct FileInfo {
     parameters: HashMap<u32, RawPath>,
     fields: HashMap<u32, Seg>,
     imports: Vec<Import>,
+    local_items: HashMap<String, Vec<std::ops::Range<u32>>>,
     bindings: HashMap<String, Vec<TypeBinding>>,
     source_len: u32,
     mods: Vec<Decl>,
@@ -1447,6 +1448,10 @@ fn call_sites<'a>(
             && index.symbols[target].is_function()
             && let Some(file) = index.packed(path)
             && let Some(name) = super::packed::string_id(file, &call.name)
+            && !infos[path]
+                .local_items
+                .get(&call.name)
+                .is_some_and(|scopes| scopes.iter().any(|scope| scope.contains(&call.start)))
             && !reviewable_model::model::value_hides(file, name, call.start)
         {
             // A file-local tie can be resolved by a named import. Never
@@ -2177,6 +2182,18 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
                 name: node_text(src, field).to_owned(),
             },
         );
+    }
+    // Block items are visible even before their declaration. Their packed
+    // span covers the declaration alone, unlike a let binding's scope.
+    if matches!(node.kind(), "const_item" | "static_item" | "function_item")
+        && let Some(block) = node.parent()
+        && block.kind() == "block"
+        && let Some(name) = node.child_by_field_name("name")
+    {
+        info.local_items
+            .entry(node_text(src, name).to_owned())
+            .or_default()
+            .push(node_start(block)..node_end(block));
     }
     if let Some((name, binding)) = type_binding(node, src) {
         info.bindings.entry(name).or_default().push(binding);
