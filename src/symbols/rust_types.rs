@@ -164,6 +164,7 @@ impl MethodLookup {
 pub(super) fn resolve_rust_method_calls(
     index: &SymbolIndex,
     files: &[(&str, &str, tree_sitter::Tree)],
+    factories: &HashMap<(&str, u32), &str>,
     cancel: &AtomicBool,
 ) -> (Vec<ResolvedCall>, Vec<SpanHit>) {
     let mut catalog = TypeCatalog::default();
@@ -185,6 +186,7 @@ pub(super) fn resolve_rust_method_calls(
                 index,
                 catalog: &catalog,
                 lookup: &lookup,
+                factories,
                 path,
                 src: source,
                 impl_owner: None,
@@ -457,6 +459,7 @@ struct FileWalker<'a> {
     index: &'a SymbolIndex,
     catalog: &'a TypeCatalog,
     lookup: &'a MethodLookup,
+    factories: &'a HashMap<(&'a str, u32), &'a str>,
     path: &'a str,
     src: &'a str,
     impl_owner: Option<String>,
@@ -961,8 +964,15 @@ impl FileWalker<'_> {
             "self" => self.impl_owner.clone().map(LocalType::Named),
             "identifier" => self.lookup_var(text(self.src, expr)).cloned(),
             "call_expression" => {
+                let func = unwrap_generic_function(expr.child_by_field_name("function")?);
+                if let Some(name) = func.child_by_field_name("name") {
+                    let start = u32::try_from(name.start_byte()).ok()?;
+                    let owner = *self.factories.get(&(self.path, start))?;
+                    // A namesake would erase the constructor's identity.
+                    return (self.lookup.type_defs.get(owner) == Some(&1))
+                        .then(|| LocalType::Named(owner.to_owned()));
+                }
                 // Only Option::filter is known to preserve the payload here.
-                let func = expr.child_by_field_name("function")?;
                 if func.kind() != "field_expression"
                     || text(self.src, func.child_by_field_name("field")?) != "filter"
                 {
