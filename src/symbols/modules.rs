@@ -2004,6 +2004,25 @@ pub(super) struct ReceiverContext<'a> {
 }
 
 impl ReceiverContext<'_> {
+    /// Follow a method only when its impl and result both have verified
+    /// declarations. Arbitrary adapters and trait dispatch stay with the LSP.
+    pub(super) fn method_result(
+        &self,
+        index: &super::SymbolIndex,
+        owner: usize,
+        name: &str,
+    ) -> Option<usize> {
+        let method = self.paths.method(owner, name)?;
+        if let Some(id) = self.paths.factory_owners.get(&method) {
+            return Some(*id);
+        }
+        let info = self.infos.get(&index.symbols[method].path)?;
+        let ReturnPath::Named(raw) = info.returns.get(&index.name_byte(method))? else {
+            return None;
+        };
+        self.paths.resolve_type(raw, &raw.segments, self.mods, info)
+    }
+
     pub(super) fn declaration(&self, node: Node<'_>, src: &str, file: &str) -> Option<usize> {
         let mut ty = node;
         if node_text(src, node) == "Self" {

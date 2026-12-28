@@ -719,10 +719,7 @@ impl FileWalker<'_> {
         {
             return None;
         }
-        Some(LocalType::Declared(
-            self.index.symbols[item].name.clone(),
-            item,
-        ))
+        Some(self.declared(item))
     }
 
     fn result_type(&self, mut node: Node<'_>) -> Option<LocalType> {
@@ -771,7 +768,7 @@ impl FileWalker<'_> {
             ) => err?,
             _ => return None,
         };
-        Some(LocalType::Declared(self.index.symbols[id].name.clone(), id))
+        Some(self.declared(id))
     }
 
     fn declared_type(&self, node: Node<'_>) -> Option<LocalType> {
@@ -780,6 +777,11 @@ impl FileWalker<'_> {
         }
         if let Some(ty) = self.sequence_type(node) {
             return Some(ty);
+        }
+        if node.kind() == "type_identifier"
+            && let Some(id) = self.types.declaration(node, self.src, self.path)
+        {
+            return Some(self.declared(id));
         }
         let owner = self.impl_owner.as_deref();
         if node.kind() == "generic_type"
@@ -790,7 +792,7 @@ impl FileWalker<'_> {
                 arg = arg.child_by_field_name("type")?;
             }
             if let Some(id) = self.types.declaration(arg, self.src, self.path) {
-                let payload = LocalType::Declared(self.index.symbols[id].name.clone(), id);
+                let payload = self.declared(id);
                 return Some(LocalType::Optional(Box::new(payload)));
             }
         }
@@ -1150,6 +1152,30 @@ impl FileWalker<'_> {
         best.map(|(_, caller)| caller)
     }
 
+    fn declared(&self, id: usize) -> LocalType {
+        LocalType::Declared(self.index.symbols[id].name.clone(), id)
+    }
+
+    fn indexed_item(&self, expr: Node<'_>) -> Option<LocalType> {
+        let mut cursor = expr.walk();
+        let mut children = expr
+            .named_children(&mut cursor)
+            .filter(|n| !is_comment_kind(n.kind()));
+        let source = children.next()?;
+        let index = children.next()?;
+        // A range returns a subslice. An unknown binding might also be a range.
+        if index.kind() != "integer_literal"
+            && !(index.kind() == "identifier"
+                && matches!(self.lookup_var(text(self.src, index)), Some(LocalType::Named(name)) if name == "usize"))
+        {
+            return None;
+        }
+        let LocalType::Sequence { item, .. } = self.infer_expr_type(source)? else {
+            return None;
+        };
+        Some(self.declared(item))
+    }
+
     fn infer_expr_type(&self, expr: Node<'_>) -> Option<LocalType> {
         match expr.kind() {
             "self" => self.impl_owner.clone().map(LocalType::Named),
@@ -1175,15 +1201,23 @@ impl FileWalker<'_> {
                     }
                     return Some(result.clone());
                 }
-                // Only Option::filter is known to preserve the payload here.
-                if func.kind() != "field_expression"
-                    || text(self.src, func.child_by_field_name("field")?) != "filter"
-                {
-                    return None;
+                let method = text(self.src, func.child_by_field_name("field")?);
+                let receiver = self.infer_expr_type(func.child_by_field_name("value")?)?;
+                match receiver {
+                    LocalType::Optional(_) if method == "filter" => Some(receiver),
+                    LocalType::Declared(_, id) => self
+                        .types
+                        .method_result(self.index, id, method)
+                        .map(|ty| self.declared(ty)),
+                    _ => None,
                 }
-                self.infer_expr_type(func.child_by_field_name("value")?)
-                    .filter(|ty| matches!(ty, LocalType::Optional(_)))
             }
+            "index_expression" => self.indexed_item(expr),
+            "try_expression" => match self.infer_expr_type(first_named_child(expr)?)? {
+                LocalType::Optional(inner) => Some(*inner),
+                LocalType::Outcome { ok: Some(id), .. } => Some(self.declared(id)),
+                _ => None,
+            },
             "field_expression" => {
                 let base = self.infer_expr_type(expr.child_by_field_name("value")?)?;
                 let field = text(self.src, expr.child_by_field_name("field")?);
@@ -1192,7 +1226,7 @@ impl FileWalker<'_> {
                         self.types.paths.receiver_field(base.base(), field)
                 {
                     // Keep the declaration even when an impl uses an alias.
-                    let payload = LocalType::Declared(self.index.symbols[id].name.clone(), id);
+                    let payload = self.declared(id);
                     return Some(if optional {
                         LocalType::Optional(Box::new(payload))
                     } else {
