@@ -3097,6 +3097,34 @@ fn run(result: Result<App, Other>, items: &[App], f: Factory) -> Result<(), Othe
 }
 
 #[test]
+fn receiver_sites_verified_method_inputs_and_indices() {
+    assert_receiver_sites(
+        "struct App; impl App { fn apply(&self) {} }
+struct Session; impl Session { fn active(&self) -> App { App } }
+fn make() -> Session { Session }
+fn run(items: &[App], i: usize, session: &Session) {
+    items[i].apply();
+    let j: usize = 0; items[j].apply();
+    session.active().apply();
+    make().active().apply();
+}",
+        &[("apply", &[5, 6, 7, 8])],
+    );
+}
+
+#[test]
+fn receiver_sites_static_function_is_not_a_method() {
+    assert_receiver_sites(
+        "struct App; impl App { fn apply(&self) {} }
+struct Session; impl Session { fn active() -> App { App } }
+trait Active { fn active(&self) -> u8; }
+impl Active for Session { fn active(&self) -> u8 { 0 } }
+fn run(session: Session) { session.active().apply(); }",
+        &[("apply", &[])],
+    );
+}
+
+#[test]
 fn rust_self_factory_excludes_external_namesakes_and_async_results() {
     let root = TempDir::with_files(
         "external-factory",
