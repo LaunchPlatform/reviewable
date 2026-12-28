@@ -21,7 +21,7 @@ impl Focus {
 }
 
 pub(crate) struct Sweep<'a> {
-    pub(crate) publish: &'a mut dyn FnMut(Vec<SemanticLink>),
+    pub(crate) publish: &'a mut dyn FnMut(Vec<SemanticLink>) -> Result<(), ()>,
 }
 
 #[derive(Default)]
@@ -52,13 +52,20 @@ pub(super) struct Schedule<'a> {
 }
 
 impl<'a> Schedule<'a> {
-    pub(super) fn new(queries: &'a [AnalysisQuery], focus: Option<&Focus>) -> Self {
+    pub(super) fn new(
+        queries: &'a [AnalysisQuery],
+        focus: Option<&Focus>,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Self {
         let mut schedule = Self {
             sent: vec![false; queries.len()],
             ..Self::default()
         };
         let mut seen = HashSet::new();
         for (slot, q) in queries.iter().enumerate() {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
             if !seen.insert((q.file.as_str(), q.start)) {
                 continue;
             }
@@ -118,7 +125,11 @@ mod tests {
             })
             .collect();
         let focus = Focus::default();
-        let mut schedule = Schedule::new(&queries, Some(&focus));
+        let mut schedule = Schedule::new(
+            &queries,
+            Some(&focus),
+            &std::sync::atomic::AtomicBool::default(),
+        );
         focus.update("4.rs", "selected");
         let mut order = Vec::new();
         while let Some(slot) = schedule.next(Some(&focus)) {

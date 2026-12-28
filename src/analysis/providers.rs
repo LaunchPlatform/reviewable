@@ -292,12 +292,14 @@ impl Provider {
             AnalyzerKind::Rust => {
                 let active = sweep.is_some();
                 let mut forward = |mut links: Vec<crate::symbols::SemanticLink>| {
-                    if let Some(active) = &mut sweep
-                        && valid()
-                    {
-                        links.retain(|link| self.kind.source(&link.target_file));
-                        (active.publish)(links);
+                    if !valid() {
+                        return Err(());
                     }
+                    links.retain(|link| self.kind.source(&link.target_file));
+                    if let Some(active) = &mut sweep {
+                        (active.publish)(links)?;
+                    }
+                    Ok(())
                 };
                 super::index_with_rust_analyzer_with_progress(
                     root,
@@ -408,12 +410,21 @@ impl Provider {
         if cancel.load(Ordering::Relaxed) {
             return AnalysisOutcome::Cancelled;
         }
+        // Once we observe a mismatch, even reverting the file cannot make
+        // answers collected across two different workspaces safe to install.
+        let invalid = std::cell::Cell::new(false);
         let valid = || {
-            !cancel.load(Ordering::Relaxed)
+            let matches = !invalid.get()
+                && !cancel.load(Ordering::Relaxed)
                 && self.checkout(root, cancel).as_ref() == Some(&before)
-                && crate::git::commit_id(root, "HEAD") == head
+                && crate::git::commit_id(root, "HEAD") == head;
+            invalid.set(!matches);
+            matches
         };
         let mut result = run(&valid);
+        if invalid.get() {
+            return incompatible();
+        }
         if let AnalysisOutcome::Ready(links) = &mut result {
             if !valid() {
                 return incompatible();

@@ -16,6 +16,7 @@ use std::sync::Arc;
 #[derive(Clone, Debug)]
 pub(in crate::ui) struct CallPathView {
     id: u64,
+    generation: u64,
     pub path: CallPath,
     production_truncated: bool,
     maps: Arc<scene::Scene>,
@@ -39,10 +40,12 @@ impl CallPathView {
             index,
             TestVisibility::ProductionOnly,
         ));
+        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Self {
             maps,
             production_maps,
-            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            id,
+            generation: id,
             path,
             production_truncated: filtered.truncated,
         }
@@ -112,20 +115,12 @@ fn toolbar(ui: &mut egui::Ui) -> TestVisibility {
 }
 
 impl CallPathView {
+    pub(in crate::ui) fn same_view(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
     /// The same target in the same revision retains layout, zoom and pan.
     pub(in crate::ui) fn refresh(&mut self, index: &SymbolIndex) {
         let path = index.call_path_for(&self.path.address);
-        if self.path.truncated == path.truncated
-            && self.path.chains.len() == path.chains.len()
-            && self.path.chains.iter().zip(&path.chains).all(|(old, new)| {
-                old.iter()
-                    .map(|s| &s.address)
-                    .eq(new.iter().map(|s| &s.address))
-            })
-        {
-            self.path = path;
-            return;
-        }
         let id = self.id;
         *self = Self::new(path, index);
         self.id = id;
@@ -370,6 +365,7 @@ mod tests {
                 start,
                 end: start + 3,
                 target_file: "lib.rs".into(),
+                target_utf16: None,
                 target_line: 1,
                 target_name: "run".into(),
             }],

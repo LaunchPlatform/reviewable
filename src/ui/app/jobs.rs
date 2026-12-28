@@ -437,7 +437,10 @@ fn run_trusted_analysis(
                 wake_ui(notify);
             }
         };
-        let mut publish = |links| install(Some(links), None);
+        let mut publish = |links| {
+            install(Some(links), None);
+            Ok(())
+        };
         let rust = provider.kind == crate::analysis::AnalyzerKind::Rust;
         let mut last = None;
         let (outcome, hover) = provider.run_interactive(
@@ -1355,6 +1358,9 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn poll_analysis(&mut self, ctx: &egui::Context) {
+        if let Some(session) = &mut self.session {
+            session.context.poll_refresh(&session.index);
+        }
         let mut updates = Vec::new();
         let mut disconnected = false;
         let generation = {
@@ -1397,6 +1403,7 @@ impl crate::ui::ReviewApp {
             client.focus.update(&file, target);
         }
 
+        let mut changed = false;
         for update in updates {
             match update {
                 crate::ui::AnalysisUpdate::Progress(progress) => {
@@ -1418,21 +1425,28 @@ impl crate::ui::ReviewApp {
                         if session.syntax_index.is_none() {
                             session.syntax_index = Some(Arc::clone(&session.index));
                         }
-                        let edge = self.edge_cursor.take();
+                        changed |= session.index.revision() != index.revision();
                         session.index = index;
-                        self.refresh_current_analysis();
-                        self.edge_cursor = edge;
                     }
                 }
                 crate::ui::AnalysisUpdate::Done(note) => {
                     self.analysis_wait = None;
                     self.analysis_note = note;
                     ctx.request_repaint();
-                    return;
+                    disconnected = false;
+                    break;
                 }
             }
         }
 
+        if changed && let Some(session) = &mut self.session {
+            session.context.refresh_async(ctx, &session.index);
+            if self.hover.as_ref().and_then(|hover| hover.context_pane)
+                != Some(crate::ui::context::panel::ContextPane::Before)
+            {
+                self.hover = None;
+            }
+        }
         if disconnected {
             self.analysis_wait = None;
             self.restore_syntax_index();
@@ -2225,6 +2239,7 @@ mod tests {
                     start,
                     end: start + 4,
                     target_file: file.to_owned(),
+                    target_utf16: None,
                     target_line: 1,
                     target_name: "ping".to_owned(),
                 }],
@@ -2303,6 +2318,7 @@ mod tests {
                 start: 15,
                 end: 19,
                 target_file: "main.swift".to_owned(),
+                target_utf16: None,
                 target_line: 1,
                 target_name: "ping".to_owned(),
             }],

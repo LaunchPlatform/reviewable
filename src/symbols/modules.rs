@@ -50,6 +50,8 @@ pub(crate) struct SemanticLink {
     pub(crate) end: u32,
     pub(crate) target_file: String,
     pub(crate) target_line: u32,
+    /// Rust name selection column, when the server supplied an exact range.
+    pub(crate) target_utf16: Option<u32>,
     pub(crate) target_name: String,
 }
 
@@ -344,9 +346,7 @@ impl super::SymbolIndex {
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
-            let Some(target_index) =
-                self.match_indexed_symbol(&link.target_file, link.target_line, &link.target_name)
-            else {
+            let Some(target_index) = self.match_indexed_symbol(link) else {
                 continue;
             };
             self.modules.has_swift_links |= self
@@ -432,12 +432,30 @@ impl super::SymbolIndex {
     // The LSP adapter currently retains only a target line. A provider may
     // augment an exact, unique declaration in this index, never manufacture
     // a target from a same-named comment, a signature range, or a substring.
-    fn match_indexed_symbol(&self, path: &str, line: u32, name: &str) -> Option<usize> {
+    fn match_indexed_symbol(&self, selection: &SemanticLink) -> Option<usize> {
+        let path = &selection.target_file;
+        let line = selection.target_line;
+        let name = &selection.target_name;
         let mut matches = self.by_name.get(name)?.iter().copied().filter(|&index| {
-            self.symbols[index].path == path && self.symbol_name_line(index) == Some(line)
+            self.symbols[index].path == *path && self.symbol_name_line(index) == Some(line)
         });
         let first = matches.next()?;
-        matches.next().is_none().then_some(first)
+        let Some(second) = matches.next() else {
+            return Some(first);
+        };
+        // A function and its parameter can share the same spelling and line.
+        // Never infer the intended one from kind or declaration order.
+        let column = crate::idx(selection.target_utf16?);
+        let file = &self.files[*self.file_at.get(path)?];
+        let start = super::packed::line_start(&file.model, line);
+        let text = self.line_text(path, line)?;
+        let mut exact = [first, second].into_iter().chain(matches).filter(|&slot| {
+            let offset = self.name_byte(slot).saturating_sub(start);
+            text.get(..crate::idx(offset))
+                .is_some_and(|prefix| prefix.encode_utf16().count() == column)
+        });
+        let only = exact.next()?;
+        exact.next().is_none().then_some(only)
     }
 
     fn symbol_name_line(&self, symbol_index: usize) -> Option<u32> {

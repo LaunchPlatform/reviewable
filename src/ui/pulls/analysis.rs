@@ -62,8 +62,14 @@ impl State {
         trust: TrustChoice,
     ) {
         if !self.can_analyze(trust) {
+            if self.context.analysis.eligible || self.context.analysis.result.is_some() {
+                self.viewer.get_mut().discard_semantic_inspection();
+            }
             self.context.analysis = Analysis::default();
             return;
+        }
+        if let Some(Ok(index)) = &self.context.analysis.result {
+            self.viewer.get_mut().inspection_mut().poll_refresh(index);
         }
         if let Some(client) = &self.context.analysis.interactive {
             let file = self
@@ -110,17 +116,15 @@ impl State {
             changed = true;
             analysis.result = Some(done.unwrap_or_else(|_| Err("PR analysis stopped.".into())));
         }
-        if changed
-            && let Some(index) = analysis
-                .result
-                .as_ref()
-                .and_then(|r| r.as_ref().ok())
-                .or(self.context.index.as_ref())
-        {
-            crate::ui::context::panel::refresh_current(
-                self.viewer.get_mut().inspection_mut(),
-                index,
-            );
+        if changed {
+            if let Some(Ok(index)) = &analysis.result {
+                self.viewer
+                    .get_mut()
+                    .inspection_mut()
+                    .refresh_async(ctx, index);
+            } else {
+                self.viewer.get_mut().discard_semantic_inspection();
+            }
         }
         if analysis.worker.is_some() || analysis.result.is_some() {
             return;
@@ -206,12 +210,7 @@ impl State {
             analysis.stages = None;
             analysis.interactive = None;
             analysis.result = Some(Err("PR analysis cancelled.".into()));
-            if let Some(index) = &self.context.index {
-                crate::ui::context::panel::refresh_current(
-                    self.viewer.get_mut().inspection_mut(),
-                    index,
-                );
-            }
+            self.viewer.get_mut().discard_semantic_inspection();
         }
     }
 }
@@ -265,6 +264,7 @@ fn analyze(
                             if !cancel.load(Ordering::Relaxed) {
                                 stage(Update::Partial(partial));
                             }
+                            Ok(())
                         },
                     }),
                 ),
