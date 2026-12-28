@@ -2909,6 +2909,21 @@ impl App { fn run(&self) { self.pulls.open(); } }",
 }
 
 #[test]
+fn receiver_sites_iterators() {
+    assert_receiver_sites(
+        "struct App; impl App { fn apply(&self) {} }
+fn run(items: &[App], others: &[u8]) {
+    for item in items { item.apply(); }
+    items.iter().for_each(|item| item.apply());
+    let _ = items.iter().map(|item| item.apply());
+    others.iter().for_each(|item| item.apply());
+    items.iter().map(|_| 0).for_each(|item| item.apply());
+}",
+        &[("apply", &[3, 4, 5])],
+    );
+}
+
+#[test]
 fn rust_self_factory_excludes_external_namesakes_and_async_results() {
     let root = TempDir::with_files(
         "external-factory",
