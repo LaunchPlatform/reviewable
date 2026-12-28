@@ -1,7 +1,7 @@
 //! A file occupies the nearest layer in which it appears. Keep addresses
 //! on the links, even when both ends project onto the same file.
 use super::TestVisibility;
-use crate::graph::{Diagram, PlacedNode};
+use crate::graph::{CallNode, Diagram};
 use crate::highlight::TokenSpan;
 use crate::symbols::{CallEdgeKind, SymbolIndex};
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,7 +17,7 @@ pub(super) struct Row {
 pub(super) struct Panel {
     pub path: String,
     pub depth: usize,
-    pub nodes: Vec<PlacedNode>,
+    pub nodes: Vec<CallNode>,
     pub rows: Vec<Row>,
 }
 
@@ -109,7 +109,14 @@ impl Scene {
                 if let Some(line) = index.map_call_line(&caller.id, &target.id) {
                     from.line = line;
                 }
-                let kind = index.call_edge_kind(&caller.id, &target.id);
+                let kind = graph
+                    .edges
+                    .iter()
+                    .find(|edge| edge.from == caller.id && edge.to == target.id)
+                    .map_or_else(
+                        || index.call_edge_kind(&caller.id, &target.id),
+                        |edge| edge.kind,
+                    );
                 scene.links.push(Link {
                     from,
                     to,
@@ -178,7 +185,7 @@ impl Scene {
                         break;
                     }
                     let mut from = *known.entry(site.address.clone()).or_insert_with(|| {
-                        let node = PlacedNode {
+                        let node = CallNode {
                             id: site.address.clone(),
                             name: site.name,
                             kind: "function".into(),
@@ -186,10 +193,6 @@ impl Scene {
                             line: site.line,
                             target: false,
                             test: site.test,
-                            x: 0.,
-                            y: 0.,
-                            w: 0.,
-                            h: 0.,
                         };
                         let port = self.place(&node, depth, index);
                         next.push(port);
@@ -289,7 +292,7 @@ impl Scene {
         (out, counts)
     }
 
-    fn place(&mut self, node: &PlacedNode, depth: usize, index: &SymbolIndex) -> Port {
+    fn place(&mut self, node: &CallNode, depth: usize, index: &SymbolIndex) -> Port {
         if index.symbol_by_address(&node.id).is_some_and(is_entry) {
             self.entries.insert(node.id.clone());
         }
@@ -300,7 +303,7 @@ impl Scene {
         self.insert_node(&definition, depth)
     }
 
-    fn insert_node(&mut self, node: &PlacedNode, depth: usize) -> Port {
+    fn insert_node(&mut self, node: &CallNode, depth: usize) -> Port {
         let panel = self
             .panels
             .iter()
@@ -325,7 +328,7 @@ impl Scene {
         port
     }
 
-    pub(super) fn node(&self, port: Port) -> &PlacedNode {
+    pub(super) fn node(&self, port: Port) -> &CallNode {
         &self.panels[port.panel].nodes[port.node]
     }
 }

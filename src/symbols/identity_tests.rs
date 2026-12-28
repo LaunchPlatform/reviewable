@@ -164,8 +164,7 @@ fn assert_two_visits(index: &SymbolIndex, path: &CallPath, target: &Symbol) {
         visits.iter().map(|node| &node.id).collect::<Vec<_>>()
     );
     assert_ne!(
-        (visits[0].x, visits[0].y),
-        (visits[1].x, visits[1].y),
+        visits[0].target, visits[1].target,
         "the two visits of {} collapsed",
         target.address
     );

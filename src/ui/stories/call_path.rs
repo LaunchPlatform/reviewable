@@ -1,4 +1,4 @@
-//! Call-path diagram stories. Each diagram is laid out once, as the app does when it stores a path.
+//! Call path stories with offline caller walks and source excerpts.
 
 use super::Story;
 use super::StoryState;
@@ -162,12 +162,13 @@ fn file_map() -> Story {
 #[derive(Default)]
 struct FileMap {
     sequence_only: bool,
-    job: Option<crate::ui::worker::Worker<CallPathView>>,
+    job: Option<crate::ui::worker::Worker<(CallPathView, crate::symbols::SymbolIndex)>>,
+    index: Option<crate::symbols::SymbolIndex>,
     view: Option<CallPathView>,
     last: String,
 }
 
-fn sample(cancel: &std::sync::atomic::AtomicBool) -> CallPathView {
+fn sample(cancel: &std::sync::atomic::AtomicBool) -> (CallPathView, crate::symbols::SymbolIndex) {
     let sources = [
         (
             "src/main.rs",
@@ -266,7 +267,10 @@ pub fn run(input: &str, query: &str) -> Option<usize> {
         .iter()
         .find(|n| n.name == "normalize")
         .map_or("", |n| n.address.as_str());
-    CallPathView::new(index.call_path_for(address), &index)
+    (
+        CallPathView::new(index.call_path_for(address), &index),
+        index,
+    )
 }
 
 impl StoryState for FileMap {
@@ -274,7 +278,10 @@ impl StoryState for FileMap {
         use crate::ui::worker::Worker;
         if let Some(result) = Worker::poll(&mut self.job) {
             match result {
-                Ok(view) => self.view = Some(view),
+                Ok((view, index)) => {
+                    self.view = Some(view);
+                    self.index = Some(index);
+                }
                 Err(error) => self.last = error.to_string(),
             }
         } else if self.view.is_none() && self.job.is_none() && self.last.is_empty() {
@@ -296,11 +303,13 @@ impl StoryState for FileMap {
                 view,
                 editor_symbol: None,
             };
-            let report = crate::ui::call_path::map::show(
-                ui,
-                &props,
-                crate::ui::call_path::TestVisibility::ProductionOnly,
-            );
+            let report = crate::ui::call_path::show(ui, &props);
+            if let Some(crate::ui::call_path::CallPathEvent::Retarget(address)) =
+                report.events.last()
+                && let Some(index) = &self.index
+            {
+                self.view = CallPathView::retarget(index, address);
+            }
             if let Some(event) = report.events.last() {
                 self.last = format!("{event:?}");
             }

@@ -412,27 +412,26 @@ impl Markers {
             .position(|marker| marker.is_some_and(|(_, p)| p.distance(point) <= 10.))
     }
 
-    pub(super) fn paint(&self, canvas: &super::paint::Canvas<'_>, active: Option<usize>) {
+    pub(super) fn paint(
+        &self,
+        canvas: &super::paint::Canvas<'_>,
+        active: Option<usize>,
+        path: &[usize],
+    ) {
         let painter = &canvas.painter;
         for (step, marker) in self.0.iter().enumerate() {
             let Some((anchor, pos)) = *marker else {
                 continue;
             };
-            let ink = if canvas.through.is_some()
-                && canvas.through == canvas.selected
-                && Some(step) == active
-            {
+            let slot = path[step];
+            let ink = if Some(slot) == canvas.through {
                 super::paint::through_color(canvas.ui)
             } else {
                 super::paint::accent(
                     canvas.ui,
-                    if step + 1 == self.0.len() {
-                        0
-                    } else if Some(step) == active {
-                        1
-                    } else {
-                        2
-                    },
+                    canvas.scene.panels[canvas.scene.links[slot].from.panel]
+                        .depth
+                        .max(1),
                 )
             };
             let bg = canvas.ui.visuals().extreme_bg_color;
@@ -488,26 +487,15 @@ fn chip(
 ) -> egui::Response {
     let node = scene.node(port);
     let file = node.path.rsplit('/').next().unwrap_or(&node.path);
-    let text = if number == 0 {
-        if scene.entries.contains(&node.id) {
-            "Entry".to_owned()
-        } else {
-            "Start".to_owned()
-        }
-    } else {
-        format!("→ {number}")
-    };
     let ink = super::paint::accent(
         ui,
         if node.target {
             0
-        } else if number == 0 || current == Some(number) {
-            1
         } else {
-            2
+            scene.panels[port.panel].depth.max(1)
         },
     );
-    let title = super::paint::short_name(&format!("{text}  {file}"), width - 16.);
+    let title = super::paint::short_name(file, width - 16.);
     let name = super::paint::short_name(&node.name, (width - 14.) * 0.88);
     let mut job = egui::text::LayoutJob::default();
     for (label, size, color) in [
@@ -536,16 +524,53 @@ fn chip(
             )),
     )
     .on_hover_cursor(CursorIcon::PointingHand)
-    .on_hover_text(format!("{}() · {}:{}", node.name, node.path, node.line))
+    .on_hover_text(format!(
+        "Open {}() · {}:{}\nRight-click for actions",
+        node.name, node.path, node.line
+    ))
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum Action {
     Clear,
     Focus(Port),
+    Definition(Port),
+    Retarget(Port),
     Open,
     Select,
     None,
+}
+
+pub(super) fn menu(response: &egui::Response, port: Port, scene: &Scene) -> Action {
+    let mut action = Action::None;
+    response.context_menu(|ui| {
+        let node = scene.node(port);
+        ui.strong(format!("{}()", node.name));
+        ui.separator();
+        for (icon, label, event) in [
+            ("target", "Set as target", Action::Retarget(port)),
+            (
+                "arrow-square-out",
+                "Open definition",
+                Action::Definition(port),
+            ),
+            ("magnifying-glass", "Focus on map", Action::Focus(port)),
+        ] {
+            if matches!(event, Action::Retarget(_)) && node.target {
+                continue;
+            }
+            let text = kit::action_label(ui, icon, label, egui::Color32::PLACEHOLDER);
+            if ui
+                .button(text)
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
+                action = event;
+                ui.close();
+            }
+        }
+    });
+    action
 }
 
 pub(super) fn strip(
@@ -557,9 +582,9 @@ pub(super) fn strip(
 ) -> Action {
     let mut action = Action::None;
     let path = routes.path(pin.choice);
-    let width = ((ui.available_width() - 4. * crate::count_f32(path.len()))
+    let width = ((ui.available_width() - 46. * crate::count_f32(path.len()))
         / crate::count_f32(path.len() + 1))
-    .clamp(122., 190.);
+    .clamp(108., 174.);
     let changed = ui.data_mut(|d| {
         let previous = d.get_temp::<(usize, usize, Start)>(id);
         let current = (pin.choice, pin.hop, pin.start);
@@ -573,19 +598,47 @@ pub(super) fn strip(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 4.;
             ui.horizontal(|ui| {
-                let start = scene.links[path[0]].from;
-                if chip(ui, scene, start, 0, None, width).clicked() {
-                    action = Action::Focus(start);
-                }
-                for (i, &edge) in path.iter().enumerate() {
-                    let port = scene.links[edge].to;
-                    let response = chip(ui, scene, port, i + 1, Some(pin.hop + 1), width);
-                    if changed && i == pin.hop {
-                        response.scroll_to_me(Some(egui::Align::Center));
+                let mut port = scene.links[path[0]].from;
+                for i in 0..=path.len() {
+                    if i > 0 {
+                        let link = scene.links[path[i - 1]];
+                        port = link.to;
+                        let tint =
+                            super::paint::accent(ui, scene.panels[link.from.panel].depth.max(1));
+                        let label = if link.kind == crate::symbols::CallEdgeKind::Value {
+                            "⇢"
+                        } else {
+                            "→"
+                        };
+                        let connector = ui
+                            .add_sized(
+                                vec2(38., 30.),
+                                egui::Button::new(egui::RichText::new(label).size(19.).color(tint))
+                                    .selected(pin.hop == i - 1),
+                            )
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(format!(
+                                "{} → {} · {}:{}\nOpen next call site",
+                                scene.node(link.from).name,
+                                scene.node(link.to).name,
+                                scene.node(link.from).path,
+                                link.from.line
+                            ));
+                        if connector.clicked() {
+                            pin.hop = i - 1;
+                            action = Action::Open;
+                        }
+                        if changed && i == pin.hop + 1 {
+                            connector.scroll_to_me(Some(egui::Align::Center));
+                        }
                     }
+                    let response = chip(ui, scene, port, i, Some(pin.hop + 1), width);
                     if response.clicked() {
-                        pin.hop = i;
-                        action = Action::Select;
+                        action = Action::Definition(port);
+                    }
+                    let event = menu(&response, port, scene);
+                    if !matches!(event, Action::None) {
+                        action = event;
                     }
                 }
             });
@@ -608,33 +661,8 @@ pub(super) fn strip(
             pin.hop = (pin.hop + 1).min(path.len() - 1);
             action = Action::Select;
         }
-        let link = &scene.links[path[pin.hop]];
-        if kit::icon_button(ui, "arrow-square-out", "Open next call site in editor").clicked() {
-            action = Action::Open;
-        }
-        if ui.available_width() < 125. {
-            return;
-        }
-        let w = ((ui.available_width() - 36.) / 2.).clamp(38., 320.);
-        for (i, port) in [link.from, link.to].into_iter().enumerate() {
-            if i == 1 {
-                ui.label("→");
-            }
-            let node = scene.node(port);
-            let label = format!(
-                "{} · {}:{}",
-                node.name,
-                node.path.rsplit('/').next().unwrap_or_default(),
-                port.line
-            );
-            if ui
-                .add_sized(vec2(w, 22.), egui::Button::new(label).truncate())
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(&node.path)
-                .clicked()
-            {
-                action = Action::Focus(port);
-            }
+        if ui.available_width() > 180. {
+            ui.weak("Right-click a function for actions");
         }
     });
     action

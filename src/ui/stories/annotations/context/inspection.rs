@@ -70,6 +70,7 @@ impl Inspection {
         };
         for event in call_path::show(ui, &props).events {
             self.location = Some(match event {
+                CallPathEvent::Retarget(_) => continue,
                 CallPathEvent::Open { path, line, .. } => (path, line),
                 CallPathEvent::CycleEdge { from, .. } => {
                     let line = match crate::shell::symbol_name_from_node(&from) {

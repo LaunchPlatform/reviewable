@@ -647,7 +647,7 @@ pub(super) mod tests {
                 let view = CallPathView::new(index.call_path_for(&symbol.address), &index);
                 place_call_path(panes, ContextPane::Current, view);
                 // Call sites select the qualified call, references select just the name.
-                ("→", "remote_only", (11, 31))
+                ("→", "helper.rs\nremote_only", (11, 31))
             }
         }
     }
@@ -676,6 +676,43 @@ pub(super) mod tests {
                 |ui| state.show_context(ui, &mut ContextUiState::default()),
             )
         };
+        let click = |state: &State, pos| {
+            for pressed in [true, false] {
+                frame(
+                    state,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                )
+                .drop_without_applying_deltas();
+            }
+        };
+        if matches!(inspection, Inspection::Paths) {
+            // Pin the only call to reveal its definition and call-site buttons.
+            let output = frame(&state, vec![]);
+            let at = output
+                .shapes
+                .iter()
+                .find_map(|shape| {
+                    if let egui::Shape::Path(line) = &shape.shape
+                        && !line.closed
+                        && line.points.len() >= 2
+                    {
+                        let i = line.points.len() / 2;
+                        return Some(line.points[i - 1].lerp(line.points[i], 0.5));
+                    }
+                    None
+                })
+                .expect("call line");
+            output.drop_without_applying_deltas();
+            click(&state, at);
+        }
         let row = |state: &State, label: &str| {
             let output = frame(state, vec![]);
             let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
@@ -697,21 +734,7 @@ pub(super) mod tests {
         }
         for (label, path, line, span) in jumps {
             let pos = row(&state, label).expect("Context link");
-            for pressed in [true, false] {
-                frame(
-                    &state,
-                    vec![
-                        egui::Event::PointerMoved(pos),
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                )
-                .drop_without_applying_deltas();
-            }
+            click(&state, pos);
             let dest = state.take_destination().expect("cross-file Context jump");
             assert_eq!((dest.path.as_str(), dest.line), (path, line));
             state.detach();

@@ -1,4 +1,4 @@
-//! Spatial alternative to the path diagram. The scene is derived solely
+//! Interactive file map. The scene is derived solely
 //! from the selected, test-filtered caller walk and its indexed excerpts.
 use super::camera::{self, Camera, Layout, Plane, WIDTH, port_y};
 use super::paint::Canvas;
@@ -17,6 +17,8 @@ struct State {
     destination: Option<Camera>,
     pin: Option<Pin>,
     clicked_call: Option<usize>,
+    menu_port: Option<Port>,
+    playback: super::motion::Playback,
 }
 
 impl State {
@@ -181,10 +183,7 @@ pub(in crate::ui) fn show(
     let view = props.view;
     let key = ui.make_persistent_id(("file-map", visibility == TestVisibility::IncludeTests));
     reset_replaced_view(ui, key, view.id);
-    let full = match visibility {
-        TestVisibility::ProductionOnly => &view.production_maps,
-        TestVisibility::IncludeTests => &view.maps,
-    };
+    let full = view.scene(visibility);
     let target = full.panels.iter().flat_map(|p| &p.nodes).find(|n| n.target);
     let mut focus_target = false;
     if let Some(n) = target {
@@ -284,14 +283,31 @@ pub(in crate::ui) fn show(
     let hovered_node = file
         .zip(pointer)
         .and_then(|(i, p)| canvas.function_at(i, p));
-    let start = hovered.map(Start::Edge).or_else(|| {
-        let node = hovered_node.filter(|n| !n.target)?;
+    let hovered_port = hovered_node.and_then(|n| {
         let panel = file?;
-        let index = scene.panels[panel]
+        let node = scene.panels[panel]
             .nodes
             .iter()
-            .position(|other| other.id == node.id)?;
-        Some(Start::Function(panel, index))
+            .position(|other| other.id == n.id)?;
+        Some(Port {
+            panel,
+            node,
+            line: n.line,
+        })
+    });
+    if response.secondary_clicked() {
+        state.menu_port = hovered_port;
+    }
+    let menu_action = state
+        .menu_port
+        .map_or(Action::None, |port| route::menu(&response, port, scene));
+    if !response.context_menu_opened() {
+        state.menu_port = None;
+    }
+    let start = hovered.map(Start::Edge).or_else(|| {
+        hovered_port
+            .filter(|&port| !scene.node(port).target)
+            .map(|port| Start::Function(port.panel, port.node))
     });
     let mut routes = branches.routes(scene, state.pin.map(|pin| pin.start).or(start));
     let mut numbers = route::Markers::place(
@@ -357,6 +373,15 @@ pub(in crate::ui) fn show(
     let base = canvas.painter.clone();
 
     canvas.painter.multiply_opacity(motion.link_opacity);
+    let route = (!path.is_empty() && ui.style().animation_time > 0.)
+        .then(|| id.with((path, state.pin.is_some())));
+    let pulse = state
+        .playback
+        .sample(route, path, ui.input(|i| i.time))
+        .and_then(|(slot, t)| super::motion::along(&curves[slot], t));
+    if route.is_some() {
+        ui.ctx().request_repaint();
+    }
     // Keep the highlighted stroke visible even along shared segments.
     for (slot, points) in curves.iter_mut().enumerate() {
         if Some(slot) != canvas.selected {
@@ -365,6 +390,16 @@ pub(in crate::ui) fn show(
     }
     if let Some(slot) = canvas.selected {
         canvas.link(slot, std::mem::take(&mut curves[slot]));
+    }
+    if let Some(pos) = pulse {
+        let ink = super::paint::through_color(ui);
+        canvas
+            .painter
+            .circle_filled(pos, 10., ink.gamma_multiply(0.32));
+        canvas
+            .painter
+            .circle_filled(pos, 6., ui.visuals().extreme_bg_color);
+        canvas.painter.circle_filled(pos, 4.5, ink);
     }
     for slot in (0..rects.len()).rev() {
         canvas.painter = base.clone();
@@ -381,7 +416,7 @@ pub(in crate::ui) fn show(
         .ctx()
         .animate_bool(key.with("hop-numbers"), !path.is_empty());
     canvas.painter.multiply_opacity(fade);
-    numbers.paint(&canvas, active);
+    numbers.paint(&canvas, active, path);
     let mut report = CallPathReport::default();
     if let Some(slot) = badge {
         let path = &scene.panels[slot].path;
@@ -434,21 +469,11 @@ pub(in crate::ui) fn show(
     if state.destination.is_some() {
         ui.ctx().request_repaint();
     }
+    let mut action = menu_action;
     if let Some(pin) = &mut state.pin {
-        let action = route::strip(ui, scene, &routes, pin, key.with("strip"));
-        let link = &scene.links[routes.path(pin.choice)[pin.hop]];
-        match action {
-            Action::Clear => state.pin = None,
-            Action::Focus(port) => state.navigate(focus(scene, &planes, port, size.x)),
-            Action::Open => report.events.push(CallPathEvent::CycleEdge {
-                from: scene.node(link.from).id.clone(),
-                to: scene.node(link.to).id.clone(),
-            }),
-            Action::Select => ui.memory_mut(|m| m.request_focus(map_id)),
-            Action::None => {}
-        }
-        if !matches!(action, Action::None) {
-            ui.ctx().request_repaint();
+        let strip = route::strip(ui, scene, &routes, pin, key.with("strip"));
+        if !matches!(strip, Action::None) {
+            action = strip;
         }
     } else if !path.is_empty() {
         routes.hint(ui, scene);
@@ -463,11 +488,45 @@ pub(in crate::ui) fn show(
             .truncate(),
         );
     }
+    match action {
+        Action::Clear => state.pin = None,
+        Action::Focus(mut port) => {
+            port.line = scene.node(port).line;
+            state.navigate(focus(scene, &planes, port, size.x));
+        }
+        Action::Definition(port) => report.events.push(open_definition(scene.node(port))),
+        Action::Retarget(port) => report
+            .events
+            .push(CallPathEvent::Retarget(scene.node(port).id.clone())),
+        Action::Open => {
+            if let Some(pin) = state.pin {
+                let link = &scene.links[routes.path(pin.choice)[pin.hop]];
+                report.events.push(CallPathEvent::CycleEdge {
+                    from: scene.node(link.from).id.clone(),
+                    to: scene.node(link.to).id.clone(),
+                });
+            }
+        }
+        Action::Select => ui.memory_mut(|m| m.request_focus(map_id)),
+        Action::None => {}
+    }
+    if !matches!(action, Action::None) {
+        ui.ctx().request_repaint();
+    }
     ui.data_mut(|d| {
         d.insert_temp(slot_id, state);
         d.insert_temp(branch_id, branches);
     });
     report
+}
+
+fn open_definition(node: &crate::graph::CallNode) -> CallPathEvent {
+    CallPathEvent::Open {
+        path: node.path.clone(),
+        line: node.line,
+        name: node.name.clone(),
+        address: node.id.clone(),
+    }
 }
 
 fn inspect_file(
@@ -493,12 +552,7 @@ fn inspect_file(
     let open = node.filter(|n| scale >= 0.72 && !n.path.is_empty() && n.line > 0);
     if response.clicked() {
         if let Some(node) = open {
-            report.events.push(CallPathEvent::Open {
-                path: node.path.clone(),
-                line: node.line,
-                name: node.name.clone(),
-                address: node.id.clone(),
-            });
+            report.events.push(open_definition(node));
         } else {
             let line = node.map_or(local, |n| {
                 port_y(
@@ -593,7 +647,7 @@ pub(in crate::ui) fn sequence_story(ui: &mut Ui, view: &super::CallPathView) {
                 &scene.links[routes.path(pin.choice)[pin.hop]],
             ));
         }
-        Action::Focus(port) => {
+        Action::Definition(port) | Action::Retarget(port) | Action::Focus(port) => {
             ui.label(&scene.node(port).path);
         }
         _ => {}

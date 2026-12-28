@@ -185,18 +185,52 @@ impl Frame {
     }
 }
 
-/// Arc-length spacing keeps the pulses moving at the same speed around
-/// tight bends and across straight segments, in caller-to-callee order.
-pub(super) fn pulses(points: &[Pos2], phase: f32, mut emit: impl FnMut(Pos2)) {
-    let mut next = phase;
+/// Give each function a readable beat, even when its call is a tiny loop.
+/// Only the chosen route contributes edges to the playback clock.
+#[derive(Default, Clone, Copy)]
+pub(super) struct Playback {
+    route: Option<Id>,
+    since: f64,
+}
+
+impl Playback {
+    pub(super) fn sample(
+        &mut self,
+        route: Option<Id>,
+        path: &[usize],
+        now: f64,
+    ) -> Option<(usize, f32)> {
+        if self.route != route {
+            self.route = route;
+            self.since = now;
+        }
+        route?;
+        let mut elapsed =
+            (now - self.since).rem_euclid(f64::from(crate::count_f32(path.len())) * 0.85 + 0.5);
+        for &slot in path {
+            if elapsed < 0.85 {
+                return Some((
+                    slot,
+                    <f32 as egui::emath::Numeric>::from_f64(elapsed / 0.85),
+                ));
+            }
+            elapsed -= 0.85;
+        }
+        None
+    }
+}
+
+pub(super) fn along(points: &[Pos2], fraction: f32) -> Option<Pos2> {
+    let length: f32 = points.windows(2).map(|p| p[0].distance(p[1])).sum();
+    let mut remaining = length * fraction;
     for pair in points.windows(2) {
         let len = pair[0].distance(pair[1]);
-        while next < len {
-            emit(pair[0].lerp(pair[1], next / len));
-            next += 54.;
+        if remaining < len {
+            return Some(pair[0].lerp(pair[1], remaining / len));
         }
-        next -= len;
+        remaining -= len;
     }
+    points.last().copied()
 }
 
 #[cfg(test)]
@@ -206,14 +240,26 @@ mod tests {
     use egui::{Context, RawInput, pos2, vec2};
 
     #[test]
-    fn particles_keep_spacing_through_bends_and_repeated_points() {
-        let mut dots = Vec::new();
-        pulses(
-            &[Pos2::ZERO, pos2(10., 0.), pos2(10., 0.), pos2(10., 110.)],
-            5.,
-            |p| dots.push(p),
+    fn playback_follows_route_order_and_restarts_on_an_alternative() {
+        let mut clock = Playback::default();
+        let route = Some(Id::unique("main"));
+        let path = [7, 2, 4];
+        assert_eq!(clock.sample(route, &path, 10.), Some((7, 0.)));
+        assert_eq!(clock.sample(route, &path, 11.).unwrap().0, 2);
+        assert_eq!(clock.sample(route, &path, 12.).unwrap().0, 4);
+        assert!(clock.sample(route, &path, 12.8).is_none());
+        assert_eq!(
+            clock.sample(Some(Id::unique("alternate")), &[9, 2, 4], 12.9),
+            Some((9, 0.))
         );
-        assert_eq!(dots, [pos2(5., 0.), pos2(10., 49.), pos2(10., 103.)]);
+        assert!(clock.sample(None, &path, 13.).is_none());
+        assert_eq!(
+            along(
+                &[Pos2::ZERO, pos2(10., 0.), pos2(10., 0.), pos2(10., 110.)],
+                0.5
+            ),
+            Some(pos2(10., 50.))
+        );
     }
 
     #[test]

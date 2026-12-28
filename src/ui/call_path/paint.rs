@@ -30,22 +30,31 @@ pub(super) fn through_color(ui: &Ui) -> Color32 {
 }
 
 pub(super) fn accent(ui: &Ui, depth: usize) -> Color32 {
-    match (ui.visuals().dark_mode, depth) {
-        (true, 0) => Color32::from_rgb(78, 220, 185),
-        (false, 0) => Color32::from_rgb(0, 118, 90),
-        (true, 1) => Color32::from_rgb(113, 179, 255),
-        (false, 1) => Color32::from_rgb(32, 98, 196),
-        (true, 2) => Color32::from_rgb(192, 150, 255),
-        (false, 2) => Color32::from_rgb(119, 68, 176),
-        (true, _) => Color32::from_rgb(171, 148, 213).lerp_to_gamma(
-            Color32::from_rgb(136, 129, 162),
-            crate::count_f32(depth - 3) / 3.,
-        ),
-        (false, _) => Color32::from_rgb(113, 87, 148).lerp_to_gamma(
-            Color32::from_rgb(98, 92, 118),
-            crate::count_f32(depth - 3) / 3.,
-        ),
-    }
+    // One cool ramp for distance. Reserve green for the target and
+    // warm ink for the selected call and travelling pulse.
+    let rgb = if ui.visuals().dark_mode {
+        [
+            [66, 220, 166],
+            [74, 211, 243],
+            [96, 179, 255],
+            [123, 156, 245],
+            [146, 143, 222],
+            [151, 145, 194],
+            [149, 148, 173],
+        ]
+    } else {
+        [
+            [0, 113, 79],
+            [0, 105, 132],
+            [18, 89, 174],
+            [65, 73, 168],
+            [90, 67, 149],
+            [100, 81, 130],
+            [102, 95, 119],
+        ]
+    };
+    let [r, g, b] = rgb[depth.min(rgb.len() - 1)];
+    Color32::from_rgb(r, g, b)
 }
 
 pub(super) fn short_name(name: &str, width: f32) -> String {
@@ -89,7 +98,7 @@ impl Canvas<'_> {
 
     // A caller's port is at the call site, which can be many lines below
     // its definition. Match the function itself in every level of detail.
-    fn endpoint(&self, node: &crate::graph::PlacedNode) -> bool {
+    fn endpoint(&self, node: &crate::graph::CallNode) -> bool {
         self.selected.is_some_and(|slot| {
             let link = &self.scene.links[slot];
             [link.from, link.to]
@@ -98,7 +107,7 @@ impl Canvas<'_> {
         })
     }
 
-    pub(super) fn function_at(&self, slot: usize, p: Pos2) -> Option<&crate::graph::PlacedNode> {
+    pub(super) fn function_at(&self, slot: usize, p: Pos2) -> Option<&crate::graph::CallNode> {
         let panel = &self.scene.panels[slot];
         let rect = self.rects[slot];
         if summary(rect, panel.depth) {
@@ -175,9 +184,9 @@ impl Canvas<'_> {
                             .any(|&i| self.scene.node(self.scene.links[i].from).id == n.id))
             })
         {
-            chip(left, "ENTRY", self.accent(0));
+            chip(left, "ENTRY", color);
         } else if panel.depth != 0 && self.starts.contains(&slot) {
-            chip(left, "START", self.accent(1));
+            chip(left, "START", color);
         } else if panel.depth == 0
             || (self.trace.is_empty()
                 && (rect.width() > 84. || (rect.width() > 54. && !open && count == 0)))
@@ -295,11 +304,7 @@ impl Canvas<'_> {
                         short_name(&n.name, rect.width() - 9.)
                     },
                     FontId::monospace(11.),
-                    if self.scene.entries.contains(&n.id) {
-                        self.accent(0)
-                    } else {
-                        accent
-                    },
+                    accent,
                 );
             }
             let links = self
@@ -369,10 +374,10 @@ impl Canvas<'_> {
                         .any(|port| port.panel == slot && port.line == row.number)
                 })
                 || node.is_some_and(|n| self.editor == Some(n.id.as_str()));
-            let ink = if node.is_some_and(|n| n.target || self.scene.entries.contains(&n.id)) {
+            let ink = if node.is_some_and(|n| n.target) {
                 self.accent(0)
             } else {
-                self.accent(call.map_or(panel.depth.max(1), |link| link.depth))
+                self.accent(panel.depth.max(1))
             };
             if node.is_some() || call.is_some() {
                 p.rect_filled(
@@ -559,13 +564,17 @@ impl Canvas<'_> {
         if tail != end {
             path.push(end);
         }
-        path
+        avoid(path, self.rects, direction, end_side)
     }
 
     pub(super) fn link(&self, slot: usize, points: Vec<Pos2>) {
         let focused = self.selected == Some(slot);
         let active = focused || self.trace.contains(&slot);
-        let color = self.accent(self.scene.links[slot].depth);
+        let color = self.accent(
+            self.scene.panels[self.scene.links[slot].from.panel]
+                .depth
+                .max(1),
+        );
         let color = if self.through == Some(slot) {
             through_color(self.ui)
         } else if focused {
@@ -583,14 +592,6 @@ impl Canvas<'_> {
         let wing = vec2(-dir.y, dir.x) * 4.;
         self.painter
             .circle_filled(points[0], if active { 5. } else { 3.5 }, color);
-        let mut dots = Vec::new();
-        if active && self.ui.style().animation_time > 0. {
-            let phase = self
-                .ui
-                .input(|i| <f32 as egui::emath::Numeric>::from_f64((i.time * 78.).rem_euclid(54.)));
-            super::motion::pulses(&points, phase, |pos| dots.push(pos));
-            self.ui.ctx().request_repaint();
-        }
         let stroke = (
             if self.through == Some(slot) {
                 5.
@@ -614,18 +615,133 @@ impl Canvas<'_> {
             color,
             Stroke::NONE,
         ));
-        for pos in dots {
-            self.painter
-                .circle_filled(pos, 7., color.gamma_multiply(0.28));
-            self.painter.circle_filled(pos, 3.6, color);
-            self.painter.circle_filled(pos, 2.4, Color32::WHITE);
-        }
     }
 }
+// A segment intersects a rectangle iff their projections overlap on both
+// axes and the rectangle straddles the line through the segment.
+fn blocked(a: Pos2, b: Pos2, r: Rect) -> bool {
+    if !Rect::from_two_pos(a, b).intersects(r) {
+        return false;
+    }
+    let normal = (b - a).rot90();
+    (r.center() - a).dot(normal).abs() <= r.size().dot(normal.abs()) * 0.5
+}
 
+/// Keep unobstructed Beziers. For a blocked link, find the shortest visible
+/// chain of padded file corners between the two horizontal port stubs.
+fn avoid(path: Vec<Pos2>, rects: &[Rect], out: f32, into: f32) -> Vec<Pos2> {
+    if !path.windows(2).any(|pair| {
+        rects
+            .iter()
+            .any(|r| blocked(pair[0], pair[1], r.shrink(0.5)))
+    }) {
+        return path;
+    }
+    let start = path[0];
+    let end = path[path.len() - 1];
+    for gap in [10., 4., 1.] {
+        let a = start + vec2(out * gap, 0.);
+        let b = end + vec2(into * gap, 0.);
+        let walls: Vec<_> = rects.iter().map(|r| r.expand(gap - 0.5)).collect();
+        let clear = |p, q| !walls.iter().any(|&r| blocked(p, q, r));
+        if !clear(a, a) || !clear(b, b) {
+            continue;
+        }
+        let mut points = vec![a, b];
+        for r in rects {
+            let r = r.expand(gap);
+            points.extend([
+                r.left_top(),
+                r.left_bottom(),
+                r.right_top(),
+                r.right_bottom(),
+            ]);
+        }
+        let mut cost = vec![f32::INFINITY; points.len()];
+        let mut via = vec![0; points.len()];
+        let mut visited = vec![false; points.len()];
+        cost[0] = 0.;
+        loop {
+            let estimate = |i: usize| cost[i] + points[i].distance(b);
+            let Some(i) = (0..points.len())
+                .filter(|&i| !visited[i] && cost[i].is_finite())
+                .min_by(|&i, &j| estimate(i).total_cmp(&estimate(j)))
+            else {
+                break;
+            };
+            if i == 1 {
+                let mut result = vec![end, b];
+                let mut j = 1;
+                while j != 0 {
+                    j = via[j];
+                    result.push(points[j]);
+                }
+                result.push(start);
+                result.reverse();
+                return result;
+            }
+            visited[i] = true;
+            for (j, &point) in points.iter().enumerate() {
+                let distance = cost[i] + points[i].distance(point);
+                if !visited[j] && distance < cost[j] && clear(points[i], point) {
+                    cost[j] = distance;
+                    via[j] = i;
+                }
+            }
+        }
+    }
+    // During transitions the port itself can be inside another panel.
+    path
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_long_call_clears_the_intervening_file() {
+        let mut path = crate::ui::fixtures::call_path("target", &[&["caller", "target"]]);
+        path.chains[0][0].path = "caller.rs".into();
+        path.address = path.chains[0][1].address.clone();
+        let view = super::super::CallPathView::new(path, &crate::symbols::SymbolIndex::default());
+        let scene = &view.production_maps;
+        let link = scene
+            .links
+            .iter()
+            .find(|l| l.from.panel != l.to.panel)
+            .unwrap();
+        let mut rects =
+            vec![Rect::from_min_size(pos2(0., 400.), vec2(160., 110.)); scene.panels.len()];
+        rects[link.from.panel] = Rect::from_min_size(pos2(0., 100.), vec2(160., 110.));
+        rects[link.to.panel] = Rect::from_min_size(pos2(600., 100.), vec2(160., 110.));
+        let obstacle = Rect::from_min_max(pos2(240., 70.), pos2(480., 240.));
+        rects.push(obstacle);
+        egui::Context::default()
+            .run_ui(egui::RawInput::default(), |ui| {
+                let canvas = Canvas {
+                    ui,
+                    painter: ui.painter().clone(),
+                    scene,
+                    rects: &rects,
+                    trace: std::collections::BTreeSet::new(),
+                    selected: None,
+                    through: None,
+                    starts: std::collections::BTreeSet::new(),
+                    editor: None,
+                };
+                let points = canvas.curve(link);
+                assert_eq!(points.first().unwrap().x, 160.);
+                assert_eq!(points.last().unwrap().x, 600.);
+                for segment in points.windows(2) {
+                    for i in 0..=200 {
+                        let point = segment[0].lerp(segment[1], crate::count_f32(i) / 200.);
+                        assert!(
+                            !obstacle.expand(3.).contains(point),
+                            "call hidden at {point:?}"
+                        );
+                    }
+                }
+            })
+            .drop_without_applying_deltas();
+    }
 
     #[test]
     fn crowded_minimap_reserves_a_distinct_target_label() {

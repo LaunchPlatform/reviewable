@@ -122,6 +122,7 @@ impl ContextUiState {
             ContextEvent::Restore => self.expanded = false,
             ContextEvent::StackRatio(ratio) => self.stack_ratio = *ratio,
             ContextEvent::OpenSymbol { .. }
+            | ContextEvent::Retarget { .. }
             | ContextEvent::CycleEdge { .. }
             | ContextEvent::OpenReference { .. } => return false,
         }
@@ -158,6 +159,10 @@ pub(in crate::ui) enum ContextEvent {
         path: String,
         line: u32,
         name: String,
+        address: String,
+        pane: ContextPane,
+    },
+    Retarget {
         address: String,
         pane: ContextPane,
     },
@@ -753,6 +758,7 @@ impl ContextEvent {
                 address,
                 pane,
             },
+            CallPathEvent::Retarget(address) => Self::Retarget { address, pane },
             CallPathEvent::CycleEdge { from, to } => Self::CycleEdge { from, to, pane },
         }
     }
