@@ -2754,6 +2754,62 @@ fn run() {
 }
 
 #[test]
+fn receiver_sites_inherent_default_shadows_derive() {
+    assert_receiver_sites(
+        "#[derive(Default)]
+struct App; impl App { fn apply(&self) {} }
+struct Other; impl Other { fn other(&self) {} }
+mod child { impl super::App { pub fn default() -> super::Other { super::Other } } }
+fn run() {
+    App::default().other();
+    App::default().apply();
+}",
+        &[("apply", &[]), ("other", &[6])],
+    );
+}
+
+#[test]
+fn receiver_sites_associated_constant_shadows_derive() {
+    assert_receiver_sites(
+        "#[derive(Default)]
+struct App; impl App { fn apply(&self) {} const default: fn() -> Other = || Other; }
+struct Other;
+fn run() { App::default().apply(); }",
+        &[("apply", &[])],
+    );
+}
+
+#[test]
+fn receiver_sites_associated_return() {
+    assert_receiver_sites(
+        "struct App; impl App { fn apply(&self) {} }
+struct Builder; impl Builder { fn finish() -> App { App } }
+impl Default for App { fn default() -> Self { App } }
+struct Other; impl Other { fn default() -> u8 { 0 } }
+fn run() {
+    let a = Builder::finish(); a.apply();
+    let b = App::default(); b.apply();
+    Other::default().apply();
+}",
+        &[("apply", &[6, 7])],
+    );
+}
+
+#[test]
+fn receiver_sites_derived_default() {
+    assert_receiver_sites(
+        "#[derive(Debug, Default)]
+struct Model;
+impl Model { fn show(&self) {} }
+fn run() {
+    let view = Model::default(); view.show();
+    let other = Default::default(); other.show();
+}",
+        &[("show", &[5])],
+    );
+}
+
+#[test]
 fn rust_self_factory_excludes_external_namesakes_and_async_results() {
     let root = TempDir::with_files(
         "external-factory",
