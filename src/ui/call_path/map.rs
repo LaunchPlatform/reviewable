@@ -824,7 +824,10 @@ mod tests {
             events.as_slice(),
             [CallPathEvent::CycleEdge { .. }]
         ));
-        assert!(highlighted.is_empty());
+        assert!(
+            highlighted.is_empty(),
+            "arrow left a definition selected: {highlighted:?}"
+        );
     }
 
     #[test]

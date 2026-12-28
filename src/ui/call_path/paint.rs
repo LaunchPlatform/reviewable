@@ -366,10 +366,9 @@ impl Canvas<'_> {
                     accent,
                 );
             }
+            // A pinned route can outlive the space for its function's label.
+            let hidden = caller.filter(|c| summary_row(rect, c.port.node) > rect.bottom() - 19.);
             if rect.height() > 39. {
-                // A pinned route can outlive the space for its caller's label.
-                let hidden =
-                    caller.filter(|c| summary_row(rect, c.port.node) > rect.bottom() - 19.);
                 let at = rect.left_bottom() + vec2(5., -8.);
                 let links = self
                     .scene
@@ -386,13 +385,20 @@ impl Canvas<'_> {
                     v.weak_text_color()
                         .gamma_multiply(1. - hidden.map_or(0., |c| c.strength)),
                 );
-                if let Some(caller) = hidden {
+            }
+            if let Some(function) = hidden {
+                let band = body(rect);
+                if rect.height() <= 39. {
+                    function.highlight(self.ui, &p, band);
+                }
+                // The overview hop number occupies the center of the smallest cards.
+                if band.height() >= 12. && (rect.width() > 52. || rect.height() > 39.) {
                     p.text(
-                        at,
+                        rect.left_bottom() + vec2(5., -8.),
                         Align2::LEFT_CENTER,
-                        short_name(&self.scene.node(caller.port).name, rect.width() - 9.),
+                        short_name(&self.scene.node(function.port).name, rect.width() - 9.),
                         FontId::monospace(10.),
-                        through_color(self.ui).gamma_multiply(caller.strength),
+                        through_color(self.ui).gamma_multiply(function.strength),
                     );
                 }
             }
@@ -931,6 +937,23 @@ mod tests {
             }
         }
         assert!(main.is_some());
+    }
+
+    #[test]
+    fn tiny_summary_marks_the_function_when_no_rows_fit() {
+        let output = crowded_panel(vec2(50., 33.));
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels, ["1"], "keep the centered hop number clear");
+        assert!(output.shapes.iter().any(|s| {
+            matches!(&s.shape, Shape::Rect(r) if r.fill.r() > r.fill.b() && r.rect.contains(pos2(45., 44.)))
+        }), "the selected file should still have a warm highlight");
     }
 
     #[test]
