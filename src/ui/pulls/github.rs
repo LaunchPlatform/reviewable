@@ -1570,7 +1570,7 @@ mod tests {
         state.set_filter("#8".into());
         let rows = state.zen_rows();
         assert_eq!(rows.len(), 1);
-        assert!(rows[0].label.contains("Stack #2 · 2/3"));
+        assert!(rows[0].label.contains("Stack 2 · 2/3"));
         assert_eq!(state.zen_open(8), Some(crate::ui::pulls::Event::Open(5)));
     }
 

@@ -247,7 +247,13 @@ fn controls(ui: &mut Ui, p: &Pull, face: &FontId, s: &State) -> (Response, Optio
         color,
     );
     if let Some(entry) = p.stack {
-        let color = ui.visuals().hyperlink_color;
+        let color = if ui.visuals().dark_mode {
+            ui.visuals().hyperlink_color
+        } else {
+            ui.visuals()
+                .hyperlink_color
+                .lerp_to_gamma(ui.visuals().strong_text_color(), 0.55)
+        };
         let text = ui.painter().layout_no_wrap(
             format!("{}/{}", entry.position, entry.size),
             face.clone(),

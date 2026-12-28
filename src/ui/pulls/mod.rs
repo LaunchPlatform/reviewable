@@ -74,7 +74,7 @@ struct StackEntry {
 
 impl StackEntry {
     fn label(self) -> String {
-        format!("Stack #{} · {}/{}", self.number, self.position, self.size)
+        format!("Stack {} · {}/{}", self.number, self.position, self.size)
     }
 }
 
@@ -2606,6 +2606,27 @@ mod tests {
                 .title
                 .contains("Continue across files")
         );
+    }
+
+    #[test]
+    fn joining_a_stack_on_details_refresh_moves_the_selection_with_the_pr() {
+        let mut state = State::stacked_list_sample();
+        state.selected = Some(4);
+        let mut changed = state.current().unwrap().clone();
+        assert_eq!(changed.number, 156);
+        changed.stack = Some(super::StackEntry {
+            number: 12,
+            position: 4,
+            size: 4,
+        });
+        state.install_details(
+            &egui::Context::default(),
+            changed,
+            State::sample().details.unwrap(),
+        );
+        assert_eq!(state.number(), Some(156));
+        assert_eq!(state.selected, Some(3));
+        assert_eq!(state.list[4].number, 158);
     }
 
     #[test]

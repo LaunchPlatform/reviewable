@@ -166,3 +166,14 @@ impl ReviewApp {
         self.nav.reveal_at(now);
     }
 }
+
+#[test]
+fn zen_pr_number_search_does_not_match_a_stack_number() {
+    let state = crate::ui::pulls::State::stacked_list_sample();
+    let source = Source::Pulls(state.zen_rows());
+    let cancel = AtomicBool::new(false);
+    let (_, matches) = source.search("#12", &cancel);
+    assert_eq!(matches, 0, "stack 12 has no PR numbered #12");
+    let (rows, _) = source.search("#159", &cancel);
+    assert!(rows[0].label.starts_with("#159  Stack 12 · 2/3"));
+}

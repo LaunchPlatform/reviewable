@@ -135,14 +135,14 @@ impl State {
         self.filtered_pulls()
             .map(|(_, pull)| ZenRow {
                 label: format!(
-                    "#{} {}  @{}  {} → {}{}",
+                    "#{} {}{}  @{}  {} → {}",
                     pull.number,
+                    pull.stack
+                        .map_or_else(String::new, |entry| format!(" {}  ", entry.label())),
                     pull.title,
                     pull.author,
                     pull.branch,
-                    pull.base,
-                    pull.stack
-                        .map_or_else(String::new, |entry| format!("  {}", entry.label()))
+                    pull.base
                 ),
                 target: ZenTarget::Pull(pull.number),
             })
