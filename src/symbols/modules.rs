@@ -2005,7 +2005,18 @@ pub(super) struct ReceiverContext<'a> {
 
 impl ReceiverContext<'_> {
     pub(super) fn declaration(&self, node: Node<'_>, src: &str, file: &str) -> Option<usize> {
-        let raw = scoped_path(node, src, file)?;
+        let mut ty = node;
+        if node_text(src, node) == "Self" {
+            let mut scope = node.parent()?;
+            while scope.kind() != "impl_item" {
+                if scope.kind() == "trait_item" {
+                    return None;
+                }
+                scope = scope.parent()?;
+            }
+            ty = scope.child_by_field_name("type")?;
+        }
+        let raw = scoped_path(ty, src, file)?;
         self.paths
             .resolve_type(&raw, &raw.segments, self.mods, self.infos.get(file)?)
     }
