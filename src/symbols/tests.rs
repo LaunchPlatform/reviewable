@@ -5470,6 +5470,17 @@ fn standard(input: std::option::Option<Caller>) {
 }
 
 #[test]
+fn receiver_sites_borrowed_generic_payload() {
+    assert_receiver_sites(
+        "struct App<T>(T); impl<T> App<T> { fn apply(&self) {} }
+fn run(value: Option<&App<u8>>) {
+    if let Some(a) = value { a.apply(); }
+}",
+        &[("apply", &[3])],
+    );
+}
+
+#[test]
 fn fixture_text_does_not_navigate_to_a_real_method() {
     let path = "src/tests.rs";
     let src = r##"fn test() {
