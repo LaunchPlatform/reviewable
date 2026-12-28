@@ -453,6 +453,10 @@ pub(super) enum LocalType {
     Declared(String, usize),
     Named(String),
     Optional(Box<Self>),
+    Outcome {
+        ok: Option<usize>,
+        err: Option<usize>,
+    },
 }
 
 pub(super) type Results<'a> = HashMap<(&'a str, u32), LocalType>;
@@ -464,6 +468,7 @@ impl LocalType {
             Self::Tuple(_) => "",
             Self::Sequence { collection, .. } => collection,
             Self::Optional(_) => "Option",
+            Self::Outcome { .. } => "Result",
         }
     }
 }
@@ -632,6 +637,12 @@ impl FileWalker<'_> {
     }
 
     fn walk_match_arm(&mut self, node: Node<'_>) {
+        // Resolve the scrutinee before entering the arm's binding scope.
+        let ty = node
+            .parent()
+            .and_then(|body| body.parent())
+            .and_then(|expr| expr.child_by_field_name("value"))
+            .and_then(|value| self.infer_expr_type(value));
         self.scopes.push(HashMap::new());
         if let Some(pat) = node.child_by_field_name("pattern") {
             let guard = pat.child_by_field_name("condition");
@@ -641,7 +652,7 @@ impl FileWalker<'_> {
                 if Some(child.id()) == guard_id {
                     continue;
                 }
-                self.shadow_pattern_idents(child);
+                self.bind_pattern(child, ty.clone());
             }
             if let Some(guard) = guard {
                 self.walk_condition(guard);
@@ -714,13 +725,62 @@ impl FileWalker<'_> {
         ))
     }
 
+    fn result_type(&self, mut node: Node<'_>) -> Option<LocalType> {
+        while node.kind() == "reference_type" {
+            node = node.child_by_field_name("type")?;
+        }
+        if node.kind() != "generic_type" {
+            return None;
+        }
+        match text(self.src, node.child_by_field_name("type")?) {
+            "std::result::Result" | "core::result::Result" => {}
+            "Result" if self.types.unshadowed("Result", node, self.path) => {}
+            _ => return None,
+        }
+        let args = node.child_by_field_name("type_arguments")?;
+        let mut cursor = args.walk();
+        let mut items = args
+            .named_children(&mut cursor)
+            .filter(|n| !is_comment_kind(n.kind()));
+        let ok = self.types.declaration(items.next()?, self.src, self.path);
+        let err = self.types.declaration(items.next()?, self.src, self.path);
+        (items.next().is_none() && (ok.is_some() || err.is_some()))
+            .then_some(LocalType::Outcome { ok, err })
+    }
+
+    fn variant_payload(&self, variant: Node<'_>, ty: LocalType) -> Option<LocalType> {
+        let name = text(self.src, variant);
+        let id = match (ty, name) {
+            (
+                LocalType::Optional(inner),
+                "Some"
+                | "Option::Some"
+                | "std::option::Option::Some"
+                | "core::option::Option::Some",
+            ) => return Some(*inner),
+            (
+                LocalType::Outcome { ok, .. },
+                "Ok" | "Result::Ok" | "std::result::Result::Ok" | "core::result::Result::Ok",
+            ) => ok?,
+            (
+                LocalType::Outcome { err, .. },
+                "Err" | "Result::Err" | "std::result::Result::Err" | "core::result::Result::Err",
+            ) => err?,
+            _ => return None,
+        };
+        Some(LocalType::Declared(self.index.symbols[id].name.clone(), id))
+    }
+
     fn declared_type(&self, node: Node<'_>) -> Option<LocalType> {
+        if let Some(result) = self.result_type(node) {
+            return Some(result);
+        }
         if let Some(ty) = self.sequence_type(node) {
             return Some(ty);
         }
         let owner = self.impl_owner.as_deref();
         if node.kind() == "generic_type"
-            && self.is_standard_option(text(self.src, node.child_by_field_name("type")?))
+            && self.is_standard_option(node.child_by_field_name("type")?)
             && let Some(arg) = sole_argument(node.child_by_field_name("type_arguments")?, None)
             && let Some(inner) = base_type_name(arg, self.src, owner)
         {
@@ -729,16 +789,11 @@ impl FileWalker<'_> {
         base_type_name(node, self.src, owner).map(LocalType::Named)
     }
 
-    fn is_standard_option(&self, name: &str) -> bool {
-        match name {
+    fn is_standard_option(&self, node: Node<'_>) -> bool {
+        match text(self.src, node) {
             "std::option::Option" | "core::option::Option" => true,
-            // A local Option<T> need not store T in its Some variant.
-            "Option" => !self.index.by_name.get(name).is_some_and(|ids| {
-                ids.iter().any(|&id| {
-                    let symbol = &self.index.symbols[id];
-                    symbol.path == self.path && is_type_def_kind(&symbol.kind)
-                })
-            }),
+            // A locally declared or imported Option may use a different payload.
+            "Option" => self.types.unshadowed("Option", node, self.path),
             _ => false,
         }
     }
@@ -797,18 +852,11 @@ impl FileWalker<'_> {
                 }
             }
             "tuple_struct_pattern" => {
-                if let Some(LocalType::Optional(inner)) = ty
-                    && let Some(variant) = pat.child_by_field_name("type")
-                    && matches!(
-                        text(self.src, variant),
-                        "Some"
-                            | "Option::Some"
-                            | "std::option::Option::Some"
-                            | "core::option::Option::Some"
-                    )
+                if let Some(variant) = pat.child_by_field_name("type")
                     && let Some(binding) = sole_argument(pat, Some(variant))
+                    && let Some(inner) = ty.and_then(|ty| self.variant_payload(variant, ty))
                 {
-                    self.bind_pattern(binding, Some(*inner));
+                    self.bind_pattern(binding, Some(inner));
                 } else {
                     self.shadow_pattern_idents(pat);
                 }
