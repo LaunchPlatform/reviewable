@@ -2714,6 +2714,36 @@ unsafe fn launch() { let future = Job::new(); let _ = future.into_future(); }",
 }
 
 #[test]
+fn rust_self_factory_uses_the_declared_type_behind_an_impl_alias() {
+    let root = TempDir::with_files(
+        "factory-alias",
+        &[
+            (
+                "src/lib.rs",
+                "mod child; mod unrelated; pub struct App;
+impl App { fn apply(&self) {} }
+fn run() { App::new().apply(); }",
+            ),
+            (
+                "src/child.rs",
+                "use super::App as Alias; impl Alias { pub fn new() -> Self { Self } }",
+            ),
+            (
+                "src/unrelated.rs",
+                "pub struct Alias; impl Alias { pub fn apply(&self) {} }",
+            ),
+        ],
+    );
+    let index = index_repo(&root);
+    let run = symbol(&index, "run", "src/lib.rs");
+    for (file, expected) in [("src/unrelated.rs", 0), ("src/lib.rs", 1)] {
+        let apply = symbol(&index, "apply", file);
+        let sites = super::sites_for_edge(&index, &run.address, &apply.address);
+        assert_eq!(sites.len(), expected, "{file}");
+    }
+}
+
+#[test]
 fn rust_self_factory_can_be_implemented_in_a_child_module() {
     let root = TempDir::with_files(
         "child-impl",
