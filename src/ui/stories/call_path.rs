@@ -348,7 +348,7 @@ impl StoryState for FileMap {
         let hint = if self.example == Example::Deep && self.last.is_empty() {
             "Expand events.rs or choose 8 layers to trace the call back to main."
         } else if self.example == Example::Map && self.last.is_empty() {
-            "Choose Radial to see first_key call load around keys.rs. Click the curve to pin the route."
+            "Click a curve to pin a route, then click a function below to highlight its definition on the map."
         } else {
             &self.last
         };

@@ -388,7 +388,7 @@ pub(in crate::ui) fn show(
     };
     if response.clicked() && badge.is_none() && zoom.is_none() {
         if let (Some(pin), Some(step)) = (&mut state.pin, marker) {
-            pin.hop = step;
+            pin.select_hop(step);
             response.request_focus();
         } else if let Some(seed) = start {
             response.request_focus();
@@ -406,7 +406,11 @@ pub(in crate::ui) fn show(
     {
         state.pin = None;
     }
-    let active = state.pin.map(|pin| pin.hop);
+    let definition = state.pin.and_then(|pin| pin.definition);
+    let active = state
+        .pin
+        .filter(|pin| pin.definition.is_none())
+        .map(|pin| pin.hop);
     canvas.selected = active.and_then(|i| path.get(i).copied()).or(hovered);
     canvas.through = routes.through;
     canvas.trace.extend(&routes.matching);
@@ -432,10 +436,19 @@ pub(in crate::ui) fn show(
     let base = canvas.painter.clone();
 
     canvas.painter.multiply_opacity(motion.link_opacity);
-    let route = (!path.is_empty() && ui.style().animation_time > 0.)
+    let route = (definition.is_none() && !path.is_empty() && ui.style().animation_time > 0.)
         .then(|| id.with((path, state.pin.is_some())));
     let hop = state.playback.sample(route, path, ui.input(|i| i.time));
-    let caller = hop.map(|(slot, t)| super::paint::Caller::new(scene, slot, t));
+    let highlight = if let Some(port) = definition {
+        let strength = kit::interaction(
+            ui,
+            id.with(("definition", port.panel, port.node)),
+            kit::Toggle::On,
+        );
+        Some(super::paint::FunctionHighlight::new(scene, port, strength))
+    } else {
+        hop.map(|(slot, t)| super::paint::FunctionHighlight::playing(scene, slot, t))
+    };
     let pulse = hop.and_then(|(slot, t)| super::motion::along(&curves[slot], t));
     if route.is_some() {
         ui.ctx().request_repaint();
@@ -462,7 +475,11 @@ pub(in crate::ui) fn show(
     for slot in (0..rects.len()).rev() {
         canvas.painter = base.clone();
         canvas.painter.multiply_opacity(motion.opacity[slot]);
-        canvas.panel(slot, file, caller.as_ref().filter(|c| c.port.panel == slot));
+        canvas.panel(
+            slot,
+            file,
+            highlight.as_ref().filter(|c| c.port.panel == slot),
+        );
     }
     for (slot, &count) in counts.iter().enumerate() {
         canvas.painter = base.clone();
@@ -733,6 +750,81 @@ mod tests {
             assert_eq!(controls(ui, key.with("short"), 3).0, 3);
         })
         .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn route_buttons_highlight_only_the_opened_definition_without_animation() {
+        use egui::{Event, Shape};
+        let ctx = egui::Context::default();
+        let view = crate::ui::fixtures::shared_edge_view();
+        ctx.global_style_mut(|style| style.animation_time = 0.);
+        let frame = |events| {
+            let mut report = CallPathReport::default();
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(900., 600.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    report = show(
+                        ui,
+                        &CallPathProps {
+                            view: &view,
+                            editor_symbol: None,
+                        },
+                        TestVisibility::ProductionOnly,
+                    );
+                },
+            );
+            let mut labels = std::collections::BTreeMap::new();
+            let mut highlighted = Vec::new();
+            for s in &output.shapes {
+                let Shape::Text(text) = &s.shape else {
+                    continue;
+                };
+                let label = text.galley.text();
+                let center = text.visual_bounding_rect().center();
+                labels.insert(label.to_owned(), center);
+                if ["main", "helper", "target"].contains(&label) && output.shapes.iter().any(|band| {
+                    matches!(&band.shape, Shape::Rect(r) if r.fill.r() > r.fill.b() && r.rect.contains(center))
+                }) {
+                    highlighted.push(label.to_owned());
+                }
+            }
+            output.drop_without_applying_deltas();
+            (labels, highlighted, report.events)
+        };
+        let click = |label: &str| {
+            let labels = frame(vec![]).0;
+            let pos = *labels
+                .get(label)
+                .unwrap_or_else(|| panic!("missing {label} in {labels:?}"));
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![Event::PointerMoved(pos), button(true)]);
+            let events = frame(vec![button(false)]).2;
+            let highlighted = frame(vec![Event::PointerGone]).1;
+            (events, highlighted)
+        };
+        click("main"); // Pin the route in the map.
+        for name in ["main", "helper", "target"] {
+            let (events, highlighted) = click(&format!("lib.rs\n{name}"));
+            assert!(
+                matches!(events.as_slice(), [CallPathEvent::Open { name: opened, .. }] if opened == name)
+            );
+            assert_eq!(highlighted, [name]);
+        }
+        let (events, highlighted) = click("→");
+        assert!(matches!(
+            events.as_slice(),
+            [CallPathEvent::CycleEdge { .. }]
+        ));
+        assert!(highlighted.is_empty());
     }
 
     #[test]

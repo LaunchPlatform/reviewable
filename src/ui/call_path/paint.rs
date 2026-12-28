@@ -18,18 +18,22 @@ pub(super) struct Canvas<'a> {
     pub editor: Option<&'a str>,
 }
 
-/// The travelling pulse follows the played hop, independently of the pinned selection.
-pub(super) struct Caller {
+/// A selected definition or the caller at the start of the travelling pulse.
+pub(super) struct FunctionHighlight {
     pub port: Port,
     scope: std::ops::RangeInclusive<u32>,
     strength: f32,
 }
 
-impl Caller {
-    pub(super) fn new(scene: &Scene, slot: usize, progress: f32) -> Self {
+impl FunctionHighlight {
+    pub(super) fn playing(scene: &Scene, slot: usize, progress: f32) -> Self {
         let port = scene.links[slot].from;
         // Quickly light up at departure, then fade as the pulse approaches the callee.
         let strength = (progress / 0.12).min((1. - progress) / 0.35).clamp(0., 1.);
+        Self::new(scene, port, strength)
+    }
+
+    pub(super) fn new(scene: &Scene, port: Port, strength: f32) -> Self {
         Self {
             port,
             scope: scene.scope(port),
@@ -297,7 +301,12 @@ impl Canvas<'_> {
         }
     }
 
-    pub(super) fn panel(&self, slot: usize, hovered: Option<usize>, caller: Option<&Caller>) {
+    pub(super) fn panel(
+        &self,
+        slot: usize,
+        hovered: Option<usize>,
+        caller: Option<&FunctionHighlight>,
+    ) {
         let rect = self.rects[slot];
         if !rect.intersects(self.painter.clip_rect()) {
             return;
@@ -402,7 +411,7 @@ impl Canvas<'_> {
         }
     }
 
-    fn rows(&self, slot: usize, p: &Painter, caller: Option<&Caller>) {
+    fn rows(&self, slot: usize, p: &Painter, caller: Option<&FunctionHighlight>) {
         let panel = &self.scene.panels[slot];
         let v = self.ui.visuals();
         let rect = self.rects[slot];
@@ -846,7 +855,7 @@ mod tests {
         let mut frame = |time| {
             clock
                 .sample(Some(egui::Id::unique("route")), &path, time)
-                .map(|(slot, t)| Caller::new(scene, slot, t))
+                .map(|(slot, t)| FunctionHighlight::playing(scene, slot, t))
         };
         let start = frame(0.).unwrap();
         let first = frame(0.4).unwrap();
@@ -872,7 +881,7 @@ mod tests {
         let panel = &mut scene.panels[scene.links[slot].from.panel];
         panel.depth = 1;
         panel.rows.retain(|r| matches!(r.number, 1 | 10));
-        let caller = Caller::new(&scene, slot, 0.4);
+        let caller = FunctionHighlight::playing(&scene, slot, 0.4);
         let rect = Rect::from_min_size(pos2(20., 20.), size);
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
