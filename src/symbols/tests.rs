@@ -5087,3 +5087,36 @@ fn standard(input: std::option::Option<Caller>) {
         "{path:?}"
     );
 }
+
+// Assert exact lines so shadowed or ambiguous receivers cannot silently add edges.
+fn assert_receiver_sites(source: &str, cases: &[(&str, &[u32])]) {
+    let root = TempDir::with_files("receiver-sites", &[("src/lib.rs", source)]);
+    let index = index_repo(&root);
+    let run = symbol(&index, "run", "src/lib.rs");
+    for (method, expected) in cases {
+        let target = symbol(&index, method, "src/lib.rs");
+        let sites = super::sites_for_edge(&index, &run.address, &target.address);
+        assert_eq!(
+            sites.iter().map(|s| s.line).collect::<Vec<_>>(),
+            *expected,
+            "{method}"
+        );
+    }
+}
+
+#[test]
+fn receiver_sites_free_return() {
+    assert_receiver_sites(
+        "struct App; impl App { fn apply(&self) {} }
+fn make() -> App { App }
+fn pair() -> (u8, App) { (0, App) }
+async fn later() -> App { App }
+fn run() {
+    let a = make(); a.apply();
+    let (_, mut b) = pair(); b.apply();
+    let future = later(); future.apply();
+    let make = || 0; make().apply();
+}",
+        &[("apply", &[6, 7])],
+    );
+}
