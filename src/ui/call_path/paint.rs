@@ -232,6 +232,71 @@ impl Canvas<'_> {
         }
     }
 
+    fn panel_header(&self, slot: usize, p: &Painter) {
+        let rect = self.rects[slot];
+        let panel = &self.scene.panels[slot];
+        let scale = rect.width() / WIDTH;
+        let accent = self.accent(panel.depth);
+        let h = body(rect).top() - rect.top();
+        let header = Rect::from_min_size(rect.min, vec2(rect.width(), h - 3. * scale));
+        p.rect_filled(header, 4., accent.gamma_multiply(0.1));
+        if rect.width() > 52. {
+            let icon = file_icons::file_icon(&panel.path, file_icons::EntryKind::File);
+            let (glyph, color) = file_icons::icon_glyph_and_color(self.ui, icon);
+            let size = (16. * scale)
+                .clamp(if rect.width() < 125. { 11. } else { 12. }, 21.)
+                .round();
+            let name = if scale < 0.62 {
+                panel.path.rsplit('/').next().unwrap_or_default()
+            } else {
+                &panel.path
+            };
+            let name = if rect.width() < 108. {
+                name.rsplit_once('.').map_or(name, |(base, _)| base)
+            } else {
+                name
+            };
+            let title = p.layout_no_wrap(
+                short_name(name, (rect.width() - 9.) * 11. / size),
+                FontId::monospace(size),
+                self.ui.visuals().strong_text_color(),
+            );
+            let mut x = header.left() + 6.;
+            if title.size().x + size * 2.4 + 5. <= header.width() {
+                p.text(
+                    header.left_center() + vec2(size * 1.15, 0.),
+                    Align2::CENTER_CENTER,
+                    glyph,
+                    FontId::new(
+                        size * 1.65,
+                        FontFamily::Name(file_icons::SETI_FAMILY.into()),
+                    ),
+                    color,
+                );
+                x = header.left() + size * 2.4;
+            }
+            p.galley(
+                pos2(x, header.center().y - title.size().y / 2.),
+                title,
+                self.ui.visuals().strong_text_color(),
+            );
+        } else if panel.depth > 0 && rect.width() >= 20. && rect.height() >= 18. {
+            // At overview scale neither the filename nor its hop badge fits.
+            let center = if rect.height() > 39. {
+                header.center()
+            } else {
+                rect.center()
+            };
+            p.text(
+                center,
+                Align2::CENTER_CENTER,
+                panel.depth,
+                FontId::monospace(11.),
+                accent,
+            );
+        }
+    }
+
     pub(super) fn panel(&self, slot: usize, hovered: Option<usize>, caller: Option<&Caller>) {
         let rect = self.rects[slot];
         if !rect.intersects(self.painter.clip_rect()) {
@@ -239,7 +304,6 @@ impl Canvas<'_> {
         }
         let panel = &self.scene.panels[slot];
         let v = self.ui.visuals();
-        let scale = rect.width() / WIDTH;
         let accent = self.accent(panel.depth);
         let ground = v.panel_fill.lerp_to_gamma(v.text_color(), 0.035);
         let outline = if hovered == Some(slot) || panel.depth == 0 {
@@ -266,50 +330,7 @@ impl Canvas<'_> {
         self.painter
             .rect_stroke(rect, 6., (1.4, outline), egui::StrokeKind::Inside);
         let p = self.painter.with_clip_rect(rect.shrink(2.));
-        let h = body(rect).top() - rect.top();
-        let header = Rect::from_min_size(rect.min, vec2(rect.width(), h - 3. * scale));
-        p.rect_filled(header, 4., accent.gamma_multiply(0.1));
-        if rect.width() > 52. {
-            let icon = file_icons::file_icon(&panel.path, file_icons::EntryKind::File);
-            let (glyph, color) = file_icons::icon_glyph_and_color(self.ui, icon);
-            let size = (16. * scale)
-                .clamp(if rect.width() < 125. { 11. } else { 12. }, 21.)
-                .round();
-            let name = if scale < 0.62 {
-                panel.path.rsplit('/').next().unwrap_or_default()
-            } else {
-                &panel.path
-            };
-            let name = if rect.width() < 108. {
-                name.rsplit_once('.').map_or(name, |(base, _)| base)
-            } else {
-                name
-            };
-            let title = p.layout_no_wrap(
-                short_name(name, (rect.width() - 9.) * 11. / size),
-                FontId::monospace(size),
-                v.strong_text_color(),
-            );
-            let mut x = header.left() + 6.;
-            if title.size().x + size * 2.4 + 5. <= header.width() {
-                p.text(
-                    header.left_center() + vec2(size * 1.15, 0.),
-                    Align2::CENTER_CENTER,
-                    glyph,
-                    FontId::new(
-                        size * 1.65,
-                        FontFamily::Name(file_icons::SETI_FAMILY.into()),
-                    ),
-                    color,
-                );
-                x = header.left() + size * 2.4;
-            }
-            p.galley(
-                pos2(x, header.center().y - title.size().y / 2.),
-                title,
-                v.strong_text_color(),
-            );
-        }
+        self.panel_header(slot, &p);
         if summary(rect, panel.depth) {
             for (i, n) in panel.nodes.iter().enumerate() {
                 let y = summary_row(rect, i);
@@ -871,6 +892,14 @@ mod tests {
         });
         output.textures_delta.clear();
         output
+    }
+
+    #[test]
+    fn overview_card_keeps_its_distance_when_the_filename_wont_fit() {
+        let output = crowded_panel(vec2(32., 26.));
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape,
+            Shape::Text(t) if t.galley.text() == "1" && s.clip_rect.contains_rect(t.visual_bounding_rect())
+        )));
     }
 
     #[test]
