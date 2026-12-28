@@ -164,7 +164,7 @@ impl MethodLookup {
 pub(super) fn resolve_rust_method_calls(
     index: &SymbolIndex,
     files: &[(&str, &str, tree_sitter::Tree)],
-    factories: &HashMap<(&str, u32), &str>,
+    factories: &Results<'_>,
     cancel: &AtomicBool,
 ) -> (Vec<ResolvedCall>, Vec<SpanHit>) {
     let mut catalog = TypeCatalog::default();
@@ -441,15 +441,19 @@ fn collect_param_node_types(
 /// Keep the payload separate: a method on the Option itself must never
 /// resolve to a method on the value bound by Some.
 #[derive(Clone)]
-enum LocalType {
+pub(super) enum LocalType {
+    Tuple(Vec<Option<String>>),
     Named(String),
     Optional(String),
 }
+
+pub(super) type Results<'a> = HashMap<(&'a str, u32), LocalType>;
 
 impl LocalType {
     fn base(&self) -> &str {
         match self {
             Self::Named(name) => name,
+            Self::Tuple(_) => "",
             Self::Optional(_) => "Option",
         }
     }
@@ -459,7 +463,7 @@ struct FileWalker<'a> {
     index: &'a SymbolIndex,
     catalog: &'a TypeCatalog,
     lookup: &'a MethodLookup,
-    factories: &'a HashMap<(&'a str, u32), &'a str>,
+    factories: &'a Results<'a>,
     path: &'a str,
     src: &'a str,
     impl_owner: Option<String>,
@@ -491,7 +495,14 @@ impl FileWalker<'_> {
                 return;
             }
             "block" => {
-                self.scopes.push(HashMap::new());
+                // Block items shadow outer functions even before the declaration.
+                let items = node
+                    .named_children(&mut node.walk())
+                    .filter(|n| matches!(n.kind(), "const_item" | "static_item" | "function_item"))
+                    .filter_map(|n| n.child_by_field_name("name"))
+                    .map(|n| (text(self.src, n).to_owned(), None))
+                    .collect();
+                self.scopes.push(items);
                 self.walk_children(node);
                 self.scopes.pop();
                 return;
@@ -686,8 +697,33 @@ impl FileWalker<'_> {
                 }
             }
             "mut_pattern" | "ref_pattern" | "reference_pattern" => {
-                if let Some(inner) = first_named_child(pat) {
+                if let Some(inner) = pat
+                    .named_children(&mut pat.walk())
+                    .find(|n| !is_comment_kind(n.kind()) && n.kind() != "mutable_specifier")
+                {
                     self.bind_pattern(inner, ty);
+                }
+            }
+            "tuple_pattern" => {
+                let Some(LocalType::Tuple(items)) = ty else {
+                    return self.shadow_pattern_idents(pat);
+                };
+                // Wildcards consume positions even though they are unnamed nodes.
+                let parts: Vec<_> = pat
+                    .children(&mut pat.walk())
+                    .filter(|n| (n.is_named() || n.kind() == "_") && !is_comment_kind(n.kind()))
+                    .collect();
+                if !pat.children(&mut pat.walk()).any(|n| n.kind() == ",")
+                    || parts.len() != items.len()
+                    || parts.iter().any(|n| n.kind() == "remaining_field_pattern")
+                {
+                    return self.shadow_pattern_idents(pat);
+                }
+                for (part, item) in parts.into_iter().zip(items) {
+                    let ty = item
+                        .filter(|name| self.lookup.type_defs.get(name) == Some(&1))
+                        .map(LocalType::Named);
+                    self.bind_pattern(part, ty);
                 }
             }
             "tuple_struct_pattern" => {
@@ -965,12 +1001,24 @@ impl FileWalker<'_> {
             "identifier" => self.lookup_var(text(self.src, expr)).cloned(),
             "call_expression" => {
                 let func = unwrap_generic_function(expr.child_by_field_name("function")?);
-                if let Some(name) = func.child_by_field_name("name") {
+                if matches!(func.kind(), "identifier" | "scoped_identifier") {
+                    if func.kind() == "identifier"
+                        && self
+                            .scopes
+                            .iter()
+                            .any(|scope| scope.contains_key(text(self.src, func)))
+                    {
+                        return None;
+                    }
+                    let name = func.child_by_field_name("name").unwrap_or(func);
                     let start = u32::try_from(name.start_byte()).ok()?;
-                    let owner = *self.factories.get(&(self.path, start))?;
-                    // A namesake would erase the constructor's identity.
-                    return (self.lookup.type_defs.get(owner) == Some(&1))
-                        .then(|| LocalType::Named(owner.to_owned()));
+                    let result = self.factories.get(&(self.path, start))?;
+                    if let LocalType::Named(owner) = result
+                        && self.lookup.type_defs.get(owner) != Some(&1)
+                    {
+                        return None;
+                    }
+                    return Some(result.clone());
                 }
                 // Only Option::filter is known to preserve the payload here.
                 if func.kind() != "field_expression"
