@@ -2810,6 +2810,46 @@ fn run() {
 }
 
 #[test]
+fn receiver_sites_field_alias_keeps_the_declaration() {
+    let root = TempDir::with_files(
+        "field-alias",
+        &[
+            (
+                "src/lib.rs",
+                "mod data; mod wrong; use data::State as Alias;
+impl Alias { fn open(&self) {} }
+struct Other; struct Shell { state: Alias }
+fn run(shell: Shell) { shell.state.open(); }",
+            ),
+            ("src/data.rs", "pub struct State;"),
+            (
+                "src/wrong.rs",
+                "use super::Other as State; impl State { pub fn open(&self) {} }",
+            ),
+        ],
+    );
+    let index = index_repo(&root);
+    let run = symbol(&index, "run", "src/lib.rs");
+    for (file, count) in [("src/wrong.rs", 0), ("src/lib.rs", 1)] {
+        let target = symbol(&index, "open", file);
+        assert_eq!(
+            super::sites_for_edge(&index, &run.address, &target.address).len(),
+            count
+        );
+    }
+}
+
+#[test]
+fn receiver_sites_qualified_optional_field() {
+    assert_receiver_sites(
+        "struct Option; struct App; impl App { fn apply(&self) {} }
+struct Shell { app: std::option::Option<App> }
+fn run(shell: Shell) { if let Some(a) = shell.app { a.apply(); } }",
+        &[("apply", &[3])],
+    );
+}
+
+#[test]
 fn receiver_sites_nested_fields() {
     assert_receiver_sites(
         "struct App; impl App { fn apply(&self) {} }
