@@ -16,6 +16,9 @@ use std::sync::Arc;
 #[derive(Clone, Debug)]
 pub(in crate::ui) struct CallPathView {
     id: u64,
+    pending: Option<Box<Self>>,
+    // The active provider may have removed a visible edge since this map was drawn.
+    pub(in crate::ui) source: Option<Arc<SymbolIndex>>,
     pub(in crate::ui) generation: u64,
     pub path: CallPath,
     production_truncated: bool,
@@ -45,6 +48,8 @@ impl CallPathView {
             maps,
             production_maps,
             id,
+            pending: None,
+            source: None,
             generation: id,
             path,
             production_truncated: filtered.truncated,
@@ -86,32 +91,79 @@ pub(in crate::ui) enum CallPathEvent {
 
 #[derive(Default)]
 pub(in crate::ui) struct CallPathReport {
+    pub refresh: bool,
     pub events: Vec<CallPathEvent>,
     /// Address of the box under the pointer.
     pub node_hover: Option<String>,
 }
 
-fn toolbar(ui: &mut egui::Ui) -> TestVisibility {
+fn toolbar(
+    ui: &mut egui::Ui,
+    processing: super::kit::Toggle,
+    view: &CallPathView,
+) -> (TestVisibility, bool) {
+    use super::kit;
+    let updated = view.pending.is_some();
+    let mut refresh = false;
     let tests_id = ui.make_persistent_id("call-path-show-tests");
     let mut show_tests = remembered_show_tests(ui.data(|data| data.get_temp(tests_id)));
-    ui.horizontal_wrapped(|ui| {
+    let limits = format!(
+        "Up to {} layers and {} links. Analysis can miss callers.",
+        scene::MAX_DEPTH,
+        scene::MAX_EDGES
+    );
+    let details = format!(
+        "{limits}\nThe map also limits callers per function. Indirect calls and dynamic dispatch can be hard to resolve."
+    );
+    ui.horizontal(|ui| {
+        ui.set_min_height(30.);
+        ui.spacing_mut().item_spacing.x = 6.;
         if ui.checkbox(&mut show_tests, "Show tests").changed() {
             ui.data_mut(|data| data.insert_temp(tests_id, show_tests));
         }
-        let details = "The map also limits callers per function. Indirect calls and dynamic dispatch can be hard to resolve.";
-        ui.label(super::kit::icon_control("info", "ⓘ", 15.)).on_hover_text(details);
-        ui.label(format!(
-            "Up to {} layers and {} links. Analysis can miss callers.",
-            scene::MAX_DEPTH, scene::MAX_EDGES
-        ))
-        .on_hover_text(details);
+        ui.label(kit::icon_control("info", "ⓘ", 15.))
+            .on_hover_text(details);
+        let alpha = kit::selection(ui, ui.scope_id().with("refresh"), updated.into());
+        let compact = ui.available_width() < 255.;
+        if processing.is_on() {
+            super::progress::paint_spinner(ui, 15.);
+        }
+        let label = if processing.is_on() {
+            "Preview · Processing files…"
+        } else if updated {
+            "Preview · New data available"
+        } else {
+            &limits
+        };
+        // Reserve the action first so long labels never push it out of a narrow pane.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if alpha > 0. {
+                ui.scope(|ui| {
+                    ui.multiply_opacity(alpha);
+                    if !updated {
+                        ui.disable();
+                    }
+                    let tip = "Refresh the map with the latest call paths";
+                    let button = if compact {
+                        kit::compact_icon_button(ui, "arrow-clockwise", "↻", tip)
+                    } else {
+                        kit::menu_button(ui, "arrow-clockwise", "Refresh").on_hover_text(tip)
+                    };
+                    refresh = button.clicked();
+                });
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(label).truncate())
+                    .on_hover_text(label);
+            });
+        });
     });
-
-    if show_tests {
+    let visibility = if show_tests {
         TestVisibility::IncludeTests
     } else {
         TestVisibility::ProductionOnly
-    }
+    };
+    (visibility, refresh)
 }
 
 impl CallPathView {
@@ -125,6 +177,43 @@ impl CallPathView {
         *self = Self::new(path, index);
         self.id = id;
     }
+    pub(in crate::ui) fn bind_update(&mut self, index: &Arc<SymbolIndex>) {
+        // Release the old index immediately if the displayed scene did not change.
+        if let Some(next) = &mut self.pending {
+            next.source = Some(Arc::clone(index));
+        } else {
+            self.source = Some(Arc::clone(index));
+        }
+    }
+
+    pub(in crate::ui) fn discard_update(&mut self) {
+        self.pending = None;
+    }
+
+    /// Compare both test filters and the full map, including deeper callers
+    /// beyond the short textual walk. Run this on the inspection worker.
+    pub(in crate::ui) fn prepare_update(&mut self, index: &SymbolIndex) {
+        self.pending = None;
+        let Some(mut next) = Self::retarget(index, &self.path.address) else {
+            return;
+        };
+        if self.maps != next.maps
+            || self.production_maps != next.production_maps
+            || self.production_truncated != next.production_truncated
+            || self.path.truncated != next.path.truncated
+            || self.path.definitions != next.path.definitions
+        {
+            next.id = self.id;
+            self.pending = Some(Box::new(next));
+        }
+    }
+
+    pub(in crate::ui) fn apply_update(&mut self) {
+        if let Some(next) = self.pending.take() {
+            *self = *next;
+        }
+    }
+
     fn scene(&self, visibility: TestVisibility) -> &scene::Scene {
         match visibility {
             TestVisibility::IncludeTests => &self.maps,
@@ -138,9 +227,13 @@ impl CallPathView {
         Some(Self::new(index.call_path_for(&symbol.address), index))
     }
 }
-pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CallPathProps<'_>) -> CallPathReport {
+pub(in crate::ui) fn show(
+    ui: &mut egui::Ui,
+    props: &CallPathProps<'_>,
+    processing: crate::ui::kit::Toggle,
+) -> CallPathReport {
     let path = &props.view.path;
-    let visibility = toolbar(ui);
+    let (visibility, refresh) = toolbar(ui, processing, props.view);
     let scene = props.view.scene(visibility);
     let truncated = match visibility {
         TestVisibility::IncludeTests => path.truncated,
@@ -154,12 +247,18 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CallPathProps<'_>) -> CallP
     }
 
     if scene.links.is_empty() {
-        ui.label("No callers found.");
+        ui.label(if processing.is_on() || props.view.pending.is_some() {
+            "No callers in this preview."
+        } else {
+            "No callers found."
+        });
     }
     if truncated || scene.limited {
         ui.label("Some callers were omitted because the search reached a limit.");
     }
-    map::show(ui, props, visibility)
+    let mut report = map::show(ui, props, visibility);
+    report.refresh = refresh;
+    report
 }
 pub(super) fn advance_edge<'a>(
     cursor: &mut Option<EdgeCursor>,
@@ -228,7 +327,10 @@ impl super::ReviewApp {
         let sites = self
             .session
             .as_ref()
-            .and_then(|session| session.index_for(pane))
+            .and_then(|session| {
+                let index = session.index_for(pane)?;
+                Some(session.context.edge_index(pane, index))
+            })
             .map(|index| crate::symbols::sites_for_edge(index, from, to))
             .unwrap_or_default();
         let cursor = match pane {
@@ -275,7 +377,7 @@ impl super::ReviewApp {
             self.error = Some("The function is no longer available in this revision.".into());
             return;
         };
-        super::context::panel::place_call_path(&mut session.context, pane, view);
+        super::context::panel::place_indexed_path(&mut session.context, pane, view, &session.index);
         self.error = None;
     }
 
@@ -320,7 +422,12 @@ impl super::ReviewApp {
                     && let Some(index) = session.index_for(pane)
                 {
                     let view = CallPathView::new(path, index);
-                    super::context::panel::place_call_path(&mut session.context, pane, view);
+                    super::context::panel::place_indexed_path(
+                        &mut session.context,
+                        pane,
+                        view,
+                        &session.index,
+                    );
                 }
                 self.context_ui.open = true;
                 self.error = None;

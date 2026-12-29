@@ -248,7 +248,14 @@ impl State {
             }
         }
         if let Some(Ok(index)) = Worker::poll(&mut self.context.indexing) {
+            self.viewer
+                .get_mut()
+                .inspection_mut()
+                .refresh_async(ctx, &index);
             self.context.index = Some(index);
+        }
+        if let Some(index) = self.project_index() {
+            self.viewer.get_mut().inspection_mut().poll_refresh(&index);
         }
         self.poll_review_analysis(ctx, root, trust);
         self.poll_browser(ctx);
@@ -504,6 +511,132 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn file_preview_picks_up_project_callers_on_refresh() {
+        use crate::ui::context::panel::{ContextPane, ContextUiState, place_call_path};
+        use std::time::{Duration, Instant};
+        let mut state = ready();
+        let path = "src/helper.rs";
+        let blob = crate::highlight::Blob::new(
+            path,
+            "pub fn remote_only() {}\n".into(),
+            crate::git::review::Retention::Session,
+        );
+        let index = SymbolIndex::reviewed_file(
+            path,
+            &blob,
+            state.reviewed_oid().unwrap(),
+            &std::sync::atomic::AtomicBool::default(),
+        );
+        let target = index.symbol_at(path, 1, "remote_only").unwrap();
+        let view = crate::ui::call_path::CallPathView::retarget(&index, &target.address).unwrap();
+        place_call_path(
+            state.viewer.get_mut().inspection_mut(),
+            ContextPane::Current,
+            view,
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        state.context.indexing = Some(Worker::fixture(Arc::default(), rx));
+        state.context.started = Instant::now().checked_sub(Duration::from_secs(1));
+        let project = state.context.index.take().unwrap();
+        let ctx = egui::Context::default();
+        let frame = |state: &State, events| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(500., 550.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| state.show_context(ui, &mut ContextUiState::default()),
+            );
+            let mut labels = String::new();
+            let mut button = None;
+            for shape in &output.shapes {
+                if let egui::Shape::Text(t) = &shape.shape {
+                    labels.push_str(t.galley.text());
+                    if t.galley.text().contains("Refresh") {
+                        button = Some(t.visual_bounding_rect().center());
+                    }
+                }
+            }
+            output.drop_without_applying_deltas();
+            (labels, button)
+        };
+        // A fast inspection without a visible indexing phase must not flash.
+        let indexing = state.context.indexing.take();
+        state
+            .viewer
+            .get_mut()
+            .inspection_mut()
+            .refresh_async(&ctx, &project);
+        let (labels, _) = frame(&state, vec![]);
+        assert!(!labels.contains("Processing files"), "{labels}");
+        state.context.indexing = indexing;
+        let (labels, button) = frame(&state, vec![]);
+        assert!(
+            labels.contains("Processing files") && labels.contains("Preview"),
+            "{labels}"
+        );
+        assert!(button.is_none());
+        // The index can finish a frame before the map worker delivers its result.
+        let indexing = state.context.indexing.take();
+        state
+            .viewer
+            .get_mut()
+            .inspection_mut()
+            .refresh_async(&ctx, &project);
+        let (labels, button) = frame(&state, vec![]);
+        assert!(
+            labels.contains("Processing files"),
+            "Premature final result: {labels}"
+        );
+        assert!(button.is_none());
+        state.context.indexing = indexing;
+        tx.send(project).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            state.poll_context(
+                &ctx,
+                std::path::Path::new("."),
+                crate::analysis::TrustChoice::Syntax,
+            );
+            if state.viewer.get_mut().inspection_mut().refresh.is_none() {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let (labels, button) = frame(&state, vec![]);
+        assert!(!labels.contains("Processing files"), "{labels}");
+        let pos = button.unwrap_or_else(|| panic!("Missing Refresh: {labels}"));
+        for pressed in [true, false] {
+            frame(
+                &state,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let view = state
+            .viewer
+            .get_mut()
+            .inspection_mut()
+            .current_path
+            .as_ref()
+            .unwrap();
+        assert_eq!(view.path.chains[0][0].name, "main");
+        assert_eq!(view.path.address, target.address);
+    }
+
+    #[test]
     fn reviewed_files_search_and_index_share_the_same_revision() {
         let mut state = ready();
         let tree = state.reviewed_tree().unwrap();
@@ -634,7 +767,7 @@ pub(super) mod tests {
         inspection: Inspection,
     ) -> (&'static str, &'static str, (usize, usize)) {
         use crate::ui::call_path::CallPathView;
-        use crate::ui::context::panel::{ContextPane, place_call_path, place_references};
+        use crate::ui::context::panel::{ContextPane, place_indexed_path, place_references};
         let index = state.project_index().unwrap();
         let symbol = index.symbol_at("src/helper.rs", 1, "remote_only").unwrap();
         let panes = state.viewer.get_mut().inspection_mut();
@@ -645,7 +778,7 @@ pub(super) mod tests {
             Inspection::Paths => {
                 // A path click should retain the graph even with references for the same symbol.
                 let view = CallPathView::new(index.call_path_for(&symbol.address), &index);
-                place_call_path(panes, ContextPane::Current, view);
+                place_indexed_path(panes, ContextPane::Current, view, &index);
                 // Call sites select the qualified call, references select just the name.
                 ("→", "helper.rs\nremote_only", (11, 31))
             }
@@ -735,11 +868,31 @@ pub(super) mod tests {
         }
         for (label, path, line, span) in jumps {
             let pos = row(&state, label).expect("Context link");
+            let preview = matches!(inspection, Inspection::Paths) && label == usage;
+            let index = state.project_index().unwrap();
+            if preview {
+                // Simulate a provider dropping the edge while it is still on screen.
+                state.context.index = Some(Arc::default());
+            }
             click(&state, pos);
+            state.context.index = Some(Arc::clone(&index));
             let dest = state.take_destination().expect("cross-file Context jump");
+            if matches!(inspection, Inspection::Paths) {
+                state
+                    .viewer
+                    .get_mut()
+                    .inspection_mut()
+                    .refresh_async(&ctx, &index);
+            }
             assert_eq!((dest.path.as_str(), dest.line), (path, line));
             state.detach();
             state.restore(3, 248, &dest, &ctx, std::path::Path::new("."));
+            if matches!(inspection, Inspection::Paths) {
+                assert!(
+                    state.viewer.get_mut().inspection_mut().refresh.is_some(),
+                    "jump dropped the pending inspection"
+                );
+            }
             assert!(
                 state.has_review_context(),
                 "Context hidden while opening {path}"

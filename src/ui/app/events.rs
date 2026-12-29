@@ -484,6 +484,7 @@ pub(in crate::ui) fn show_context(
     ui: &mut egui::Ui,
     state: &mut ContextUiState,
     indexing: Option<&super::super::IndexWait>,
+    processing_paths: crate::ui::kit::Toggle,
     session: Option<&Session>,
     editor_symbol: Option<&str>,
     cmds: &mut Vec<Cmd>,
@@ -495,6 +496,7 @@ pub(in crate::ui) fn show_context(
             index_ready: session.index_ready,
             before_index: session.before_index.as_deref(),
             indexing: indexing.is_some(),
+            processing_paths: processing_paths.is_on(),
             diff: match &session.center {
                 Center::Diff { path, parsed, .. } => Some((path.as_str(), parsed.lines.as_slice())),
                 _ => None,
@@ -521,6 +523,7 @@ pub(in crate::ui) fn show_context(
                 address,
                 pane,
             }),
+            ContextEvent::RefreshPath => cmds.push(Cmd::RefreshCallPath),
             ContextEvent::Retarget { address, pane } => {
                 cmds.push(Cmd::RetargetCallPath { address, pane });
             }

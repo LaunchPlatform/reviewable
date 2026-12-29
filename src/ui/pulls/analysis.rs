@@ -72,9 +72,6 @@ impl State {
             self.context.analysis = Analysis::default();
             return;
         }
-        if let Some(Ok(index)) = &self.context.analysis.result {
-            self.viewer.get_mut().inspection_mut().poll_refresh(index);
-        }
         if let Some(client) = &self.context.analysis.interactive {
             let file = self
                 .browsed_path()

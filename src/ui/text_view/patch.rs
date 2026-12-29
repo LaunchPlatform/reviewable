@@ -859,6 +859,7 @@ impl PatchState {
         ui: &mut egui::Ui,
         center: Option<&Center>,
         state: &mut panel::ContextUiState,
+        processing_paths: crate::ui::kit::Toggle,
     ) {
         let (path, diff) = match center {
             Some(Center::Diff { path, parsed, .. }) if !parsed.lines.is_empty() => (
@@ -878,6 +879,7 @@ impl PatchState {
                 index_ready: self.job.is_none(),
                 before_index: Some(&self.reviewed.before),
                 indexing: self.job.is_some(),
+                processing_paths: processing_paths.is_on(),
                 diff,
             }),
             editor_symbol: self.interactions.editor_symbol.as_deref(),
@@ -889,6 +891,10 @@ impl PatchState {
             .map(crate::shell::symbol_name_from_node)
             .map(str::to_owned);
         for event in report.events {
+            if event == ContextEvent::RefreshPath {
+                self.panes.refresh_path();
+                continue;
+            }
             if self.follow_link(&event, report.tab, state, path) {
                 ui.ctx().request_repaint();
                 continue;

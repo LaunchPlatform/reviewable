@@ -215,6 +215,7 @@ impl StoryState for Fixture {
                 index_ready: true,
                 before_index: Some(&self.index),
                 indexing: false,
+                processing_paths: false,
                 diff: self
                     .diff
                     .as_ref()

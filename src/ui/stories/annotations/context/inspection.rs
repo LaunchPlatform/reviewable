@@ -68,7 +68,7 @@ impl Inspection {
             view: &self.view,
             editor_symbol: None,
         };
-        for event in call_path::show(ui, &props).events {
+        for event in call_path::show(ui, &props, crate::ui::kit::Toggle::Off).events {
             self.location = Some(match event {
                 CallPathEvent::Retarget(_) => continue,
                 CallPathEvent::Open { path, line, .. } => (path, line),
