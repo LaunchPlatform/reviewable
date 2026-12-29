@@ -795,7 +795,15 @@ fn maybe_ref(node: Node<'_>, ctx: &mut Ctx<'_>) {
         }
         return;
     }
-    let (ref_kind, form, qualifier) = classify_ref(ctx.lang, node, ctx.src);
+    let (ref_kind, form, qualifier) = if ctx.lang.is_implicit_call(node, text) {
+        (
+            crate::model::REF_IMPLICIT_CALL,
+            crate::model::CALL_BARE,
+            None,
+        )
+    } else {
+        classify_ref(ctx.lang, node, ctx.src)
+    };
     let qualifier = qualifier.map_or(NONE, |text| intern(ctx, &text));
     ctx.sites.push(PackedSite {
         origin: ctx.container,
@@ -2341,6 +2349,38 @@ def load(resource):
         let target = resolve_name(&file, use_of_name.name, use_of_name.start).expect("local");
         assert_eq!(file.symbols[idx(target)].kind, KIND_VAR);
         assert_eq!(file.strings[idx(file.symbols[idx(target)].name)], "name");
+    }
+
+    #[test]
+    fn jsx_component_calls_only_count_opening_names() {
+        let src = "function Page() { return <div><Input title={Label} /><Label>Hi</Label></div> }";
+        for grammar in ["javascript", "tsx"] {
+            let file = parse(grammar, src);
+            let calls: Vec<_> = file
+                .sites
+                .iter()
+                .filter(|site| site.ref_kind == REF_CALL)
+                .map(|site| &src[idx(site.start)..idx(site.end)])
+                .collect();
+            assert_eq!(calls, ["Input", "Label"], "{grammar}");
+        }
+    }
+
+    #[test]
+    fn jsx_component_local_values_stay_references() {
+        for src in [
+            "const Card = memo(Other); function Page() { return <Card />; }",
+            "function Page() { return <Card />; } const Card = memo(Other);",
+            "class Card extends React.Component {} function Page() { return <Card />; }",
+        ] {
+            let file = crate::model::publish(parse("tsx", src));
+            let site = site_named(&file, src, "<Card", "Card");
+            assert_eq!(site.ref_kind, REF_READ, "{src}");
+            assert_eq!(
+                idx(file.symbols[idx(site.target)].name_byte),
+                src.find(" Card ").unwrap() + 1
+            );
+        }
     }
 
     #[test]

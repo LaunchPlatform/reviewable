@@ -304,6 +304,11 @@ pub trait Language: Send + Sync {
         syntax::is_call_node(kind)
     }
 
+    /// Whether this identifier invokes a function without a call expression.
+    fn is_implicit_call(&self, _node: Node<'_>, _name: &str) -> bool {
+        false
+    }
+
     /// The callee expression of a call node.
     ///
     /// The default is the `function` or `name` field. A grammar that stores the
