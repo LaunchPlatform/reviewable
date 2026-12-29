@@ -269,7 +269,11 @@ impl crate::shell::markdown::diagrams::Chart {
 impl Document {
     #[cfg(any(test, feature = "storybook"))]
     pub(in crate::ui) fn show_body(&self, ui: &mut Ui) {
-        self.render(ui, None, None, None, &mut Clicked::default());
+        self.show_review_body(ui);
+    }
+
+    pub(in crate::ui) fn show_review_body(&self, ui: &mut Ui) -> egui::Rect {
+        self.render(ui, None, None, None, &mut Clicked::default())
     }
 
     pub(in crate::ui) fn show_answer(
@@ -310,26 +314,23 @@ impl Document {
             Block::Rule => {
                 ui.separator();
             }
-            Block::Line(cell)
-                if inline
-                    && index + 1 == self.0.len()
-                    && !cell.code_block
-                    && cell.indent == 0
-                    && cell.quote.is_none()
-                    && !cell.spans.is_empty() =>
-            {
-                tail = wrapped_content(ui, &cell.spans, images, egui::Align::Min, clicked);
-            }
             Block::Line(cell) => {
+                let previous = match self.0[first..index].last() {
+                    Some(Block::Line(prev)) => Some(prev),
+                    _ => None,
+                };
+                if inline && index + 1 == self.0.len() && !cell.code_block && !cell.spans.is_empty()
+                {
+                    tail = line_frame(ui, cell, previous, |ui| {
+                        wrapped_content(ui, &cell.spans, images, egui::Align::Min, clicked)
+                    });
+                    return;
+                }
                 let (size, key) = layout.as_mut().map(|cache| cache.line(index, ui)).unzip();
                 layout::show(ui, size, std::slice::from_ref(cell), |ui| {
                     if let Some(key) = key.flatten() {
                         egui::Frame::NONE.show(ui, |ui| prepared_label(ui, cell, key));
                     } else {
-                        let previous = match self.0[first..index].last() {
-                            Some(Block::Line(prev)) => Some(prev),
-                            _ => None,
-                        };
                         line(ui, cell, previous, images, selection, clicked);
                     }
                 });
@@ -383,6 +384,23 @@ fn line(
     selection: Option<&menu::Selection>,
     clicked: &mut Clicked,
 ) {
+    line_frame(ui, cell, previous, |ui| {
+        if cell.code_block {
+            snippet::show(ui, cell, selection);
+        } else if selection.is_some() {
+            preview_line(ui, cell, images);
+        } else {
+            show_cell(ui, cell, images, egui::Align::Min, clicked);
+        }
+    });
+}
+
+fn line_frame<R>(
+    ui: &mut Ui,
+    cell: &Cell,
+    previous: Option<&Cell>,
+    draw: impl FnOnce(&mut Ui) -> R,
+) -> R {
     // Bridge only adjacent lines from the same quote in this rendered range.
     let mut top = ui.next_widget_position().y;
     if let Some(quote) = cell.quote
@@ -404,22 +422,13 @@ fn line(
     }
     let indent = (f32::from(cell.indent) * 18.).min(ui.available_width() * 0.35);
     let margin = if cell.quote.is_some() { 12. } else { 0. };
-    let frame = egui::Frame::NONE
+    let result = egui::Frame::NONE
         .inner_margin(egui::epaint::MarginF32 {
             left: indent + margin,
             ..Default::default()
         })
-        .show(ui, |ui| {
-            if cell.code_block {
-                snippet::show(ui, cell, selection);
-            } else if selection.is_some() {
-                preview_line(ui, cell, images);
-            } else {
-                show_cell(ui, cell, images, egui::Align::Min, clicked);
-            }
-        })
-        .response
-        .rect;
+        .show(ui, draw);
+    let frame = result.response.rect;
     if let Some(quote) = cell.quote {
         use pulldown_cmark::BlockQuoteKind as Kind;
         let color = match quote.alert {
@@ -430,6 +439,7 @@ fn line(
         ui.painter()
             .vline(frame.left() + 2., top..=frame.bottom(), (3., color));
     }
+    result.inner
 }
 
 fn preview_line(ui: &mut Ui, cell: &Cell, images: Option<(&Images, &[Source])>) {

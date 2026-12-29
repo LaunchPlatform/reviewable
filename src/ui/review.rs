@@ -1595,7 +1595,11 @@ pub(super) fn timestamp(ui: &mut Ui, time: &crate::shell::ReviewTime) {
     let label = time_label(time.created, now);
     let response = if time.url.starts_with("https://github.com/") {
         let link = kit::action_label(ui, "clock", &label, ui.visuals().hyperlink_color);
-        ui.hyperlink_to(link, &time.url)
+        if ui.opacity() == 0. {
+            kit::HoverActions::link(ui, link)
+        } else {
+            ui.hyperlink_to(link, &time.url)
+        }
     } else {
         ui.label(kit::action_label(
             ui,
@@ -1806,5 +1810,61 @@ fn wrapped_markdown_shares_only_a_short_final_row_with_the_footer() {
         } else {
             assert!(lines.top() >= last.bottom(), "{last:?} {lines:?}");
         }
+    }
+}
+
+#[test]
+fn hidden_timestamp_ignores_a_direct_tap() {
+    let ctx = egui::Context::default();
+    let time = crate::shell::ReviewTime {
+        created: jiff::Timestamp::now(),
+        url: "https://github.com/o/r/pull/1#discussion_r42".into(),
+    };
+    let paint = |events| {
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_opacity(0.);
+                timestamp(ui, &time);
+            },
+        )
+    };
+    paint(vec![]).drop_without_applying_deltas();
+    let pos = egui::pos2(15., 10.);
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: Modifiers::NONE,
+    };
+    paint(vec![egui::Event::PointerMoved(pos), button(true)]).drop_without_applying_deltas();
+    let click = paint(vec![button(false)]);
+    assert!(
+        !click
+            .platform_output
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, egui::OutputCommand::OpenUrl(_)))
+    );
+}
+
+#[test]
+fn indented_markdown_leaves_space_for_inline_metadata() {
+    for source in ["> Short answer", "- First\n  - Short answer"] {
+        let ctx = egui::Context::default();
+        let md = crate::shell::markdown::Markdown::parse(source);
+        ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(400.);
+            let (_, tail) = md.show_answer(ui, None);
+            assert!(
+                tail.left() > ui.min_rect().left() && tail.left() < 250.,
+                "{source}: {tail:?}"
+            );
+            assert!(tail.bottom() >= ui.min_rect().bottom() - 0.5);
+        })
+        .drop_without_applying_deltas();
     }
 }
