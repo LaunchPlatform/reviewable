@@ -28,6 +28,119 @@ impl Tool {
     }
 }
 
+/// Detached tools retain the original stacking order until they return.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::ui) enum Windows {
+    #[default]
+    None,
+    One {
+        tool: Tool,
+        top: Tool,
+    },
+    Both {
+        top: Tool,
+    },
+}
+
+impl Windows {
+    pub(in crate::ui) fn contains(self, tool: Tool) -> bool {
+        match self {
+            Self::None => false,
+            Self::One { tool: detached, .. } => detached == tool,
+            Self::Both { .. } => true,
+        }
+    }
+
+    fn sidebar(self, selected: Tool) -> Option<Tool> {
+        match self {
+            Self::None => Some(selected),
+            Self::One { tool, .. } => Some(tool.other()),
+            Self::Both { .. } => None,
+        }
+    }
+}
+
+impl ContextUiState {
+    pub(in crate::ui) fn reveal(&mut self, tool: Tool) {
+        if !self.windows.contains(tool) {
+            self.open = true;
+        }
+    }
+
+    pub(in crate::ui) fn pop_out(&mut self, tool: Tool) {
+        if self.windows.contains(tool) {
+            return;
+        }
+        self.windows = match self.windows {
+            Windows::None => Windows::One {
+                tool,
+                top: self.top.unwrap_or(Tool::Context),
+            },
+            Windows::One { top, .. } => Windows::Both { top },
+            Windows::Both { .. } => return,
+        };
+        self.open = self.top.take().is_some();
+        self.expanded = false;
+    }
+
+    pub(super) fn dock_back(&mut self, tool: Tool) {
+        if !self.windows.contains(tool) {
+            return;
+        }
+        self.windows = match self.windows {
+            Windows::None => return,
+            Windows::One { top, .. } => {
+                self.top = self.open.then_some(top);
+                Windows::None
+            }
+            Windows::Both { top } => Windows::One {
+                tool: tool.other(),
+                top,
+            },
+        };
+        self.open = true;
+        self.expanded = false;
+    }
+}
+
+impl Tool {
+    fn viewport(self) -> egui::ViewportId {
+        egui::ViewportId::from_hash_of(("review-tool", self.name()))
+    }
+
+    pub(in crate::ui) fn focus(self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd_to(self.viewport(), egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd_to(self.viewport(), egui::ViewportCommand::Focus);
+    }
+
+    fn window(
+        self,
+        ctx: &egui::Context,
+        paint: &mut impl FnMut(&mut Ui, Tool) -> Option<ContextEvent>,
+    ) -> Option<ContextEvent> {
+        let builder = egui::ViewportBuilder::default()
+            .with_title(format!("{} · Reviewable", self.name()))
+            .with_inner_size([500., 660.])
+            .with_min_inner_size([300., 280.]);
+        ctx.show_viewport_immediate(self.viewport(), builder, |ui, class| {
+            if class == egui::ViewportClass::Immediate
+                && ui.input(|i| i.viewport().close_requested())
+            {
+                return Some(ContextEvent::DockBack(self));
+            }
+            super::widgets::style(ui);
+            egui::Frame::new()
+                .fill(ui.visuals().panel_fill)
+                .inner_margin(egui::Margin::symmetric(CONTEXT_PAD, 7))
+                .show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    ui.push_id(self.name(), |ui| paint(ui, self)).inner
+                })
+                .inner
+        })
+    }
+}
+
 fn toggle(state: ContextUiState, selected: Tool, tool: Tool) -> ContextEvent {
     if state.open && state.top.is_some() {
         ContextEvent::Show(tool.other())
@@ -53,16 +166,27 @@ fn rail(ui: &mut Ui, state: ContextUiState, selected: Tool) -> Option<ContextEve
             (Tool::Context, "path", "Context · Call paths and references"),
             (Tool::Ai, "sparkle", "AI · Chat sessions"),
         ] {
-            let active = state.open && (state.top.is_some() || selected == tool);
+            let detached = state.windows.contains(tool);
+            let active = detached
+                || state.open
+                    && (state.top.is_some() || state.windows.sidebar(selected) == Some(tool));
             let button = egui::Button::new(kit::icon_control(icon, tool.name(), 19.))
                 .min_size(egui::Vec2::splat(32.))
                 .frame(false)
-                .sense(Sense::click_and_drag());
-            let r = kit::describe(
-                ui.add(kit::animated(button)),
-                &format!("{hint}\nDrag above or below to stack"),
-            )
-            .on_hover_cursor(CursorIcon::PointingHand);
+                .sense(if state.windows == Windows::None {
+                    Sense::click_and_drag()
+                } else {
+                    Sense::click()
+                });
+            let tip = if detached {
+                format!("Focus {} window", tool.name())
+            } else if state.windows == Windows::None {
+                format!("{hint}\nDrag above or below to stack")
+            } else {
+                hint.to_owned()
+            };
+            let r = kit::describe(ui.add(kit::animated(button)), &tip)
+                .on_hover_cursor(CursorIcon::PointingHand);
             r.dnd_set_drag_payload(tool);
             let amount = kit::selection(ui, r.id, active.into());
             ui.painter().vline(
@@ -71,7 +195,15 @@ fn rail(ui: &mut Ui, state: ContextUiState, selected: Tool) -> Option<ContextEve
                 (2., kit::accent(ui).gamma_multiply(amount)),
             );
             if r.clicked() {
-                event = Some(toggle(state, selected, tool));
+                if detached {
+                    tool.focus(ui.ctx());
+                } else {
+                    event = Some(toggle(
+                        state,
+                        state.windows.sidebar(selected).unwrap_or(selected),
+                        tool,
+                    ));
+                }
             }
         }
     });
@@ -113,7 +245,10 @@ pub(in crate::ui) fn show(
     let (body, bar) = area.split_left_right_at_x((area.right() - WIDTH).max(area.left()));
     let mut event = None;
     kit::column_ui(ui, bar, "tool-rail", |ui| event = rail(ui, state, selected));
-    if state.open && body.is_positive() {
+    if state.open
+        && body.is_positive()
+        && let Some(selected) = state.windows.sidebar(selected)
+    {
         let height = (body.height() - GAP).max(0.);
         let min = 220_f32.min(height * 0.5);
         let y = body.top() + (height * state.dock_ratio).clamp(min, height - min);
@@ -152,7 +287,17 @@ pub(in crate::ui) fn show(
         } else {
             pane(selected, body);
         }
-        event = drop_target(ui, body, upper, lower).or(event);
+        if state.windows == Windows::None {
+            event = drop_target(ui, body, upper, lower).or(event);
+        }
+    }
+    for tool in [Tool::Context, Tool::Ai] {
+        if state.windows.contains(tool) {
+            event = tool.window(ui.ctx(), &mut paint).or(event);
+        }
+    }
+    if event.is_some() {
+        ui.ctx().request_repaint();
     }
     ui.advance_cursor_after_rect(area);
     event
@@ -163,6 +308,99 @@ mod tests {
     use super::{ContextUiState, Tool};
     use crate::ui::context::panel::{ContextProps, show};
     use egui::{Event, Pos2, pos2};
+
+    #[test]
+    fn detaching_both_tools_returns_each_once_and_restores_the_split() {
+        use super::{ContextEvent, Windows};
+        for first in [Tool::Ai, Tool::Context] {
+            for returning in [Tool::Context, Tool::Ai] {
+                let mut state = ContextUiState {
+                    top: Some(Tool::Ai),
+                    expanded: true,
+                    dock_ratio: 0.62,
+                    ..Default::default()
+                };
+                state.on_event(&ContextEvent::PopOut(first));
+                assert!(state.open && !state.expanded);
+                assert_eq!(state.windows.sidebar(first), Some(first.other()));
+                state.on_event(&ContextEvent::PopOut(first.other()));
+                assert!(!state.open);
+                assert_eq!(state.windows.sidebar(first), None);
+                state.on_event(&ContextEvent::DockBack(returning));
+                assert!(state.open && state.top.is_none());
+                assert_eq!(state.windows.sidebar(returning.other()), Some(returning));
+                state.on_event(&ContextEvent::DockBack(returning.other()));
+                assert_eq!(state.windows, Windows::None);
+                assert_eq!(state.top, Some(Tool::Ai));
+                assert!((state.dock_ratio - 0.62).abs() < 0.01);
+            }
+        }
+    }
+
+    #[test]
+    fn dragging_the_context_heading_stacks_without_selecting_text() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut state = ContextUiState::default();
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        egui::vec2(400., 800.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let report = show(
+                        ui,
+                        state,
+                        &ContextProps {
+                            repo: None,
+                            editor_symbol: None,
+                        },
+                    );
+                    for event in report.events {
+                        state.on_event(&event);
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .find_map(|shape| match shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "Context" => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+        };
+        let start = frame(vec![]).expect("Context header");
+        let end = pos2(160., 660.);
+        frame(vec![Event::PointerMoved(start)]);
+        frame(vec![Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        frame(vec![Event::PointerMoved(end)]);
+        assert!(
+            !ctx.plugin::<egui::text_selection::LabelSelectionState>()
+                .lock()
+                .has_selection(),
+            "dragging the heading selected text"
+        );
+        frame(vec![Event::PointerButton {
+            pos: end,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert_eq!(state.top, Some(Tool::Ai));
+    }
 
     #[test]
     fn settings_keeps_both_tools_when_an_inspection_gets_focus() {

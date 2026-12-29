@@ -1,4 +1,7 @@
-use super::dock::Tool;
+use super::{
+    dock::{Tool, Windows},
+    panel::ContextUiState,
+};
 use crate::ui::{
     DiffMode,
     context::panel::ContextEvent,
@@ -70,14 +73,16 @@ impl<I: Default, M> Sessions<I, M> {
 
     pub(in crate::ui) fn dock_event(&mut self, event: &ContextEvent) {
         match event {
-            ContextEvent::Show(Tool::Ai) | ContextEvent::Stack(_) => {
+            ContextEvent::Show(Tool::Ai)
+            | ContextEvent::DockBack(Tool::Ai)
+            | ContextEvent::Stack(_) => {
                 if let Some(i) = self.active {
                     self.select(Tab::Chat(i));
                 } else {
                     self.create();
                 }
             }
-            ContextEvent::Show(Tool::Context) => {
+            ContextEvent::Show(Tool::Context) | ContextEvent::DockBack(Tool::Context) => {
                 if let Tab::Chat(_) = self.selected {
                     self.select(self.inspection);
                 }
@@ -335,11 +340,88 @@ pub(in crate::ui) fn bubble(ui: &mut Ui, question: &str, source: Option<&str>) -
     visit
 }
 
+fn panel_title(ui: &mut Ui, tool: Tool, windows: Windows) {
+    let draggable = windows == Windows::None;
+    let start = ui.cursor().left();
+    if draggable {
+        ui.add_space(18.);
+    }
+    let title =
+        ui.add(egui::Label::new(RichText::new(tool.name()).strong().size(16.)).selectable(false));
+    if !draggable {
+        return;
+    }
+    let mut rect = title.rect.expand2(vec2(3., 4.));
+    rect.set_left(start);
+    let grip = ui
+        .interact(
+            rect,
+            ui.make_persistent_id("panel-grip"),
+            egui::Sense::click_and_drag(),
+        )
+        .on_hover_cursor(egui::CursorIcon::Grab)
+        .on_hover_text("Drag above or below to stack");
+    grip.dnd_set_drag_payload(tool);
+    let amount = kit::interaction(ui, grip.id, (grip.hovered() || grip.dragged()).into());
+    let color = ui
+        .visuals()
+        .weak_text_color()
+        .lerp_to_gamma(accent(ui), amount);
+    for y in [-5., 0., 5.] {
+        for x in [3., 8.] {
+            ui.painter()
+                .circle_filled(egui::pos2(start + x, rect.center().y + y), 1.45, color);
+        }
+    }
+}
+
+fn panel_buttons(ui: &mut Ui, state: ContextUiState, tool: Tool) -> Option<ContextEvent> {
+    if state.windows.contains(tool) {
+        let label = action_label(
+            ui,
+            "arrow-square-in",
+            "Dock back",
+            ui.visuals().text_color(),
+        );
+        return ui
+            .add(kit::button(label))
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+            .then_some(ContextEvent::DockBack(tool));
+    }
+    let mut event = None;
+    let hide = if tool == Tool::Ai {
+        "Hide AI"
+    } else {
+        "Hide context"
+    };
+    if kit::compact_icon_button(ui, "x", "×", hide).clicked() {
+        event = Some(ContextEvent::Hide);
+    }
+    let (icon, hint, action) = if state.expanded {
+        ("corners-in", "Restore split view", ContextEvent::Restore)
+    } else {
+        ("corners-out", "Expand panel", ContextEvent::Expand)
+    };
+    if kit::compact_icon_button(ui, icon, "□", hint).clicked() {
+        event = Some(action);
+    }
+    let pop = if tool == Tool::Ai {
+        "Pop out AI"
+    } else {
+        "Pop out Context"
+    };
+    if kit::compact_icon_button(ui, "arrow-square-out", "↗", pop).clicked() {
+        event = Some(ContextEvent::PopOut(tool));
+    }
+    event
+}
+
 impl<I: Default, M> Sessions<I, M> {
     pub(in crate::ui) fn header(
         &mut self,
         ui: &mut Ui,
-        expansion: crate::ui::context::panel::PanelExpansion,
+        state: ContextUiState,
         tool: Tool,
     ) -> Option<ContextEvent> {
         if tool == Tool::Ai && self.active.is_none() {
@@ -348,49 +430,10 @@ impl<I: Default, M> Sessions<I, M> {
         let mut event = None;
         ui.horizontal(|ui| {
             ui.set_height(31.);
-            let title = ui
-                .add(
-                    egui::Label::new(RichText::new(tool.name()).strong().size(16.))
-                        .sense(egui::Sense::click_and_drag()),
-                )
-                .on_hover_cursor(egui::CursorIcon::Grab)
-                .on_hover_text("Drag above or below to stack");
-            title.dnd_set_drag_payload(tool);
+            ui.spacing_mut().item_spacing.x = 4.;
+            panel_title(ui, tool, state.windows);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if kit::icon_button(
-                    ui,
-                    "x",
-                    if tool == Tool::Ai {
-                        "Hide AI"
-                    } else {
-                        "Hide context"
-                    },
-                )
-                .clicked()
-                {
-                    event = Some(ContextEvent::Hide);
-                }
-
-                let (icon, hint) = if matches!(
-                    expansion,
-                    crate::ui::context::panel::PanelExpansion::Expanded
-                ) {
-                    ("corners-in", "Restore split view")
-                } else {
-                    ("corners-out", "Expand panel")
-                };
-                if kit::icon_button(ui, icon, hint).clicked() {
-                    event = Some(
-                        if matches!(
-                            expansion,
-                            crate::ui::context::panel::PanelExpansion::Expanded
-                        ) {
-                            ContextEvent::Restore
-                        } else {
-                            ContextEvent::Expand
-                        },
-                    );
-                }
+                event = panel_buttons(ui, state, tool);
                 if tool == Tool::Context {
                     return;
                 }

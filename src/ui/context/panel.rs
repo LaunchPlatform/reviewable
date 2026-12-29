@@ -108,6 +108,7 @@ pub(in crate::ui) struct ContextUiState {
     /// None shows only the selected tool. Otherwise both tools are visible.
     pub top: Option<Tool>,
     pub dock_ratio: f32,
+    pub windows: dock::Windows,
 }
 
 impl Default for ContextUiState {
@@ -118,6 +119,7 @@ impl Default for ContextUiState {
             stack_ratio: 0.5,
             top: None,
             dock_ratio: 0.5,
+            windows: dock::Windows::None,
         }
     }
 }
@@ -136,6 +138,8 @@ impl ContextUiState {
             }
             ContextEvent::Stack(top) => self.top = Some(*top),
             ContextEvent::DockRatio(ratio) => self.dock_ratio = *ratio,
+            ContextEvent::PopOut(tool) => self.pop_out(*tool),
+            ContextEvent::DockBack(tool) => self.dock_back(*tool),
             ContextEvent::Expand => self.expanded = true,
             ContextEvent::Restore => self.expanded = false,
             ContextEvent::StackRatio(ratio) => self.stack_ratio = *ratio,
@@ -174,6 +178,8 @@ pub(in crate::ui) struct ContextRepo<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) enum ContextEvent {
     Hide,
+    PopOut(Tool),
+    DockBack(Tool),
     Show(Tool),
     Stack(Tool),
     DockRatio(f32),
@@ -1240,37 +1246,36 @@ pub(in crate::ui) fn show(
     super::widgets::style(ui);
     let mut report = ContextReport::default();
     let selected = super::with(ui.ctx(), |s| {
-        if state.open
+        if (state.open || state.windows.contains(Tool::Context))
             && let Some(tab) = props.repo.as_ref().and_then(|r| r.panes.requested.take())
         {
             s.book.sessions.select(tab);
+            if state.windows.contains(Tool::Context) {
+                Tool::Context.focus(ui.ctx());
+            }
         }
         s.book.sessions.tool()
     });
     let event = dock::show(ui, state, selected, |ui, tool| {
         let mut actions = Vec::new();
-        let tab = super::header(
-            ui,
-            if state.expanded {
-                PanelExpansion::Expanded
-            } else {
-                PanelExpansion::Normal
-            },
-            Some(tool),
-            &mut actions,
-        );
-        if tool == Tool::Context || state.top.is_none() {
+        let tab = super::header(ui, state, Some(tool), &mut actions);
+        if tool == Tool::Context || (state.top.is_none() && state.windows == dock::Windows::None) {
             report.tab = tab;
         }
         if tool == Tool::Context {
-            report.node_hover = show_frame(ui, state, props, &mut report);
+            let mut inspection = state;
+            inspection.expanded &= !state.windows.contains(Tool::Context);
+            report.node_hover = show_frame(ui, inspection, props, &mut report);
         } else if !matches!(tab, Tab::Chat(_)) && state.top.is_some() {
             return Some(ContextEvent::Hide);
         }
         actions.pop()
     });
     if let Some(event) = event {
-        if matches!(event, ContextEvent::Show(_) | ContextEvent::Stack(_)) {
+        if matches!(
+            event,
+            ContextEvent::Show(_) | ContextEvent::Stack(_) | ContextEvent::DockBack(_)
+        ) {
             super::with(ui.ctx(), |s| {
                 let sessions = &mut s.book.sessions;
                 let first = sessions.chats.len();
@@ -1285,6 +1290,7 @@ pub(in crate::ui) fn show(
     }
     if state.open
         && state.expanded
+        && !state.windows.contains(Tool::Context)
         && report.tab == Tab::Paths
         && let Some(repo) = &props.repo
     {

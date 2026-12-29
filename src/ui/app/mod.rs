@@ -1248,10 +1248,13 @@ impl super::ReviewApp {
             crate::shell::ViewKind::PullDiff(n) if self.pulls.number() == Some(n)
         ) && self.pulls.has_review_context();
         if reviewing_file && self.pulls.take_context_request() {
-            self.context_ui.open = true;
+            self.context_ui
+                .reveal(crate::ui::context::dock::Tool::Context);
         }
-        let page_only =
-            page.is_some() && !reviewing_file && !super::context::quotes::chat_open(ui.ctx());
+        let page_only = page.is_some()
+            && !reviewing_file
+            && self.context_ui.windows == super::context::dock::Windows::None
+            && !super::context::quotes::chat_open(ui.ctx());
         let context_column = if page_only {
             layout::ContextColumn::Collapsed
         } else {
@@ -1319,7 +1322,7 @@ impl super::ReviewApp {
         let start = metrics.clock();
         let mut node_hover = None;
         column_ui(ui, rects.right, "col-context", |ui| {
-            if self.context_ui.open && reviewing_file {
+            if reviewing_file {
                 self.pulls.show_context(ui, &mut self.context_ui);
             } else {
                 node_hover = events::show_context(

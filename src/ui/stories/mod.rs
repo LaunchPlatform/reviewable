@@ -68,7 +68,7 @@ impl StoryState for CopyStory {
             ui.separator();
             super::context::header(
                 ui,
-                super::context::panel::PanelExpansion::Normal,
+                super::context::panel::ContextUiState::default(),
                 None,
                 &mut Vec::new(),
             );

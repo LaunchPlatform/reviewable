@@ -159,15 +159,7 @@ impl Preview {
     }
 
     fn pane(&mut self, ui: &mut Ui, tool: Tool) -> Option<ContextEvent> {
-        let event = self.sessions.header(
-            ui,
-            if self.layout.expanded {
-                crate::ui::context::panel::PanelExpansion::Expanded
-            } else {
-                crate::ui::context::panel::PanelExpansion::Normal
-            },
-            tool,
-        );
+        let event = self.sessions.header(ui, self.layout, tool);
         let Some(tab) = self.sessions.tab(tool) else {
             return self.layout.top.map(|_| ContextEvent::Hide);
         };
@@ -188,7 +180,7 @@ impl Preview {
         }
         if self.inspection.pending {
             self.layout.expanded = false;
-            self.layout.open = true;
+            self.layout.reveal(Tool::Context);
             self.inspection.pending = false;
             ui.ctx().request_repaint();
         }
@@ -256,7 +248,7 @@ impl Preview {
         });
         if self.reveal_code {
             self.layout.expanded = false;
-            self.layout.open = true;
+            self.layout.reveal(Tool::Ai);
             self.inspection.location = None;
             self.inline.collapsed = false;
             ui.ctx().request_repaint();
@@ -457,7 +449,7 @@ impl Preview {
             if open_chat {
                 self.sessions.select(Tab::Chat(0));
                 self.layout.expanded = false;
-                self.layout.open = true;
+                self.layout.reveal(Tool::Ai);
                 self.reveal_chat = true;
             }
             Collapsed(self.inline.collapsed).show_body(ui, |ui| {
@@ -476,7 +468,7 @@ impl Preview {
                 inline: true,
             });
             self.layout.expanded = false;
-            self.layout.open = true;
+            self.layout.reveal(Tool::Ai);
         }
     }
 }

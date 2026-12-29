@@ -4,6 +4,7 @@ use super::Story;
 use super::StoryState;
 use crate::diff::ParsedDiff;
 use crate::symbols::SymbolIndex;
+use crate::ui::context::dock::Tool;
 use crate::ui::context::panel::ContextPane;
 use crate::ui::context::panel::ContextPanes;
 use crate::ui::context::panel::ContextProps;
@@ -40,15 +41,16 @@ fn pane_layouts() -> Vec<Story> {
             tags: &["inspection", "chat"],
             group: "Context and AI",
             name: "Stacked panels",
+            make: || Box::new(Fixture::stacked()),
+        },
+        Story {
+            folder: "Components/Code",
+            tags: &["inspection", "chat", "window"],
+            group: "Context and AI",
+            name: "Detached AI",
             make: || {
-                let mut panes = ContextPanes::default();
-                crate::ui::context::panel::place_call_path(
-                    &mut panes,
-                    ContextPane::Current,
-                    fixtures::shared_edge_view(),
-                );
-                let mut story = Fixture::new(panes, None);
-                story.state.top = Some(crate::ui::context::dock::Tool::Context);
+                let mut story = Fixture::stacked();
+                story.state.pop_out(Tool::Ai);
                 Box::new(story)
             },
         },
@@ -198,6 +200,18 @@ struct Fixture {
 }
 
 impl Fixture {
+    fn stacked() -> Self {
+        let mut panes = ContextPanes::default();
+        crate::ui::context::panel::place_call_path(
+            &mut panes,
+            ContextPane::Current,
+            fixtures::shared_edge_view(),
+        );
+        let mut story = Self::new(panes, None);
+        story.state.top = Some(Tool::Context);
+        story
+    }
+
     fn new(panes: ContextPanes, diff: Option<&str>) -> Self {
         let symbols = vec![
             fixtures::symbol("parse", "src/parser.rs", 1, 4),

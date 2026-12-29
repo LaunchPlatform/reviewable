@@ -302,7 +302,7 @@ fn permanent_tab_icons_remain_visible_in_a_narrow_context_panel() {
             ui.set_width(width);
             super::header(
                 ui,
-                crate::ui::context::panel::PanelExpansion::Normal,
+                crate::ui::context::panel::ContextUiState::default(),
                 None,
                 &mut Vec::new(),
             );
@@ -959,7 +959,7 @@ fn click(ctx: &egui::Context, label: &str) {
             |ui| {
                 super::header(
                     ui,
-                    crate::ui::context::panel::PanelExpansion::Normal,
+                    crate::ui::context::panel::ContextUiState::default(),
                     None,
                     &mut vec![],
                 );
@@ -1301,7 +1301,12 @@ fn chat_keeps_tool_history_open_across_calls_and_completion() {
     });
     let labels = || {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            super::header(ui, super::panel::PanelExpansion::Normal, None, &mut vec![]);
+            super::header(
+                ui,
+                super::panel::ContextUiState::default(),
+                None,
+                &mut vec![],
+            );
         });
         out.textures_delta.clear();
         out.shapes
@@ -1805,7 +1810,7 @@ fn check_chat_resize(paragraphs: usize) {
                 let before = ctx.fonts(cached);
                 super::header(
                     ui,
-                    crate::ui::context::panel::PanelExpansion::Normal,
+                    crate::ui::context::panel::ContextUiState::default(),
                     None,
                     &mut vec![],
                 );
@@ -1942,7 +1947,7 @@ fn hovering_an_inline_question_links_back_to_its_original_columns() {
             |ui| {
                 super::header(
                     ui,
-                    crate::ui::context::panel::PanelExpansion::Normal,
+                    crate::ui::context::panel::ContextUiState::default(),
                     None,
                     &mut vec![],
                 );
@@ -2173,7 +2178,12 @@ fn typing_after_quoting_appends_below_the_new_quote() {
                 ..Default::default()
             },
             |ui| {
-                super::header(ui, super::panel::PanelExpansion::Normal, None, &mut vec![]);
+                super::header(
+                    ui,
+                    super::panel::ContextUiState::default(),
+                    None,
+                    &mut vec![],
+                );
             },
         )
         .drop_without_applying_deltas();

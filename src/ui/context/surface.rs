@@ -268,7 +268,7 @@ fn response(
 }
 pub(in crate::ui) fn header(
     ui: &mut Ui,
-    expanded: crate::ui::context::panel::PanelExpansion,
+    layout: crate::ui::context::panel::ContextUiState,
     tool: Option<super::dock::Tool>,
     events: &mut Vec<crate::ui::context::panel::ContextEvent>,
 ) -> Tab {
@@ -283,7 +283,7 @@ pub(in crate::ui) fn header(
         };
         let prev = snapshot(sessions);
         let previous_len = sessions.chats.len();
-        if let Some(event) = sessions.header(ui, expanded, tool) {
+        if let Some(event) = sessions.header(ui, layout, tool) {
             events.push(event);
         }
         for chat in &mut sessions.chats[previous_len..] {

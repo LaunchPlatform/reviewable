@@ -429,7 +429,8 @@ impl super::ReviewApp {
                         &session.index,
                     );
                 }
-                self.context_ui.open = true;
+                self.context_ui
+                    .reveal(crate::ui::context::dock::Tool::Context);
                 self.error = None;
             }
             Some(Err(message)) => self.error = Some(message),
