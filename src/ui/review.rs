@@ -1856,7 +1856,7 @@ fn indented_markdown_leaves_space_for_inline_metadata() {
     for source in ["> Short answer", "- First\n  - Short answer"] {
         let ctx = egui::Context::default();
         let md = crate::shell::markdown::Markdown::parse(source);
-        ctx.run_ui(Default::default(), |ui| {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_width(400.);
             let (_, tail) = md.show_answer(ui, None);
             assert!(
