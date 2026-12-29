@@ -34,8 +34,48 @@ pub(super) fn stories() -> Vec<Story> {
     [pane_layouts(), symbol_examples()].concat()
 }
 
+#[derive(Default)]
+struct TitleBars(String);
+
+impl StoryState for TitleBars {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        use crate::ui::context::{dock::Windows, widgets::title_bar};
+        ui.set_max_width(400.);
+        for (name, tool, windows) in [
+            ("Docked", Tool::Context, Windows::None),
+            ("Docked", Tool::Ai, Windows::None),
+            (
+                "Detached",
+                Tool::Ai,
+                Windows::One {
+                    tool: Tool::Ai,
+                    top: Tool::Ai,
+                },
+            ),
+        ] {
+            ui.weak(name);
+            let state = ContextUiState {
+                windows,
+                ..Default::default()
+            };
+            if let Some(event) = title_bar(ui, state, tool) {
+                self.0 = format!("{event:?}");
+            }
+            ui.separator();
+        }
+        ui.label(format!("Last action  {}", self.0));
+    }
+}
+
 fn pane_layouts() -> Vec<Story> {
     vec![
+        Story {
+            folder: "Components/Code",
+            tags: &["inspection", "chat"],
+            group: "Context and AI",
+            name: "Title bars",
+            make: || Box::<TitleBars>::default(),
+        },
         Story {
             folder: "Components/Code",
             tags: &["inspection", "chat"],

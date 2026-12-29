@@ -144,6 +144,7 @@ Run `cargo run --features storybook --bin storybook -- --component Context`. The
 - In **Thinking**, step from Waiting through Answered. Expand the latest tool to see the ordered calls and their statuses. The list stays open as the answer arrives. Tool arguments and results stay in Agent console.
 - In **Chat bubble** → **Explain selection**, the request, linked source and selected text share one bubble. Click the source to test the link.
 - In **Quote pills** → **Multiple sources**, type a question and remove one quote with **×**. The other quote and the question stay in the composer. Use **Restore quotes** to repeat the check.
+- In **Context and AI** → **Title bars**, hover over a heading or tab to an action. The controls fade in without shifting the heading. The detached example shows only the inward arrow.
 - In **Linked chat**, expand **Thinking** to inspect the details above the answer. Then select Parser and then References. The dot stays on Parser. Submitting the inline reply sends it to Parser. The underlined model name returns to the original Cache lookup conversation. Hover over the AI title bar to reveal its controls. Pop out the panel, then hover over its title bar and click the inward arrow to dock it again.
 - In **Dismissed annotation**, the file link visits the source line. Restore in code brings the annotation back.
 - **Expanded chat** fills the story area. Restore the split view with the corners button and drag the divider to change the panel width.

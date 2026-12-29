@@ -376,7 +376,12 @@ mod tests {
             let heading = idle.iter().find(|(text, _)| text == title).unwrap();
             let hovered = frame(vec![Event::PointerMoved(pos2(300., heading.1.y))]);
             assert!(hovered.contains(heading), "heading shifted on hover");
-            let away = frame(vec![Event::PointerGone]);
+            frame(vec![Event::PointerGone]);
+            // Allow the same fade-out interval as other contextual actions.
+            for _ in 0..10 {
+                frame(vec![]);
+            }
+            let away = frame(vec![]);
             for name in ["arrow-square-out", "corners-out", "x"] {
                 let glyph = crate::ui::kit::phosphor_icon(name).unwrap().0;
                 assert!(

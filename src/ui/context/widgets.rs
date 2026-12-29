@@ -343,13 +343,15 @@ pub(in crate::ui) fn bubble(ui: &mut Ui, question: &str, source: Option<&str>) -
     visit
 }
 
-fn title_bar(ui: &mut Ui, state: ContextUiState, tool: Tool) -> Option<ContextEvent> {
+pub(in crate::ui) fn title_bar(
+    ui: &mut Ui,
+    state: ContextUiState,
+    tool: Tool,
+) -> Option<ContextEvent> {
     ui.horizontal(|ui| {
         ui.set_height(31.);
         ui.spacing_mut().item_spacing.x = 4.;
-        // interact_pos can linger for a frame after the pointer leaves a window.
-        let hovered = ui.input(|i| i.pointer.hover_pos().is_some())
-            && ui.rect_contains_pointer(ui.max_rect());
+        let actions = HoverActions::for_rect(ui, ui.max_rect());
         let draggable = !state.expanded && state.windows == Windows::None;
         let start = ui.cursor().left();
         if draggable {
@@ -370,15 +372,10 @@ fn title_bar(ui: &mut Ui, state: ContextUiState, tool: Tool) -> Option<ContextEv
                 .on_hover_cursor(egui::CursorIcon::Grab)
                 .on_hover_text("Drag above or below to stack");
             grip.dnd_set_drag_payload(tool);
-            if hovered {
-                paint_grip(ui, &grip);
-            }
-        }
-        if !hovered {
-            return None;
+            actions.show(ui, |ui| paint_grip(ui, &grip));
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            panel_buttons(ui, state, tool)
+            panel_buttons(ui, state, tool, actions)
         })
         .inner
     })
@@ -403,9 +400,17 @@ fn paint_grip(ui: &Ui, grip: &egui::Response) {
     }
 }
 
-fn panel_buttons(ui: &mut Ui, state: ContextUiState, tool: Tool) -> Option<ContextEvent> {
+fn panel_buttons(
+    ui: &mut Ui,
+    state: ContextUiState,
+    tool: Tool,
+    actions: HoverActions,
+) -> Option<ContextEvent> {
+    let button = |ui: &mut Ui, icon: &str, fallback: &str, tip: &str| {
+        actions.show(ui, |ui| kit::compact_icon_button(ui, icon, fallback, tip))
+    };
     if state.windows.contains(tool) {
-        return kit::compact_icon_button(ui, "arrow-square-in", "↙", "Dock back")
+        return button(ui, "arrow-square-in", "↙", "Dock back")
             .clicked()
             .then_some(ContextEvent::DockBack(tool));
     }
@@ -415,7 +420,7 @@ fn panel_buttons(ui: &mut Ui, state: ContextUiState, tool: Tool) -> Option<Conte
     } else {
         "Hide context"
     };
-    if kit::compact_icon_button(ui, "x", "×", hide).clicked() {
+    if button(ui, "x", "×", hide).clicked() {
         event = Some(ContextEvent::Hide);
     }
     let (icon, hint, action) = if state.expanded {
@@ -431,7 +436,7 @@ fn panel_buttons(ui: &mut Ui, state: ContextUiState, tool: Tool) -> Option<Conte
             ContextEvent::Expand(tool),
         )
     };
-    if kit::compact_icon_button(ui, icon, "□", hint).clicked() {
+    if button(ui, icon, "□", hint).clicked() {
         event = Some(action);
     }
     let pop = if tool == Tool::Ai {
@@ -439,7 +444,7 @@ fn panel_buttons(ui: &mut Ui, state: ContextUiState, tool: Tool) -> Option<Conte
     } else {
         "Pop out Context"
     };
-    if kit::compact_icon_button(ui, "arrow-square-out", "↗", pop).clicked() {
+    if button(ui, "arrow-square-out", "↗", pop).clicked() {
         event = Some(ContextEvent::PopOut(tool));
     }
     event
@@ -973,4 +978,45 @@ pub(in crate::ui) fn agent_buttons(
                 i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
             });
     (reply, activated)
+}
+
+#[test]
+fn title_buttons_work_from_the_keyboard_without_hover() {
+    use egui::{Event, Key};
+    let ctx = egui::Context::default();
+    kit::install_fonts(&ctx);
+    let mut state = ContextUiState::default();
+    state.pop_out(Tool::Ai);
+    let frame = |events| {
+        let mut event = None;
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                event = title_bar(ui, state, Tool::Ai);
+            },
+        )
+        .drop_without_applying_deltas();
+        event
+    };
+    let key = |key| {
+        [true, false]
+            .map(|pressed| Event::Key {
+                key,
+                pressed,
+                physical_key: None,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            })
+            .to_vec()
+    };
+    frame(vec![]);
+    frame(key(Key::Tab));
+    frame(vec![Event::PointerGone]);
+    assert_eq!(
+        frame(key(Key::Enter)),
+        Some(ContextEvent::DockBack(Tool::Ai))
+    );
 }
