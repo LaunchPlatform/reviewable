@@ -1158,7 +1158,7 @@ struct PendingCall {
     event: ContextEvent,
 }
 
-// Leaving expanded Context moves the curve out from under the pointer.
+// Leaving expanded Context moves the call row out from under the pointer.
 // Pin immediately, but let a second press cancel navigation and zoom instead.
 fn defer_map_jump(ui: &egui::Ui, panes: &ContextPanes, events: &mut Vec<ContextEvent>) {
     let key = ui.make_persistent_id("expanded-call-jump");
@@ -1540,7 +1540,7 @@ mod tests {
     }
 
     #[test]
-    fn expanded_map_reveals_the_editor_only_for_a_single_click() {
+    fn expanded_map_stays_open_after_single_and_double_curve_clicks() {
         use super::{ContextEvent, ContextProps, ContextRepo, ContextUiState};
         use egui::{Event, PointerButton};
         let ctx = egui::Context::default();
@@ -1629,8 +1629,8 @@ mod tests {
         frame(0.72, vec![button(pos, false)]);
         let (_, jumps, expanded) = frame(1.2, vec![]);
         assert!(
-            !expanded && jumps == 1,
-            "single click should reveal the editor"
+            expanded && jumps == 0,
+            "a curve click must not queue a jump"
         );
     }
 
@@ -1674,7 +1674,7 @@ mod tests {
                 let egui::Shape::Text(text) = &shape.shape else {
                     return false;
                 };
-                text.galley.text().contains("Click a call")
+                text.galley.text().contains("Click a curve")
                     && text.visual_bounding_rect().center().y < 110.
                     && shape
                         .clip_rect

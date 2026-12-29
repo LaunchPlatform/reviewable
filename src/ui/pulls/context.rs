@@ -694,7 +694,7 @@ pub(super) mod tests {
             }
         };
         if matches!(inspection, Inspection::Paths) {
-            // The curve opens the first call and reveals the route buttons.
+            // Pin the route without consuming its first call site.
             let output = frame(&state, vec![]);
             let at = output
                 .shapes
@@ -712,6 +712,7 @@ pub(super) mod tests {
                 .expect("call line");
             output.drop_without_applying_deltas();
             click(&state, at);
+            assert!(state.take_destination().is_none());
         }
         let row = |state: &State, label: &str| {
             let output = frame(state, vec![]);
@@ -724,21 +725,17 @@ pub(super) mod tests {
             output.drop_without_applying_deltas();
             pos
         };
-        // The map click already requested the first jump. References still need a row click.
-        let first = matches!(inspection, Inspection::References).then_some(usage);
         let mut jumps = vec![
-            (first, "src/main.rs", 2, Some(site)),
-            (Some(definition), "src/helper.rs", 1, None),
+            (usage, "src/main.rs", 2, Some(site)),
+            (definition, "src/helper.rs", 1, None),
         ];
         if matches!(inspection, Inspection::Paths) && state.change_index("src/main.rs").is_some() {
-            // After returning to the definition, the arrow continues the map click’s cycle.
-            jumps.push((Some(usage), "src/main.rs", 3, Some((4, 24))));
+            // After returning to the definition, the arrow opens the second call.
+            jumps.push((usage, "src/main.rs", 3, Some((4, 24))));
         }
         for (label, path, line, span) in jumps {
-            if let Some(label) = label {
-                let pos = row(&state, label).expect("Context link");
-                click(&state, pos);
-            }
+            let pos = row(&state, label).expect("Context link");
+            click(&state, pos);
             let dest = state.take_destination().expect("cross-file Context jump");
             assert_eq!((dest.path.as_str(), dest.line), (path, line));
             state.detach();

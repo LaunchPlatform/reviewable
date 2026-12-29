@@ -288,14 +288,14 @@ impl Routes {
         self.paths.get(choice).map_or(&[], Vec::as_slice)
     }
 
-    pub(super) fn hint(&self, ui: &mut Ui, scene: &Scene) {
+    pub(super) fn hint(&self, ui: &mut Ui, scene: &Scene, call_hint: &str) {
         let path = self.path(0);
         let Some(&first) = path.first() else { return };
         if let Some(slot) = self.through {
             let link = scene.links[slot];
             let count = self.paths.len();
             ui.add(egui::Label::new(egui::RichText::new(format!(
-                "{} → {}  ·  {count}{} route{} through this call  ·  Click to pin and open call site  ·  Double-click to zoom",
+                "{} → {}  ·  {count}{} route{} through this call  ·  {call_hint}  ·  Double-click to zoom",
                 scene.node(link.from).name, scene.node(link.to).name,
                 if self.limited { "+" } else { "" }, if count == 1 && !self.limited { "" } else { "s" }
             )).strong()).truncate());
