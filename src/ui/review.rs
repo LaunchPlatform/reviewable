@@ -1739,6 +1739,9 @@ fn dated_thread_keeps_controls_in_bounds_and_time_below_the_body_on_the_right() 
             .unwrap_or_else(|| panic!("missing {label}"))
     };
     let timestamp = bounds(&format!("{glyph}Jan 2, 2020"));
+    let lines = bounds("Lines 1000–1200");
+    assert!(lines.right() < timestamp.left());
+    assert!(lines.y_range().contains(timestamp.center().y));
     let caret = bounds(&collapse);
     assert!(caret.right() <= 535.);
     assert!(timestamp.top() >= bounds("test").bottom());

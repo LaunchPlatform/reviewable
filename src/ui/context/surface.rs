@@ -809,7 +809,8 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
         widgets::style(ui);
         let mut reply_motion = false;
         let block = AnnotationKind::Ai.show(ui, |ui| {
-            note_header(ui, n, state, &turns, &mut s.jump, &mut s.focus, &mut open);
+            let actions = kit::HoverActions::for_card(ui);
+            note_header(ui, n, actions, &turns, &mut s.focus, &mut open);
 
             thread::Collapsed(n.collapsed).show_body(ui, |ui| {
                 s.dirty |= n.show_annotation(ui);
@@ -830,6 +831,20 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                     }
                     ui.push_id(m.id, |ui| response(ui, None, m, &mut action, None));
                 }
+                thread::footer(ui, actions, None, |ui| {
+                    if let Some(r) = &n.location.lines {
+                        let origin = if r.base {
+                            LineOrigin::Base
+                        } else {
+                            LineOrigin::Review
+                        };
+                        if review::saved::anchor(state, origin, r.end).link(ui, r.start, r.end) {
+                            s.jump = Some(n.location.clone());
+                        }
+                    } else {
+                        ui.strong("Whole file");
+                    }
+                });
                 reply_motion = thread::Collapsed(!n.editing).show_body(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 16.;
                     let focus = n.editing && !n.collapsed && s.focus == Some(key);
@@ -906,13 +921,11 @@ fn restore(ui: &mut Ui, note: &Note, current: Option<&super::Document>) -> bool 
 fn note_header(
     ui: &mut Ui,
     n: &mut Note,
-    state: &review::ReviewUi<'_>,
+    actions: kit::HoverActions,
     turns: &[(usize, &Message)],
-    jump: &mut Option<Location>,
     focus: &mut Option<u64>,
     open: &mut Option<(usize, u64)>,
 ) {
-    let actions = kit::HoverActions::for_card(ui);
     ui.horizontal_wrapped(|ui| {
         ui.set_row_height(24.);
         if n.annotation.is_some() {
@@ -950,20 +963,6 @@ fn note_header(
                     *focus = Some(n.key);
                 }
             }
-            actions.show(ui, |ui| {
-                if let Some(r) = &n.location.lines {
-                    let origin = if r.base {
-                        LineOrigin::Base
-                    } else {
-                        LineOrigin::Review
-                    };
-                    if review::saved::anchor(state, origin, r.end).link(ui, r.start, r.end) {
-                        *jump = Some(n.location.clone());
-                    }
-                } else {
-                    ui.strong("Whole file");
-                }
-            });
         });
     });
 }

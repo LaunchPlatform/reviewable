@@ -217,14 +217,23 @@ pub(in crate::ui) fn header_tools(ui: &mut Ui, tools: impl FnOnce(&mut Ui)) {
     );
 }
 
-pub(in crate::ui) fn timestamp_footer(
+/// Keep the time at the right edge and let the location wrap on narrow cards.
+pub(in crate::ui) fn footer(
     ui: &mut Ui,
     actions: HoverActions,
-    time: &crate::shell::ReviewTime,
+    time: Option<&crate::shell::ReviewTime>,
+    location: impl FnOnce(&mut Ui),
 ) {
-    ui.with_layout(Layout::top_down(Align::Max), |ui| {
-        actions.show(ui, |ui| super::timestamp(ui, time));
-    });
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+        Layout::right_to_left(Align::Center).with_main_wrap(true),
+        |ui| {
+            if let Some(time) = time {
+                actions.show(ui, |ui| super::timestamp(ui, time));
+            }
+            actions.show(ui, location);
+        },
+    );
 }
 
 impl Controls {

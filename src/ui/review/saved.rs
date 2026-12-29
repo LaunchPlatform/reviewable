@@ -100,27 +100,18 @@ pub(super) fn sending(ui: &mut Ui, draft: &ReviewDraft, state: &ReviewUi<'_>) {
         );
         ui.add(egui::Spinner::new().size(14.).color(accent(ui)))
             .on_hover_text("Sending to GitHub…");
-        if draft.reply_to.is_none() {
-            thread::header_tools(ui, |ui| {
-                actions.show(ui, |ui| {
-                    let range = anchor(state, draft.lines, draft.end_line);
-                    ui.label(range.label(ui, draft.start_line, draft.end_line).0);
-                });
-            });
-        }
     });
     ui.label(&draft.body);
+    if draft.reply_to.is_none() {
+        thread::footer(ui, actions, None, |ui| {
+            let range = anchor(state, draft.lines, draft.end_line);
+            ui.label(range.label(ui, draft.start_line, draft.end_line).0);
+        });
+    }
 }
 
-fn root_tools(
-    ui: &mut Ui,
-    actions: HoverActions,
-    index: usize,
-    c: &ReviewComment,
-    state: &mut ReviewUi<'_>,
-) {
-    comment_tools(ui, actions, index, c, state);
-    actions.show(ui, |ui| match c.subject {
+fn location(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>) {
+    match c.subject {
         ReviewSubject::File => {
             ui.weak("File");
         }
@@ -133,7 +124,7 @@ fn root_tools(
                 state.threads.jump = Some(index);
             }
         }
-    });
+    }
 }
 
 fn body(
@@ -163,13 +154,19 @@ fn body(
             }
             None => {}
         }
-    } else if let Some(markdown) = &comment.markdown {
+        return;
+    }
+    if let Some(markdown) = &comment.markdown {
         markdown.show_body(ui);
     } else {
         ui.label(&comment.body);
     }
-    if let Some(time) = &comment.time {
-        thread::timestamp_footer(ui, actions, time);
+    if comment.reply_to.is_none() || comment.time.is_some() {
+        thread::footer(ui, actions, comment.time.as_ref(), |ui| {
+            if comment.reply_to.is_none() {
+                location(ui, index, comment, state);
+            }
+        });
     }
 }
 
@@ -305,7 +302,7 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) -> Reply
             thread::provider(ui, AnnotationKind::Review, "GitHub", "Review by");
             byline(ui, c, state);
         }
-        thread::Part::Details(actions) => root_tools(ui, actions, index, c, state),
+        thread::Part::Details(actions) => comment_tools(ui, actions, index, c, state),
         thread::Part::Reply(actions) => {
             if show_reply_controls(index, c, state) {
                 toggle_reply = reply_button(ui, actions, state, index, button);

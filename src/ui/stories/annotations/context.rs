@@ -485,14 +485,10 @@ impl Preview {
         let turns = self.inline.turns.len();
         AnnotationKind::Ai.show(ui, |ui| {
             let mut open_chat = false;
-            self.inline.header(ui, &mut self.view, REVIEW, 43, |ui| {
-                open_chat = ui
-                    .link(RichText::new(EXPLANATION_MODEL).underline())
-                    .clicked();
+            let actions = super::HoverActions::for_card(ui);
+            self.inline.header(ui, actions, |ui| {
+                open_chat = ui.link(RichText::new(EXPLANATION_MODEL).underline()).clicked();
             });
-            if self.view.reveal.take().is_some() {
-                self.reveal_code = true;
-            }
             if open_chat {
                 self.sessions.select(Tab::Chat(0));
                 self.layout.expanded = false;
@@ -507,8 +503,13 @@ impl Preview {
                 });
                 ui.spacing_mut().item_spacing.y = 18.;
                 ui.add_space(9.);
-                self.inline.show(ui, REVIEW, prev);
+                self.inline.show_turns(ui);
+                super::thread::footer(ui, actions, None, |ui| self.view.line_label(ui, REVIEW, 43));
+                self.inline.show_editor(ui, REVIEW, prev);
             });
+            if self.view.reveal.take().is_some() {
+                self.reveal_code = true;
+            }
         });
         if let Some(turn) = self.inline.turns.get(turns) {
             self.sessions.submit(Message {

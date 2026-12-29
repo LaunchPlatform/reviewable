@@ -738,7 +738,8 @@ impl Example {
         let previous = conversation.mode;
         let mut reply = None;
         let block = AnnotationKind::Ai.show(ui, |ui| {
-            reply = conversation.header(ui, &mut self.view, target, start, |ui| {
+            let actions = HoverActions::for_card(ui);
+            reply = conversation.header(ui, actions, |ui| {
                 ui.label(EXPLANATION_MODEL).on_hover_text("Explanation model");
             });
             Collapsed(conversation.collapsed).show_body(ui, |ui| {
@@ -748,7 +749,9 @@ impl Example {
                     }
                     Side::Added => explanation(ui, &self.format, &mut self.diagrams),
                 }
-                conversation.show(ui, target, previous);
+                conversation.show_turns(ui);
+                thread::footer(ui, actions, None, |ui| self.view.line_label(ui, target, start));
+                conversation.show_editor(ui, target, previous);
             });
         });
         if let Some(button) = reply
@@ -783,12 +786,9 @@ impl Conversation {
     fn header(
         &mut self,
         ui: &mut Ui,
-        view: &mut View,
-        target: Target,
-        start: u8,
+        actions: HoverActions,
         model: impl FnOnce(&mut Ui),
     ) -> Option<egui::Response> {
-        let actions = HoverActions::for_card(ui);
         let mut reply = None;
 
         ui.horizontal_wrapped(|ui| {
@@ -822,7 +822,6 @@ impl Conversation {
                 } else if self.mode != Mode::Editing && !self.collapsed {
                     reply = Some(button);
                 }
-                actions.show(ui, |ui| view.line_label(ui, target, start));
             });
         });
         reply
@@ -845,7 +844,7 @@ impl Conversation {
         })
     }
 
-    fn show(&mut self, ui: &mut Ui, target: Target, previous: Mode) {
+    fn show_turns(&self, ui: &mut Ui) {
         let mut prior_model = EXPLANATION_MODEL;
         for turn in &self.turns {
             ui.separator();
@@ -856,6 +855,9 @@ impl Conversation {
             prior_model = turn.model;
             ui.label(turn.answer);
         }
+    }
+
+    fn show_editor(&mut self, ui: &mut Ui, target: Target, previous: Mode) {
         Collapsed(self.mode != Mode::Editing).show_body(ui, |ui| {
             let (edit, send) = self.agent_input(ui, "Ask a follow-up about this code…");
             if previous != Mode::Editing && self.mode == Mode::Editing {

@@ -56,17 +56,11 @@ impl Author {
         thread::author(ui, self.handle, self.profile, Some(texture.id()));
     }
 
-    fn timestamp(self, ui: &mut Ui, actions: kit::HoverActions) {
-        if self.profile.is_some() {
-            thread::timestamp_footer(
-                ui,
-                actions,
-                &crate::shell::ReviewTime {
-                    created: jiff::Timestamp::now() - std::time::Duration::from_secs(7200),
-                    url: "https://github.com/acme/reviewable/pull/248#discussion_r1".into(),
-                },
-            );
-        }
+    fn timestamp(self) -> Option<crate::shell::ReviewTime> {
+        self.profile.map(|_| crate::shell::ReviewTime {
+            created: jiff::Timestamp::now() - std::time::Duration::from_secs(7200),
+            url: "https://github.com/acme/reviewable/pull/248#discussion_r1".into(),
+        })
     }
 }
 
@@ -128,14 +122,12 @@ impl Thread {
                     }
                 }
             }
-            Part::Details(actions) => {
-                actions.show(ui, |ui| {
-                    view.line_label(ui, self.target, self.target.line);
-                });
-            }
+            Part::Details(_) => {}
             Part::Body(actions) => {
                 ui.label(self.body);
-                self.author.timestamp(ui, actions);
+                thread::footer(ui, actions, self.author.timestamp().as_ref(), |ui| {
+                    view.line_label(ui, self.target, self.target.line);
+                });
             }
             Part::Replies => {
                 for (author, body) in self.replies {
@@ -143,7 +135,9 @@ impl Thread {
                         let actions = kit::HoverActions::for_card(ui);
                         ui.horizontal(|ui| author.identity(ui));
                         ui.label(*body);
-                        author.timestamp(ui, actions);
+                        if let Some(time) = author.timestamp() {
+                            thread::footer(ui, actions, Some(&time), |_| {});
+                        }
                     });
                 }
                 for post in posts
@@ -219,13 +213,13 @@ impl Post {
                 Status::Pending => ui.colored_label(accent(ui), "Pending"),
                 Status::Submitted => ui.colored_label(green(ui), "Submitted locally"),
             };
-            if self.kind == Kind::Comment {
-                thread::header_tools(ui, |ui| {
-                    actions.show(ui, |ui| view.line_label(ui, self.target, self.target.line));
-                });
-            }
         });
         ui.label(&self.body);
+        if self.kind == Kind::Comment {
+            thread::footer(ui, actions, None, |ui| {
+                view.line_label(ui, self.target, self.target.line);
+            });
+        }
     }
 }
 
