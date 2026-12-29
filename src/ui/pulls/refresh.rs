@@ -7,7 +7,7 @@ pub(super) struct ListRefresh {
     generation: u64,
     worker: Option<Worker<Result<Response, Failure>>>,
     started: Option<std::time::Instant>,
-    pub(super) error: Option<String>,
+    pub(super) error: Option<Failure>,
 }
 
 impl ListRefresh {
@@ -40,7 +40,7 @@ impl State {
                 self.refresh.started = Some(std::time::Instant::now());
                 ctx.request_repaint_after(crate::ui::app::PROGRESS_SHOW_DELAY);
             }
-            Err(error) => self.refresh.error = Some(error.to_string()),
+            Err(error) => self.refresh.error = Some(Failure::Message(error.to_string())),
         }
     }
 
@@ -59,8 +59,10 @@ impl State {
             return;
         };
         match reply {
-            Err(_) => self.refresh.error = Some("GitHub worker stopped.".into()),
-            Ok(Err(Failure::Message(message))) => self.refresh.error = Some(message),
+            Err(_) => self.refresh.error = Some(Failure::Message("GitHub worker stopped.".into())),
+            Ok(Err(error @ (Failure::Network | Failure::Message(_)))) => {
+                self.refresh.error = Some(error)
+            }
             Ok(Err(error)) => {
                 // Access or repository changes invalidate the entire snapshot.
                 *self = Self {
@@ -414,7 +416,9 @@ mod tests {
             tx.send(result).ok().unwrap();
             state.poll_refresh(&ctx, &[]);
             if failed {
-                assert_eq!(state.refresh.error.as_deref(), Some("Offline"));
+                assert!(
+                    matches!(&state.refresh.error, Some(Failure::Message(msg)) if msg == "Offline")
+                );
                 assert_eq!(state.number(), Some(248));
                 assert!(state.details.is_some() && state.has_pulls());
             }

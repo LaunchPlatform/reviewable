@@ -275,6 +275,19 @@ impl crate::ui::ReviewApp {
             }
             return;
         }
+        if event == Event::Refresh
+            && self.github.repositories.is_none()
+            && let Some(retry) = self.github.view.network_retry()
+        {
+            if matches!(retry, crate::ui::github::Event::SignIn) {
+                self.navigate(
+                    &crate::shell::InternalPage::GitHub.snapshot(),
+                    TabTarget::Current,
+                );
+            }
+            self.apply(Cmd::Github(retry));
+            return;
+        }
         if matches!(event, Event::Connect) {
             self.navigate(
                 &crate::shell::InternalPage::GitHub.snapshot(),

@@ -786,7 +786,19 @@ impl State {
             repositories: api.cloned(),
             ..Self::default()
         };
-        self.start(ctx, Request::List(root.to_owned()));
+        if api.is_some() {
+            self.start(ctx, Request::List(root.to_owned()));
+        }
+    }
+
+    pub(super) fn show_access_status(&mut self, view: &super::github::View, checking: bool) {
+        self.error = if checking {
+            None
+        } else if view.network_retry().is_some() {
+            Some(Failure::Network)
+        } else {
+            Some(Failure::SignIn)
+        };
     }
 
     pub(super) fn poll_viewer(&mut self, ctx: &egui::Context) {
@@ -2321,6 +2333,21 @@ impl State {
         s.details = None;
         s.handle(Event::Open(0), &egui::Context::default(), Path::new("."));
         s
+    }
+
+    #[cfg(feature = "storybook")]
+    pub(super) fn offline_sample() -> Self {
+        Self {
+            error: Some(Failure::Network),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(feature = "storybook")]
+    pub(super) fn offline_refresh_sample() -> Self {
+        let mut state = Self::stacked_list_sample();
+        state.refresh.error = Some(Failure::Network);
+        state
     }
 
     pub(super) fn signed_out() -> Self {

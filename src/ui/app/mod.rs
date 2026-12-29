@@ -1736,9 +1736,9 @@ impl super::ReviewApp {
             if active || self.pulls.started() {
                 self.pulls
                     .sync_access(self.github.repositories.as_ref(), ctx, &session.root);
-                if !self.pulls.started() && !self.github.checking_access() {
+                if self.github.repositories.is_none() {
                     self.pulls
-                        .handle(super::pulls::Event::Refresh, ctx, &session.root);
+                        .show_access_status(&self.github.view, self.github.checking_access());
                 }
                 self.pulls
                     .poll(ctx, &self.preferences.settings().trusted_pr_authors);

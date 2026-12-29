@@ -53,6 +53,7 @@ impl Connection {
         self.cancel.store(true, Ordering::Relaxed);
         self.generation += 1;
         self.view.error = None;
+        self.view.retry_sign_in = false;
         self.view.code = None;
         self.view.busy = Some(Instant::now());
         self.view.signing_in = matches!(job, Job::SignIn);
@@ -234,6 +235,7 @@ impl Connection {
             }
             Message::Finished(result) => {
                 self.view.busy = None;
+                self.view.retry_sign_in = self.view.signing_in && result == Err(Error::Network);
                 self.view.signing_in = false;
                 self.view.code = None;
                 if result.is_ok() && self.view.login.is_some() {
@@ -241,8 +243,11 @@ impl Connection {
                 }
                 if let Err(error) = result {
                     self.view.error = Some(error.clone());
-                    self.view.access = None;
-                    self.repositories = None;
+                    // A transport failure says nothing about the last verified installation.
+                    if error != Error::Network {
+                        self.view.access = None;
+                        self.repositories = None;
+                    }
                     if error == Error::Storage && self.view.login.is_none() {
                         self.view.persistence = Persistence::Unavailable;
                     }
@@ -265,6 +270,79 @@ impl Connection {
 mod tests {
     use super::{Connection, Event, Message, Update};
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn offline_restore_offers_retry_in_the_pr_sidebar() {
+        use crate::ui::{Cmd, ReviewApp, pulls};
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut app = ReviewApp::new(None);
+        app.session = Some(crate::ui::fixtures::file_session(
+            ".".into(),
+            Default::default(),
+            "lib.rs",
+            "",
+        ));
+        app.github.sender(&ctx)(Message::Finished(Err(super::Error::Network)));
+        app.github.poll(&ctx);
+        app.poll_background(&ctx);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.pulls.loading_list() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+            app.poll_background(&ctx);
+        }
+
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            pulls::column(ui, &app.pulls, 0.5);
+        });
+        output.textures_delta.clear();
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| {
+                if let egui::Shape::Text(t) = &shape.shape {
+                    Some(t.galley.text())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(labels.contains(&"Network error"), "{labels:?}");
+        assert!(labels.iter().any(|s| s.ends_with("Retry")));
+        assert!(!labels.iter().any(|s| s.contains("Connect GitHub")));
+        output.drop_without_applying_deltas();
+
+        app.apply(Cmd::PullRequest(pulls::Event::Refresh));
+        assert!(app.github.view.busy.is_some());
+        assert!(!app.github.view.signing_in);
+        assert!(!app.pulls.loading_list());
+    }
+
+    #[test]
+    fn offline_refresh_preserves_access_until_authorization_is_rejected() {
+        let ctx = egui::Context::default();
+        let mut connection = Connection::default();
+        let api = std::sync::Arc::new(crate::github::Repositories::fixture(
+            |_: ureq::http::Request<ureq::SendBody<'_>>,
+             _: ureq::middleware::MiddlewareNext<'_>| Err(ureq::Error::HostNotFound),
+        ));
+        connection.receive(
+            Message::Update(Update::Access(vec![], std::sync::Arc::clone(&api))),
+            &ctx,
+        );
+        connection.receive(Message::Finished(Err(super::Error::Network)), &ctx);
+        assert!(
+            connection
+                .repositories
+                .as_ref()
+                .is_some_and(|r| std::sync::Arc::ptr_eq(r, &api))
+        );
+        assert!(connection.view.access.is_some());
+        connection.receive(Message::Finished(Err(super::Error::Expired)), &ctx);
+        assert!(connection.repositories.is_none());
+        assert!(connection.view.access.is_none());
+    }
 
     #[test]
     fn cancelling_rejects_late_device_codes() {
