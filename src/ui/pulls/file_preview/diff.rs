@@ -224,7 +224,7 @@ impl Preview {
             if mode == crate::ui::DiffMode::Split {
                 ui.columns(2, |cols| {
                     cols[0].monospace(&before.source);
-                    cols[1].monospace(super::Preview::SAMPLE_AFTER);
+                    cols[1].monospace(Self::SAMPLE_AFTER);
                 });
             } else {
                 for row in rows {
@@ -286,9 +286,9 @@ impl View<'_> {
         let fixed = self.before.sources.is_empty() && self.after.sources.is_empty();
         let slot = usize::from(paired);
         if fixed {
-            if !paired && self.measurements.gutter != self.gutter {
+            if !paired && self.measurements.gutter.to_bits() != self.gutter.to_bits() {
                 self.measurements.gutter = self.gutter;
-                self.measurements.rows[slot] = Default::default();
+                self.measurements.rows[slot] = super::super::markdown::Layout::default();
             }
             self.measurements.rows[slot].prepare(ui, rows.len());
         }
@@ -674,7 +674,10 @@ impl Row {
                     let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
                     ui.horizontal_top(|ui| {
                         ui.add_space(gutter);
-                        let origin = ui.add(egui::Label::new(galley.clone())).rect.min;
+                        let origin = ui
+                            .add(egui::Label::new(std::sync::Arc::clone(&galley)))
+                            .rect
+                            .min;
                         // Only physical lines advance the gutter, never soft wraps.
                         if let Some(mut number) = *first {
                             let mut start = true;

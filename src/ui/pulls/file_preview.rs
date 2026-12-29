@@ -201,6 +201,12 @@ pub(in crate::ui) enum Action {
     Settings,
 }
 
+#[derive(Clone, Copy)]
+enum DocumentKind {
+    File,
+    Diff,
+}
+
 #[derive(Default)]
 pub(in crate::ui) struct Preview {
     pub(in crate::ui) restore_y: Option<f32>,
@@ -278,7 +284,7 @@ impl Preview {
         &mut self,
         center: &Center,
         views: crate::settings::MarkdownViews,
-        file: bool,
+        kind: DocumentKind,
     ) -> Option<crate::ui::DiffMode> {
         use crate::{settings::MarkdownMode, ui::DiffMode};
         if self.id == Some(center.id()) {
@@ -289,7 +295,7 @@ impl Preview {
             self.source = true;
             return None;
         }
-        if file {
+        if matches!(kind, DocumentKind::File) {
             self.source = !views.preview_files;
             self.automatic = views.preview_files;
             return None;
@@ -334,7 +340,11 @@ impl Preview {
         if let Some(initial) = self.open(
             &s.center,
             settings.markdown_views,
-            matches!(s.center, Center::File { .. }),
+            if matches!(s.center, Center::File { .. }) {
+                DocumentKind::File
+            } else {
+                DocumentKind::Diff
+            },
         ) {
             *mode = initial;
         }
@@ -414,7 +424,11 @@ impl State {
         if let Some(initial) = viewer.preview().open(
             center,
             settings.markdown_views,
-            self.browser.target.is_some(),
+            if self.browser.target.is_some() {
+                DocumentKind::File
+            } else {
+                DocumentKind::Diff
+            },
         ) {
             viewer.split = initial == crate::ui::DiffMode::Split;
         }
@@ -690,10 +704,10 @@ mod tests {
             crate::ui::FileExtent::Full,
         );
         views.preview_files = false;
-        preview.open(&file, views, true);
+        preview.open(&file, views, DocumentKind::File);
         assert!(!preview.active(&file));
         preview.toggle(&file);
-        preview.open(&file, views, true);
+        preview.open(&file, views, DocumentKind::File);
         assert!(preview.active(&file));
         let mut parsed = crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new\n");
         parsed.sources = Some(crate::diff::RevisionText {
@@ -703,12 +717,12 @@ mod tests {
         let diff = Center::diff("change.md".into(), parsed, super::super::DiffOrigin::GitHub);
         views.order.rotate_left(2);
         assert_eq!(
-            preview.open(&diff, views, false),
+            preview.open(&diff, views, DocumentKind::Diff),
             Some(crate::ui::DiffMode::Split)
         );
         assert!(!preview.active(&diff));
         preview.link(&diff);
-        assert_eq!(preview.open(&diff, views, false), None);
+        assert_eq!(preview.open(&diff, views, DocumentKind::Diff), None);
         assert!(preview.linked && preview.active(&diff));
     }
 
