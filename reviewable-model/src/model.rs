@@ -86,6 +86,10 @@ pub const REF_IMPORT: u8 = 5;
 /// from [`REF_CALL`].
 pub const REF_VALUE: u8 = 6;
 
+/// Temporary during extraction. The language refines it to a call or read
+/// once all local declarations are known.
+pub(crate) const REF_IMPLICIT_CALL: u8 = 8;
+
 /// A call whose callee is a bare name (`show()`).
 pub const CALL_BARE: u8 = 0;
 /// A call whose callee is a field or selector (`obj.show()`).
@@ -183,7 +187,7 @@ pub struct PackedSym {
 }
 
 impl PackedSym {
-    fn visible_at(&self, file: &PackedFile, byte: u32) -> bool {
+    pub(crate) fn visible_at(&self, file: &PackedFile, byte: u32) -> bool {
         self.in_scope(byte)
             && (self.exclusion == 0
                 || file

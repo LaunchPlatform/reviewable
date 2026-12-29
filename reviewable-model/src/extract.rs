@@ -796,7 +796,11 @@ fn maybe_ref(node: Node<'_>, ctx: &mut Ctx<'_>) {
         return;
     }
     let (ref_kind, form, qualifier) = if ctx.lang.is_implicit_call(node, text) {
-        (REF_CALL, crate::model::CALL_BARE, None)
+        (
+            crate::model::REF_IMPLICIT_CALL,
+            crate::model::CALL_BARE,
+            None,
+        )
     } else {
         classify_ref(ctx.lang, node, ctx.src)
     };
@@ -2359,6 +2363,23 @@ def load(resource):
                 .map(|site| &src[idx(site.start)..idx(site.end)])
                 .collect();
             assert_eq!(calls, ["Input", "Label"], "{grammar}");
+        }
+    }
+
+    #[test]
+    fn jsx_component_local_values_stay_references() {
+        for decl in [
+            "const Card = memo(Other);",
+            "class Card extends React.Component {}",
+        ] {
+            let src = format!("{decl} function Page() {{ return <Card />; }}");
+            let file = crate::model::publish(parse("tsx", &src));
+            let site = site_named(&file, &src, "<Card", "Card");
+            assert_eq!(site.ref_kind, REF_READ, "{decl}");
+            assert_eq!(
+                file.symbols[idx(site.target)].name_byte,
+                u32::try_from(decl.find("Card").unwrap()).unwrap()
+            );
         }
     }
 

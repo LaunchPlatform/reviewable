@@ -201,16 +201,27 @@ impl Language for Script {
 
     fn refine_sites(&self, file: &mut crate::model::PackedFile, _: Node<'_>, _: &str) {
         use crate::model::{
-            CALL_BARE, NONE, REF_CALL, REF_VALUE, idx, name_hits, resolve_kept, value_hides,
+            NONE, REF_CALL, REF_IMPLICIT_CALL, REF_READ, REF_VALUE, idx, name_hits, resolve_kept,
         };
         for i in 0..file.sites.len() {
             let site = file.sites[i];
-            // A parameter or local must also block cross-file name fallback.
-            if site.ref_kind == REF_CALL
-                && site.form == CALL_BARE
-                && value_hides(file, site.name, site.start)
-            {
-                file.sites[i].constrain(NONE);
+            // A local value still supports navigation, but must not acquire a
+            // same-named function from another file. Ignore type-only names.
+            if site.ref_kind == REF_IMPLICIT_CALL {
+                let binding = resolve_kept(file, site.name, site.start, |s| {
+                    matches!(s.kind, KIND_VAR | KIND_CONST | KIND_CLASS | KIND_FN)
+                        && !matches!(s.role, ROLE_METHOD | ROLE_TYPE_PARAM)
+                        && (s.visible_at(file, site.start)
+                            || (s.kind == KIND_CLASS && s.parent == NONE))
+                });
+                if let Some(id) = binding.unique()
+                    && file.symbols[idx(id)].kind != KIND_FN
+                {
+                    file.sites[i].ref_kind = REF_READ;
+                    file.sites[i].constrain(id);
+                } else {
+                    file.sites[i].ref_kind = REF_CALL;
+                }
                 continue;
             }
             if site.ref_kind != REF_VALUE

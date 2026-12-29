@@ -791,7 +791,9 @@ const Settings: React.FC = () => items.map(item => (
     <MenuItemTextInput>Text</MenuItemTextInput>
   </>
 ));
-function Preview(MenuItemTextInput: React.FC) { return <MenuItemTextInput />; }"#,
+function Preview(MenuItemTextInput: React.FC) {
+  return <MenuItemTextInput />;
+}"#,
             ),
         ],
     );
@@ -810,6 +812,12 @@ function Preview(MenuItemTextInput: React.FC) { return <MenuItemTextInput />; }"
         1,
         "a parameter shadows the import: {path:?}"
     );
+    let local = index
+        .resolve_at_byte("MenuItemTextInput", "Settings.tsx", 9, 10)
+        .expect("the tag still refers to the parameter");
+    assert!(local.unique);
+    assert_eq!(local.best.path, "Settings.tsx");
+    assert_eq!(local.best.start_line, 8);
     let sites = super::sites_for_edge(&index, &caller.address, &target.address);
     assert_eq!(
         sites
