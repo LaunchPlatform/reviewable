@@ -453,7 +453,7 @@ mod tests {
                 .1;
             let pos = frame(vec![Event::PointerMoved(title)])
                 .into_iter()
-                .find(|(s, _)| s.contains(glyph))
+                .find(|(s, pos)| s.contains(glyph) && (pos.y - title.y).abs() < 5.)
                 .expect("panel control")
                 .1;
             frame(vec![Event::PointerMoved(pos)]);

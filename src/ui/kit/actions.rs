@@ -49,6 +49,18 @@ pub(in crate::ui) fn primary(ui: &mut Ui, icon: &str, label: &str, ready: Readin
 pub(in crate::ui) struct HoverActions(f32);
 
 impl HoverActions {
+    /// Title bars can live in different native windows. Keep their fades
+    /// across intervening viewport passes, which evict the per-frame row cache.
+    pub(in crate::ui) fn for_title_bar(ui: &Ui) -> Self {
+        let id = ui.auto_id_with(("title-actions", ui.ctx().viewport_id()));
+        Self(ui.ctx().animate_bool_with_time_and_easing(
+            id,
+            ui.rect_contains_pointer(ui.max_rect()),
+            ui.style().animation_time.min(0.14),
+            egui::emath::easing::quadratic_in_out,
+        ))
+    }
+
     pub(in crate::ui) fn for_rect(ui: &Ui, rect: egui::Rect) -> Self {
         Self::reveal(ui, ui.auto_id_with("rect-actions"), rect)
     }

@@ -351,7 +351,7 @@ pub(in crate::ui) fn title_bar(
     ui.horizontal(|ui| {
         ui.set_height(31.);
         ui.spacing_mut().item_spacing.x = 4.;
-        let actions = HoverActions::for_rect(ui, ui.max_rect());
+        let actions = HoverActions::for_title_bar(ui);
         let draggable = !state.expanded && state.windows == Windows::None;
         let start = ui.cursor().left();
         if draggable {
@@ -1019,4 +1019,58 @@ fn title_buttons_work_from_the_keyboard_without_hover() {
         frame(key(Key::Enter)),
         Some(ContextEvent::DockBack(Tool::Ai))
     );
+}
+
+#[test]
+fn dock_icon_finishes_fading_between_window_repaints() {
+    let ctx = egui::Context::default();
+    kit::install_fonts(&ctx);
+    let mut state = ContextUiState::default();
+    state.pop_out(Tool::Ai);
+    let glyph = kit::phosphor_icon("arrow-square-in").unwrap().0;
+    let mut time = 0.;
+    let mut frame = |pos| {
+        time += 1. / 60.;
+        let mut input = egui::RawInput {
+            time: Some(time),
+            viewport_id: Tool::Ai.viewport(),
+            events: vec![egui::Event::PointerMoved(pos)],
+            ..Default::default()
+        };
+        input
+            .viewports
+            .insert(input.viewport_id, egui::ViewportInfo::default());
+        let output = ctx.run_ui(input, |ui| {
+            title_bar(ui, state, Tool::Ai);
+        });
+        let opacity = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains(glyph) => {
+                    Some(t.fallback_color.a())
+                }
+                _ => None,
+            })
+            .unwrap_or_default();
+        output.drop_without_applying_deltas();
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .drop_without_applying_deltas();
+        opacity
+    };
+    let outside = egui::pos2(100., 100.);
+    let inside = egui::pos2(100., 15.);
+    assert_eq!(frame(outside), 0);
+    let first = frame(inside);
+    assert!(first > 0 && first < 255);
+    for _ in 0..12 {
+        frame(inside);
+    }
+    assert_eq!(frame(inside), 255, "adjacent window reset the fade");
+    let leaving = frame(outside);
+    assert!(leaving > 0 && leaving < 255);
+    for _ in 0..12 {
+        frame(outside);
+    }
+    assert_eq!(frame(outside), 0);
 }
