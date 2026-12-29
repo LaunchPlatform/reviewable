@@ -1073,12 +1073,12 @@ fn query_definitions(
         let Some((slot, sent)) = pending.remove(&id) else {
             continue;
         };
-        if let Some(stats) = &mut stats {
-            stats.reply(sent, &message);
-        }
         let query = &queries[slot];
-        if let Some((target_file, target_line)) = query_location(query, message.get("result"), root)
-        {
+        let location = query_location(query, message.get("result"), root);
+        if let Some(stats) = &mut stats {
+            stats.reply(sent, &message, location.as_ref());
+        }
+        if let Some((target_file, target_line)) = location {
             links.push((
                 slot,
                 SemanticLink {

@@ -245,3 +245,156 @@ fn audit_hover_queue_reports_busy_and_disconnected_distinctly() {
     let disconnected = probe.hover(&index, &client);
     assert_eq!((busy, disconnected), ("busy", "disconnected"));
 }
+
+#[derive(serde::Deserialize)]
+struct Expected {
+    #[serde(flatten)]
+    probe: Probe,
+    byte: u32,
+    target: (String, u32),
+    caller: Option<u32>,
+    kind: String,
+}
+
+#[test]
+#[ignore = "requires an independent reference inventory and frozen source archive"]
+fn rust_coverage() {
+    use std::collections::{BTreeMap, HashSet};
+    let root = std::path::PathBuf::from(std::env::var_os("REVIEWABLE_AUDIT_ROOT").unwrap());
+    let oracle = std::env::var_os("REVIEWABLE_ORACLE").unwrap();
+    let start = std::time::Instant::now();
+    let mut index = index_repo_cached(&root, None);
+    assert!(!index.truncated);
+    let mut local = HashSet::new();
+    let trusted = std::env::var_os("REVIEWABLE_AUDIT_TRUSTED_ROOT");
+    let attempted = trusted.is_some();
+    if let Some(path) = trusted {
+        assert_eq!(
+            root.canonicalize().unwrap(),
+            Path::new(&path).canonicalize().unwrap()
+        );
+        let provider = Provider::available(&index, SwiftBuildDescription::Absent)
+            .into_iter()
+            .find(|p| p.kind == AnalyzerKind::Rust)
+            .unwrap();
+        let cancel = AtomicBool::default();
+        let (result, client) = provider.run(Workspace::Checkout(&root, None), &cancel, |_| {});
+        let AnalysisOutcome::Ready(links) = result else {
+            panic!("analysis failed")
+        };
+        local.extend(links.iter().map(|l| (l.file.clone(), l.start)));
+        index.replace_semantic(AnalyzerKind::Rust, links);
+        println!("published {:?}", start.elapsed());
+        if let Some(client) = client {
+            Arc::try_unwrap(client).unwrap().finish_benchmark();
+        }
+    }
+    let queries: HashSet<_> = index
+        .semantic_queries()
+        .iter()
+        .map(|q| (q.file.clone(), q.start))
+        .collect();
+    println!(
+        "files={} skipped={} selected={} local={} applied={} elapsed={:?}",
+        index.files_indexed,
+        index.files_skipped,
+        queries.len(),
+        local.len(),
+        index.semantic_target_count(),
+        start.elapsed()
+    );
+    let mut edges = BTreeMap::<_, Vec<_>>::new();
+    for (&(from, to), spans) in &index.call_graph.edge_spans {
+        for &(a, b) in spans {
+            edges
+                .entry((index.symbols[from].path.as_str(), index.name_byte(from)))
+                .or_default()
+                .push((a, b, to));
+        }
+    }
+    let functions: BTreeMap<_, _> = index
+        .symbols
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.is_function())
+        .map(|(i, s)| ((s.path.as_str(), index.name_byte(i)), i))
+        .collect();
+    let mut counts = BTreeMap::new();
+    let mut references = BTreeMap::new();
+    for line in std::fs::read_to_string(oracle).unwrap().lines() {
+        let e: Expected = serde_json::from_str(line).unwrap();
+        let p = e.probe;
+        assert_ne!(e.caller, Some(e.byte), "declaration in inventory");
+        let file = &index.files[index.file_at[&p.path]];
+        assert_eq!(packed::line_start(&file.model, p.line) + p.column, e.byte);
+        assert!(
+            index.files[index.file_at[&e.target.0]].source[crate::idx(e.target.1)..]
+                .starts_with(&p.name)
+        );
+        let Some(&target) = functions.get(&(e.target.0.as_str(), e.target.1)) else {
+            *counts
+                .entry("excluded unindexed".to_owned())
+                .or_insert(0usize) += 1;
+            continue;
+        };
+        let text = index.line_text(&p.path, p.line).unwrap();
+        let (prefix, rest) = text.split_at(crate::idx(p.column));
+        assert!(rest.starts_with(&p.name));
+        let expected = &index.symbols[target].address;
+        let hit = index.resolve_at_byte(&p.name, &p.path, p.line, p.column);
+        let status = match hit {
+            Some(h) if !h.unique => "ambiguous",
+            Some(h) if &h.best.address == expected => "correct",
+            Some(_) => "different",
+            None => "missing",
+        };
+        *counts
+            .entry(format!("definition {status}"))
+            .or_insert(0usize) += 1;
+        let refs = references
+            .entry(target)
+            .or_insert_with(|| index.references_for_address(expected).unwrap());
+        let col = prefix.chars().count();
+        let member = refs.sites.iter().any(|s| {
+            s.path == p.path
+                && s.line == p.line
+                && s.start == col
+                && s.end == col + p.name.chars().count()
+        });
+        *counts.entry(format!("reference {member}")).or_default() += 1;
+        let Some(caller) = e.caller else { continue };
+        let key = (p.path.as_str(), caller);
+        if e.kind == "other" || !functions.contains_key(&key) {
+            continue;
+        }
+        let targets: Vec<_> = edges
+            .get(&key)
+            .into_iter()
+            .flatten()
+            .filter(|&&(a, b, _)| a <= e.byte && e.byte < b)
+            .map(|t| t.2)
+            .collect();
+        let edge = if targets.iter().any(|&t| t != target) {
+            "different"
+        } else if targets.is_empty() {
+            "missing"
+        } else {
+            "correct"
+        };
+        let pos = (p.path, e.byte);
+        let reason = if !attempted {
+            "not_attempted"
+        } else if !queries.contains(&pos) {
+            "not_selected"
+        } else if local.contains(&pos) {
+            "local"
+        } else {
+            "no_link"
+        };
+        *counts
+            .entry(format!("edge {edge} {} {reason}", e.kind))
+            .or_default() += 1;
+    }
+    assert!(!references.is_empty(), "no comparable function uses");
+    println!("COVERAGE {}", json!(counts));
+}

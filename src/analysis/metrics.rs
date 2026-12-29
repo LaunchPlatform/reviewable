@@ -13,6 +13,9 @@ pub(super) struct Stats<'a> {
     timeout: usize,
     cancelled: usize,
     samples: Vec<u128>,
+    empty: usize,
+    multiple: usize,
+    rejected: usize,
 }
 
 impl<'a> Stats<'a> {
@@ -28,6 +31,9 @@ impl<'a> Stats<'a> {
             timeout: 0,
             cancelled: 0,
             samples: Vec::new(),
+            empty: 0,
+            multiple: 0,
+            rejected: 0,
         }
     }
     pub(super) fn sent(&mut self, pending: usize) {
@@ -37,13 +43,25 @@ impl<'a> Stats<'a> {
     pub(super) fn timeout(&mut self) {
         self.timeout += 1;
     }
-    pub(super) fn reply(&mut self, sent: Instant, message: &serde_json::Value) {
+    pub(super) fn reply(
+        &mut self,
+        sent: Instant,
+        message: &serde_json::Value,
+        accepted: Option<&(String, u32)>,
+    ) {
         self.samples.push(sent.elapsed().as_micros());
         if let Some(error) = message.get("error") {
             if matches!(error["code"].as_i64(), Some(-32802..=-32800)) {
                 self.cancelled += 1;
             } else {
                 self.failed += 1;
+            }
+        } else if accepted.is_none() {
+            match &message["result"] {
+                serde_json::Value::Null => self.empty += 1,
+                serde_json::Value::Array(items) if items.is_empty() => self.empty += 1,
+                serde_json::Value::Array(items) if items.len() > 1 => self.multiple += 1,
+                _ => self.rejected += 1,
             }
         }
         if self.last.elapsed().as_secs() >= 2 {
@@ -71,6 +89,10 @@ impl<'a> Stats<'a> {
 impl Drop for Stats<'_> {
     fn drop(&mut self) {
         self.report();
+        detail(format_args!(
+            "definitions empty={} multiple={} outside_or_invalid={}",
+            self.empty, self.multiple, self.rejected
+        ));
         let abandoned = self.issued - self.samples.len() - self.timeout;
         if abandoned > 0 {
             detail(format_args!(
