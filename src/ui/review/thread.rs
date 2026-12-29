@@ -183,7 +183,7 @@ pub(in crate::ui) enum Part {
     Header,
     Reply(HoverActions),
     Details(HoverActions),
-    Body,
+    Body(HoverActions),
     Replies,
 }
 
@@ -215,6 +215,16 @@ pub(in crate::ui) fn header_tools(ui: &mut Ui, tools: impl FnOnce(&mut Ui)) {
         Layout::right_to_left(Align::Center).with_main_wrap(true),
         tools,
     );
+}
+
+pub(in crate::ui) fn timestamp_footer(
+    ui: &mut Ui,
+    actions: HoverActions,
+    time: &crate::shell::ReviewTime,
+) {
+    ui.with_layout(Layout::top_down(Align::Max), |ui| {
+        actions.show(ui, |ui| super::timestamp(ui, time));
+    });
 }
 
 impl Controls {
@@ -272,7 +282,7 @@ pub(in crate::ui) fn show(
         });
         let mut bottom = ui.min_rect().bottom();
         let animating = Collapsed(controls.collapsed).show_body(ui, |ui| {
-            content(ui, Part::Body);
+            content(ui, Part::Body(comment_actions));
             bottom = ui.min_rect().bottom();
             if controls.indent_replies {
                 ui.indent("thread", |ui| content(ui, Part::Replies));

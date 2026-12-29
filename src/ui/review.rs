@@ -1687,7 +1687,7 @@ fn timestamp_hover_and_click_use_the_exact_comment() {
 }
 
 #[test]
-fn dated_thread_keeps_the_collapse_control_inside_the_card() {
+fn dated_thread_keeps_controls_in_bounds_and_time_below_the_body_on_the_right() {
     let ctx = egui::Context::default();
     super::kit::install_fonts(&ctx);
     let mut root = crate::ui::fixtures::note("f", 1000, 1200, "test");
@@ -1728,14 +1728,19 @@ fn dated_thread_keeps_the_collapse_control_inside_the_card() {
         .0
         .to_string();
     let glyph = super::kit::phosphor_icon("clock").unwrap().0;
-    for label in [format!("{glyph}Jan 2, 2020"), collapse] {
-        assert!(
-            output
-                .shapes
-                .iter()
-                .any(|s| matches!(&s.shape, egui::Shape::Text(t)
-            if t.galley.text() == label && t.pos.x + t.galley.size().x <= 535.)),
-            "clipped {label}"
-        );
-    }
+    let bounds = |label: &str| {
+        output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label}"))
+    };
+    let timestamp = bounds(&format!("{glyph}Jan 2, 2020"));
+    let caret = bounds(&collapse);
+    assert!(caret.right() <= 535.);
+    assert!(timestamp.top() >= bounds("test").bottom());
+    assert!((caret.right()..=535.).contains(&timestamp.right()));
 }

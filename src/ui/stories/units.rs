@@ -268,7 +268,7 @@ impl StoryState for Thread {
                 );
                 thread::author(ui, "maya", None, None);
             }
-            Part::Body => {
+            Part::Body(_) => {
                 ui.label("Can we reuse the cached tree here?");
             }
             Part::Replies => {

@@ -56,10 +56,11 @@ impl Author {
         thread::author(ui, self.handle, self.profile, Some(texture.id()));
     }
 
-    fn timestamp(self, ui: &mut Ui) {
+    fn timestamp(self, ui: &mut Ui, actions: kit::HoverActions) {
         if self.profile.is_some() {
-            crate::ui::review::timestamp(
+            thread::timestamp_footer(
                 ui,
+                actions,
                 &crate::shell::ReviewTime {
                     created: jiff::Timestamp::now() - std::time::Duration::from_secs(7200),
                     url: "https://github.com/acme/reviewable/pull/248#discussion_r1".into(),
@@ -129,24 +130,20 @@ impl Thread {
             }
             Part::Details(actions) => {
                 actions.show(ui, |ui| {
-                    self.author.timestamp(ui);
                     view.line_label(ui, self.target, self.target.line);
                 });
             }
-            Part::Body => {
+            Part::Body(actions) => {
                 ui.label(self.body);
+                self.author.timestamp(ui, actions);
             }
             Part::Replies => {
                 for (author, body) in self.replies {
                     ui.scope(|ui| {
                         let actions = kit::HoverActions::for_card(ui);
-                        ui.horizontal(|ui| {
-                            author.identity(ui);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                actions.show(ui, |ui| author.timestamp(ui));
-                            });
-                        });
+                        ui.horizontal(|ui| author.identity(ui));
                         ui.label(*body);
+                        author.timestamp(ui, actions);
                     });
                 }
                 for post in posts

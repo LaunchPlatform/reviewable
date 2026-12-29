@@ -44,14 +44,9 @@ fn comment_tools(
             }
         });
     }
-    actions.show(ui, |ui| {
-        if let Some(time) = &comment.last_edited_at {
-            ui.weak("edited").on_hover_text(time);
-        }
-        if let Some(time) = &comment.time {
-            super::timestamp(ui, time);
-        }
-    });
+    if let Some(time) = &comment.last_edited_at {
+        actions.show(ui, |ui| ui.weak("edited").on_hover_text(time));
+    }
 }
 
 fn byline(ui: &mut Ui, comment: &ReviewComment, state: &ReviewUi<'_>) {
@@ -141,7 +136,13 @@ fn root_tools(
     });
 }
 
-fn body(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut ReviewUi<'_>) {
+fn body(
+    ui: &mut Ui,
+    actions: HoverActions,
+    index: usize,
+    comment: &ReviewComment,
+    state: &mut ReviewUi<'_>,
+) {
     let root = comment.reply_to.unwrap_or(index);
     if !state.threads.read_only
         && let Some(editor) = state.threads.editors.get_mut(&root)
@@ -162,12 +163,13 @@ fn body(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut ReviewUi
             }
             None => {}
         }
-        return;
-    }
-    if let Some(markdown) = &comment.markdown {
+    } else if let Some(markdown) = &comment.markdown {
         markdown.show_body(ui);
     } else {
         ui.label(&comment.body);
+    }
+    if let Some(time) = &comment.time {
+        thread::timestamp_footer(ui, actions, time);
     }
 }
 
@@ -194,13 +196,12 @@ fn replies(
     {
         ui.push_id(i, |ui| {
             ui.set_width(ui.available_width());
-            let rect = ui.response().rect;
+            let actions = HoverActions::for_card(ui);
             ui.horizontal_wrapped(|ui| {
                 byline(ui, reply, state);
-                let actions = HoverActions::for_rect(ui, rect);
                 thread::header_tools(ui, |ui| comment_tools(ui, actions, i, reply, state));
             });
-            body(ui, i, reply, state);
+            body(ui, actions, i, reply, state);
         });
     }
     if let Some(error) = state.threads.writes.errors.get(&index) {
@@ -310,7 +311,7 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) -> Reply
                 toggle_reply = reply_button(ui, actions, state, index, button);
             }
         }
-        thread::Part::Body => body(ui, index, c, state),
+        thread::Part::Body(actions) => body(ui, actions, index, c, state),
         thread::Part::Replies => transition = replies(ui, index, c, state),
     });
     // Mount the editor after the header click so it cannot lose focus to that click.
