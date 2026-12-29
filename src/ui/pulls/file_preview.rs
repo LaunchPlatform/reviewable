@@ -11,7 +11,7 @@ use std::{
     path::Path,
     sync::Arc,
     sync::atomic::{AtomicBool, Ordering},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use url::Url;
 
@@ -524,16 +524,12 @@ impl Preview {
 
     pub(in crate::ui) fn show(&mut self, ui: &mut egui::Ui, layout: Layout, focus: Option<usize>) {
         let Some(doc) = &self.ready else {
-            if let Some(started) = self.started {
-                let delay = crate::ui::app::PROGRESS_SHOW_DELAY.saturating_sub(started.elapsed());
-                if !delay.is_zero() {
-                    // An earlier repaint clears any previously scheduled wake-up.
-                    ui.ctx().request_repaint_after(delay);
-                } else if self.pending.is_some() {
-                    loading_preview(ui);
-                } else {
-                    ui.weak("Preview unavailable. Switch to source to read this file.");
-                }
+            // A toolbar toggle can paint before the worker starts on the next poll.
+            let elapsed = self.started.map_or(Duration::ZERO, |start| start.elapsed());
+            if self.pending.is_some() || elapsed < crate::ui::app::PROGRESS_SHOW_DELAY {
+                loading_preview(ui, elapsed);
+            } else {
+                ui.weak("Preview unavailable. Switch to source to read this file.");
             }
             return;
         };
@@ -612,7 +608,7 @@ fn reading_width(available: f32, size: f32, columns: f32) -> f32 {
     (available - 32.).clamp(0., size * 46. * columns)
 }
 
-pub(in crate::ui) fn loading_preview(ui: &mut egui::Ui) {
+pub(in crate::ui) fn loading_preview(ui: &mut egui::Ui, elapsed: Duration) {
     let area = ui.available_rect_before_wrap();
     if !area.is_positive() || !ui.is_rect_visible(area) {
         return;
@@ -620,10 +616,16 @@ pub(in crate::ui) fn loading_preview(ui: &mut egui::Ui) {
     let size = egui::TextStyle::Body.resolve(ui.style()).size.max(16.);
     let width = reading_width(area.width(), size, 1.);
     let left = area.center().x - width * 0.5;
-    let pulse = if ui.style().animation_time > 0. {
+    let grace = crate::ui::app::PROGRESS_SHOW_DELAY;
+    let pulse = if elapsed < grace {
+        // An earlier repaint clears any previously scheduled wake-up.
+        ui.ctx()
+            .request_repaint_after(grace.saturating_sub(elapsed));
+        0.
+    } else if ui.style().animation_time > 0. {
         ui.ctx()
             .request_repaint_after(crate::ui::progress::PROGRESS_ANIMATION_INTERVAL);
-        kit::narrow_f32(ui.input(|i| (i.time * 4.).sin()))
+        (elapsed.saturating_sub(grace).as_secs_f32() * 4.).sin()
     } else {
         0.
     };
@@ -688,7 +690,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn idle_preview_rearms_the_loading_delay_after_an_early_repaint() {
+    fn preview_shows_static_bars_immediately_then_pulses_after_the_grace_period() {
         let ctx = egui::Context::default();
         let (_tx, rx) = std::sync::mpsc::channel();
         let mut preview = Preview {
@@ -700,9 +702,16 @@ mod tests {
                 preview.show(ui, Layout::Unified, None);
             });
             let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-            let bars = output.shapes.iter().filter(|shape| {
-                matches!(&shape.shape, egui::Shape::Rect(r) if r.rect.width() > 100. && r.rect.height() < 40.)
-            }).count();
+            let bars = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(r) if r.rect.width() > 100. && r.rect.height() < 40. => {
+                        Some(r.fill)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
             output.drop_without_applying_deltas();
             (delay, bars)
         };
@@ -713,15 +722,20 @@ mod tests {
         let grace = crate::ui::app::PROGRESS_SHOW_DELAY;
         preview.started = Some(Instant::now());
         let (delay, bars) = paint(&mut preview);
-        assert_eq!(bars, 0);
+        assert!(bars.len() > 1, "missing first-frame document placeholders");
+        assert!(delay > crate::ui::progress::PROGRESS_ANIMATION_INTERVAL && delay <= grace);
+        preview.started = Instant::now().checked_sub(grace / 2);
+        let (remaining, midway) = paint(&mut preview);
+        assert_eq!(midway, bars, "pulse started during the grace period");
         assert!(
-            !delay.is_zero() && delay <= grace,
-            "missing wake-up: {delay:?}"
+            !remaining.is_zero() && remaining < delay,
+            "missing wake-up: {remaining:?}"
         );
 
-        preview.started = Instant::now().checked_sub(grace);
-        let (delay, bars) = paint(&mut preview);
-        assert!(bars > 1, "expected document placeholders");
+        preview.started = Instant::now().checked_sub(grace + std::time::Duration::from_millis(300));
+        let (delay, animated) = paint(&mut preview);
+        assert_eq!(animated.len(), bars.len());
+        assert_ne!(animated, bars, "expected the pulse to change the fill");
         assert!(
             !delay.is_zero() && delay < grace,
             "missing pulse: {delay:?}"
