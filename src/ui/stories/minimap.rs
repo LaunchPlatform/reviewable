@@ -363,7 +363,7 @@ impl Transition {
                     let _ = writeln!(patch, "-let obsolete_{j} = old_value();");
                 }
             }
-            if i == 36 {
+            if i == 4 {
                 patch.push_str("-let value = old_value();\n+let value = new_value();\n");
             } else {
                 let _ = writeln!(patch, " let item_{i} = load({i});");
