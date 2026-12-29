@@ -1674,7 +1674,7 @@ mod tests {
                 let egui::Shape::Text(text) = &shape.shape else {
                     return false;
                 };
-                text.galley.text().contains("Click a call")
+                text.galley.text().contains("Click a curve")
                     && text.visual_bounding_rect().center().y < 110.
                     && shape
                         .clip_rect

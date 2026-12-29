@@ -849,6 +849,7 @@ mod tests {
         click("main"); // Pin the route in the map.
         let (events, _) = click("2");
         assert!(events.is_empty(), "marker opened a call site: {events:?}");
+        assert!(frame(vec![]).0.contains_key("Hop 2 of 2"));
         for name in ["main", "helper", "target"] {
             let (events, highlighted) = click(&format!("lib.rs\n{name}"));
             assert!(
