@@ -8,6 +8,17 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+// A single HTTP request has its own timeout. Restoring credentials and
+// enumerating installations can span many requests or block in the OS.
+pub(in crate::ui) fn access_timed_out(ctx: &egui::Context, start: Instant) -> bool {
+    let remaining = Duration::from_secs(60).saturating_sub(start.elapsed());
+    if remaining.is_zero() {
+        return true;
+    }
+    ctx.request_repaint_after(remaining);
+    false
+}
+
 type Channel = (mpsc::Sender<(u64, Message)>, mpsc::Receiver<(u64, Message)>);
 
 enum Message {
@@ -26,6 +37,7 @@ pub(in crate::ui) struct Connection {
     generation: u64,
     cancel: Arc<AtomicBool>,
     refresh_at: Option<Instant>,
+    disconnecting: bool,
     focused: bool,
     returning: bool,
 }
@@ -56,18 +68,29 @@ impl Connection {
         self.view.retry_sign_in = false;
         self.view.code = None;
         self.view.busy = Some(Instant::now());
+        self.disconnecting = matches!(job, Job::Disconnect);
         self.view.signing_in = matches!(job, Job::SignIn);
         self.cancel = Arc::default();
         let cancel = Arc::clone(&self.cancel);
         let account = Arc::clone(&self.account);
         let send = self.sender(ctx);
         std::thread::spawn(move || {
-            let result = account
-                .lock()
-                .map_err(|_| Error::Storage)
-                .and_then(|mut account| {
-                    account.run(job, &cancel, |update| send(Message::Update(update)))
-                });
+            // A stalled keyring call may still own the account. Let superseded
+            // retries exit without accumulating threads behind that lock.
+            let result = loop {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                match account.try_lock() {
+                    Ok(mut account) => {
+                        break account.run(job, &cancel, |update| send(Message::Update(update)));
+                    }
+                    Err(std::sync::TryLockError::Poisoned(_)) => break Err(Error::Storage),
+                    Err(std::sync::TryLockError::WouldBlock) => {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            };
             send(Message::Finished(result));
         });
     }
@@ -142,6 +165,19 @@ impl Connection {
             if generation == self.generation {
                 self.receive(msg, ctx);
             }
+        }
+        // Drain queued completions first, especially after system sleep.
+        if !self.view.signing_in
+            && !self.disconnecting
+            && self
+                .view
+                .busy
+                .is_some_and(|start| access_timed_out(ctx, start))
+        {
+            self.cancel.store(true, Ordering::Relaxed);
+            self.generation += 1;
+            crate::diagnostics::event(crate::diagnostics::Level::Warn, "auth", "access_timeout");
+            self.receive(Message::Finished(Err(Error::Network)), ctx);
         }
         let focused = ctx.input(|i| i.focused);
         let returned = self.returning && focused && !self.focused;
@@ -270,6 +306,41 @@ impl Connection {
 mod tests {
     use super::{Connection, Event, Message, Update};
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn stalled_access_check_allows_retry_and_ignores_late_completion() {
+        let ctx = egui::Context::default();
+        let mut connection = Connection::default();
+        let late = connection.sender(&ctx);
+        connection.view.busy = Some(super::Instant::now() - super::Duration::from_secs(120));
+        connection.poll(&ctx);
+        assert!(!connection.checking_access());
+        assert!(connection.cancel.load(Ordering::Relaxed));
+        late(Message::Update(Update::SignedOut));
+        late(Message::Finished(Ok(())));
+        connection.poll(&ctx);
+        assert!(matches!(
+            connection.view.retry_action(),
+            Some(Event::Refresh)
+        ));
+    }
+
+    #[test]
+    fn delayed_poll_accepts_completed_access_check_and_preserves_device_flow() {
+        let ctx = egui::Context::default();
+        let mut connection = Connection::default();
+        let start = super::Instant::now() - super::Duration::from_secs(120);
+        connection.view.busy = Some(start);
+        connection.sender(&ctx)(Message::Finished(Ok(())));
+        connection.poll(&ctx);
+        assert!(connection.view.busy.is_none());
+        assert!(connection.view.error.is_none());
+
+        connection.view.busy = Some(start);
+        connection.view.signing_in = true;
+        connection.poll(&ctx);
+        assert!(connection.view.signing_in && connection.view.busy.is_some());
+    }
 
     #[test]
     fn offline_restore_offers_retry_in_the_pr_sidebar() {
