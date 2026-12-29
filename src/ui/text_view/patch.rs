@@ -113,7 +113,23 @@ impl PatchState {
         &mut self.code.preview
     }
 
-    #[cfg(test)]
+    pub(in crate::ui) fn discard_semantic_inspection(&mut self) {
+        self.panes.refresh = None;
+        self.panes.current_path = None;
+        self.panes.current_refs = None;
+        self.panes.current = None;
+    }
+
+    pub(in crate::ui) fn restore_syntax(&mut self) {
+        self.interactive = std::sync::Weak::new();
+        self.interactions.hover = None;
+        self.code.type_hover = None;
+        self.project = None;
+        if let Some(file) = &self.file_index {
+            self.reviewed.current = Arc::clone(file);
+        }
+    }
+
     pub(in crate::ui) fn inspection_mut(&mut self) -> &mut panel::ContextPanes {
         &mut self.panes
     }

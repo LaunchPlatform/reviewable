@@ -50,6 +50,8 @@ pub(crate) struct SemanticLink {
     pub(crate) end: u32,
     pub(crate) target_file: String,
     pub(crate) target_line: u32,
+    /// Rust name selection column, when the server supplied an exact range.
+    pub(crate) target_utf16: Option<u32>,
     pub(crate) target_name: String,
 }
 
@@ -344,9 +346,7 @@ impl super::SymbolIndex {
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
-            let Some(target_index) =
-                self.match_indexed_symbol(&link.target_file, link.target_line, &link.target_name)
-            else {
+            let Some(target_index) = self.match_indexed_symbol(link) else {
                 continue;
             };
             self.modules.has_swift_links |= self
@@ -429,15 +429,33 @@ impl super::SymbolIndex {
         out
     }
 
-    // The LSP adapter currently retains only a target line. A provider may
+    // Use the name column when multiple declarations share a line. We may
     // augment an exact, unique declaration in this index, never manufacture
     // a target from a same-named comment, a signature range, or a substring.
-    fn match_indexed_symbol(&self, path: &str, line: u32, name: &str) -> Option<usize> {
+    fn match_indexed_symbol(&self, selection: &SemanticLink) -> Option<usize> {
+        let path = &selection.target_file;
+        let line = selection.target_line;
+        let name = &selection.target_name;
         let mut matches = self.by_name.get(name)?.iter().copied().filter(|&index| {
-            self.symbols[index].path == path && self.symbol_name_line(index) == Some(line)
+            self.symbols[index].path == *path && self.symbol_name_line(index) == Some(line)
         });
         let first = matches.next()?;
-        matches.next().is_none().then_some(first)
+        let Some(second) = matches.next() else {
+            return Some(first);
+        };
+        // A function and its parameter can share the same spelling and line.
+        // Never infer the intended one from kind or declaration order.
+        let column = crate::idx(selection.target_utf16?);
+        let file = &self.files[*self.file_at.get(path)?];
+        let start = super::packed::line_start(&file.model, line);
+        let text = self.line_text(path, line)?;
+        let mut exact = [first, second].into_iter().chain(matches).filter(|&slot| {
+            let offset = self.name_byte(slot).saturating_sub(start);
+            text.get(..crate::idx(offset))
+                .is_some_and(|prefix| prefix.encode_utf16().count() == column)
+        });
+        let only = exact.next()?;
+        exact.next().is_none().then_some(only)
     }
 
     fn symbol_name_line(&self, symbol_index: usize) -> Option<u32> {
@@ -757,14 +775,6 @@ fn parse_rust_files<'a>(
     })
 }
 
-fn rust_query_limit() -> usize {
-    std::env::var("REVIEWABLE_RA_QUERY_LIMIT")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-        .filter(|&n| n > 0)
-        .unwrap_or(usize::MAX)
-}
-
 type LibraryRoots = HashMap<usize, (String, usize)>;
 
 fn module_tree(
@@ -867,12 +877,11 @@ fn queue_macro_calls(
     queries: &mut Vec<AnalysisQuery>,
     seen: &mut HashSet<(String, u32)>,
     cancel: &AtomicBool,
-    total_cap: usize,
 ) {
-    // Use the remaining call budget only for opaque tokens. Calls already
+    // Only inspect opaque tokens here. Calls already
     // extracted from known expression macros follow the normal path above.
     for (file, info) in infos {
-        if cancel.load(Ordering::Relaxed) || queries.len() >= total_cap {
+        if cancel.load(Ordering::Relaxed) {
             break;
         }
         if info.macro_calls.is_empty() {
@@ -882,9 +891,9 @@ fn queue_macro_calls(
             continue;
         };
         // The harvest visits identifiers in source order. Store just byte
-        // offsets until a candidate survives syntax resolution and the cap.
+        // offsets until a candidate survives syntax resolution.
         for site in &model.sites {
-            if queries.len() >= total_cap {
+            if cancel.load(Ordering::Relaxed) {
                 return;
             }
             if site.ref_kind != REF_READ
@@ -897,7 +906,7 @@ fn queue_macro_calls(
                 continue;
             };
             if indexed_fn_names.contains(name.as_str()) {
-                push_query_capped(
+                push_query(
                     queries,
                     seen,
                     AnalysisQuery {
@@ -907,7 +916,6 @@ fn queue_macro_calls(
                         end: site.end,
                         name: name.clone(),
                     },
-                    total_cap,
                 );
             }
         }
@@ -970,15 +978,11 @@ fn build_modules(
     };
     // Queue unresolved calls to repo-defined functions first so `use` imports
     // and stdlib method calls never starve call-graph resolution.
-    let total_cap = rust_query_limit();
     for query in unresolved_calls {
         if cancel.load(Ordering::Relaxed) {
             return empty_built();
         }
-        if queries.len() >= total_cap {
-            break;
-        }
-        push_query_capped(&mut queries, &mut seen, query, total_cap);
+        push_query(&mut queries, &mut seen, query);
     }
     queue_macro_calls(
         &infos,
@@ -987,7 +991,6 @@ fn build_modules(
         &mut queries,
         &mut seen,
         cancel,
-        total_cap,
     );
     for (file, info) in &infos {
         if cancel.load(Ordering::Relaxed) {
@@ -1013,11 +1016,10 @@ fn build_modules(
                 &mut spans,
                 &mut queries,
                 &mut seen,
-                total_cap,
             );
         }
         for ident in &info.uses {
-            push_query_capped(&mut queries, &mut seen, ident.clone(), total_cap);
+            push_query(&mut queries, &mut seen, ident.clone());
         }
     }
     for info in infos.values() {
@@ -1028,10 +1030,7 @@ fn build_modules(
             if !indexed_fn_names.contains(ident.name.as_str()) {
                 continue;
             }
-            if queries.len() >= total_cap {
-                break;
-            }
-            push_query_capped(&mut queries, &mut seen, ident.clone(), total_cap);
+            push_query(&mut queries, &mut seen, ident.clone());
         }
     }
     let tests = infos
@@ -2701,16 +2700,15 @@ fn resolve_path(
     spans: &mut Vec<SpanHit>,
     queries: &mut Vec<AnalysisQuery>,
     seen: &mut HashSet<(String, u32)>,
-    cap: usize,
 ) {
     let Some(mut cursor) = mods.at(&raw.file, raw.at) else {
-        queue_unresolved(raw, 0, queries, seen, cap);
+        queue_unresolved(raw, 0, queries, seen);
         return;
     };
     for (index, seg) in raw.segments.iter().enumerate() {
         let next = step_module(mods, cursor, seg);
         let Some(next) = next else {
-            queue_unresolved(raw, index, queries, seen, cap);
+            queue_unresolved(raw, index, queries, seen);
             break;
         };
         cursor = next;
@@ -2729,13 +2727,12 @@ fn queue_unresolved(
     from: usize,
     queries: &mut Vec<AnalysisQuery>,
     seen: &mut HashSet<(String, u32)>,
-    cap: usize,
 ) {
     let Some(seg) = raw.segments.get(from) else {
         return;
     };
     if matches!(seg.kind, SegKind::Name) {
-        push_query_capped(
+        push_query(
             queries,
             seen,
             AnalysisQuery {
@@ -2745,7 +2742,6 @@ fn queue_unresolved(
                 end: seg.end,
                 name: seg.name.clone(),
             },
-            cap,
         );
     }
 }
@@ -2818,6 +2814,14 @@ fn push_query_capped(
     if queries.len() >= cap {
         return;
     }
+    push_query(queries, seen, query);
+}
+
+fn push_query(
+    queries: &mut Vec<AnalysisQuery>,
+    seen: &mut HashSet<(String, u32)>,
+    query: AnalysisQuery,
+) {
     if !seen.insert((query.file.clone(), query.start)) {
         return;
     }

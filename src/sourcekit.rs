@@ -768,6 +768,7 @@ where
                     start: query.start,
                     end: query.end,
                     target_file: target.0,
+                    target_utf16: None,
                     target_line: target.1,
                     target_name: query.name.clone(),
                 });

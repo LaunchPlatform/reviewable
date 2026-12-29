@@ -18,6 +18,7 @@ use std::{
 type ResultIndex = Result<Arc<SymbolIndex>, String>;
 
 enum Update {
+    Partial(Arc<SymbolIndex>),
     Stage(AnalyzerKind),
     Progress(crate::analysis::AnalysisProgress),
     Interactive(Arc<crate::analysis::hover::Client>),
@@ -61,10 +62,40 @@ impl State {
         trust: TrustChoice,
     ) {
         if !self.can_analyze(trust) {
+            if self.context.analysis.eligible || self.context.analysis.result.is_some() {
+                let viewer = self.viewer.get_mut();
+                if matches!(self.context.analysis.result, Some(Ok(_))) {
+                    viewer.discard_semantic_inspection();
+                }
+                viewer.restore_syntax();
+            }
             self.context.analysis = Analysis::default();
             return;
         }
+        if let Some(Ok(index)) = &self.context.analysis.result {
+            self.viewer.get_mut().inspection_mut().poll_refresh(index);
+        }
+        if let Some(client) = &self.context.analysis.interactive {
+            let file = self
+                .browsed_path()
+                .or_else(|| {
+                    self.changes()?
+                        .files
+                        .get(self.file?)
+                        .map(|f| f.path.as_str())
+                })
+                .unwrap_or_default();
+            let mut viewer = self.viewer.borrow_mut();
+            let target = viewer
+                .inspection_mut()
+                .current_path
+                .as_ref()
+                .map_or("", |view| view.path.target.as_str());
+            client.focus.update(file, target);
+        }
         let analysis = &mut self.context.analysis;
+        let had_partial = matches!(analysis.result, Some(Ok(_)));
+        let mut changed = false;
         analysis.eligible = true;
         if let Some(stages) = &analysis.stages {
             for stage in stages.try_iter() {
@@ -76,6 +107,10 @@ impl State {
                     Update::Progress(value) => {
                         analysis.progress = crate::ui::app::format_analysis_progress(value);
                     }
+                    Update::Partial(index) => {
+                        analysis.result = Some(Ok(index));
+                        changed = true;
+                    }
                     Update::Interactive(client) => analysis.interactive = Some(client),
                 }
             }
@@ -83,7 +118,22 @@ impl State {
         if let Some(done) = Worker::poll(&mut analysis.worker) {
             analysis.stages = None;
             analysis.interactive = None;
+            changed = true;
             analysis.result = Some(done.unwrap_or_else(|_| Err("PR analysis stopped.".into())));
+        }
+        if changed {
+            if let Some(Ok(index)) = &analysis.result {
+                self.viewer
+                    .get_mut()
+                    .inspection_mut()
+                    .refresh_async(ctx, index);
+            } else {
+                let viewer = self.viewer.get_mut();
+                if had_partial {
+                    viewer.discard_semantic_inspection();
+                }
+                viewer.restore_syntax();
+            }
         }
         if analysis.worker.is_some() || analysis.result.is_some() {
             return;
@@ -130,6 +180,9 @@ impl State {
 
     pub(super) fn analysis_status(&self) -> (&'static str, &str) {
         match &self.context.analysis.result {
+            Some(Ok(_)) if self.context.analysis.worker.is_some() => {
+                ("Trusted", "Resolving names for this PR revision")
+            }
             Some(Ok(_)) => ("Analyzed", "Language server results for this PR revision"),
             Some(Err(message)) => ("Syntax only", message),
             None if self.context.analysis.eligible && self.context.error.is_none() => {
@@ -165,6 +218,11 @@ impl State {
         if analysis.worker.take().is_some() {
             analysis.stages = None;
             analysis.interactive = None;
+            let viewer = self.viewer.get_mut();
+            if matches!(analysis.result, Some(Ok(_))) {
+                viewer.discard_semantic_inspection();
+            }
+            viewer.restore_syntax();
             analysis.result = Some(Err("PR analysis cancelled.".into()));
         }
     }
@@ -208,6 +266,20 @@ fn analyze(
                         }
                     },
                     |client| stage(Update::Interactive(client)),
+                    Some(crate::analysis::schedule::Sweep {
+                        publish: &mut |links| {
+                            let mut partial = Arc::clone(&index);
+                            Arc::make_mut(&mut partial).replace_semantic_cancellable(
+                                AnalyzerKind::Rust,
+                                links,
+                                cancel,
+                            );
+                            if !cancel.load(Ordering::Relaxed) {
+                                stage(Update::Partial(partial));
+                            }
+                            Ok(())
+                        },
+                    }),
                 ),
                 Err(err) => (
                     AnalysisOutcome::Failed(format!("Could not prepare the PR sources. {err}")),
@@ -299,6 +371,44 @@ mod tests {
         s.list[0].head = "a".repeat(40);
         s.sync_trust(&[author]);
         s
+    }
+
+    #[test]
+    fn startup_failure_or_cancellation_preserves_syntax_navigation() {
+        for cancel in [true, false] {
+            let mut s = trusted();
+            let (tx, rx) = std::sync::mpsc::channel();
+            s.context.analysis.worker = Some(Worker::fixture(Arc::default(), rx));
+            s.viewer.get_mut().inspection_mut().current_path = Some(
+                crate::ui::fixtures::call_path_view("target", &[&["caller"]]),
+            );
+            if cancel {
+                s.cancel_review_analysis();
+            } else {
+                tx.send(Err("server unavailable".into())).ok().unwrap();
+                s.poll_review_analysis(
+                    &egui::Context::default(),
+                    Path::new("."),
+                    TrustChoice::Trusted,
+                );
+            }
+            assert!(s.viewer.get_mut().inspection_mut().current_path.is_some());
+        }
+    }
+
+    #[test]
+    fn revocation_clears_the_partially_enriched_inspection() {
+        let mut s = trusted();
+        s.context.analysis.result = Some(Ok(Arc::default()));
+        s.viewer.get_mut().inspection_mut().current_path = Some(
+            crate::ui::fixtures::call_path_view("target", &[&["caller"]]),
+        );
+        s.poll_review_analysis(
+            &egui::Context::default(),
+            Path::new("."),
+            TrustChoice::Syntax,
+        );
+        assert!(s.viewer.get_mut().inspection_mut().current_path.is_none());
     }
 
     #[test]

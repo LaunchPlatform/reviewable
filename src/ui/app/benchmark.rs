@@ -52,11 +52,34 @@ fn measure_open() {
             .find(|p| p.kind == AnalyzerKind::Rust)
             .expect("no Rust sources");
         let mut querying = None;
-        let (outcome, client) = provider.run(Workspace::Checkout(&root, None), &cancel, |p| {
-            if p.stage == AnalysisStage::Querying && p.completed == 0 {
-                querying = Some(start.elapsed());
-            }
-        });
+        let mut previews = Vec::new();
+        let mut displayed = None;
+        let (outcome, client) = provider.run_interactive(
+            Workspace::Checkout(&root, None),
+            &cancel,
+            |p| {
+                if p.stage == AnalysisStage::Querying && p.completed == 0 {
+                    querying = Some(start.elapsed());
+                }
+            },
+            |client| {
+                if let Ok(file) = std::env::var("REVIEWABLE_BENCH_VISIBLE") {
+                    client.focus.update(&file, "");
+                }
+            },
+            Some(crate::analysis::schedule::Sweep {
+                publish: &mut |links| {
+                    let mut preview = index.clone();
+                    preview.replace_semantic_cancellable(AnalyzerKind::Rust, links, &cancel);
+                    let count = preview.semantic_target_count();
+                    previews
+                        .push(json!({"applied":count,"elapsed_s":start.elapsed().as_secs_f64()}));
+                    displayed = Some(preview);
+                    Ok(())
+                },
+            }),
+        );
+        data["previews"] = json!(previews);
         let links = match outcome {
             AnalysisOutcome::Ready(links) => links,
             other => panic!("analysis did not complete: {other:?}"),
@@ -71,7 +94,7 @@ fn measure_open() {
             let mut enriched = index.clone();
             enriched.replace_semantic_cancellable(AnalyzerKind::Rust, links, &cancel);
             data["applied"] = json!(enriched.semantic_target_count());
-            std::hint::black_box(&index);
+            std::hint::black_box((&index, &displayed));
         }
         data["apply_s"] = json!(start.elapsed().saturating_sub(received).as_secs_f64());
     }

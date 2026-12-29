@@ -2503,6 +2503,7 @@ fn semantic_hit_overrides_the_module_walk() {
             start,
             end: start + 6,
             target_file: "src/ui.rs".to_owned(),
+            target_utf16: None,
             target_line: 1,
             target_name: "widget".to_owned(),
         }],
@@ -2535,6 +2536,7 @@ fn provider_targets_require_one_exact_indexed_declaration() {
                 start,
                 end: start + 3,
                 target_file: file.to_owned(),
+                target_utf16: None,
                 target_line: line,
                 target_name: "run".to_owned(),
             }],
@@ -2574,6 +2576,7 @@ fn replacing_swift_links_retains_rust_results() {
             start: rust_start,
             end: rust_start + 6,
             target_file: "src/ui.rs".to_owned(),
+            target_utf16: None,
             target_line: 1,
             target_name: "widget".to_owned(),
         }],
@@ -2590,6 +2593,7 @@ fn replacing_swift_links_retains_rust_results() {
             start: swift_start,
             end: swift_start + 4,
             target_file: "Sources/Demo/main.swift".to_owned(),
+            target_utf16: None,
             target_line: 1,
             target_name: "ping".to_owned(),
         }],
@@ -3443,6 +3447,7 @@ fn dynamic_caller() {
             start,
             end,
             target_file: "src/state.rs".to_owned(),
+            target_utf16: None,
             target_line: on_g.start_line,
             target_name: "on_g_press".to_owned(),
         }],
@@ -3836,6 +3841,7 @@ fn run(nav: NavState) {
             start,
             end,
             target_file: "src/state.rs".to_owned(),
+            target_utf16: None,
             target_line: target_type.start_line,
             target_name: "TargetType".to_owned(),
         }],
@@ -5093,6 +5099,7 @@ fn value() { let _ = click; }
         start: byte,
         end: byte + 5,
         target_file: click.path.clone(),
+        target_utf16: None,
         target_line: click.start_line,
         target_name: click.name.clone(),
     };
@@ -5140,14 +5147,14 @@ fn run() { custom!(check::<Vec<u8>>(), check::<bool>, other::check::<u32>()); }
 
 #[test]
 fn semantic_queries_reach_calls_beyond_the_old_budget() {
-    // Test the default even if the developer has set a local budget.
-    if std::env::var_os("REVIEWABLE_RA_QUERY_LIMIT").is_some() {
+    // A legacy environment setting must not silently omit later callers.
+    if std::env::var("REVIEWABLE_RA_QUERY_LIMIT").as_deref() != Ok("4000") {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "symbols::tests::semantic_queries_reach_calls_beyond_the_old_budget",
             ])
-            .env_remove("REVIEWABLE_RA_QUERY_LIMIT")
+            .env("REVIEWABLE_RA_QUERY_LIMIT", "4000")
             .status()
             .unwrap();
         assert!(status.success());

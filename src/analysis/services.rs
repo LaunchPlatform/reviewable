@@ -125,6 +125,7 @@ fn launch(root: &Path, kind: AnalyzerKind) -> Result<Conn, DriveError> {
         stdin: Box::new(stdin),
         rx,
         next: 1,
+        deferred: std::collections::BTreeMap::new(),
         quiescent: false,
         writing: Arc::default(),
         inbox: None,
@@ -161,6 +162,7 @@ impl Conn {
             stdin: Box::new(stdin),
             rx,
             next,
+            deferred: std::collections::BTreeMap::new(),
             quiescent: true,
             writing: Arc::default(),
             inbox: None,
@@ -346,7 +348,15 @@ pub(super) fn index(
             }
         }
         let links = if features.definitions {
-            super::query_definitions(&mut conn, &root, &docs, queries, cancel, &mut report, 8)?
+            super::query_definitions(
+                &mut conn,
+                &root,
+                &docs,
+                queries,
+                cancel,
+                &mut report,
+                (8, None),
+            )?
         } else {
             Vec::new()
         };
@@ -386,6 +396,7 @@ mod tests {
                 stdin: Box::new(std::io::sink()),
                 rx,
                 next: 1,
+                deferred: std::collections::BTreeMap::new(),
                 quiescent: false,
                 stderr: Arc::default(),
             },

@@ -10,6 +10,7 @@
 
 pub(crate) mod hover;
 mod metrics;
+pub(crate) mod schedule;
 mod services;
 use crate::timing::detail;
 pub(crate) mod providers;
@@ -172,7 +173,7 @@ fn index_with_rust_analyzer_with_progress<F>(
     files: &[(String, String)],
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
-    inbox: Option<hover::Inbox>,
+    mut launch: Launch<'_>,
     mut report: F,
     connected: impl FnOnce(Conn),
 ) -> AnalysisOutcome
@@ -188,10 +189,11 @@ where
         total: None,
         analyzer: AnalyzerKind::Rust,
     });
-    let preferred = inbox
-        .as_ref()
-        .and_then(|_| installed_pr_analyzer(root, cancel));
-    let toolchain = preferred.as_ref().map(|(_, channel)| *channel);
+    let preferred = launch
+        .pull_request
+        .then_some(())
+        .and_then(|()| installed_pr_analyzer(root, cancel));
+    launch.toolchain = preferred.as_ref().map(|(_, channel)| *channel);
     let bin = match preferred.map_or_else(
         || resolve_rust_analyzer_cancellable(root, cancel),
         |(path, _)| Ok(path),
@@ -210,15 +212,7 @@ where
         analyzer: AnalyzerKind::Rust,
     });
     let root = analyzer_root(root);
-    match drive(
-        &bin,
-        &root,
-        files,
-        queries,
-        cancel,
-        &mut report,
-        Launch { inbox, toolchain },
-    ) {
+    match drive(&bin, &root, files, queries, cancel, &mut report, launch) {
         Ok((links, conn)) => {
             connected(conn);
             AnalysisOutcome::Ready(links)
@@ -537,7 +531,9 @@ fn installed_pr_analyzer(root: &Path, cancel: &AtomicBool) -> Option<(PathBuf, &
 }
 
 #[derive(Default)]
-struct Launch {
+struct Launch<'a> {
+    pull_request: bool,
+    sweep: Option<schedule::Sweep<'a>>,
     inbox: Option<hover::Inbox>,
     toolchain: Option<&'static str>,
 }
@@ -549,7 +545,7 @@ fn drive<F>(
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
     report: &mut F,
-    launch: Launch,
+    launch: Launch<'_>,
 ) -> Result<(Vec<SemanticLink>, Conn), DriveError>
 where
     F: FnMut(AnalysisProgress),
@@ -608,12 +604,21 @@ where
         stdin: Box::new(stdin),
         rx,
         next: 1,
+        deferred: std::collections::BTreeMap::new(),
         quiescent: false,
         stderr: stderr_log,
     };
     let mut server = Server(child);
     let result = server.during_indexing(cancel, Arc::clone(&conn.writing), || {
-        drive_conn(&mut conn, root, files, queries, cancel, report)
+        drive_conn(
+            &mut conn,
+            root,
+            files,
+            queries,
+            cancel,
+            report,
+            launch.sweep,
+        )
     });
     if matches!(&result, Err(DriveError::Failed(_))) {
         event(
@@ -649,6 +654,9 @@ pub(crate) struct Conn {
     stdin: Box<dyn Write + Send>,
     rx: mpsc::Receiver<Value>,
     next: i64,
+    // Only IDs currently in the background window may buffer one reply
+    // while an interactive request owns the reader.
+    deferred: std::collections::BTreeMap<i64, Option<Value>>,
     quiescent: bool,
     stderr: Arc<Mutex<String>>,
 }
@@ -712,6 +720,7 @@ fn drive_conn<F>(
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
     report: &mut F,
+    sweep: Option<schedule::Sweep<'_>>,
 ) -> Result<Vec<SemanticLink>, DriveError>
 where
     F: FnMut(AnalysisProgress),
@@ -745,7 +754,15 @@ where
         .filter(|&v| v > 0)
         .map_or(threads * 2, |v| v.min(128));
     detail(format_args!("window={window}"));
-    query_definitions(conn, root, &documents, queries, cancel, report, window)
+    query_definitions(
+        conn,
+        root,
+        &documents,
+        queries,
+        cancel,
+        report,
+        (window, sweep),
+    )
 }
 
 fn initialize_server(
@@ -900,6 +917,17 @@ impl<'a> Document<'a> {
     }
 }
 
+// query_location has already rejected multiple destinations. Only use a
+// name range here, never the enclosing targetRange of a LocationLink.
+fn selection_column(result: &Value) -> Option<u32> {
+    let item = result.get(0).unwrap_or(result);
+    let range = item
+        .get("selectionRange")
+        .or_else(|| item.get("targetSelectionRange"))
+        .or_else(|| item.get("range"))?;
+    u32::try_from(range.pointer("/start/character")?.as_u64()?).ok()
+}
+
 fn query_method(query: &AnalysisQuery) -> &'static str {
     if query.macro_call {
         "textDocument/prepareCallHierarchy"
@@ -936,38 +964,67 @@ fn query_definitions(
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
     report: &mut impl FnMut(AnalysisProgress),
-    window: usize,
+    (window, mut sweep): (usize, Option<schedule::Sweep<'_>>),
 ) -> Result<Vec<SemanticLink>, DriveError> {
     let _timing = crate::timing::Stage::worker("language-definitions");
-    let total = queries.len();
+    let focus = conn.inbox.as_ref().map(|i| i.client.focus.clone());
+    let mut schedule = schedule::Schedule::new(queries, focus.as_ref(), cancel);
+    let total = schedule.total();
     let mut report_progress = definition_progress(conn.kind, total, report);
     report_progress(0);
     // IDs increase in send order. Bound the window and the time spent waiting
     // for its oldest request even when newer replies keep arriving.
     let mut stats = crate::timing::enabled().then(|| metrics::Stats::new(cancel));
     let mut pending = std::collections::BTreeMap::new();
-    let mut links = Vec::new();
-    // Stop refilling on interactive demand. Drain outstanding replies before
-    // handing over the stream so wait_id cannot consume a definition reply.
+    let mut links: Vec<(usize, SemanticLink)> = Vec::new();
+    // Keep a single reader. wait_id parks replies from this bounded window
+    // during hover, including out-of-order replies.
     let mut inbox = conn.inbox.take();
-    let mut next = 0;
-    while next < total || !pending.is_empty() {
+    let mut completed = 0;
+    let mut checkpoint = 128;
+    let mut published = 0;
+    let mut work_checkpoint = 2048;
+    let mut retries = std::collections::VecDeque::new();
+    let mut used_retry = vec![false; queries.len()];
+    while completed < total {
         if cancel.load(Ordering::Relaxed) {
             return Err(DriveError::Cancelled);
         }
         let interactive = inbox.as_mut().is_some_and(hover::Inbox::requested);
-        if interactive
-            && pending.is_empty()
-            && let Some(active) = &mut inbox
-        {
+        if interactive && let Some(active) = &mut inbox {
+            for id in pending.keys() {
+                conn.deferred.entry(*id).or_default();
+            }
             active.serve(conn, root);
         }
-        if (!interactive || pending.is_empty()) && next < total && pending.len() < window {
-            let slot = next;
-            next += 1;
+        // Drain before rebuilding so the time spent publishing never counts
+        // against the deadline of a request in flight.
+        let checkpoint_due = sweep.is_some()
+            && links.len() > published
+            && (links.len() >= checkpoint || completed >= work_checkpoint);
+        if checkpoint_due
+            && pending.is_empty()
+            && let Some(active) = &mut sweep
+        {
+            (active.publish)(links.iter().map(|(_, link)| link.clone()).collect()).map_err(
+                |()| DriveError::Failed("Workspace changed during analysis.".to_owned()),
+            )?;
+            published = links.len();
+            checkpoint = checkpoint.saturating_mul(8);
+            work_checkpoint = work_checkpoint.saturating_mul(8);
+            continue;
+        }
+        if !checkpoint_due
+            && (!interactive || pending.is_empty())
+            && pending.len() < window
+            && let Some(slot) = retries
+                .pop_front()
+                .or_else(|| schedule.next(focus.as_ref()))
+        {
             let query = &queries[slot];
             let Some(doc) = documents.get(query.file.as_str()) else {
-                report_progress(next - pending.len());
+                completed += 1;
+                report_progress(completed);
                 continue;
             };
             let (line, character) = doc.position(query.start, conn.encoding);
@@ -989,7 +1046,13 @@ fn query_definitions(
         let Some((&oldest, &(_, sent))) = pending.first_key_value() else {
             break;
         };
-        let Some((id, message)) = conn.response(cancel, sent + Duration::from_secs(20))? else {
+        let deadline = sent + Duration::from_secs(20);
+        let reply = conn.definition_reply(cancel, deadline, inbox.as_ref())?;
+        let Some((id, message)) = reply else {
+            if Instant::now() < deadline {
+                continue;
+            }
+            conn.deferred.remove(&oldest);
             if let Some(stats) = &mut stats {
                 stats.timeout();
             }
@@ -1002,9 +1065,11 @@ fn query_definitions(
             pending.remove(&oldest);
             conn.notify("$/cancelRequest", &json!({"id":oldest}))
                 .map_err(DriveError::Failed)?;
-            report_progress(next - pending.len());
+            completed += 1;
+            report_progress(completed);
             continue;
         };
+        conn.deferred.remove(&id);
         let Some((slot, sent)) = pending.remove(&id) else {
             continue;
         };
@@ -1022,11 +1087,29 @@ fn query_definitions(
                     end: query.end,
                     target_file,
                     target_line,
+                    target_utf16: if conn.kind == AnalyzerKind::Rust
+                        && conn.encoding == Encoding::Utf16
+                    {
+                        selection_column(&message["result"])
+                    } else {
+                        None
+                    },
                     target_name: query.name.clone(),
                 },
             ));
+        } else if conn.kind == AnalyzerKind::Rust
+            && !used_retry[slot]
+            && matches!(
+                message.pointer("/error/code").and_then(Value::as_i64),
+                Some(-32802..=-32800)
+            )
+        {
+            used_retry[slot] = true;
+            retries.push_back(slot);
+            continue;
         }
-        report_progress(next - pending.len());
+        completed += 1;
+        report_progress(completed);
     }
     if cancel.load(Ordering::Relaxed) {
         return Err(DriveError::Cancelled);
@@ -1072,6 +1155,27 @@ impl Conn {
         self.stdin.flush().map_err(|err| err.to_string())
     }
 
+    fn definition_reply(
+        &mut self,
+        cancel: &AtomicBool,
+        deadline: Instant,
+        inbox: Option<&hover::Inbox>,
+    ) -> Result<Option<(i64, Value)>, DriveError> {
+        if let Some(reply) = self
+            .deferred
+            .iter_mut()
+            .find_map(|(&id, slot)| slot.take().map(|value| (id, value)))
+        {
+            return Ok(Some(reply));
+        }
+        let until = if inbox.is_some() {
+            deadline.min(Instant::now() + Duration::from_millis(50))
+        } else {
+            deadline
+        };
+        self.response(cancel, until)
+    }
+
     fn wait_id(
         &mut self,
         id: i64,
@@ -1082,6 +1186,9 @@ impl Conn {
         while let Some((reply, message)) = self.response(cancel, deadline)? {
             if reply == id {
                 return Ok(message);
+            }
+            if let Some(slot) = self.deferred.get_mut(&reply) {
+                slot.get_or_insert(message);
             }
         }
         Err(DriveError::Failed(format!(
@@ -1135,7 +1242,16 @@ impl Conn {
         let deadline = Instant::now() + budget;
         while Instant::now() < deadline {
             match self.rx.recv_timeout(Duration::from_millis(40)) {
-                Ok(message) => self.note(&message),
+                Ok(message) => {
+                    self.note(&message);
+                    // A cold hover may retry while definitions are in flight.
+                    if message.get("method").is_none()
+                        && let Some(id) = message.get("id").and_then(Value::as_i64)
+                        && let Some(slot) = self.deferred.get_mut(&id)
+                    {
+                        slot.get_or_insert(message);
+                    }
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => return true,
                 Err(mpsc::RecvTimeoutError::Disconnected) => return false,
             }
@@ -1442,6 +1558,7 @@ mod tests {
             stdin: Box::new(std::io::sink()),
             rx,
             next: 1,
+            deferred: std::collections::BTreeMap::new(),
             quiescent: false,
             stderr: Arc::new(Mutex::new(String::new())),
         };
@@ -1464,7 +1581,7 @@ mod tests {
                     assert_eq!(ticket.text(), Some("fn foo()"));
                 }
             },
-            2,
+            (2, None),
         ) else {
             panic!("lost definition reply")
         };
@@ -1498,6 +1615,7 @@ mod tests {
             stdin: Box::new(std::io::sink()),
             rx,
             next: 1,
+            deferred: std::collections::BTreeMap::new(),
             quiescent: false,
             stderr: Arc::new(Mutex::new(String::new())),
         };
@@ -1520,7 +1638,7 @@ mod tests {
             &queries,
             &AtomicBool::new(false),
             &mut |p| counts.push(p.completed),
-            2,
+            (2, None),
         ) else {
             panic!("lost a reply")
         };
@@ -1532,6 +1650,247 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(0, 4), (7, 10)]
         );
+    }
+
+    fn test_connection(rx: std::sync::mpsc::Receiver<serde_json::Value>) -> super::Conn {
+        use std::sync::{Arc, Mutex};
+        super::Conn {
+            kind: super::AnalyzerKind::Rust,
+            _data: None,
+            supports_type: true,
+            encoding: Encoding::Utf16,
+            inbox: None,
+            snapshot: None,
+            server: None,
+            writing: Arc::default(),
+            stdin: Box::new(std::io::sink()),
+            rx,
+            next: 1,
+            deferred: std::collections::BTreeMap::new(),
+            quiescent: false,
+            stderr: Arc::new(Mutex::new(String::new())),
+        }
+    }
+    #[test]
+    fn cold_hover_drain_preserves_only_pending_replies() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut conn = test_connection(rx);
+        conn.deferred.insert(17, None);
+        tx.send(json!({"id":17,"method":"workspace/configuration"}))
+            .unwrap();
+        tx.send(json!({"id":99,"result":null})).unwrap();
+        let reply = json!({"id":17,"result":{"uri":"file:///example.rs"}});
+        tx.send(reply.clone()).unwrap();
+        drop(tx);
+        assert!(!conn.drain(std::time::Duration::from_secs(1)));
+        assert_eq!(conn.deferred.len(), 1);
+        assert_eq!(conn.deferred[&17], Some(reply));
+    }
+
+    #[test]
+    fn hierarchy_selection_column_uses_the_same_range_as_the_line() {
+        let item = json!([{"range":{"start":{"line":1,"character":0}},
+            "selectionRange":{"start":{"line":2,"character":9}}}]);
+        assert_eq!(super::selection_column(&item), Some(9));
+    }
+
+    #[test]
+    fn preempting_an_active_window_preserves_all_background_replies() {
+        use std::sync::{atomic::AtomicBool, mpsc};
+        let root = crate::test_support::TempDir::new("preempt");
+        let uri = super::file_uri(&root.join("lib.rs")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        for id in 1..=16 {
+            tx.send(json!({"id":id,"result":null})).unwrap();
+        }
+        // Request 17 finishes between the interactive hover and its type lookup.
+        tx.send(json!({"id":18,"result":{"contents":"fn f()"}}))
+            .unwrap();
+        tx.send(json!({"id":17,"result":{"uri":uri,"range":{"start":{"line":8}}}}))
+            .unwrap();
+        tx.send(json!({"id":19,"result":null})).unwrap();
+        drop(tx);
+        let mut conn = test_connection(rx);
+        let source = "f ".repeat(17);
+        let inbox = super::hover::Inbox::new(vec![("lib.rs".into(), source.clone())]);
+        let client = std::sync::Arc::clone(&inbox.client);
+        conn.inbox = Some(inbox);
+        let docs =
+            std::collections::HashMap::from([("lib.rs", super::Document::new(&source, uri))]);
+        let queries: Vec<_> = (0..17)
+            .map(|i| super::AnalysisQuery {
+                file: "lib.rs".into(),
+                name: "f".into(),
+                start: i * 2,
+                end: i * 2 + 1,
+                macro_call: false,
+            })
+            .collect();
+        let mut ticket = None;
+        let Ok(links) = super::query_definitions(
+            &mut conn,
+            &root,
+            &docs,
+            &queries,
+            &AtomicBool::default(),
+            &mut |p| {
+                if p.completed == 16 {
+                    ticket = client.request("lib.rs", 0, 0, || {});
+                }
+            },
+            (2, None),
+        ) else {
+            panic!("lost reply")
+        };
+        assert_eq!(ticket.unwrap().text(), Some("fn f()"));
+        assert_eq!(links.len(), 1);
+        assert_eq!((links[0].start, links[0].target_line), (32, 9));
+    }
+
+    #[test]
+    fn server_name_byte_distinguishes_the_method_from_its_parameter() {
+        use std::sync::{atomic::AtomicBool, mpsc};
+        let source =
+            "struct A; impl A { fn ui(&self, ui: u8) {} }\nfn caller(x: Unknown) { x.ui(0); }";
+        let root = crate::test_support::TempDir::with_files("same-line", &[("lib.rs", source)]);
+        let mut index = crate::symbols::index_repo(&root);
+        let uri = super::file_uri(&root.join("lib.rs")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let column = source.find("ui(").unwrap();
+        tx.send(
+            json!({"id":1,"result":{"uri":uri,"range":{"start":{"line":0,"character":column}}}}),
+        )
+        .unwrap();
+        drop(tx);
+        let mut conn = test_connection(rx);
+        let docs = std::collections::HashMap::from([("lib.rs", super::Document::new(source, uri))]);
+        let start = u32::try_from(source.rfind("ui(").unwrap()).unwrap();
+        let queries = [super::AnalysisQuery {
+            file: "lib.rs".into(),
+            name: "ui".into(),
+            start,
+            end: start + 2,
+            macro_call: false,
+        }];
+        let Ok(links) = super::query_definitions(
+            &mut conn,
+            &root,
+            &docs,
+            &queries,
+            &AtomicBool::default(),
+            &mut |_| {},
+            (2, None),
+        ) else {
+            panic!("lost reply")
+        };
+        index.replace_semantic(super::AnalyzerKind::Rust, links);
+        let method = index
+            .symbols
+            .iter()
+            .find(|s| s.name == "ui" && s.is_function())
+            .unwrap();
+        let path = index.call_path_for(&method.address);
+        assert_eq!(path.chains.len(), 1);
+        assert_eq!(path.chains[0][0].name, "caller");
+    }
+    #[test]
+    fn cancelled_definition_retries_without_replaying_completed_positions() {
+        use std::sync::{atomic::AtomicBool, mpsc};
+        let root = crate::test_support::TempDir::new("replies");
+        let uri = super::file_uri(&root.join("target.rs")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        tx.send(json!({"id":1,"error":{"code":-32801}})).unwrap();
+        for (id, line) in [(2, 9), (3, 3)] {
+            tx.send(json!({"id":id,"result":{"uri":uri,"range":{"start":{"line":line}}}}))
+                .unwrap();
+        }
+        drop(tx);
+        let mut conn = test_connection(rx);
+        let doc = super::Document::new("a\r\n😀b", uri);
+        assert_eq!(doc.position(7, Encoding::Utf16), (1, 2));
+        assert_eq!(doc.position(7, Encoding::Utf8), (1, 4));
+        let docs = std::collections::HashMap::from([("lib.rs", doc)]);
+        let queries = [(0, "a"), (7, "b"), (7, "b")].map(|(start, name)| super::AnalysisQuery {
+            macro_call: false,
+            file: "lib.rs".into(),
+            start,
+            end: start + 1,
+            name: name.into(),
+        });
+        let mut counts = Vec::new();
+        let Ok(links) = super::query_definitions(
+            &mut conn,
+            &root,
+            &docs,
+            &queries,
+            &AtomicBool::new(false),
+            &mut |p| counts.push(p.completed),
+            (2, None),
+        ) else {
+            panic!("lost a reply")
+        };
+        assert_eq!(counts.last(), Some(&2));
+        assert_eq!(conn.next, 4);
+        assert_eq!(
+            links
+                .iter()
+                .map(|link| (link.start, link.target_line))
+                .collect::<Vec<_>>(),
+            [(0, 4), (7, 10)]
+        );
+    }
+
+    #[test]
+    fn publishes_a_partial_snapshot_and_honors_cancellation_before_refilling() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+        let root = crate::test_support::TempDir::new("partial");
+        let uri = super::file_uri(&root.join("lib.rs")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        for id in 1..=5000 {
+            tx.send(json!({"id":id,"result":{"uri":uri,"range":{"start":{"line":9}}}}))
+                .unwrap();
+        }
+        drop(tx);
+        let mut conn = test_connection(rx);
+        let source = "f ".repeat(5000);
+        let docs =
+            std::collections::HashMap::from([("lib.rs", super::Document::new(&source, uri))]);
+        let queries: Vec<_> = (0..5000)
+            .map(|i| super::AnalysisQuery {
+                file: "lib.rs".into(),
+                name: "f".into(),
+                start: i * 2,
+                end: i * 2 + 1,
+                macro_call: false,
+            })
+            .collect();
+        let cancel = AtomicBool::default();
+        let mut published = 0;
+        let result = super::query_definitions(
+            &mut conn,
+            &root,
+            &docs,
+            &queries,
+            &cancel,
+            &mut |_| {},
+            (
+                6,
+                Some(super::schedule::Sweep {
+                    publish: &mut |links| {
+                        published = links.len();
+                        assert!(links.iter().all(|l| l.target_line == 10));
+                        cancel.store(true, Ordering::Relaxed);
+                        Ok(())
+                    },
+                }),
+            ),
+        );
+        assert!(matches!(result, Err(super::DriveError::Cancelled)));
+        assert!((1..5000).contains(&published));
+        assert_eq!(usize::try_from(conn.next).unwrap(), published + 1);
     }
 
     #[test]
@@ -1782,7 +2141,7 @@ fn quoted() { quote_only!(click()); }
             &index.rust_sources(),
             index.semantic_queries(),
             &std::sync::atomic::AtomicBool::new(false),
-            None,
+            super::Launch::default(),
             |_| {},
             drop,
         );
@@ -1807,7 +2166,7 @@ fn quoted() { quote_only!(click()); }
             &[],
             &[],
             &cancel,
-            None,
+            super::Launch::default(),
             |progress| {
                 stages.push(progress.stage);
             },

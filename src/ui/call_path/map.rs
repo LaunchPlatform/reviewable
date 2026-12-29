@@ -120,19 +120,47 @@ impl Branches {
 
 // egui keeps temporary data for the lifetime of the context. Reuse the
 // widget's slots and drop projections when their source view changes.
-fn reset_replaced_view(ui: &Ui, key: egui::Id, view: u64) {
+fn reset_replaced_view(ui: &Ui, key: egui::Id, view: u64, generation: u64) {
     ui.data_mut(|d| {
-        if d.get_temp::<u64>(key) == Some(view) {
+        let previous = d.get_temp::<(u64, u64)>(key);
+        if previous == Some((view, generation)) {
             return;
         }
-        d.insert_temp(key, view);
-        d.remove::<usize>(key);
-        d.remove::<Layout>(key.with("layout"));
+        let refresh = previous.is_some_and(|(id, _)| id == view);
+        d.insert_temp(key, (view, generation));
+        if !refresh {
+            d.remove::<usize>(key);
+            d.remove::<Layout>(key.with("layout"));
+        }
         d.remove::<super::motion::Motion>(key.with("motion"));
+        // Picks, routes and geometry refer to the previous scene's slot
+        // numbers. Only file paths and camera coordinates survive a refresh.
         for layer in 0..=super::scene::MAX_DEPTH {
-            d.remove::<Branches>(key.with(("branches", layer)));
+            let branch = key.with(("branches", layer));
+            if refresh && let Some(old) = d.get_temp::<Branches>(branch) {
+                d.insert_temp(
+                    branch,
+                    Branches {
+                        expanded: old.expanded,
+                        ..Default::default()
+                    },
+                );
+            } else {
+                d.remove::<Branches>(branch);
+            }
             for layout in [Layout::Layered, Layout::Radial] {
-                d.remove::<State>(key.with((layer, layout)));
+                let slot = key.with((layer, layout));
+                if refresh && let Some(old) = d.get_temp::<State>(slot) {
+                    d.insert_temp(
+                        slot,
+                        State {
+                            camera: old.camera,
+                            ..Default::default()
+                        },
+                    );
+                } else {
+                    d.remove::<State>(slot);
+                }
             }
         }
     });
@@ -195,7 +223,7 @@ pub(in crate::ui) fn show(
 ) -> CallPathReport {
     let view = props.view;
     let key = ui.make_persistent_id(("file-map", visibility == TestVisibility::IncludeTests));
-    reset_replaced_view(ui, key, view.id);
+    reset_replaced_view(ui, key, view.id, view.generation);
     let full = view.scene(visibility);
     let target = full.panels.iter().flat_map(|p| &p.nodes).find(|n| n.target);
     let mut focus_target = false;
@@ -737,6 +765,43 @@ mod tests {
         assert_eq!(clicked().double_click(Some(3), Some(5)), Some(3));
         assert_eq!(clicked().double_click(Some(5), Some(3)), Some(3));
         assert_eq!(clicked().double_click(Some(5), None), None);
+    }
+
+    #[test]
+    fn refreshed_map_discards_old_links_but_preserves_layout() {
+        let ctx = egui::Context::default();
+        let mut view = crate::ui::fixtures::call_path_view("run", &[&["caller"]]);
+        let id = view.id;
+        for count in [1, 0, 1] {
+            let callers: &[&[&str]] = if count == 1 { &[&["caller"]] } else { &[] };
+            view = crate::ui::fixtures::call_path_view("run", callers);
+            view.id = id;
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                let key = ui.make_persistent_id(("file-map", false));
+                show(
+                    ui,
+                    &CallPathProps {
+                        view: &view,
+                        editor_symbol: None,
+                    },
+                    TestVisibility::ProductionOnly,
+                );
+                ui.data_mut(|data| {
+                    let branches = data
+                        .get_temp::<Branches>(key.with(("branches", 1_usize)))
+                        .unwrap();
+                    assert_eq!(branches.cached.unwrap().0.links.len(), count);
+                    if count == 0 {
+                        assert_eq!(
+                            data.get_temp::<Layout>(key.with("layout")),
+                            Some(Layout::Radial)
+                        );
+                    }
+                    data.insert_temp(key.with("layout"), Layout::Radial);
+                });
+            })
+            .drop_without_applying_deltas();
+        }
     }
 
     #[test]

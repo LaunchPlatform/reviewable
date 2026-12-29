@@ -11,6 +11,8 @@ use crate::ui::call_path::CallPathView;
 use crate::ui::kit;
 use crate::ui::references::ReferenceEvent;
 use crate::ui::references::ReferenceProps;
+use crate::ui::worker::{Priority, Worker};
+use std::sync::{Arc, Weak};
 
 /// Padding inside the context frame, in points. Body text stays off the edge.
 pub(in crate::ui) const CONTEXT_PAD: i8 = 16;
@@ -66,6 +68,7 @@ pub(in crate::ui) enum SymbolTone {
 
 #[derive(Default)]
 pub(in crate::ui) struct ContextPanes {
+    pub(in crate::ui) refresh: Option<Worker<Inspection>>,
     pub(in crate::ui) requested: std::cell::Cell<Option<Tab>>,
     /// Current commit.
     pub(in crate::ui) current: Option<CursorInfo>,
@@ -295,12 +298,83 @@ pub(in crate::ui) fn place_references(
     }
 }
 
+pub(in crate::ui) struct Inspection {
+    source: Weak<SymbolIndex>,
+    path: Option<CallPathView>,
+    refs: Option<(String, Option<ReferenceList>)>,
+}
+
+impl ContextPanes {
+    /// One job per displayed comparison. Replacing the slot cancels its
+    /// previous worker. Never install a result into a different inspection.
+    pub(in crate::ui) fn refresh_async(&mut self, ctx: &egui::Context, index: &Arc<SymbolIndex>) {
+        self.refresh = None;
+        self.current = None;
+        let mut path = self
+            .current_path
+            .clone()
+            .filter(|v| !v.path.address.is_empty());
+        let address = self
+            .current_refs
+            .as_ref()
+            .map(|v| v.address.clone())
+            .filter(|a| !a.is_empty());
+        if path.is_none() && address.is_none() {
+            return;
+        }
+        let index = Arc::clone(index);
+        self.refresh = Worker::queued(Priority::Inspect, ctx.clone(), move |cancel| {
+            if let Some(view) = &mut path {
+                view.refresh(&index);
+            }
+            let refs = address
+                .filter(|_| !cancel.load(std::sync::atomic::Ordering::Relaxed))
+                .map(|a| {
+                    let list = index.references_for_address(&a);
+                    (a, list)
+                });
+            Inspection {
+                source: Arc::downgrade(&index),
+                path,
+                refs,
+            }
+        })
+        .ok();
+    }
+
+    pub(in crate::ui) fn poll_refresh(&mut self, index: &Arc<SymbolIndex>) {
+        let Some(Ok(update)) = Worker::poll(&mut self.refresh) else {
+            return;
+        };
+        if !update.source.ptr_eq(&Arc::downgrade(index)) {
+            return;
+        }
+        if let Some(path) = update.path
+            && self
+                .current_path
+                .as_ref()
+                .is_some_and(|v| v.same_view(&path))
+        {
+            self.current_path = Some(path);
+        }
+        if let Some((address, refs)) = update.refs
+            && self
+                .current_refs
+                .as_ref()
+                .is_some_and(|v| v.address == address)
+        {
+            self.current_refs = refs;
+        }
+    }
+}
+
 /// Checkout-backed providers only enrich the current index. Preserve the
 /// independent inspection of the original side.
 pub(in crate::ui) fn refresh_current(
     panes: &mut ContextPanes,
     index: &crate::symbols::SymbolIndex,
 ) {
+    panes.refresh = None;
     // CursorInfo stores resolved declarations, but not the original query
     // coordinates needed to recompute them under different provider links.
     panes.current = None;
@@ -309,11 +383,10 @@ pub(in crate::ui) fn refresh_current(
     {
         panes.current_refs = index.references_for_address(&list.address);
     }
-    if let Some(view) = &panes.current_path
+    if let Some(view) = &mut panes.current_path
         && !view.path.address.is_empty()
     {
-        let refreshed = index.call_path_for(&view.path.address);
-        panes.current_path = Some(CallPathView::new(refreshed, index));
+        view.refresh(index);
     }
 }
 
