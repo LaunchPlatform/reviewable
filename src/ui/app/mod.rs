@@ -1911,7 +1911,9 @@ impl super::ReviewApp {
             self.paint_status_bar(ui, &mut cmds);
             metrics.status = start.elapsed();
         }
-        super::context::console::drawer(ui, &mut self.console_open);
+        if !self.context_ui.expanded {
+            super::context::console::drawer(ui, &mut self.console_open);
+        }
         let area = ui.available_rect_before_wrap();
         super::appearance::paint_column_ground(ui, area);
         let open_path = self
@@ -2739,6 +2741,36 @@ mod status_bar_about_tests {
                 },
             ],
         );
+    }
+
+    #[test]
+    fn expanding_a_tool_hides_the_console_until_restore() {
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        app.console_open = true;
+        let mut console_visible = |expanded| {
+            app.context_ui.expanded = expanded;
+            let mut texts = Vec::new();
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280., 900.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.paint_ui(ui),
+            );
+            for clipped in &output.shapes {
+                collect_texts(&clipped.shape, &mut texts);
+            }
+            output.drop_without_applying_deltas();
+            texts.iter().any(|(t, _)| t == "Send raw request")
+        };
+        console_visible(false);
+        assert!(console_visible(false));
+        assert!(!console_visible(true));
+        assert!(console_visible(false));
     }
 
     #[test]
