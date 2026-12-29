@@ -69,6 +69,19 @@ impl Codex {
         Ok(Self(Client::new(process)))
     }
 
+    /// Negotiate with the running App Server before offering browser login.
+    ///
+    /// # Errors
+    /// Rejects incompatible server versions and unexpected configuration homes.
+    pub fn probe(process: Process, cancel: &AtomicBool) -> Result<Self> {
+        if process.agent() != Agent::Codex {
+            return Err(INVALID);
+        }
+        let mut client = Client::new(process);
+        client.probe(cancel)?;
+        Ok(Self(client))
+    }
+
     /// Run explicit browser sign-in. The callback receives a temporary URL, never a token file.
     ///
     /// # Errors
@@ -146,14 +159,31 @@ impl<W: Wire> Client<W> {
             }
         }
     }
+    fn handshake(&mut self, cancel: &AtomicBool) -> Result<Value> {
+        let info = self.call(
+            "initialize",
+            &json!({"clientInfo":{"name":"reviewable","version":env!("CARGO_PKG_VERSION")}}),
+            cancel,
+        )?;
+        self.wire.send(&json!({"method":"initialized"}), cancel)?;
+        Ok(info)
+    }
+
+    fn probe(&mut self, cancel: &AtomicBool) -> Result<()> {
+        let info = self.handshake(cancel)?;
+        let agent = field(&info, "userAgent")?;
+        if agent.split_ascii_whitespace().next() != Some(format!("reviewable/{VERSION}").as_str())
+            || info["codexHome"] != self.wire.cwd()?
+        {
+            return Err(INVALID);
+        }
+        self.initialized = true;
+        Ok(())
+    }
+
     fn init(&mut self, cancel: &AtomicBool) -> Result<()> {
         if !self.initialized {
-            self.call(
-                "initialize",
-                &json!({"clientInfo":{"name":"reviewable","version":env!("CARGO_PKG_VERSION")}}),
-                cancel,
-            )?;
-            self.wire.send(&json!({"method":"initialized"}), cancel)?;
+            self.handshake(cancel)?;
             self.initialized = true;
         }
         Ok(())

@@ -287,3 +287,74 @@ fn mismatched_or_excessive_setup_notices_block_prompts() {
         assert!(!sent.iter().any(|v| v["method"] == "session/prompt"));
     }
 }
+
+#[test]
+fn probe_stops_before_session_creation() {
+    for version in [1, 2] {
+        let mut sent = Vec::new();
+        let io = Fake {
+            sent: &mut sent,
+            proofs: VecDeque::new(),
+            frames: VecDeque::from([json!({"jsonrpc":"2.0","id":1,"result":{
+                "protocolVersion":version,"agentCapabilities":{}
+            }})]),
+        };
+        let mut grok = Grok { io, ready: None };
+        assert_eq!(
+            grok.initialize(&AtomicBool::new(false)).is_ok(),
+            version == 1
+        );
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["method"], "initialize");
+        assert_eq!(sent[0]["params"]["clientCapabilities"]["terminal"], false);
+    }
+}
+
+#[test]
+fn browser_check_never_starts_a_session_even_with_available_credit() {
+    let safe = "https://auth.x.ai/authorize?state=example";
+    for (url, method, metered, success) in [
+        (safe, "grok.com", json!(false), true),
+        (
+            "https://auth.x.ai.invalid/authorize",
+            "grok.com",
+            json!(false),
+            false,
+        ),
+        (safe, "xai.api_key", json!(false), false),
+        (safe, "grok.com", json!(true), false),
+        (safe, "grok.com", Value::Null, false),
+    ] {
+        let reply = |id: u64, result: Value| json!({"jsonrpc":"2.0","id":id,"result":result});
+        let mut sent = Vec::new();
+        let io = Fake {
+            sent: &mut sent,
+            proofs: VecDeque::new(),
+            frames: VecDeque::from([
+                reply(
+                    1,
+                    json!({"protocolVersion":1,"agentCapabilities":{},"authMethods":[{"id":"grok.com"}]}),
+                ),
+                reply(3, json!({"auth_url":url,"mode":"loopback"})),
+                reply(2, json!({})),
+                reply(100, json!({"methodId":method})),
+                reply(
+                    101,
+                    json!({"onDemandEnabled":metered,"creditUsagePercent":12.5}),
+                ),
+            ]),
+        };
+        let mut grok = Grok { io, ready: None };
+        let result = grok.login(&AtomicBool::new(false), |opened| {
+            assert_eq!(opened, safe);
+            Ok(())
+        });
+        assert_eq!(result.is_ok(), success);
+        assert!(sent.iter().all(|frame| {
+            !frame["method"]
+                .as_str()
+                .expect("method")
+                .starts_with("session/")
+        }));
+    }
+}

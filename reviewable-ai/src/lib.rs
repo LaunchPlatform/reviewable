@@ -8,6 +8,7 @@ pub mod provider;
 
 pub mod explore;
 pub mod grok;
+pub mod installation;
 pub mod worker;
 use std::sync::atomic::{AtomicBool, Ordering};
 

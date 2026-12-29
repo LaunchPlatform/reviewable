@@ -164,3 +164,53 @@ fn malformed_rpc_envelopes_never_reach_adapters() {
         assert_eq!(child.receive(&AtomicBool::new(false)), Err(INVALID));
     }
 }
+
+#[test]
+fn isolated_protocol_checks_do_not_send_prompts() {
+    let dir = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .expect("fixture directory");
+    let repo = dir.path().join("repo");
+    fs::create_dir(&repo).expect("checkout");
+    let cancel = AtomicBool::new(false);
+    for (agent, args, result) in [
+        (
+            Agent::Codex,
+            "app-server",
+            format!(
+                r#"{{"codexHome":"$HOME","userAgent":"reviewable/{} (test)"}}"#,
+                crate::codex::VERSION
+            ),
+        ),
+        (
+            Agent::GrokBuild,
+            "agent --no-leader stdio",
+            r#"{"protocolVersion":1,"agentCapabilities":{}}"#.to_owned(),
+        ),
+    ] {
+        let path = dir.path().join("cli");
+        let script = format!(
+            r#"#!/bin/sh
+set -eu
+test "$*" = "{args}"
+test "$PWD" = "$HOME"
+read -r init
+case "$init" in *'"method":"initialize"'*) ;; *) exit 1 ;; esac
+cat <<END
+{{"jsonrpc":"2.0","id":1,"result":{result}}}
+END
+read -r next
+"#
+        );
+        fs::write(&path, script).expect("fixture");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("execute");
+        let child = Process::launch(agent, &path, &repo, &cancel).expect("launch");
+        let home = child.directory().to_owned();
+        match agent {
+            Agent::Codex => drop(crate::codex::Codex::probe(child, &cancel).expect("App Server")),
+            Agent::GrokBuild => crate::grok::probe(child, &cancel).expect("ACP"),
+        }
+        assert!(!home.exists());
+    }
+}

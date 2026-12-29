@@ -27,6 +27,42 @@ pub fn connect(process: Process) -> Result<impl Session> {
     })
 }
 
+/// Test ACP negotiation without creating a session or sending a prompt.
+///
+/// # Errors
+/// Rejects the wrong provider, unsupported ACP versions and malformed responses.
+pub fn probe(process: Process, cancel: &AtomicBool) -> Result<()> {
+    if process.agent() != Agent::GrokBuild {
+        return Err(INVALID);
+    }
+    Grok {
+        io: process,
+        ready: None,
+    }
+    .initialize(cancel)
+    .map(|_| ())
+}
+
+/// Sign in for a temporary account check. Usage is informational and never
+/// authorizes a turn. The process and its temporary credentials are dropped.
+///
+/// # Errors
+/// Rejects non-browser login, unexpected redirects and unknown billing.
+pub fn check_account(
+    process: Process,
+    cancel: &AtomicBool,
+    open: impl FnOnce(&str) -> Result<()>,
+) -> Result<f64> {
+    if process.agent() != Agent::GrokBuild {
+        return Err(INVALID);
+    }
+    Grok {
+        io: process,
+        ready: None,
+    }
+    .login(cancel, open)
+}
+
 // Private to the adapter so consumers cannot attach their own proof to a live process.
 struct Proof {
     account: String,
@@ -136,6 +172,71 @@ fn response(message: &Value, id: u64) -> Result<&Value> {
 }
 
 impl<T: Transport> Grok<T> {
+    fn initialize(&mut self, cancel: &AtomicBool) -> Result<Value> {
+        self.request(1, "initialize", &json!({"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}}), cancel)?;
+        let init = self.io.receive(cancel)?;
+        let handshake = response(&init, 1)?;
+        if handshake["protocolVersion"] != 1 || !handshake["agentCapabilities"].is_object() {
+            return Err(INVALID);
+        }
+        Ok(handshake.clone())
+    }
+
+    fn login(&mut self, cancel: &AtomicBool, open: impl FnOnce(&str) -> Result<()>) -> Result<f64> {
+        let init = self.initialize(cancel)?;
+        let methods = init["authMethods"].as_array().ok_or(INVALID)?;
+        if !matches!(methods.as_slice(), [method] if method["id"] == "grok.com") {
+            return Err("Grok Build requires an isolated browser login.");
+        }
+        self.request(2, "authenticate", &json!({"methodId":"grok.com","_meta":{"use_oauth":true,"force_interactive":true,"request_seq":2}}), cancel)?;
+        let url = self.login_url(cancel)?;
+        check(cancel)?;
+        open(url.as_str())?;
+        response(&self.io.receive(cancel)?, 2)?;
+        self.request(100, "_x.ai/auth/info", &json!({}), cancel)?;
+        let info = self.io.receive(cancel)?;
+        if response(&info, 100)?["methodId"] != "grok.com" {
+            return Err(BILLING);
+        }
+        self.request(101, "_x.ai/billing", &json!({}), cancel)?;
+        let reply = self.io.receive(cancel)?;
+        let billing = response(&reply, 101)?;
+        if billing["onDemandEnabled"] != false {
+            return Err("Grok on-demand billing is enabled or unknown. Sending is disabled.");
+        }
+        billing["creditUsagePercent"]
+            .as_f64()
+            .filter(|used| (0.0..=100.0).contains(used))
+            .ok_or(BILLING)
+    }
+
+    fn login_url(&mut self, cancel: &AtomicBool) -> Result<url::Url> {
+        // The interactive login task may not have registered its URL yet.
+        for id in 3..63 {
+            self.request(id, "_x.ai/auth/get_url", &json!({}), cancel)?;
+            let frame = self.io.receive(cancel)?;
+            let login = response(&frame, id)?;
+            if login["auth_url"].is_null() {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                continue;
+            }
+            let url =
+                url::Url::parse(login["auth_url"].as_str().ok_or(INVALID)?).map_err(|_| INVALID)?;
+            if login["mode"] != "loopback"
+                || url.scheme() != "https"
+                || url.host_str() != Some("auth.x.ai")
+                || url.port().is_some()
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.path() != "/authorize"
+            {
+                return Err(INVALID);
+            }
+            return Ok(url);
+        }
+        Err("Grok Build did not provide a browser login URL.")
+    }
+
     fn request(
         &mut self,
         id: u64,
@@ -299,12 +400,7 @@ impl<T: Transport> Grok<T> {
 impl<T: Transport> Session for Grok<T> {
     fn discover(&mut self, cancel: &AtomicBool) -> Result<Capabilities> {
         self.ready = None;
-        self.request(1, "initialize", &json!({"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}}), cancel)?;
-        let init = self.io.receive(cancel)?;
-        let handshake = response(&init, 1)?;
-        if handshake["protocolVersion"] != 1 || !handshake["agentCapabilities"].is_object() {
-            return Err(INVALID);
-        }
+        self.initialize(cancel)?;
         let proof = self.verified(cancel)?;
         let cwd = self.io.directory().to_str().ok_or(INVALID)?;
         self.request(

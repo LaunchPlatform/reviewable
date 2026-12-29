@@ -32,15 +32,23 @@ verification and account integration are still required before activation.
 The Codex adapter targets the App Server v2 schema generated locally with
 `codex-cli 0.172.0-alpha.2`. Tests cover browser login correlation, ChatGPT
 identity and quota, paged model discovery, ephemeral threads, text streaming
-and interruption. The app checks standard installation locations without
-executing a binary. Storybook exercises the picker with synthetic accounts.
+and interruption. **Check installation** searches standard locations including the NixOS
+system profile and up to 128 directory entries including absolute PATH entries.
+This step never executes a binary. PATH-only matches are informational.
+With an open checkout, a separate explicit action runs a system installation
+in a temporary home. Codex must report the supported version and matching
+home before Reviewable offers a temporary browser account check. Storybook exercises the picker with synthetic accounts.
 Real processes report unverified billing until release testing establishes
 routing, tool confinement and fallback behavior. No account is persisted.
 
 The Grok Build adapter uses ACP v1 with flat model configuration options.
 The app can check local installation and Storybook shows model selection.
 ACP alone cannot attest to the account, subscription or API fallback settings.
-The adapter stops after initialization until a separate verifier is available.
+The account check negotiates ACP, requests interactive grok.com authentication,
+opens a loopback login on auth.x.ai and reads the auth method and reported
+credit usage. Missing or enabled on-demand billing fails the check. A successful
+check does not prove model eligibility or prevent future metered fallback.
+The prompt path stops after initialization until a separate verifier is available.
 Tests inject eligibility evidence only through a private fake transport.
 
 ## Connecting an account
@@ -90,7 +98,7 @@ The app owns the registry, session secrets, worker lifecycle and UI.
 | Adapter | Proposed transport and verification |
 | --- | --- |
 | Codex | Launch `codex app-server` over stdio. Initialize JSON-RPC, use `account/read`, `account/login/start`, `account/rateLimits/read` and `model/list` where supported. Start a thread with `thread/start`, send `turn/start`, consume streamed events and stop with `turn/interrupt`. Generate bindings against a tested CLI version. |
-| Grok Build | Launch `grok agent stdio`. Use the CLI's browser login and negotiate [ACP](https://agentclientprotocol.com/) capabilities. Test `session/new`, model options, `session/prompt`, updates, permission requests and `session/cancel`. Verify how the CLI reports account and billing mode independently of ACP. Evaluate the Rust `agent-client-protocol` crate against recorded synthetic sessions. |
+| Grok Build | Launch `grok agent --no-leader stdio`. Use the CLI's browser login and negotiate [ACP](https://agentclientprotocol.com/) capabilities. Test `session/new`, model options, `session/prompt`, updates, permission requests and `session/cancel`. Verify how the CLI reports account and billing mode independently of ACP. Evaluate the Rust `agent-client-protocol` crate against recorded synthetic sessions. |
 
 Use Tokio process and I/O support with Serde JSON in a background worker.
 Accept only trusted executable paths outside the repository. Start in an

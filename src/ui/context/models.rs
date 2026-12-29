@@ -431,7 +431,7 @@ impl Settings {
             settings.subscriptions.use_fixtures();
             settings.preview = true;
         }
-        settings.show(ui, registry);
+        settings.show(ui, registry, None);
     }
     fn edit(&mut self, ui: &mut Ui) {
         if let Some(editor) = &mut self.editor {
@@ -506,7 +506,12 @@ impl Settings {
             ui.label(&self.notice);
         }
     }
-    fn show(&mut self, ui: &mut Ui, r: &mut Registry) -> bool {
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        r: &mut Registry,
+        repository: Option<&std::path::Path>,
+    ) -> bool {
         let mut dirty = false;
         crate::ui::kit::internal_page(ui, crate::shell::InternalPage::Ai, |ui| {
             ui.label("Send shares your question and attached code with the selected model. Prior chat stays local. A loopback server can forward requests to other providers. Hosted APIs may charge for usage.");
@@ -537,7 +542,7 @@ impl Settings {
                 return;
             }
             self.choices.clear();
-            self.subscriptions.show(ui);
+            self.subscriptions.show(ui, repository);
             if ui.add(kit::button("Add model")).clicked() {
                 self.editor = Some(Editor::default());
                 self.notice.clear();
@@ -599,13 +604,13 @@ impl Settings {
         dirty
     }
 }
-pub(in crate::ui) fn page(ui: &mut Ui) {
+pub(in crate::ui) fn page(ui: &mut Ui, repository: Option<&std::path::Path>) {
     super::with(&ui.ctx().clone(), |s| {
         s.settings.durable = s.store.is_some();
         if s.store.as_ref().is_some_and(super::history::Store::failed) {
             ui.label("History write failed. Changes have not been saved.");
         }
-        s.dirty |= s.settings.show(ui, &mut s.book.models);
+        s.dirty |= s.settings.show(ui, &mut s.book.models, repository);
     });
 }
 

@@ -188,3 +188,23 @@ fn invalidate_discovery_on_changed_quota_or_models() {
         assert!(!format!("{:?}", f.sent).contains("private"));
     }
 }
+
+#[test]
+fn probe_checks_live_version_and_isolated_home_before_login() {
+    for (version, home, valid) in [
+        (super::VERSION, "/isolated", true),
+        ("0.172.0-alpha.20", "/isolated", false),
+        (super::VERSION, "/outside", false),
+    ] {
+        let mut f = Fixture::default();
+        f.replies.push_back(json!({"id":1,"result":{
+            "userAgent":format!("reviewable/{version} (Linux)"),
+            "codexHome":home
+        }}));
+        let mut client = Client::new(&mut f);
+        assert_eq!(client.probe(&AtomicBool::new(false)).is_ok(), valid);
+        assert_eq!(client.initialized, valid);
+        assert_eq!(f.sent.len(), 2);
+        assert_eq!(f.sent[1]["method"], "initialized");
+    }
+}

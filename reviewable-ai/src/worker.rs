@@ -95,7 +95,7 @@ impl Process {
         let mut command = Command::new(binary);
         let args: &[&str] = match agent {
             Agent::Codex => &["app-server"],
-            Agent::GrokBuild => &["agent", "stdio"],
+            Agent::GrokBuild => &["agent", "--no-leader", "stdio"],
         };
         command
             .args(args)
