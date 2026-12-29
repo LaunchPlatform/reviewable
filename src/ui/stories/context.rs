@@ -58,7 +58,8 @@ impl StoryState for TitleBars {
                 windows,
                 ..Default::default()
             };
-            if let Some(event) = title_bar(ui, state, tool) {
+            let action = ui.push_id(ui.next_auto_id(), |ui| title_bar(ui, state, tool));
+            if let Some(event) = action.inner {
                 self.0 = format!("{event:?}");
             }
             ui.separator();
@@ -299,4 +300,17 @@ impl StoryState for Fixture {
             self.state.on_event(&event);
         }
     }
+}
+
+#[test]
+fn title_bar_examples_use_independent_controls() {
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+    let mut story = TitleBars::default();
+    let output = ctx.run_ui(egui::RawInput::default(), |ui| story.ui(ui));
+    let clash = output.shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text().contains("First use of widget ID"))
+    });
+    output.drop_without_applying_deltas();
+    assert!(!clash, "the example title bars share a widget ID");
 }
