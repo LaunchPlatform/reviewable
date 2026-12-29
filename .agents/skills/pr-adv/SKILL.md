@@ -48,6 +48,24 @@ and head commits, and draft status. If draft creation is unavailable or
 publication fails, stop and report the blocker. Keep new and reused drafts
 in draft through adversarial review, fixes, verification and the user briefing.
 
+### Register dependent PRs as a native GitHub stack
+
+When you choose a stack, register it through the GitHub REST API after
+opening the PRs. Chaining base branches alone does not create a GitHub stack.
+
+1. Check each PR's existing membership via GraphQL `PullRequest.stack`.
+   Order the PRs from bottom to top. Each successive PR must target the
+   preceding PR's head branch.
+2. For a new stack, `POST /repos/{owner}/{repo}/stacks` with the ordered
+   PR numbers, for example `{"pull_requests":[101,102,103]}`. Reuse an
+   existing matching stack. To extend it, send only the new PRs in order
+   to `POST /repos/{owner}/{repo}/stacks/{stack_number}/add`.
+3. Read back `GET /repos/{owner}/{repo}/stacks/{stack_number}` and verify
+   that `pull_requests[].number` matches the full intended order. Include
+   the verified stack number in the briefing. If membership conflicts,
+   registration fails or verification is incomplete, report the blocker
+   and keep new drafts in draft. Never claim a stack based on branches alone.
+
 ## 2. Challenge the published diff
 
 Only after confirming the PR exists, start a separate reviewer subagent.
