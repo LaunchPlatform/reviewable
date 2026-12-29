@@ -129,6 +129,7 @@ impl ContextUiState {
                 return false;
             }
             ContextEvent::OpenSymbol { .. }
+            | ContextEvent::RefreshPath
             | ContextEvent::Retarget { .. }
             | ContextEvent::OpenReference { .. } => return false,
         }
@@ -150,6 +151,7 @@ pub(in crate::ui) struct ContextRepo<'a> {
     pub index_ready: bool,
     pub before_index: Option<&'a SymbolIndex>,
     pub indexing: bool,
+    pub processing_paths: bool,
     /// Path and lines of the open diff. `None` when a file or nothing is open.
     pub diff: Option<(&'a str, &'a [DiffLine])>,
 }
@@ -168,6 +170,7 @@ pub(in crate::ui) enum ContextEvent {
         address: String,
         pane: ContextPane,
     },
+    RefreshPath,
     Retarget {
         address: String,
         pane: ContextPane,
@@ -308,11 +311,21 @@ pub(in crate::ui) struct Inspection {
 }
 
 impl ContextPanes {
+    pub(in crate::ui) fn refresh_path(&mut self) {
+        if let Some(view) = &mut self.current_path {
+            view.apply_update();
+        }
+    }
+
     /// One job per displayed comparison. Replacing the slot cancels its
     /// previous worker. Never install a result into a different inspection.
     pub(in crate::ui) fn refresh_async(&mut self, ctx: &egui::Context, index: &Arc<SymbolIndex>) {
         self.refresh = None;
         self.current = None;
+        // Supersede the staged snapshot before cloning the visible map.
+        if let Some(view) = &mut self.current_path {
+            view.discard_update();
+        }
         let mut path = self
             .current_path
             .clone()
@@ -328,7 +341,7 @@ impl ContextPanes {
         let index = Arc::clone(index);
         self.refresh = Worker::queued(Priority::Inspect, ctx.clone(), move |cancel| {
             if let Some(view) = &mut path {
-                view.refresh(&index);
+                view.prepare_update(&index);
             }
             let refs = address
                 .filter(|_| !cancel.load(std::sync::atomic::Ordering::Relaxed))
@@ -875,6 +888,7 @@ impl ContextEvent {
 fn show_call_path(
     ui: &mut egui::Ui,
     view: &CallPathView,
+    processing: crate::ui::kit::Toggle,
     pane: ContextPane,
     editor_symbol: Option<&str>,
     events: &mut Vec<ContextEvent>,
@@ -892,10 +906,15 @@ fn show_call_path(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_max_height(height.max(300.));
-            ui.push_id(pane_salt(pane), |ui| crate::ui::call_path::show(ui, &props))
-                .inner
+            ui.push_id(pane_salt(pane), |ui| {
+                crate::ui::call_path::show(ui, &props, processing)
+            })
+            .inner
         })
         .inner;
+    if report.refresh {
+        events.push(ContextEvent::RefreshPath);
+    }
     events.extend(
         report
             .events
@@ -1025,6 +1044,7 @@ pub(in crate::ui) fn show_cursor(
 }
 
 struct ContextPaint<'a> {
+    processing_paths: bool,
     panes: &'a ContextPanes,
     tab: Tab,
     editor_symbol: Option<&'a str>,
@@ -1046,7 +1066,14 @@ fn paint_result(
 ) -> Option<String> {
     if paint.tab == Tab::Paths {
         if let Some(path) = call_path_in(paint.panes, pane) {
-            return show_call_path(ui, path, pane, paint.editor_symbol, events);
+            return show_call_path(
+                ui,
+                path,
+                (pane == ContextPane::Current && paint.processing_paths).into(),
+                pane,
+                paint.editor_symbol,
+                events,
+            );
         }
     } else if let Some(list) = refs_in(paint.panes, pane) {
         egui::ScrollArea::vertical()
@@ -1225,6 +1252,7 @@ fn show_frame(
     };
     let panes = repo.panes;
     let paint = ContextPaint {
+        processing_paths: repo.processing_paths,
         panes,
         tab,
         editor_symbol: props.editor_symbol,
@@ -1540,6 +1568,37 @@ mod tests {
     }
 
     #[test]
+    fn new_callers_wait_for_refresh() {
+        let dir = crate::test_support::TempDir::with_files(
+            "preview-callers",
+            &[("lib.rs", "fn target() {}\n")],
+        );
+        let index = crate::symbols::index_repo(&dir);
+        let target = index.symbol_at("lib.rs", 1, "target").unwrap();
+        let view = super::CallPathView::retarget(&index, &target.address).unwrap();
+        let mut panes = super::ContextPanes::default();
+        place_call_path(&mut panes, ContextPane::Current, view);
+        dir.write("lib.rs", "fn target() {}\nfn caller() { target(); }\n");
+        let updated = std::sync::Arc::new(crate::symbols::index_repo(&dir));
+        assert_eq!(
+            updated.call_path_for(&target.address).chains[0][0].name,
+            "caller"
+        );
+        let ctx = egui::Context::default();
+        panes.refresh_async(&ctx, &updated);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while panes.refresh.is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            panes.poll_refresh(&updated);
+            std::thread::yield_now();
+        }
+        assert!(
+            panes.current_path.as_ref().unwrap().path.chains.is_empty(),
+            "a background update replaced the map before Refresh"
+        );
+    }
+
+    #[test]
     fn expanded_map_stays_open_after_single_and_double_curve_clicks() {
         use super::{ContextEvent, ContextProps, ContextRepo, ContextUiState};
         use egui::{Event, PointerButton};
@@ -1578,6 +1637,7 @@ mod tests {
                                 index_ready: true,
                                 before_index: None,
                                 indexing: false,
+                                processing_paths: false,
                                 diff: None,
                             }),
                             editor_symbol: None,
@@ -1664,6 +1724,7 @@ mod tests {
                     super::show_call_path(
                         ui,
                         &view,
+                        crate::ui::kit::Toggle::Off,
                         super::ContextPane::Current,
                         None,
                         &mut Vec::new(),
@@ -1857,6 +1918,7 @@ mod tests {
         let output = ctx.run_ui(input, |ui| {
             area = ui.available_rect_before_wrap();
             let paint = super::ContextPaint {
+                processing_paths: false,
                 panes: &panes,
                 tab: super::Tab::Paths,
                 editor_symbol: None,

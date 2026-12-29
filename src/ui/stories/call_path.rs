@@ -12,6 +12,26 @@ pub(super) fn stories() -> Vec<Story> {
     vec![
         file_map(),
         Story {
+            name: "Processing files",
+            make: || {
+                Box::new(FileMap {
+                    example: Example::Processing,
+                    ..FileMap::default()
+                })
+            },
+            ..file_map()
+        },
+        Story {
+            name: "New callers available",
+            make: || {
+                Box::new(FileMap {
+                    example: Example::Updated,
+                    ..FileMap::default()
+                })
+            },
+            ..file_map()
+        },
+        Story {
             name: "Deep callers",
             make: || {
                 Box::new(FileMap {
@@ -149,7 +169,7 @@ impl StoryState for Fixture {
         };
         let report = ui
             .allocate_ui(egui::vec2(560.0, ui.available_height()), |ui| {
-                crate::ui::call_path::show(ui, &props)
+                crate::ui::call_path::show(ui, &props, crate::ui::kit::Toggle::Off)
             })
             .inner;
         self.hovered = report.node_hover;
@@ -173,6 +193,8 @@ fn file_map() -> Story {
 enum Example {
     #[default]
     Map,
+    Processing,
+    Updated,
     Deep,
     Sequence,
 }
@@ -282,6 +304,12 @@ pub fn run(input: &str, query: &str) -> Option<usize> {
     .into_iter()
     .map(|(p, s)| (p.to_owned(), s.to_owned()))
     .collect();
+    if example == Example::Updated {
+        let (mut view, _) = sample(Example::Map, cancel);
+        let (_, index) = sample(Example::Deep, cancel);
+        view.prepare_update(&index);
+        return (view, index);
+    }
     if example == Example::Deep {
         sources.insert(
             "src/main.rs".into(),
@@ -348,13 +376,17 @@ impl StoryState for FileMap {
     fn ui(&mut self, ui: &mut egui::Ui) {
         let hint = if self.example == Example::Deep && self.last.is_empty() {
             "Expand events.rs or choose 8 layers to trace the call back to main."
-        } else if self.example == Example::Map && self.last.is_empty() {
+        } else if matches!(
+            self.example,
+            Example::Map | Example::Processing | Example::Updated
+        ) && self.last.is_empty()
+        {
             "Click a curve to pin its route. Click a highlighted call line to open the call site."
         } else {
             &self.last
         };
         ui.add(egui::Label::new(hint).truncate());
-        if let Some(view) = &self.view {
+        if let Some(view) = &mut self.view {
             if self.example == Example::Sequence {
                 crate::ui::call_path::map::sequence_story(ui, view);
                 return;
@@ -363,7 +395,14 @@ impl StoryState for FileMap {
                 view,
                 editor_symbol: None,
             };
-            let report = crate::ui::call_path::show(ui, &props);
+            let report = crate::ui::call_path::show(
+                ui,
+                &props,
+                (self.example == Example::Processing).into(),
+            );
+            if report.refresh {
+                view.apply_update();
+            }
             if let Some(event) = report.events.last()
                 && let Some(index) = &self.index
             {

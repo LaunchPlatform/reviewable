@@ -1326,6 +1326,10 @@ impl super::ReviewApp {
                     ui,
                     &mut self.context_ui,
                     self.index_wait.as_ref(),
+                    self.analysis_wait
+                        .as_ref()
+                        .is_some_and(|wait| wait.progress_visible(self.progress_show_delay))
+                        .into(),
                     self.session.as_ref().filter(|_| page.is_none()),
                     editor_symbol.as_deref(),
                     cmds,

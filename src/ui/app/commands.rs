@@ -113,6 +113,11 @@ impl crate::ui::ReviewApp {
             } => {
                 self.apply_open_symbol(&path, line, &name, &address, pane);
             }
+            Cmd::RefreshCallPath => {
+                if let Some(session) = &mut self.session {
+                    session.context.refresh_path();
+                }
+            }
             Cmd::RetargetCallPath { address, pane } => self.retarget_call_path(&address, pane),
             Cmd::CycleEdge { from, to, pane } => self.cycle_edge(&from, &to, pane),
             Cmd::Picker(action) => self.apply_picker(action),

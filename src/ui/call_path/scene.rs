@@ -6,14 +6,14 @@ use crate::highlight::TokenSpan;
 use crate::symbols::{CallEdgeKind, SymbolIndex};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Row {
     pub number: u32,
     pub text: String,
     pub spans: Vec<TokenSpan>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct Panel {
     pub path: String,
     pub depth: usize,
@@ -21,14 +21,14 @@ pub(super) struct Panel {
     pub rows: Vec<Row>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Port {
     pub panel: usize,
     pub node: usize,
     pub line: u32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Link {
     pub from: Port,
     pub to: Port,
@@ -36,7 +36,7 @@ pub(super) struct Link {
     pub depth: usize,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Scene {
     pub scopes: BTreeMap<String, std::ops::RangeInclusive<u32>>,
     pub entries: BTreeSet<String>,

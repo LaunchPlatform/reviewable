@@ -248,7 +248,14 @@ impl State {
             }
         }
         if let Some(Ok(index)) = Worker::poll(&mut self.context.indexing) {
+            self.viewer
+                .get_mut()
+                .inspection_mut()
+                .refresh_async(ctx, &index);
             self.context.index = Some(index);
+        }
+        if let Some(index) = self.project_index() {
+            self.viewer.get_mut().inspection_mut().poll_refresh(&index);
         }
         self.poll_review_analysis(ctx, root, trust);
         self.poll_browser(ctx);
@@ -501,6 +508,108 @@ pub(super) mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("missing review sources: {:?}", state.context.error)
+    }
+
+    #[test]
+    fn file_preview_picks_up_project_callers_on_refresh() {
+        use crate::ui::context::panel::{ContextPane, ContextUiState, place_call_path};
+        use std::time::{Duration, Instant};
+        let mut state = ready();
+        let path = "src/helper.rs";
+        let blob = crate::highlight::Blob::new(
+            path,
+            "pub fn remote_only() {}\n".into(),
+            crate::git::review::Retention::Session,
+        );
+        let index = SymbolIndex::reviewed_file(
+            path,
+            &blob,
+            state.reviewed_oid().unwrap(),
+            &std::sync::atomic::AtomicBool::default(),
+        );
+        let target = index.symbol_at(path, 1, "remote_only").unwrap();
+        let view = crate::ui::call_path::CallPathView::retarget(&index, &target.address).unwrap();
+        place_call_path(
+            state.viewer.get_mut().inspection_mut(),
+            ContextPane::Current,
+            view,
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        state.context.indexing = Some(Worker::fixture(Arc::default(), rx));
+        state.context.started = Instant::now().checked_sub(Duration::from_secs(1));
+        let project = state.context.index.take().unwrap();
+        let ctx = egui::Context::default();
+        let frame = |state: &State, events| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(500., 550.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| state.show_context(ui, &mut ContextUiState::default()),
+            );
+            let mut labels = String::new();
+            let mut button = None;
+            for shape in &output.shapes {
+                if let egui::Shape::Text(t) = &shape.shape {
+                    labels.push_str(t.galley.text());
+                    if t.galley.text().contains("Refresh") {
+                        button = Some(t.visual_bounding_rect().center());
+                    }
+                }
+            }
+            output.drop_without_applying_deltas();
+            (labels, button)
+        };
+        let (labels, button) = frame(&state, vec![]);
+        assert!(
+            labels.contains("Processing files") && labels.contains("Preview"),
+            "{labels}"
+        );
+        assert!(button.is_none());
+        tx.send(project).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            state.poll_context(
+                &ctx,
+                std::path::Path::new("."),
+                crate::analysis::TrustChoice::Syntax,
+            );
+            if state.viewer.get_mut().inspection_mut().refresh.is_none() {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let (labels, button) = frame(&state, vec![]);
+        assert!(!labels.contains("Processing files"), "{labels}");
+        let pos = button.unwrap_or_else(|| panic!("Missing Refresh: {labels}"));
+        for pressed in [true, false] {
+            frame(
+                &state,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let view = state
+            .viewer
+            .get_mut()
+            .inspection_mut()
+            .current_path
+            .as_ref()
+            .unwrap();
+        assert_eq!(view.path.chains[0][0].name, "main");
+        assert_eq!(view.path.address, target.address);
     }
 
     #[test]

@@ -588,9 +588,14 @@ impl State {
         ui: &mut egui::Ui,
         state: &mut super::context::panel::ContextUiState,
     ) {
+        use crate::ui::type_hover::Phase;
         let mut viewer = self.viewer.borrow_mut();
         viewer.project = self.project_index();
-        viewer.show_context(ui, self.review_document(), state);
+        let processing = matches!(
+            self.project_phase(crate::ui::app::PROGRESS_SHOW_DELAY),
+            Some(Phase::Preparing | Phase::Indexing | Phase::Analyzing(_))
+        );
+        viewer.show_context(ui, self.review_document(), state, processing.into());
     }
 
     fn select_file(&mut self, i: usize) {

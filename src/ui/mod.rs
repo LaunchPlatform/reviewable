@@ -1772,6 +1772,7 @@ enum Cmd {
     Github(github::Event),
     CloseAbout,
     Cli(CliAction),
+    RefreshCallPath,
     RetargetCallPath {
         address: String,
         pane: context::panel::ContextPane,
