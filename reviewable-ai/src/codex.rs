@@ -1,4 +1,4 @@
-//! Codex App Server v2. One isolated process owns sign-in, discovery and a single turn.
+//! Codex App Server v2. One isolated process owns sign-in, discovery and independent ephemeral turns.
 //! Wire fields follow the schema from codex-cli 0.172.0-alpha.2.
 use crate::{Agent, Billing, Capabilities, Session, VerifiedTurn, worker::Process};
 use serde_json::{Value, json};
@@ -36,8 +36,7 @@ impl Wire for Process {
         Self::interrupt(self, message);
     }
     fn verified(&self) -> bool {
-        // No released CLI has passed confinement and billing smoke tests yet.
-        false
+        self.authenticated
     }
 }
 
@@ -92,7 +91,22 @@ impl Codex {
         cancel: &AtomicBool,
         open: impl FnOnce(&str) -> Result<()>,
     ) -> Result<()> {
-        self.0.login(cancel, open)
+        self.0.wire.authenticated = false;
+        self.0.login(cancel, open)?;
+        self.0.wire.authenticated = true;
+        Ok(())
+    }
+
+    pub(crate) fn answer(
+        &mut self,
+        choice: &crate::Choice,
+        prompt: &str,
+        cancel: &AtomicBool,
+        update: impl FnMut(&str),
+    ) -> Result<String> {
+        use crate::Backend;
+        self.0.wire.begin_turn();
+        crate::subscription(choice, &mut self.0).answer(prompt, cancel, update)
     }
 
     /// Percentage consumed in the primary included usage window after discovery.
@@ -253,6 +267,8 @@ impl<W: Wire> Client<W> {
             .filter(|v| *v < 100)
             .ok_or(QUOTA)?;
         if quota["ordinaryUsageAllowed"] != true
+            || limits["credits"]["hasCredits"] == true
+            || limits["credits"]["unlimited"] == true
             || limits["planType"] != *plan
             || !limits["rateLimitReachedType"].is_null()
             || limits["spendControlReached"] != false
@@ -328,6 +344,20 @@ impl<W: Wire> Client<W> {
 
 impl<W: Wire> Session for Client<W> {
     fn discover(&mut self, cancel: &AtomicBool) -> Result<Capabilities> {
+        self.current(cancel)
+    }
+    fn turn(
+        mut self,
+        request: VerifiedTurn<'_>,
+        cancel: &AtomicBool,
+        update: impl FnMut(&str),
+    ) -> Result<String> {
+        (&mut self).turn(request, cancel, update)
+    }
+}
+
+impl<W: Wire> Client<W> {
+    fn current(&mut self, cancel: &AtomicBool) -> Result<Capabilities> {
         self.used = None;
         self.init(cancel)?;
         let account = self.identity(cancel)?;
@@ -370,9 +400,14 @@ impl<W: Wire> Session for Client<W> {
         }
         Err(INVALID)
     }
+}
 
+impl<W: Wire> Session for &mut Client<W> {
+    fn discover(&mut self, cancel: &AtomicBool) -> Result<Capabilities> {
+        self.current(cancel)
+    }
     fn turn(
-        mut self,
+        self,
         request: VerifiedTurn<'_>,
         cancel: &AtomicBool,
         update: impl FnMut(&str),
@@ -384,7 +419,7 @@ impl<W: Wire> Session for Client<W> {
         let params = json!({
             "cwd":cwd, "model":request.model(), "modelProvider":"openai",
             "ephemeral":true, "approvalPolicy":"never", "sandbox":"read-only",
-            "config":{"web_search":"disabled","features.shell_tool":false}
+            "config":{"web_search":"disabled","features.shell_tool":false,"features.apply_patch_freeform":false,"features.multi_agent":false}
         });
         let info = self.call("thread/start", &params, cancel)?;
         if info["model"] != request.model()

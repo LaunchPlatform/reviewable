@@ -1,0 +1,91 @@
+//! Exercise real pipes, login, discovery, revalidation and two independent
+//! prompts in the same process. No credentials or network are involved.
+use super::*;
+use std::{fs, os::unix::fs::PermissionsExt};
+const CODEX: &str = r#"
+read -r init
+echo '{"id":1,"result":{"userAgent":"reviewable/0.172.0-alpha.2 (Linux)","codexHome":"'"$HOME"'"}}'
+read -r initialized
+read -r login
+echo '{"id":2,"result":{"type":"chatgpt","loginId":"a","authUrl":"https://auth.openai.com/oauth/authorize"}}'
+echo '{"method":"account/login/completed","params":{"loginId":"a","success":true}}'
+id=2
+reply() {
+  id=$((id+1))
+  read -r request
+  case "$request" in *"$1"*) ;; *) exit 1;; esac
+  echo '{"id":'"$id"',"result":'"$2"'}'
+}
+for n in 0 1 2; do
+  reply account/read '{"account":{"type":"chatgpt","planType":"pro"},"userId":"fixture"}'
+  reply account/rateLimits/read '{"accountId":"team","ordinaryUsageAllowed":true,"rateLimits":{"planType":"pro","primary":{"usedPercent":10},"spendControlReached":false}}'
+  reply model/list '{"data":[{"model":"example","hidden":false}]}'
+  if [ "$n" = 0 ]; then continue; fi
+  reply thread/start '{"cwd":"'"$HOME"'","instructionSources":[],"thread":{"id":"t","cliVersion":"0.172.0-alpha.2","cwd":"'"$HOME"'","ephemeral":true,"modelProvider":"openai"},"model":"example","modelProvider":"openai","sandbox":{"type":"readOnly","networkAccess":false},"approvalPolicy":"never"}'
+  reply turn/start '{"turn":{"id":"a"}}'
+  echo '{"method":"item/agentMessage/delta","params":{"threadId":"t","turnId":"a","delta":"answer"}}'
+  echo '{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"a","status":"completed"}}}'
+done
+"#;
+
+const GROK: &str = r#"
+reply() {
+  read -r request
+  case "$request" in *"$1"*) ;; *) exit 1;; esac
+  echo '{"jsonrpc":"2.0","id":'"$2"',"result":'"$3"'}'
+}
+info='{"methodId":"grok.com","principalId":"fixture","teamBlockedReasons":[]}'
+credits='{"on_demand_enabled":false,"subscription_tier":"SuperGrok","config":{"creditUsagePercent":10}}'
+opts='{"sessionId":"s","configOptions":[{"type":"select","id":"model","category":"model","currentValue":"example","options":[{"value":"example"}]}]}'
+reply initialize 1 '{"protocolVersion":1,"agentCapabilities":{},"authMethods":[{"id":"grok.com"}]}'
+read -r authenticate
+reply get_url 3 '{"auth_url":"https://auth.x.ai/authorize","mode":"loopback"}'
+echo '{"jsonrpc":"2.0","id":2,"result":{}}'
+reply auth/info 100 "$info"
+reply billing 101 "$credits"
+for n in 0 1 2; do
+  reply auth/info 110 "$info"
+  reply billing 111 "$credits"
+  reply session/new 2 "$opts"
+  if [ "$n" = 0 ]; then continue; fi
+  reply session/set_config_option 3 "$opts"
+  reply auth/info 110 "$info"
+  reply billing 111 "$credits"
+  read -r request
+  case "$request" in *"session/prompt"*) ;; *) exit 1;; esac
+  echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}}}'
+  echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
+done
+"#;
+
+#[test]
+fn reuses_only_the_authenticated_process_and_streams_both_turns() {
+    for (agent, script) in [(Agent::Codex, CODEX), (Agent::GrokBuild, GROK)] {
+        let dir = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .expect("fixture");
+        let repo = dir.path().join("repo");
+        fs::create_dir(&repo).expect("checkout");
+        let cli = dir.path().join("cli");
+        fs::write(&cli, format!("#!/bin/sh\nset -eu\n{script}")).expect("write script");
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).expect("permissions");
+        let cancel = AtomicBool::new(false);
+        let process = Process::launch(agent, &cli, &repo, &cancel).expect("launch");
+        let connection = Connection::start(process, &cancel, |_| Ok(())).expect("sign in");
+        assert_eq!(connection.capabilities().models, ["example"]);
+        assert!(
+            connection
+                .answer("missing", "secret", &cancel, |_| {})
+                .is_err()
+        );
+        for prompt in ["first", "second"] {
+            let mut streamed = String::new();
+            let reply = connection
+                .answer("example", prompt, &cancel, |chunk| streamed.push_str(chunk))
+                .expect("turn");
+            assert_eq!(reply, "answer");
+            assert_eq!(streamed, reply);
+        }
+    }
+}

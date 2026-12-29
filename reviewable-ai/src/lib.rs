@@ -2,6 +2,7 @@
 #[cfg(feature = "bedrock")]
 mod bedrock;
 pub mod codex;
+pub mod connection;
 mod models;
 pub mod openrouter;
 pub mod provider;
@@ -61,6 +62,7 @@ pub struct Choice {
 }
 
 /// Fresh discovery result from the session that will perform the turn.
+#[derive(Clone)]
 pub struct Capabilities {
     /// Active provider.
     pub agent: Agent,

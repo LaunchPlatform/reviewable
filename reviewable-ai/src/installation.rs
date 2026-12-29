@@ -69,66 +69,59 @@ pub fn system_entry(path: &Path) -> bool {
         .any(|dir| path.parent() == Some(Path::new(dir)))
 }
 
-/// Temporary diagnostic. Neither action creates a saved model or accepts code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Check {
-    /// Negotiate the local protocol only.
-    Protocol,
-    /// Start a fresh sign-in and check available usage.
-    Account,
-}
-
-/// Run on a dedicated worker after the user confirms a trusted installation.
-/// Returns a display-safe status without account identifiers or login links.
-///
-/// # Errors
-/// Rejects unsupported paths, invalid protocol responses and account failures.
-pub fn check(
+fn launch(
     agent: Agent,
     path: &Path,
     repository: &Path,
-    action: Check,
     cancel: &AtomicBool,
-) -> Result<String, &'static str> {
-    use crate::{Session, codex::Codex, grok, worker::Process};
-    let name = binary(agent);
-    if !system_entry(path) || path.file_name().is_none_or(|file| file != name) {
+) -> Result<crate::worker::Process, &'static str> {
+    if !system_entry(path) || path.file_name().is_none_or(|file| file != binary(agent)) {
         return Err("Choose a trusted system installation.");
     }
-    let process = Process::launch(agent, path, repository, cancel)?;
-    let open = |url: &str| {
+    crate::worker::Process::launch(agent, path, repository, cancel)
+}
+
+/// Start an isolated browser login for this app window.
+///
+/// # Errors
+/// Rejects unsupported entry points, accounts, billing or model lists.
+pub fn sign_in(
+    agent: Agent,
+    path: &Path,
+    repository: &Path,
+    cancel: &AtomicBool,
+) -> Result<crate::connection::Connection, &'static str> {
+    let process = launch(agent, path, repository, cancel)?;
+    crate::connection::Connection::start(process, cancel, |url| {
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled");
         }
         webbrowser::open(url).map_err(|_| "Could not open the sign-in page.")
-    };
+    })
+}
+
+/// Negotiate the local protocol and drop the process without logging in.
+///
+/// # Errors
+/// Rejects unsupported entry points and malformed handshakes.
+pub fn probe(
+    agent: Agent,
+    path: &Path,
+    repository: &Path,
+    cancel: &AtomicBool,
+) -> Result<String, &'static str> {
+    let process = launch(agent, path, repository, cancel)?;
     match agent {
         Agent::Codex => {
-            let mut client = Codex::probe(process, cancel)?;
-            if action == Check::Protocol {
-                return Ok(format!(
-                    "Codex App Server {} responded.",
-                    crate::codex::VERSION
-                ));
-            }
-            client.login(cancel, open)?;
-            let capabilities = client.discover(cancel)?;
-            let percent = client.used_percent().ok_or("Codex did not report usage.")?;
+            crate::codex::Codex::probe(process, cancel)?;
             Ok(format!(
-                "ChatGPT reported {} models and {percent}% primary usage.",
-                capabilities.models.len()
+                "Codex App Server {} responded.",
+                crate::codex::VERSION
             ))
-        }
-        Agent::GrokBuild if action == Check::Protocol => {
-            grok::probe(process, cancel)?;
-            Ok("Grok Build responded over ACP v1.".into())
         }
         Agent::GrokBuild => {
-            let used = grok::check_account(process, cancel, open)?;
-            Ok(format!(
-                "Grok reported {used:.1}% of included credits used."
-            ))
+            crate::grok::probe(process, cancel)?;
+            Ok("Grok Build responded over ACP v1.".into())
         }
     }
 }
@@ -141,11 +134,10 @@ mod tests {
     #[test]
     fn arbitrary_paths_and_mismatched_names_cannot_trigger_login() {
         for path in ["/tmp/codex", "/usr/bin/grok", "/usr/bin/../bin/codex"] {
-            let result = check(
+            let result = probe(
                 Agent::Codex,
                 Path::new(path),
                 Path::new("/"),
-                Check::Account,
                 &AtomicBool::new(false),
             );
             assert_eq!(result, Err("Choose a trusted system installation."));

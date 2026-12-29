@@ -1,4 +1,4 @@
-//! One isolated CLI per attempt. Call only from a dedicated synchronous worker.
+//! One isolated CLI per sign-in. Call only from a dedicated synchronous worker.
 //! A fresh home prevents reuse of user CLI routing, credentials and hooks.
 //! This is transport isolation, not a sandbox for arbitrary executables.
 
@@ -22,7 +22,7 @@ const TIMEOUT: &str = "Agent timed out.";
 const FRAME: usize = 1024 * 1024;
 const LIFETIME: Duration = Duration::from_secs(120);
 
-/// A single attempt. The only output queue is a buffered OS pipe.
+/// A single session. The only output queue is a buffered OS pipe.
 /// Drop on the worker thread to tear down the process group and private home.
 pub struct Process {
     runtime: Runtime,
@@ -31,6 +31,7 @@ pub struct Process {
     output: BufReader<ChildStdout>,
     home: tempfile::TempDir,
     agent: Agent,
+    pub(crate) authenticated: bool,
     deadline: Instant,
     bytes_left: usize,
     denials_left: usize,
@@ -95,7 +96,17 @@ impl Process {
         let mut command = Command::new(binary);
         let args: &[&str] = match agent {
             Agent::Codex => &["app-server"],
-            Agent::GrokBuild => &["agent", "--no-leader", "stdio"],
+            Agent::GrokBuild => {
+                std::fs::write(home.path().join("reviewable.md"), crate::grok::PROFILE)
+                    .map_err(|_| LAUNCH)?;
+                &[
+                    "agent",
+                    "--no-leader",
+                    "--agent-profile",
+                    "reviewable.md",
+                    "stdio",
+                ]
+            }
         };
         command
             .args(args)
@@ -127,11 +138,19 @@ impl Process {
             output,
             home,
             agent,
+            authenticated: false,
             deadline: Instant::now() + LIFETIME,
             bytes_left: 8 * FRAME,
             denials_left: 32,
             failure: None,
         })
+    }
+
+    // Reset per-attempt limits only after a successful previous exchange.
+    pub(crate) fn begin_turn(&mut self) {
+        self.deadline = Instant::now() + LIFETIME;
+        self.bytes_left = 8 * FRAME;
+        self.denials_left = 32;
     }
 
     /// Isolated working directory for session setup.

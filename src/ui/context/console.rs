@@ -215,8 +215,8 @@ impl Console {
         live: &super::live::Live,
     ) -> Option<Action> {
         let mut action = None;
-        super::surface::model_picker(ui, &mut self.model, models);
-        let target = models.find(self.model);
+        super::surface::model_picker(ui, &mut self.model, models, &[]);
+        let target = models.find(self.model).filter(|t| !models.agent(t.id));
         if let Some(t) = target {
             ui.label(t.description());
         } else {
@@ -488,7 +488,13 @@ pub(in crate::ui) fn drawer(ui: &mut Ui, open: &mut bool) {
         super::with(&ui.ctx().clone(), |s| {
             match s.console.show(ui, &s.book.models, &s.live) {
                 Some(Action::Send) => {
-                    if let Some(target) = s.book.models.find(s.console.model).cloned() {
+                    if let Some(target) = s
+                        .book
+                        .models
+                        .find(s.console.model)
+                        .filter(|t| !s.book.models.agent(t.id))
+                        .cloned()
+                    {
                         s.launch(
                             ui.ctx(),
                             RAW,

@@ -45,7 +45,7 @@ fn eligible() -> Proof {
     Proof {
         account: "test".into(),
         billing: Billing::Subscription,
-        eligible_models: vec!["requested".into()],
+        eligible_models: Some(vec!["requested".into()]),
     }
 }
 
@@ -126,7 +126,7 @@ fn refuses_unverified_billing_and_changed_account_before_prompt() {
             ..eligible()
         }),
         Some(Proof {
-            eligible_models: vec!["default".into()],
+            eligible_models: Some(vec!["default".into()]),
             ..eligible()
         }),
     ] {

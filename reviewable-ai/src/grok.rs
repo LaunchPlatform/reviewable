@@ -1,6 +1,6 @@
 //! Grok Build over ACP v1. Model selection uses the CLI's flat `model`
 //! config option. ACP does not attest to billing or prevent API fallback.
-//! Keep real prompts disabled until a CLI-specific verifier is available.
+//! Only interactive Grok authentication in the private worker may send.
 use crate::{Agent, Billing, Capabilities, Session, VerifiedTurn, worker::Process};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -10,13 +10,25 @@ type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Unexpected Grok Build response. Check the installed version.";
 const BILLING: &str = "Grok Build subscription access could not be verified.";
 const MODEL: &str = "Grok Build did not confirm this model. Select a model again.";
+pub(crate) const PROFILE: &str = r"---
+name: reviewable
+description: Answer code review questions from supplied text
+toolConfig:
+  tools: []
+injectDefaultTools: false
+agentsMd: false
+discoverSkills: false
+inheritSkills: false
+---
+Answer only from the supplied question and code. Never execute commands or use tools.
+";
+
 const CANCELLED: &str = "Cancelled";
 
 /// Bind a trusted Grok Build process to one attempt. No code is sent on setup.
 ///
 /// # Errors
-/// Rejects a process launched for a different agent. Live discovery will fail
-/// closed until independent account and billing verification is supported.
+/// Rejects a process launched for another agent. Unsigned discovery fails closed.
 pub fn connect(process: Process) -> Result<impl Session> {
     if process.agent() != Agent::GrokBuild {
         return Err(INVALID);
@@ -43,31 +55,11 @@ pub fn probe(process: Process, cancel: &AtomicBool) -> Result<()> {
     .map(|_| ())
 }
 
-/// Sign in for a temporary account check. Usage is informational and never
-/// authorizes a turn. The process and its temporary credentials are dropped.
-///
-/// # Errors
-/// Rejects non-browser login, unexpected redirects and unknown billing.
-pub fn check_account(
-    process: Process,
-    cancel: &AtomicBool,
-    open: impl FnOnce(&str) -> Result<()>,
-) -> Result<f64> {
-    if process.agent() != Agent::GrokBuild {
-        return Err(INVALID);
-    }
-    Grok {
-        io: process,
-        ready: None,
-    }
-    .login(cancel, open)
-}
-
 // Private to the adapter so consumers cannot attach their own proof to a live process.
 struct Proof {
     account: String,
     billing: Billing,
-    eligible_models: Vec<String>,
+    eligible_models: Option<Vec<String>>,
 }
 
 trait Transport {
@@ -76,6 +68,9 @@ trait Transport {
     fn receive(&mut self, cancel: &AtomicBool) -> Result<Value>;
     fn interrupt(&mut self, message: &Value);
     fn verify(&mut self, cancel: &AtomicBool) -> Result<Proof>;
+    fn initialized(&self) -> bool {
+        false
+    }
 }
 
 impl Transport for Process {
@@ -91,10 +86,82 @@ impl Transport for Process {
     fn interrupt(&mut self, message: &Value) {
         self.interrupt(message);
     }
-    fn verify(&mut self, _: &AtomicBool) -> Result<Proof> {
-        // The CLI's paywall check alone cannot exclude API-key or metered
-        // fallback. Never infer eligibility from authMethods or ACP metadata.
-        Err(BILLING)
+    fn initialized(&self) -> bool {
+        self.authenticated
+    }
+    fn verify(&mut self, cancel: &AtomicBool) -> Result<Proof> {
+        if !self.authenticated {
+            return Err(BILLING);
+        }
+        let mut request = |id: u64, method: &str| -> Result<Value> {
+            self.send(
+                &json!({"jsonrpc":"2.0","method":method,"id":id,"params":{}}),
+                cancel,
+            )?;
+            let frame = self.receive(cancel)?;
+            Ok(response(&frame, id)?.clone())
+        };
+        let info = request(110, "_x.ai/auth/info")?;
+        let billing = request(111, "_x.ai/billing")?;
+        proof(&info, &billing)
+    }
+}
+
+fn proof(info: &Value, billing: &Value) -> Result<Proof> {
+    let tier = billing["subscription_tier"].as_str().ok_or(BILLING)?;
+    if info["methodId"] != "grok.com"
+        || !info["userBlockedReason"].is_null()
+        || info["teamBlockedReasons"]
+            .as_array()
+            .is_none_or(|v| !v.is_empty())
+        || billing["on_demand_enabled"] != false
+        || !matches!(
+            tier.to_ascii_lowercase()
+                .replace([' ', '_', '-'], "")
+                .as_str(),
+            "supergrok" | "supergrokheavy" | "heavy"
+        )
+        || billing["config"]["creditUsagePercent"]
+            .as_f64()
+            .is_none_or(|v| !(0.0..100.0).contains(&v))
+    {
+        return Err(BILLING);
+    }
+    let user = identifier(&info["principalId"]).or_else(|_| identifier(&info["email"]))?;
+    Ok(Proof {
+        account: json!([user, info["teamId"], info["organizationId"]]).to_string(),
+        billing: Billing::Subscription,
+        // ACP advertises the session's own model list and confirms the choice again.
+        eligible_models: None,
+    })
+}
+
+pub(crate) struct Signed(Grok<Process>);
+impl Signed {
+    pub(crate) fn start(
+        process: Process,
+        cancel: &AtomicBool,
+        open: impl FnOnce(&str) -> Result<()>,
+    ) -> Result<(Self, Capabilities)> {
+        let mut agent = Grok {
+            io: process,
+            ready: None,
+        };
+        agent.login(cancel, open)?;
+        agent.io.authenticated = true;
+        let caps = agent.discover(cancel)?;
+        Ok((Self(agent), caps))
+    }
+    pub(crate) fn answer(
+        &mut self,
+        choice: &crate::Choice,
+        prompt: &str,
+        cancel: &AtomicBool,
+        update: impl FnMut(&str),
+    ) -> Result<String> {
+        use crate::Backend;
+        self.0.io.begin_turn();
+        crate::subscription(choice, &mut self.0).answer(prompt, cancel, update)
     }
 }
 
@@ -256,7 +323,7 @@ impl<T: Transport> Grok<T> {
         let proof = self.io.verify(cancel)?;
         if proof.account.trim().is_empty()
             || proof.billing != Billing::Subscription
-            || proof.eligible_models.is_empty()
+            || proof.eligible_models.as_ref().is_some_and(Vec::is_empty)
         {
             return Err(BILLING);
         }
@@ -345,7 +412,12 @@ impl<T: Transport> Grok<T> {
             return Err(MODEL);
         }
         let proof = self.verified(cancel)?;
-        if proof.account != session.account || !proof.eligible_models.iter().any(|m| m == model) {
+        if proof.account != session.account
+            || proof
+                .eligible_models
+                .as_ref()
+                .is_some_and(|ids| !ids.iter().any(|m| m == model))
+        {
             return Err(BILLING);
         }
         self.request(
@@ -399,8 +471,24 @@ impl<T: Transport> Grok<T> {
 
 impl<T: Transport> Session for Grok<T> {
     fn discover(&mut self, cancel: &AtomicBool) -> Result<Capabilities> {
+        self.current(cancel)
+    }
+    fn turn(
+        mut self,
+        request: VerifiedTurn<'_>,
+        cancel: &AtomicBool,
+        update: impl FnMut(&str),
+    ) -> Result<String> {
+        (&mut self).turn(request, cancel, update)
+    }
+}
+
+impl<T: Transport> Grok<T> {
+    fn current(&mut self, cancel: &AtomicBool) -> Result<Capabilities> {
         self.ready = None;
-        self.initialize(cancel)?;
+        if !self.io.initialized() {
+            self.initialize(cancel)?;
+        }
         let proof = self.verified(cancel)?;
         let cwd = self.io.directory().to_str().ok_or(INVALID)?;
         self.request(
@@ -412,7 +500,9 @@ impl<T: Transport> Session for Grok<T> {
         let result = self.setup_response(None, cancel)?;
         let id = identifier(&result["sessionId"])?.to_owned();
         let (_, mut models) = models(&result)?;
-        models.retain(|id| proof.eligible_models.contains(id));
+        if let Some(eligible) = &proof.eligible_models {
+            models.retain(|id| eligible.contains(id));
+        }
         if models.is_empty() {
             return Err(MODEL);
         }
@@ -427,9 +517,14 @@ impl<T: Transport> Session for Grok<T> {
             models,
         })
     }
+}
 
+impl<T: Transport> Session for &mut Grok<T> {
+    fn discover(&mut self, cancel: &AtomicBool) -> Result<Capabilities> {
+        self.current(cancel)
+    }
     fn turn(
-        mut self,
+        self,
         request: VerifiedTurn<'_>,
         cancel: &AtomicBool,
         update: impl FnMut(&str),

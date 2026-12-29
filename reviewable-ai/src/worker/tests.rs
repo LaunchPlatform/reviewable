@@ -185,7 +185,7 @@ fn isolated_protocol_checks_do_not_send_prompts() {
         ),
         (
             Agent::GrokBuild,
-            "agent --no-leader stdio",
+            "agent --no-leader --agent-profile reviewable.md stdio",
             r#"{"protocolVersion":1,"agentCapabilities":{}}"#.to_owned(),
         ),
     ] {

@@ -685,6 +685,7 @@ impl State {
         if self.live.waiting.is_some() || self.live.jobs.len() >= 2 {
             return self.fail_live(id, "Finish or cancel another request first.");
         }
+        let subscription = self.book.models.agent(model);
         let repo = self.request_repo().cloned();
         let Some(message) = self.book.message(id) else {
             return;
@@ -737,7 +738,7 @@ impl State {
                 return Err(STALE);
             }
             prepared.attach_quotes(quotes, cancel)?;
-            if !prepared.explain_only() {
+            if !subscription && !prepared.explain_only() {
                 let actions = Actions {
                     selected: prepared
                         .selection
@@ -857,6 +858,14 @@ impl State {
             .chats
             .iter()
             .position(|chat| chat.messages.iter().any(|message| message.id == id));
+        let connection = if self.book.models.agent(target.id) {
+            let Some(cli) = self.settings.subscriptions.connection(target.id) else {
+                return self.fail_live(id, "Reconnect the subscription in AI models.");
+            };
+            Some(cli)
+        } else {
+            None
+        };
         let prompt = parts.prompts.join("\n\n--- Next request ---\n\n");
         let body = self.console.begin(id, chat, &target, &system, &prompt);
         if let Some(actions) = &actions {
@@ -883,6 +892,9 @@ impl State {
                 .prompts
                 .iter()
                 .map(|prompt| match &actions {
+                    _ if connection.is_some() => {
+                        serde_json::json!({"model":target.model,"input":cli_prompt(&system,prompt)})
+                    }
                     Some(host) => tools::initial(&target, &system, prompt, host),
                     None => provider::payload(&target, &system, prompt),
                 })
@@ -898,16 +910,24 @@ impl State {
                 if cancel.load(Ordering::Relaxed) {
                     return Err("Cancelled");
                 }
-                let reply = if let Some(host) = &mut actions {
+                let stream = |chunk: &str| {
+                    if let Ok(mut buffer) = sink.lock() {
+                        buffer.push_str(chunk);
+                    }
+                    wake.request_repaint_after(std::time::Duration::from_millis(40));
+                };
+                let reply = if let Some(cli) = &connection {
+                    tools::Reply::Text(cli.answer(
+                        &target.model,
+                        &cli_prompt(&system, prompt),
+                        cancel,
+                        stream,
+                    )?)
+                } else if let Some(host) = &mut actions {
                     tools::exchange(&target, session.clone(), &system, prompt, host, cancel)?
                 } else {
                     let backend = provider::custom(&target, session.clone(), &system);
-                    tools::Reply::Text(backend.answer(prompt, cancel, |chunk| {
-                        if let Ok(mut buffer) = sink.lock() {
-                            buffer.push_str(chunk);
-                        }
-                        wake.request_repaint_after(std::time::Duration::from_millis(40));
-                    })?)
+                    tools::Reply::Text(backend.answer(prompt, cancel, stream)?)
                 };
                 total += reply.text().len();
                 if total > 1024 * 1024 {
@@ -951,6 +971,11 @@ impl State {
                 continue;
             }
             if let Ok(mut delta) = job.delta.try_lock() {
+                if self.book.models.agent(job.target)
+                    && let Some(message) = self.book.message(job.id)
+                {
+                    message.streaming.push_str(&delta);
+                }
                 self.console.chunk(job.id, &delta);
                 delta.clear();
             }
@@ -1031,11 +1056,65 @@ pub(super) fn render_answer(
     }))
 }
 
+fn cli_prompt(system: &str, prompt: &str) -> String {
+    format!(
+        "{system}\nUse only the supplied text. No tools or external actions. Answer in Markdown.\n\n{prompt}"
+    )
+}
+
+pub(in crate::ui) fn confirm_subscription(
+    ctx: &Context,
+    name: &str,
+    system: &str,
+    prompts: &[String],
+) -> Option<bool> {
+    let modal=egui::Modal::new(egui::Id::unique("confirm-subscription")).show(ctx,|ui|{
+        ui.set_width((ctx.content_rect().width()-64.).clamp(220.,620.));
+        ui.heading("Send to coding subscription?");
+        ui.strong(name);
+        ui.label("The CLI will share the text below with its cloud service. Subscription limits apply. No API key fallback.");
+        egui::ScrollArea::vertical().max_height(ctx.content_rect().height()*0.5).show(ui,|ui|{
+            for (index,prompt) in prompts.iter().enumerate(){
+                if prompts.len()>1 {ui.strong(format!("Request {} of {}",index+1,prompts.len()));}
+                ui.add(egui::Label::new(egui::RichText::new(cli_prompt(system,prompt)).monospace()).wrap());
+            }
+        });
+        ui.horizontal(|ui|{
+            if ui.add(crate::ui::kit::button("Cancel")).clicked(){return Some(false);}
+            if ui.add(crate::ui::kit::button("Send to subscription")).clicked(){return Some(true);}
+            None
+        }).inner
+    });
+    if modal.should_close() {
+        Some(false)
+    } else {
+        modal.inner
+    }
+}
+
 pub(in crate::ui) fn finish_request(ctx: &Context) {
     super::with(ctx, |s| {
         let Some(prepared) = s.live.prepared.take() else {
             return;
         };
+        if s.book.models.agent(prepared.target.id) {
+            match confirm_subscription(
+                ctx,
+                &prepared.target.name,
+                prepared.system(),
+                &prepared.parts.prompts,
+            ) {
+                None => {
+                    s.live.prepared = Some(prepared);
+                    return;
+                }
+                Some(false) => {
+                    s.cancel(prepared.id);
+                    return;
+                }
+                Some(true) => (),
+            }
+        }
         s.live.waiting = None;
         s.dispatch(ctx, prepared);
     });
