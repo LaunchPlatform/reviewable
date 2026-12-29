@@ -29,6 +29,20 @@ pub(super) fn stories() -> Vec<Story> {
             folder: "Integrations/Files",
             tags: &["markdown", "preview"],
             group: "Markdown",
+            name: "Review rendered changes",
+            make: || {
+                Box::new(Fixture {
+                    active: true,
+                    changes: true,
+                    source: Preview::SAMPLE_AFTER,
+                    ..Fixture::default()
+                })
+            },
+        },
+        Story {
+            folder: "Integrations/Files",
+            tags: &["markdown", "preview"],
+            group: "Markdown",
             name: "Tables, quotes and code",
             make: || {
                 Box::new(Fixture {
@@ -104,6 +118,7 @@ struct Fixture {
     path: &'static str,
     source: &'static str,
     active: bool,
+    changes: bool,
     mode: DiffMode,
     preview: Preview,
 }
@@ -116,6 +131,7 @@ impl Default for Fixture {
             path: "docs/release.md",
             source: SOURCE,
             active: false,
+            changes: false,
             mode: DiffMode::Unified,
             preview: Preview::default(),
         }
@@ -124,8 +140,12 @@ impl Default for Fixture {
 
 impl StoryState for Fixture {
     fn logic(&mut self, ctx: &egui::Context) {
-        if self.active {
-            self.preview.sample(ctx, self.path, self.source);
+        if self.active || self.changes {
+            if self.changes {
+                self.preview.sample_diff(ctx);
+            } else {
+                self.preview.sample(ctx, self.path, self.source);
+            }
         }
     }
 
@@ -139,12 +159,14 @@ impl StoryState for Fixture {
                 change: None,
             },
             &mut crate::ui::tab_bar::HistoryControls::default(),
-            Some(&mut self.mode),
-            Some(&mut self.active),
+            self.changes.then_some(&mut self.mode),
+            Some((&mut self.active, &mut self.preview.linked)),
         );
         ui.separator();
         if self.active {
-            self.preview.show(ui);
+            self.preview.show(ui, self.preview.layout(), None);
+        } else if self.changes {
+            self.preview.sample_source(ui, self.mode);
         } else {
             self.preview = Preview::default();
             ui.monospace(self.source);

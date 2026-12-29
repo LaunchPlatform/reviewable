@@ -214,11 +214,10 @@ enum Side {
     New,
 }
 
-const MARKDOWN: &str = "# Review checklist\n\nCheck the **release build** before merging.";
 impl StoryState for Fixture {
     fn logic(&mut self, ctx: &egui::Context) {
-        if self.markdown == Some(true) {
-            self.preview.sample(ctx, "docs/review.md", MARKDOWN);
+        if self.markdown.is_some() {
+            self.preview.sample_diff(ctx);
         }
     }
     fn ui(&mut self, ui: &mut Ui) {
@@ -234,7 +233,6 @@ impl StoryState for Fixture {
             if let Some(ai) = &mut self.ai {
                 ai.ui(ui);
             } else {
-                self.markdown = self.markdown.map(|_| false);
                 self.content(ui);
             }
             return;
@@ -256,7 +254,15 @@ impl StoryState for Fixture {
             theme,
             document: self.ai.is_none().then_some(project_menu::Document {
                 mode: Some(self.mode),
-                preview: self.markdown,
+                preview: self.markdown.map(|active| {
+                    if !active {
+                        project_menu::MarkdownView::Source
+                    } else if self.preview.linked {
+                        project_menu::MarkdownView::Linked
+                    } else {
+                        project_menu::MarkdownView::Rendered
+                    }
+                }),
                 compose: self.nav == NavMode::Zen,
                 selection: self.markdown != Some(true),
                 matches: false,
@@ -282,8 +288,17 @@ impl StoryState for Fixture {
                 View::Layout(mode) => {
                     self.mode = mode;
                     self.markdown = self.markdown.map(|_| false);
+                    self.preview.linked = false;
                 }
-                View::Preview => self.markdown = self.markdown.map(|active| !active),
+                View::Linked => {
+                    self.mode = DiffMode::Unified;
+                    self.markdown = Some(true);
+                    self.preview.linked = true;
+                }
+                View::Preview => {
+                    self.preview.linked = false;
+                    self.markdown = self.markdown.map(|_| true);
+                }
                 View::Wrap => self.wrap = !self.wrap,
                 View::Sidebar => self.sidebar = !self.sidebar,
                 View::Context => self.context = !self.context,
@@ -356,7 +371,9 @@ impl Fixture {
                 &props,
                 &mut crate::ui::tab_bar::HistoryControls::default(),
                 Some(&mut self.mode),
-                self.markdown.as_mut(),
+                self.markdown
+                    .as_mut()
+                    .map(|v| (v, &mut self.preview.linked)),
             );
         });
         ui.separator();
@@ -365,9 +382,9 @@ impl Fixture {
 
     fn content(&mut self, ui: &mut Ui) {
         if self.markdown == Some(true) {
-            self.preview.show(ui);
+            self.preview.show(ui, self.preview.layout(), None);
         } else if self.markdown.is_some() {
-            ui.monospace(MARKDOWN);
+            self.preview.sample_source(ui, self.mode);
         } else if self.mode == DiffMode::Split {
             ui.columns(2, |cols| {
                 code(&mut cols[0], Side::Old);
@@ -397,22 +414,34 @@ fn review_toolbar_starts_with_project_and_keeps_the_repository_name() {
 }
 
 #[test]
-fn fullscreen_story_keeps_settings_and_shows_markdown_source() {
+fn fullscreen_story_keeps_settings_and_the_selected_markdown_view() {
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
     let mut fixture = Fixture::new(Surface::Fullscreen);
-    fixture.markdown = Some(true);
-    for expected in ["# Review checklist", "Add model"] {
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| fixture.ui(ui));
-        out.textures_delta.clear();
-        assert!(
-            out.shapes.iter().any(|shape| match &shape.shape {
+    for (active, expected) in [
+        (true, "Review checklist"),
+        (false, "# Review checklist"),
+        (false, "Add model"),
+    ] {
+        fixture.markdown = Some(active);
+        let start = std::time::Instant::now();
+        loop {
+            fixture.logic(&ctx);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| fixture.ui(ui));
+            out.textures_delta.clear();
+            if out.shapes.iter().any(|shape| match &shape.shape {
+                egui::Shape::Text(text) if active => text.galley.text().trim() == expected,
                 egui::Shape::Text(text) => text.galley.text().contains(expected),
                 _ => false,
-            }),
-            "missing {expected}"
-        );
-        fixture.ai = Some(Box::default());
+            }) {
+                break;
+            }
+            assert!(start.elapsed().as_secs() < 10, "missing {expected}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if !active {
+            fixture.ai = Some(Box::default());
+        }
     }
 }
 

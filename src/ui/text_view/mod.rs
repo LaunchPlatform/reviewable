@@ -74,9 +74,10 @@ pub(super) use pointer::jump_modifiers;
 #[cfg(test)]
 pub(super) use pointer::pointer_wants_jump;
 pub(in crate::ui) use row::code_job;
-pub(in crate::ui) use row::token_color;
 #[cfg(feature = "storybook")]
-pub(in crate::ui) use row::{diff_token_color, edit_color, line_colors};
+pub(in crate::ui) use row::diff_token_color;
+pub(in crate::ui) use row::token_color;
+pub(in crate::ui) use row::{edit_color, line_colors, line_job};
 pub(super) use selection::range_text;
 #[cfg(test)]
 pub(super) use selection::selected_text;
@@ -269,7 +270,7 @@ fn paint_center_header(
     center: &Center,
     mode: &mut DiffMode,
     chrome: CenterChrome,
-    preview: Option<&mut bool>,
+    preview: Option<(&mut bool, &mut bool)>,
     change: Option<&crate::git::ChangedFile>,
 ) -> Option<super::context::widgets::ToolbarEvent> {
     let (path, diff, notice) = match center {
@@ -422,7 +423,15 @@ impl CenterPaint<'_> {
         (cursor, line)
     }
 
-    fn focused_hunk<'a>(&self, center: &'a Center) -> Option<&'a crate::diff::HunkMark> {
+    fn hunk_focus<'a>(
+        &self,
+        center: &'a Center,
+    ) -> (Option<usize>, Option<&'a crate::diff::HunkMark>) {
+        let (index, mark) = self.focused_hunk(center).unzip();
+        (index.or(self.hunk_index), mark)
+    }
+
+    fn focused_hunk<'a>(&self, center: &'a Center) -> Option<(usize, &'a crate::diff::HunkMark)> {
         if self.zen_level != Some(super::nav::NavLevel::Hunk)
             && !(self.chrome == CenterChrome::Patch
                 && self.zen_level.is_none()
@@ -434,7 +443,7 @@ impl CenterPaint<'_> {
             return None;
         };
         let index = cache.active_hunk_index(self.hunk_index, self.hunk_at)?;
-        cache.hunk_marks.get(index)
+        Some((index, cache.hunk_marks.get(index)?))
     }
 }
 
@@ -487,25 +496,26 @@ fn preview_header(
         ui.ctx().request_repaint();
     }
     let mut active = code.preview.active(center);
-    let toggle = super::pulls::file_preview::Preview::supported(center).then_some(&mut active);
+    let mut linked = code.preview.linked;
+    let toggle = super::pulls::file_preview::Preview::supported(center)
+        .then_some((&mut active, &mut linked));
     if chrome != CenterChrome::Code
         && let Some(super::context::widgets::ToolbarEvent::Ask) =
             paint_center_header(ui, history, center, mode, chrome, toggle, change)
     {
         super::context::whole(ui.ctx());
     }
-    if active != code.preview.active(center) {
-        code.preview.toggle(center);
+    if active != code.preview.active(center) || linked != code.preview.linked {
+        if !active {
+            code.preview.source(center);
+        } else if linked {
+            code.preview.link(center);
+        } else {
+            code.preview.render(center);
+        }
         ui.ctx().request_repaint();
     }
-    if active && chrome != CenterChrome::Code {
-        code.viewport = None;
-        code.selection = None;
-        code.focused = false;
-        code.preview.show(ui);
-        return true;
-    }
-    false
+    active
 }
 
 // Both local and remote documents use the same editor and review controls.
@@ -518,7 +528,7 @@ fn paint_document(
     change: Option<&crate::git::ChangedFile>,
     view: CenterPaint<'_>,
 ) -> Option<IdentHit> {
-    let nav_hunk = view.focused_hunk(center);
+    let (focus, nav_hunk) = view.hunk_focus(center);
     let (zen_cursor, line) = view.line_focus();
     let CenterPaint {
         session,
@@ -550,6 +560,10 @@ fn paint_document(
     let paint_mode = code.begin_layout(ui.ctx(), *view.mode);
     let reveal = code.split_reveal.shown();
     if preview_header(ui, history, center, view.mode, chrome, change, code) {
+        code.viewport = None;
+        code.selection = None;
+        code.focused = false;
+        code.preview.show(ui, code.preview.layout(), focus);
         *open_deletion = None;
         *search = super::app::find_bar::DocumentFind::default();
         return None;

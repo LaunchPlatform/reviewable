@@ -29,6 +29,13 @@ pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
             folder: "Components/Preferences",
+            tags: &["configuration", "markdown"],
+            group: GROUP,
+            name: "Markdown views",
+            make: || Box::new(MarkdownFixture::default()),
+        },
+        Story {
+            folder: "Components/Preferences",
             tags: &["configuration", "pull-requests"],
             group: GROUP,
             name: "Pull request width",
@@ -95,6 +102,19 @@ pub(super) fn stories() -> Vec<Story> {
             })
         }),
     ]
+}
+
+#[derive(Default)]
+struct MarkdownFixture(UserSettings);
+
+impl StoryState for MarkdownFixture {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        let mut events = Vec::new();
+        crate::ui::settings::markdown_views(ui, &self.0, &mut events);
+        for event in events {
+            apply(&mut self.0, &event);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -185,6 +205,7 @@ fn apply(settings: &mut UserSettings, event: &SettingsEvent) {
         SettingsEvent::PullPageWidth(value) => settings.pull_page_width = *value,
         SettingsEvent::ReviewFileComments(value) => settings.review_file_comments = *value,
         SettingsEvent::ReviewAttribution(value) => settings.review_attribution = *value,
+        SettingsEvent::MarkdownViews(views) => settings.markdown_views = *views,
         SettingsEvent::ZenHud(hud) => settings.zen_hud = *hud,
         SettingsEvent::DeleteLocalBranch(value) => settings.delete_local_branch = *value,
         SettingsEvent::DeleteBranchAfterMerge(value) => settings.delete_branch_after_merge = *value,

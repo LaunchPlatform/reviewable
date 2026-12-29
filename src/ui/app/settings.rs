@@ -141,6 +141,7 @@ impl Preferences {
             SettingsEvent::PullPageWidth(value) => self.settings.pull_page_width = value,
             SettingsEvent::ReviewFileComments(value) => self.settings.review_file_comments = value,
             SettingsEvent::ReviewAttribution(value) => self.settings.review_attribution = value,
+            SettingsEvent::MarkdownViews(views) => self.settings.markdown_views = views,
             SettingsEvent::ZenHud(hud) => self.settings.zen_hud = hud,
             SettingsEvent::DeleteLocalBranch(value) => self.settings.delete_local_branch = value,
             SettingsEvent::DeleteBranchAfterMerge(value) => {

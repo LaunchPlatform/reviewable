@@ -29,7 +29,33 @@ pub(in crate::ui::pulls) struct Layout {
 }
 
 impl Layout {
-    pub(super) fn prepare(&mut self, ui: &Ui, blocks: usize) {
+    /// Immutable, image-free rows can use the same offscreen fast path as prose.
+    pub(in crate::ui::pulls) fn static_row(
+        &mut self,
+        ui: &mut Ui,
+        count: usize,
+        index: usize,
+        draw: impl FnOnce(&mut Ui),
+    ) {
+        self.prepare(ui, count);
+        show(ui, Some(&mut self.blocks[index]), &[], draw);
+    }
+
+    pub(in crate::ui::pulls) fn skip(&self, ui: &mut Ui, index: usize) -> bool {
+        if let Measurement::Fixed(size) = self.blocks[index] {
+            let rect = Rect::from_min_size(ui.next_widget_position(), size);
+            if !ui.is_rect_visible(rect.expand(3.)) {
+                ui.advance_cursor_after_rect(rect);
+                return true;
+            }
+        }
+        false
+    }
+    pub(in crate::ui::pulls) fn record(&mut self, index: usize, size: Vec2) {
+        self.blocks[index] = Measurement::Fixed(size);
+    }
+
+    pub(in crate::ui::pulls) fn prepare(&mut self, ui: &Ui, blocks: usize) {
         let metrics = Metrics {
             options: ui.fonts(|fonts| *fonts.options()),
             default_font: egui::FontSelection::Default.resolve(ui.style()),

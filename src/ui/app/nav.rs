@@ -1299,7 +1299,78 @@ impl crate::ui::ReviewApp {
         }
     }
 
+    /// Rotate the configured order so the current view is first. The HUD and
+    /// keyboard dispatch share this order, including reverse navigation.
+    fn markdown_cycle(&self) -> Option<[crate::settings::MarkdownMode; 4]> {
+        use crate::{settings::MarkdownMode, ui::project_menu::MarkdownView};
+        let level = if self.pull_navigation() {
+            if !self.in_review() {
+                return None;
+            }
+            let controls = self.pulls.diff_controls()?;
+            if controls.visual || controls.find_open {
+                return None;
+            }
+            controls.level
+        } else {
+            if self.nav.visual_line_range().is_some() || self.search.find.is_open() {
+                return None;
+            }
+            self.nav.level()
+        };
+        if !matches!(level, NavLevel::File | NavLevel::Hunk) {
+            return None;
+        }
+        let doc = self.menu_document()?;
+        let mode = doc.mode?;
+        let current = match doc.preview? {
+            MarkdownView::Rendered => MarkdownMode::Preview,
+            MarkdownView::Linked => MarkdownMode::Linked,
+            MarkdownView::Source if mode == DiffMode::Split => MarkdownMode::Split,
+            MarkdownView::Source => MarkdownMode::Unified,
+        };
+        let mut order = self.preferences.settings().markdown_views.order;
+        let i = order.iter().position(|m| *m == current)?;
+        order.rotate_left(i);
+        Some(order)
+    }
+
+    fn markdown_stack(&self, model: &mut crate::ui::nav::NavMapModel<'_>) {
+        use crate::ui::nav::StackedViewTab;
+        if let Some(stack) = &mut model.view_stack
+            && let Some(order) = self.markdown_cycle()
+        {
+            stack.current = order[0].label().into();
+            stack.behind = [(1, NavKey::Tab), (3, NavKey::ShiftTab)]
+                .into_iter()
+                .map(|(index, key)| StackedViewTab {
+                    label: order[index].label().into(),
+                    annotation: None,
+                    key,
+                })
+                .collect();
+        }
+    }
+
     pub(super) fn apply_nav_key(&mut self, key: NavKey, now: f64) {
+        if matches!(key, NavKey::Tab | NavKey::ShiftTab)
+            && let Some(order) = self.markdown_cycle()
+        {
+            use crate::{
+                settings::MarkdownMode,
+                ui::project_menu::{Event, View},
+            };
+            let view = match order[if key == NavKey::Tab { 1 } else { 3 }] {
+                MarkdownMode::Preview => View::Preview,
+                MarkdownMode::Linked => View::Linked,
+                MarkdownMode::Split => View::Layout(DiffMode::Split),
+                MarkdownMode::Unified => View::Layout(DiffMode::Unified),
+            };
+            self.nav.reveal_at(now);
+            let ctx = self.repaint_ctx.get().cloned().unwrap_or_default();
+            self.project_event(&ctx, Event::View(view), &mut Vec::new());
+            return;
+        }
         if self.pull_navigation() {
             self.nav.reveal_at(now);
             let from = self.pulls.hud_position();
@@ -1445,7 +1516,8 @@ impl crate::ui::ReviewApp {
         }
         let now = ui.ctx().input(|input| input.time);
         if self.pull_navigation() {
-            if let Some(model) = self.pulls.map(anchor, self.nav.opacity(now), now) {
+            if let Some(mut model) = self.pulls.map(anchor, self.nav.opacity(now), now) {
+                self.markdown_stack(&mut model);
                 let hovered = super::events::show_nav_map(ui, &model, cmds);
                 self.nav.set_hover(hovered, now);
             }
@@ -1463,8 +1535,13 @@ impl crate::ui::ReviewApp {
             return;
         };
         let notice = self.nav_notice.as_ref().map(|(text, _)| text.as_str());
-        let hovered = snap
-            .with_ctx(|ctx| super::events::nav_map(ui, &self.nav, ctx, now, anchor, notice, cmds));
+        let hovered = snap.with_ctx(|ctx| {
+            let Some(mut model) = self.nav.model(ctx, now, anchor, notice) else {
+                return crate::ui::nav::NavHover::Away;
+            };
+            self.markdown_stack(&mut model);
+            super::events::show_nav_map(ui, &model, cmds)
+        });
         #[cfg(test)]
         {
             self.zen_map_frames = self.zen_map_frames.saturating_add(1);
@@ -1552,6 +1629,9 @@ impl crate::ui::ReviewApp {
                 anchor_line,
                 focus_hunk,
             } => {
+                if let Some(session) = &self.session {
+                    self.code.preview.source(&session.center);
+                }
                 self.diff_mode = if view.is_split() {
                     DiffMode::Split
                 } else {
@@ -1569,6 +1649,9 @@ impl crate::ui::ReviewApp {
                 self.reveal_hunk_index(index);
             }
             NavEffect::FocusLine(line) => {
+                if let Some(session) = &self.session {
+                    self.code.preview.source(&session.center);
+                }
                 if let Some(actual) = self.focus_nav_line(line)
                     && self.nav.level() == NavLevel::Line
                     && self.nav.visual_line_range().is_none()
@@ -1577,6 +1660,9 @@ impl crate::ui::ReviewApp {
                 }
             }
             NavEffect::FocusComposer => {
+                if let Some(session) = &self.session {
+                    self.code.preview.source(&session.center);
+                }
                 if self.nav.file_view().is_split() {
                     self.diff_mode = DiffMode::Split;
                 }
@@ -5983,6 +6069,94 @@ mod tests {
         assert!(
             app.code.selection.is_none(),
             "a second caret appeared after the jump"
+        );
+    }
+
+    #[test]
+    fn fullscreen_markdown_keeps_preview_through_hunks_and_reveals_source_for_lines() {
+        let mut app = test_app();
+        let before = "Old\n\nMiddle\n\nRemoved";
+        let after = "New\n\nMiddle";
+        let blob = |text: &str| {
+            Some(crate::highlight::Blob::new(
+                "guide.md",
+                text.into(),
+                crate::git::review::Retention::Session,
+            ))
+        };
+        let mut parsed = crate::diff::parse_unified(
+            &crate::git::full_file_diff(Some(before), Some(after)).unwrap(),
+        );
+        parsed.sources = Some(crate::diff::RevisionText {
+            old: blob(before),
+            new: blob(after),
+        });
+        app.session.as_mut().unwrap().center =
+            Center::diff("guide.md".into(), parsed, crate::ui::DiffOrigin::Gitoxide);
+        app.fullscreen = crate::ui::Fullscreen::Active;
+        let ctx = egui::Context::default();
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![key_event(egui::Key::Num4, egui::Modifiers::ALT)],
+                ..Default::default()
+            },
+            |ui| app.menu_shortcuts(ui.ctx(), &mut Vec::new()),
+        )
+        .drop_without_applying_deltas();
+        assert!(app.code.preview.linked);
+        app.poll_background(&ctx);
+        assert!(
+            app.code
+                .preview
+                .active(&app.session.as_ref().unwrap().center)
+        );
+        app.apply_nav_key(NavKey::L, 1.);
+        app.apply_nav_key(NavKey::J, 2.);
+        assert_eq!(app.hunk_index, Some(1));
+        assert!(
+            app.code
+                .preview
+                .active(&app.session.as_ref().unwrap().center)
+        );
+        app.apply_nav_key(NavKey::Tab, 3.);
+        assert!(!app.code.preview.linked);
+        assert_eq!(app.diff_mode, DiffMode::Split);
+        app.poll_background(&ctx);
+        assert!(
+            !app.code
+                .preview
+                .active(&app.session.as_ref().unwrap().center)
+        );
+        app.apply_nav_key(NavKey::Tab, 3.1);
+        assert_eq!(app.diff_mode, DiffMode::Unified);
+        app.apply_nav_key(NavKey::Tab, 3.2);
+        app.apply_nav_key(NavKey::ShiftTab, 3.3);
+        assert!(
+            !app.code
+                .preview
+                .active(&app.session.as_ref().unwrap().center)
+        );
+        app.apply_nav_key(NavKey::Tab, 3.4);
+        app.preferences
+            .settings_mut()
+            .markdown_views
+            .order
+            .swap(1, 2);
+        app.apply_nav_key(NavKey::Tab, 3.5);
+        assert_eq!(app.diff_mode, DiffMode::Split);
+        app.apply_nav_key(NavKey::ShiftTab, 3.6);
+        assert!(
+            app.code
+                .preview
+                .active(&app.session.as_ref().unwrap().center)
+        );
+        app.apply_nav_key(NavKey::K, 4.);
+        app.apply_nav_key(NavKey::L, 5.);
+        assert_eq!(app.nav.level(), NavLevel::Line);
+        assert!(
+            !app.code
+                .preview
+                .active(&app.session.as_ref().unwrap().center)
         );
     }
 

@@ -718,14 +718,29 @@ impl PatchState {
                     backward: matches!(event, Event::Previous),
                 });
             }
+            Event::View(View::Linked)
+                if self.chrome != CenterChrome::ReviewFile
+                    && crate::ui::pulls::file_preview::Preview::supported(center) =>
+            {
+                if let Center::Diff { parsed, .. } = center {
+                    self.code.preview.link(center);
+                    if self.mode() != DiffMode::Unified {
+                        self.switch_header(ctx, parsed, DiffMode::Unified);
+                    }
+                }
+            }
             Event::View(View::Preview)
                 if crate::ui::pulls::file_preview::Preview::supported(center) =>
             {
-                self.code.preview.toggle(center);
+                if self.chrome == CenterChrome::ReviewFile {
+                    self.code.preview.toggle(center);
+                } else {
+                    self.code.preview.render(center);
+                }
             }
             Event::View(View::Layout(mode)) if self.chrome != CenterChrome::ReviewFile => {
                 if let Center::Diff { parsed, .. } = center {
-                    self.code.preview = crate::ui::pulls::file_preview::Preview::default();
+                    self.code.preview.source(center);
                     if *mode != self.mode() {
                         self.switch_header(ctx, parsed, *mode);
                     }
@@ -803,6 +818,7 @@ impl PatchState {
         cache: &crate::ui::DiffCache,
     ) -> Option<ScrollRequest> {
         let Jump { pane, line, span } = self.jump.take()?;
+        self.code.preview.source(center);
         let side = Some(u8::from(pane == ContextPane::Current));
         let find = |mode| super::diff_row_for_side_line(parsed, &cache.unified, line, mode, side);
         if self.mode() == DiffMode::Unified && find(DiffMode::Unified).is_none() {

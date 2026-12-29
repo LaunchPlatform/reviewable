@@ -1,10 +1,12 @@
 //! A preview belongs to one loaded document. Dropping it cancels both workers.
+mod diff;
 use super::{
     Center, Markdown, State, Worker,
     images::{Images, Local, MAX_IMAGES, Source},
 };
 use crate::ui::kit;
 use crate::ui::{Session, worker::Priority};
+pub(in crate::ui) use diff::Layout;
 use std::{
     path::Path,
     sync::Arc,
@@ -67,9 +69,26 @@ impl Repository {
     }
 }
 
+#[derive(Clone)]
 enum Project {
     Local(Arc<Path>),
     GitHub(String),
+}
+
+struct Prepared {
+    after: Markdown,
+    comparison: Option<(Markdown, Vec<diff::Row>)>,
+    sources: Vec<Source>,
+}
+
+impl From<Markdown> for Prepared {
+    fn from(after: Markdown) -> Self {
+        Self {
+            sources: after.sources.clone(),
+            after,
+            comparison: None,
+        }
+    }
 }
 
 fn parse(
@@ -77,17 +96,54 @@ fn parse(
     project: Project,
     base: String,
     head: String,
+    old_path: Option<&str>,
     cancel: &AtomicBool,
-) -> Option<Markdown> {
+) -> Option<Prepared> {
     let lines;
     let (path, text, revision) = match center {
-        Center::Diff { path, parsed, .. } => {
+        Center::Diff {
+            path,
+            parsed,
+            cache,
+            ..
+        } => {
             let sides = parsed.sources.as_ref()?;
-            if let Some(blob) = &sides.new {
-                (path, blob.text.as_str(), head)
-            } else {
-                (path, sides.old.as_ref()?.text.as_str(), base)
+            let mut budget = crate::shell::markdown::DiagramBudget::default();
+            let identical = base == head && sides.old == sides.new;
+            let mut after = parse_document(
+                project.clone(),
+                Some(head),
+                path,
+                sides.new.as_ref().map_or("", |b| &b.text),
+                cancel,
+                &mut budget,
+            )?;
+            if cancel.load(Ordering::Relaxed) {
+                return None;
             }
+            if identical {
+                return Some(after.into());
+            }
+            let mut before = parse_document(
+                project,
+                Some(base),
+                old_path.unwrap_or(path),
+                sides.old.as_ref().map_or("", |b| &b.text),
+                cancel,
+                &mut budget,
+            )?;
+            let rows = diff::align(&mut before, &mut after, parsed, &cache.hunk_marks, cancel)?;
+            let sources = after
+                .sources
+                .iter()
+                .chain(&before.sources)
+                .cloned()
+                .collect();
+            return Some(Prepared {
+                after,
+                comparison: Some((before, rows)),
+                sources,
+            });
         }
         Center::File {
             path,
@@ -110,7 +166,15 @@ fn parse(
     // The Files tab shows the working tree. Diffs and GitHub files
     // always refer to a specific revision, even for deleted Markdown.
     let worktree = matches!(project, Project::Local(_)) && matches!(center, Center::File { .. });
-    parse_document(project, (!worktree).then_some(revision), path, text, cancel)
+    parse_document(
+        project,
+        (!worktree).then_some(revision),
+        path,
+        text,
+        cancel,
+        &mut crate::shell::markdown::DiagramBudget::default(),
+    )
+    .map(Into::into)
 }
 
 fn parse_document(
@@ -119,14 +183,12 @@ fn parse_document(
     path: &str,
     text: &str,
     cancel: &AtomicBool,
+    budget: &mut crate::shell::markdown::DiagramBudget,
 ) -> Option<Markdown> {
     let repo = Repository::new(project, revision, path);
-    let mut document = Markdown::resolve_images(
-        text,
-        cancel,
-        &mut crate::shell::markdown::DiagramBudget::default(),
-        |url| Source::parse(url).or_else(|| repo.as_ref()?.resolve(url)),
-    );
+    let mut document = Markdown::resolve_images(text, cancel, budget, |url| {
+        Source::parse(url).or_else(|| repo.as_ref()?.resolve(url))
+    });
     if !document.fits_preview() {
         return None;
     }
@@ -139,16 +201,27 @@ pub(in crate::ui) enum Action {
     Settings,
 }
 
+#[derive(Clone, Copy)]
+enum DocumentKind {
+    File,
+    Diff,
+}
+
 #[derive(Default)]
 pub(in crate::ui) struct Preview {
     pub(in crate::ui) restore_y: Option<f32>,
     id: Option<u64>,
+    source: bool,
+    automatic: bool,
     started: Option<Instant>,
-    pending: Option<Worker<Option<Markdown>>>,
-    ready: Option<Markdown>,
+    pending: Option<Worker<Option<Prepared>>>,
+    ready: Option<Prepared>,
+    pub(in crate::ui) linked: bool,
+    last: Option<(Layout, Option<usize>)>,
     images: Images,
     action: Option<Action>,
     layout: super::markdown::Layout,
+    comparison_layout: diff::Measurements,
     selection: super::markdown::menu::Selection,
 }
 
@@ -167,33 +240,130 @@ impl Preview {
     }
 
     pub(in crate::ui) fn active(&self, center: &Center) -> bool {
-        self.id == Some(center.id())
+        self.id == Some(center.id()) && !self.source
+    }
+
+    fn bind(&mut self, center: &Center) {
+        if self.id != Some(center.id()) {
+            *self = Self {
+                id: Some(center.id()),
+                ..Self::default()
+            };
+        }
+    }
+
+    pub(in crate::ui) fn source(&mut self, center: &Center) {
+        self.bind(center);
+        self.source = true;
+        self.linked = false;
+        self.last = None;
+    }
+
+    pub(in crate::ui) fn render(&mut self, center: &Center) {
+        self.bind(center);
+        self.source = false;
+        self.automatic = false;
+        self.linked = false;
+    }
+
+    pub(in crate::ui) fn link(&mut self, center: &Center) {
+        self.render(center);
+        self.linked = true;
     }
 
     pub(in crate::ui) fn toggle(&mut self, center: &Center) {
-        *self = Self {
-            id: (!self.active(center)).then(|| center.id()),
-            ..Self::default()
-        };
+        if self.active(center) {
+            self.source(center);
+        } else {
+            self.render(center);
+        }
+    }
+
+    // Bind once per document. Explicit source navigation must survive subsequent polls.
+    fn open(
+        &mut self,
+        center: &Center,
+        views: crate::settings::MarkdownViews,
+        kind: DocumentKind,
+    ) -> Option<crate::ui::DiffMode> {
+        use crate::{settings::MarkdownMode, ui::DiffMode};
+        if self.id == Some(center.id()) {
+            return None;
+        }
+        self.bind(center);
+        if !Self::supported(center) {
+            self.source = true;
+            return None;
+        }
+        if matches!(kind, DocumentKind::File) {
+            self.source = !views.preview_files;
+            self.automatic = views.preview_files;
+            return None;
+        }
+        match views.order[0] {
+            MarkdownMode::Preview => {
+                self.automatic = true;
+                None
+            }
+            MarkdownMode::Linked => {
+                self.link(center);
+                self.automatic = true;
+                Some(DiffMode::Unified)
+            }
+            mode => {
+                self.source(center);
+                Some(if mode == MarkdownMode::Split {
+                    DiffMode::Split
+                } else {
+                    DiffMode::Unified
+                })
+            }
+        }
     }
 
     pub(in crate::ui) fn local(
         &mut self,
         ctx: &egui::Context,
         session: Option<&Session>,
-        rules: &[String],
+        settings: &crate::settings::UserSettings,
+        mode: &mut crate::ui::DiffMode,
     ) -> Option<Action> {
-        let Some(s) = session.filter(|s| self.active(&s.center)) else {
+        let Some(s) = session else {
             if self.id.is_some() {
                 *self = Self::default();
             }
             return None;
         };
+        if self.id != Some(s.center.id()) && s.highlight_line.is_some() {
+            self.source(&s.center);
+        }
+        if let Some(initial) = self.open(
+            &s.center,
+            settings.markdown_views,
+            if matches!(s.center, Center::File { .. }) {
+                DocumentKind::File
+            } else {
+                DocumentKind::Diff
+            },
+        ) {
+            *mode = initial;
+        }
+        if !self.active(&s.center) {
+            return None;
+        }
+        let rules = &settings.markdown_resources;
         self.poll(ctx, &s.center, rules, || {
             (
                 Project::Local(Arc::from(s.root.as_path())),
                 s.before_oid().unwrap_or_default().into(),
                 s.review_oid.clone(),
+                match &s.center {
+                    Center::Diff { path, .. } => Some(
+                        s.source_path(crate::ui::context::panel::ContextPane::Before, path)
+                            .to_owned(),
+                    ),
+                    _ => None,
+                },
             )
         })
     }
@@ -203,14 +373,14 @@ impl Preview {
         ctx: &egui::Context,
         center: &Center,
         rules: &[String],
-        location: impl FnOnce() -> (Project, String, String),
+        location: impl FnOnce() -> (Project, String, String, Option<String>),
     ) -> Option<Action> {
         if self.started.is_none() {
             self.started = Some(Instant::now());
-            let (project, base, head) = location();
+            let (project, base, head, old_path) = location();
             let input = center.clone();
             self.pending = Worker::queued(Priority::Visible, ctx.clone(), move |cancel| {
-                parse(&input, project, base, head, cancel)
+                parse(&input, project, base, head, old_path.as_deref(), cancel)
             })
             .ok();
             ctx.request_repaint_after(crate::ui::app::PROGRESS_SHOW_DELAY);
@@ -218,7 +388,13 @@ impl Preview {
         if let Some(result) = Worker::poll(&mut self.pending) {
             self.ready = result.ok().flatten();
         }
+        if self.automatic && self.pending.is_none() && self.ready.is_none() {
+            // A document over the rendering budget is still readable in source.
+            self.source(center);
+            return None;
+        }
         self.layout.poll();
+        self.comparison_layout.poll();
         if let Some(doc) = &self.ready {
             self.images.set_rules(rules);
             self.images.poll(ctx, doc.sources.iter());
@@ -233,34 +409,78 @@ impl State {
         ctx: &egui::Context,
         tab: u64,
         number: u64,
-        rules: &[String],
+        settings: &crate::settings::UserSettings,
     ) -> Option<Action> {
         let mut viewer = self.viewer.borrow_mut();
-        if self.visit.tab != Some(tab) || self.number() != Some(number) {
-            *viewer.preview() = Preview::default();
-            return None;
-        }
-        let preview = viewer.preview();
-        let Some(center) = self.review_document().filter(|c| preview.active(c)) else {
-            if preview.id.is_some() {
-                *preview = Preview::default();
+        let Some(center) = self
+            .review_document()
+            .filter(|_| self.visit.tab == Some(tab) && self.number() == Some(number))
+        else {
+            if viewer.preview().id.is_some() {
+                *viewer.preview() = Preview::default();
             }
             return None;
         };
+        if let Some(initial) = viewer.preview().open(
+            center,
+            settings.markdown_views,
+            if self.browser.target.is_some() {
+                DocumentKind::File
+            } else {
+                DocumentKind::Diff
+            },
+        ) {
+            viewer.split = initial == crate::ui::DiffMode::Split;
+        }
+        let preview = viewer.preview();
+        if !preview.active(center) {
+            return None;
+        }
+        let rules = &settings.markdown_resources;
         preview.poll(ctx, center, rules, || {
             let repo = Project::GitHub(self.repo.clone());
             if self.browser.target.is_some() {
                 let oid = self.reviewed_oid().unwrap_or_default().to_owned();
-                (repo, oid.clone(), oid)
+                (repo, oid.clone(), oid, None)
             } else {
                 let revisions = &self.changes().expect("active patch").revisions;
-                (repo, revisions.base.clone(), revisions.head.clone())
+                (
+                    repo,
+                    revisions.base.clone(),
+                    revisions.head.clone(),
+                    self.file
+                        .and_then(|i| self.changes()?.files.get(i)?.old_path.clone()),
+                )
             }
         })
     }
 }
 
 impl Preview {
+    #[cfg(feature = "storybook")]
+    pub(in crate::ui) const SAMPLE_AFTER: &'static str = "# Review checklist\n\nCheck the **release build** before merging. Wait 20 minutes for the smoke tests.\n\n- [x] Run tests\n- [x] Inspect the diagram\n- [ ] Tag the release\n\n## Release\n\n```rust\nlet batch = 25;\n// Wait between batches.\nlet delay = 30;\n```";
+
+    #[cfg(feature = "storybook")]
+    pub(in crate::ui) fn sample_diff(&mut self, ctx: &egui::Context) {
+        if self.started.is_none() {
+            self.started = Some(Instant::now());
+            self.pending = Worker::queued(Priority::Visible, ctx.clone(), move |cancel| {
+                let before = "# Review checklist\n\nCheck the **debug build** before merging. Wait 10 minutes for the smoke tests.\n\n- [x] Run tests\n- [ ] Inspect the diagram\n\n## Release\n\n```rust\nlet batch = 10;\n// Wait between batches.\nlet delay = 60;\n```";
+                let after = Self::SAMPLE_AFTER;
+                let patch = crate::git::full_file_diff(Some(before), Some(after)).ok()?;
+                let mut parsed = crate::diff::parse_unified(&patch);
+                let blob = |s: &str| Some(crate::highlight::Blob::new("release.md", s.into(), crate::git::review::Retention::Session));
+                parsed.sources = Some(crate::diff::RevisionText { old: blob(before), new: blob(after) });
+                let center = Center::diff("release.md".into(), parsed, super::DiffOrigin::GitHub);
+                parse(&center, Project::Local(Arc::from(Path::new("."))), "a".into(), "b".into(), None, cancel)
+            }).ok();
+        }
+        self.comparison_layout.poll();
+        if let Some(Ok(doc)) = Worker::poll(&mut self.pending) {
+            self.ready = doc;
+        }
+    }
+
     #[cfg(feature = "storybook")]
     pub(in crate::ui) fn sample(
         &mut self,
@@ -272,7 +492,15 @@ impl Preview {
             self.started = Some(Instant::now());
             self.pending = Worker::queued(Priority::Visible, ctx.clone(), move |cancel| {
                 let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-                parse_document(Project::Local(Arc::from(root)), None, path, source, cancel)
+                parse_document(
+                    Project::Local(Arc::from(root)),
+                    None,
+                    path,
+                    source,
+                    cancel,
+                    &mut crate::shell::markdown::DiagramBudget::default(),
+                )
+                .map(Into::into)
             })
             .ok();
         }
@@ -295,7 +523,7 @@ impl Preview {
         }
     }
 
-    pub(in crate::ui) fn show(&mut self, ui: &mut egui::Ui) {
+    pub(in crate::ui) fn show(&mut self, ui: &mut egui::Ui, layout: Layout, focus: Option<usize>) {
         let Some(doc) = &self.ready else {
             if self
                 .started
@@ -309,6 +537,10 @@ impl Preview {
             }
             return;
         };
+        let jump = (self.restore_y.is_none() && self.last != Some((layout, focus)))
+            .then_some(focus)
+            .flatten();
+        self.last = Some((layout, focus));
         let mut scroll = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .id_salt(("markdown", self.id));
@@ -317,7 +549,12 @@ impl Preview {
         }
         let scroll = scroll.show(ui, |ui| {
             let size = egui::TextStyle::Body.resolve(ui.style()).size.max(16.);
-            let width = (ui.available_width() - 32.).clamp(0., size * 46.);
+            let columns = if doc.comparison.is_some() && layout != Layout::Unified {
+                2.
+            } else {
+                1.
+            };
+            let width = (ui.available_width() - 32.).clamp(0., size * 46. * columns);
             let gutter = (ui.available_width() - width) * 0.5;
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.;
@@ -333,13 +570,41 @@ impl Preview {
                     if doc.sources.len() > MAX_IMAGES {
                         ui.weak("Only the first 12 images are eligible to load.");
                     }
-                    doc.show_preview(ui, &self.images, size, &self.selection, &mut self.layout);
+                    if let Some((before, rows)) = &doc.comparison {
+                        Markdown::preview_style(ui, size);
+                        diff::View {
+                            before,
+                            after: &doc.after,
+                            images: &self.images,
+                            selection: &self.selection,
+                            layout,
+                            focus,
+                            measurements: &mut self.comparison_layout,
+                            gutter,
+                        }
+                        .show(ui, rows, jump);
+                    } else {
+                        doc.after.show_preview(
+                            ui,
+                            &self.images,
+                            size,
+                            &self.selection,
+                            &mut self.layout,
+                        );
+                    }
                     ui.add_space(24.);
                 });
             });
         });
         crate::ui::context::quotes::preview_position(ui.ctx(), scroll.state.clamped_offset().y);
-        self.selection.menu(ui, scroll.inner_rect, &doc.source);
+        self.selection.menu(
+            ui,
+            scroll.inner_rect,
+            &doc.after.source,
+            doc.comparison
+                .as_ref()
+                .map(|(before, _)| before.source.as_str()),
+        );
     }
 }
 
@@ -403,6 +668,7 @@ mod tests {
                     Project::GitHub("owner/repo".into()),
                     String::new(),
                     String::new(),
+                    None,
                 )
             });
             let frame = egui::RawInput {
@@ -412,7 +678,7 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            ctx.run_ui(frame, |ui| preview.show(ui))
+            ctx.run_ui(frame, |ui| preview.show(ui, Layout::Unified, None))
                 .drop_without_applying_deltas();
             if preview.ready.is_some() {
                 attempts += 1;
@@ -429,6 +695,98 @@ mod tests {
     }
 
     #[test]
+    fn markdown_opening_preferences_apply_once_per_document() {
+        let mut views = crate::settings::MarkdownViews::default();
+        let mut preview = Preview::default();
+        let file = Center::file(
+            "notes.md".into(),
+            vec!["# Title".into()],
+            crate::ui::FileExtent::Full,
+        );
+        views.preview_files = false;
+        preview.open(&file, views, DocumentKind::File);
+        assert!(!preview.active(&file));
+        preview.toggle(&file);
+        preview.open(&file, views, DocumentKind::File);
+        assert!(preview.active(&file));
+        let mut parsed = crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new\n");
+        parsed.sources = Some(crate::diff::RevisionText {
+            old: None,
+            new: None,
+        });
+        let diff = Center::diff("change.md".into(), parsed, super::super::DiffOrigin::GitHub);
+        views.order.rotate_left(2);
+        assert_eq!(
+            preview.open(&diff, views, DocumentKind::Diff),
+            Some(crate::ui::DiffMode::Split)
+        );
+        assert!(!preview.active(&diff));
+        preview.link(&diff);
+        assert_eq!(preview.open(&diff, views, DocumentKind::Diff), None);
+        assert!(preview.linked && preview.active(&diff));
+    }
+
+    #[test]
+    fn wide_diff_uses_both_margins_and_preserves_the_reading_column() {
+        let blob = |text: &str| {
+            Some(crate::highlight::Blob::new(
+                "guide.md",
+                text.into(),
+                crate::git::review::Retention::Session,
+            ))
+        };
+        let mut parsed = crate::diff::parse_unified(
+            "@@ -1,3 +1,3 @@\n Intro\n \n-Use **red** ink.\n+Use **blue** ink.\n",
+        );
+        parsed.sources = Some(crate::diff::RevisionText {
+            old: blob("Intro\n\nUse **red** ink."),
+            new: blob("Intro\n\nUse **blue** ink."),
+        });
+        let center = Center::diff("guide.md".into(), parsed, super::super::DiffOrigin::GitHub);
+        let mut preview = Preview {
+            ready: parse(
+                &center,
+                Project::GitHub("org/project".into()),
+                "abc".into(),
+                "def".into(),
+                None,
+                &AtomicBool::new(false),
+            ),
+            ..Preview::default()
+        };
+        let ctx = egui::Context::default();
+        let paint = |preview: &mut Preview, width| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 420.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| preview.show(ui, Layout::Unified, None),
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos.x)),
+                    _ => None,
+                })
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        let wide = paint(&mut preview, 1600.);
+        let start = wide["Intro"];
+        assert!((start - wide["Use red blue ink."]).abs() < 1.);
+        assert!(wide["3 → 3"] < start);
+        assert!(wide["Change 1"] > 800.);
+        let narrow = paint(&mut preview, 360.);
+        assert!(narrow.contains_key("Use red blue ink."));
+        assert!(!narrow.contains_key("3 → 3"));
+    }
+
+    #[test]
     fn warm_preview_only_lays_out_visible_text() {
         use std::fmt::Write as _;
         let mut source = String::from("First paragraph\n\n");
@@ -440,7 +798,7 @@ mod tests {
             writeln!(source, "| Item {i} | Value {i} |").unwrap();
         }
         let mut preview = Preview {
-            ready: Some(Markdown::parse(&source)),
+            ready: Some(Markdown::parse(&source).into()),
             ..Preview::default()
         };
         let ctx = egui::Context::default();
@@ -452,7 +810,7 @@ mod tests {
             ..Default::default()
         };
         let mut paint = || {
-            let mut output = ctx.run_ui(frame(), |ui| preview.show(ui));
+            let mut output = ctx.run_ui(frame(), |ui| preview.show(ui, Layout::Unified, None));
             output.textures_delta.clear();
             output
         };
@@ -486,6 +844,7 @@ mod tests {
             Project::Local(Arc::from(root.path())),
             String::new(),
             String::new(),
+            None,
             &AtomicBool::new(false),
         )
         .unwrap();
@@ -505,7 +864,7 @@ mod tests {
         let source =
             "Opening a changed file loads the full source at the reviewed revisions. ".repeat(5);
         let mut preview = Preview {
-            ready: Some(Markdown::parse(&source)),
+            ready: Some(Markdown::parse(&source).into()),
             ..Preview::default()
         };
         let mut output = ctx.run_ui(
@@ -516,7 +875,7 @@ mod tests {
                 )),
                 ..Default::default()
             },
-            |ui| preview.show(ui),
+            |ui| preview.show(ui, Layout::Unified, None),
         );
         output.textures_delta.clear();
         let text = output
@@ -567,6 +926,7 @@ mod tests {
             Project::GitHub("org/project".into()),
             "abc123".into(),
             "def456".into(),
+            None,
             &AtomicBool::new(false),
         )
         .unwrap();

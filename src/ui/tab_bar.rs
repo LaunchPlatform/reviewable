@@ -1109,7 +1109,7 @@ mod tests {
                 },
                 &mut super::HistoryControls::new(&strip),
                 Some(&mut DiffMode::Split),
-                Some(&mut false),
+                Some((&mut false, &mut false)),
             );
         });
         let visible = out.shapes.iter().any(|s| {

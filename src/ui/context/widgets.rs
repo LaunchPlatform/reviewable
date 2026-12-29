@@ -610,7 +610,7 @@ pub(in crate::ui) fn document_header(
     props: &Title<'_>,
     history: &mut crate::ui::tab_bar::HistoryControls<'_>,
     mode: Option<&mut DiffMode>,
-    preview: Option<&mut bool>,
+    preview: Option<(&mut bool, &mut bool)>,
 ) -> Option<ToolbarEvent> {
     ui.scope(|ui| {
         style(ui);
@@ -633,7 +633,7 @@ pub(in crate::ui) fn document_toolbar(
     props: &Title<'_>,
     history: &mut crate::ui::tab_bar::HistoryControls<'_>,
     mode: Option<&mut DiffMode>,
-    mut preview: Option<&mut bool>,
+    preview: Option<(&mut bool, &mut bool)>,
 ) -> Option<ToolbarEvent> {
     ui.horizontal(|ui| {
         ui.set_min_height(30.);
@@ -654,31 +654,73 @@ pub(in crate::ui) fn document_toolbar(
                 .accessible_name("Ask AI")
                 .on_hover_text("Ask AI")
                 .clicked();
-            if let Some(active) = preview.as_deref_mut() {
+            if preview.is_some() || mode.is_some() {
                 ui.separator();
-                let (icon, label) = if *active && mode.is_none() {
-                    ("code", "Source")
-                } else {
-                    ("eye", "Preview")
-                };
-                let button = if compact {
-                    kit::choice::button(ui, (*active).into(), kit::icon_control(icon, label, 16.))
-                } else {
-                    kit::choice::button(ui, (*active).into(), mode_label(ui, icon, label))
-                };
-                let response = ui.add(button.min_size(vec2(0., 30.)));
-                let response = if compact {
-                    kit::describe(response, label)
-                } else {
-                    response
-                };
-                if response.clicked() {
-                    *active = !*active;
-                }
             }
-            if let Some(current) = mode {
-                ui.separator();
-                mode_buttons(ui, current, preview);
+            match (mode, preview) {
+                (Some(current), Some((active, linked))) => {
+                    use crate::settings::MarkdownMode::*;
+                    let selected = if *active {
+                        if *linked { Linked } else { Preview }
+                    } else if *current == DiffMode::Split {
+                        Split
+                    } else {
+                        Unified
+                    };
+                    let room = ui.available_width();
+                    for (view, icon) in [
+                        (Split, "columns"),
+                        (Unified, "rectangle"),
+                        (Linked, "code"),
+                        (Preview, "eye"),
+                    ] {
+                        let label = view.label();
+                        let button = if room < 430. {
+                            kit::choice::button(
+                                ui,
+                                (view == selected).into(),
+                                kit::icon_control(icon, label, 16.),
+                            )
+                        } else if room < 540. {
+                            kit::choice::button(ui, (view == selected).into(), label)
+                        } else {
+                            kit::choice::button(
+                                ui,
+                                (view == selected).into(),
+                                mode_label(ui, icon, label),
+                            )
+                        };
+                        if kit::describe(ui.add(button.min_size(vec2(30., 30.))), label).clicked() {
+                            *active = matches!(view, Linked | Preview);
+                            *linked = view == Linked;
+                            if view != Preview {
+                                *current = if view == Split {
+                                    DiffMode::Split
+                                } else {
+                                    DiffMode::Unified
+                                };
+                            }
+                        }
+                    }
+                }
+                (None, Some((active, _))) => {
+                    let (icon, label) = if *active {
+                        ("code", "Source")
+                    } else {
+                        ("eye", "Preview")
+                    };
+                    if ui
+                        .add(
+                            kit::choice::button(ui, false.into(), mode_label(ui, icon, label))
+                                .min_size(vec2(0., 30.)),
+                        )
+                        .clicked()
+                    {
+                        *active = !*active;
+                    }
+                }
+                (Some(current), None) => mode_buttons(ui, current),
+                _ => {}
             }
             let room = ui.available_width();
             if room > 10. {
@@ -720,14 +762,13 @@ pub(in crate::ui) fn mode_label(ui: &Ui, icon: &str, label: &'static str) -> egu
     atoms
 }
 
-fn mode_buttons(ui: &mut Ui, current: &mut DiffMode, mut preview: Option<&mut bool>) {
+fn mode_buttons(ui: &mut Ui, current: &mut DiffMode) {
     let room = ui.available_width();
     for mode in [DiffMode::Split, DiffMode::Unified] {
         let split = mode == DiffMode::Split;
-        let selected =
-            (*current == mode && !preview.as_deref().copied().unwrap_or_default()).into();
+        let selected = (*current == mode).into();
         let label = if split { "Split" } else { "Unified" };
-        let button = if room < 170. || (preview.is_some() && room < 220.) {
+        let button = if room < 170. {
             let icon = if split { "columns" } else { "rectangle" };
             kit::choice::button(ui, selected, kit::icon_control(icon, label, 16.))
                 .min_size(vec2(30., 30.))
@@ -740,9 +781,6 @@ fn mode_buttons(ui: &mut Ui, current: &mut DiffMode, mut preview: Option<&mut bo
         let response = kit::describe(ui.add(button), label);
         if response.clicked() {
             *current = mode;
-            if let Some(active) = preview.as_deref_mut() {
-                *active = false;
-            }
         }
     }
 }
