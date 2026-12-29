@@ -530,7 +530,7 @@ impl Preview {
                 .is_some_and(|t| t.elapsed() >= crate::ui::app::PROGRESS_SHOW_DELAY)
             {
                 if self.pending.is_some() {
-                    ui.spinner();
+                    loading_preview(ui);
                 } else {
                     ui.weak("Preview unavailable. Switch to source to read this file.");
                 }
@@ -554,7 +554,7 @@ impl Preview {
             } else {
                 1.
             };
-            let width = (ui.available_width() - 32.).clamp(0., size * 46. * columns);
+            let width = reading_width(ui.available_width(), size, columns);
             let gutter = (ui.available_width() - width) * 0.5;
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.;
@@ -605,6 +605,51 @@ impl Preview {
                 .as_ref()
                 .map(|(before, _)| before.source.as_str()),
         );
+    }
+}
+
+fn reading_width(available: f32, size: f32, columns: f32) -> f32 {
+    (available - 32.).clamp(0., size * 46. * columns)
+}
+
+pub(in crate::ui) fn loading_preview(ui: &mut egui::Ui) {
+    let area = ui.available_rect_before_wrap();
+    if !area.is_positive() || !ui.is_rect_visible(area) {
+        return;
+    }
+    let size = egui::TextStyle::Body.resolve(ui.style()).size.max(16.);
+    let width = reading_width(area.width(), size, 1.);
+    let left = area.center().x - width * 0.5;
+    let pulse = if ui.style().animation_time > 0. {
+        ui.ctx()
+            .request_repaint_after(crate::ui::progress::PROGRESS_ANIMATION_INTERVAL);
+        kit::narrow_f32(ui.input(|i| (i.time * 4.).sin()))
+    } else {
+        0.
+    };
+    let fill = ui
+        .visuals()
+        .text_color()
+        .gamma_multiply(0.17 + pulse * 0.05);
+    let painter = ui.painter_at(area);
+    let mut top = area.top() + 18. + size * 0.5;
+    // Heading, paragraphs and a shorter section heading, in body text units.
+    for (height, gap, lines) in [
+        (1.55, 1.5, &[0.58][..]),
+        (0.75, 1.1, &[0.97, 0.89, 0.67]),
+        (0.75, 1.8, &[0.92, 1., 0.84, 0.48]),
+        (1.1, 1.2, &[0.36]),
+        (0.75, 1., &[0.98, 0.88, 0.57]),
+    ] {
+        for fraction in lines {
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(left, top),
+                egui::vec2(width * fraction, size * height),
+            );
+            painter.rect_filled(rect, 4., fill);
+            top = rect.bottom() + size * 0.65;
+        }
+        top += size * gap;
     }
 }
 

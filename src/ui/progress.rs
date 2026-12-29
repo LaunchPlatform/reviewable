@@ -12,7 +12,7 @@ use std::time::Duration;
 use super::kit::narrow_f32;
 
 /// Gentle animation tick for visible spinners and indeterminate bars (~16 fps).
-const PROGRESS_ANIMATION_INTERVAL: Duration = Duration::from_millis(60);
+pub(in crate::ui) const PROGRESS_ANIMATION_INTERVAL: Duration = Duration::from_millis(60);
 
 /// User actions emitted by progress widgets when a cancel button is present.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

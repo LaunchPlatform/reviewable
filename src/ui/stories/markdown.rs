@@ -6,6 +6,13 @@ pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
             folder: "Integrations/Files",
+            tags: &["markdown", "preview", "loading"],
+            group: "Markdown",
+            name: "Loading preview",
+            make: || Box::new(Loading),
+        },
+        Story {
+            folder: "Integrations/Files",
             tags: &["markdown", "preview", "layout"],
             group: "Markdown",
             name: "Resize a long document",
@@ -112,6 +119,15 @@ fn main() {
             make: || Box::new(Fixture::default()),
         },
     ]
+}
+
+struct Loading;
+
+impl StoryState for Loading {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        widgets::style(ui);
+        crate::ui::pulls::file_preview::loading_preview(ui);
+    }
 }
 
 struct Fixture {
