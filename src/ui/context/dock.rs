@@ -246,9 +246,14 @@ pub(in crate::ui) fn show(
 ) -> Option<ContextEvent> {
     let area = ui.available_rect_before_wrap();
     ui.painter().rect_filled(area, 0., ui.visuals().panel_fill);
-    let (body, bar) = area.split_left_right_at_x((area.right() - WIDTH).max(area.left()));
     let mut event = None;
-    kit::column_ui(ui, bar, "tool-rail", |ui| event = rail(ui, state, selected));
+    let body = if state.expanded {
+        area
+    } else {
+        let (body, bar) = area.split_left_right_at_x((area.right() - WIDTH).max(area.left()));
+        kit::column_ui(ui, bar, "tool-rail", |ui| event = rail(ui, state, selected));
+        body
+    };
     if state.open
         && body.is_positive()
         && let Some(selected) = state.windows.sidebar(selected)
@@ -273,7 +278,7 @@ pub(in crate::ui) fn show(
                     });
             });
         };
-        if let Some(top) = state.top {
+        if let Some(top) = state.top.filter(|_| !state.expanded) {
             pane(top, upper);
             pane(top.other(), lower);
             ui.painter().hline(
@@ -291,7 +296,7 @@ pub(in crate::ui) fn show(
         } else {
             pane(selected, body);
         }
-        if state.windows == Windows::None {
+        if !state.expanded && state.windows == Windows::None {
             event = drop_target(ui, body, upper, lower).or(event);
         }
     }
@@ -312,6 +317,98 @@ mod tests {
     use super::{ContextUiState, Tool};
     use crate::ui::context::panel::{ContextProps, show};
     use egui::{Event, Pos2, pos2};
+
+    fn panel_frame(
+        ctx: &egui::Context,
+        state: &mut ContextUiState,
+        width: f32,
+        events: Vec<Event>,
+    ) -> Vec<(String, Pos2)> {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    egui::vec2(width, 800.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                for event in show(
+                    ui,
+                    *state,
+                    &ContextProps {
+                        repo: None,
+                        editor_symbol: None,
+                    },
+                )
+                .events
+                {
+                    state.on_event(&event);
+                }
+            },
+        );
+        output.textures_delta.clear();
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                egui::Shape::Text(t) => Some((
+                    t.galley.text().to_owned(),
+                    t.visual_bounding_rect().center(),
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    }
+
+    #[test]
+    fn expanding_either_panel_uses_the_whole_window_and_restores_the_stack() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut state = ContextUiState {
+            top: Some(Tool::Ai),
+            dock_ratio: 0.4,
+            ..Default::default()
+        };
+        let mut frame = |events| panel_frame(&ctx, &mut state, 800., events);
+        let mut press = |icon: &str, index: usize| {
+            let glyph = crate::ui::kit::phosphor_icon(icon).unwrap().0;
+            let pos = frame(vec![])
+                .into_iter()
+                .filter(|(s, _)| s.contains(glyph))
+                .nth(index)
+                .expect("panel control")
+                .1;
+            frame(vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(vec![Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+            frame(vec![])
+                .into_iter()
+                .filter(|(s, _)| s == "Context" || s == "AI")
+                .collect::<Vec<_>>()
+        };
+        for (index, title) in [(0, "AI"), (1, "Context")] {
+            let expanded = press("corners-out", index);
+            assert_eq!(
+                expanded.len(),
+                1,
+                "Only {title} should be visible: {expanded:?}"
+            );
+            assert_eq!(expanded[0].0, title);
+            assert!(expanded[0].1.y < 50.);
+            let restored = press("corners-in", 0);
+            assert_eq!(restored[0].0, "AI");
+            assert_eq!(restored[1].0, "Context");
+            assert!((320.0..360.0).contains(&restored[1].1.y));
+        }
+    }
 
     #[test]
     fn detaching_both_tools_returns_each_once_and_restores_the_split() {
@@ -346,42 +443,12 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let mut state = ContextUiState::default();
-        let mut frame = |events| {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        Pos2::ZERO,
-                        egui::vec2(400., 800.),
-                    )),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    let report = show(
-                        ui,
-                        state,
-                        &ContextProps {
-                            repo: None,
-                            editor_symbol: None,
-                        },
-                    );
-                    for event in report.events {
-                        state.on_event(&event);
-                    }
-                },
-            );
-            output.textures_delta.clear();
-            output
-                .shapes
-                .into_iter()
-                .find_map(|shape| match shape.shape {
-                    egui::Shape::Text(t) if t.galley.text() == "Context" => {
-                        Some(t.visual_bounding_rect().center())
-                    }
-                    _ => None,
-                })
-        };
-        let start = frame(vec![]).expect("Context header");
+        let mut frame = |events| panel_frame(&ctx, &mut state, 400., events);
+        let start = frame(vec![])
+            .into_iter()
+            .find(|(text, _)| text == "Context")
+            .expect("Context header")
+            .1;
         let end = pos2(160., 660.);
         frame(vec![Event::PointerMoved(start)]);
         frame(vec![Event::PointerButton {
@@ -445,30 +512,7 @@ mod tests {
         crate::ui::kit::install_fonts(&ctx);
         let mut state = ContextUiState::default();
         let mut frame = |events| {
-            let out = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        Pos2::ZERO,
-                        egui::vec2(400., 800.),
-                    )),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    let report = show(
-                        ui,
-                        state,
-                        &ContextProps {
-                            repo: None,
-                            editor_symbol: None,
-                        },
-                    );
-                    for event in report.events {
-                        state.on_event(&event);
-                    }
-                },
-            );
-            out.drop_without_applying_deltas();
+            panel_frame(&ctx, &mut state, 400., events);
             state
         };
         let mut drag = |start, end| {

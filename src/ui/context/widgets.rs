@@ -73,7 +73,8 @@ impl<I: Default, M> Sessions<I, M> {
 
     pub(in crate::ui) fn dock_event(&mut self, event: &ContextEvent) {
         match event {
-            ContextEvent::Show(Tool::Ai)
+            ContextEvent::Expand(Tool::Ai)
+            | ContextEvent::Show(Tool::Ai)
             | ContextEvent::DockBack(Tool::Ai)
             | ContextEvent::Stack(_) => {
                 if let Some(i) = self.active {
@@ -82,7 +83,9 @@ impl<I: Default, M> Sessions<I, M> {
                     self.create();
                 }
             }
-            ContextEvent::Show(Tool::Context) | ContextEvent::DockBack(Tool::Context) => {
+            ContextEvent::Expand(Tool::Context)
+            | ContextEvent::Show(Tool::Context)
+            | ContextEvent::DockBack(Tool::Context) => {
                 if let Tab::Chat(_) = self.selected {
                     self.select(self.inspection);
                 }
@@ -340,8 +343,8 @@ pub(in crate::ui) fn bubble(ui: &mut Ui, question: &str, source: Option<&str>) -
     visit
 }
 
-fn panel_title(ui: &mut Ui, tool: Tool, windows: Windows) {
-    let draggable = windows == Windows::None;
+fn panel_title(ui: &mut Ui, tool: Tool, state: ContextUiState) {
+    let draggable = !state.expanded && state.windows == Windows::None;
     let start = ui.cursor().left();
     if draggable {
         ui.add_space(18.);
@@ -401,7 +404,15 @@ fn panel_buttons(ui: &mut Ui, state: ContextUiState, tool: Tool) -> Option<Conte
     let (icon, hint, action) = if state.expanded {
         ("corners-in", "Restore split view", ContextEvent::Restore)
     } else {
-        ("corners-out", "Expand panel", ContextEvent::Expand)
+        (
+            "corners-out",
+            if tool == Tool::Ai {
+                "Expand AI"
+            } else {
+                "Expand Context"
+            },
+            ContextEvent::Expand(tool),
+        )
     };
     if kit::compact_icon_button(ui, icon, "□", hint).clicked() {
         event = Some(action);
@@ -431,7 +442,7 @@ impl<I: Default, M> Sessions<I, M> {
         ui.horizontal(|ui| {
             ui.set_height(31.);
             ui.spacing_mut().item_spacing.x = 4.;
-            panel_title(ui, tool, state.windows);
+            panel_title(ui, tool, state);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 event = panel_buttons(ui, state, tool);
                 if tool == Tool::Context {

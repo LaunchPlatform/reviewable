@@ -238,7 +238,7 @@ impl StoryState for Fixture {
         let width = if !self.state.open {
             crate::ui::context::dock::WIDTH
         } else if self.state.expanded {
-            900.0
+            ui.available_width()
         } else {
             420.0
         };

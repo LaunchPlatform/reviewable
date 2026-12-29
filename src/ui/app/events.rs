@@ -551,7 +551,7 @@ pub(in crate::ui) fn show_context(
             | ContextEvent::Show(_)
             | ContextEvent::Stack(_)
             | ContextEvent::DockRatio(_)
-            | ContextEvent::Expand
+            | ContextEvent::Expand(_)
             | ContextEvent::Restore
             | ContextEvent::StackRatio(_) => {}
         }

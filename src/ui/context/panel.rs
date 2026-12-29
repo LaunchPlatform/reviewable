@@ -134,13 +134,14 @@ impl ContextUiState {
             }
             ContextEvent::Show(_) => {
                 self.open = true;
+                self.expanded = false;
                 self.top = None;
             }
             ContextEvent::Stack(top) => self.top = Some(*top),
             ContextEvent::DockRatio(ratio) => self.dock_ratio = *ratio,
             ContextEvent::PopOut(tool) => self.pop_out(*tool),
             ContextEvent::DockBack(tool) => self.dock_back(*tool),
-            ContextEvent::Expand => self.expanded = true,
+            ContextEvent::Expand(_) => self.expanded = true,
             ContextEvent::Restore => self.expanded = false,
             ContextEvent::StackRatio(ratio) => self.stack_ratio = *ratio,
             ContextEvent::CycleEdge { .. } => {
@@ -183,7 +184,7 @@ pub(in crate::ui) enum ContextEvent {
     Show(Tool),
     Stack(Tool),
     DockRatio(f32),
-    Expand,
+    Expand(Tool),
     Restore,
     /// The stacked divider moved. The share already holds both pane minimums.
     StackRatio(f32),
@@ -1259,7 +1260,9 @@ pub(in crate::ui) fn show(
     let event = dock::show(ui, state, selected, |ui, tool| {
         let mut actions = Vec::new();
         let tab = super::header(ui, state, Some(tool), &mut actions);
-        if tool == Tool::Context || (state.top.is_none() && state.windows == dock::Windows::None) {
+        if tool == Tool::Context
+            || ((state.top.is_none() || state.expanded) && state.windows == dock::Windows::None)
+        {
             report.tab = tab;
         }
         if tool == Tool::Context {
@@ -1274,7 +1277,10 @@ pub(in crate::ui) fn show(
     if let Some(event) = event {
         if matches!(
             event,
-            ContextEvent::Show(_) | ContextEvent::Stack(_) | ContextEvent::DockBack(_)
+            ContextEvent::Expand(_)
+                | ContextEvent::Show(_)
+                | ContextEvent::Stack(_)
+                | ContextEvent::DockBack(_)
         ) {
             super::with(ui.ctx(), |s| {
                 let sessions = &mut s.book.sessions;
