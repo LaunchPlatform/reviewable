@@ -74,7 +74,10 @@ The CLI sends it to its cloud service and uses your account's quota.
 **Disconnect** or close the app window to end the login. Each question starts
 a fresh conversation. The app leaves your terminal login alone.
 
-For NixOS install the CLIs in `/run/current-system/sw/bin`. Check the supported
+Reviewable checks Nix user profiles and system installations. For another
+location choose **Custom path…**, enter the absolute executable path and
+click **Check path**. Verify the resolved file before choosing **Approve for
+this window**. Checkout-local CLIs are blocked. Check the supported
 versions and billing restrictions in [subscription support](docs/subscription-agents.md).
 The adapters have only been tested offline. Try a synthetic question before sharing code.
 

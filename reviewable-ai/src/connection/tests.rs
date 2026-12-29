@@ -76,7 +76,12 @@ fn reuses_only_the_authenticated_process_and_streams_both_turns() {
         fs::write(&cli, format!("#!/bin/sh\nset -eu\n{script}")).expect("write script");
         fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).expect("permissions");
         let cancel = AtomicBool::new(false);
-        let process = Process::launch(agent, &cli, &repo, &cancel).expect("launch");
+        let mut installation =
+            crate::installation::Installation::inspect(agent, cli, &repo).expect("inspect");
+        assert!(!installation.approved());
+        installation.approve();
+        crate::installation::probe(&installation, &repo, &cancel).expect("protocol");
+        let process = installation.launch(&repo, &cancel).expect("launch");
         let connection = Connection::start(process, &cancel, |_| Ok(())).expect("sign in");
         assert_eq!(connection.capabilities().models, ["example"]);
         assert!(

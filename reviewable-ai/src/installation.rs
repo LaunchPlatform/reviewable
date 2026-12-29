@@ -20,9 +20,30 @@ pub fn locate(agent: Agent, cancel: &AtomicBool) -> Option<PathBuf> {
         SYSTEM
             .iter()
             .map(PathBuf::from)
+            .chain(profiles())
             .chain(std::env::split_paths(&path)),
         cancel,
     )
+}
+
+fn profiles() -> impl Iterator<Item = PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = std::env::home_dir() {
+        dirs.push(home.join(".nix-profile/bin"));
+        dirs.push(home.join(".local/state/nix/profiles/profile/bin"));
+    }
+    if let Some(state) = std::env::var_os("XDG_STATE_HOME") {
+        dirs.push(PathBuf::from(state).join("nix/profiles/profile/bin"));
+    }
+    if let Some(user) = std::env::var_os("USER").filter(|u| Path::new(u).file_name() == Some(u)) {
+        dirs.push(Path::new("/etc/profiles/per-user").join(&user).join("bin"));
+        dirs.push(
+            Path::new("/nix/var/nix/profiles/per-user")
+                .join(user)
+                .join("profile/bin"),
+        );
+    }
+    dirs.into_iter().filter(|p| p.is_absolute())
 }
 
 fn binary(agent: Agent) -> &'static str {
@@ -60,25 +81,112 @@ fn executable(path: &Path) -> bool {
     }
 }
 
-/// Whether the path is a standard installation entry point. The worker must
-/// still resolve symlinks and check permissions and checkout boundaries.
-#[must_use]
-pub fn system_entry(path: &Path) -> bool {
+fn system_entry(path: &Path) -> bool {
     SYSTEM
         .iter()
         .any(|dir| path.parent() == Some(Path::new(dir)))
 }
 
-fn launch(
+fn standard(
     agent: Agent,
     path: &Path,
-    repository: &Path,
-    cancel: &AtomicBool,
-) -> Result<crate::worker::Process, &'static str> {
-    if !system_entry(path) || path.file_name().is_none_or(|file| file != binary(agent)) {
-        return Err("Choose a trusted system installation.");
+    target: &Path,
+    mut profiles: impl Iterator<Item = PathBuf>,
+) -> bool {
+    path.file_name().is_some_and(|file| file == binary(agent))
+        && (system_entry(path)
+            || (profiles.any(|dir| path.parent() == Some(dir.as_path()))
+                && target.starts_with("/nix/store")
+                && target.ends_with(Path::new("bin").join(binary(agent)))))
+}
+
+/// One window's choice of an executable. Approval never applies to another
+/// provider, a retargeted symlink or a replacement file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Installation {
+    agent: Agent,
+    entry: PathBuf,
+    target: PathBuf,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+    approved: bool,
+}
+
+impl Installation {
+    /// Inspect a candidate on a worker without executing it.
+    ///
+    /// # Errors
+    /// Rejects unsafe permissions, checkout paths and non-executable files.
+    pub fn inspect(agent: Agent, entry: PathBuf, repository: &Path) -> Result<Self, &'static str> {
+        let root = repository
+            .canonicalize()
+            .map_err(|_| "Open a checkout first.")?;
+        if !entry.is_absolute() || !executable(&entry) {
+            return Err("Enter an absolute path to an executable file.");
+        }
+        let target = crate::worker::resolve(&entry, &root).map_err(
+            |_| "Choose a CLI outside the checkout with secure file and directory permissions.",
+        )?;
+        if [&entry, &target]
+            .iter()
+            .any(|p| p.to_str().is_none_or(|s| s.chars().any(char::is_control)))
+        {
+            return Err("Choose a readable CLI path without control characters.");
+        }
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            let meta = target
+                .metadata()
+                .map_err(|_| "Check the installation again.")?;
+            (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+        };
+        let approved = standard(agent, &entry, &target, profiles());
+        Ok(Self {
+            agent,
+            entry,
+            target,
+            #[cfg(unix)]
+            identity,
+            approved,
+        })
     }
-    crate::worker::Process::launch(agent, path, repository, cancel)
+
+    /// Original absolute path.
+    #[must_use]
+    pub fn entry(&self) -> &Path {
+        &self.entry
+    }
+    /// Resolved file to display before approval.
+    #[must_use]
+    pub fn target(&self) -> &Path {
+        &self.target
+    }
+    /// Whether this installation can proceed to a protocol check.
+    #[must_use]
+    pub fn approved(&self) -> bool {
+        self.approved
+    }
+    /// Record an explicit approval of this inspected file for the current window.
+    pub fn approve(&mut self) {
+        self.approved = true;
+    }
+
+    pub(crate) fn launch(
+        &self,
+        repository: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<crate::worker::Process, &'static str> {
+        if !self.approved {
+            return Err("Approve this CLI before running it.");
+        }
+        let mut current = Self::inspect(self.agent, self.entry.clone(), repository)?;
+        current.approve();
+        if &current != self {
+            return Err("CLI changed. Check the installation again.");
+        }
+        crate::worker::Process::launch(self.agent, &self.target, repository, cancel)
+    }
 }
 
 /// Start an isolated browser login for this app window.
@@ -86,12 +194,11 @@ fn launch(
 /// # Errors
 /// Rejects unsupported entry points, accounts, billing or model lists.
 pub fn sign_in(
-    agent: Agent,
-    path: &Path,
+    installation: &Installation,
     repository: &Path,
     cancel: &AtomicBool,
 ) -> Result<crate::connection::Connection, &'static str> {
-    let process = launch(agent, path, repository, cancel)?;
+    let process = installation.launch(repository, cancel)?;
     crate::connection::Connection::start(process, cancel, |url| {
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled");
@@ -105,13 +212,12 @@ pub fn sign_in(
 /// # Errors
 /// Rejects unsupported entry points and malformed handshakes.
 pub fn probe(
-    agent: Agent,
-    path: &Path,
+    installation: &Installation,
     repository: &Path,
     cancel: &AtomicBool,
 ) -> Result<String, &'static str> {
-    let process = launch(agent, path, repository, cancel)?;
-    match agent {
+    let process = installation.launch(repository, cancel)?;
+    match installation.agent {
         Agent::Codex => {
             crate::codex::Codex::probe(process, cancel)?;
             Ok(format!(
@@ -134,14 +240,77 @@ mod tests {
     #[test]
     fn arbitrary_paths_and_mismatched_names_cannot_trigger_login() {
         for path in ["/tmp/codex", "/usr/bin/grok", "/usr/bin/../bin/codex"] {
-            let result = probe(
+            assert!(!standard(
                 Agent::Codex,
                 Path::new(path),
-                Path::new("/"),
-                &AtomicBool::new(false),
-            );
-            assert_eq!(result, Err("Choose a trusted system installation."));
+                Path::new("/nix/store/pkg/bin/codex"),
+                profiles()
+            ));
         }
+    }
+
+    #[test]
+    fn only_recognized_profiles_with_matching_store_targets_skip_approval() {
+        let dir = Path::new("/home/demo/.nix-profile/bin");
+        for agent in [Agent::Codex, Agent::GrokBuild] {
+            let entry = dir.join(binary(agent));
+            let store = Path::new("/nix/store/hash-cli/bin").join(binary(agent));
+            let known = || std::iter::once(dir.to_owned());
+            assert!(standard(agent, &entry, &store, known()));
+            assert!(!standard(agent, &entry, &store, std::iter::empty()));
+            assert!(!standard(
+                agent,
+                &entry,
+                Path::new("/tmp/bin/codex"),
+                known()
+            ));
+            assert!(!standard(
+                agent,
+                &entry,
+                Path::new("/nix/store/hash/bin/other"),
+                known()
+            ));
+        }
+    }
+
+    #[test]
+    fn approval_does_not_follow_replaced_files_or_symlinks_or_cross_checkout_boundaries() {
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let target = dir.path().join("tool");
+        let link = dir.path().join("custom");
+        let replacement = dir.path().join("replacement");
+        for path in [&target, &replacement] {
+            std::fs::write(path, "#!/bin/sh\nexit 0").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        symlink(&target, &link).unwrap();
+        let inspect = || Installation::inspect(Agent::Codex, link.clone(), &repo);
+        let cancel = AtomicBool::new(false);
+        let mut cli = inspect().unwrap();
+        assert_eq!(cli.target(), target.canonicalize().unwrap());
+        assert_eq!(
+            probe(&cli, &repo, &cancel),
+            Err("Approve this CLI before running it.")
+        );
+        cli.approve();
+        assert!(cli.launch(dir.path(), &cancel).is_err());
+        let changed = Err("CLI changed. Check the installation again.");
+        std::fs::remove_file(&link).unwrap();
+        symlink(&replacement, &link).unwrap();
+        assert_eq!(probe(&cli, &repo, &cancel), changed);
+        let mut cli = inspect().unwrap();
+        cli.approve();
+        std::fs::rename(&target, &replacement).unwrap();
+        assert_eq!(probe(&cli, &repo, &cancel), changed);
+        std::fs::rename(&replacement, repo.join("tool")).unwrap();
+        symlink(repo.join("tool"), &replacement).unwrap();
+        assert!(inspect().is_err());
+        assert!(cli.launch(&repo, &cancel).is_err());
     }
 
     #[test]

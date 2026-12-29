@@ -107,7 +107,15 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             folder: "Components/Preferences",
-            tags: &["configuration", "ai", "tools", "subscriptions", "sign-in"],
+            tags: &[
+                "configuration",
+                "ai",
+                "tools",
+                "subscriptions",
+                "sign-in",
+                "nix",
+                "custom path",
+            ],
             group: "Settings",
             name: "AI models",
             make: || Box::new(Example::default()),

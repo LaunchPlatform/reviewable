@@ -56,7 +56,12 @@ fn refuses_repo_entry_points_and_symlink_targets() {
     fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
     let link = dir.path().join("link");
     symlink(&file, &link).unwrap();
-    for path in [file.as_path(), &link, Path::new("fake")] {
+    let external = dir.path().join("external");
+    fs::copy(&file, &external).unwrap();
+    symlink(&external, repo.join("out")).unwrap();
+    let alias = dir.path().join("alias");
+    symlink(&repo, &alias).unwrap();
+    for path in [file.as_path(), &link, Path::new("fake"), &alias.join("out")] {
         assert_eq!(
             Process::launch(Agent::Codex, path, &repo, &AtomicBool::new(false)).unwrap_err(),
             LAUNCH

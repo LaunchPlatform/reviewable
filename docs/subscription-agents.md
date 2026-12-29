@@ -4,8 +4,16 @@
 
 1. Install a trusted official CLI on Unix. Reviewable checks
    `/run/current-system/sw/bin`, `/usr/local/bin`, `/opt/homebrew/bin` and
-   `/usr/bin`. Other absolute PATH entries are informational. Reviewable
-   never executes a program during **Check installation**.
+   `/usr/bin`, then Nix user profiles (including `~/.nix-profile/bin` and
+   the XDG state profile) and absolute PATH entries. A recognized Nix profile
+   that resolves to the matching `bin/codex` or `bin/grok` under `/nix/store`
+   can proceed directly to **Test protocol**. Discovery never runs the CLI.
+   For another location, choose **Custom path…**, enter an absolute path
+   without arguments and use **Check path**. Verify the displayed destination
+   before choosing **Approve for this window**. The same approval is required
+   for other PATH matches. Approval allows running code as your user.
+   Reviewable rechecks the file and checkout boundary at protocol test and
+   sign-in. If the file changes, check and approve it again.
 2. Open a checkout, then **Project → AI models… → Coding subscriptions**.
    Verify the path, use **Test protocol**, then **Sign in with browser**.
    This creates a new CLI home. Reviewable neither imports a terminal login
@@ -34,7 +42,7 @@
   1 MiB frame limit. The worker rejects checkout-local binaries, clears the
   inherited environment and denies CLI requests to the client. A process group
   cannot sandbox arbitrary executables or guarantee removal of detached children.
-  Use trusted system installations only.
+  Use only trusted installations outside the checkout.
 - CLI and provider policy can change. Local checks cannot guarantee billing or
   tool behavior on a live account. Tests use synthetic subprocesses and simulated
   accounts. A live release check with consent is still outstanding. Start with

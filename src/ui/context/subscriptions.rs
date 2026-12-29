@@ -2,18 +2,76 @@
 use super::{Worker, models::Registry};
 use egui::Ui;
 use reviewable_ai::connection::Connection;
-use reviewable_ai::installation;
+use reviewable_ai::installation::{self, Installation};
 use reviewable_ai::{Agent, Billing, Capabilities, Choice};
 use std::path::{Path, PathBuf};
 
 #[derive(PartialEq, Eq)]
 enum Check {
+    Locate(Option<PathBuf>),
     Protocol,
     Account,
 }
 
+impl Check {
+    fn run(
+        self,
+        agent: Agent,
+        cli: Option<Installation>,
+        root: Option<PathBuf>,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Outcome {
+        let Some(root) = root else {
+            return Outcome::Located(Err("Open a checkout to check this installation."));
+        };
+        let input = cli.ok_or("Check the installation again.");
+        match self {
+            Self::Locate(custom) => {
+                let Some(path) = custom.or_else(|| installation::locate(agent, cancel)) else {
+                    return Outcome::Located(Err(
+                        "CLI not found. Enter a custom path or see the installation guide.",
+                    ));
+                };
+                Outcome::Located(Installation::inspect(agent, path, &root).map(Candidate::Real))
+            }
+            Self::Account => {
+                Outcome::Connected(input.and_then(|cli| installation::sign_in(&cli, &root, cancel)))
+            }
+            Self::Protocol => {
+                Outcome::Checked(input.and_then(|cli| installation::probe(&cli, &root, cancel)))
+            }
+        }
+    }
+}
+
+enum Candidate {
+    Real(Installation),
+    Example { path: PathBuf, approved: bool },
+}
+
+impl Candidate {
+    fn approve(&mut self) {
+        match self {
+            Self::Real(cli) => cli.approve(),
+            Self::Example { approved, .. } => *approved = true,
+        }
+    }
+
+    fn display(&self, ui: &mut Ui) -> bool {
+        let (path, target, approved) = match self {
+            Self::Real(cli) => (cli.entry(), cli.target(), cli.approved()),
+            Self::Example { path, approved } => (path.as_path(), path.as_path(), *approved),
+        };
+        ui.label(path.display().to_string());
+        if path != target {
+            ui.label(format!("Resolves to {}", target.display()));
+        }
+        approved
+    }
+}
+
 enum Outcome {
-    Located(Option<PathBuf>),
+    Located(Result<Candidate, &'static str>),
     Connected(Result<Connection, &'static str>),
     Checked(Result<String, &'static str>),
 }
@@ -25,7 +83,8 @@ struct Setup {
     registered: Option<usize>,
     checking: Option<Worker<Outcome>>,
     status: String,
-    path: Option<PathBuf>,
+    candidate: Option<Candidate>,
+    custom: Option<String>,
     ready: bool,
     account: Option<Capabilities>,
     selected: Option<Choice>,
@@ -53,14 +112,20 @@ const CODEX: Preset = Preset {
 };
 
 enum Action {
-    Locate,
+    Edit,
+    Approve,
     Run(Check),
     Cancel,
     Select(String),
     Disconnect,
 }
 
-fn panel(ui: &mut Ui, preset: &Preset, setup: &Setup, repository: Option<&Path>) -> Option<Action> {
+fn panel(
+    ui: &mut Ui,
+    preset: &Preset,
+    setup: &mut Setup,
+    repository: Option<&Path>,
+) -> Option<Action> {
     let mut action = None;
     ui.strong(preset.title);
     if let Some(account) = setup
@@ -112,14 +177,41 @@ fn panel(ui: &mut Ui, preset: &Preset, setup: &Setup, repository: Option<&Path>)
                 )
                 .clicked()
             {
-                action = Some(Action::Locate);
+                action = Some(Action::Run(Check::Locate(None)));
+            }
+            if ui
+                .add_enabled(
+                    cfg!(unix) && setup.checking.is_none(),
+                    crate::ui::kit::button("Custom path…"),
+                )
+                .clicked()
+            {
+                action = Some(Action::Edit);
             }
             ui.hyperlink_to("Installation guide ↗", preset.guide);
         });
-        if let Some(path) = &setup.path {
-            ui.label(path.to_string_lossy().as_ref());
-            if !installation::system_entry(path) {
-                ui.label("Found on PATH. Only system installations can run here.");
+        if let Some(path) = &mut setup.custom {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::TextEdit::singleline(path).hint_text("Absolute path to the CLI"));
+                if ui
+                    .add_enabled(!path.is_empty(), crate::ui::kit::button("Check path"))
+                    .clicked()
+                {
+                    action = Some(Action::Run(Check::Locate(Some(PathBuf::from(
+                        path.as_str(),
+                    )))));
+                }
+            });
+        }
+        if let Some(candidate) = &setup.candidate {
+            if !candidate.display(ui) {
+                ui.label("This program will run as you and handle sign-in and shared code. Approve only a CLI you trust.");
+                if ui
+                    .add(crate::ui::kit::button("Approve for this window"))
+                    .clicked()
+                {
+                    action = Some(Action::Approve);
+                }
             } else if repository.is_none() && !setup.fixture {
                 ui.label("Open a checkout to test this installation.");
             } else if setup.checking.is_none() {
@@ -156,14 +248,10 @@ impl Setup {
                 self.connection = Some(connection);
             }
             Outcome::Connected(Err(reason)) => self.status = reason.into(),
-            Outcome::Located(path) => {
+            Outcome::Located(result) => {
                 self.ready = false;
-                self.status = if path.is_none() {
-                    "No executable found in system locations or on PATH.".into()
-                } else {
-                    String::new()
-                };
-                self.path = path;
+                self.status = result.as_ref().err().copied().unwrap_or_default().into();
+                self.candidate = result.ok();
             }
             Outcome::Checked(result) => {
                 self.ready = result.is_ok();
@@ -199,10 +287,26 @@ impl Setup {
                     self.checking = None;
                     self.status = "Check cancelled.".into();
                 }
-                Some(action @ (Action::Locate | Action::Run(_))) => {
+                Some(Action::Approve) => {
+                    if let Some(cli) = &mut self.candidate {
+                        cli.approve();
+                    }
+                }
+                Some(Action::Edit) => {
+                    self.custom = Some(String::new());
+                    self.ready = false;
+                    self.candidate = None;
+                    self.status.clear();
+                }
+                Some(Action::Run(check)) => {
+                    if matches!(check, Check::Locate(_)) {
+                        self.ready = false;
+                        self.candidate = None;
+                        self.custom = None;
+                    }
                     let agent = preset.agent;
                     if self.fixture {
-                        if matches!(action, Action::Run(Check::Account)) {
+                        if check == Check::Account {
                             self.account = Some(Capabilities {
                                 agent,
                                 account: "example".into(),
@@ -212,42 +316,30 @@ impl Setup {
                             self.status.clear();
                             return;
                         }
-                        let result = match action {
-                            Action::Run(_) => {
+                        let result = match check {
+                            Check::Protocol => {
                                 Outcome::Checked(Ok("Example protocol responded.".into()))
                             }
-                            _ => Outcome::Located(Some(
-                                Path::new("/run/current-system/sw/bin").join(preset.binary),
-                            )),
+                            Check::Locate(path) => Outcome::Located(Ok(Candidate::Example {
+                                approved: path.is_none(),
+                                path: path.unwrap_or_else(|| {
+                                    Path::new("/home/demo/.nix-profile/bin").join(preset.binary)
+                                }),
+                            })),
+                            Check::Account => return,
                         };
                         self.finish(result);
                         return;
                     }
-                    let path = self.path.clone();
+                    let cli = match &self.candidate {
+                        Some(Candidate::Real(cli)) => Some(cli.clone()),
+                        _ => None,
+                    };
                     let root = repository.map(Path::to_owned);
                     self.status.clear();
                     self.checking =
                         Worker::start("subscription-check", ui.ctx().clone(), move |cancel| {
-                            if let Action::Run(check) = action {
-                                if check == Check::Account {
-                                    return Outcome::Connected(
-                                        path.zip(root)
-                                            .ok_or("Check the installation again.")
-                                            .and_then(|(path, root)| {
-                                                installation::sign_in(agent, &path, &root, cancel)
-                                            }),
-                                    );
-                                }
-                                let result = path
-                                    .zip(root)
-                                    .ok_or("Check the installation again.")
-                                    .and_then(|(path, root)| {
-                                        installation::probe(agent, &path, &root, cancel)
-                                    });
-                                Outcome::Checked(result)
-                            } else {
-                                Outcome::Located(installation::locate(agent, cancel))
-                            }
+                            check.run(agent, cli, root, cancel)
                         })
                         .ok();
                     if self.checking.is_none() {
@@ -411,14 +503,17 @@ mod tests {
     #[test]
     fn checking_again_revokes_sign_in_and_never_enables_sends() {
         let mut setup = Setup::default();
-        setup.finish(Outcome::Located(Some("/usr/bin/codex".into())));
+        setup.finish(Outcome::Located(Ok(Candidate::Example {
+            path: "/usr/bin/codex".into(),
+            approved: true,
+        })));
         setup.finish(Outcome::Checked(Ok(String::new())));
         assert!(setup.ready);
         setup.finish(Outcome::Connected(Err("Login expired.")));
         assert!(setup.account.is_none() && setup.selected.is_none());
         setup.finish(Outcome::Checked(Err("Changed version")));
         assert!(!setup.ready);
-        setup.finish(Outcome::Located(None));
-        assert!(setup.path.is_none() && !setup.ready);
+        setup.finish(Outcome::Located(Err("Missing")));
+        assert!(setup.candidate.is_none() && !setup.ready);
     }
 }

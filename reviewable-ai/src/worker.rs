@@ -45,6 +45,31 @@ impl std::fmt::Debug for Process {
     }
 }
 
+/// Validate the entry point as well as the file it resolves to. A directory
+/// alias into the checkout can otherwise hide an outward-pointing symlink.
+pub(crate) fn resolve(executable: &Path, root: &Path) -> Result<std::path::PathBuf> {
+    if !executable.is_absolute()
+        || !root.is_dir()
+        || executable
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err(LAUNCH);
+    }
+    let binary = executable.canonicalize().map_err(|_| LAUNCH)?;
+    if !binary.is_file() || binary.starts_with(root) || executable.starts_with(root) {
+        return Err(LAUNCH);
+    }
+    for parent in executable.ancestors().skip(1) {
+        if parent.canonicalize().map_err(|_| LAUNCH)?.starts_with(root) {
+            return Err(LAUNCH);
+        }
+    }
+    #[cfg(unix)]
+    check_installation(&binary)?;
+    Ok(binary)
+}
+
 impl Process {
     /// Launch a caller-trusted vendor binary using fixed arguments. The caller must
     /// verify its provenance and supported version independently of the checkout.
@@ -65,16 +90,7 @@ impl Process {
             return Err(LAUNCH);
         }
         let root = repository.canonicalize().map_err(|_| LAUNCH)?;
-        let binary = executable.canonicalize().map_err(|_| LAUNCH)?;
-        if !root.is_dir()
-            || !binary.is_file()
-            || executable.starts_with(&root)
-            || binary.starts_with(&root)
-        {
-            return Err(LAUNCH);
-        }
-        #[cfg(unix)]
-        check_installation(&binary)?;
+        let binary = resolve(executable, &root)?;
         // Ignore TMPDIR from the invoking environment. Never nest in a checkout.
         let temp = Path::new("/tmp").canonicalize().map_err(|_| LAUNCH)?;
         if temp.starts_with(&root) {
