@@ -17,6 +17,7 @@ pub(super) struct Pin {
     pub(super) start: Start,
     pub(super) choice: usize,
     pub(super) hop: usize,
+    pub(super) definition: Option<Port>,
 }
 
 impl Pin {
@@ -25,7 +26,13 @@ impl Pin {
             start,
             choice: 0,
             hop: 0,
+            definition: None,
         }
+    }
+
+    pub(super) fn select_hop(&mut self, hop: usize) {
+        self.hop = hop;
+        self.definition = None;
     }
 }
 
@@ -270,10 +277,11 @@ impl Routes {
     }
 
     pub(super) fn select(&self, pin: &mut Pin) {
-        pin.hop = self
+        let hop = self
             .through
             .and_then(|slot| self.path(pin.choice).iter().position(|&i| i == slot))
             .unwrap_or_default();
+        pin.select_hop(hop);
     }
 
     pub(super) fn path(&self, choice: usize) -> &[usize] {
@@ -470,10 +478,10 @@ pub(super) fn keys(ui: &Ui, id: egui::Id, pin: &mut Pin, len: usize) -> bool {
     });
     ui.input_mut(|i| {
         if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
-            pin.hop = (pin.hop + 1).min(len.saturating_sub(1));
+            pin.select_hop((pin.hop + 1).min(len.saturating_sub(1)));
         }
         if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
-            pin.hop = pin.hop.saturating_sub(1);
+            pin.select_hop(pin.hop.saturating_sub(1));
         }
         i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
     })
@@ -483,8 +491,7 @@ fn chip(
     ui: &mut Ui,
     scene: &Scene,
     port: Port,
-    number: usize,
-    current: Option<usize>,
+    current: kit::Toggle,
     width: f32,
 ) -> egui::Response {
     let node = scene.node(port);
@@ -514,7 +521,7 @@ fn chip(
             },
         );
     }
-    let background = ink.gamma_multiply(if current == Some(number) { 0.27 } else { 0.075 });
+    let background = ink.gamma_multiply(if current.is_on() { 0.27 } else { 0.075 });
     ui.add_sized(
         vec2(width, 40.),
         egui::Button::new(job)
@@ -522,7 +529,7 @@ fn chip(
             .fill(background)
             .stroke((
                 1.,
-                ink.gamma_multiply(if current == Some(number) { 1. } else { 0.35 }),
+                ink.gamma_multiply(if current.is_on() { 1. } else { 0.35 }),
             )),
     )
     .on_hover_cursor(CursorIcon::PointingHand)
@@ -616,7 +623,7 @@ pub(super) fn strip(
                             .add_sized(
                                 vec2(38., 30.),
                                 egui::Button::new(egui::RichText::new(label).size(19.).color(tint))
-                                    .selected(pin.hop == i - 1),
+                                    .selected(pin.definition.is_none() && pin.hop == i - 1),
                             )
                             .on_hover_cursor(CursorIcon::PointingHand)
                             .on_hover_text(format!(
@@ -627,14 +634,17 @@ pub(super) fn strip(
                                 link.from.line
                             ));
                         if connector.clicked() {
-                            pin.hop = i - 1;
+                            pin.select_hop(i - 1);
                             action = Action::Open;
                         }
                         if changed && i == pin.hop + 1 {
                             connector.scroll_to_me(Some(egui::Align::Center));
                         }
                     }
-                    let response = chip(ui, scene, port, i, Some(pin.hop + 1), width);
+                    let current = pin
+                        .definition
+                        .map_or(i == pin.hop + 1, |selected| key(selected) == key(port));
+                    let response = chip(ui, scene, port, current.into(), width);
                     if response.clicked() {
                         action = Action::Definition(port);
                     }
@@ -655,18 +665,21 @@ pub(super) fn strip(
         }
         let path = routes.path(pin.choice);
         if kit::icon_button(ui, "arrow-left", "Previous hop (←)").clicked() {
-            pin.hop = pin.hop.saturating_sub(1);
+            pin.select_hop(pin.hop.saturating_sub(1));
             action = Action::Select;
         }
         ui.strong(format!("Hop {} of {}", pin.hop + 1, path.len()));
         if kit::icon_button(ui, "arrow-right", "Next hop (→)").clicked() {
-            pin.hop = (pin.hop + 1).min(path.len() - 1);
+            pin.select_hop((pin.hop + 1).min(path.len() - 1));
             action = Action::Select;
         }
         if ui.available_width() > 180. {
             ui.weak("Right-click a function for actions");
         }
     });
+    if let Action::Definition(port) = action {
+        pin.definition = Some(port);
+    }
     action
 }
 
