@@ -383,7 +383,6 @@ impl Preview {
                 parse(&input, project, base, head, old_path.as_deref(), cancel)
             })
             .ok();
-            ctx.request_repaint_after(crate::ui::app::PROGRESS_SHOW_DELAY);
         }
         if let Some(result) = Worker::poll(&mut self.pending) {
             self.ready = result.ok().flatten();
@@ -525,11 +524,12 @@ impl Preview {
 
     pub(in crate::ui) fn show(&mut self, ui: &mut egui::Ui, layout: Layout, focus: Option<usize>) {
         let Some(doc) = &self.ready else {
-            if self
-                .started
-                .is_some_and(|t| t.elapsed() >= crate::ui::app::PROGRESS_SHOW_DELAY)
-            {
-                if self.pending.is_some() {
+            if let Some(started) = self.started {
+                let delay = crate::ui::app::PROGRESS_SHOW_DELAY.saturating_sub(started.elapsed());
+                if !delay.is_zero() {
+                    // An earlier repaint clears any previously scheduled wake-up.
+                    ui.ctx().request_repaint_after(delay);
+                } else if self.pending.is_some() {
                     loading_preview(ui);
                 } else {
                     ui.weak("Preview unavailable. Switch to source to read this file.");
@@ -686,6 +686,47 @@ fn warning(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_preview_rearms_the_loading_delay_after_an_early_repaint() {
+        let ctx = egui::Context::default();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut preview = Preview {
+            pending: Some(Worker::fixture(Arc::default(), rx)),
+            ..Preview::default()
+        };
+        let paint = |preview: &mut Preview| {
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                preview.show(ui, Layout::Unified, None);
+            });
+            let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            let bars = output.shapes.iter().filter(|shape| {
+                matches!(&shape.shape, egui::Shape::Rect(r) if r.rect.width() > 100. && r.rect.height() < 40.)
+            }).count();
+            output.drop_without_applying_deltas();
+            (delay, bars)
+        };
+        ctx.request_repaint();
+        for _ in 0..3 {
+            paint(&mut preview);
+        }
+        let grace = crate::ui::app::PROGRESS_SHOW_DELAY;
+        preview.started = Some(Instant::now());
+        let (delay, bars) = paint(&mut preview);
+        assert_eq!(bars, 0);
+        assert!(
+            !delay.is_zero() && delay <= grace,
+            "missing wake-up: {delay:?}"
+        );
+
+        preview.started = Instant::now().checked_sub(grace);
+        let (delay, bars) = paint(&mut preview);
+        assert!(bars > 1, "expected document placeholders");
+        assert!(
+            !delay.is_zero() && delay < grace,
+            "missing pulse: {delay:?}"
+        );
+    }
 
     #[test]
     fn resizing_preview_does_not_shape_every_offscreen_paragraph() {
