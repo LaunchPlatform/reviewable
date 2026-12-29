@@ -201,10 +201,10 @@ impl<T: Transport> Grok<T> {
         self.request(101, "_x.ai/billing", &json!({}), cancel)?;
         let reply = self.io.receive(cancel)?;
         let billing = response(&reply, 101)?;
-        if billing["onDemandEnabled"] != false {
+        if billing["on_demand_enabled"] != false {
             return Err("Grok on-demand billing is enabled or unknown. Sending is disabled.");
         }
-        billing["creditUsagePercent"]
+        billing["config"]["creditUsagePercent"]
             .as_f64()
             .filter(|used| (0.0..=100.0).contains(used))
             .ok_or(BILLING)

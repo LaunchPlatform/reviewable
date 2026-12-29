@@ -208,3 +208,30 @@ fn probe_checks_live_version_and_isolated_home_before_login() {
         assert_eq!(f.sent[1]["method"], "initialized");
     }
 }
+
+#[test]
+fn login_notifications_may_precede_only_the_first_identity() {
+    let cancel = AtomicBool::new(false);
+    for method in ["account/updated", "account/rateLimits/updated"] {
+        let mut f = Fixture {
+            sent: vec![],
+            replies: VecDeque::from([
+                json!({"id":1,"result":{}}),
+                json!({"id":2,"result":{"type":"chatgpt","loginId":"abc","authUrl":"https://auth.openai.com/oauth/authorize"}}),
+                json!({"method":"account/login/completed","params":{"loginId":"abc","success":true}}),
+                json!({"method":method}),
+                json!({"id":3,"result":{"account":{"type":"chatgpt","planType":"pro"},"userId":"user"}}),
+                json!({"id":4,"result":{"accountId":"team","ordinaryUsageAllowed":true,"rateLimits":{"planType":"pro","primary":{"usedPercent":10},"spendControlReached":false}}}),
+                json!({"method":method}),
+                json!({"id":5,"result":{}}),
+            ]),
+        };
+        let mut client = Client::new(&mut f);
+        client.login(&cancel, |_| Ok(())).expect("login");
+        assert_eq!(
+            client.identity(&cancel).expect("first identity"),
+            choice().account
+        );
+        assert!(client.call("model/list", &json!({}), &cancel).is_err());
+    }
+}

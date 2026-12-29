@@ -340,7 +340,7 @@ fn browser_check_never_starts_a_session_even_with_available_credit() {
                 reply(100, json!({"methodId":method})),
                 reply(
                     101,
-                    json!({"onDemandEnabled":metered,"creditUsagePercent":12.5}),
+                    json!({"on_demand_enabled":metered,"config":{"creditUsagePercent":12.5}}),
                 ),
             ]),
         };

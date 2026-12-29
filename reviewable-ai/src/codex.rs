@@ -45,6 +45,7 @@ struct Client<W> {
     wire: W,
     next: u64,
     initialized: bool,
+    login_completed: bool,
     used: Option<u8>,
 }
 
@@ -129,10 +130,14 @@ impl<W: Wire> Client<W> {
             wire,
             next: 0,
             initialized: false,
+            login_completed: false,
             used: None,
         }
     }
     fn call(&mut self, method: &str, params: &Value, cancel: &AtomicBool) -> Result<Value> {
+        // Login completion can precede its account and usage notifications.
+        // Only the immediately following read establishes the initial identity.
+        let initial = std::mem::take(&mut self.login_completed) && method == "account/read";
         self.next += 1;
         self.wire.send(
             &json!({"id":self.next,"method":method,"params":params}),
@@ -151,6 +156,7 @@ impl<W: Wire> Client<W> {
                     .ok_or(INVALID);
             }
             match msg["method"].as_str() {
+                Some("account/updated" | "account/rateLimits/updated") if initial => (),
                 Some("account/updated") => return Err(CHANGED),
 
                 Some("thread/started" | "thread/status/changed") => (),
@@ -212,6 +218,7 @@ impl<W: Wire> Client<W> {
                         if event["params"]["loginId"] == id
                             && event["params"]["success"] == true =>
                     {
+                        self.login_completed = true;
                         break Ok(());
                     }
                     Some("account/updated" | "account/rateLimits/updated") => (),
