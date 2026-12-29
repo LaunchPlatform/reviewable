@@ -182,6 +182,7 @@ struct FileMap {
     example: Example,
     job: Option<crate::ui::worker::Worker<(CallPathView, crate::symbols::SymbolIndex)>>,
     index: Option<crate::symbols::SymbolIndex>,
+    cursor: Option<crate::ui::EdgeCursor>,
     view: Option<CallPathView>,
     last: String,
 }
@@ -348,7 +349,7 @@ impl StoryState for FileMap {
         let hint = if self.example == Example::Deep && self.last.is_empty() {
             "Expand events.rs or choose 8 layers to trace the call back to main."
         } else if self.example == Example::Map && self.last.is_empty() {
-            "Click a curve to pin a route, then click a function below to highlight its definition on the map."
+            "Click a curve or a highlighted call line to pin its route and open the call site."
         } else {
             &self.last
         };
@@ -363,14 +364,27 @@ impl StoryState for FileMap {
                 editor_symbol: None,
             };
             let report = crate::ui::call_path::show(ui, &props);
-            if let Some(crate::ui::call_path::CallPathEvent::Retarget(address)) =
-                report.events.last()
+            if let Some(event) = report.events.last()
                 && let Some(index) = &self.index
             {
-                self.view = CallPathView::retarget(index, address);
-            }
-            if let Some(event) = report.events.last() {
-                self.last = format!("{event:?}");
+                use crate::ui::call_path::CallPathEvent;
+                self.last = match event {
+                    CallPathEvent::CycleEdge { from, to } => {
+                        let sites = crate::symbols::sites_for_edge(index, from, to);
+                        crate::ui::call_path::advance_edge(&mut self.cursor, from, to, &sites)
+                            .map_or_else(
+                                || "No call site found".to_owned(),
+                                |site| format!("{}:{}  ·  {}", site.path, site.line, site.text),
+                            )
+                    }
+                    CallPathEvent::Retarget(address) => {
+                        self.view = CallPathView::retarget(index, address);
+                        String::new()
+                    }
+                    CallPathEvent::Open {
+                        path, line, name, ..
+                    } => format!("{path}:{line}  ·  {name}()"),
+                };
             }
         }
     }

@@ -335,13 +335,39 @@ pub(in crate::ui) fn show(
                 && super::paint::badge(r).contains(p)
         })
     });
-    let hovered = pointer
+    let curve = pointer
         .filter(|&p| badge.is_none() && !rects.iter().any(|r| r.shrink(3.).contains(p)))
         .and_then(|p| nearest(&curves, p, 7.));
     let file = pointer.and_then(|p| rects.iter().position(|r| r.contains(p)));
     let hovered_node = file
         .zip(pointer)
         .and_then(|(i, p)| canvas.function_at(i, p));
+    let hovered = curve.or_else(|| {
+        let slot = file?;
+        let pos = pointer?;
+        let rect = rects[slot];
+        // Only readable source rows are interactive. Keep definition clicks
+        // and the compact file preview's zoom gesture intact.
+        if hovered_node.is_some()
+            || rect.width() / WIDTH < 0.72
+            || !camera::body(rect).contains(pos)
+        {
+            return None;
+        }
+        let line = source_row(
+            &scene.panels[slot],
+            camera::source_y(rect, &scene.panels[slot], pos.y),
+        )?
+        .number;
+        let mut calls = scene
+            .links
+            .iter()
+            .enumerate()
+            .filter(|(_, link)| link.from.panel == slot && link.from.line == line);
+        let (slot, _) = calls.next()?;
+        // Several outgoing calls can share a line. Their curves disambiguate them.
+        calls.next().is_none().then_some(slot)
+    });
     let hovered_port = hovered_node.and_then(|n| {
         let panel = file?;
         let node = scene.panels[panel]
@@ -357,7 +383,7 @@ pub(in crate::ui) fn show(
     if response.secondary_clicked() {
         state.menu_port = hovered_port;
     }
-    let menu_action = state
+    let mut action = state
         .menu_port
         .map_or(Action::None, |port| route::menu(&response, port, scene));
     if !response.context_menu_opened() {
@@ -387,6 +413,9 @@ pub(in crate::ui) fn show(
         None
     };
     if response.clicked() && badge.is_none() && zoom.is_none() {
+        if let Some(slot) = numbered.or(hovered) {
+            action = Action::Open(scene.links[slot]);
+        }
         if let (Some(pin), Some(step)) = (&mut state.pin, marker) {
             pin.select_hop(step);
             response.request_focus();
@@ -545,7 +574,6 @@ pub(in crate::ui) fn show(
     if state.destination.is_some() {
         ui.ctx().request_repaint();
     }
-    let mut action = menu_action;
     if let Some(pin) = &mut state.pin {
         let strip = route::strip(ui, scene, &routes, pin, key.with("strip"));
         if !matches!(strip, Action::None) {
@@ -557,7 +585,7 @@ pub(in crate::ui) fn show(
         ui.add(
             egui::Label::new(
                 egui::RichText::new(
-                    "Click a call to show routes · Double-click to zoom · Scroll to zoom · Drag to pan",
+                    "Click a call to open its site · Double-click to zoom · Scroll to zoom · Drag to pan",
                 )
                 .weak(),
             )
@@ -574,15 +602,10 @@ pub(in crate::ui) fn show(
         Action::Retarget(port) => report
             .events
             .push(CallPathEvent::Retarget(scene.node(port).id.clone())),
-        Action::Open => {
-            if let Some(pin) = state.pin {
-                let link = &scene.links[routes.path(pin.choice)[pin.hop]];
-                report.events.push(CallPathEvent::CycleEdge {
-                    from: scene.node(link.from).id.clone(),
-                    to: scene.node(link.to).id.clone(),
-                });
-            }
-        }
+        Action::Open(link) => report.events.push(CallPathEvent::CycleEdge {
+            from: scene.node(link.from).id.clone(),
+            to: scene.node(link.to).id.clone(),
+        }),
         Action::Select => ui.memory_mut(|m| m.request_focus(map_id)),
         Action::None => {}
     }
@@ -605,6 +628,15 @@ fn open_definition(node: &crate::graph::CallNode) -> CallPathEvent {
     }
 }
 
+fn source_row(panel: &super::scene::Panel, local: f32) -> Option<&super::scene::Row> {
+    panel
+        .rows
+        .iter()
+        .enumerate()
+        .find(|(i, _)| (camera::row_y(*i) - local).abs() <= camera::LINE / 2.)
+        .map(|(_, row)| row)
+}
+
 fn inspect_file(
     canvas: &Canvas<'_>,
     slot: usize,
@@ -617,12 +649,7 @@ fn inspect_file(
     let rect = canvas.rects[slot];
     let scale = rect.width() / WIDTH;
     let local = camera::source_y(rect, panel, response.hover_pos().unwrap_or_default().y);
-    let row = panel
-        .rows
-        .iter()
-        .enumerate()
-        .find(|(i, _)| (camera::row_y(*i) - local).abs() <= camera::LINE / 2.)
-        .map(|(_, row)| row);
+    let row = source_row(panel, local);
     let node = canvas.function_at(slot, response.hover_pos().unwrap_or_default());
     report.node_hover = node.map(|n| n.id.clone());
     let open = node.filter(|n| scale >= 0.72 && !n.path.is_empty() && n.line > 0);
@@ -691,7 +718,7 @@ fn description(scene: &Scene, link: &Link) -> String {
     let from = scene.node(link.from);
     let to = scene.node(link.to);
     format!(
-        "{} {verb} {}\n{}:{} → {}:{}\nClick for routes · Double-click to zoom",
+        "{} {verb} {}\n{}:{} → {}:{}\nClick to open next call site · Double-click to zoom",
         from.name, to.name, from.path, link.from.line, to.path, link.to.line
     )
 }
@@ -717,11 +744,8 @@ pub(in crate::ui) fn sequence_story(ui: &mut Ui, view: &super::CallPathView) {
     let action = route::strip(ui, scene, &routes, &mut pin, id);
     match action {
         Action::Clear => pin = Pin::new(pin.start),
-        Action::Open => {
-            ui.label(description(
-                scene,
-                &scene.links[routes.path(pin.choice)[pin.hop]],
-            ));
+        Action::Open(link) => {
+            ui.label(description(scene, &link));
         }
         Action::Definition(port) | Action::Retarget(port) | Action::Focus(port) => {
             ui.label(&scene.node(port).path);
@@ -812,6 +836,15 @@ mod tests {
             (events, highlighted)
         };
         click("main"); // Pin the route in the map.
+        let (events, _) = click("2");
+        assert!(
+            matches!(
+                events.as_slice(),
+                [CallPathEvent::CycleEdge { from, to }]
+                    if from.ends_with("fn:helper@b1") && to.ends_with("fn:target@b1")
+            ),
+            "{events:?}"
+        );
         for name in ["main", "helper", "target"] {
             let (events, highlighted) = click(&format!("lib.rs\n{name}"));
             assert!(
@@ -921,10 +954,84 @@ mod tests {
     }
 
     #[test]
+    fn clicking_the_call_row_opens_the_call_instead_of_recentering() {
+        let index = crate::symbols::SymbolIndex::reviewed_tree(
+            &[(
+                "src/lib.rs".to_owned(),
+                "fn target() {}\nfn caller() {\n    target();\n}\n".to_owned(),
+            )]
+            .into(),
+            "abc",
+            crate::git::review::Retention::Session,
+            &std::sync::atomic::AtomicBool::new(false),
+        );
+        let address = |name: &str| {
+            index
+                .symbols
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap()
+                .address
+                .clone()
+        };
+        let view = super::super::CallPathView::new(index.call_path_for(&address("target")), &index);
+        let ctx = egui::Context::default();
+        let frame = |events| {
+            let mut report = CallPathReport::default();
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1000., 600.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    report = show(
+                        ui,
+                        &CallPathProps {
+                            view: &view,
+                            editor_symbol: None,
+                        },
+                        TestVisibility::ProductionOnly,
+                    );
+                },
+            );
+            let row = output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().trim() == "target();" => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+            (row, report.events)
+        };
+        frame(vec![]);
+        frame(vec![
+            egui::Event::PointerMoved(egui::pos2(500., 300.)),
+            egui::Event::Zoom(3.),
+        ]);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let pos = frame(vec![]).0.expect("visible caller source");
+        frame(vec![egui::Event::PointerMoved(pos), button(pos, true)]);
+        assert_eq!(
+            frame(vec![button(pos, false)]).1,
+            [CallPathEvent::CycleEdge {
+                from: address("caller"),
+                to: address("target")
+            }]
+        );
+    }
+
+    #[test]
     fn hovering_and_pinning_preserve_the_curve_until_a_double_click() {
         let ctx = egui::Context::default();
         let view = crate::ui::fixtures::shared_edge_view();
         let state = std::cell::Cell::new(State::default());
+        let opened = std::cell::RefCell::new(Vec::new());
         let frame = |tick: i32, events| {
             let input = egui::RawInput {
                 time: Some(f64::from(tick) / 30.),
@@ -933,7 +1040,7 @@ mod tests {
                 ..Default::default()
             };
             let output = ctx.run_ui(input, |ui| {
-                show(
+                let report = show(
                     ui,
                     &CallPathProps {
                         view: &view,
@@ -944,6 +1051,7 @@ mod tests {
                 let key = ui
                     .make_persistent_id(("file-map", false))
                     .with((2_usize, Layout::Layered));
+                opened.borrow_mut().extend(report.events);
                 state.set(ui.data(|d| d.get_temp::<State>(key)).unwrap());
             });
             let paths: Vec<_> = output
@@ -991,12 +1099,21 @@ mod tests {
         };
         click(11);
         assert!(matches!(
+            opened.borrow().as_slice(),
+            [CallPathEvent::CycleEdge { .. }]
+        ));
+        assert!(matches!(
             state.get().pin.map(|p| p.start),
             Some(Start::Edge(_))
         ));
         assert!(state.get().destination.is_none());
         assert!(frame(13, vec![]).iter().any(|(points, _)| points == curve));
         click(14);
+        assert_eq!(
+            opened.borrow().len(),
+            1,
+            "zoom advanced the call site again"
+        );
         assert!(state.get().destination.is_some());
     }
 }

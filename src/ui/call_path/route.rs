@@ -295,7 +295,7 @@ impl Routes {
             let link = scene.links[slot];
             let count = self.paths.len();
             ui.add(egui::Label::new(egui::RichText::new(format!(
-                "{} → {}  ·  {count}{} route{} through this call  ·  Click to pin  ·  Double-click to zoom",
+                "{} → {}  ·  {count}{} route{} through this call  ·  Click to pin and open call site  ·  Double-click to zoom",
                 scene.node(link.from).name, scene.node(link.to).name,
                 if self.limited { "+" } else { "" }, if count == 1 && !self.limited { "" } else { "s" }
             )).strong()).truncate());
@@ -545,7 +545,7 @@ pub(super) enum Action {
     Focus(Port),
     Definition(Port),
     Retarget(Port),
-    Open,
+    Open(super::scene::Link),
     Select,
     None,
 }
@@ -635,7 +635,7 @@ pub(super) fn strip(
                             ));
                         if connector.clicked() {
                             pin.select_hop(i - 1);
-                            action = Action::Open;
+                            action = Action::Open(link);
                         }
                         if changed && i == pin.hop + 1 {
                             connector.scroll_to_me(Some(egui::Align::Center));
