@@ -226,7 +226,8 @@ impl StoryState for Fixture {
         use project_menu::{Menu, View};
         if self.surface == Surface::Fullscreen {
             if ui.button("Exit fullscreen (F)").clicked()
-                || project_menu::take_key(ui.ctx(), egui::Modifiers::NONE, egui::Key::F)
+                || (!ui.ctx().egui_wants_keyboard_input()
+                    && project_menu::take_key(ui.ctx(), egui::Modifiers::NONE, egui::Key::F))
             {
                 self.surface = Surface::Review;
             }
@@ -413,4 +414,38 @@ fn fullscreen_story_keeps_settings_and_shows_markdown_source() {
         );
         fixture.ai = Some(Box::default());
     }
+}
+
+#[test]
+fn fullscreen_story_leaves_f_to_focused_inputs() {
+    let ctx = egui::Context::default();
+    let mut fixture = Fixture::new(Surface::Fullscreen);
+    let mut text = String::new();
+    for events in [
+        vec![],
+        vec![
+            egui::Event::Key {
+                key: egui::Key::F,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text("f".into()),
+        ],
+    ] {
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.text_edit_singleline(&mut text).request_focus();
+                fixture.ui(ui);
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+    assert_eq!(text, "f");
+    assert!(fixture.surface == Surface::Fullscreen);
 }
