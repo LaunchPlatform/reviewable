@@ -279,7 +279,7 @@ impl crate::ui::ReviewApp {
             return;
         }
         if event == Event::Refresh
-            && let Some(retry) = self.github.view.network_retry()
+            && let Some(retry) = self.github.view.retry_action()
         {
             if matches!(retry, crate::ui::github::Event::SignIn) {
                 self.navigate(

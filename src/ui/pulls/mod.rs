@@ -801,7 +801,7 @@ impl State {
         ctx: &egui::Context,
         root: &Path,
     ) {
-        if connection.view.network_retry().is_none() {
+        if !connection.view.has_network_error() {
             if connection.view.busy.is_some()
                 && connection.repositories.is_some()
                 && self.repositories.is_none()

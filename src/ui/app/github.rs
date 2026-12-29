@@ -339,9 +339,14 @@ mod tests {
                 .is_some_and(|r| std::sync::Arc::ptr_eq(r, &api))
         );
         assert!(connection.view.access.is_some());
+        assert!(matches!(
+            connection.view.retry_action(),
+            Some(Event::Refresh)
+        ));
         connection.receive(Message::Finished(Err(super::Error::Expired)), &ctx);
         assert!(connection.repositories.is_none());
         assert!(connection.view.access.is_none());
+        assert!(connection.view.retry_action().is_none());
     }
 
     #[test]
@@ -360,6 +365,18 @@ mod tests {
         assert!(app.github.view.busy.is_some());
         assert!(!app.github.view.signing_in);
         assert!(app.pulls.has_pulls());
+    }
+
+    #[test]
+    fn interrupted_device_sign_in_restarts_authorization() {
+        let ctx = egui::Context::default();
+        let mut connection = Connection::default();
+        connection.view.signing_in = true;
+        connection.receive(Message::Finished(Err(super::Error::Network)), &ctx);
+        assert!(matches!(
+            connection.view.retry_action(),
+            Some(Event::SignIn)
+        ));
     }
 
     #[test]
