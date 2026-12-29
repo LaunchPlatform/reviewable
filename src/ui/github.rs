@@ -13,6 +13,7 @@ pub(super) struct View {
     pub error: Option<Error>,
     pub busy: Option<std::time::Instant>,
     pub signing_in: bool,
+    pub retry_sign_in: bool,
     pub link_error: Option<String>,
 }
 
@@ -27,6 +28,26 @@ pub(super) enum Event {
     Install,
     Manage,
     Revoke,
+}
+
+impl View {
+    pub(super) fn has_network_error(&self) -> bool {
+        self.error == Some(Error::Network)
+    }
+
+    pub(super) fn retry_action(&self) -> Option<Event> {
+        if !self.has_network_error() {
+            return None;
+        }
+        // Only an interrupted device sign-in needs a new authorization.
+        // Restore and Commit already loaded a session before contacting GitHub.
+        // Refresh rechecks the profile and repository access with that session.
+        Some(if self.retry_sign_in {
+            Event::SignIn
+        } else {
+            Event::Refresh
+        })
+    }
 }
 
 pub(super) fn show(ui: &mut egui::Ui, state: &View) -> Option<Event> {
@@ -94,13 +115,16 @@ fn identity(ui: &mut egui::Ui, state: &View, login: &str, url: Option<&String>, 
 
 fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
     let status = match (&state.login, state.signing_in, state.busy) {
+        _ if state.has_network_error() => "Network error".to_owned(),
         (Some(_), _, _) => "Connected".to_owned(),
         (None, true, _) => "Signing in".to_owned(),
         (None, false, Some(_)) => "Checking connection".to_owned(),
         _ => "Not connected".to_owned(),
     };
     ui.horizontal_wrapped(|ui| {
-        let symbol = if state.login.is_some() {
+        let symbol = if state.has_network_error() {
+            "wifi-slash"
+        } else if state.login.is_some() {
             "check-circle"
         } else if state.busy.is_some() {
             "clock"
@@ -150,7 +174,7 @@ fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
         if let Some(access) = &state.access {
             repositories(ui, state, access);
         }
-    } else if state.busy.is_none() {
+    } else if state.busy.is_none() && !state.has_network_error() {
         ui.label("Connect GitHub on this computer. You can choose repositories after signing in.");
         if state.persistence == Persistence::Unavailable {
             ui.label("Sign in for this session only, or unlock your keyring.");
@@ -211,7 +235,11 @@ fn actions(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
     {
         *event = Some(Event::Disconnect);
     }
-    if state.login.is_none() {
+    if let Some(retry) = state.retry_action() {
+        if button(ui, "arrows-clockwise", "Retry", ActionStyle::Primary).clicked() {
+            *event = Some(retry);
+        }
+    } else if state.login.is_none() {
         if button(
             ui,
             "github-logo",
@@ -221,17 +249,6 @@ fn actions(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
         .clicked()
         {
             *event = Some(Event::SignIn);
-        }
-        if state.error == Some(Error::Network)
-            && button(
-                ui,
-                "arrows-clockwise",
-                "Retry saved connection",
-                ActionStyle::Secondary,
-            )
-            .clicked()
-        {
-            *event = Some(Event::Restore);
         }
     } else {
         ui.horizontal_wrapped(|ui| {

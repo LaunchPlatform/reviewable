@@ -345,6 +345,7 @@ impl Details {
 #[derive(Debug)]
 pub(super) enum Failure {
     NoRemote,
+    Network,
     SignIn,
     Access(String),
     Message(String),
@@ -638,6 +639,7 @@ fn execute_request(
                 return Err(Failure::Access(repo));
             }
             let page = match api.request(&repo, Operation::Graph(LIST, None), cancel) {
+                Err(Error::Network) => return Err(Failure::Network),
                 Err(Error::Restricted) => return Err(Failure::Access(repo)),
                 result => result?,
             };

@@ -755,7 +755,7 @@ impl State {
         }
     }
 
-    pub(super) fn sync_access(
+    fn sync_access(
         &mut self,
         api: Option<&Arc<crate::github::Repositories>>,
         ctx: &egui::Context,
@@ -774,7 +774,11 @@ impl State {
             if new.allows(&self.repo) {
                 self.repositories = api.cloned();
                 // A late 401 from the previous token cannot revoke the new session.
+                let retry = matches!(self.refresh.error, Some(Failure::Network));
                 self.refresh = ListRefresh::default();
+                if retry {
+                    self.refresh_list(ctx, root);
+                }
                 return;
             }
         } else {
@@ -786,7 +790,45 @@ impl State {
             repositories: api.cloned(),
             ..Self::default()
         };
-        self.start(ctx, Request::List(root.to_owned()));
+        if api.is_some() {
+            self.start(ctx, Request::List(root.to_owned()));
+        }
+    }
+
+    pub(super) fn sync_github(
+        &mut self,
+        connection: &super::app::github::Connection,
+        ctx: &egui::Context,
+        root: &Path,
+    ) {
+        if !connection.view.has_network_error() {
+            if connection.view.busy.is_some()
+                && connection.repositories.is_some()
+                && self.repositories.is_none()
+            {
+                // A newly opened sidebar must wait for the replacement client too.
+                self.error = None;
+                return;
+            }
+            self.refresh.checking_access = connection
+                .view
+                .busy
+                .filter(|_| matches!(self.refresh.error, Some(Failure::Network)));
+            self.sync_access(connection.repositories.as_ref(), ctx, root);
+            if connection.repositories.is_none() {
+                self.error = (!connection.checking_access()).then_some(Failure::SignIn);
+            }
+            return;
+        }
+        // The last client may predate token rotation. Discard its pending list
+        // reply and wait for verified access before refreshing cached rows.
+        if self.unavailable() {
+            self.worker = None;
+            self.error = Some(Failure::Network);
+        } else {
+            self.refresh = ListRefresh::default();
+            self.refresh.error = Some(Failure::Network);
+        }
     }
 
     pub(super) fn poll_viewer(&mut self, ctx: &egui::Context) {
@@ -2321,6 +2363,29 @@ impl State {
         s.details = None;
         s.handle(Event::Open(0), &egui::Context::default(), Path::new("."));
         s
+    }
+
+    #[cfg(feature = "storybook")]
+    pub(super) fn offline_sample() -> Self {
+        Self {
+            error: Some(Failure::Network),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(feature = "storybook")]
+    pub(super) fn offline_refresh_sample() -> Self {
+        let mut state = Self::stacked_list_sample();
+        state.refresh.error = Some(Failure::Network);
+        state
+    }
+
+    #[cfg(feature = "storybook")]
+    pub(super) fn retrying_access_sample() -> Self {
+        let mut state = Self::offline_refresh_sample();
+        state.refresh.checking_access =
+            std::time::Instant::now().checked_sub(super::app::PROGRESS_SHOW_DELAY);
+        state
     }
 
     pub(super) fn signed_out() -> Self {

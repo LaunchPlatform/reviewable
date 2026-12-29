@@ -7,7 +7,8 @@ pub(super) struct ListRefresh {
     generation: u64,
     worker: Option<Worker<Result<Response, Failure>>>,
     started: Option<std::time::Instant>,
-    pub(super) error: Option<String>,
+    pub(super) checking_access: Option<std::time::Instant>,
+    pub(super) error: Option<Failure>,
 }
 
 impl ListRefresh {
@@ -40,7 +41,7 @@ impl State {
                 self.refresh.started = Some(std::time::Instant::now());
                 ctx.request_repaint_after(crate::ui::app::PROGRESS_SHOW_DELAY);
             }
-            Err(error) => self.refresh.error = Some(error.to_string()),
+            Err(error) => self.refresh.error = Some(Failure::Message(error.to_string())),
         }
     }
 
@@ -59,8 +60,10 @@ impl State {
             return;
         };
         match reply {
-            Err(_) => self.refresh.error = Some("GitHub worker stopped.".into()),
-            Ok(Err(Failure::Message(message))) => self.refresh.error = Some(message),
+            Err(_) => self.refresh.error = Some(Failure::Message("GitHub worker stopped.".into())),
+            Ok(Err(error @ (Failure::Network | Failure::Message(_)))) => {
+                self.refresh.error = Some(error);
+            }
             Ok(Err(error)) => {
                 // Access or repository changes invalidate the entire snapshot.
                 *self = Self {
@@ -222,6 +225,42 @@ mod tests {
         let mut list = state.list.clone();
         state.prepare_list("acme/reviewable", &mut list, &[]);
         assert!(state.choices[&248].operation_error.is_none());
+    }
+
+    #[test]
+    fn offline_account_recovery_waits_for_verified_access_then_reloads_the_list() {
+        use crate::ui::app::github::Connection;
+        let ctx = egui::Context::default();
+        let root = Path::new(".");
+        let mut connection = Connection::default();
+        let api = || {
+            std::sync::Arc::new(crate::github::Repositories::fixture(Reply(
+                serde_json::Value::Null,
+            )))
+        };
+        connection.repositories = Some(api());
+        connection.view.error = Some(crate::github::Error::Network);
+        let mut cached = State::sample();
+        cached.repo = "org/main".into();
+        cached.repositories = connection.repositories.clone();
+        let mut fresh = State::default();
+        for state in [&mut cached, &mut fresh] {
+            state.sync_github(&connection, &ctx, root);
+        }
+        assert!(matches!(cached.refresh.error, Some(Failure::Network)));
+        assert_eq!(cached.number(), Some(248));
+
+        connection.view.error = None;
+        connection.view.busy = Some(std::time::Instant::now());
+        fresh.sync_github(&connection, &ctx, root);
+        assert!(!fresh.loading_list(), "old token used before verification");
+        connection.view.busy = None;
+        connection.repositories = Some(api());
+        fresh.sync_github(&connection, &ctx, root);
+        cached.sync_github(&connection, &ctx, root);
+        assert!(fresh.loading_list());
+        assert!(cached.refresh.worker.is_some());
+        assert_eq!(cached.number(), Some(248));
     }
 
     #[test]
@@ -414,7 +453,9 @@ mod tests {
             tx.send(result).ok().unwrap();
             state.poll_refresh(&ctx, &[]);
             if failed {
-                assert_eq!(state.refresh.error.as_deref(), Some("Offline"));
+                assert!(
+                    matches!(&state.refresh.error, Some(Failure::Message(msg)) if msg == "Offline")
+                );
                 assert_eq!(state.number(), Some(248));
                 assert!(state.details.is_some() && state.has_pulls());
             }

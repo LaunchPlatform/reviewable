@@ -51,6 +51,7 @@ fn prompt_heading(ui: &mut Ui, error: &Failure) {
     );
     ui.add_space(9.);
     let title = match error {
+        Failure::Network => "Network error",
         Failure::SignIn => "Connect GitHub",
         Failure::Access(_) => "Select this repository",
         _ => "PRs",
@@ -61,7 +62,7 @@ fn prompt_heading(ui: &mut Ui, error: &Failure) {
 
 fn prompt_body(ui: &mut Ui, error: &Failure) -> Option<SidebarEvent> {
     let mut event = None;
-    let sign_in = matches!(error, Failure::SignIn);
+    let network = matches!(error, Failure::Network);
     let line_height = egui::TextStyle::Body.resolve(ui.style()).size * 1.5;
     let border = ui.visuals().widgets.noninteractive.bg_stroke;
     let muted = ui
@@ -75,19 +76,38 @@ fn prompt_body(ui: &mut Ui, error: &Failure) -> Option<SidebarEvent> {
         Failure::NoRemote => {
             ui.label("No GitHub remote found. Add a github.com remote and refresh.");
         }
-        Failure::SignIn => {
-            ui.label(RichText::new("Connect your account to review pull requests, checks and comments in Reviewable.").color(muted).line_height(Some(line_height)));
+        Failure::SignIn | Failure::Network => {
+            let (hint, icon, label, action) = if network {
+                (
+                    "Could not reach GitHub. Check your internet connection and try again.",
+                    "arrows-clockwise",
+                    "Retry",
+                    Event::Refresh,
+                )
+            } else {
+                (
+                    "Connect your account to review pull requests, checks and comments in Reviewable.",
+                    "plugs-connected",
+                    "Connect GitHub",
+                    Event::Connect,
+                )
+            };
+            ui.label(
+                RichText::new(hint)
+                    .color(muted)
+                    .line_height(Some(line_height)),
+            );
             ui.add_space(14.);
             if ui
                 .add_sized(
                     [ui.available_width(), 34.],
-                    egui::Button::new(icon_label(ui, "plugs-connected", "Connect GitHub"))
+                    egui::Button::new(icon_label(ui, icon, label))
                         .stroke(border)
                         .corner_radius(6.),
                 )
                 .clicked()
             {
-                event = Some(SidebarEvent::PullRequest(Event::Connect));
+                event = Some(SidebarEvent::PullRequest(action));
             }
         }
         Failure::Access(name) => {
@@ -104,14 +124,16 @@ fn prompt_body(ui: &mut Ui, error: &Failure) -> Option<SidebarEvent> {
             ui.label(msg);
         }
     }
-    if !sign_in && ui.add(kit::button("Refresh")).clicked() {
+    if !matches!(error, Failure::SignIn | Failure::Network)
+        && ui.add(kit::button("Refresh")).clicked()
+    {
         event = Some(SidebarEvent::PullRequest(Event::Refresh));
     }
     ui.add_space(18.);
     ui.separator();
     ui.add_space(10.);
     ui.label(
-        RichText::new("We recommend connecting GitHub for the best review experience, but local Git access is also supported.")
+        RichText::new(if network { "You can still review local changes offline." } else { "We recommend connecting GitHub for the best review experience, but local Git access is also supported." })
             .color(muted)
             .line_height(Some(line_height)),
     );
@@ -4503,6 +4525,65 @@ mod tests {
         let last = rows.last().unwrap();
         assert!(last.0.contains(branch) && last.0.contains("Switch to Git view"));
         assert!((f32::midpoint(rows[0].1, last.1) - 380.).abs() < 12.);
+    }
+
+    #[test]
+    fn offline_list_request_identifies_the_network_problem_even_with_cached_rows() {
+        use crate::test_support::{TempDir, git};
+        let root = TempDir::new("offline-list");
+        git(&root, &["init"]);
+        git(
+            &root,
+            &["remote", "add", "origin", "git@github.com:org/main.git"],
+        );
+        let api = std::sync::Arc::new(crate::github::Repositories::fixture(
+            |_: ureq::http::Request<ureq::SendBody<'_>>,
+             _: ureq::middleware::MiddlewareNext<'_>| Err(ureq::Error::HostNotFound),
+        ));
+        let ctx = egui::Context::default();
+        for make in [State::default, State::list_sample] {
+            let mut state = make();
+            let cached = state.has_pulls();
+            state.repositories = Some(std::sync::Arc::clone(&api));
+            state.refresh_list(&ctx, &root);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while state.error.is_none() && state.refresh.error.is_none() {
+                assert!(std::time::Instant::now() < deadline);
+                state.poll(&ctx, &[]);
+                std::thread::yield_now();
+            }
+            assert_eq!(cached, state.has_pulls());
+            let texts = labels(285., |ui| {
+                column(ui, &state, 0.5);
+            });
+            assert!(texts.iter().any(|s| s == "Network error"), "{texts:?}");
+            assert!(!texts.iter().any(|s| s.contains("connecting GitHub")));
+        }
+    }
+
+    #[test]
+    fn offline_retry_shows_slow_account_checks_above_cached_rows() {
+        let mut state = State::list_sample();
+        let mut connection = crate::ui::app::github::Connection::default();
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(".");
+        let api = std::sync::Arc::new(crate::github::Repositories::fixture(
+            |_: ureq::http::Request<ureq::SendBody<'_>>,
+             _: ureq::middleware::MiddlewareNext<'_>| Err(ureq::Error::HostNotFound),
+        ));
+        state.repositories = Some(std::sync::Arc::clone(&api));
+        connection.repositories = Some(api);
+        connection.view.error = Some(crate::github::Error::Network);
+        state.sync_github(&connection, &ctx, root);
+        connection.view.error = None;
+        connection.view.busy =
+            std::time::Instant::now().checked_sub(crate::ui::app::PROGRESS_SHOW_DELAY);
+        state.sync_github(&connection, &ctx, root);
+        let texts = labels(285., |ui| {
+            column(ui, &state, 0.5);
+        });
+        assert!(texts.iter().any(|s| s == "Checking access…"), "{texts:?}");
+        assert!(!texts.iter().any(|s| s == "Network error"));
     }
 
     #[test]

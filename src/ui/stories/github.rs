@@ -6,7 +6,13 @@ struct Fixture(View);
 
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        let _ = show(ui, &self.0);
+        if matches!(show(ui, &self.0), Some(crate::ui::github::Event::Refresh)) {
+            self.0 = View {
+                login: Some("octocat".into()),
+                access: Some(vec![]),
+                ..View::default()
+            };
+        }
     }
 }
 

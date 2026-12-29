@@ -61,6 +61,20 @@ fn overview() -> Vec<Story> {
         ),
         pull_story(
             COMPONENT,
+            &["pull-requests", "list", "error"],
+            GROUP,
+            "Refresh network error",
+            || Box::new(Fixture(State::offline_refresh_sample(), Layout::List)),
+        ),
+        pull_story(
+            COMPONENT,
+            &["pull-requests", "list", "loading"],
+            GROUP,
+            "Retrying GitHub access",
+            || Box::new(Fixture(State::retrying_access_sample(), Layout::List)),
+        ),
+        pull_story(
+            COMPONENT,
             &["pull-requests", "list", "loading"],
             GROUP,
             "Refreshing open PRs",
@@ -72,6 +86,13 @@ fn overview() -> Vec<Story> {
             GROUP,
             "Checking GitHub access",
             || Box::new(Fixture(State::default(), Layout::Workspace)),
+        ),
+        pull_story(
+            INTEGRATION,
+            &["pull-requests", "workspace"],
+            GROUP,
+            "Network error",
+            || Box::new(Fixture(State::offline_sample(), Layout::Workspace)),
         ),
         pull_story(
             INTEGRATION,
@@ -638,6 +659,9 @@ impl StoryState for Fixture {
         match event {
             Some(SidebarEvent::Tab(_) | SidebarEvent::PullRequest(Event::LeaveReview)) => {
                 self.1 = Layout::Git(super::commits::default_branch());
+            }
+            Some(SidebarEvent::PullRequest(Event::Refresh)) => {
+                self.0 = State::stacked_list_sample();
             }
             Some(SidebarEvent::PullRequest(Event::Connect)) => self.1 = Layout::Connection,
             Some(SidebarEvent::PullRequest(action)) => {
