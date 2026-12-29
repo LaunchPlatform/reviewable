@@ -313,17 +313,41 @@ fn probe_stops_before_session_creation() {
 #[test]
 fn browser_check_never_starts_a_session_even_with_available_credit() {
     let safe = "https://auth.x.ai/authorize?state=example";
-    for (url, method, metered, success) in [
-        (safe, "grok.com", json!(false), true),
+    let available = json!({"creditUsagePercent":12.5});
+    for (url, method, metered, config, expected) in [
+        (
+            safe,
+            "grok.com",
+            json!(false),
+            available.clone(),
+            Some(12.5),
+        ),
         (
             "https://auth.x.ai.invalid/authorize",
             "grok.com",
             json!(false),
-            false,
+            available.clone(),
+            None,
         ),
-        (safe, "xai.api_key", json!(false), false),
-        (safe, "grok.com", json!(true), false),
-        (safe, "grok.com", Value::Null, false),
+        (safe, "xai.api_key", json!(false), available.clone(), None),
+        (safe, "grok.com", json!(true), available.clone(), None),
+        (safe, "grok.com", Value::Null, available, None),
+        (safe, "grok.com", json!(false), Value::Null, None),
+        (safe, "grok.com", json!(false), json!({}), None),
+        (
+            safe,
+            "grok.com",
+            json!(false),
+            json!({"creditUsagePercent":-1}),
+            None,
+        ),
+        (
+            safe,
+            "grok.com",
+            json!(false),
+            json!({"creditUsagePercent":101}),
+            None,
+        ),
     ] {
         let reply = |id: u64, result: Value| json!({"jsonrpc":"2.0","id":id,"result":result});
         let mut sent = Vec::new();
@@ -338,10 +362,7 @@ fn browser_check_never_starts_a_session_even_with_available_credit() {
                 reply(3, json!({"auth_url":url,"mode":"loopback"})),
                 reply(2, json!({})),
                 reply(100, json!({"methodId":method})),
-                reply(
-                    101,
-                    json!({"on_demand_enabled":metered,"config":{"creditUsagePercent":12.5}}),
-                ),
+                reply(101, json!({"on_demand_enabled":metered,"config":config})),
             ]),
         };
         let mut grok = Grok { io, ready: None };
@@ -349,7 +370,7 @@ fn browser_check_never_starts_a_session_even_with_available_credit() {
             assert_eq!(opened, safe);
             Ok(())
         });
-        assert_eq!(result.is_ok(), success);
+        assert_eq!(result.ok(), expected);
         assert!(sent.iter().all(|frame| {
             !frame["method"]
                 .as_str()
