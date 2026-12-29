@@ -233,7 +233,6 @@ impl StoryState for Fixture {
             if let Some(ai) = &mut self.ai {
                 ai.ui(ui);
             } else {
-                self.markdown = self.markdown.map(|_| false);
                 self.content(ui);
             }
             return;
@@ -415,22 +414,34 @@ fn review_toolbar_starts_with_project_and_keeps_the_repository_name() {
 }
 
 #[test]
-fn fullscreen_story_keeps_settings_and_shows_markdown_source() {
+fn fullscreen_story_keeps_settings_and_the_selected_markdown_view() {
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
     let mut fixture = Fixture::new(Surface::Fullscreen);
-    fixture.markdown = Some(true);
-    for expected in ["# Review checklist", "Add model"] {
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| fixture.ui(ui));
-        out.textures_delta.clear();
-        assert!(
-            out.shapes.iter().any(|shape| match &shape.shape {
+    for (active, expected) in [
+        (true, "Review checklist"),
+        (false, "# Review checklist"),
+        (false, "Add model"),
+    ] {
+        fixture.markdown = Some(active);
+        let start = std::time::Instant::now();
+        loop {
+            fixture.logic(&ctx);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| fixture.ui(ui));
+            out.textures_delta.clear();
+            if out.shapes.iter().any(|shape| match &shape.shape {
+                egui::Shape::Text(text) if active => text.galley.text().trim() == expected,
                 egui::Shape::Text(text) => text.galley.text().contains(expected),
                 _ => false,
-            }),
-            "missing {expected}"
-        );
-        fixture.ai = Some(Box::default());
+            }) {
+                break;
+            }
+            assert!(start.elapsed().as_secs() < 10, "missing {expected}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if !active {
+            fixture.ai = Some(Box::default());
+        }
     }
 }
 
