@@ -16,7 +16,7 @@ use std::sync::Arc;
 #[derive(Clone, Debug)]
 pub(in crate::ui) struct CallPathView {
     id: u64,
-    generation: u64,
+    pub(in crate::ui) generation: u64,
     pub path: CallPath,
     production_truncated: bool,
     maps: Arc<scene::Scene>,

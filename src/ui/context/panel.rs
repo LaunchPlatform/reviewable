@@ -124,9 +124,12 @@ impl ContextUiState {
             ContextEvent::Expand => self.expanded = true,
             ContextEvent::Restore => self.expanded = false,
             ContextEvent::StackRatio(ratio) => self.stack_ratio = *ratio,
+            ContextEvent::CycleEdge { .. } => {
+                self.expanded = false;
+                return false;
+            }
             ContextEvent::OpenSymbol { .. }
             | ContextEvent::Retarget { .. }
-            | ContextEvent::CycleEdge { .. }
             | ContextEvent::OpenReference { .. } => return false,
         }
         true
@@ -1138,7 +1141,57 @@ pub(in crate::ui) fn show(
         .show(ui, |ui| {
             report.node_hover = show_frame(ui, state, props, &mut report);
         });
+    if state.expanded
+        && report.tab == Tab::Paths
+        && let Some(repo) = &props.repo
+    {
+        defer_map_jump(ui, repo.panes, &mut report.events);
+    }
     report
+}
+
+#[derive(Clone)]
+struct PendingCall {
+    frame: u64,
+    generation: u64,
+    deadline: f64,
+    event: ContextEvent,
+}
+
+// Leaving expanded Context moves the curve out from under the pointer.
+// Pin immediately, but let a second press cancel navigation and zoom instead.
+fn defer_map_jump(ui: &egui::Ui, panes: &ContextPanes, events: &mut Vec<ContextEvent>) {
+    let key = ui.make_persistent_id("expanded-call-jump");
+    let frame = ui.ctx().cumulative_frame_nr();
+    let now = ui.input(|i| i.time);
+    let pending = ui.data_mut(|d| d.remove_temp::<Option<PendingCall>>(key).flatten());
+    let jump = if let [ContextEvent::CycleEdge { pane, .. }] = events.as_slice()
+        && let Some(view) = call_path_in(panes, *pane)
+    {
+        PendingCall {
+            frame,
+            generation: view.generation,
+            deadline: now + ui.ctx().options(|o| o.input_options.max_double_click_delay),
+            event: events.remove(0),
+        }
+    } else if let Some(jump) = pending
+        && let ContextEvent::CycleEdge { pane, .. } = &jump.event
+        && call_path_in(panes, *pane).is_some_and(|v| v.generation == jump.generation)
+        && frame <= jump.frame + 1
+        && events.is_empty()
+        && !ui.input(|i| i.pointer.any_pressed() || i.key_pressed(egui::Key::Escape))
+    {
+        PendingCall { frame, ..jump }
+    } else {
+        return;
+    };
+    if now >= jump.deadline {
+        events.push(jump.event);
+    } else {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(jump.deadline - now));
+        ui.data_mut(|d| d.insert_temp(key, Some(jump)));
+    }
 }
 
 fn show_frame(
@@ -1484,6 +1537,101 @@ mod tests {
 
     fn path_for(target: &str, caller: &str) -> super::CallPathView {
         crate::ui::fixtures::call_path_view(target, &[&[caller]])
+    }
+
+    #[test]
+    fn expanded_map_reveals_the_editor_only_for_a_single_click() {
+        use super::{ContextEvent, ContextProps, ContextRepo, ContextUiState};
+        use egui::{Event, PointerButton};
+        let ctx = egui::Context::default();
+        let mut panes = super::ContextPanes::default();
+        place_call_path(
+            &mut panes,
+            super::ContextPane::Current,
+            crate::ui::fixtures::shared_edge_view(),
+        );
+        let index = crate::symbols::SymbolIndex::default();
+        let mut state = ContextUiState {
+            expanded: true,
+            ..Default::default()
+        };
+        let mut frame = |time, events| {
+            let mut jumps = 0;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900., 600.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let report = super::show(
+                        ui,
+                        state,
+                        &ContextProps {
+                            repo: Some(ContextRepo {
+                                panes: &panes,
+                                index: &index,
+                                index_ready: true,
+                                before_index: None,
+                                indexing: false,
+                                diff: None,
+                            }),
+                            editor_symbol: None,
+                        },
+                    );
+                    for event in report.events {
+                        if !state.on_event(&event)
+                            && matches!(event, ContextEvent::CycleEdge { .. })
+                        {
+                            jumps += 1;
+                        }
+                    }
+                },
+            );
+            let point = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Path(path) if !path.closed && path.points.len() > 3 => {
+                        Some(&path.points)
+                    }
+                    _ => None,
+                })
+                .max_by_key(|points| points.len())
+                .map(|points| points[points.len() / 2]);
+            output.drop_without_applying_deltas();
+            (point, jumps, state.expanded)
+        };
+        let pos = frame(0., vec![]).0.expect("caller curve");
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(0.1, vec![Event::PointerMoved(pos), button(pos, true)]);
+        let (_, jumps, expanded) = frame(0.12, vec![button(pos, false)]);
+        assert!(
+            expanded && jumps == 0,
+            "first click must leave the map in place for zoom"
+        );
+        frame(0.2, vec![button(pos, true)]);
+        let (_, jumps, expanded) = frame(0.22, vec![button(pos, false)]);
+        assert!(expanded && jumps == 0);
+        let (point, jumps, expanded) = frame(0.55, vec![]);
+        assert!(expanded && jumps == 0, "zoom must cancel the pending jump");
+        let pos = point.expect("zoomed caller curve");
+        frame(0.7, vec![Event::PointerMoved(pos), button(pos, true)]);
+        frame(0.72, vec![button(pos, false)]);
+        let (_, jumps, expanded) = frame(1.2, vec![]);
+        assert!(
+            !expanded && jumps == 1,
+            "single click should reveal the editor"
+        );
     }
 
     #[test]
