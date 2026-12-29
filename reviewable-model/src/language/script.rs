@@ -212,7 +212,7 @@ impl Language for Script {
                     matches!(s.kind, KIND_VAR | KIND_CONST | KIND_CLASS | KIND_FN)
                         && !matches!(s.role, ROLE_METHOD | ROLE_TYPE_PARAM)
                         && (s.visible_at(file, site.start)
-                            || (s.kind == KIND_CLASS && s.parent == NONE))
+                            || (matches!(s.kind, KIND_CLASS | KIND_CONST) && s.parent == NONE))
                 });
                 if let Some(id) = binding.unique()
                     && file.symbols[idx(id)].kind != KIND_FN

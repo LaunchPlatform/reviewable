@@ -2368,17 +2368,17 @@ def load(resource):
 
     #[test]
     fn jsx_component_local_values_stay_references() {
-        for decl in [
-            "const Card = memo(Other);",
-            "class Card extends React.Component {}",
+        for src in [
+            "const Card = memo(Other); function Page() { return <Card />; }",
+            "function Page() { return <Card />; } const Card = memo(Other);",
+            "class Card extends React.Component {} function Page() { return <Card />; }",
         ] {
-            let src = format!("{decl} function Page() {{ return <Card />; }}");
-            let file = crate::model::publish(parse("tsx", &src));
-            let site = site_named(&file, &src, "<Card", "Card");
-            assert_eq!(site.ref_kind, REF_READ, "{decl}");
+            let file = crate::model::publish(parse("tsx", src));
+            let site = site_named(&file, src, "<Card", "Card");
+            assert_eq!(site.ref_kind, REF_READ, "{src}");
             assert_eq!(
-                file.symbols[idx(site.target)].name_byte,
-                u32::try_from(decl.find("Card").unwrap()).unwrap()
+                idx(file.symbols[idx(site.target)].name_byte),
+                src.find(" Card ").unwrap() + 1
             );
         }
     }
