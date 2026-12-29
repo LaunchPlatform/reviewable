@@ -45,17 +45,6 @@ fn pane_layouts() -> Vec<Story> {
         },
         Story {
             folder: "Components/Code",
-            tags: &["inspection", "chat", "window"],
-            group: "Context and AI",
-            name: "Detached AI",
-            make: || {
-                let mut story = Fixture::stacked();
-                story.state.pop_out(Tool::Ai);
-                Box::new(story)
-            },
-        },
-        Story {
-            folder: "Components/Code",
             tags: &["inspection", "empty"],
             group: GROUP,
             name: "Empty",

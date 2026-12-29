@@ -29,6 +29,12 @@ pub(in crate::ui::stories) fn stories() -> Vec<Story> {
         story("Caller navigation", || Box::new(Preview::new(Tab::Paths))),
         story("Thinking", || Box::new(Thinking(2))),
         story("Linked chat", || Box::new(Preview::new(Tab::Chat(0)))),
+        story("Pop-out windows", || {
+            let mut preview = Preview::new(Tab::Chat(0));
+            preview.layout.top = Some(Tool::Ai);
+            preview.layout.dock_ratio = 0.43;
+            Box::new(preview)
+        }),
         story("Dismissed annotation", || {
             let mut preview = Preview::new(Tab::Chat(0));
             preview.inline.dismissed = true;

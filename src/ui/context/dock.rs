@@ -67,7 +67,7 @@ impl ContextUiState {
         }
     }
 
-    pub(in crate::ui) fn pop_out(&mut self, tool: Tool) {
+    pub(super) fn pop_out(&mut self, tool: Tool) {
         if self.windows.contains(tool) {
             return;
         }
@@ -104,7 +104,7 @@ impl ContextUiState {
 }
 
 impl Tool {
-    fn viewport(self) -> egui::ViewportId {
+    pub(super) fn viewport(self) -> egui::ViewportId {
         egui::ViewportId::from_hash_of(("review-tool", self.name()))
     }
 
@@ -116,7 +116,7 @@ impl Tool {
     fn window(
         self,
         ctx: &egui::Context,
-        paint: &mut impl FnMut(&mut Ui, Tool) -> Option<ContextEvent>,
+        paint: &mut impl FnMut(&mut Ui, Self) -> Option<ContextEvent>,
     ) -> Option<ContextEvent> {
         let builder = egui::ViewportBuilder::default()
             .with_title(format!("{} · Reviewable", self.name()))
@@ -129,14 +129,18 @@ impl Tool {
                 return Some(ContextEvent::DockBack(self));
             }
             super::widgets::style(ui);
-            egui::Frame::new()
+            let action = egui::Frame::new()
                 .fill(ui.visuals().panel_fill)
                 .inner_margin(egui::Margin::symmetric(CONTEXT_PAD, 7))
                 .show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
                     ui.push_id(self.name(), |ui| paint(ui, self)).inner
                 })
-                .inner
+                .inner;
+            if class == egui::ViewportClass::Immediate {
+                crate::ui::copy_menu::show(ui.ctx());
+            }
+            action
         })
     }
 }

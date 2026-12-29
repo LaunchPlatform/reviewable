@@ -112,6 +112,10 @@ pub(in crate::ui) fn page_bounds(ui: &Ui, mut rect: egui::Rect, right: Option<f3
 
 impl Origin {
     pub(in crate::ui) fn at(ctx: &Context, response: &egui::Response) -> Self {
+        use super::dock::Tool;
+        if [Tool::Context.viewport(), Tool::Ai.viewport()].contains(&ctx.viewport_id()) {
+            return Self::ContextPanel;
+        }
         let pos = response.interact_rect.center();
         match ctx.data(|d| d.get_temp::<egui::Rect>(Id::unique("quote-page"))) {
             Some(r) if r.contains(pos) => Self::Page,
