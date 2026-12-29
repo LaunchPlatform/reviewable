@@ -570,6 +570,20 @@ pub(super) mod tests {
             "{labels}"
         );
         assert!(button.is_none());
+        // The index can finish a frame before the map worker delivers its result.
+        let indexing = state.context.indexing.take();
+        state
+            .viewer
+            .get_mut()
+            .inspection_mut()
+            .refresh_async(&ctx, &project);
+        let (labels, button) = frame(&state, vec![]);
+        assert!(
+            labels.contains("Processing files"),
+            "Premature final result: {labels}"
+        );
+        assert!(button.is_none());
+        state.context.indexing = indexing;
         tx.send(project).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -743,7 +757,7 @@ pub(super) mod tests {
         inspection: Inspection,
     ) -> (&'static str, &'static str, (usize, usize)) {
         use crate::ui::call_path::CallPathView;
-        use crate::ui::context::panel::{ContextPane, place_call_path, place_references};
+        use crate::ui::context::panel::{ContextPane, place_indexed_path, place_references};
         let index = state.project_index().unwrap();
         let symbol = index.symbol_at("src/helper.rs", 1, "remote_only").unwrap();
         let panes = state.viewer.get_mut().inspection_mut();
@@ -754,7 +768,7 @@ pub(super) mod tests {
             Inspection::Paths => {
                 // A path click should retain the graph even with references for the same symbol.
                 let view = CallPathView::new(index.call_path_for(&symbol.address), &index);
-                place_call_path(panes, ContextPane::Current, view);
+                place_indexed_path(panes, ContextPane::Current, view, &index);
                 // Call sites select the qualified call, references select just the name.
                 ("→", "helper.rs\nremote_only", (11, 31))
             }
@@ -844,11 +858,31 @@ pub(super) mod tests {
         }
         for (label, path, line, span) in jumps {
             let pos = row(&state, label).expect("Context link");
+            let preview = matches!(inspection, Inspection::Paths) && label == usage;
+            let index = state.project_index().unwrap();
+            if preview {
+                // Simulate a provider dropping the edge while it is still on screen.
+                state.context.index = Some(Arc::default());
+            }
             click(&state, pos);
+            state.context.index = Some(Arc::clone(&index));
             let dest = state.take_destination().expect("cross-file Context jump");
+            if matches!(inspection, Inspection::Paths) {
+                state
+                    .viewer
+                    .get_mut()
+                    .inspection_mut()
+                    .refresh_async(&ctx, &index);
+            }
             assert_eq!((dest.path.as_str(), dest.line), (path, line));
             state.detach();
             state.restore(3, 248, &dest, &ctx, std::path::Path::new("."));
+            if matches!(inspection, Inspection::Paths) {
+                assert!(
+                    state.viewer.get_mut().inspection_mut().refresh.is_some(),
+                    "jump dropped the pending inspection"
+                );
+            }
             assert!(
                 state.has_review_context(),
                 "Context hidden while opening {path}"

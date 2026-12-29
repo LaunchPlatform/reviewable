@@ -183,7 +183,7 @@ impl PatchState {
                 };
                 let view =
                     call_path::CallPathView::new(index.call_path_for(&symbol.address), index);
-                panel::place_call_path(&mut self.panes, pane, view);
+                panel::place_indexed_path(&mut self.panes, pane, view, &self.reviewed.current);
             }
             Cmd::References {
                 name,
@@ -254,6 +254,8 @@ impl PatchState {
         let edge = match tab {
             Tab::Paths => {
                 panes.current_path = self.panes.current_path.take();
+                panes.refresh = self.panes.refresh.take();
+                panes.refreshing_path = self.panes.refreshing_path.take();
                 self.interactions.edges[0].take()
             }
             Tab::References => {
@@ -320,11 +322,17 @@ impl PatchState {
                     if let ContextEvent::Retarget { address, .. } = event
                         && let Some(view) = call_path::CallPathView::retarget(index, address)
                     {
-                        panel::place_call_path(&mut self.panes, *pane, view);
+                        panel::place_indexed_path(
+                            &mut self.panes,
+                            *pane,
+                            view,
+                            self.project.as_ref().unwrap_or(&self.reviewed.current),
+                        );
                     }
                     return true;
                 };
-                let sites = crate::symbols::sites_for_edge(index, from, to);
+                let sites =
+                    crate::symbols::sites_for_edge(self.panes.edge_index(*pane, index), from, to);
                 let cursor =
                     &mut self.interactions.edges[usize::from(*pane == ContextPane::Before)];
                 let Some(site) = call_path::advance_edge(cursor, from, to, &sites) else {

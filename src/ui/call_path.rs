@@ -17,6 +17,8 @@ use std::sync::Arc;
 pub(in crate::ui) struct CallPathView {
     id: u64,
     pending: Option<Box<Self>>,
+    // The active provider may have removed a visible edge since this map was drawn.
+    pub(in crate::ui) source: Option<Arc<SymbolIndex>>,
     pub(in crate::ui) generation: u64,
     pub path: CallPath,
     production_truncated: bool,
@@ -47,6 +49,7 @@ impl CallPathView {
             production_maps,
             id,
             pending: None,
+            source: None,
             generation: id,
             path,
             production_truncated: filtered.truncated,
@@ -174,6 +177,15 @@ impl CallPathView {
         *self = Self::new(path, index);
         self.id = id;
     }
+    pub(in crate::ui) fn bind_update(&mut self, index: &Arc<SymbolIndex>) {
+        // Release the old index immediately if the displayed scene did not change.
+        if let Some(next) = &mut self.pending {
+            next.source = Some(Arc::clone(index));
+        } else {
+            self.source = Some(Arc::clone(index));
+        }
+    }
+
     pub(in crate::ui) fn discard_update(&mut self) {
         self.pending = None;
     }
@@ -315,7 +327,10 @@ impl super::ReviewApp {
         let sites = self
             .session
             .as_ref()
-            .and_then(|session| session.index_for(pane))
+            .and_then(|session| {
+                let index = session.index_for(pane)?;
+                Some(session.context.edge_index(pane, index))
+            })
             .map(|index| crate::symbols::sites_for_edge(index, from, to))
             .unwrap_or_default();
         let cursor = match pane {
@@ -362,7 +377,7 @@ impl super::ReviewApp {
             self.error = Some("The function is no longer available in this revision.".into());
             return;
         };
-        super::context::panel::place_call_path(&mut session.context, pane, view);
+        super::context::panel::place_indexed_path(&mut session.context, pane, view, &session.index);
         self.error = None;
     }
 
@@ -407,7 +422,12 @@ impl super::ReviewApp {
                     && let Some(index) = session.index_for(pane)
                 {
                     let view = CallPathView::new(path, index);
-                    super::context::panel::place_call_path(&mut session.context, pane, view);
+                    super::context::panel::place_indexed_path(
+                        &mut session.context,
+                        pane,
+                        view,
+                        &session.index,
+                    );
                 }
                 self.context_ui.open = true;
                 self.error = None;

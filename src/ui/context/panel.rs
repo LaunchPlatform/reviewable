@@ -69,6 +69,7 @@ pub(in crate::ui) enum SymbolTone {
 #[derive(Default)]
 pub(in crate::ui) struct ContextPanes {
     pub(in crate::ui) refresh: Option<Worker<Inspection>>,
+    pub(in crate::ui) refreshing_path: Option<u64>,
     pub(in crate::ui) requested: std::cell::Cell<Option<Tab>>,
     /// Current commit.
     pub(in crate::ui) current: Option<CursorInfo>,
@@ -280,6 +281,18 @@ pub(in crate::ui) fn place_context_focus(
     place_context_click(panes, pane.unwrap_or(ContextPane::Current), info);
 }
 
+pub(in crate::ui) fn place_indexed_path(
+    panes: &mut ContextPanes,
+    pane: ContextPane,
+    mut view: CallPathView,
+    current: &Arc<SymbolIndex>,
+) {
+    if pane == ContextPane::Current {
+        view.source = Some(Arc::clone(current));
+    }
+    place_call_path(panes, pane, view);
+}
+
 /// Explicit inspections select a tab without replacing the other result.
 pub(in crate::ui) fn place_call_path(
     panes: &mut ContextPanes,
@@ -311,6 +324,16 @@ pub(in crate::ui) struct Inspection {
 }
 
 impl ContextPanes {
+    pub(in crate::ui) fn edge_index<'a>(
+        &'a self,
+        pane: ContextPane,
+        index: &'a SymbolIndex,
+    ) -> &'a SymbolIndex {
+        call_path_in(self, pane)
+            .and_then(|view| view.source.as_deref())
+            .unwrap_or(index)
+    }
+
     pub(in crate::ui) fn refresh_path(&mut self) {
         if let Some(view) = &mut self.current_path {
             view.apply_update();
@@ -330,6 +353,7 @@ impl ContextPanes {
             .current_path
             .clone()
             .filter(|v| !v.path.address.is_empty());
+        self.refreshing_path = path.as_ref().map(|view| view.generation);
         let address = self
             .current_refs
             .as_ref()
@@ -365,12 +389,13 @@ impl ContextPanes {
         if !update.source.ptr_eq(&Arc::downgrade(index)) {
             return;
         }
-        if let Some(path) = update.path
+        if let Some(mut path) = update.path
             && self
                 .current_path
                 .as_ref()
                 .is_some_and(|v| v.same_view(&path))
         {
+            path.bind_update(index);
             self.current_path = Some(path);
         }
         if let Some((address, refs)) = update.refs
@@ -386,10 +411,7 @@ impl ContextPanes {
 
 /// Checkout-backed providers only enrich the current index. Preserve the
 /// independent inspection of the original side.
-pub(in crate::ui) fn refresh_current(
-    panes: &mut ContextPanes,
-    index: &crate::symbols::SymbolIndex,
-) {
+pub(in crate::ui) fn refresh_current(panes: &mut ContextPanes, index: &Arc<SymbolIndex>) {
     panes.refresh = None;
     // CursorInfo stores resolved declarations, but not the original query
     // coordinates needed to recompute them under different provider links.
@@ -403,6 +425,7 @@ pub(in crate::ui) fn refresh_current(
         && !view.path.address.is_empty()
     {
         view.refresh(index);
+        view.source = Some(Arc::clone(index));
     }
 }
 
@@ -1069,7 +1092,11 @@ fn paint_result(
             return show_call_path(
                 ui,
                 path,
-                (pane == ContextPane::Current && paint.processing_paths).into(),
+                (pane == ContextPane::Current
+                    && (paint.processing_paths
+                        || (paint.panes.refresh.is_some()
+                            && paint.panes.refreshing_path == Some(path.generation))))
+                .into(),
                 pane,
                 paint.editor_symbol,
                 events,
