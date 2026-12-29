@@ -505,7 +505,7 @@ impl Preview {
                 ui.add_space(9.);
                 self.inline.show_turns(ui);
                 super::thread::ai_footer(ui, actions, Some(self.inline.created), |ui| {
-                    self.view.line_label(ui, REVIEW, 43)
+                    self.view.line_label(ui, REVIEW, 43);
                 });
                 self.inline.show_editor(ui, REVIEW, prev);
             });

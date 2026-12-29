@@ -70,8 +70,8 @@ struct Suggestion;
 impl StoryState for Suggestion {
     fn ui(&mut self, ui: &mut egui::Ui) {
         crate::ui::context::annotations::example(ui, |ui| {
-            code_line(ui, 8, "let old = cache.take();", None);
-            at_code_start(ui)
+            let line = code_line(ui, 8, "let old = cache.take();", None);
+            (line, at_code_start(ui))
         });
     }
 }

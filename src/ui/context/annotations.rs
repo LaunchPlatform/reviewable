@@ -357,7 +357,7 @@ impl State {
 #[cfg(feature = "storybook")]
 pub(in crate::ui) fn example(
     ui: &mut egui::Ui,
-    source: impl FnOnce(&mut egui::Ui) -> egui::UiBuilder,
+    source: impl FnOnce(&mut egui::Ui) -> (egui::Rect, egui::UiBuilder),
 ) {
     let p=Proposal{lines:Range{base:false,start:8,end:8},column:10,quote:"cache.take()".into(),note:"Takes the current value and leaves the slot empty. Check what the next read should return.".into()};
     let id = ui.make_persistent_id("pinned");
@@ -374,6 +374,7 @@ pub(in crate::ui) fn example(
             lines: Some(p.lines.clone()),
         });
         let mut note = book.notes.remove(0);
+        note.created = Some(jiff::Timestamp::now());
         note.annotation = Some(p);
         note.input.model = Some(super::ModelSelection::Api(
             super::models::Registry::example().1,
@@ -382,11 +383,18 @@ pub(in crate::ui) fn example(
     }
     if let Some(mut note) = ui.data(|d| d.get_temp::<super::Note>(id)) {
         ui.separator();
-        let column = source(ui);
+        let (line, column) = source(ui);
         ui.scope_builder(column, |ui| {
             AnnotationKind::Ai.show(ui, |ui| {
+                use crate::ui::review::thread;
+                let actions = kit::HoverActions::for_card(ui);
                 AnnotationKind::Ai.heading(ui, "Agent note");
                 note.show_annotation(ui);
+                thread::ai_footer(ui, actions, note.created, |ui| {
+                    if thread::Anchor::Review.link(ui, 8, 8) {
+                        ui.scroll_to_rect(line, Some(egui::Align::Center));
+                    }
+                });
                 if note.versions.is_empty() {
                     note.revision_option(ui);
                     let mut revision = Revision::new(0);
