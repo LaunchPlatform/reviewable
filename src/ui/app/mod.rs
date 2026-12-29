@@ -202,7 +202,7 @@ impl super::ReviewApp {
             branch_stats_generation: 0,
             repaint_ctx: repaint_lock,
             nav_mode: super::NavMode::Off,
-            zen_fullscreen: super::ZenFullscreen::Off,
+            fullscreen: super::Fullscreen::Off,
             line_wrap: super::text_view::LineWrap::Scroll,
             os_fullscreen: super::OsFullscreenSync::Idle,
             nav: super::nav::NavState::new(),
@@ -1198,18 +1198,18 @@ impl super::ReviewApp {
         }
     }
 
-    /// Code column while Zen Fullscreen is active. The exit chip anchors to its
+    /// Code column while Fullscreen is active. The exit chip anchors to its
     /// lower-right, and the progress pill sits just above that chip, so neither covers
     /// Context or the floating scope headers at the top of the code.
     /// When Context is expanded it covers the window, and the anchor is the whole area.
-    fn zen_fullscreen_anchor(&self, area: egui::Rect) -> egui::Rect {
+    fn fullscreen_anchor(&self, area: egui::Rect) -> egui::Rect {
         if let Some(context_x) = self.context_handle_x
             && context_x - area.left() > 8.0
         {
             return egui::Rect::from_min_max(area.left_top(), egui::pos2(context_x, area.bottom()));
         }
         let widths =
-            layout::zen_fullscreen_widths(area.width(), self.context_width, self.context_column());
+            layout::fullscreen_widths(area.width(), self.context_width, self.context_column());
         let center = column_rects(area, &widths).center;
         if center.width() > 8.0 { center } else { area }
     }
@@ -1257,9 +1257,9 @@ impl super::ReviewApp {
         } else {
             self.context_column()
         };
-        let hide_sidebar = self.is_zen_fullscreen() || self.sidebar_hidden;
+        let hide_sidebar = self.is_fullscreen() || self.sidebar_hidden;
         let widths = if hide_sidebar {
-            layout::zen_fullscreen_widths(area.width(), self.context_width, context_column)
+            layout::fullscreen_widths(area.width(), self.context_width, context_column)
         } else {
             column_widths(
                 area.width(),
@@ -1461,9 +1461,9 @@ impl super::ReviewApp {
         index.symbol_address(file, hit.line?, hit.column?, &hit.name)
     }
 
-    /// Zen Fullscreen is the code rows alone. Every other layout keeps the tabs and diff header.
+    /// Fullscreen is the code rows alone. Every other layout keeps the tabs and diff header.
     fn center_chrome(&self) -> super::text_view::CenterChrome {
-        if self.is_zen_fullscreen() {
+        if self.is_fullscreen() {
             super::text_view::CenterChrome::Code
         } else {
             super::text_view::CenterChrome::Full
@@ -1477,7 +1477,7 @@ impl super::ReviewApp {
         rects: &layout::ColumnRects,
     ) {
         let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-        let hide_sidebar = self.is_zen_fullscreen() || self.sidebar_hidden;
+        let hide_sidebar = self.is_fullscreen() || self.sidebar_hidden;
         if !self.context_ui.expanded {
             if !hide_sidebar {
                 ui.painter()
@@ -1719,7 +1719,7 @@ impl super::ReviewApp {
         let local = self
             .session
             .as_ref()
-            .filter(|_| self.internal_page().is_none() && !self.is_zen_fullscreen());
+            .filter(|_| self.internal_page().is_none() && !self.is_fullscreen());
         let rules = &self.preferences.settings().markdown_resources;
         let mut action = self.code.preview.local(ctx, local, rules);
         if let Some(session) = &self.session {
@@ -1884,7 +1884,7 @@ impl super::ReviewApp {
         ui.set_style(ui.ctx().global_style());
         self.column_shade = super::appearance::Shade::current(ui);
         self.frame_time = ui.ctx().input(|input| input.time);
-        self.observe_zen_fullscreen_viewport(ui.ctx());
+        self.observe_fullscreen_viewport(ui.ctx());
         self.code.begin_layout(ui.ctx(), self.diff_mode);
         self.sync_find_view();
         self.sync_minimap();
@@ -1898,8 +1898,8 @@ impl super::ReviewApp {
             action.send(ui.ctx(), editor);
         }
         let jump = self.prepare_frame_jump(ui.ctx());
-        let zen_fullscreen = self.is_zen_fullscreen();
-        if !zen_fullscreen && !self.context_ui.expanded {
+        let fullscreen = self.is_fullscreen();
+        if !fullscreen && !self.context_ui.expanded {
             let start = metrics.clock();
             egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &mut cmds));
             metrics.top = start.elapsed();
@@ -1937,9 +1937,9 @@ impl super::ReviewApp {
             ));
         }
         self.finish_frame_interactions(ui, hit.as_ref(), open_path.as_deref(), &mut cmds);
-        if zen_fullscreen {
-            let anchor = self.zen_fullscreen_anchor(area);
-            let chip = self.paint_zen_fullscreen_chip(ui, anchor, &mut cmds);
+        if fullscreen {
+            let anchor = self.fullscreen_anchor(area);
+            let chip = self.paint_fullscreen_chip(ui, anchor, &mut cmds);
             if let Some(progress) = self.active_background_progress() {
                 let above = Self::anchor_above_chip(anchor, chip);
                 events::overlay_progress(ui, above, &progress, &mut cmds);
@@ -1963,7 +1963,7 @@ impl super::ReviewApp {
         self.paint_command_panel(ui, &mut cmds);
         self.apply_frame_commands(ui, cmds);
         self.schedule_pending_progress_repaints(ui.ctx());
-        self.sync_zen_fullscreen_viewport(ui.ctx());
+        self.sync_fullscreen_viewport(ui.ctx());
         self.sync_tab();
         self.github.sync_pages(&self.tabs);
         metrics.finish(ui.ctx(), &self.preferences.metrics);
@@ -4167,7 +4167,7 @@ mod global_search_tests {
     }
 
     #[test]
-    fn zen_fullscreen_view_progress_uses_non_reflowing_overlay_after_grace_period() {
+    fn fullscreen_view_progress_uses_non_reflowing_overlay_after_grace_period() {
         let repo = make_repo("view-progress-zen");
         let ctx = egui::Context::default();
         let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
@@ -4175,7 +4175,7 @@ mod global_search_tests {
         app.show_file("src/alpha.rs", None, "");
         wait_for_view(&mut app, &ctx);
         app.nav_mode = crate::ui::NavMode::Zen;
-        app.zen_fullscreen = crate::ui::ZenFullscreen::Active;
+        app.fullscreen = crate::ui::Fullscreen::Active;
 
         let _ = run_frame(&mut app, &ctx, 0.1, Vec::new());
         let zen_viewport = app.code.viewport.expect("zen code viewport painted");
@@ -4920,13 +4920,13 @@ mod worker_progress_and_repaint_tests {
     use crate::ui::CliAction;
     use crate::ui::CliState;
     use crate::ui::CliWait;
+    use crate::ui::Fullscreen;
     use crate::ui::HighlightWait;
     use crate::ui::HoverProbeWait;
     use crate::ui::IndexWait;
     use crate::ui::NavMode;
     use crate::ui::OpenWait;
     use crate::ui::ReviewApp;
-    use crate::ui::ZenFullscreen;
     use crate::ui::about::version_label;
     use crate::ui::cli_install::CliFeedback;
 
@@ -5583,7 +5583,7 @@ mod worker_progress_and_repaint_tests {
 
         // Regular Zen mode (status bar visible): zero jitter.
         app.nav_mode = NavMode::Zen;
-        app.zen_fullscreen = ZenFullscreen::Off;
+        app.fullscreen = Fullscreen::Off;
         let _ = run_frame_with_output(&mut app, &ctx, 0.8);
         let zen_idle_viewport = app
             .code
@@ -5609,12 +5609,12 @@ mod worker_progress_and_repaint_tests {
     }
 
     #[test]
-    fn zen_fullscreen_shows_floating_progress_overlay_without_shifting_viewport() {
+    fn fullscreen_shows_floating_progress_overlay_without_shifting_viewport() {
         let (_dir, mut app) = app_with_file_session("ui-zen-fs-overlay");
         app.preview = Some("PR #123 · abc12345".to_owned());
         app.progress_show_delay = Duration::ZERO;
         app.nav_mode = NavMode::Zen;
-        app.zen_fullscreen = ZenFullscreen::Active;
+        app.fullscreen = Fullscreen::Active;
         let ctx = egui::Context::default();
 
         for step in 0..3 {
@@ -5625,12 +5625,12 @@ mod worker_progress_and_repaint_tests {
         assert_eq!(fs_idle_texts.iter().filter(|t| *t == &preview).count(), 1);
         assert!(
             !fs_idle_texts.iter().any(|t| t == "GitHub"),
-            "Zen Fullscreen hides the bottom status bar"
+            "Fullscreen hides the bottom status bar"
         );
         let fs_idle_viewport = app
             .code
             .viewport
-            .expect("Zen Fullscreen idle frame populates code viewport");
+            .expect("Fullscreen idle frame populates code viewport");
 
         let (_ra_tx, ra_rx) = mpsc::channel();
         let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -5649,23 +5649,23 @@ mod worker_progress_and_repaint_tests {
         assert_eq!(
             app.code.viewport,
             Some(fs_idle_viewport),
-            "floating progress overlay in Zen Fullscreen must not shift code viewport"
+            "floating progress overlay in Fullscreen must not shift code viewport"
         );
         assert!(
             overlay_items
                 .iter()
                 .any(|(text, _)| text == "Analyzing Rust types"),
-            "Zen Fullscreen must render floating progress overlay, got {overlay_items:?}"
+            "Fullscreen must render floating progress overlay, got {overlay_items:?}"
         );
         let cancel_rect = overlay_items
             .iter()
             .find(|(text, _)| text == "Cancel")
             .map(|(_, rect)| *rect)
-            .expect("Zen Fullscreen analysis overlay must expose Cancel");
+            .expect("Fullscreen analysis overlay must expose Cancel");
         let (_, badge) = overlay_items
             .iter()
             .find(|(text, _)| text == &preview)
-            .expect("Zen Fullscreen keeps the preview visible");
+            .expect("Fullscreen keeps the preview visible");
         assert!(badge.top() > cancel_rect.bottom());
 
         // Clicking Cancel in the floating overlay aborts analysis and keeps viewport steady.
@@ -5687,7 +5687,7 @@ mod worker_progress_and_repaint_tests {
         let _ = run_frame_with_events(&mut app, &ctx, 0.7, click_events);
         assert!(
             cancel_flag.load(Ordering::Relaxed),
-            "clicking Cancel in Zen Fullscreen overlay must signal worker cancellation"
+            "clicking Cancel in Fullscreen overlay must signal worker cancellation"
         );
         assert!(app.analysis_wait.is_none());
         let (after_cancel, _) = run_frame_with_output(&mut app, &ctx, 0.8);
@@ -5695,7 +5695,7 @@ mod worker_progress_and_repaint_tests {
         assert_eq!(
             app.code.viewport,
             Some(fs_idle_viewport),
-            "dismissing Zen Fullscreen overlay must not shift code viewport"
+            "dismissing Fullscreen overlay must not shift code viewport"
         );
     }
 

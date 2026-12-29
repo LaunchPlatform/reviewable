@@ -80,9 +80,9 @@ pub(super) fn show(ui: &mut Ui, props: &Header<'_>, initial: Option<Menu>) -> Op
             }
             let zen = props.nav == super::NavMode::Zen;
             if ui
-                .add_enabled_ui(zen, |ui| {
-                    super::kit::icon_button(ui, "corners-out", "Zen full screen (F)")
-                        .on_disabled_hover_text("Enter Zen mode first")
+                .add_enabled_ui(props.root.is_some(), |ui| {
+                    super::kit::icon_button(ui, "corners-out", "Enter fullscreen (F)")
+                        .on_disabled_hover_text("Open a workspace first")
                 })
                 .inner
                 .clicked()
@@ -712,9 +712,9 @@ fn view(ui: &mut Ui, props: &Header<'_>) -> Option<Event> {
     }
     if ui
         .add_enabled(
-            zen,
+            props.root.is_some(),
             kit::animated(
-                Button::new(label(ui, "corners-out", "Zen fullscreen", false)).shortcut_text("F"),
+                Button::new(label(ui, "corners-out", "Fullscreen", false)).shortcut_text("F"),
             ),
         )
         .clicked()

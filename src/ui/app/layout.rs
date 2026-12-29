@@ -28,9 +28,9 @@ pub(super) enum ContextColumn {
     Expanded,
 }
 
-/// Zen Fullscreen hides the left sidebar. Context keeps its open, collapsed, or
+/// Fullscreen hides the left sidebar. Context keeps its open, collapsed, or
 /// expanded width, and the code column takes what remains.
-pub(super) fn zen_fullscreen_widths(
+pub(super) fn fullscreen_widths(
     total: f32,
     context_pref: f32,
     context: ContextColumn,
@@ -242,9 +242,9 @@ mod tests {
     }
 
     #[test]
-    fn zen_fullscreen_hides_the_left_sidebar_and_keeps_context() {
+    fn fullscreen_hides_the_left_sidebar_and_keeps_context() {
         let total = 1680.0;
-        let open = super::zen_fullscreen_widths(total, 360.0, ContextColumn::Open);
+        let open = super::fullscreen_widths(total, 360.0, ContextColumn::Open);
         assert!(open.left < 1.0);
         assert!((open.right - 360.0).abs() < 1.0);
         assert!((open.center - (total - 360.0)).abs() < 1.0);
@@ -256,23 +256,23 @@ mod tests {
         assert!(rects.left.width() < 0.5);
         assert!(!super::areas_overlap(rects.center, rects.right));
 
-        let collapsed = super::zen_fullscreen_widths(total, 360.0, ContextColumn::Collapsed);
+        let collapsed = super::fullscreen_widths(total, 360.0, ContextColumn::Collapsed);
         assert!(collapsed.left < 1.0);
         assert!((collapsed.right - super::CONTEXT_COLLAPSED).abs() < 1.0);
         assert!((collapsed.left + collapsed.center + collapsed.right - total).abs() < 0.01);
 
-        let expanded = super::zen_fullscreen_widths(total, 360.0, ContextColumn::Expanded);
+        let expanded = super::fullscreen_widths(total, 360.0, ContextColumn::Expanded);
         assert!(expanded.left < 1.0);
         assert!(expanded.center < 1.0);
         assert!((expanded.right - total).abs() < 1.0);
 
-        let wide = super::zen_fullscreen_widths(total, 5000.0, ContextColumn::Open);
+        let wide = super::fullscreen_widths(total, 5000.0, ContextColumn::Open);
         assert!(wide.left < 1.0);
         assert!(wide.center >= super::CENTER_MIN - 0.5);
         assert!(wide.right >= super::CONTEXT_MIN - 0.5);
         assert!((wide.left + wide.center + wide.right - total).abs() < 0.01);
 
-        let narrow = super::zen_fullscreen_widths(200.0, 360.0, ContextColumn::Open);
+        let narrow = super::fullscreen_widths(200.0, 360.0, ContextColumn::Open);
         assert!(narrow.left < 1.0);
         assert!(narrow.center >= 0.0 && narrow.right >= 0.0);
         assert!((narrow.left + narrow.center + narrow.right - 200.0).abs() < 0.01);

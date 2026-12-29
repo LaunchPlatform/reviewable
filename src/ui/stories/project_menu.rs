@@ -80,6 +80,7 @@ enum Surface {
     Edit,
     View,
     Picker,
+    Fullscreen,
 }
 
 struct Fixture {
@@ -223,6 +224,21 @@ impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut Ui) {
         use egui::ThemePreference;
         use project_menu::{Menu, View};
+        if self.surface == Surface::Fullscreen {
+            if ui.button("Exit fullscreen (F)").clicked()
+                || (!ui.ctx().egui_wants_keyboard_input()
+                    && project_menu::take_key(ui.ctx(), egui::Modifiers::NONE, egui::Key::F))
+            {
+                self.surface = Surface::Review;
+            }
+            if let Some(ai) = &mut self.ai {
+                ai.ui(ui);
+            } else {
+                self.markdown = self.markdown.map(|_| false);
+                self.content(ui);
+            }
+            return;
+        }
         let theme = match ui.ctx().options(|o| o.theme_preference) {
             ThemePreference::System => ThemeChoice::System,
             ThemePreference::Light => ThemeChoice::Light,
@@ -272,6 +288,7 @@ impl StoryState for Fixture {
                 View::Sidebar => self.sidebar = !self.sidebar,
                 View::Context => self.context = !self.context,
             },
+            Some(project_menu::Event::Fullscreen) => self.surface = Surface::Fullscreen,
             Some(project_menu::Event::Zen) => {
                 self.nav = if self.nav == NavMode::Zen {
                     NavMode::Off
@@ -343,6 +360,10 @@ impl Fixture {
             );
         });
         ui.separator();
+        self.content(ui);
+    }
+
+    fn content(&mut self, ui: &mut Ui) {
         if self.markdown == Some(true) {
             self.preview.show(ui);
         } else if self.markdown.is_some() {
@@ -373,4 +394,58 @@ fn review_toolbar_starts_with_project_and_keeps_the_repository_name() {
     assert_eq!(labels.next(), Some("Edit"));
     assert_eq!(labels.next(), Some("View"));
     assert!(labels.any(|label| label.ends_with("reviewable")));
+}
+
+#[test]
+fn fullscreen_story_keeps_settings_and_shows_markdown_source() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let mut fixture = Fixture::new(Surface::Fullscreen);
+    fixture.markdown = Some(true);
+    for expected in ["# Review checklist", "Add model"] {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| fixture.ui(ui));
+        out.textures_delta.clear();
+        assert!(
+            out.shapes.iter().any(|shape| match &shape.shape {
+                egui::Shape::Text(text) => text.galley.text().contains(expected),
+                _ => false,
+            }),
+            "missing {expected}"
+        );
+        fixture.ai = Some(Box::default());
+    }
+}
+
+#[test]
+fn fullscreen_story_leaves_f_to_focused_inputs() {
+    let ctx = egui::Context::default();
+    let mut fixture = Fixture::new(Surface::Fullscreen);
+    let mut text = String::new();
+    for events in [
+        vec![],
+        vec![
+            egui::Event::Key {
+                key: egui::Key::F,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text("f".into()),
+        ],
+    ] {
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.text_edit_singleline(&mut text).request_focus();
+                fixture.ui(ui);
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+    assert_eq!(text, "f");
+    assert!(fixture.surface == Surface::Fullscreen);
 }

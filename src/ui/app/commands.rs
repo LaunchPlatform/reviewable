@@ -175,7 +175,7 @@ impl crate::ui::ReviewApp {
             Cmd::SyntaxOnly => self.choose_trust(crate::analysis::TrustChoice::Syntax),
             Cmd::GlobalSearch(action) => self.apply_global_search(action),
             Cmd::ToggleZen => self.toggle_zen_without_ctx(),
-            Cmd::ToggleZenFullscreen => self.toggle_zen_fullscreen(),
+            Cmd::ToggleFullscreen => self.toggle_fullscreen(),
             Cmd::NavKey(key) => self.apply_nav_key(key, self.frame_time),
             Cmd::ChooseZen(target) => self.choose_zen(target),
             Cmd::NavG => self.apply_nav_g(self.frame_time),
@@ -196,8 +196,8 @@ impl crate::ui::ReviewApp {
             CommandId::Pull => self.start_git_read(crate::ui::GitReadKind::Pull),
             CommandId::Fetch => self.start_git_read(crate::ui::GitReadKind::Fetch),
             CommandId::EnterZen | CommandId::ExitZen => self.toggle_zen_without_ctx(),
-            CommandId::EnterZenFullscreen | CommandId::ExitZenFullscreen => {
-                self.toggle_zen_fullscreen();
+            CommandId::EnterFullscreen | CommandId::ExitFullscreen => {
+                self.toggle_fullscreen();
             }
             CommandId::FindInFile if self.in_review() => self.pulls.open_find(),
             CommandId::FindInFile => self.open_find_here(),

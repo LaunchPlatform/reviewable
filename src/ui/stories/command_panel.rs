@@ -16,11 +16,11 @@ use crate::ui::command_panel::SessionGate;
 use crate::ui::command_panel::TabGate;
 use crate::ui::command_panel::TreeCap;
 use crate::ui::command_panel::WrapGate;
-use crate::ui::command_panel::ZenGate;
 use crate::ui::command_panel::commands_for;
 use crate::ui::command_panel::show_in;
 use crate::ui::command_panel::{ZenList, ZenRow, ZenTarget};
 use crate::ui::shortcut::CommandKey;
+use crate::ui::{Fullscreen, NavMode};
 
 const GROUP: &str = "Command panel";
 
@@ -58,6 +58,18 @@ pub(super) fn stories() -> Vec<Story> {
             group: GROUP,
             name: "Commands",
             make: || Box::new(Fixture::commands()),
+        },
+        Story {
+            folder: "Components/Navigation",
+            tags: &["commands", "fullscreen"],
+            group: GROUP,
+            name: "Fullscreen without Zen",
+            make: || {
+                Box::new(Fixture {
+                    seed: "fullscreen".to_owned(),
+                    ..Fixture::commands()
+                })
+            },
         },
         Story {
             folder: "Components/Navigation",
@@ -194,7 +206,8 @@ impl StoryState for Fixture {
             .collect();
         let gates = CommandGates {
             session: self.session,
-            zen: ZenGate::Off,
+            nav: NavMode::Off,
+            fullscreen: Fullscreen::Off,
             wrap: WrapGate::Scroll,
             tabs: self.tabs,
         };

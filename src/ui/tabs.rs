@@ -1193,7 +1193,7 @@ mod tests {
     }
 
     #[test]
-    fn github_page_keeps_the_zen_fullscreen_shortcut() {
+    fn github_page_keeps_the_fullscreen_shortcut() {
         let mut app = crate::ui::ReviewApp::new(None);
         app.session = Some(crate::ui::fixtures::file_session(
             "repo".into(),
@@ -1213,7 +1213,7 @@ mod tests {
             0.1,
         );
         assert!(
-            app.zen_fullscreen == crate::ui::ZenFullscreen::Active,
+            app.fullscreen == crate::ui::Fullscreen::Active,
             "F should toggle fullscreen on GitHub"
         );
     }

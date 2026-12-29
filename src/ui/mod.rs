@@ -177,7 +177,7 @@ pub struct ReviewApp {
     branch_stats_generation: u64,
     repaint_ctx: std::sync::Arc<std::sync::OnceLock<egui::Context>>,
     nav_mode: NavMode,
-    zen_fullscreen: ZenFullscreen,
+    fullscreen: Fullscreen,
     /// Soft wrap for source lines wider than the code pane.
     line_wrap: text_view::LineWrap,
     os_fullscreen: OsFullscreenSync,
@@ -1654,13 +1654,13 @@ enum NavMode {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum ZenFullscreen {
+enum Fullscreen {
     #[default]
     Off,
     Active,
 }
 
-/// Synchronizes Zen Fullscreen with native OS monitor fullscreen via [`egui::ViewportCommand::Fullscreen`].
+/// Synchronizes Fullscreen with native OS monitor fullscreen via [`egui::ViewportCommand::Fullscreen`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum OsFullscreenSync {
     #[default]
@@ -1844,7 +1844,7 @@ enum Cmd {
     SyntaxOnly,
     GlobalSearch(GlobalSearchCmd),
     ToggleZen,
-    ToggleZenFullscreen,
+    ToggleFullscreen,
     ChooseZen(command_panel::ZenTarget),
     NavKey(nav::NavKey),
     NavG,

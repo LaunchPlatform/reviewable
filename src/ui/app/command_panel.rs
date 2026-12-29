@@ -14,7 +14,6 @@ use crate::ui::command_panel::PanelFile;
 use crate::ui::command_panel::PanelMode;
 use crate::ui::command_panel::SessionGate;
 use crate::ui::command_panel::TreeCap;
-use crate::ui::command_panel::ZenGate;
 use crate::ui::command_panel::tab_gate;
 use crate::worktree::TreeNode;
 
@@ -214,14 +213,6 @@ fn command_gates(app: &crate::ui::ReviewApp) -> CommandGates {
     } else {
         SessionGate::Closed
     };
-    let zen = if app.is_zen_fullscreen() {
-        ZenGate::Fullscreen
-    } else if app.nav_mode == crate::ui::NavMode::Zen {
-        ZenGate::On
-    } else {
-        ZenGate::Off
-    };
-
     let wrap = if app.line_wrap == crate::ui::text_view::LineWrap::Wrap {
         crate::ui::command_panel::WrapGate::Wrap
     } else {
@@ -229,7 +220,8 @@ fn command_gates(app: &crate::ui::ReviewApp) -> CommandGates {
     };
     CommandGates {
         session,
-        zen,
+        nav: app.nav_mode,
+        fullscreen: app.fullscreen,
         wrap,
         tabs: tab_gate(app.tabs.tabs().len(), app.tabs.active_index()),
     }
@@ -820,6 +812,26 @@ mod tests {
         app.apply(Cmd::TabMenu(id, TabAction::Close));
         assert_eq!(tab_paths(&app), ["view.rs"]);
         assert_eq!(app.selections.len(), 1);
+    }
+
+    #[test]
+    fn palette_offers_fullscreen_independently_of_zen() {
+        use crate::ui::command_panel::CommandId;
+        let mut app = ReviewApp::new(None);
+        app.session = Some(crate::ui::fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "local",
+        ));
+        assert!(listed(&app).contains(&CommandId::EnterFullscreen));
+        app.apply_palette(CommandId::EnterFullscreen);
+        let full = listed(&app);
+        assert!(full.contains(&CommandId::EnterZen));
+        assert!(full.contains(&CommandId::ExitFullscreen));
+        assert!(!full.contains(&CommandId::EnterFullscreen));
+        app.apply_palette(CommandId::ExitFullscreen);
+        assert!(!app.is_fullscreen());
     }
 
     #[test]

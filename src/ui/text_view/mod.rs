@@ -203,7 +203,7 @@ pub(super) enum CenterChrome {
     #[default]
     Patch,
     ReviewFile,
-    /// Diff or file rows alone. Zen Fullscreen uses this.
+    /// Diff or file rows alone. Fullscreen uses this.
     Code,
 }
 
