@@ -1072,6 +1072,44 @@ struct ContextPaint<'a> {
     tab: Tab,
     editor_symbol: Option<&'a str>,
 }
+impl ContextPaint<'_> {
+    fn path_progress(&self, ui: &egui::Ui, pane: ContextPane, path: &CallPathView) -> kit::Toggle {
+        if pane == ContextPane::Before {
+            return kit::Toggle::Off;
+        }
+        let key = ui.make_persistent_id("path-progress");
+        let waiting =
+            self.panes.refresh.is_some() && self.panes.refreshing_path == Some(path.generation);
+        if !waiting && !self.processing_paths {
+            ui.data_mut(|data| data.remove::<(u64, f64)>(key));
+            return kit::Toggle::Off;
+        }
+
+        // Indexing has already passed its grace period. Carry its visible state
+        // through the last inspection, but debounce an inspection starting alone.
+        let now = ui.input(|input| input.time);
+        let reveal = ui.data_mut(|data| {
+            let delay = crate::ui::app::PROGRESS_SHOW_DELAY.as_secs_f64();
+            let (generation, at) =
+                data.get_temp_mut_or_insert_with(key, || (path.generation, now + delay));
+            if self.processing_paths || *generation != path.generation {
+                *generation = path.generation;
+                *at = if self.processing_paths {
+                    now
+                } else {
+                    now + delay
+                };
+            }
+            *at
+        });
+        if reveal > now {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(reveal - now));
+        }
+        (reveal <= now).into()
+    }
+}
+
 fn paint_pane(
     ui: &mut egui::Ui,
     pane: ContextPane,
@@ -1092,11 +1130,7 @@ fn paint_result(
             return show_call_path(
                 ui,
                 path,
-                (pane == ContextPane::Current
-                    && (paint.processing_paths
-                        || (paint.panes.refresh.is_some()
-                            && paint.panes.refreshing_path == Some(path.generation))))
-                .into(),
+                paint.path_progress(ui, pane, path),
                 pane,
                 paint.editor_symbol,
                 events,

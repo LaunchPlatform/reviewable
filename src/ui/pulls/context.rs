@@ -564,6 +564,16 @@ pub(super) mod tests {
             output.drop_without_applying_deltas();
             (labels, button)
         };
+        // A fast inspection without a visible indexing phase must not flash.
+        let indexing = state.context.indexing.take();
+        state
+            .viewer
+            .get_mut()
+            .inspection_mut()
+            .refresh_async(&ctx, &project);
+        let (labels, _) = frame(&state, vec![]);
+        assert!(!labels.contains("Processing files"), "{labels}");
+        state.context.indexing = indexing;
         let (labels, button) = frame(&state, vec![]);
         assert!(
             labels.contains("Processing files") && labels.contains("Preview"),
