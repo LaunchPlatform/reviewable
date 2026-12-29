@@ -755,6 +755,10 @@ impl State {
         }
     }
 
+    fn needs_initial_list(&self) -> bool {
+        self.unavailable() && !self.started()
+    }
+
     fn sync_access(
         &mut self,
         api: Option<&Arc<crate::github::Repositories>>,
@@ -763,7 +767,13 @@ impl State {
     ) {
         match (&self.repositories, api) {
             (None, None) => return,
-            (Some(old), Some(new)) if Arc::ptr_eq(old, new) => return,
+            (Some(old), Some(new)) if Arc::ptr_eq(old, new) => {
+                // A project reset retains the account but drops the previous list.
+                if self.needs_initial_list() {
+                    self.start(ctx, Request::List(root.to_owned()));
+                }
+                return;
+            }
             _ => {}
         }
         // Token rotation for an unchanged installation should preserve the review.
@@ -804,7 +814,7 @@ impl State {
         if !connection.view.has_network_error() {
             if connection.view.busy.is_some()
                 && connection.repositories.is_some()
-                && self.repositories.is_none()
+                && (self.repositories.is_none() || self.needs_initial_list())
             {
                 // A newly opened sidebar must wait for the replacement client too.
                 self.error = None;

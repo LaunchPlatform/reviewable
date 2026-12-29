@@ -228,6 +228,47 @@ mod tests {
     }
 
     #[test]
+    fn reopening_project_with_verified_access_loads_the_list_once() {
+        use crate::test_support::{TempDir, git};
+        use crate::ui::app::github::Connection;
+        let ctx = egui::Context::default();
+        let root = TempDir::new("reopen-pulls");
+        git(&root, &["init"]);
+        git(
+            &root,
+            &["remote", "add", "origin", "git@github.com:org/main.git"],
+        );
+        let mut connection = Connection::default();
+        connection.repositories = Some(std::sync::Arc::new(crate::github::Repositories::fixture(
+            Reply(serde_json::json!({"data":{"repository":{"pullRequests":{"nodes":[]}}}})),
+        )));
+        let mut state = State::sample();
+        state.repositories = connection.repositories.clone();
+        state.reset_project();
+
+        connection.view.busy = Some(std::time::Instant::now());
+        state.sync_github(&connection, &ctx, &root);
+        assert!(!state.loading_list(), "wait for account verification");
+        connection.view.busy = None;
+        state.sync_github(&connection, &ctx, &root);
+        assert!(
+            state.loading_list(),
+            "the reopened project needs its own PR list"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while state.loading_list() {
+            assert!(std::time::Instant::now() < deadline);
+            state.sync_github(&connection, &ctx, &root);
+            state.poll(&ctx, &[]);
+            std::thread::yield_now();
+        }
+        assert_eq!(state.repository(), "org/main");
+        assert!(!state.has_pulls());
+        state.sync_github(&connection, &ctx, &root);
+        assert!(!state.loading_list());
+    }
+
+    #[test]
     fn offline_account_recovery_waits_for_verified_access_then_reloads_the_list() {
         use crate::ui::app::github::Connection;
         let ctx = egui::Context::default();
