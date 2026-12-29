@@ -552,6 +552,10 @@ pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
             )
         });
         s.poll_live();
+        s.dirty |= s
+            .settings
+            .subscriptions
+            .retire(&mut s.book.models, |id| s.live.active_model(id));
         s.console.poll_export(ctx);
         let mut done = vec![];
         s.jobs.retain_mut(|(id, job)| {

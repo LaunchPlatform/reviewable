@@ -379,3 +379,14 @@ fn browser_check_never_starts_a_session_even_with_available_credit() {
         }));
     }
 }
+
+#[test]
+fn turn_metadata_must_belong_to_the_active_session() {
+    for (id, accepted) in [("s", true), ("another", false)] {
+        let mut sent = Vec::new();
+        let mut g = fixture(&mut sent);
+        g.io.frames.insert(4,json!({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":id,"update":{"sessionUpdate":"turn_completed"}}}));
+        let result = subscription(&choice(), g).answer("question", &AtomicBool::new(false), |_| {});
+        assert_eq!(result.is_ok(), accepted);
+    }
+}

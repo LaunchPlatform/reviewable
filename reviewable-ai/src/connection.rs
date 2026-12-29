@@ -30,6 +30,7 @@ enum Event {
 pub struct Connection {
     capabilities: Arc<Capabilities>,
     sender: mpsc::SyncSender<Request>,
+    owner: Arc<std::thread::JoinHandle<()>>,
 }
 impl std::fmt::Debug for Connection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -65,7 +66,7 @@ impl Connection {
         let capabilities = Arc::new(caps);
         let account = Arc::clone(&capabilities);
         let (sender, rx) = mpsc::sync_channel::<Request>(1);
-        std::thread::Builder::new()
+        let owner = std::thread::Builder::new()
             .name("subscription-session".into())
             .spawn(move || {
                 while let Ok(request) = rx.recv() {
@@ -101,7 +102,14 @@ impl Connection {
         Ok(Self {
             capabilities,
             sender,
+            owner: Arc::new(owner),
         })
+    }
+
+    /// Whether the protocol worker ended after a failed or interrupted turn.
+    #[must_use]
+    pub fn closed(&self) -> bool {
+        self.owner.is_finished()
     }
 
     /// The models advertised by this window's login.

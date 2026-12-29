@@ -43,25 +43,31 @@ impl StoryState for Continuation {
     }
 }
 #[derive(Default)]
-struct Preview(Option<bool>);
+struct Preview {
+    open: bool,
+    result: Option<bool>,
+}
 impl StoryState for Preview {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        if let Some(sent) = self.0 {
+        if ui.button("Preview subscription request").clicked() {
+            self.open = true;
+            self.result = None;
+        }
+        if let Some(sent) = self.result {
             ui.label(if sent {
                 "Offline example confirmed."
             } else {
                 "Cancelled."
             });
-            if ui.button("Preview again").clicked() {
-                self.0 = None;
-            }
-        } else {
-            self.0 = crate::ui::context::confirm_subscription(
+        }
+        if self.open {
+            self.result = crate::ui::context::confirm_subscription(
                 ui.ctx(),
                 "ChatGPT via Codex · example-fast",
                 "Answer from the supplied text.",
                 &["Does this propagate a missing value?\n\nlet value = input?;".into()],
             );
+            self.open = self.result.is_none();
         }
     }
 }

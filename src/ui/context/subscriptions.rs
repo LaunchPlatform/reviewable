@@ -172,6 +172,14 @@ impl Setup {
         }
     }
 
+    fn disconnect(&mut self, reason: &str) {
+        self.connection = None;
+        self.account = None;
+        self.selected = None;
+        self.used = None;
+        self.status = reason.into();
+    }
+
     fn poll(&mut self) {
         if let Some(result) = Worker::poll(&mut self.checking) {
             match result {
@@ -185,10 +193,7 @@ impl Setup {
         ui.push_id(preset.binary, |ui| {
             match panel(ui, preset, self, repository) {
                 Some(Action::Disconnect) => {
-                    self.connection = None;
-                    self.account = None;
-                    self.selected = None;
-                    self.status = "Disconnected.".into();
+                    self.disconnect("Disconnected.");
                 }
                 Some(Action::Cancel) => {
                     self.checking = None;
@@ -281,6 +286,23 @@ impl Subscriptions {
         self.codex.poll();
         self.grok.poll();
     }
+    pub(super) fn retire(
+        &mut self,
+        registry: &mut Registry,
+        active: impl Fn(usize) -> bool,
+    ) -> bool {
+        let mut changed = false;
+        for setup in [&mut self.codex, &mut self.grok] {
+            if setup.connection.as_ref().is_some_and(Connection::closed)
+                && !setup.registered.is_some_and(&active)
+            {
+                setup.disconnect("CLI session ended. Sign in again.");
+                changed = true;
+            }
+        }
+        changed && self.sync_models(registry)
+    }
+
     pub(super) fn leave(&mut self) {
         for setup in [&mut self.codex, &mut self.grok] {
             setup.checking = None;
@@ -381,7 +403,7 @@ mod tests {
         assert!(registry.find(first).is_none());
         let second = settings.codex.registered.expect("replacement");
         assert_ne!(first, second);
-        settings.codex.selected = None;
+        settings.codex.disconnect("Session ended.");
         settings.sync_models(&mut registry);
         assert!(registry.find(second).is_none());
     }

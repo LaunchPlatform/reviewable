@@ -32,6 +32,7 @@ pub struct Process {
     home: tempfile::TempDir,
     agent: Agent,
     pub(crate) authenticated: bool,
+    pub(crate) acp_session: Option<String>,
     deadline: Instant,
     bytes_left: usize,
     denials_left: usize,
@@ -120,6 +121,10 @@ impl Process {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        if agent == Agent::GrokBuild {
+            // Explicit operator choice takes precedence over model-specific harnesses.
+            command.env("GROK_AGENT", home.path().join("reviewable.md"));
+        }
         #[cfg(unix)]
         command.process_group(0);
         if cancel.load(Ordering::Relaxed) {
@@ -139,6 +144,7 @@ impl Process {
             home,
             agent,
             authenticated: false,
+            acp_session: None,
             deadline: Instant::now() + LIFETIME,
             bytes_left: 8 * FRAME,
             denials_left: 32,

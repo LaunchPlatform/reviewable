@@ -29,7 +29,7 @@
 - Grok Build must support ACP v1, the `grok.com` browser flow, the xAI auth
   and billing extensions, and flat model options. The adapter accepts SuperGrok
   and Heavy tiers with available included usage and on-demand billing disabled.
-  It uses a dedicated profile with an empty tool configuration and no shared leader.
+  It disables the shared leader and pins a dedicated profile through both the CLI flag and GROK_AGENT. The profile disables automatic tools and denies its one declared question tool.
 - Each exchange has a 120-second deadline, an 8 MiB traffic limit and a
   1 MiB frame limit. The worker rejects checkout-local binaries, clears the
   inherited environment and denies CLI requests to the client. A process group

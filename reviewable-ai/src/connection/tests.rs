@@ -37,6 +37,9 @@ reply() {
 info='{"methodId":"grok.com","principalId":"fixture","teamBlockedReasons":[]}'
 credits='{"on_demand_enabled":false,"subscription_tier":"SuperGrok","config":{"creditUsagePercent":10}}'
 opts='{"sessionId":"s","configOptions":[{"type":"select","id":"model","category":"model","currentValue":"example","options":[{"value":"example"}]}]}'
+test "$GROK_AGENT" = "$HOME/reviewable.md"
+grep -q 'id: GrokBuild:ask_user_question' reviewable.md
+grep -q 'disallowedTools: .*GrokBuild:ask_user_question' reviewable.md
 reply initialize 1 '{"protocolVersion":1,"agentCapabilities":{},"authMethods":[{"id":"grok.com"}]}'
 read -r authenticate
 reply get_url 3 '{"auth_url":"https://auth.x.ai/authorize","mode":"loopback"}'
@@ -54,7 +57,9 @@ for n in 0 1 2; do
   read -r request
   case "$request" in *"session/prompt"*) ;; *) exit 1;; esac
   echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}}}'
+  echo '{"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"s","update":{"sessionUpdate":"response_completed"}}}'
   echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
+  echo '{"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"s","update":{"sessionUpdate":"turn_completed"}}}'
 done
 "#;
 
@@ -87,5 +92,17 @@ fn reuses_only_the_authenticated_process_and_streams_both_turns() {
             assert_eq!(reply, "answer");
             assert_eq!(streamed, reply);
         }
+        // The fixture exits after two turns. A third request must retire
+        // the session instead of retrying it through any other route.
+        assert!(
+            connection
+                .answer("example", "third", &cancel, |_| {})
+                .is_err()
+        );
+        let until = std::time::Instant::now() + Duration::from_secs(3);
+        while !connection.closed() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(connection.closed());
     }
 }

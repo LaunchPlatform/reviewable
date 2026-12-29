@@ -10,11 +10,15 @@ type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Unexpected Grok Build response. Check the installed version.";
 const BILLING: &str = "Grok Build subscription access could not be verified.";
 const MODEL: &str = "Grok Build did not confirm this model. Select a model again.";
+// Grok rejects an empty curated list before applying the denylist. Declare
+// only its question tool and deny it by exact ID before the bridge is built.
 pub(crate) const PROFILE: &str = r"---
 name: reviewable
 description: Answer code review questions from supplied text
 toolConfig:
-  tools: []
+  tools:
+    - id: GrokBuild:ask_user_question
+disallowedTools: [GrokBuild:ask_user_question]
 injectDefaultTools: false
 agentsMd: false
 discoverSkills: false
@@ -68,6 +72,7 @@ trait Transport {
     fn receive(&mut self, cancel: &AtomicBool) -> Result<Value>;
     fn interrupt(&mut self, message: &Value);
     fn verify(&mut self, cancel: &AtomicBool) -> Result<Proof>;
+    fn bind_session(&mut self, _id: &str) {}
     fn initialized(&self) -> bool {
         false
     }
@@ -86,6 +91,9 @@ impl Transport for Process {
     fn interrupt(&mut self, message: &Value) {
         self.interrupt(message);
     }
+    fn bind_session(&mut self, id: &str) {
+        self.acp_session = Some(id.to_owned());
+    }
     fn initialized(&self) -> bool {
         self.authenticated
     }
@@ -98,13 +106,42 @@ impl Transport for Process {
                 &json!({"jsonrpc":"2.0","method":method,"id":id,"params":{}}),
                 cancel,
             )?;
-            let frame = self.receive(cancel)?;
-            Ok(response(&frame, id)?.clone())
+            for _ in 0..=64 {
+                let frame = self.receive(cancel)?;
+                if self
+                    .acp_session
+                    .as_deref()
+                    .is_some_and(|session| metadata(&frame, session))
+                {
+                    continue;
+                }
+                return Ok(response(&frame, id)?.clone());
+            }
+            Err(INVALID)
         };
         let info = request(110, "_x.ai/auth/info")?;
         let billing = request(111, "_x.ai/billing")?;
         proof(&info, &billing)
     }
+}
+
+fn metadata(frame: &Value, session: &str) -> bool {
+    frame["jsonrpc"] == "2.0"
+        && frame.get("id").is_none()
+        && frame["params"]["sessionId"] == session
+        && matches!(
+            (
+                frame["method"].as_str(),
+                frame["params"]["update"]["sessionUpdate"].as_str()
+            ),
+            (
+                Some("_x.ai/session_notification"),
+                Some("turn_completed" | "response_completed" | "session_summary_generated")
+            ) | (
+                Some("session/update"),
+                Some("usage_update" | "session_info_update" | "available_commands_update")
+            )
+        )
 }
 
 fn proof(info: &Value, billing: &Value) -> Result<Proof> {
@@ -427,6 +464,7 @@ impl<T: Transport> Grok<T> {
             cancel,
         )?;
         let mut answer = String::new();
+        let mut notices = 0;
         loop {
             check(cancel)?;
             let event = self.io.receive(cancel)?;
@@ -437,6 +475,13 @@ impl<T: Transport> Grok<T> {
                     Some("cancelled") => Err(CANCELLED),
                     _ => Err("Grok Build stopped without a complete answer."),
                 };
+            }
+            if metadata(&event, id) {
+                notices += 1;
+                if notices > 64 {
+                    return Err(INVALID);
+                }
+                continue;
             }
             if event["jsonrpc"] != "2.0"
                 || event["method"] != "session/update"
@@ -506,6 +551,7 @@ impl<T: Transport> Grok<T> {
         if models.is_empty() {
             return Err(MODEL);
         }
+        self.io.bind_session(&id);
         self.ready = Some(Ready {
             id,
             account: proof.account.clone(),

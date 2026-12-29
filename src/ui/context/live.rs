@@ -547,6 +547,9 @@ pub(super) struct Live {
     jobs: Vec<Job>,
 }
 impl Live {
+    pub(super) fn active_model(&self, model: usize) -> bool {
+        self.jobs.iter().any(|job| job.target == model)
+    }
     pub(super) fn busy(&self) -> bool {
         self.jobs.len() >= 2 || self.waiting.is_some()
     }
