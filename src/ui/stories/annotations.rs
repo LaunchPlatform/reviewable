@@ -372,12 +372,14 @@ struct View {
 
 impl View {
     fn provider(ui: &mut Ui, source: Source) {
-        let (kind, name, byline) = match source {
-            Source::Agent => (AnnotationKind::Ai, "Agent", "Annotation by"),
-            Source::GitHub => (AnnotationKind::Review, "GitHub", "Review by"),
-            Source::GitLab => (AnnotationKind::Review, "GitLab", "Review by"),
-        };
-        thread::provider(ui, kind, name, byline);
+        match source {
+            Source::Agent => thread::provider(ui, AnnotationKind::Ai, "Annotation by"),
+            Source::GitHub => thread::provider(ui, AnnotationKind::Review, "Review by"),
+            Source::GitLab => {
+                AnnotationKind::Review.heading(ui, "GitLab");
+                ui.label("Review by");
+            }
+        }
     }
 
     fn line_label(&mut self, ui: &mut Ui, target: Target, start: u8) {
@@ -901,7 +903,6 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
             );
         }
         Format::Pending => {
-            ui.separator();
             ui.colored_label(accent(ui), "You   Why clone the tree here?");
             crate::ui::context::widgets::pending_reply(ui);
         }
@@ -1337,7 +1338,8 @@ mod tests {
             let ctx = egui::Context::default();
             crate::ui::kit::install_fonts(&ctx);
             ctx.set_theme(theme);
-            let markers = |format, name: &str| {
+            let markers = |format, icon: &str| {
+                let glyph = crate::ui::kit::phosphor_icon(icon).unwrap().0.to_string();
                 let mut story = Example::new(format);
                 let mut out = ctx.run_ui(egui::RawInput::default(), |ui| story.ui(ui));
                 out.textures_delta.clear();
@@ -1348,7 +1350,8 @@ mod tests {
                             return None;
                         };
                         let label = text.galley.text();
-                        if !label.ends_with(name) {
+                        assert!(!label.ends_with("Agent") && !label.ends_with("GitHub"));
+                        if label != glyph {
                             return None;
                         }
                         let border = out
@@ -1374,8 +1377,8 @@ mod tests {
                     })
                     .collect::<Vec<_>>()
             };
-            let ai = markers(Format::Diff(&[DELETED, REVIEW]), "Agent");
-            let review = markers(Format::Combined, "GitHub");
+            let ai = markers(Format::Diff(&[DELETED, REVIEW]), "sparkle");
+            let review = markers(Format::Combined, "github-logo");
             assert_eq!(ai.len(), 2);
             assert_eq!(review.len(), 1);
             assert_eq!(ai[0], ai[1], "the deleted side must keep its AI identity");

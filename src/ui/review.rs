@@ -1130,7 +1130,7 @@ mod tests {
             "Resolve should precede Reply on the same row"
         );
         for label in [
-            "GitHub",
+            &icon("github-logo"),
             "Review by",
             "Lines 120–129",
             "@fangpenlin",
@@ -1330,7 +1330,7 @@ mod tests {
             })
             .collect();
         for expected in [
-            "GitHub",
+            &icon("github-logo"),
             "Review by",
             "Original lines 5–8",
             "You",

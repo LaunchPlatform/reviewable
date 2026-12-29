@@ -507,7 +507,7 @@ fn annotation_follow_up_only_sends_nonempty_text_on_a_focused_enter() {
 }
 
 #[test]
-fn wide_agent_annotations_wrap_markdown_by_default() {
+fn agent_body_wraps_below_the_byline_without_a_divider() {
     use crate::ui::review;
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
@@ -577,6 +577,25 @@ fn wide_agent_annotations_wrap_markdown_by_default() {
             && copy.center().y <= bounds.bottom()
             && copy.center().y > bounds.center().y,
         "copy {copy:?} should overlay the lower-right of {bounds:?}"
+    );
+    let byline = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Annotation by" => {
+                Some(t.visual_bounding_rect())
+            }
+            _ => None,
+        })
+        .expect("agent byline");
+    assert!(
+        !output.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::LineSegment { points: [a, b], .. }
+                if (a.y - b.y).abs() < 0.1 && (byline.bottom()..paragraph.pos.y).contains(&a.y)
+                    && (b.x - a.x).abs() > paragraph.galley.size().x / 2.
+        )),
+        "divider between the byline and first answer"
     );
 }
 

@@ -469,7 +469,7 @@ impl Review {
                 let mut close = false;
                 thread::annotation(ui, |ui| {
                     ui.horizontal(|ui| {
-                        thread::provider(ui, AnnotationKind::Review, "GitHub", "Review");
+                        thread::provider(ui, AnnotationKind::Review, "Review");
                         view.line_label(ui, target, target.line);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             close = kit::icon_button(ui, "x", "Cancel comment").clicked();

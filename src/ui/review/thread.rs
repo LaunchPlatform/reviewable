@@ -320,8 +320,14 @@ pub(in crate::ui) fn show(
     ThreadResponse { toggle, animating }
 }
 
-pub(in crate::ui) fn provider(ui: &mut Ui, kind: AnnotationKind, name: &str, byline: &str) {
-    kind.heading(ui, name);
+pub(in crate::ui) fn provider(ui: &mut Ui, kind: AnnotationKind, byline: &str) {
+    let (icon, name) = match kind {
+        AnnotationKind::Review => ("github-logo", "GitHub"),
+        AnnotationKind::Ai => (kind.icon(), "Agent"),
+    };
+    ui.label(kit::icon_control(icon, name, 16.).color(kind.color(ui)))
+        .accessible_name(name)
+        .on_hover_text(name);
     ui.label(byline);
 }
 

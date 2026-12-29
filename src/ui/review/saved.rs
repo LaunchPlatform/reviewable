@@ -91,7 +91,7 @@ pub(super) fn sending(ui: &mut Ui, draft: &ReviewDraft, state: &ReviewUi<'_>) {
     let actions = HoverActions::for_card(ui);
     ui.horizontal_wrapped(|ui| {
         if draft.reply_to.is_none() {
-            thread::provider(ui, AnnotationKind::Review, "GitHub", "Review by");
+            thread::provider(ui, AnnotationKind::Review, "Review by");
         }
         identity(
             ui,
@@ -299,7 +299,7 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) -> Reply
     let mut transition = ReplyTransition::Stable;
     let response = thread::show(ui, &mut controls, |ui, part| match part {
         thread::Part::Header => {
-            thread::provider(ui, AnnotationKind::Review, "GitHub", "Review by");
+            thread::provider(ui, AnnotationKind::Review, "Review by");
             byline(ui, c, state);
         }
         thread::Part::Details(actions) => comment_tools(ui, actions, index, c, state),

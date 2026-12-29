@@ -496,7 +496,6 @@ impl Preview {
                 self.reveal_chat = true;
             }
             Collapsed(self.inline.collapsed).show_body(ui, |ui| {
-                ui.separator();
                 ui.scope(|ui| {
                     ui.label(EXPLANATION);
                     crate::ui::context::widgets::inline_copy(ui, EXPLANATION, None);

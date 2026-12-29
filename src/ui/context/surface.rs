@@ -815,14 +815,14 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
             thread::Collapsed(n.collapsed).show_body(ui, |ui| {
                 s.dirty |= n.show_annotation(ui);
                 for (idx, (i, m)) in turns.iter().enumerate() {
-                    ui.separator();
-                    if n.annotation.is_some()
-                        || idx > 0
-                        || matches!(m.status, Status::Pending | Status::Queued)
-                    {
+                    let follow_up = n.annotation.is_some() || idx > 0;
+                    if follow_up {
+                        ui.separator();
+                    }
+                    if follow_up || matches!(m.status, Status::Pending | Status::Queued) {
                         ui.colored_label(kit::accent(ui), format!("You   {}", m.question));
                     }
-                    if n.annotation.is_some() || idx > 0 {
+                    if follow_up {
                         let previous = idx.checked_sub(1).map(|p| turns[p].1);
                         let label = m.attribution(previous);
                         if !label.is_empty() && ui.link(label).clicked() {
@@ -931,7 +931,7 @@ fn note_header(
         if n.annotation.is_some() {
             AnnotationKind::Ai.heading(ui, "Agent note");
         } else if let Some((i, m)) = turns.first() {
-            thread::provider(ui, AnnotationKind::Ai, "Agent", "Annotation by");
+            thread::provider(ui, AnnotationKind::Ai, "Annotation by");
             if ui
                 .link(
                     RichText::new(m.name_and_scope().0)
