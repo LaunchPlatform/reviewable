@@ -342,13 +342,13 @@ pub(in crate::ui) fn show(
     let hovered_node = file
         .zip(pointer)
         .and_then(|(i, p)| canvas.function_at(i, p));
-    let hovered = curve.or_else(|| {
-        let slot = file?;
+    let call_row = file.and_then(|slot| {
         let pos = pointer?;
         let rect = rects[slot];
         // Only readable source rows are interactive. Keep definition clicks
         // and the compact file preview's zoom gesture intact.
-        if hovered_node.is_some()
+        if curve.is_some()
+            || hovered_node.is_some()
             || rect.width() / WIDTH < 0.72
             || !camera::body(rect).contains(pos)
         {
@@ -365,9 +365,10 @@ pub(in crate::ui) fn show(
             .enumerate()
             .filter(|(_, link)| link.from.panel == slot && link.from.line == line);
         let (slot, _) = calls.next()?;
-        // Several outgoing calls can share a line. Their curves disambiguate them.
+        // A shared line cannot identify which outgoing call to open.
         calls.next().is_none().then_some(slot)
     });
+    let hovered = curve.or(call_row);
     let hovered_port = hovered_node.and_then(|n| {
         let panel = file?;
         let node = scene.panels[panel]
@@ -413,13 +414,13 @@ pub(in crate::ui) fn show(
         None
     };
     if response.clicked() && badge.is_none() && zoom.is_none() {
-        if let Some(slot) = numbered.or(hovered) {
-            action = Action::Open(scene.links[slot]);
-        }
         if let (Some(pin), Some(step)) = (&mut state.pin, marker) {
             pin.select_hop(step);
             response.request_focus();
         } else if let Some(seed) = start {
+            if let Some(slot) = call_row {
+                action = Action::Open(scene.links[slot]);
+            }
             response.request_focus();
             routes = branches.routes(scene, start);
             let choice = state.pin_route(seed, &routes);
@@ -445,6 +446,11 @@ pub(in crate::ui) fn show(
     canvas.trace.extend(&routes.matching);
     canvas.starts.extend(&routes.starts);
     canvas.trace.extend(path.iter().copied());
+    let call_hint = if call_row.is_some() {
+        "Click to open next call site"
+    } else {
+        "Click to pin this route"
+    };
     let map_id = response.id;
     let follow = zoom.map(|slot| {
         let points = &curves[slot];
@@ -547,12 +553,17 @@ pub(in crate::ui) fn show(
     } else if let Some(step) = marker {
         response
             .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(description(scene, &scene.links[path[step]]));
+            .on_hover_text(format!(
+                "{}\nClick to focus this step · Double-click to zoom",
+                description(scene, &scene.links[path[step]])
+            ));
     } else if let Some(slot) = hovered {
-        let link = &scene.links[slot];
         response
             .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text_at_pointer(description(scene, link));
+            .on_hover_text_at_pointer(format!(
+                "{}\n{call_hint} · Double-click to zoom",
+                description(scene, &scene.links[slot])
+            ));
     } else if let Some(slot) = file {
         if matches!(start, Some(Start::Function(..)))
             && !path.is_empty()
@@ -580,12 +591,12 @@ pub(in crate::ui) fn show(
             action = strip;
         }
     } else if !path.is_empty() {
-        routes.hint(ui, scene);
+        routes.hint(ui, scene, call_hint);
     } else {
         ui.add(
             egui::Label::new(
                 egui::RichText::new(
-                    "Click a call to open its site · Double-click to zoom · Scroll to zoom · Drag to pan",
+                    "Click a curve to pin its route · Double-click to zoom · Scroll to zoom · Drag to pan",
                 )
                 .weak(),
             )
@@ -718,7 +729,7 @@ fn description(scene: &Scene, link: &Link) -> String {
     let from = scene.node(link.from);
     let to = scene.node(link.to);
     format!(
-        "{} {verb} {}\n{}:{} → {}:{}\nClick to open next call site · Double-click to zoom",
+        "{} {verb} {}\n{}:{} → {}:{}",
         from.name, to.name, from.path, link.from.line, to.path, link.to.line
     )
 }
@@ -837,14 +848,7 @@ mod tests {
         };
         click("main"); // Pin the route in the map.
         let (events, _) = click("2");
-        assert!(
-            matches!(
-                events.as_slice(),
-                [CallPathEvent::CycleEdge { from, to }]
-                    if from.ends_with("fn:helper@b1") && to.ends_with("fn:target@b1")
-            ),
-            "{events:?}"
-        );
+        assert!(events.is_empty(), "marker opened a call site: {events:?}");
         for name in ["main", "helper", "target"] {
             let (events, highlighted) = click(&format!("lib.rs\n{name}"));
             assert!(
@@ -1098,10 +1102,7 @@ mod tests {
             }
         };
         click(11);
-        assert!(matches!(
-            opened.borrow().as_slice(),
-            [CallPathEvent::CycleEdge { .. }]
-        ));
+        assert!(opened.borrow().is_empty(), "curve opened a call site");
         assert!(matches!(
             state.get().pin.map(|p| p.start),
             Some(Start::Edge(_))
@@ -1109,11 +1110,7 @@ mod tests {
         assert!(state.get().destination.is_none());
         assert!(frame(13, vec![]).iter().any(|(points, _)| points == curve));
         click(14);
-        assert_eq!(
-            opened.borrow().len(),
-            1,
-            "zoom advanced the call site again"
-        );
+        assert!(opened.borrow().is_empty(), "zoom opened a call site");
         assert!(state.get().destination.is_some());
     }
 }
