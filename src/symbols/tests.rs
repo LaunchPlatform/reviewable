@@ -5667,3 +5667,65 @@ fn typed_function_value_keeps_navigation_on_its_annotation() {
     assert_eq!(hit.best.start_line, 1);
     assert!(index.offers_references("Handler", path, Some(2), Some(11), NameRole::Value));
 }
+
+#[test]
+fn explicit_rust_import_selects_the_free_function_among_namesakes() {
+    let root = TempDir::with_files(
+        "imported-caller",
+        &[
+            ("src/lib.rs", "mod tools; mod other; mod calls;"),
+            ("src/tools.rs", "pub fn git() {}"),
+            ("src/other.rs", "pub fn git() {}"),
+            (
+                "src/calls.rs",
+                "use crate::tools::git;
+fn run() {
+    git();
+    git();
+}
+fn shadow(git: fn()) { git(); }
+fn nested() { use crate::other::git; git(); }",
+            ),
+        ],
+    );
+    let index = index_repo(&root);
+    for (file, expected, lines) in [
+        ("src/tools.rs", "run", &[3, 4][..]),
+        ("src/other.rs", "nested", &[7][..]),
+    ] {
+        let target = symbol(&index, "git", file);
+        let path = index.call_path_for(&target.address);
+        let caller = symbol(&index, expected, "src/calls.rs");
+        assert_eq!(path.chains.len(), 1, "{path:?}");
+        assert!(chain_has(&path.chains[0], caller), "{path:?}");
+        let sites = super::sites_for_edge(&index, &caller.address, &target.address);
+        assert_eq!(sites.iter().map(|s| s.line).collect::<Vec<_>>(), lines);
+    }
+}
+
+#[test]
+fn local_callable_items_shadow_an_import_alias() {
+    let root = TempDir::with_files(
+        "callable-items",
+        &[
+            (
+                "src/lib.rs",
+                "mod tools;
+use crate::tools::run as ACTION;
+fn other() {}
+fn direct() { ACTION(); }
+fn shadow() { const ACTION: fn() = other; ACTION(); }
+fn global() { static ACTION: fn() = other; ACTION(); }",
+            ),
+            ("src/tools.rs", "pub fn run() {}"),
+        ],
+    );
+    let index = index_repo(&root);
+    let target = symbol(&index, "run", "src/tools.rs");
+    let path = index.call_path_for(&target.address);
+    assert_eq!(path.chains.len(), 1, "{path:?}");
+    assert!(chain_has(
+        &path.chains[0],
+        symbol(&index, "direct", "src/lib.rs")
+    ));
+}

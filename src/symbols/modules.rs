@@ -677,6 +677,7 @@ struct FileInfo {
     parameters: HashMap<u32, RawPath>,
     fields: HashMap<u32, Seg>,
     imports: Vec<Import>,
+    local_items: HashMap<String, Vec<std::ops::Range<u32>>>,
     bindings: HashMap<String, Vec<TypeBinding>>,
     source_len: u32,
     mods: Vec<Decl>,
@@ -1437,6 +1438,26 @@ fn call_sites<'a>(
         if call.form == CALL_SCOPED {
             sites.insert((path.as_str(), call.start), slot);
         } else if call.form == CALL_BARE
+            && !call.value
+            && call.target.is_empty()
+            && let Some(TypeTarget::Import {
+                module: Some(owner),
+                original,
+            }) = infos[path].visible_binding(&call.name, path, call.start, mods)
+            && let Some(&Some(target)) = values.get(&(*owner, original.as_str()))
+            && index.symbols[target].is_function()
+            && let Some(file) = index.packed(path)
+            && let Some(name) = super::packed::string_id(file, &call.name)
+            && !infos[path]
+                .local_items
+                .get(&call.name)
+                .is_some_and(|scopes| scopes.iter().any(|scope| scope.contains(&call.start)))
+            && !reviewable_model::model::value_hides(file, name, call.start)
+        {
+            // A file-local tie can be resolved by a named import. Never
+            // choose among candidates by display name or cross a local.
+            bindings.push((slot, Some(target)));
+        } else if call.form == CALL_BARE
             && let Some(id) = provisional_target(index, call)
             && method_owner(index, id).is_some()
             && let Some(module) = mods.at(path, call.start)
@@ -2161,6 +2182,18 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
                 name: node_text(src, field).to_owned(),
             },
         );
+    }
+    // Block items are visible even before their declaration. Their packed
+    // span covers the declaration alone, unlike a let binding's scope.
+    if matches!(node.kind(), "const_item" | "static_item" | "function_item")
+        && let Some(block) = node.parent()
+        && block.kind() == "block"
+        && let Some(name) = node.child_by_field_name("name")
+    {
+        info.local_items
+            .entry(node_text(src, name).to_owned())
+            .or_default()
+            .push(node_start(block)..node_end(block));
     }
     if let Some((name, binding)) = type_binding(node, src) {
         info.bindings.entry(name).or_default().push(binding);
