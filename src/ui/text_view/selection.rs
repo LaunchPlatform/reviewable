@@ -28,7 +28,7 @@ pub(super) struct SelPaint<'a> {
     pub(super) focused: bool,
 }
 
-pub(in crate::ui) fn ordered_locs(anchor: TextLoc, head: TextLoc) -> (TextLoc, TextLoc) {
+fn ordered_locs(anchor: TextLoc, head: TextLoc) -> (TextLoc, TextLoc) {
     if (anchor.row, anchor.col) <= (head.row, head.col) {
         (anchor, head)
     } else {
@@ -36,11 +36,29 @@ pub(in crate::ui) fn ordered_locs(anchor: TextLoc, head: TextLoc) -> (TextLoc, T
     }
 }
 
-pub(in crate::ui) fn slice_chars(text: &str, start: usize, end: usize) -> String {
+fn slice_chars(text: &str, start: usize, end: usize) -> String {
     if end <= start {
         return String::new();
     }
     text.chars().skip(start).take(end - start).collect()
+}
+
+/// Seed a search with the selected part of the first line in document order.
+pub(in crate::ui) fn selection_query(
+    center: Option<&Center>,
+    painted_mode: DiffMode,
+    selection: Option<CodeSelection>,
+) -> Option<String> {
+    let selection = selection?;
+    let (start, end) = ordered_locs(selection.anchor, selection.head);
+    let text = super::line_at(center?, painted_mode, start.row, selection.side);
+    let until = if start.row == end.row {
+        end.col
+    } else {
+        usize::MAX
+    };
+    let query = slice_chars(text, start.col, until);
+    (!query.is_empty()).then_some(query)
 }
 
 /// Source text between two carets. A drag and its reverse select the same range.
@@ -438,5 +456,46 @@ impl crate::ui::CodeState {
             dragging: false,
         });
         self.focused = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Center, DiffMode, TextLoc, selection_query, span_selection};
+
+    #[test]
+    fn selection_query_uses_character_columns_in_document_order() {
+        let center = Center::file(
+            "a.rs".into(),
+            vec!["λ東é!".into(), "next".into()],
+            crate::ui::FileExtent::Full,
+        );
+        let mut selection = span_selection("λ東é!", 1, 3, 0, 0);
+        let query = |selection| selection_query(Some(&center), DiffMode::Unified, selection);
+        assert_eq!(query(Some(selection)).as_deref(), Some("東é"));
+        std::mem::swap(&mut selection.anchor, &mut selection.head);
+        assert_eq!(query(Some(selection)).as_deref(), Some("東é"));
+        selection.anchor = TextLoc { row: 1, col: 2 };
+        assert_eq!(query(Some(selection)).as_deref(), Some("東é!"));
+        selection.head.col = 4;
+        assert_eq!(query(Some(selection)), None);
+        assert_eq!(query(None), None);
+    }
+
+    #[test]
+    fn selection_query_uses_the_selected_pane() {
+        let center = Center::diff(
+            "a.rs".into(),
+            crate::diff::parse_unified("@@ -1 +1 @@\n-left\n+東é!\n"),
+            crate::ui::DiffOrigin::Gitoxide,
+        );
+        for (side, expected) in [(0, "le"), (1, "東é")] {
+            let selection = Some(span_selection("東é!", 0, 2, 0, side));
+            assert_eq!(
+                selection_query(Some(&center), DiffMode::Split, selection).as_deref(),
+                Some(expected)
+            );
+            assert_eq!(selection_query(None, DiffMode::Split, selection), None);
+        }
     }
 }

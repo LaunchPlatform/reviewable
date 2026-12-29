@@ -80,9 +80,9 @@ pub(in crate::ui) use row::{diff_token_color, edit_color, line_colors};
 pub(super) use selection::range_text;
 #[cfg(test)]
 pub(super) use selection::selected_text;
+pub(super) use selection::selection_query;
 #[cfg(test)]
 pub(super) use selection::span_selection;
-pub(super) use selection::{ordered_locs, slice_chars};
 pub(super) use wrap::CodeWrap;
 pub(in crate::ui) use wrap::LineWrap;
 pub(in crate::ui) use wrap::wrap_scroll_offset;
