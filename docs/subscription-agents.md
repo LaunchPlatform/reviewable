@@ -13,7 +13,11 @@
    before choosing **Approve for this window**. The same approval is required
    for other PATH matches. Approval allows running code as your user.
    Reviewable rechecks the file and checkout boundary at protocol test and
-   sign-in. If the file changes, check and approve it again.
+   sign-in. If the file changes, check and approve it again. Executables with
+   multiple hard links are rejected except for read-only, root-owned Nix store
+   files. Launch uses the resolved pathname so CLI wrappers work normally.
+   The final identity check and process creation are separate operations.
+   Trust the local account and installer, and avoid updating the CLI during launch.
 2. Open a checkout, then **Project → AI models… → Coding subscriptions**.
    Verify the path, use **Test protocol**, then **Sign in with browser**.
    This creates a new CLI home. Reviewable neither imports a terminal login

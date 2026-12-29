@@ -180,12 +180,20 @@ impl Installation {
         if !self.approved {
             return Err("Approve this CLI before running it.");
         }
-        let mut current = Self::inspect(self.agent, self.entry.clone(), repository)?;
-        current.approve();
-        if &current != self {
-            return Err("CLI changed. Check the installation again.");
-        }
-        crate::worker::Process::launch(self.agent, &self.target, repository, cancel)
+        crate::worker::Process::launch_checked(
+            self.agent,
+            &self.target,
+            repository,
+            cancel,
+            |binary| {
+                let mut current = Self::inspect(self.agent, self.entry.clone(), repository)?;
+                current.approve();
+                if binary != self.target || &current != self {
+                    return Err("CLI changed. Check the installation again.");
+                }
+                Ok(())
+            },
+        )
     }
 }
 
@@ -270,6 +278,24 @@ mod tests {
                 Path::new("/nix/store/hash/bin/other"),
                 known()
             ));
+        }
+    }
+
+    #[test]
+    fn external_hard_links_to_checkout_programs_cannot_be_approved() {
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let file = repo.join("cli");
+        std::fs::write(&file, "#!/bin/sh\nexit 0").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let link = dir.path().join("custom");
+        std::fs::hard_link(&file, &link).unwrap();
+        for agent in [Agent::Codex, Agent::GrokBuild] {
+            assert!(Installation::inspect(agent, link.clone(), &repo).is_err());
         }
     }
 

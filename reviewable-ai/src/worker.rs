@@ -82,6 +82,16 @@ impl Process {
         repository: &Path,
         cancel: &AtomicBool,
     ) -> Result<Self> {
+        Self::launch_checked(agent, executable, repository, cancel, |_| Ok(()))
+    }
+
+    pub(crate) fn launch_checked(
+        agent: Agent,
+        executable: &Path,
+        repository: &Path,
+        cancel: &AtomicBool,
+        verify: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<Self> {
         if cancel.load(Ordering::Relaxed) {
             return Err(CANCELLED);
         }
@@ -110,7 +120,7 @@ impl Process {
             .enable_all()
             .build()
             .map_err(|_| LAUNCH)?;
-        let mut command = Command::new(binary);
+        let mut command = Command::new(&binary);
         let args: &[&str] = match agent {
             Agent::Codex => &["app-server"],
             Agent::GrokBuild => {
@@ -148,6 +158,8 @@ impl Process {
         }
         let mut child = {
             let _guard = runtime.enter();
+            // Check the approved file after all potentially slow setup.
+            verify(&binary)?;
             command.spawn().map_err(|_| LAUNCH)?
         };
         let input = child.stdin.take().ok_or(LAUNCH)?;
@@ -322,6 +334,14 @@ fn check_installation(binary: &Path) -> Result<()> {
     let system_uid = Path::new("/").metadata().map_err(|_| LAUNCH)?.uid();
     for path in binary.ancestors() {
         let entry = path.metadata().map_err(|_| LAUNCH)?;
+        // A second name could be inside the checkout. Nix deduplicates
+        // immutable store files by hard-linking them across packages.
+        if entry.is_file()
+            && entry.nlink() > 1
+            && !(binary.starts_with("/nix/store") && entry.uid() == 0 && entry.mode() & 0o222 == 0)
+        {
+            return Err("Choose a CLI without hard links outside the Nix store.");
+        }
         if entry.is_dir() && entry.mode() & 0o1000 != 0 && entry.uid() == system_uid {
             continue;
         }
