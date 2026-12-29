@@ -763,7 +763,13 @@ impl State {
     ) {
         match (&self.repositories, api) {
             (None, None) => return,
-            (Some(old), Some(new)) if Arc::ptr_eq(old, new) => return,
+            (Some(old), Some(new)) if Arc::ptr_eq(old, new) => {
+                // A project reset retains the account but drops the previous list.
+                if !self.started() {
+                    self.start(ctx, Request::List(root.to_owned()));
+                }
+                return;
+            }
             _ => {}
         }
         // Token rotation for an unchanged installation should preserve the review.
@@ -804,7 +810,7 @@ impl State {
         if !connection.view.has_network_error() {
             if connection.view.busy.is_some()
                 && connection.repositories.is_some()
-                && self.repositories.is_none()
+                && (self.repositories.is_none() || !self.started())
             {
                 // A newly opened sidebar must wait for the replacement client too.
                 self.error = None;
@@ -921,17 +927,6 @@ impl State {
             self.phase = phase;
         }
         let Some(reply) = Worker::poll(&mut self.worker) else {
-            if self.unavailable()
-                && self.loading_list()
-                && self
-                    .started
-                    .is_some_and(|start| super::app::github::access_timed_out(ctx, start))
-            {
-                crate::diagnostics::event(crate::diagnostics::Level::Warn, "pulls", "list_timeout");
-                self.worker = None;
-                self.phases = None;
-                self.error = Some(Failure::Network);
-            }
             return;
         };
         self.phases = None;
@@ -3225,26 +3220,6 @@ mod tests {
         assert!(state.confirm.is_none());
         assert_eq!(state.selected, Some(0));
         assert_eq!(State::signed_out().zen(NavKey::Enter), Some(Event::Connect));
-    }
-
-    #[test]
-    fn stalled_access_check_drops_initial_list_and_offers_retry() {
-        use std::sync::{Arc, atomic::Ordering, mpsc};
-        let (tx, rx) = mpsc::channel();
-        let cancel = Arc::default();
-        let mut state = State {
-            worker: Some(super::Worker::fixture(Arc::clone(&cancel), rx)),
-            started: Some(std::time::Instant::now() - std::time::Duration::from_secs(120)),
-            ..State::default()
-        };
-        state.poll(&egui::Context::default(), &[]);
-        assert!(!state.loading_list());
-        assert!(matches!(state.error, Some(super::Failure::Network)));
-        assert!(cancel.load(Ordering::Relaxed));
-        assert!(
-            tx.send(Ok(super::Response::List("old/repo".into(), vec![])))
-                .is_err()
-        );
     }
 
     #[test]

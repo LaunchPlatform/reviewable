@@ -203,7 +203,6 @@ impl Account {
             Job::Commit(session) => self.save(store, session),
             Job::Refresh => {}
         }
-        check(cancel)?;
         let Some(session) = self.session.as_mut() else {
             return Err(Error::Expired);
         };
