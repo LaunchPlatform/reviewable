@@ -1321,7 +1321,7 @@ impl super::ReviewApp {
         column_ui(ui, rects.right, "col-context", |ui| {
             if self.context_ui.open && reviewing_file {
                 self.pulls.show_context(ui, &mut self.context_ui);
-            } else if self.context_ui.open {
+            } else {
                 node_hover = events::show_context(
                     ui,
                     &mut self.context_ui,
@@ -1334,8 +1334,6 @@ impl super::ReviewApp {
                     editor_symbol.as_deref(),
                     cmds,
                 );
-            } else if kit::compact_icon_button(ui, "caret-left", "‹", "Show context").clicked() {
-                self.context_ui.open = true;
             }
         });
         metrics.context = start.elapsed();

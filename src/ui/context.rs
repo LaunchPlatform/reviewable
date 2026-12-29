@@ -2,6 +2,7 @@
 mod actions;
 pub(super) mod annotations;
 pub(super) mod console;
+pub(super) mod dock;
 mod history;
 pub(super) mod live;
 pub(super) mod models;
@@ -239,6 +240,7 @@ impl Default for Book {
         Self {
             sessions: Sessions {
                 selected: Tab::Paths,
+                inspection: Tab::Paths,
                 active: None,
                 chats: vec![],
             },

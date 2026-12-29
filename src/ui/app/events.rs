@@ -546,6 +546,9 @@ pub(in crate::ui) fn show_context(
                 end,
             }),
             ContextEvent::Hide
+            | ContextEvent::Show(_)
+            | ContextEvent::Stack(_)
+            | ContextEvent::DockRatio(_)
             | ContextEvent::Expand
             | ContextEvent::Restore
             | ContextEvent::StackRatio(_) => {}

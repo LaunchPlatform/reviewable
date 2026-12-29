@@ -37,6 +37,23 @@ fn pane_layouts() -> Vec<Story> {
     vec![
         Story {
             folder: "Components/Code",
+            tags: &["inspection", "chat"],
+            group: "Context and AI",
+            name: "Stacked panels",
+            make: || {
+                let mut panes = ContextPanes::default();
+                crate::ui::context::panel::place_call_path(
+                    &mut panes,
+                    ContextPane::Current,
+                    fixtures::shared_edge_view(),
+                );
+                let mut story = Fixture::new(panes, None);
+                story.state.top = Some(crate::ui::context::dock::Tool::Context);
+                Box::new(story)
+            },
+        },
+        Story {
+            folder: "Components/Code",
             tags: &["inspection", "empty"],
             group: GROUP,
             name: "Empty",
@@ -199,15 +216,7 @@ impl Fixture {
 
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(format!("Last event: {}", self.last));
-            if !self.state.open && ui.button("Show context").clicked() {
-                self.state.open = true;
-            }
-        });
-        if !self.state.open {
-            return;
-        }
+        ui.label(format!("Last event: {}", self.last));
         let props = ContextProps {
             repo: Some(ContextRepo {
                 panes: &self.panes,
@@ -223,7 +232,13 @@ impl StoryState for Fixture {
             }),
             editor_symbol: Some("reviewable://commit/abc/src/symbols.rs#sym/fn:run@b14"),
         };
-        let width = if self.state.expanded { 900.0 } else { 420.0 };
+        let width = if !self.state.open {
+            crate::ui::context::dock::WIDTH
+        } else if self.state.expanded {
+            900.0
+        } else {
+            420.0
+        };
         let height = ui.available_height().max(360.0);
         let report = ui
             .allocate_ui(egui::vec2(width, height), |ui| {

@@ -1,3 +1,4 @@
+use super::dock::Tool;
 use crate::ui::{
     DiffMode,
     context::panel::ContextEvent,
@@ -35,14 +36,53 @@ impl<I: Default, M> Chat<I, M> {
 pub(in crate::ui) struct Sessions<I, M> {
     pub(in crate::ui) chats: Vec<Chat<I, M>>,
     pub(in crate::ui) selected: Tab,
+    /// Last inspection while a chat has focus. Inspection results are window-local.
+    #[serde(skip)]
+    pub(in crate::ui) inspection: Tab,
     pub(in crate::ui) active: Option<usize>,
 }
 impl<I: Default, M> Sessions<I, M> {
     pub(in crate::ui) fn select(&mut self, tab: Tab) {
+        if !matches!(self.selected, Tab::Chat(_)) {
+            self.inspection = self.selected;
+        }
         self.selected = tab;
         if let Tab::Chat(i) = tab {
             self.active = Some(i);
             self.chats[i].open = true;
+        }
+    }
+
+    pub(in crate::ui) fn tool(&self) -> Tool {
+        match self.selected {
+            Tab::Chat(_) => Tool::Ai,
+            _ => Tool::Context,
+        }
+    }
+
+    pub(in crate::ui) fn tab(&self, tool: Tool) -> Option<Tab> {
+        match tool {
+            Tool::Ai => self.active.map(Tab::Chat),
+            Tool::Context if self.tool() == Tool::Ai => Some(self.inspection),
+            Tool::Context => Some(self.selected),
+        }
+    }
+
+    pub(in crate::ui) fn dock_event(&mut self, event: &ContextEvent) {
+        match event {
+            ContextEvent::Show(Tool::Ai) | ContextEvent::Stack(_) => {
+                if let Some(i) = self.active {
+                    self.select(Tab::Chat(i));
+                } else {
+                    self.create();
+                }
+            }
+            ContextEvent::Show(Tool::Context) => {
+                if let Tab::Chat(_) = self.selected {
+                    self.select(self.inspection);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -59,7 +99,7 @@ impl<I: Default, M> Sessions<I, M> {
             self.active = self.chats.iter().rposition(|c| c.open);
         }
         if self.selected == Tab::Chat(i) {
-            self.selected = self.active.map_or(Tab::References, Tab::Chat);
+            self.selected = self.active.map_or(self.inspection, Tab::Chat);
         }
     }
 
@@ -300,13 +340,34 @@ impl<I: Default, M> Sessions<I, M> {
         &mut self,
         ui: &mut Ui,
         expansion: crate::ui::context::panel::PanelExpansion,
+        tool: Tool,
     ) -> Option<ContextEvent> {
+        if tool == Tool::Ai && self.active.is_none() {
+            self.create();
+        }
         let mut event = None;
         ui.horizontal(|ui| {
             ui.set_height(31.);
-            ui.label(RichText::new("Context").strong().size(16.));
+            let title = ui
+                .add(
+                    egui::Label::new(RichText::new(tool.name()).strong().size(16.))
+                        .sense(egui::Sense::click_and_drag()),
+                )
+                .on_hover_cursor(egui::CursorIcon::Grab)
+                .on_hover_text("Drag above or below to stack");
+            title.dnd_set_drag_payload(tool);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if kit::icon_button(ui, "x", "Hide context").clicked() {
+                if kit::icon_button(
+                    ui,
+                    "x",
+                    if tool == Tool::Ai {
+                        "Hide AI"
+                    } else {
+                        "Hide context"
+                    },
+                )
+                .clicked()
+                {
                     event = Some(ContextEvent::Hide);
                 }
 
@@ -316,7 +377,7 @@ impl<I: Default, M> Sessions<I, M> {
                 ) {
                     ("corners-in", "Restore split view")
                 } else {
-                    ("corners-out", "Expand context")
+                    ("corners-out", "Expand panel")
                 };
                 if kit::icon_button(ui, icon, hint).clicked() {
                     event = Some(
@@ -330,6 +391,9 @@ impl<I: Default, M> Sessions<I, M> {
                         },
                     );
                 }
+                if tool == Tool::Context {
+                    return;
+                }
                 ui.menu_button("History", |ui| {
                     for i in (0..self.chats.len()).rev() {
                         if ui.add(kit::button(&self.chats[i].title)).clicked() {
@@ -341,34 +405,37 @@ impl<I: Default, M> Sessions<I, M> {
             });
         });
         ui.separator();
-        self.tabs(ui);
+        self.tabs(ui, tool);
         ui.separator();
-        ui.add_space(18.);
+        ui.add_space(5.);
         event
     }
-    fn tabs(&mut self, ui: &mut Ui) {
-        let narrow = ui.available_width() < 480.;
-        let icons_only = ui.available_width() < 280.;
+    fn tabs(&mut self, ui: &mut Ui, tool: Tool) {
+        let narrow = ui.available_width() < 245.;
+        let icons_only = ui.available_width() < 145.;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = if narrow { 6. } else { 14. };
-            for (tab, title, short) in [
-                (Tab::Paths, "Call paths", "Paths"),
-                (Tab::References, "References", "Refs"),
-            ] {
-                let label = if icons_only {
-                    ""
-                } else if narrow {
-                    short
-                } else {
-                    title
-                };
-                if self
-                    .tab_button(ui, label, tab)
-                    .on_hover_text(title)
-                    .clicked()
-                {
-                    self.select(tab);
+            if tool == Tool::Context {
+                for (tab, title, short) in [
+                    (Tab::Paths, "Call paths", "Paths"),
+                    (Tab::References, "References", "Refs"),
+                ] {
+                    let label = if icons_only {
+                        ""
+                    } else if narrow {
+                        short
+                    } else {
+                        title
+                    };
+                    if self
+                        .tab_button(ui, label, tab)
+                        .on_hover_text(title)
+                        .clicked()
+                    {
+                        self.select(tab);
+                    }
                 }
+                return;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let created = kit::icon_button(ui, "plus", "New chat").clicked();
@@ -418,7 +485,7 @@ impl<I: Default, M> Sessions<I, M> {
         });
     }
     fn tab_button(&self, ui: &mut Ui, title: &str, tab: Tab) -> egui::Response {
-        let selected = self.selected == tab;
+        let selected = self.tab(Tool::Context) == Some(tab) || self.tab(Tool::Ai) == Some(tab);
         let active = matches!(tab,Tab::Chat(i) if self.active==Some(i));
         let color = if selected {
             ui.visuals().strong_text_color()

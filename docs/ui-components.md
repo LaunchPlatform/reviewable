@@ -24,7 +24,8 @@ src/ui/command_panel.rs    command panel: files, git diffs, and window commands
 src/ui/nav/                keyboard navigation: NavState reducer, floating navigation map
 src/ui/hover_toolbar.rs    the floating bar over a hovered name
 src/ui/sticky_scope.rs     pinned scope names over the code viewport
-src/ui/context/            shared tabs, toolbar, conversations and local history
+src/ui/context/            inspection tabs, conversations and local history
+src/ui/context/dock.rs     Context and AI icon rail, drag targets and stack divider
 src/ui/context/panel.rs    Context inspections, ContextUiState, the change classifiers
 src/ui/call_path.rs        call path file map, test visibility and CallPathView
 src/ui/call_path/          layered and radial file maps, target focus, animated branch expansion, layout transitions and ordered call routes
