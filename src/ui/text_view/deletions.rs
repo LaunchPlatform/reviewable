@@ -552,7 +552,9 @@ pub(super) fn show_deletion_frame(
                 }
             });
             paint_handle(ui, id.with(Grip::Move), popup.response.rect, &paint, active);
-            paint_resize_grips(ui, id, popup.response.rect, &paint, active);
+            if mark.lines.len() > 1 {
+                paint_resize_grips(ui, id, popup.response.rect, &paint, active);
+            }
         });
     if let Some(sel) = &mut code.deletion_selection {
         code.selection = None;

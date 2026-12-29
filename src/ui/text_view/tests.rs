@@ -4039,6 +4039,35 @@ fn paint_deletion_input(
 }
 
 #[test]
+fn single_line_deletion_has_no_resize_cursor_on_either_edge() {
+    let mut app = open_file_app();
+    app.session.as_mut().expect("session").center = crate::ui::Center::diff(
+        "lib.rs".to_owned(),
+        crate::diff::parse_unified(
+            "@@ -1 +1 @@\n-let total = queries.len();\n+let focus = inbox.focus();\n",
+        ),
+        crate::ui::DiffOrigin::Gitoxide,
+    );
+    app.diff_mode = crate::ui::DiffMode::Unified;
+    let ctx = egui::Context::default();
+    paint_deletion_input(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    app.open_deletion = Some(0);
+    for _ in 0..3 {
+        paint_deletion_input(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    }
+    let popup = app.deletion_popup.expect("single deleted line");
+    let inset = egui::vec2(0.0, 3.0);
+    for pos in [popup.center_top() + inset, popup.center_bottom() - inset] {
+        let output = paint_deletion_input(&ctx, &mut app, vec![egui::Event::PointerMoved(pos)]);
+        assert_ne!(
+            output.platform_output.cursor_icon,
+            egui::CursorIcon::ResizeVertical
+        );
+        output.drop_without_applying_deltas();
+    }
+}
+
+#[test]
 fn deletion_popup_resizes_from_either_edge_and_reopens_at_the_saved_height() {
     use egui::Event;
     let mut app = open_file_app();
