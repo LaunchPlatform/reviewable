@@ -21,7 +21,8 @@ use crate::tree::TreeModel;
 ///
 /// `v20` records Python context manager aliases.
 /// `v21` records parsed names and function documentation for navigation.
-pub const FORMAT_VERSION: &str = "v21";
+/// `v22` records JSX component calls in JavaScript and TSX.
+pub const FORMAT_VERSION: &str = "v22";
 
 /// Disk-backed cache storing archived [`PackedFile`] and [`TreeModel`] payloads.
 #[derive(Debug)]

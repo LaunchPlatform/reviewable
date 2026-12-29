@@ -795,7 +795,11 @@ fn maybe_ref(node: Node<'_>, ctx: &mut Ctx<'_>) {
         }
         return;
     }
-    let (ref_kind, form, qualifier) = classify_ref(ctx.lang, node, ctx.src);
+    let (ref_kind, form, qualifier) = if ctx.lang.is_implicit_call(node, text) {
+        (REF_CALL, crate::model::CALL_BARE, None)
+    } else {
+        classify_ref(ctx.lang, node, ctx.src)
+    };
     let qualifier = qualifier.map_or(NONE, |text| intern(ctx, &text));
     ctx.sites.push(PackedSite {
         origin: ctx.container,
@@ -2341,6 +2345,21 @@ def load(resource):
         let target = resolve_name(&file, use_of_name.name, use_of_name.start).expect("local");
         assert_eq!(file.symbols[idx(target)].kind, KIND_VAR);
         assert_eq!(file.strings[idx(file.symbols[idx(target)].name)], "name");
+    }
+
+    #[test]
+    fn jsx_component_calls_only_count_opening_names() {
+        let src = "function Page() { return <div><Input title={Label} /><Label>Hi</Label></div> }";
+        for grammar in ["javascript", "tsx"] {
+            let file = parse(grammar, src);
+            let calls: Vec<_> = file
+                .sites
+                .iter()
+                .filter(|site| site.ref_kind == REF_CALL)
+                .map(|site| &src[idx(site.start)..idx(site.end)])
+                .collect();
+            assert_eq!(calls, ["Input", "Label"], "{grammar}");
+        }
     }
 
     #[test]

@@ -179,6 +179,20 @@ impl Language for Script {
         }
     }
 
+    fn is_implicit_call(&self, node: Node<'_>, name: &str) -> bool {
+        // Only a simple component tag names a bare function. Intrinsics and
+        // custom elements are strings, and dotted tags need receiver evidence.
+        node.kind() == "identifier"
+            && name.starts_with(char::is_uppercase)
+            && !name.contains('-')
+            && node.parent().is_some_and(|parent| {
+                matches!(
+                    parent.kind(),
+                    "jsx_opening_element" | "jsx_self_closing_element"
+                ) && syntax::named_child(parent, "name", node)
+            })
+    }
+
     fn function_value<'a>(&self, node: Node<'a>) -> Option<Vec<Node<'a>>> {
         // The shared linker checks the binding, so a shadowing local remains
         // a read. Dotted arguments need receiver evidence and are not bare names.
@@ -186,9 +200,19 @@ impl Language for Script {
     }
 
     fn refine_sites(&self, file: &mut crate::model::PackedFile, _: Node<'_>, _: &str) {
-        use crate::model::{NONE, REF_VALUE, idx, name_hits, resolve_kept};
+        use crate::model::{
+            CALL_BARE, NONE, REF_CALL, REF_VALUE, idx, name_hits, resolve_kept, value_hides,
+        };
         for i in 0..file.sites.len() {
             let site = file.sites[i];
+            // A parameter or local must also block cross-file name fallback.
+            if site.ref_kind == REF_CALL
+                && site.form == CALL_BARE
+                && value_hides(file, site.name, site.start)
+            {
+                file.sites[i].constrain(NONE);
+                continue;
+            }
             if site.ref_kind != REF_VALUE
                 || !name_hits(file, site.name)
                     .iter()

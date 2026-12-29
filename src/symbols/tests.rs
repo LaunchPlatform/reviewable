@@ -774,6 +774,53 @@ fn assert_value_pass_scoped(index: &super::SymbolIndex, parse: &super::Symbol) {
 }
 
 #[test]
+fn jsx_component_callers_link_to_both_render_sites() {
+    let dir = TempDir::with_files(
+        "jsx-callers",
+        &[
+            (
+                "MenuItemTextInput.tsx",
+                "const MenuItemTextInput: React.FC = () => null; export default MenuItemTextInput;",
+            ),
+            (
+                "Settings.tsx",
+                r#"import MenuItemTextInput from "./MenuItemTextInput";
+const Settings: React.FC = () => items.map(item => (
+  <>
+    <MenuItemTextInput />
+    <MenuItemTextInput>Text</MenuItemTextInput>
+  </>
+));
+function Preview(MenuItemTextInput: React.FC) { return <MenuItemTextInput />; }"#,
+            ),
+        ],
+    );
+    let index = index_repo_cached(&dir, None);
+    let caller = symbol(&index, "Settings", "Settings.tsx");
+    let target = symbol(&index, "MenuItemTextInput", "MenuItemTextInput.tsx");
+    let path = index.call_path_for(&target.address);
+    assert!(
+        path.chains
+            .iter()
+            .any(|chain| chain_has(chain, caller) && chain_ends(chain, target)),
+        "{path:?}"
+    );
+    assert_eq!(
+        path.chains.len(),
+        1,
+        "a parameter shadows the import: {path:?}"
+    );
+    let sites = super::sites_for_edge(&index, &caller.address, &target.address);
+    assert_eq!(
+        sites
+            .iter()
+            .map(|site| (site.line, site.start_col))
+            .collect::<Vec<_>>(),
+        [(4, 5), (5, 5)]
+    );
+}
+
+#[test]
 fn function_passed_by_value_lists_the_enclosing_caller() {
     let temp = temp_dir();
     fs::create_dir_all(temp.join("src")).unwrap();
