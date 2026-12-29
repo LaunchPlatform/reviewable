@@ -1251,7 +1251,7 @@ impl super::ReviewApp {
             self.context_ui.open = true;
         }
         let page_only =
-            page.is_some() && !reviewing_file && !super::context::quotes::chat_selected(ui.ctx());
+            page.is_some() && !reviewing_file && !super::context::quotes::chat_open(ui.ctx());
         let context_column = if page_only {
             layout::ContextColumn::Collapsed
         } else {

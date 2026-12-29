@@ -238,8 +238,8 @@ impl State {
     }
 }
 
-pub(in crate::ui) fn chat_selected(ctx: &Context) -> bool {
-    with(ctx, |s| matches!(s.book.sessions.selected, Tab::Chat(_)))
+pub(in crate::ui) fn chat_open(ctx: &Context) -> bool {
+    with(ctx, |s| s.book.sessions.active.is_some())
 }
 
 pub(in crate::ui) fn preview_position(ctx: &Context, y: f32) {
@@ -449,7 +449,7 @@ mod tests {
         });
         paint("Markdown", "File preview with blocked images");
         paint("Foundations", "Copy selected text");
-        assert!(!chat_selected(&ctx));
+        assert!(!chat_open(&ctx));
     }
 
     #[test]

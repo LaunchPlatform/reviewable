@@ -165,6 +165,39 @@ mod tests {
     use egui::{Event, Pos2, pos2};
 
     #[test]
+    fn settings_keeps_both_tools_when_an_inspection_gets_focus() {
+        let ctx = egui::Context::default();
+        let mut app = crate::ui::ReviewApp::new(None);
+        app.tabs.active_mut().view = crate::shell::InternalPage::Settings.snapshot();
+        super::super::with(&ctx, |s| {
+            s.book.sessions.create();
+            s.book.sessions.select(super::super::Tab::References);
+        });
+        app.context_ui.top = Some(Tool::Context);
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        egui::vec2(1280., 800.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.paint_ui(ui),
+            );
+            output.textures_delta.clear();
+            for title in ["Context", "Chat 1"] {
+                assert!(
+                    output.shapes.iter().any(|shape| {
+                        matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == title)
+                    }),
+                    "missing {title} on Settings"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn rail_drag_reorders_tools_and_resizes_without_changing_the_comparison() {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);

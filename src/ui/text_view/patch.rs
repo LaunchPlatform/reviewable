@@ -869,8 +869,7 @@ impl PatchState {
             ),
             // Loading and empty diffs have no local scroll target. Route all
             // clicks through the same cross-file navigation as the first.
-            _ if self.has_project_inspection() => ("", None),
-            _ => return,
+            _ => ("", None),
         };
         let props = panel::ContextProps {
             repo: Some(panel::ContextRepo {

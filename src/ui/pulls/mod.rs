@@ -3001,6 +3001,31 @@ mod tests {
     }
 
     #[test]
+    fn empty_patch_keeps_both_tools_available() {
+        use crate::ui::context::{dock::Tool, panel::ContextUiState};
+        let mut state = State::sample_with_patch("");
+        state.file = Some(0);
+        assert!(state.has_review_context());
+        let ctx = egui::Context::default();
+        let mut layout = ContextUiState {
+            top: Some(Tool::Ai),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            state.show_context(ui, &mut layout);
+        });
+        output.textures_delta.clear();
+        for title in ["Context", "Chat 1"] {
+            assert!(
+                output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == title)
+                }),
+                "missing {title} on empty patch"
+            );
+        }
+    }
+
+    #[test]
     fn pr_file_shows_context_column() {
         use crate::ui::{Cmd, ReviewApp, fixtures};
         let ctx = egui::Context::default();
