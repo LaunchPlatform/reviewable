@@ -655,6 +655,15 @@ fn header(ui: &mut Ui, s: &State, count: usize, hits: usize) -> Option<Event> {
         ui.add_space(9.);
         ui.strong(format!("Open ({count})"));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if let Some(start) = s.refresh.checking_access {
+                let delay = crate::ui::app::PROGRESS_SHOW_DELAY.saturating_sub(start.elapsed());
+                if delay.is_zero() {
+                    crate::ui::progress::paint_spinner(ui, 14.);
+                    ui.add(egui::Label::new("Checking access…").truncate());
+                    return;
+                }
+                ui.ctx().request_repaint_after(delay);
+            }
             let visible = s.refresh.visible();
             let (glyph, tip, action) = if visible {
                 ("x", "Cancel refresh", Event::CancelRefresh)

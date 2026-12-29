@@ -70,6 +70,13 @@ fn overview() -> Vec<Story> {
             COMPONENT,
             &["pull-requests", "list", "loading"],
             GROUP,
+            "Retrying GitHub access",
+            || Box::new(Fixture(State::retrying_access_sample(), Layout::List)),
+        ),
+        pull_story(
+            COMPONENT,
+            &["pull-requests", "list", "loading"],
+            GROUP,
             "Refreshing open PRs",
             || Box::new(Fixture(State::refreshing_sample(), Layout::List)),
         ),

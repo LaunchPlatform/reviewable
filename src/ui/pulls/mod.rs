@@ -810,6 +810,10 @@ impl State {
                 self.error = None;
                 return;
             }
+            self.refresh.checking_access = connection
+                .view
+                .busy
+                .filter(|_| matches!(self.refresh.error, Some(Failure::Network)));
             self.sync_access(connection.repositories.as_ref(), ctx, root);
             if connection.repositories.is_none() {
                 self.error = (!connection.checking_access()).then_some(Failure::SignIn);
@@ -2373,6 +2377,14 @@ impl State {
     pub(super) fn offline_refresh_sample() -> Self {
         let mut state = Self::stacked_list_sample();
         state.refresh.error = Some(Failure::Network);
+        state
+    }
+
+    #[cfg(feature = "storybook")]
+    pub(super) fn retrying_access_sample() -> Self {
+        let mut state = Self::offline_refresh_sample();
+        state.refresh.checking_access =
+            std::time::Instant::now().checked_sub(super::app::PROGRESS_SHOW_DELAY);
         state
     }
 

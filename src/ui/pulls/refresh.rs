@@ -7,6 +7,7 @@ pub(super) struct ListRefresh {
     generation: u64,
     worker: Option<Worker<Result<Response, Failure>>>,
     started: Option<std::time::Instant>,
+    pub(super) checking_access: Option<std::time::Instant>,
     pub(super) error: Option<Failure>,
 }
 

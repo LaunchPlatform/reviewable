@@ -4562,6 +4562,31 @@ mod tests {
     }
 
     #[test]
+    fn offline_retry_shows_slow_account_checks_above_cached_rows() {
+        let mut state = State::list_sample();
+        let mut connection = crate::ui::app::github::Connection::default();
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(".");
+        let api = std::sync::Arc::new(crate::github::Repositories::fixture(
+            |_: ureq::http::Request<ureq::SendBody<'_>>,
+             _: ureq::middleware::MiddlewareNext<'_>| Err(ureq::Error::HostNotFound),
+        ));
+        state.repositories = Some(std::sync::Arc::clone(&api));
+        connection.repositories = Some(api);
+        connection.view.error = Some(crate::github::Error::Network);
+        state.sync_github(&connection, &ctx, root);
+        connection.view.error = None;
+        connection.view.busy =
+            std::time::Instant::now().checked_sub(crate::ui::app::PROGRESS_SHOW_DELAY);
+        state.sync_github(&connection, &ctx, root);
+        let texts = labels(285., |ui| {
+            column(ui, &state, 0.5);
+        });
+        assert!(texts.iter().any(|s| s == "Checking access…"), "{texts:?}");
+        assert!(!texts.iter().any(|s| s == "Network error"));
+    }
+
+    #[test]
     fn narrow_sidebar_offers_git_or_both_hunk_directions() {
         let state = State::sample();
         let out = State::signed_out();
