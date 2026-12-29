@@ -13,7 +13,6 @@ Makes code review so enjoyable, you'll beg for more.
 - **Follow a route.** Hover a call to preview it or click to pin it. An amber pulse follows the numbered calls in order. Other routes through the selected call stay highlighted. **Route** cycles through available paths. A **+** after the count indicates a limited search. Use **←** and **→** to step between calls, double-click a line to zoom to its other end, or press **Esc** to clear the route. In the bottom strip, click a function to open its definition or an arrow to cycle through call sites. Right-click a function to make it the target, focus it on the map, or open its definition.
 - **Jump to the call.** Click a path and land on the line that called it.
 - **Zen mode.** Vim-like keys and a nav map. H, J, K, and L move through the changes.
-- **Fullscreen.** F fills the screen and keeps the Context column with Zen mode on or off. In Zen mode at hunk level, Tab and Shift+Tab cycle through Unified, Split right and Split left.
 - **Back and forward.** Each tab keeps its own history. The arrows sit beside the file path. Use Alt+Left or Alt+Right to navigate, or right-click an arrow to jump to a specific view. Drag a tab to rearrange it. Release outside the strip to cancel.
 - **Highlight a name.** Hover lights one binding. Pin a color and it stays on that symbol while you scroll.
 - **Minimap.** On a long file the change is a small mark. Click it to jump there.
@@ -40,7 +39,7 @@ The PR list shows your pending comment count. Select it to open **Review**. Choo
 
 In Zen, press **C** on a hunk for **Review comment** or **A** for **Ask AI**. Both select all changed lines on the active side and focus the editor when available. After submitting or dismissing the editor, press **J** or **K** to move directly to the next or previous hunk. Review comments still require a writable PR diff. For an addition or deletion, Zen switches to the side with the change if needed.
 
-Press **L** on a hunk to enter lines. The rounded hunk outline becomes a horizontal band with a solid leading edge. Press **V** and extend a line selection with **J/K**. **L** on a visual line selection opens its actions.
+At hunk level, **Tab** and **Shift+Tab** cycle through Unified, Split right and Split left. Press **L** on a hunk to enter lines. The rounded hunk outline becomes a horizontal band with a solid leading edge. Press **V** and extend a line selection with **J/K**. **L** on a visual line selection opens its actions.
 
 Press **Tab** or **Shift+Tab** to switch between lines and free-form navigation. In free-form mode the block marks one character. **H/L** move left and right, **J/K** move between source lines and remember the column, **W/B** move by word, and **0/$** jump to the first or last character. **V** toggles a selection that includes both endpoints. **Esc** clears it, then returns to lines. Switching to lines with **Tab** expands a partial selection to whole lines.
 

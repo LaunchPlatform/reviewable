@@ -230,7 +230,12 @@ impl StoryState for Fixture {
             {
                 self.surface = Surface::Review;
             }
-            self.content(ui);
+            if let Some(ai) = &mut self.ai {
+                ai.ui(ui);
+            } else {
+                self.markdown = self.markdown.map(|_| false);
+                self.content(ui);
+            }
             return;
         }
         let theme = match ui.ctx().options(|o| o.theme_preference) {
@@ -388,4 +393,24 @@ fn review_toolbar_starts_with_project_and_keeps_the_repository_name() {
     assert_eq!(labels.next(), Some("Edit"));
     assert_eq!(labels.next(), Some("View"));
     assert!(labels.any(|label| label.ends_with("reviewable")));
+}
+
+#[test]
+fn fullscreen_story_keeps_settings_and_shows_markdown_source() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let mut fixture = Fixture::new(Surface::Fullscreen);
+    fixture.markdown = Some(true);
+    for expected in ["# Review checklist", "Add model"] {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| fixture.ui(ui));
+        out.textures_delta.clear();
+        assert!(
+            out.shapes.iter().any(|shape| match &shape.shape {
+                egui::Shape::Text(text) => text.galley.text().contains(expected),
+                _ => false,
+            }),
+            "missing {expected}"
+        );
+        fixture.ai = Some(Box::default());
+    }
 }
