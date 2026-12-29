@@ -20,7 +20,7 @@ enum Message {
 #[derive(Default)]
 pub(in crate::ui) struct Connection {
     pub view: View,
-    pub(super) repositories: Option<Arc<crate::github::Repositories>>,
+    pub(in crate::ui) repositories: Option<Arc<crate::github::Repositories>>,
     account: Arc<Mutex<Account>>,
     channel: Option<Channel>,
     generation: u64,
@@ -128,7 +128,7 @@ impl Connection {
         std::thread::spawn(move || send(Message::Browser(webbrowser::open(&url).map_err(|_| url))));
     }
 
-    pub(super) fn checking_access(&self) -> bool {
+    pub(in crate::ui) fn checking_access(&self) -> bool {
         self.repositories.is_none() && (self.channel.is_none() || self.view.busy.is_some())
     }
 
@@ -279,7 +279,7 @@ mod tests {
         let mut app = ReviewApp::new(None);
         app.session = Some(crate::ui::fixtures::file_session(
             ".".into(),
-            Default::default(),
+            crate::symbols::SymbolIndex::default(),
             "lib.rs",
             "",
         ));
@@ -293,7 +293,7 @@ mod tests {
             app.poll_background(&ctx);
         }
 
-        let mut output = ctx.run_ui(Default::default(), |ui| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             pulls::column(ui, &app.pulls, 0.5);
         });
         output.textures_delta.clear();
@@ -342,6 +342,24 @@ mod tests {
         connection.receive(Message::Finished(Err(super::Error::Expired)), &ctx);
         assert!(connection.repositories.is_none());
         assert!(connection.view.access.is_none());
+    }
+
+    #[test]
+    fn offline_account_retry_does_not_reuse_a_possibly_rotated_token() {
+        use crate::ui::{Cmd, ReviewApp, pulls};
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new_with_context(None, ctx.clone());
+        app.github.repositories = Some(std::sync::Arc::new(crate::github::Repositories::fixture(
+            |_: ureq::http::Request<ureq::SendBody<'_>>,
+             _: ureq::middleware::MiddlewareNext<'_>| Err(ureq::Error::HostNotFound),
+        )));
+        app.github
+            .receive(Message::Finished(Err(super::Error::Network)), &ctx);
+        app.pulls = pulls::State::list_sample();
+        app.apply(Cmd::PullRequest(pulls::Event::Refresh));
+        assert!(app.github.view.busy.is_some());
+        assert!(!app.github.view.signing_in);
+        assert!(app.pulls.has_pulls());
     }
 
     #[test]

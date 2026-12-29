@@ -654,7 +654,7 @@ impl StoryState for Fixture {
                 self.1 = Layout::Git(super::commits::default_branch());
             }
             Some(SidebarEvent::PullRequest(Event::Refresh)) => {
-                self.0 = State::stacked_list_sample()
+                self.0 = State::stacked_list_sample();
             }
             Some(SidebarEvent::PullRequest(Event::Connect)) => self.1 = Layout::Connection,
             Some(SidebarEvent::PullRequest(action)) => {

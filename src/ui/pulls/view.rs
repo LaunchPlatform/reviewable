@@ -4541,7 +4541,8 @@ mod tests {
              _: ureq::middleware::MiddlewareNext<'_>| Err(ureq::Error::HostNotFound),
         ));
         let ctx = egui::Context::default();
-        for mut state in [State::default(), State::list_sample()] {
+        for make in [State::default, State::list_sample] {
+            let mut state = make();
             let cached = state.has_pulls();
             state.repositories = Some(std::sync::Arc::clone(&api));
             state.refresh_list(&ctx, &root);

@@ -61,7 +61,7 @@ impl State {
         match reply {
             Err(_) => self.refresh.error = Some(Failure::Message("GitHub worker stopped.".into())),
             Ok(Err(error @ (Failure::Network | Failure::Message(_)))) => {
-                self.refresh.error = Some(error)
+                self.refresh.error = Some(error);
             }
             Ok(Err(error)) => {
                 // Access or repository changes invalidate the entire snapshot.
@@ -224,6 +224,42 @@ mod tests {
         let mut list = state.list.clone();
         state.prepare_list("acme/reviewable", &mut list, &[]);
         assert!(state.choices[&248].operation_error.is_none());
+    }
+
+    #[test]
+    fn offline_account_recovery_waits_for_verified_access_then_reloads_the_list() {
+        use crate::ui::app::github::Connection;
+        let ctx = egui::Context::default();
+        let root = Path::new(".");
+        let mut connection = Connection::default();
+        let api = || {
+            std::sync::Arc::new(crate::github::Repositories::fixture(Reply(
+                serde_json::Value::Null,
+            )))
+        };
+        connection.repositories = Some(api());
+        connection.view.error = Some(crate::github::Error::Network);
+        let mut cached = State::sample();
+        cached.repo = "org/main".into();
+        cached.repositories = connection.repositories.clone();
+        let mut fresh = State::default();
+        for state in [&mut cached, &mut fresh] {
+            state.sync_github(&connection, &ctx, root);
+        }
+        assert!(matches!(cached.refresh.error, Some(Failure::Network)));
+        assert_eq!(cached.number(), Some(248));
+
+        connection.view.error = None;
+        connection.view.busy = Some(std::time::Instant::now());
+        fresh.sync_github(&connection, &ctx, root);
+        assert!(!fresh.loading_list(), "old token used before verification");
+        connection.view.busy = None;
+        connection.repositories = Some(api());
+        fresh.sync_github(&connection, &ctx, root);
+        cached.sync_github(&connection, &ctx, root);
+        assert!(fresh.loading_list());
+        assert!(cached.refresh.worker.is_some());
+        assert_eq!(cached.number(), Some(248));
     }
 
     #[test]

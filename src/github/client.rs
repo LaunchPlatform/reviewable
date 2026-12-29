@@ -25,6 +25,19 @@ impl Client {
     }
 }
 
+fn body_error(error: &ureq::Error, diagnostic: &Request) -> Error {
+    // ureq streams larger or unbounded bodies through serde_json's reader.
+    if matches!(error, ureq::Error::Io(_) | ureq::Error::Timeout(_))
+        || matches!(error, ureq::Error::Json(source) if source.is_io())
+    {
+        diagnostic.failed("network");
+        Error::Network
+    } else {
+        diagnostic.failed("invalid_response");
+        Error::Invalid
+    }
+}
+
 fn decode<T: DeserializeOwned>(
     mut diagnostic: Request,
     response: std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
@@ -38,10 +51,10 @@ fn decode<T: DeserializeOwned>(
     diagnostic.auth_status();
     match response.status().as_u16() {
         // OAuth servers can return a structured error with HTTP 400.
-        200 | 400 => response.body_mut().read_json().map_err(|_| {
-            diagnostic.failed("invalid_response");
-            Error::Invalid
-        }),
+        200 | 400 => response
+            .body_mut()
+            .read_json()
+            .map_err(|error| body_error(&error, &diagnostic)),
         401 => Err(Error::Expired),
         403 | 429 => Err(Error::Restricted),
         _ => Err(Error::Network),
@@ -249,10 +262,7 @@ fn decode_page(
         .with_config()
         .limit(64 * 1024 * 1024)
         .read_json()
-        .map_err(|_| {
-            diagnostic.failed("invalid_response");
-            Error::Invalid
-        })?;
+        .map_err(|error| body_error(&error, diagnostic))?;
     let errors = &data["errors"];
     if !errors.is_null() && !errors.as_array().is_some_and(Vec::is_empty) {
         diagnostic.rejection(&data);
@@ -527,4 +537,34 @@ fn api_error(source: &str, data: &serde_json::Value, token: &str) -> Error {
         .collect::<Vec<_>>()
         .join(" ");
     Error::Api(format!("{source} · {clean:.300}"))
+}
+
+#[test]
+fn offline_body_read_is_distinct_from_malformed_json() {
+    struct Interrupted;
+    impl std::io::Read for Interrupted {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::ConnectionReset.into())
+        }
+    }
+    for (body, expected) in [
+        (ureq::Body::builder().reader(Interrupted), Error::Network),
+        (ureq::Body::builder().data("invalid"), Error::Invalid),
+    ] {
+        let reply = ureq::http::Response::new(body);
+        assert_eq!(
+            decode::<serde_json::Value>(Request::new("account.user", None, None), Ok(reply)),
+            Err(expected)
+        );
+    }
+    let reply = ureq::http::Response::new(ureq::Body::builder().reader(Interrupted));
+    assert!(matches!(
+        decode_page(
+            Operation::Graph("query", None),
+            &Request::new("pulls.list", None, None),
+            reply,
+            "fixture"
+        ),
+        Err(Error::Network)
+    ));
 }

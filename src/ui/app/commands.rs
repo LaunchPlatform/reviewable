@@ -275,8 +275,10 @@ impl crate::ui::ReviewApp {
             }
             return;
         }
+        if event == Event::Refresh && self.github.view.busy.is_some() {
+            return;
+        }
         if event == Event::Refresh
-            && self.github.repositories.is_none()
             && let Some(retry) = self.github.view.network_retry()
         {
             if matches!(retry, crate::ui::github::Event::SignIn) {

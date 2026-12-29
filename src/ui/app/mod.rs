@@ -1734,12 +1734,7 @@ impl super::ReviewApp {
             let active = self.side_tab == SideTab::Pulls
                 || matches!(page, Some(crate::shell::InternalPage::PullRequest(_)));
             if active || self.pulls.started() {
-                self.pulls
-                    .sync_access(self.github.repositories.as_ref(), ctx, &session.root);
-                if self.github.repositories.is_none() {
-                    self.pulls
-                        .show_access_status(&self.github.view, self.github.checking_access());
-                }
+                self.pulls.sync_github(&self.github, ctx, &session.root);
                 self.pulls
                     .poll(ctx, &self.preferences.settings().trusted_pr_authors);
                 self.pulls.sync_pull_settings(self.preferences.settings());
