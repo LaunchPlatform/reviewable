@@ -216,7 +216,7 @@ enum Side {
 
 impl StoryState for Fixture {
     fn logic(&mut self, ctx: &egui::Context) {
-        if self.markdown == Some(true) {
+        if self.markdown.is_some() {
             self.preview.sample_diff(ctx);
         }
     }
@@ -288,6 +288,7 @@ impl StoryState for Fixture {
             Some(project_menu::Event::View(view)) => match view {
                 View::Layout(mode) => {
                     self.mode = mode;
+                    self.markdown = self.markdown.map(|_| false);
                     self.preview.linked = false;
                 }
                 View::Linked => {
@@ -297,7 +298,7 @@ impl StoryState for Fixture {
                 }
                 View::Preview => {
                     self.preview.linked = false;
-                    self.markdown = self.markdown.map(|active| !active);
+                    self.markdown = self.markdown.map(|_| true);
                 }
                 View::Wrap => self.wrap = !self.wrap,
                 View::Sidebar => self.sidebar = !self.sidebar,
@@ -382,9 +383,9 @@ impl Fixture {
 
     fn content(&mut self, ui: &mut Ui) {
         if self.markdown == Some(true) {
-            self.preview.show(ui, self.preview.layout(self.mode), None);
+            self.preview.show(ui, self.preview.layout(), None);
         } else if self.markdown.is_some() {
-            ui.monospace(crate::ui::pulls::file_preview::Preview::SAMPLE_AFTER);
+            self.preview.sample_source(ui, self.mode);
         } else if self.mode == DiffMode::Split {
             ui.columns(2, |cols| {
                 code(&mut cols[0], Side::Old);

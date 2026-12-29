@@ -50,6 +50,43 @@ pub(crate) enum ZenHud {
     Hidden,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MarkdownMode {
+    Preview,
+    Linked,
+    Split,
+    Unified,
+}
+
+impl MarkdownMode {
+    pub(crate) const ALL: [Self; 4] = [Self::Preview, Self::Linked, Self::Split, Self::Unified];
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Preview => "Preview",
+            Self::Linked => "Source + Preview",
+            Self::Split => "Split",
+            Self::Unified => "Unified",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct MarkdownViews {
+    pub(crate) order: [MarkdownMode; 4],
+    pub(crate) preview_files: bool,
+}
+
+impl Default for MarkdownViews {
+    fn default() -> Self {
+        Self {
+            order: MarkdownMode::ALL,
+            preview_files: true,
+        }
+    }
+}
+
 /// Which lists a face belongs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FaceRole {
@@ -151,6 +188,8 @@ pub(crate) struct UserSettings {
     pub(crate) delete_local_branch: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) image_repos: Vec<ImageRepo>,
+    #[serde(default)]
+    pub(crate) markdown_views: MarkdownViews,
     #[serde(default = "github_resources")]
     pub(crate) markdown_resources: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -247,6 +286,7 @@ impl Default for UserSettings {
         Self {
             recent_projects: Vec::new(),
             image_repos: Vec::new(),
+            markdown_views: MarkdownViews::default(),
             markdown_resources: github_resources(),
             trusted_pr_authors: Vec::new(),
             pull_page_width: PullPageWidth::default(),
@@ -272,6 +312,12 @@ impl UserSettings {
     /// Clamps sizes and fills an empty font id. Unknown ids are kept so a
     /// face that is still being read can apply on a later frame.
     pub(crate) fn normalize(&mut self) {
+        if !MarkdownMode::ALL
+            .iter()
+            .all(|m| self.markdown_views.order.contains(m))
+        {
+            self.markdown_views.order = MarkdownMode::ALL;
+        }
         self.custom_pull_width = self
             .custom_pull_width
             .clamp(*PULL_WIDTH_RANGE.start(), *PULL_WIDTH_RANGE.end());
@@ -736,6 +782,26 @@ mod tests {
     use super::ThemeChoice;
     use super::UserSettings;
     use super::ZenHud;
+
+    #[test]
+    fn markdown_views_migrate_and_validate_tab_order() {
+        use super::{MarkdownMode, MarkdownViews};
+        assert_eq!(
+            parse_settings("{}").unwrap().markdown_views,
+            MarkdownViews::default()
+        );
+        let mut saved = parse_settings("{}").unwrap();
+        saved.markdown_views.preview_files = false;
+        saved.markdown_views.order.rotate_left(2);
+        let load = |s: &super::UserSettings| {
+            parse_settings(&serde_json::to_string(s).unwrap())
+                .unwrap()
+                .markdown_views
+        };
+        assert_eq!(load(&saved), saved.markdown_views);
+        saved.markdown_views.order[0] = saved.markdown_views.order[1];
+        assert_eq!(load(&saved).order, MarkdownMode::ALL);
+    }
     use super::code_choices;
     use super::collect_faces;
     use super::interface_choices;

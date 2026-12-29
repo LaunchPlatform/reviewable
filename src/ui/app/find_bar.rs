@@ -200,7 +200,9 @@ impl DocumentFind {
         } else {
             FindPlace::Single
         };
-        code.preview = crate::ui::pulls::file_preview::Preview::default();
+        if let Some(center) = center {
+            code.preview.source(center);
+        }
         let selection = selection_query(center, code.painted_mode(mode), code.selection);
         self.find.on_action(&FindAction::Open { place, selection });
         code.focused = false;

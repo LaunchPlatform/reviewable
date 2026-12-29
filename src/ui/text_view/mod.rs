@@ -496,16 +496,23 @@ fn preview_header(
         ui.ctx().request_repaint();
     }
     let mut active = code.preview.active(center);
+    let mut linked = code.preview.linked;
     let toggle = super::pulls::file_preview::Preview::supported(center)
-        .then_some((&mut active, &mut code.preview.linked));
+        .then_some((&mut active, &mut linked));
     if chrome != CenterChrome::Code
         && let Some(super::context::widgets::ToolbarEvent::Ask) =
             paint_center_header(ui, history, center, mode, chrome, toggle, change)
     {
         super::context::whole(ui.ctx());
     }
-    if active != code.preview.active(center) {
-        code.preview.toggle(center);
+    if active != code.preview.active(center) || linked != code.preview.linked {
+        if !active {
+            code.preview.source(center);
+        } else if linked {
+            code.preview.link(center);
+        } else {
+            code.preview.render(center);
+        }
         ui.ctx().request_repaint();
     }
     active
@@ -556,8 +563,7 @@ fn paint_document(
         code.viewport = None;
         code.selection = None;
         code.focused = false;
-        code.preview
-            .show(ui, code.preview.layout(*view.mode), focus);
+        code.preview.show(ui, code.preview.layout(), focus);
         *open_deletion = None;
         *search = super::app::find_bar::DocumentFind::default();
         return None;

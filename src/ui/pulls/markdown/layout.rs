@@ -41,7 +41,21 @@ impl Layout {
         show(ui, Some(&mut self.blocks[index]), &[], draw);
     }
 
-    pub(super) fn prepare(&mut self, ui: &Ui, blocks: usize) {
+    pub(in crate::ui::pulls) fn skip(&self, ui: &mut Ui, index: usize) -> bool {
+        if let Measurement::Fixed(size) = self.blocks[index] {
+            let rect = Rect::from_min_size(ui.next_widget_position(), size);
+            if !ui.is_rect_visible(rect.expand(3.)) {
+                ui.advance_cursor_after_rect(rect);
+                return true;
+            }
+        }
+        false
+    }
+    pub(in crate::ui::pulls) fn record(&mut self, index: usize, size: Vec2) {
+        self.blocks[index] = Measurement::Fixed(size);
+    }
+
+    pub(in crate::ui::pulls) fn prepare(&mut self, ui: &Ui, blocks: usize) {
         let metrics = Metrics {
             options: ui.fonts(|fonts| *fonts.options()),
             default_font: egui::FontSelection::Default.resolve(ui.style()),

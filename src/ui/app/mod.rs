@@ -1720,8 +1720,11 @@ impl super::ReviewApp {
             .session
             .as_ref()
             .filter(|_| self.internal_page().is_none());
-        let rules = &self.preferences.settings().markdown_resources;
-        let mut action = self.code.preview.local(ctx, local, rules);
+        let settings = self.preferences.settings();
+        let mut action = self
+            .code
+            .preview
+            .local(ctx, local, settings, &mut self.diff_mode);
         if let Some(session) = &self.session {
             let page = self.internal_page();
             let active = self.side_tab == SideTab::Pulls
@@ -1743,7 +1746,7 @@ impl super::ReviewApp {
                 let tab = self.tabs.active_mut();
                 self.pulls.restore(tab.id, n, &tab.view, ctx, &session.root);
                 self.pulls.update_visit(tab.id, &mut tab.view);
-                action = self.pulls.poll_file_preview(ctx, tab.id, n, rules);
+                action = self.pulls.poll_file_preview(ctx, tab.id, n, settings);
                 self.pulls
                     .poll_images(ctx, n, &self.preferences.settings().image_repos);
                 self.pulls.poll_context(ctx, &session.root, session.trust);
@@ -5242,7 +5245,20 @@ mod worker_progress_and_repaint_tests {
             vec!["# Title".into()],
             crate::ui::FileExtent::Full,
         );
-        run_frame_with_events(&mut app, &ctx, 0.1, vec![shortcut(true), shortcut(false)]);
+        app.poll_background(&ctx);
+        run_frame_with_events(&mut app, &ctx, 0.1, vec![]);
+        assert!(
+            app.code
+                .preview
+                .active(&app.session.as_ref().unwrap().center)
+        );
+        run_frame_with_events(&mut app, &ctx, 0.12, vec![shortcut(true), shortcut(false)]);
+        assert!(
+            !app.code
+                .preview
+                .active(&app.session.as_ref().unwrap().center)
+        );
+        run_frame_with_events(&mut app, &ctx, 0.14, vec![shortcut(true), shortcut(false)]);
         assert!(
             app.code
                 .preview
@@ -5303,7 +5319,7 @@ mod worker_progress_and_repaint_tests {
     }
 
     #[test]
-    fn unified_menu_keeps_markdown_preview_active() {
+    fn unified_menu_shows_markdown_source() {
         let (_dir, mut app) = app_with_file_session("menu-markdown");
         let ctx = egui::Context::default();
         let session = app.session.as_mut().unwrap();
@@ -5329,7 +5345,7 @@ mod worker_progress_and_repaint_tests {
             );
         }
         assert!(
-            app.code
+            !app.code
                 .preview
                 .active(&app.session.as_ref().unwrap().center)
         );

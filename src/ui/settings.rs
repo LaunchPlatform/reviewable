@@ -25,6 +25,7 @@ pub(in crate::ui) enum SettingsEvent {
     HoverDelay(u16),
     InterfaceFont(String),
     CodeFont(String),
+    MarkdownViews(crate::settings::MarkdownViews),
     ZenHud(ZenHud),
     PullPageWidth(PullPageWidth),
     CustomPullWidth(u16),
@@ -106,6 +107,8 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
     ui.label(egui::RichText::new(INTERFACE_SAMPLE).font(sample));
     ui.separator();
     code_section(ui, props, events);
+    ui.separator();
+    markdown_views(ui, props.settings, events);
     ui.separator();
     section(
         ui,
@@ -608,6 +611,55 @@ fn choice_label(id: &str, choices: &[Face]) -> String {
         .iter()
         .find(|face| face.id == id)
         .map_or_else(|| id.to_owned(), |face| face.label.clone())
+}
+
+pub(super) fn markdown_views(
+    ui: &mut egui::Ui,
+    settings: &crate::settings::UserSettings,
+    events: &mut Vec<SettingsEvent>,
+) {
+    use crate::settings::MarkdownMode;
+    let mut views = settings.markdown_views;
+    section(
+        ui,
+        "eye",
+        "Markdown views",
+        "Diffs open in the first view. In Zen, Tab moves forward and Shift+Tab moves back.",
+    );
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Zen Tab order");
+        for index in 0..4 {
+            if index > 0 {
+                ui.weak("→");
+            }
+            egui::ComboBox::from_id_salt(("markdown-order", index))
+                .width(80.)
+                .selected_text(views.order[index].label())
+                .show_ui(ui, |ui| {
+                    for (other, mode) in views.order.into_iter().enumerate() {
+                        if ui.selectable_label(index == other, mode.label()).clicked() {
+                            views.order.swap(index, other);
+                        }
+                    }
+                });
+        }
+        if views.order != MarkdownMode::ALL && ui.link("Reset order").clicked() {
+            views.order = MarkdownMode::ALL;
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Read-only files");
+        if let Some(value) = choice::group(
+            ui,
+            views.preview_files,
+            &[(true, "Preview"), (false, "Source")],
+        ) {
+            views.preview_files = value;
+        }
+    });
+    if views != settings.markdown_views {
+        events.push(SettingsEvent::MarkdownViews(views));
+    }
 }
 
 fn zen_row(ui: &mut egui::Ui, current: ZenHud, events: &mut Vec<SettingsEvent>) {

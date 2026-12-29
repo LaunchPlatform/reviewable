@@ -5,7 +5,7 @@ use super::super::markdown::edits;
 use super::{Images, Markdown, Preview};
 use crate::{
     diff::{DiffLine, HunkMark, Intraline, LineKind, ParsedDiff},
-    ui::{DiffMode, appearance::Shade, pulls::markdown::menu::Selection, text_view::line_colors},
+    ui::{appearance::Shade, pulls::markdown::menu::Selection, text_view::line_colors},
 };
 use egui::{Align, Frame, RichText, Ui};
 use std::{
@@ -26,6 +26,7 @@ pub(super) struct Row {
 }
 
 struct SourceRun {
+    first: Option<u32>,
     kind: LineKind,
     text: String,
     edits: Vec<Range<usize>>,
@@ -38,6 +39,7 @@ impl Row {
         }
         if self.source.last().is_none_or(|run| run.kind != line.kind) {
             self.source.push(SourceRun {
+                first: line.new_no.or(line.old_no),
                 kind: line.kind,
                 text: String::new(),
                 edits: Vec::new(),
@@ -208,16 +210,33 @@ pub(super) fn align(
 pub(in crate::ui) enum Layout {
     #[default]
     Unified,
-    Split,
     Linked,
 }
 
 impl Preview {
-    pub(in crate::ui) fn layout(&self, mode: DiffMode) -> Layout {
+    #[cfg(feature = "storybook")]
+    pub(in crate::ui) fn sample_source(&self, ui: &mut Ui, mode: crate::ui::DiffMode) {
+        let Some((before, rows)) = self.ready.as_ref().and_then(|doc| doc.comparison.as_ref())
+        else {
+            return;
+        };
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if mode == crate::ui::DiffMode::Split {
+                ui.columns(2, |cols| {
+                    cols[0].monospace(&before.source);
+                    cols[1].monospace(super::Preview::SAMPLE_AFTER);
+                });
+            } else {
+                for row in rows {
+                    row.code(ui, None);
+                }
+            }
+        });
+    }
+
+    pub(in crate::ui) fn layout(&self) -> Layout {
         if self.linked {
             Layout::Linked
-        } else if mode == DiffMode::Split {
-            Layout::Split
         } else {
             Layout::Unified
         }
@@ -231,7 +250,8 @@ pub(super) struct Measurements {
     revisions: super::super::markdown::Layout,
     source: super::super::markdown::Layout,
     before: super::super::markdown::Layout,
-    before_context: super::super::markdown::Layout,
+    rows: [super::super::markdown::Layout; 2],
+    gutter: f32,
     after: super::super::markdown::Layout,
     context: super::super::markdown::Layout,
 }
@@ -239,7 +259,6 @@ pub(super) struct Measurements {
 impl Measurements {
     pub(super) fn poll(&mut self) {
         self.before.poll();
-        self.before_context.poll();
         self.after.poll();
         self.context.poll();
     }
@@ -263,11 +282,27 @@ impl View<'_> {
         let gap = 16.;
         let column = ((width - gap) * 0.5).max(1.);
         self.column_titles(ui, gap, column);
+        // The two views wrap independently. Images can change height while loading.
+        let fixed = self.before.sources.is_empty() && self.after.sources.is_empty();
+        let slot = usize::from(paired);
+        if fixed {
+            if !paired && self.measurements.gutter != self.gutter {
+                self.measurements.gutter = self.gutter;
+                self.measurements.rows[slot] = Default::default();
+            }
+            self.measurements.rows[slot].prepare(ui, rows.len());
+        }
         for (index, row) in rows.iter().enumerate() {
             if self.layout != Layout::Linked
                 && row.before.is_empty()
                 && row.after.is_empty()
                 && row.hunks.is_empty()
+            {
+                continue;
+            }
+            if fixed
+                && !jump.is_some_and(|i| row.hunks.contains(&i))
+                && self.measurements.rows[slot].skip(ui, index)
             {
                 continue;
             }
@@ -290,15 +325,10 @@ impl View<'_> {
                                         ui.clip_rect().y_range(),
                                     ));
                                     ui.spacing_mut().item_spacing.x = 8.;
-                                    match (self.layout, side) {
-                                        (Layout::Linked, 0) => {
-                                            target = self.source(ui, rows, index, active);
-                                        }
-                                        (Layout::Linked, _) => self.unified(ui, row),
-                                        (Layout::Split, 0) => {
-                                            self.block(ui, row, LineKind::Removed);
-                                        }
-                                        _ => self.block(ui, row, LineKind::Added),
+                                    if side == 0 {
+                                        target = self.source(ui, rows, index, active);
+                                    } else {
+                                        self.unified(ui, row);
                                     }
                                 });
                             }
@@ -308,6 +338,9 @@ impl View<'_> {
                     }
                 })
                 .response;
+            if fixed {
+                self.measurements.rows[slot].record(index, response.rect.size());
+            }
             let rect = response.rect.expand(3.);
             if paired {
                 ui.painter().vline(
@@ -375,11 +408,7 @@ impl View<'_> {
         if self.layout != Layout::Unified {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                for title in if self.layout == Layout::Split {
-                    ["Before", "After"]
-                } else {
-                    ["Source", "Preview"]
-                } {
+                for title in ["Source", "Preview"] {
                     ui.allocate_ui(egui::vec2(column, 18.), |ui| {
                         ui.set_width(column);
                         ui.strong(title);
@@ -498,10 +527,8 @@ impl View<'_> {
                                 }
                             }
                         } else {
-                            let cache = if !changed && side == LineKind::Added {
+                            let cache = if !changed {
                                 &mut self.measurements.context
-                            } else if !changed {
-                                &mut self.measurements.before_context
                             } else if side == LineKind::Added {
                                 &mut self.measurements.after
                             } else {
@@ -619,21 +646,53 @@ impl Row {
         let active = focus.and_then(|i| self.targets.get(i.checked_sub(self.hunks.start)?));
         let mut target = egui::Rect::NOTHING;
         ui.spacing_mut().item_spacing.y = 0.;
-        for (index, SourceRun { kind, text, edits }) in self.source.iter().enumerate() {
+        for (
+            index,
+            SourceRun {
+                kind,
+                text,
+                edits,
+                first,
+            },
+        ) in self.source.iter().enumerate()
+        {
             let (bg, fg) = line_colors(Some(*kind), Shade::current(ui));
             let rect = Frame::NONE
                 .fill(bg)
                 .inner_margin(4)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width().max(1.));
+                    let font = egui::TextStyle::Monospace.resolve(ui.style());
+                    let gutter = font.size * 3.5;
                     let mut job = egui::text::LayoutJob::simple(
                         text.clone(),
-                        egui::TextStyle::Monospace.resolve(ui.style()),
+                        font.clone(),
                         fg,
-                        ui.available_width(),
+                        (ui.available_width() - gutter).max(1.),
                     );
                     edits::highlight(ui.style(), &mut job, 0, 0, *kind, edits);
-                    ui.add(egui::Label::new(job).wrap());
+                    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+                    ui.horizontal_top(|ui| {
+                        ui.add_space(gutter);
+                        let origin = ui.add(egui::Label::new(galley.clone())).rect.min;
+                        // Only physical lines advance the gutter, never soft wraps.
+                        if let Some(mut number) = *first {
+                            let mut start = true;
+                            for row in &galley.rows {
+                                if start {
+                                    ui.painter().text(
+                                        origin + egui::vec2(-8., row.pos.y),
+                                        egui::Align2::RIGHT_TOP,
+                                        number.to_string(),
+                                        font.clone(),
+                                        ui.visuals().weak_text_color(),
+                                    );
+                                    number = number.saturating_add(1);
+                                }
+                                start = row.ends_with_newline;
+                            }
+                        }
+                    });
                 })
                 .response
                 .rect;
@@ -715,6 +774,26 @@ mod tests {
         assert_eq!(rows[0].after, 0..1);
         assert!(rows[0].changed());
         assert!(!rows.last().unwrap().changed());
+    }
+
+    #[test]
+    fn source_numbers_follow_each_revision_across_a_deletion() {
+        let rows = compare("before\ndeleted\nshared\nold", "before\nshared\nnew");
+        let lines: Vec<_> = rows
+            .iter()
+            .flat_map(|row| &row.source)
+            .map(|run| (run.text.as_str(), run.first))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("  before", Some(1)),
+                ("− deleted", Some(2)),
+                ("  shared", Some(2)),
+                ("− old", Some(4)),
+                ("+ new", Some(3))
+            ]
+        );
     }
 
     #[test]

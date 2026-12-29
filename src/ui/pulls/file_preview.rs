@@ -205,6 +205,8 @@ pub(in crate::ui) enum Action {
 pub(in crate::ui) struct Preview {
     pub(in crate::ui) restore_y: Option<f32>,
     id: Option<u64>,
+    source: bool,
+    automatic: bool,
     started: Option<Instant>,
     pending: Option<Worker<Option<Prepared>>>,
     ready: Option<Prepared>,
@@ -232,35 +234,114 @@ impl Preview {
     }
 
     pub(in crate::ui) fn active(&self, center: &Center) -> bool {
-        self.id == Some(center.id())
+        self.id == Some(center.id()) && !self.source
+    }
+
+    fn bind(&mut self, center: &Center) {
+        if self.id != Some(center.id()) {
+            *self = Self {
+                id: Some(center.id()),
+                ..Self::default()
+            };
+        }
+    }
+
+    pub(in crate::ui) fn source(&mut self, center: &Center) {
+        self.bind(center);
+        self.source = true;
+        self.linked = false;
+        self.last = None;
+    }
+
+    pub(in crate::ui) fn render(&mut self, center: &Center) {
+        self.bind(center);
+        self.source = false;
+        self.automatic = false;
+        self.linked = false;
     }
 
     pub(in crate::ui) fn link(&mut self, center: &Center) {
-        if !self.active(center) {
-            self.toggle(center);
-        }
+        self.render(center);
         self.linked = true;
     }
 
     pub(in crate::ui) fn toggle(&mut self, center: &Center) {
-        *self = Self {
-            id: (!self.active(center)).then(|| center.id()),
-            ..Self::default()
-        };
+        if self.active(center) {
+            self.source(center);
+        } else {
+            self.render(center);
+        }
+    }
+
+    // Bind once per document. Explicit source navigation must survive subsequent polls.
+    fn open(
+        &mut self,
+        center: &Center,
+        views: crate::settings::MarkdownViews,
+        file: bool,
+    ) -> Option<crate::ui::DiffMode> {
+        use crate::{settings::MarkdownMode, ui::DiffMode};
+        if self.id == Some(center.id()) {
+            return None;
+        }
+        self.bind(center);
+        if !Self::supported(center) {
+            self.source = true;
+            return None;
+        }
+        if file {
+            self.source = !views.preview_files;
+            self.automatic = views.preview_files;
+            return None;
+        }
+        match views.order[0] {
+            MarkdownMode::Preview => {
+                self.automatic = true;
+                None
+            }
+            MarkdownMode::Linked => {
+                self.link(center);
+                self.automatic = true;
+                Some(DiffMode::Unified)
+            }
+            mode => {
+                self.source(center);
+                Some(if mode == MarkdownMode::Split {
+                    DiffMode::Split
+                } else {
+                    DiffMode::Unified
+                })
+            }
+        }
     }
 
     pub(in crate::ui) fn local(
         &mut self,
         ctx: &egui::Context,
         session: Option<&Session>,
-        rules: &[String],
+        settings: &crate::settings::UserSettings,
+        mode: &mut crate::ui::DiffMode,
     ) -> Option<Action> {
-        let Some(s) = session.filter(|s| self.active(&s.center)) else {
+        let Some(s) = session else {
             if self.id.is_some() {
                 *self = Self::default();
             }
             return None;
         };
+        if self.id != Some(s.center.id()) && s.highlight_line.is_some() {
+            self.source(&s.center);
+        }
+        if let Some(initial) = self.open(
+            &s.center,
+            settings.markdown_views,
+            matches!(s.center, Center::File { .. }),
+        ) {
+            *mode = initial;
+        }
+        if !self.active(&s.center) {
+            return None;
+        }
+        let rules = &settings.markdown_resources;
         self.poll(ctx, &s.center, rules, || {
             (
                 Project::Local(Arc::from(s.root.as_path())),
@@ -297,6 +378,11 @@ impl Preview {
         if let Some(result) = Worker::poll(&mut self.pending) {
             self.ready = result.ok().flatten();
         }
+        if self.automatic && self.pending.is_none() && self.ready.is_none() {
+            // A document over the rendering budget is still readable in source.
+            self.source(center);
+            return None;
+        }
         self.layout.poll();
         self.comparison_layout.poll();
         if let Some(doc) = &self.ready {
@@ -313,20 +399,30 @@ impl State {
         ctx: &egui::Context,
         tab: u64,
         number: u64,
-        rules: &[String],
+        settings: &crate::settings::UserSettings,
     ) -> Option<Action> {
         let mut viewer = self.viewer.borrow_mut();
-        if self.visit.tab != Some(tab) || self.number() != Some(number) {
-            *viewer.preview() = Preview::default();
-            return None;
-        }
-        let preview = viewer.preview();
-        let Some(center) = self.review_document().filter(|c| preview.active(c)) else {
-            if preview.id.is_some() {
-                *preview = Preview::default();
+        let Some(center) = self
+            .review_document()
+            .filter(|_| self.visit.tab == Some(tab) && self.number() == Some(number))
+        else {
+            if viewer.preview().id.is_some() {
+                *viewer.preview() = Preview::default();
             }
             return None;
         };
+        if let Some(initial) = viewer.preview().open(
+            center,
+            settings.markdown_views,
+            self.browser.target.is_some(),
+        ) {
+            viewer.split = initial == crate::ui::DiffMode::Split;
+        }
+        let preview = viewer.preview();
+        if !preview.active(center) {
+            return None;
+        }
+        let rules = &settings.markdown_resources;
         preview.poll(ctx, center, rules, || {
             let repo = Project::GitHub(self.repo.clone());
             if self.browser.target.is_some() {
@@ -582,6 +678,38 @@ mod tests {
             assert!(start.elapsed().as_secs() < 10);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn markdown_opening_preferences_apply_once_per_document() {
+        let mut views = crate::settings::MarkdownViews::default();
+        let mut preview = Preview::default();
+        let file = Center::file(
+            "notes.md".into(),
+            vec!["# Title".into()],
+            crate::ui::FileExtent::Full,
+        );
+        views.preview_files = false;
+        preview.open(&file, views, true);
+        assert!(!preview.active(&file));
+        preview.toggle(&file);
+        preview.open(&file, views, true);
+        assert!(preview.active(&file));
+        let mut parsed = crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new\n");
+        parsed.sources = Some(crate::diff::RevisionText {
+            old: None,
+            new: None,
+        });
+        let diff = Center::diff("change.md".into(), parsed, super::super::DiffOrigin::GitHub);
+        views.order.rotate_left(2);
+        assert_eq!(
+            preview.open(&diff, views, false),
+            Some(crate::ui::DiffMode::Split)
+        );
+        assert!(!preview.active(&diff));
+        preview.link(&diff);
+        assert_eq!(preview.open(&diff, views, false), None);
+        assert!(preview.linked && preview.active(&diff));
     }
 
     #[test]

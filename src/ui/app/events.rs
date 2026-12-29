@@ -43,10 +43,8 @@ use crate::ui::minimap::MinimapEvent;
 use crate::ui::minimap::MinimapProps;
 use crate::ui::minimap::MinimapTextureCache;
 use crate::ui::nav::FileView;
-use crate::ui::nav::NavContext;
 use crate::ui::nav::NavHover;
 use crate::ui::nav::NavMapEvent;
-use crate::ui::nav::NavState;
 
 use crate::ui::sidebar::SidebarEvent;
 use crate::ui::sidebar::SidebarProps;
@@ -669,21 +667,6 @@ pub(in crate::ui) fn dropped_files(paths: &[PathBuf], cmds: &mut Vec<Cmd>) {
 }
 
 /// Draws the floating bottom-center navigation map and queues any clicked node keys.
-pub(in crate::ui) fn nav_map(
-    ui: &mut egui::Ui,
-    nav: &NavState,
-    ctx: &NavContext<'_>,
-    now: f64,
-    anchor: egui::Rect,
-    notice: Option<&str>,
-    cmds: &mut Vec<Cmd>,
-) -> NavHover {
-    let Some(model) = nav.model(ctx, now, anchor, notice) else {
-        return NavHover::Away;
-    };
-    show_nav_map(ui, &model, cmds)
-}
-
 pub(super) fn show_nav_map(
     ui: &mut egui::Ui,
     model: &crate::ui::nav::NavMapModel<'_>,
@@ -887,12 +870,18 @@ impl crate::ui::ReviewApp {
                 if self.menu_document().is_some_and(|d| d.preview.is_some())
                     && let Some(session) = &self.session
                 {
-                    self.code.preview.toggle(&session.center);
+                    if matches!(session.center, crate::ui::Center::Diff { .. }) {
+                        self.code.preview.render(&session.center);
+                    } else {
+                        self.code.preview.toggle(&session.center);
+                    }
                 }
             }
             Event::View(View::Layout(mode)) => {
                 if let Some(old) = self.menu_document().and_then(|d| d.mode) {
-                    self.code.preview.linked = false;
+                    if let Some(session) = &self.session {
+                        self.code.preview.source(&session.center);
+                    }
                     if old != mode {
                         self.preserve_position_after_mode_button(mode);
                     }

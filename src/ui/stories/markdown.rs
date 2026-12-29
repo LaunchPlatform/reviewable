@@ -140,7 +140,7 @@ impl Default for Fixture {
 
 impl StoryState for Fixture {
     fn logic(&mut self, ctx: &egui::Context) {
-        if self.active {
+        if self.active || self.changes {
             if self.changes {
                 self.preview.sample_diff(ctx);
             } else {
@@ -164,7 +164,9 @@ impl StoryState for Fixture {
         );
         ui.separator();
         if self.active {
-            self.preview.show(ui, self.preview.layout(self.mode), None);
+            self.preview.show(ui, self.preview.layout(), None);
+        } else if self.changes {
+            self.preview.sample_source(ui, self.mode);
         } else {
             self.preview = Preview::default();
             ui.monospace(self.source);
