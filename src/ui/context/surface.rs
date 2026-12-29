@@ -272,15 +272,17 @@ fn response(
     m: &Message,
     action: &mut Option<TurnAction>,
     layout: Option<(&mut widgets::Rows, widgets::Reflow)>,
-) {
+) -> egui::Rect {
+    let mut tail = egui::Rect::NOTHING;
     let calls = m.activity.as_ref().map_or(&[][..], |a| a.as_slice());
     widgets::approval(ui, calls, m.status);
     widgets::answer(ui, disclosure, |ui| {
         if layout.is_some() || m.status == Status::Pending {
             widgets::thinking(ui, &m.thinking, calls, m.status);
         }
-        response_body(ui, m, action, layout);
+        tail = response_body(ui, m, action, layout);
     });
+    tail
 }
 
 fn response_body(
@@ -288,7 +290,8 @@ fn response_body(
     m: &Message,
     action: &mut Option<TurnAction>,
     layout: Option<(&mut widgets::Rows, widgets::Reflow)>,
-) {
+) -> egui::Rect {
+    let mut tail = egui::Rect::NOTHING;
     match m.status {
         Status::Queued => {
             ui.weak("Queued");
@@ -316,14 +319,16 @@ fn response_body(
                 ui.weak("No final answer received.");
             }
             let inline = layout.is_none();
-            if let Some(md) = &m.rendered
-                && let Some(link) = md.show_answer(ui, layout)
-            {
-                *action = Some(TurnAction::Cite(m.id, link));
+            if let Some(md) = &m.rendered {
+                let (link, row) = md.show_answer(ui, layout);
+                tail = row;
+                if let Some(link) = link {
+                    *action = Some(TurnAction::Cite(m.id, link));
+                }
             }
             if !m.answer.is_empty() {
                 if inline {
-                    widgets::inline_copy(ui, &m.answer, m.rendered.as_deref());
+                    tail.max.x = widgets::inline_copy(ui, &m.answer, m.rendered.as_deref());
                 } else {
                     kit::HoverActions::for_card(ui).copy(ui, &m.answer, "Copy Markdown");
                 }
@@ -375,6 +380,7 @@ fn response_body(
             ui.weak(reason);
         }
     }
+    tail
 }
 pub(in crate::ui) fn header(
     ui: &mut Ui,
@@ -813,7 +819,8 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
             note_header(ui, n, actions, &turns, &mut s.focus, &mut open);
 
             thread::Collapsed(n.collapsed).show_body(ui, |ui| {
-                s.dirty |= n.show_annotation(ui);
+                let (changed, mut tail) = n.show_annotation(ui);
+                s.dirty |= changed;
                 for (idx, (i, m)) in turns.iter().enumerate() {
                     let follow_up = n.annotation.is_some() || idx > 0;
                     if follow_up {
@@ -829,9 +836,11 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                             open = Some((*i, m.id));
                         }
                     }
-                    ui.push_id(m.id, |ui| response(ui, None, m, &mut action, None));
+                    tail = ui
+                        .push_id(m.id, |ui| response(ui, None, m, &mut action, None))
+                        .inner;
                 }
-                thread::ai_footer(ui, actions, n.created, |ui| {
+                thread::ai_footer(ui, tail, actions, n.created, |ui| {
                     if let Some(r) = &n.location.lines {
                         let origin = if r.base {
                             LineOrigin::Base

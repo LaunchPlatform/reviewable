@@ -267,6 +267,7 @@ impl crate::shell::markdown::diagrams::Chart {
 }
 
 impl Document {
+    #[cfg(any(test, feature = "storybook"))]
     pub(in crate::ui) fn show_body(&self, ui: &mut Ui) {
         self.render(ui, None, None, None, &mut Clicked::default());
     }
@@ -275,13 +276,13 @@ impl Document {
         &self,
         ui: &mut Ui,
         answer: Option<(&mut Rows, Reflow)>,
-    ) -> Option<Arc<crate::exploration::LineLink>> {
+    ) -> (Option<Arc<crate::exploration::LineLink>>, egui::Rect) {
         let mut clicked = Clicked {
             answer: true,
             line: None,
         };
-        self.render(ui, None, None, answer, &mut clicked);
-        clicked.line
+        let tail = self.render(ui, None, None, answer, &mut clicked);
+        (clicked.line, tail)
     }
 
     fn render(
@@ -291,7 +292,9 @@ impl Document {
         preview: Option<(&menu::Selection, &mut Layout, std::ops::Range<usize>)>,
         answer: Option<(&mut Rows, Reflow)>,
         clicked: &mut Clicked,
-    ) {
+    ) -> egui::Rect {
+        let inline = images.is_none() && preview.is_none() && answer.is_none();
+        let mut tail = egui::Rect::NOTHING;
         let (preview, blocks) = preview
             .map_or((None, 0..self.0.len()), |(selection, layout, blocks)| {
                 (Some((selection, layout)), blocks)
@@ -306,6 +309,16 @@ impl Document {
             Block::Diagram(chart) => diagram(ui, chart),
             Block::Rule => {
                 ui.separator();
+            }
+            Block::Line(cell)
+                if inline
+                    && index + 1 == self.0.len()
+                    && !cell.code_block
+                    && cell.indent == 0
+                    && cell.quote.is_none()
+                    && !cell.spans.is_empty() =>
+            {
+                tail = wrapped_content(ui, &cell.spans, images, egui::Align::Min, clicked);
             }
             Block::Line(cell) => {
                 let (size, key) = layout.as_mut().map(|cache| cache.line(index, ui)).unzip();
@@ -337,6 +350,7 @@ impl Document {
                 draw(ui, index, &self.0[index]);
             }
         }
+        tail
     }
 }
 
@@ -471,7 +485,18 @@ fn show_content(
         }
         return;
     }
+    wrapped_content(ui, spans, images, align, clicked);
+}
+
+fn wrapped_content(
+    ui: &mut Ui,
+    spans: &[Span],
+    images: Option<(&Images, &[Source])>,
+    align: egui::Align,
+    clicked: &mut Clicked,
+) -> egui::Rect {
     ui.horizontal_wrapped(|ui| {
+        let gap = ui.spacing().item_spacing.x;
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         for chunk in spans.chunk_by(|a, b| {
             a.link == b.link
@@ -521,7 +546,11 @@ fn show_content(
                 run(ui, chunk, align, clicked);
             }
         }
-    });
+        let mut tail = ui.cursor();
+        tail.min.x += gap;
+        tail
+    })
+    .inner
 }
 
 fn copy_link(ui: &mut Ui, link: &str) {

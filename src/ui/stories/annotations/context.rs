@@ -496,16 +496,20 @@ impl Preview {
                 self.reveal_chat = true;
             }
             Collapsed(self.inline.collapsed).show_body(ui, |ui| {
-                ui.scope(|ui| {
-                    ui.label(EXPLANATION);
-                    crate::ui::context::widgets::inline_copy(ui, EXPLANATION, None);
+                let tail = ui
+                    .scope(|ui| {
+                        let mut tail = super::thread::body_text(ui, EXPLANATION);
+                        tail.max.x =
+                            crate::ui::context::widgets::inline_copy(ui, EXPLANATION, None);
+                        tail
+                    })
+                    .inner;
+                let tail = self.inline.show_turns(ui, tail);
+                super::thread::ai_footer(ui, tail, actions, Some(self.inline.created), |ui| {
+                    self.view.line_label(ui, REVIEW, 43);
                 });
                 ui.spacing_mut().item_spacing.y = 18.;
                 ui.add_space(9.);
-                self.inline.show_turns(ui);
-                super::thread::ai_footer(ui, actions, Some(self.inline.created), |ui| {
-                    self.view.line_label(ui, REVIEW, 43);
-                });
                 self.inline.show_editor(ui, REVIEW, prev);
             });
             if self.view.reveal.take().is_some() {

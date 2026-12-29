@@ -1687,7 +1687,7 @@ fn timestamp_hover_and_click_use_the_exact_comment() {
 }
 
 #[test]
-fn dated_thread_keeps_controls_in_bounds_and_time_below_the_body_on_the_right() {
+fn dated_thread_keeps_controls_in_bounds_and_time_beside_short_text() {
     let ctx = egui::Context::default();
     super::kit::install_fonts(&ctx);
     let mut root = crate::ui::fixtures::note("f", 1000, 1200, "test");
@@ -1744,6 +1744,67 @@ fn dated_thread_keeps_controls_in_bounds_and_time_below_the_body_on_the_right() 
     assert!(lines.y_range().contains(timestamp.center().y));
     let caret = bounds(&collapse);
     assert!(caret.right() <= 535.);
-    assert!(timestamp.top() >= bounds("test").bottom());
+    assert!(bounds("test").right() < lines.left());
+    assert!(bounds("test").y_range().contains(timestamp.center().y));
     assert!((caret.right()..=535.).contains(&timestamp.right()));
+}
+
+#[test]
+fn wrapped_markdown_shares_only_a_short_final_row_with_the_footer() {
+    for (words, fits) in [(13, true), (20, false)] {
+        let ctx = egui::Context::default();
+        super::kit::install_fonts(&ctx);
+        let text = "code ".repeat(words);
+        let md = crate::shell::markdown::Markdown::parse(text.trim());
+        let mut height = 0.;
+        let mut paint = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(340.);
+                    let actions = kit::HoverActions::for_card(ui);
+                    let (_, tail) = md.show_answer(ui, None);
+                    thread::ai_footer(ui, tail, actions, Some(jiff::Timestamp::now()), |ui| {
+                        thread::Anchor::Review.link(ui, 100, 110);
+                    });
+                    height = ui.min_rect().height();
+                },
+            );
+            output.textures_delta.clear();
+            (height, output)
+        };
+        let (idle, _) = paint(vec![]);
+        let (hovered, out) = paint(vec![egui::Event::PointerMoved(egui::pos2(10., 10.))]);
+        assert_eq!(idle, hovered);
+        let label = |prefix: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with(prefix) => Some(t),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {prefix}"))
+        };
+        let body = label("code");
+        assert!(body.galley.rows.len() > 1);
+        let last = body
+            .galley
+            .rows
+            .last()
+            .unwrap()
+            .rect()
+            .translate(body.pos.to_vec2());
+        let lines = label("Lines 100–110").visual_bounding_rect();
+        if fits {
+            assert!(
+                last.right() < lines.left() && last.y_range().contains(lines.center().y),
+                "{last:?} {lines:?}"
+            );
+        } else {
+            assert!(lines.top() >= last.bottom(), "{last:?} {lines:?}");
+        }
+    }
 }

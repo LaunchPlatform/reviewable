@@ -101,9 +101,9 @@ pub(super) fn sending(ui: &mut Ui, draft: &ReviewDraft, state: &ReviewUi<'_>) {
         ui.add(egui::Spinner::new().size(14.).color(accent(ui)))
             .on_hover_text("Sending to GitHub…");
     });
-    ui.label(&draft.body);
+    let tail = thread::body_text(ui, &draft.body);
     if draft.reply_to.is_none() {
-        thread::footer(ui, actions, None, |ui| {
+        thread::footer(ui, tail, actions, None, |ui| {
             let range = anchor(state, draft.lines, draft.end_line);
             ui.label(range.label(ui, draft.start_line, draft.end_line).0);
         });
@@ -156,13 +156,13 @@ fn body(
         }
         return;
     }
-    if let Some(markdown) = &comment.markdown {
-        markdown.show_body(ui);
+    let tail = if let Some(markdown) = &comment.markdown {
+        markdown.show_answer(ui, None).1
     } else {
-        ui.label(&comment.body);
-    }
+        thread::body_text(ui, &comment.body)
+    };
     if comment.reply_to.is_none() || comment.time.is_some() {
-        thread::footer(ui, actions, comment.time.as_ref(), |ui| {
+        thread::footer(ui, tail, actions, comment.time.as_ref(), |ui| {
             if comment.reply_to.is_none() {
                 location(ui, index, comment, state);
             }

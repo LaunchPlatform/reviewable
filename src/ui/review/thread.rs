@@ -217,35 +217,70 @@ pub(in crate::ui) fn header_tools(ui: &mut Ui, tools: impl FnOnce(&mut Ui)) {
     );
 }
 
+/// A wrapping row leaves its cursor immediately after the last line, even
+/// when earlier lines filled the entire card.
+pub(in crate::ui) fn body_text(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> egui::Rect {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(text);
+        ui.cursor()
+    })
+    .inner
+}
+
 pub(in crate::ui) fn ai_footer(
     ui: &mut Ui,
+    tail: egui::Rect,
     actions: HoverActions,
     created: Option<jiff::Timestamp>,
-    location: impl FnOnce(&mut Ui),
+    location: impl FnMut(&mut Ui),
 ) {
     let time = created.map(|created| crate::shell::ReviewTime {
         created,
         url: String::new(),
     });
-    footer(ui, actions, time.as_ref(), location);
+    footer(ui, tail, actions, time.as_ref(), location);
 }
 
-/// Keep the time at the right edge and let the location wrap on narrow cards.
+/// Measure the entire group without interaction. Hidden links reserve exactly
+/// the same space as visible ones, so revealing them never moves the code.
 pub(in crate::ui) fn footer(
     ui: &mut Ui,
+    tail: egui::Rect,
     actions: HoverActions,
     time: Option<&crate::shell::ReviewTime>,
-    location: impl FnOnce(&mut Ui),
+    mut location: impl FnMut(&mut Ui),
 ) {
+    let mut draw = |ui: &mut Ui| {
+        if let Some(time) = time {
+            actions.show(ui, |ui| super::timestamp(ui, time));
+        }
+        actions.show(ui, &mut location);
+    };
+    let layout = Layout::right_to_left(Align::Center);
+    let right = ui.max_rect().right().min(tail.right());
+    if tail.left() < right && tail.bottom() >= ui.min_rect().bottom() - 0.5 {
+        let row = egui::Rect::from_min_max(tail.min, egui::pos2(right, tail.bottom()));
+        let mut measure = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("measure-footer")
+                .invisible()
+                .sizing_pass()
+                .max_rect(row)
+                .layout(layout),
+        );
+        measure.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        draw(&mut measure);
+        let size = measure.min_size();
+        if size.x <= row.width() && size.y <= row.height() + 0.5 {
+            let mut inline = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(layout));
+            draw(&mut inline);
+            return;
+        }
+    }
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
-        Layout::right_to_left(Align::Center).with_main_wrap(true),
-        |ui| {
-            if let Some(time) = time {
-                actions.show(ui, |ui| super::timestamp(ui, time));
-            }
-            actions.show(ui, location);
-        },
+        layout.with_main_wrap(true),
+        draw,
     );
 }
 

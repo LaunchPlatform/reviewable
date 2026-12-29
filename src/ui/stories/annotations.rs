@@ -747,14 +747,12 @@ impl Example {
                 ui.label(EXPLANATION_MODEL).on_hover_text("Explanation model");
             });
             Collapsed(conversation.collapsed).show_body(ui, |ui| {
-                match target.side {
-                    Side::Deleted => {
-                        ui.label("The old lookup removed the tree, so this return moves it straight to the caller. There’s no tree left in the cache.");
-                    }
+                let tail = match target.side {
+                    Side::Deleted => thread::body_text(ui, "The old lookup removed the tree, so this return moves it straight to the caller. There’s no tree left in the cache."),
                     Side::Added => explanation(ui, &self.format, &mut self.diagrams),
-                }
-                conversation.show_turns(ui);
-                thread::ai_footer(ui, actions, Some(conversation.created), |ui| self.view.line_label(ui, target, start));
+                };
+                let tail = conversation.show_turns(ui, tail);
+                thread::ai_footer(ui, tail, actions, Some(conversation.created), |ui| self.view.line_label(ui, target, start));
                 conversation.show_editor(ui, target, previous);
             });
         });
@@ -848,7 +846,7 @@ impl Conversation {
         })
     }
 
-    fn show_turns(&self, ui: &mut Ui) {
+    fn show_turns(&self, ui: &mut Ui, mut tail: egui::Rect) -> egui::Rect {
         let mut prior_model = EXPLANATION_MODEL;
         for turn in &self.turns {
             ui.separator();
@@ -857,8 +855,9 @@ impl Conversation {
                 ui.colored_label(green(ui), turn.model);
             }
             prior_model = turn.model;
-            ui.label(turn.answer);
+            tail = thread::body_text(ui, turn.answer);
         }
+        tail
     }
 
     fn show_editor(&mut self, ui: &mut Ui, target: Target, previous: Mode) {
@@ -881,7 +880,7 @@ impl Conversation {
     }
 }
 
-fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
+fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) -> egui::Rect {
     match format {
         Format::Walkthrough => {
             ui.label(
@@ -893,22 +892,21 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
             views.flow(ui);
             ui.label("On a miss, execution continues at line 45. The loader parses the file once, saves a clone on line 46 and returns the original tree.");
             views.sequence(ui);
-            ui.label("The next request for the same ID takes the shorter path. A file edit produces a different ID and starts a fresh lookup.");
+            thread::body_text(ui, "The next request for the same ID takes the shorter path. A file edit produces a different ID and starts a fresh lookup.")
         }
         Format::Sequence => {
             ui.label("A miss on line 42 sends the loader to the parser. Follow the solid requests and dashed replies to see which copy stays in the cache.");
             views.sequence(ui);
-            ui.label(
-                "The caller gets the original tree. The cache keeps the clone for later requests.",
-            );
+            thread::body_text(ui, "The caller gets the original tree. The cache keeps the clone for later requests.")
         }
         Format::Pending => {
             ui.colored_label(accent(ui), "You   Why clone the tree here?");
             crate::ui::context::widgets::pending_reply(ui);
+            egui::Rect::NOTHING
         }
-        Format::Upstream => {}
+        Format::Upstream => egui::Rect::NOTHING,
         Format::Brief | Format::Combined | Format::Diff(_) => {
-            ui.colored_label(ui.visuals().strong_text_color(), "Cloning gives the caller its own tree while keeping the cached tree available for the next lookup.");
+            thread::body_text(ui, RichText::new("Cloning gives the caller its own tree while keeping the cached tree available for the next lookup.").strong())
         }
         Format::Article => {
             ui.label(
@@ -920,7 +918,7 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
             ui.strong("The cost of a cache hit");
             ui.label("The early return skips parsing. It still pays for a clone, and the cost depends on how Tree stores its nodes. A shared handle can be cheap to clone. A deep copy grows with the tree.");
             ui.strong("What to check next");
-            ui.label("Look at the Clone implementation before changing the return type. Returning a reference would tie the caller’s use of the tree to a borrow of the cache.");
+            thread::body_text(ui, "Look at the Clone implementation before changing the return type. Returning a reference would tie the caller’s use of the tree to a borrow of the cache.")
         }
         Format::Diagram => {
             ui.label(
@@ -930,9 +928,7 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
             );
             ui.label("A lookup by content ID decides whether the loader needs to parse the file.");
             views.flow(ui);
-            ui.label(
-                "A hit returns immediately on line 43. Only a miss reaches the parser on line 45.",
-            );
+            thread::body_text(ui, "A hit returns immediately on line 43. Only a miss reaches the parser on line 45.")
         }
     }
 }

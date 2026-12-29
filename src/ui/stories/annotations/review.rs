@@ -124,8 +124,8 @@ impl Thread {
             }
             Part::Details(_) => {}
             Part::Body(actions) => {
-                ui.label(self.body);
-                thread::footer(ui, actions, self.author.timestamp().as_ref(), |ui| {
+                let tail = thread::body_text(ui, self.body);
+                thread::footer(ui, tail, actions, self.author.timestamp().as_ref(), |ui| {
                     view.line_label(ui, self.target, self.target.line);
                 });
             }
@@ -134,9 +134,9 @@ impl Thread {
                     ui.scope(|ui| {
                         let actions = kit::HoverActions::for_card(ui);
                         ui.horizontal(|ui| author.identity(ui));
-                        ui.label(*body);
+                        let tail = thread::body_text(ui, *body);
                         if let Some(time) = author.timestamp() {
-                            thread::footer(ui, actions, Some(&time), |_| {});
+                            thread::footer(ui, tail, actions, Some(&time), |_| {});
                         }
                     });
                 }
@@ -214,9 +214,9 @@ impl Post {
                 Status::Submitted => ui.colored_label(green(ui), "Submitted locally"),
             };
         });
-        ui.label(&self.body);
+        let tail = thread::body_text(ui, &self.body);
         if self.kind == Kind::Comment {
-            thread::footer(ui, actions, None, |ui| {
+            thread::footer(ui, tail, actions, None, |ui| {
                 view.line_label(ui, self.target, self.target.line);
             });
         }

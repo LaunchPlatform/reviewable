@@ -578,6 +578,21 @@ fn agent_body_wraps_below_the_byline_without_a_divider() {
             && copy.center().y > bounds.center().y,
         "copy {copy:?} should overlay the lower-right of {bounds:?}"
     );
+    let clock = crate::ui::kit::phosphor_icon("clock").unwrap().0;
+    let time = hovered
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with(clock) => {
+                Some(t.visual_bounding_rect())
+            }
+            _ => None,
+        })
+        .expect("timestamp on hover");
+    assert!(
+        !time.intersects(copy),
+        "timestamp {time:?} covers Copy {copy:?}"
+    );
     let byline = output
         .shapes
         .iter()
