@@ -78,8 +78,8 @@ pub(in crate::ui) enum CommandId {
     Fetch,
     EnterZen,
     ExitZen,
-    EnterZenFullscreen,
-    ExitZenFullscreen,
+    EnterFullscreen,
+    ExitFullscreen,
     FindInFile,
     SearchProject,
 
@@ -109,14 +109,6 @@ pub(in crate::ui) enum SessionGate {
     Open,
 }
 
-/// Zen keyboard navigation, including the fullscreen layout.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::ui) enum ZenGate {
-    Off,
-    On,
-    Fullscreen,
-}
-
 /// Whether source lines wrap inside the code pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum WrapGate {
@@ -139,7 +131,8 @@ pub(in crate::ui) enum TabGate {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) struct CommandGates {
     pub(in crate::ui) session: SessionGate,
-    pub(in crate::ui) zen: ZenGate,
+    pub(in crate::ui) nav: super::NavMode,
+    pub(in crate::ui) fullscreen: super::Fullscreen,
     pub(in crate::ui) wrap: WrapGate,
     pub(in crate::ui) tabs: TabGate,
 }
@@ -460,42 +453,34 @@ fn push_repository_commands(commands: &mut Vec<CommandSpec>, gates: CommandGates
         "Download remote branch tips. Does not change local branches or files.",
         "",
     ));
-    match gates.zen {
-        ZenGate::Off => commands.push(spec(
+    commands.push(match gates.nav {
+        super::NavMode::Off => spec(
             CommandId::EnterZen,
             "Enter Zen mode",
             "Keyboard navigation with H J K L",
             "Alt+Z",
-        )),
-        ZenGate::On => {
-            commands.push(spec(
-                CommandId::ExitZen,
-                "Exit Zen mode",
-                "Return to mouse navigation",
-                "Alt+Z",
-            ));
-            commands.push(spec(
-                CommandId::EnterZenFullscreen,
-                "Enter Zen fullscreen",
-                "Hide the sidebar and cover the screen",
-                "F",
-            ));
-        }
-        ZenGate::Fullscreen => {
-            commands.push(spec(
-                CommandId::ExitZen,
-                "Exit Zen mode",
-                "Return to mouse navigation",
-                "Alt+Z",
-            ));
-            commands.push(spec(
-                CommandId::ExitZenFullscreen,
-                "Exit Zen fullscreen",
-                "Show the sidebar again",
-                "F",
-            ));
-        }
-    }
+        ),
+        super::NavMode::Zen => spec(
+            CommandId::ExitZen,
+            "Exit Zen mode",
+            "Return to mouse navigation",
+            "Alt+Z",
+        ),
+    });
+    commands.push(match gates.fullscreen {
+        super::Fullscreen::Off => spec(
+            CommandId::EnterFullscreen,
+            "Enter fullscreen",
+            "Hide the sidebar and cover the screen",
+            "F",
+        ),
+        super::Fullscreen::Active => spec(
+            CommandId::ExitFullscreen,
+            "Exit fullscreen",
+            "Restore the previous layout",
+            "F",
+        ),
+    });
     commands.push(spec(
         CommandId::FindInFile,
         "Find in file",
@@ -1582,13 +1567,13 @@ mod tests {
     use super::SessionGate;
     use super::TabGate;
     use super::WrapGate;
-    use super::ZenGate;
     use super::commands_for;
     use super::forced_mode;
     use super::list_commands;
     use super::list_files;
     use super::rank_label;
     use super::tab_gate;
+    use crate::ui::{Fullscreen, NavMode};
 
     fn file(path: &str, mark: FileMark) -> PanelFile<'_> {
         PanelFile { path, mark }
@@ -1730,7 +1715,8 @@ mod tests {
             &commands_for(
                 CommandGates {
                     session: SessionGate::Closed,
-                    zen: ZenGate::Off,
+                    nav: NavMode::Off,
+                    fullscreen: Fullscreen::Off,
                     wrap: WrapGate::Scroll,
                     tabs: TabGate::Lone,
                 },
@@ -1746,7 +1732,8 @@ mod tests {
         let closed = commands_for(
             CommandGates {
                 session: SessionGate::Closed,
-                zen: ZenGate::Off,
+                nav: NavMode::Off,
+                fullscreen: Fullscreen::Off,
                 wrap: WrapGate::Scroll,
                 tabs: TabGate::Lone,
             },
@@ -1769,7 +1756,8 @@ mod tests {
         let zen = commands_for(
             CommandGates {
                 session: SessionGate::Open,
-                zen: ZenGate::On,
+                nav: NavMode::Zen,
+                fullscreen: Fullscreen::Off,
                 wrap: WrapGate::Scroll,
                 tabs: TabGate::Lone,
             },
@@ -1780,14 +1768,15 @@ mod tests {
         assert!(zen.iter().any(|command| command.id == CommandId::ExitZen));
         assert!(
             zen.iter()
-                .any(|command| command.id == CommandId::EnterZenFullscreen)
+                .any(|command| command.id == CommandId::EnterFullscreen)
         );
         assert!(zen.iter().all(|command| command.id != CommandId::EnterZen));
 
         let full = commands_for(
             CommandGates {
                 session: SessionGate::Open,
-                zen: ZenGate::Fullscreen,
+                nav: NavMode::Zen,
+                fullscreen: Fullscreen::Active,
                 wrap: WrapGate::Scroll,
                 tabs: TabGate::Lone,
             },
@@ -1795,7 +1784,7 @@ mod tests {
         );
         assert!(
             full.iter()
-                .any(|command| command.id == CommandId::ExitZenFullscreen)
+                .any(|command| command.id == CommandId::ExitFullscreen)
         );
 
         assert!(
@@ -1813,7 +1802,8 @@ mod tests {
         let scroll = commands_for(
             CommandGates {
                 session: SessionGate::Open,
-                zen: ZenGate::Off,
+                nav: NavMode::Off,
+                fullscreen: Fullscreen::Off,
                 wrap: WrapGate::Scroll,
                 tabs: TabGate::Lone,
             },
@@ -1832,7 +1822,8 @@ mod tests {
         let wrapped = commands_for(
             CommandGates {
                 session: SessionGate::Open,
-                zen: ZenGate::Off,
+                nav: NavMode::Off,
+                fullscreen: Fullscreen::Off,
                 wrap: WrapGate::Wrap,
                 tabs: TabGate::Lone,
             },
@@ -1881,7 +1872,8 @@ mod tests {
     fn gates(tabs: TabGate) -> CommandGates {
         CommandGates {
             session: SessionGate::Closed,
-            zen: ZenGate::Off,
+            nav: NavMode::Off,
+            fullscreen: Fullscreen::Off,
             wrap: WrapGate::Scroll,
             tabs,
         }

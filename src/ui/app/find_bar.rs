@@ -359,7 +359,7 @@ impl crate::ui::ReviewApp {
         self.sidebar_hidden = false;
         self.side_tab = crate::ui::sidebar::SideTab::Search;
         self.context_ui.expanded = false;
-        self.zen_fullscreen = crate::ui::ZenFullscreen::Off;
+        self.fullscreen = crate::ui::Fullscreen::Off;
         self.global_search.focus = crate::ui::global_search::FocusRequest::Query;
         self.code.focused = false;
         let selection = if self.in_review() {

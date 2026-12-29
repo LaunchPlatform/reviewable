@@ -3,7 +3,7 @@
 //! Provides three presentations backed by the same borrowed [`ProgressProps`]:
 //! - [`show_status`] — compact single-line indicator inside the fixed-height bottom status bar.
 //! - [`show_overlay`] — non-reflowing floating corner pill (`egui::Area`) when the status bar is
-//!   hidden (such as Zen Fullscreen).
+//!   hidden (such as Fullscreen).
 //! - [`show`] — framed banner for the folder picker and CLI page.
 
 use crate::ui::kit;
@@ -131,7 +131,7 @@ pub(in crate::ui) fn show_status(
 
 /// Paints a non-reflowing floating progress pill anchored to the bottom-right corner of `anchor`.
 ///
-/// Used when the bottom status bar is hidden (such as Zen Fullscreen) so background progress
+/// Used when the bottom status bar is hidden (such as Fullscreen) so background progress
 /// remains visible without shifting the code viewport.
 pub(in crate::ui) fn show_overlay(
     ui: &egui::Ui,

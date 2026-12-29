@@ -80,6 +80,7 @@ enum Surface {
     Edit,
     View,
     Picker,
+    Fullscreen,
 }
 
 struct Fixture {
@@ -223,6 +224,15 @@ impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut Ui) {
         use egui::ThemePreference;
         use project_menu::{Menu, View};
+        if self.surface == Surface::Fullscreen {
+            if ui.button("Exit fullscreen (F)").clicked()
+                || project_menu::take_key(ui.ctx(), egui::Modifiers::NONE, egui::Key::F)
+            {
+                self.surface = Surface::Review;
+            }
+            self.content(ui);
+            return;
+        }
         let theme = match ui.ctx().options(|o| o.theme_preference) {
             ThemePreference::System => ThemeChoice::System,
             ThemePreference::Light => ThemeChoice::Light,
@@ -272,6 +282,7 @@ impl StoryState for Fixture {
                 View::Sidebar => self.sidebar = !self.sidebar,
                 View::Context => self.context = !self.context,
             },
+            Some(project_menu::Event::Fullscreen) => self.surface = Surface::Fullscreen,
             Some(project_menu::Event::Zen) => {
                 self.nav = if self.nav == NavMode::Zen {
                     NavMode::Off
@@ -343,6 +354,10 @@ impl Fixture {
             );
         });
         ui.separator();
+        self.content(ui);
+    }
+
+    fn content(&mut self, ui: &mut Ui) {
         if self.markdown == Some(true) {
             self.preview.show(ui);
         } else if self.markdown.is_some() {

@@ -837,7 +837,7 @@ impl crate::ui::ReviewApp {
             Event::Browse => cmds.push(Cmd::Browse),
             Event::Reload => cmds.push(Cmd::Refresh),
             Event::Zen => cmds.push(Cmd::ToggleZen),
-            Event::Fullscreen => cmds.push(Cmd::ToggleZenFullscreen),
+            Event::Fullscreen => cmds.push(Cmd::ToggleFullscreen),
             Event::Recent(root) => cmds.push(Cmd::OpenPath(root)),
             Event::Commands => {
                 self.toggle_command_panel(ctx, crate::ui::command_panel::PanelMode::Commands);
@@ -1063,7 +1063,7 @@ impl crate::ui::ReviewApp {
             return;
         } else if !preview && document.is_some() && take_key(ctx, Modifiers::COMMAND, Key::A) {
             Event::Edit(Edit::SelectAll, None)
-        } else if !self.is_zen_fullscreen()
+        } else if !self.is_fullscreen()
             && let Some(action) = View::shortcut(ctx)
             && !(preview && action == View::Wrap)
         {
