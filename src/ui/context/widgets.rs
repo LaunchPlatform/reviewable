@@ -34,7 +34,7 @@ impl<I: Default, M> Chat<I, M> {
     }
 }
 
-// Indices remain stable when tabs close. History reopens the original session.
+// Indices remain stable when tabs close so links can reopen the original session.
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub(in crate::ui) struct Sessions<I, M> {
     pub(in crate::ui) chats: Vec<Chat<I, M>>,
@@ -343,28 +343,50 @@ pub(in crate::ui) fn bubble(ui: &mut Ui, question: &str, source: Option<&str>) -
     visit
 }
 
-fn panel_title(ui: &mut Ui, tool: Tool, state: ContextUiState) {
-    let draggable = !state.expanded && state.windows == Windows::None;
-    let start = ui.cursor().left();
-    if draggable {
-        ui.add_space(18.);
-    }
-    let title =
-        ui.add(egui::Label::new(RichText::new(tool.name()).strong().size(16.)).selectable(false));
-    if !draggable {
-        return;
-    }
-    let mut rect = title.rect.expand2(vec2(3., 4.));
-    rect.set_left(start);
-    let grip = ui
-        .interact(
-            rect,
-            ui.make_persistent_id("panel-grip"),
-            egui::Sense::click_and_drag(),
-        )
-        .on_hover_cursor(egui::CursorIcon::Grab)
-        .on_hover_text("Drag above or below to stack");
-    grip.dnd_set_drag_payload(tool);
+fn title_bar(ui: &mut Ui, state: ContextUiState, tool: Tool) -> Option<ContextEvent> {
+    ui.horizontal(|ui| {
+        ui.set_height(31.);
+        ui.spacing_mut().item_spacing.x = 4.;
+        // interact_pos can linger for a frame after the pointer leaves a window.
+        let hovered = ui.input(|i| i.pointer.hover_pos().is_some())
+            && ui.rect_contains_pointer(ui.max_rect());
+        let draggable = !state.expanded && state.windows == Windows::None;
+        let start = ui.cursor().left();
+        if draggable {
+            // Keep the heading in place when the grip appears.
+            ui.add_space(18.);
+        }
+        let title = ui
+            .add(egui::Label::new(RichText::new(tool.name()).strong().size(16.)).selectable(false));
+        if draggable {
+            let mut rect = title.rect.expand2(vec2(3., 4.));
+            rect.set_left(start);
+            let grip = ui
+                .interact(
+                    rect,
+                    ui.make_persistent_id("panel-grip"),
+                    egui::Sense::click_and_drag(),
+                )
+                .on_hover_cursor(egui::CursorIcon::Grab)
+                .on_hover_text("Drag above or below to stack");
+            grip.dnd_set_drag_payload(tool);
+            if hovered {
+                paint_grip(ui, &grip);
+            }
+        }
+        if !hovered {
+            return None;
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            panel_buttons(ui, state, tool)
+        })
+        .inner
+    })
+    .inner
+}
+
+fn paint_grip(ui: &Ui, grip: &egui::Response) {
+    let rect = grip.rect;
     let amount = kit::interaction(ui, grip.id, (grip.hovered() || grip.dragged()).into());
     let color = ui
         .visuals()
@@ -372,23 +394,18 @@ fn panel_title(ui: &mut Ui, tool: Tool, state: ContextUiState) {
         .lerp_to_gamma(accent(ui), amount);
     for y in [-5., 0., 5.] {
         for x in [3., 8.] {
-            ui.painter()
-                .circle_filled(egui::pos2(start + x, rect.center().y + y), 1.45, color);
+            ui.painter().circle_filled(
+                egui::pos2(rect.left() + x, rect.center().y + y),
+                1.45,
+                color,
+            );
         }
     }
 }
 
 fn panel_buttons(ui: &mut Ui, state: ContextUiState, tool: Tool) -> Option<ContextEvent> {
     if state.windows.contains(tool) {
-        let label = action_label(
-            ui,
-            "arrow-square-in",
-            "Dock back",
-            ui.visuals().text_color(),
-        );
-        return ui
-            .add(kit::button(label))
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
+        return kit::compact_icon_button(ui, "arrow-square-in", "↙", "Dock back")
             .clicked()
             .then_some(ContextEvent::DockBack(tool));
     }
@@ -438,26 +455,7 @@ impl<I: Default, M> Sessions<I, M> {
         if tool == Tool::Ai && self.active.is_none() {
             self.create();
         }
-        let mut event = None;
-        ui.horizontal(|ui| {
-            ui.set_height(31.);
-            ui.spacing_mut().item_spacing.x = 4.;
-            panel_title(ui, tool, state);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                event = panel_buttons(ui, state, tool);
-                if tool == Tool::Context {
-                    return;
-                }
-                ui.menu_button("History", |ui| {
-                    for i in (0..self.chats.len()).rev() {
-                        if ui.add(kit::button(&self.chats[i].title)).clicked() {
-                            self.select(Tab::Chat(i));
-                            ui.close();
-                        }
-                    }
-                });
-            });
-        });
+        let event = title_bar(ui, state, tool);
         ui.separator();
         self.tabs(ui, tool);
         ui.separator();

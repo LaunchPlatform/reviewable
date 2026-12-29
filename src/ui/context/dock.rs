@@ -363,6 +363,72 @@ mod tests {
     }
 
     #[test]
+    fn only_the_hovered_title_bar_shows_controls() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut state = ContextUiState {
+            top: Some(Tool::Ai),
+            ..Default::default()
+        };
+        let mut frame = |events| panel_frame(&ctx, &mut state, 800., events);
+        let idle = frame(vec![]);
+        for title in ["AI", "Context"] {
+            let heading = idle.iter().find(|(text, _)| text == title).unwrap();
+            let hovered = frame(vec![Event::PointerMoved(pos2(300., heading.1.y))]);
+            assert!(hovered.contains(heading), "heading shifted on hover");
+            let away = frame(vec![Event::PointerGone]);
+            for name in ["arrow-square-out", "corners-out", "x"] {
+                let glyph = crate::ui::kit::phosphor_icon(name).unwrap().0;
+                assert!(
+                    !idle
+                        .iter()
+                        .chain(&away)
+                        .any(|(text, _)| text.contains(glyph)),
+                    "{name} visible outside the title bar: {idle:?} {away:?}"
+                );
+                let mut icons = hovered.iter().filter(|(text, _)| text.contains(glyph));
+                assert!((icons.next().unwrap().1.y - heading.1.y).abs() < 5.);
+                assert!(icons.next().is_none());
+            }
+            assert!(
+                !idle
+                    .iter()
+                    .chain(&hovered)
+                    .any(|(text, _)| text == "History")
+            );
+        }
+    }
+
+    #[test]
+    fn detached_tools_show_only_the_dock_icon_on_hover() {
+        let glyph = crate::ui::kit::phosphor_icon("arrow-square-in").unwrap().0;
+        for tool in [Tool::Ai, Tool::Context] {
+            let ctx = egui::Context::default();
+            crate::ui::kit::install_fonts(&ctx);
+            let mut state = ContextUiState::default();
+            state.pop_out(tool);
+            let mut frame = |events| panel_frame(&ctx, &mut state, 400., events);
+            // The embedded test viewport measures its contents on the first frame.
+            frame(vec![]);
+            let idle = frame(vec![]);
+            assert!(!idle.iter().any(|(text, _)| text.contains(glyph)));
+            let title = idle
+                .iter()
+                .find(|(text, _)| text == tool.name())
+                .expect("detached title")
+                .1;
+            let hovered = frame(vec![Event::PointerMoved(title)]);
+            let icon = glyph.to_string();
+            assert!(hovered.iter().any(|(text, _)| text == &icon), "{hovered:?}");
+            assert!(
+                !hovered
+                    .iter()
+                    .any(|(text, _)| text.contains("Dock back") || text == "History")
+            );
+        }
+    }
+
+    #[test]
     fn expanding_either_panel_uses_the_whole_window_and_restores_the_stack() {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
@@ -374,10 +440,15 @@ mod tests {
         let mut frame = |events| panel_frame(&ctx, &mut state, 800., events);
         let mut press = |icon: &str, index: usize| {
             let glyph = crate::ui::kit::phosphor_icon(icon).unwrap().0;
-            let pos = frame(vec![])
+            let title = frame(vec![])
                 .into_iter()
-                .filter(|(s, _)| s.contains(glyph))
+                .filter(|(s, _)| s == "AI" || s == "Context")
                 .nth(index)
+                .expect("panel title")
+                .1;
+            let pos = frame(vec![Event::PointerMoved(title)])
+                .into_iter()
+                .find(|(s, _)| s.contains(glyph))
                 .expect("panel control")
                 .1;
             frame(vec![Event::PointerMoved(pos)]);
