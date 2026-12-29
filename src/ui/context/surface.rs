@@ -831,7 +831,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                     }
                     ui.push_id(m.id, |ui| response(ui, None, m, &mut action, None));
                 }
-                thread::footer(ui, actions, None, |ui| {
+                thread::ai_footer(ui, actions, n.created, |ui| {
                     if let Some(r) = &n.location.lines {
                         let origin = if r.base {
                             LineOrigin::Base

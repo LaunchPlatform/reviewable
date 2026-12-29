@@ -504,7 +504,9 @@ impl Preview {
                 ui.spacing_mut().item_spacing.y = 18.;
                 ui.add_space(9.);
                 self.inline.show_turns(ui);
-                super::thread::footer(ui, actions, None, |ui| self.view.line_label(ui, REVIEW, 43));
+                super::thread::ai_footer(ui, actions, Some(self.inline.created), |ui| {
+                    self.view.line_label(ui, REVIEW, 43)
+                });
                 self.inline.show_editor(ui, REVIEW, prev);
             });
             if self.view.reveal.take().is_some() {

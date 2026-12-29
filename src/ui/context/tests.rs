@@ -186,6 +186,27 @@ fn a_dismissed_location_can_be_visited_without_reviving_it_or_crossing_revisions
     assert!(!copy.matches(&document()));
 }
 #[test]
+fn annotation_time_survives_reopening_and_replies_without_redating_old_threads() {
+    let mut book = Book::default();
+    let key = book.note(Location {
+        document: document(),
+        lines: None,
+    });
+    assert!(book.notes[0].created.is_none());
+    book.submit(Some(key), question(0));
+    let created = book.notes[0].created.expect("first submission");
+    let mut saved = serde_json::to_value(&book).unwrap();
+    let mut restored: Book = serde_json::from_value(saved.clone()).unwrap();
+    restored.submit(Some(key), question(0));
+    assert_eq!(restored.notes[0].created, Some(created));
+
+    saved["notes"][0].as_object_mut().unwrap().remove("created");
+    let mut legacy: Book = serde_json::from_value(saved).unwrap();
+    legacy.submit(Some(key), question(0));
+    assert!(legacy.notes[0].created.is_none());
+}
+
+#[test]
 fn reopening_a_closed_chat_preserves_models_drafts_and_thread_identity() {
     let mut book = Book::default();
     let key = book.note(Location {
@@ -640,6 +661,13 @@ fn annotation_collapse_tracks_the_card_edge_across_reply_states() {
                 && toggle.y_range().contains(close.center().y),
             "misaligned actions at {width}: {reply:?} {toggle:?} {close:?}"
         );
+        if key == thread && !collapsed {
+            let clock = crate::ui::kit::phosphor_icon("clock").unwrap().0;
+            let time = bounds(&format!("{clock}just now"));
+            let lines = bounds("Lines 103–114");
+            assert!(lines.right() < time.left() && lines.y_range().contains(time.center().y));
+            assert!(time.right() <= width.min(800.));
+        }
         let gap = width.min(800.) - toggle.right();
         assert!(
             (10.0..26.).contains(&gap),
@@ -1743,11 +1771,13 @@ fn converging_revisions_do_not_steal_another_notes_restore_link() {
     s.pin(id, 0);
     s.pin(id, 1);
     let second = s.book.notes[2].key;
+    let created = s.book.notes[2].created.expect("pinned note");
     s.book.notes[2].dismissed = true;
     s.book.notes[1].versions.push("First".into());
     s.book.notes[1].annotation.as_mut().unwrap().note = "Second".into();
     s.pin(id, 1);
     assert_eq!(s.reveal_code, Some(second));
+    assert_eq!(s.book.notes[2].created, Some(created));
     assert!(!s.book.notes[2].dismissed);
     s.pin(id, 0);
     assert_eq!(s.reveal_code, Some(s.book.notes[1].key));

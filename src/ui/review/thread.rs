@@ -217,6 +217,19 @@ pub(in crate::ui) fn header_tools(ui: &mut Ui, tools: impl FnOnce(&mut Ui)) {
     );
 }
 
+pub(in crate::ui) fn ai_footer(
+    ui: &mut Ui,
+    actions: HoverActions,
+    created: Option<jiff::Timestamp>,
+    location: impl FnOnce(&mut Ui),
+) {
+    let time = created.map(|created| crate::shell::ReviewTime {
+        created,
+        url: String::new(),
+    });
+    footer(ui, actions, time.as_ref(), location);
+}
+
 /// Keep the time at the right edge and let the location wrap on narrow cards.
 pub(in crate::ui) fn footer(
     ui: &mut Ui,

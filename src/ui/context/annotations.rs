@@ -338,6 +338,7 @@ impl State {
             if n.annotation.is_none() {
                 n.editing = false;
                 n.input.model = self.book.models.selection(model);
+                n.created = Some(jiff::Timestamp::now());
                 n.annotation = Some(proposal);
             }
             n.collapsed = false;

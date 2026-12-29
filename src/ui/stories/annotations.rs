@@ -423,6 +423,7 @@ enum Mode {
 }
 
 struct Conversation {
+    created: jiff::Timestamp,
     mode: Mode,
     dismissed: bool,
     collapsed: bool,
@@ -464,6 +465,7 @@ impl Example {
 impl Default for Conversation {
     fn default() -> Self {
         Self {
+            created: jiff::Timestamp::now() - std::time::Duration::from_secs(7200),
             mode: Mode::Read,
             dismissed: false,
             collapsed: false,
@@ -750,7 +752,7 @@ impl Example {
                     Side::Added => explanation(ui, &self.format, &mut self.diagrams),
                 }
                 conversation.show_turns(ui);
-                thread::footer(ui, actions, None, |ui| self.view.line_label(ui, target, start));
+                thread::ai_footer(ui, actions, Some(conversation.created), |ui| self.view.line_label(ui, target, start));
                 conversation.show_editor(ui, target, previous);
             });
         });
