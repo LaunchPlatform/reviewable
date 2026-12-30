@@ -7,11 +7,13 @@ use std::collections::HashSet;
 
 use crate::git::FileListMark;
 use crate::git::FileStat;
+use crate::settings::ZenHud;
 
 use super::file_icons::EntryKind;
 use super::file_icons::file_icon;
 use super::file_icons::icon_label;
 use super::kit::row::RowState;
+use super::page_icon::PageIcon;
 use super::shortcut::CommandKey;
 use super::sidebar::added_count_color;
 use super::sidebar::removed_count_color;
@@ -78,6 +80,7 @@ pub(in crate::ui) enum CommandId {
     Fetch,
     EnterZen,
     ExitZen,
+    SetZenHud(ZenHud),
     EnterFullscreen,
     ExitFullscreen,
     FindInFile,
@@ -132,6 +135,7 @@ pub(in crate::ui) enum TabGate {
 pub(in crate::ui) struct CommandGates {
     pub(in crate::ui) session: SessionGate,
     pub(in crate::ui) nav: super::NavMode,
+    pub(in crate::ui) zen_hud: ZenHud,
     pub(in crate::ui) fullscreen: super::Fullscreen,
     pub(in crate::ui) wrap: WrapGate,
     pub(in crate::ui) tabs: TabGate,
@@ -467,6 +471,16 @@ fn push_repository_commands(commands: &mut Vec<CommandSpec>, gates: CommandGates
             "Alt+Z",
         ),
     });
+    let (target, title) = match gates.zen_hud {
+        ZenHud::Shown => (ZenHud::Hidden, "Hide Zen mode HUD"),
+        ZenHud::Hidden => (ZenHud::Shown, "Show Zen mode HUD"),
+    };
+    commands.push(spec(
+        CommandId::SetZenHud(target),
+        title,
+        "Toggle the navigation map",
+        "",
+    ));
     commands.push(match gates.fullscreen {
         super::Fullscreen::Off => spec(
             CommandId::EnterFullscreen,
@@ -1434,9 +1448,13 @@ fn diff_label(ui: &egui::Ui, diff: &PanelDiff<'_>) -> egui::text::LayoutJob {
 
 fn command_label(ui: &egui::Ui, command: &CommandSpec) -> egui::text::LayoutJob {
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let mut job = if let CommandId::Page(page) = command.id
-        && let Some(icon) = super::page_icon::PageIcon::internal(page)
-    {
+    let icon = match command.id {
+        CommandId::Page(page) => PageIcon::internal(page),
+        CommandId::SetZenHud(ZenHud::Hidden) => PageIcon::phosphor("eye-slash"),
+        CommandId::SetZenHud(ZenHud::Shown) => PageIcon::phosphor("eye"),
+        _ => None,
+    };
+    let mut job = if let Some(icon) = icon {
         icon.label(ui, command.title)
     } else {
         let mut label = egui::text::LayoutJob::default();
@@ -1716,6 +1734,7 @@ mod tests {
                 CommandGates {
                     session: SessionGate::Closed,
                     nav: NavMode::Off,
+                    zen_hud: super::ZenHud::Shown,
                     fullscreen: Fullscreen::Off,
                     wrap: WrapGate::Scroll,
                     tabs: TabGate::Lone,
@@ -1733,6 +1752,7 @@ mod tests {
             CommandGates {
                 session: SessionGate::Closed,
                 nav: NavMode::Off,
+                zen_hud: super::ZenHud::Shown,
                 fullscreen: Fullscreen::Off,
                 wrap: WrapGate::Scroll,
                 tabs: TabGate::Lone,
@@ -1757,6 +1777,7 @@ mod tests {
             CommandGates {
                 session: SessionGate::Open,
                 nav: NavMode::Zen,
+                zen_hud: super::ZenHud::Shown,
                 fullscreen: Fullscreen::Off,
                 wrap: WrapGate::Scroll,
                 tabs: TabGate::Lone,
@@ -1776,6 +1797,7 @@ mod tests {
             CommandGates {
                 session: SessionGate::Open,
                 nav: NavMode::Zen,
+                zen_hud: super::ZenHud::Shown,
                 fullscreen: Fullscreen::Active,
                 wrap: WrapGate::Scroll,
                 tabs: TabGate::Lone,
@@ -1803,6 +1825,7 @@ mod tests {
             CommandGates {
                 session: SessionGate::Open,
                 nav: NavMode::Off,
+                zen_hud: super::ZenHud::Shown,
                 fullscreen: Fullscreen::Off,
                 wrap: WrapGate::Scroll,
                 tabs: TabGate::Lone,
@@ -1823,6 +1846,7 @@ mod tests {
             CommandGates {
                 session: SessionGate::Open,
                 nav: NavMode::Off,
+                zen_hud: super::ZenHud::Shown,
                 fullscreen: Fullscreen::Off,
                 wrap: WrapGate::Wrap,
                 tabs: TabGate::Lone,
@@ -1873,6 +1897,7 @@ mod tests {
         CommandGates {
             session: SessionGate::Closed,
             nav: NavMode::Off,
+            zen_hud: super::ZenHud::Shown,
             fullscreen: Fullscreen::Off,
             wrap: WrapGate::Scroll,
             tabs,

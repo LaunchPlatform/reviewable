@@ -221,6 +221,7 @@ fn command_gates(app: &crate::ui::ReviewApp) -> CommandGates {
     CommandGates {
         session,
         nav: app.nav_mode,
+        zen_hud: app.preferences.zen_hud(),
         fullscreen: app.fullscreen,
         wrap,
         tabs: tab_gate(app.tabs.tabs().len(), app.tabs.active_index()),
@@ -812,6 +813,47 @@ mod tests {
         app.apply(Cmd::TabMenu(id, TabAction::Close));
         assert_eq!(tab_paths(&app), ["view.rs"]);
         assert_eq!(app.selections.len(), 1);
+    }
+
+    #[test]
+    fn ctrl_p_toggles_the_hud_without_leaving_zen() {
+        use crate::settings::ZenHud;
+        use crate::ui::NavMode;
+
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        app.session = Some(crate::ui::fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "local",
+        ));
+        app.nav_mode = NavMode::Zen;
+        for (time, expected) in [(1.0, ZenHud::Hidden), (2.0, ZenHud::Shown)] {
+            run_frame(
+                &ctx,
+                &mut app,
+                vec![key(egui::Key::P, egui::Modifiers::COMMAND)],
+                time,
+            );
+            run_frame(&ctx, &mut app, vec![release(egui::Key::P)], time + 0.1);
+            run_frame(
+                &ctx,
+                &mut app,
+                vec![egui::Event::Text(">hud".into())],
+                time + 0.2,
+            );
+            run_frame(
+                &ctx,
+                &mut app,
+                vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+                time + 0.3,
+            );
+            run_frame(&ctx, &mut app, vec![release(egui::Key::Enter)], time + 0.4);
+            assert_eq!(app.preferences.zen_hud(), expected);
+            assert_eq!(app.nav_mode, NavMode::Zen);
+            assert!(!app.command_panel.is_open());
+        }
     }
 
     #[test]

@@ -3,12 +3,15 @@
 use super::Story;
 use super::StoryState;
 use crate::git::FileStat;
+use crate::settings::ZenHud;
 use crate::ui::command_panel::CommandGates;
+use crate::ui::command_panel::CommandId;
 use crate::ui::command_panel::CommandPanelEvent;
 use crate::ui::command_panel::CommandPanelProps;
 use crate::ui::command_panel::CommandPanelReport;
 use crate::ui::command_panel::CommandPanelState;
 use crate::ui::command_panel::FileMark;
+use crate::ui::command_panel::PanelChoice;
 use crate::ui::command_panel::PanelDiff;
 use crate::ui::command_panel::PanelFile;
 use crate::ui::command_panel::PanelMode;
@@ -61,6 +64,18 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             folder: "Components/Navigation",
+            tags: &["commands", "zen", "visibility"],
+            group: GROUP,
+            name: "Zen mode HUD",
+            make: || {
+                Box::new(Fixture {
+                    seed: "hud".to_owned(),
+                    ..Fixture::commands()
+                })
+            },
+        },
+        Story {
+            folder: "Components/Navigation",
             tags: &["commands", "fullscreen"],
             group: GROUP,
             name: "Fullscreen without Zen",
@@ -92,6 +107,7 @@ struct Fixture {
     state: CommandPanelState,
     mode: PanelMode,
     seed: String,
+    zen_hud: ZenHud,
     session: SessionGate,
     tabs: TabGate,
     files: Vec<(&'static str, FileMark)>,
@@ -111,6 +127,7 @@ impl Fixture {
             state: CommandPanelState::default(),
             mode: PanelMode::Files,
             seed: String::new(),
+            zen_hud: ZenHud::Shown,
             session: SessionGate::Open,
             tabs: TabGate::Lone,
             files: vec![
@@ -207,6 +224,7 @@ impl StoryState for Fixture {
         let gates = CommandGates {
             session: self.session,
             nav: NavMode::Off,
+            zen_hud: self.zen_hud,
             fullscreen: Fullscreen::Off,
             wrap: WrapGate::Scroll,
             tabs: self.tabs,
@@ -243,6 +261,11 @@ impl StoryState for Fixture {
         };
         let report = show_in(ui, &props, ui.available_rect_before_wrap());
         if let Some(event) = report.events.last() {
+            if let CommandPanelEvent::Accept(PanelChoice::Command(CommandId::SetZenHud(hud), _)) =
+                event
+            {
+                self.zen_hud = *hud;
+            }
             self.last = format!("{event:?}");
         }
         self.state.on_report(&report);

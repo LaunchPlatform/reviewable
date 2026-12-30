@@ -201,6 +201,9 @@ impl crate::ui::ReviewApp {
             CommandId::Pull => self.start_git_read(crate::ui::GitReadKind::Pull),
             CommandId::Fetch => self.start_git_read(crate::ui::GitReadKind::Fetch),
             CommandId::EnterZen | CommandId::ExitZen => self.toggle_zen_without_ctx(),
+            CommandId::SetZenHud(hud) => {
+                self.apply_settings_event(crate::ui::settings::SettingsEvent::ZenHud(hud));
+            }
             CommandId::EnterFullscreen | CommandId::ExitFullscreen => {
                 self.toggle_fullscreen();
             }
