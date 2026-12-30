@@ -73,7 +73,7 @@ REVIEWABLE_CODEX_TRACE=1 target/debug/reviewable 2> >(grep --line-buffered '^cod
 ```
 
 Tracing is off by default. It writes to stderr on the protocol worker. Time is
-relative to client creation. Outbound lines mark attempted sends. Inbound
+relative to the first traced client in the process. Outbound lines mark attempted sends. Inbound
 lines report the decision at dispatch. A response can pass dispatch and still
 fail later checks on the account, billing, model or sandbox. A match of
 `None` means no comparison was available. For an early turn announcement,
@@ -90,9 +90,9 @@ as `unknown`. Responses have no method.
 
 | Phase | Dispatch rules |
 | --- | --- |
-| All | Ignore disabled remote control and well-formed app lists. Stop on configuration warnings, enabled remote control or any server request. |
+| All | Ignore disabled remote control and well-formed app lists. Stop on configuration warnings or enabled remote control. The worker denies server requests with RPC error `-32601` before dispatch. |
 | Login | Require successful completion for the pending login. Allow account and quota updates while awaiting completion and during the first subsequent account read. |
-| Discovery and thread creation | Require the matching RPC response. Allow thread start and status announcements. Account and quota changes block disclosure outside the initial login exception. |
+| Discovery and thread creation | Require the matching RPC response. Allow status announcements. Require thread starts to match the pending creation and its destination metadata. Account and quota changes block disclosure outside the initial login exception. |
 | Awaiting turn response | Match thread start and status by thread. Check both known advisory warnings. Correlate a single early turn start with the response. Never infer permission to retry from a notification. |
 | Streaming | Check the active thread and turn for text, reasoning, token usage and completion. Allow only user, assistant and reasoning items. Ignore quota updates during the turn and recheck before the next prompt. |
 | After completion | Ignore trailing token usage only for the last successful thread and turn pair. The next explicit request revalidates the account, quota and models. An ambiguous failure retires the connection. |

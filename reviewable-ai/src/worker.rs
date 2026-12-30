@@ -264,6 +264,9 @@ impl Process {
             if value.get("method").is_none() || value.get("id").is_none() {
                 return Ok(value);
             }
+            if self.agent == Agent::Codex {
+                crate::codex::trace::deny_request(&value);
+            }
             self.denials_left = self.denials_left.checked_sub(1).ok_or(LIMIT)?;
             let mut response = json!({
                 "id": value["id"],
@@ -271,6 +274,9 @@ impl Process {
             });
             if value.get("jsonrpc").is_some() {
                 response["jsonrpc"] = json!("2.0");
+            }
+            if self.agent == Agent::Codex {
+                crate::codex::trace::send_denial();
             }
             self.write(&response, cancel)?;
         }

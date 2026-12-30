@@ -1,6 +1,6 @@
 //! Opt-in stderr diagnostics. Only literals and schema members can reach output.
 use serde_json::Value;
-use std::{io::Write, time::Instant};
+use std::{io::Write, sync::OnceLock, time::Instant};
 
 pub(super) struct Trace(Option<Instant>);
 
@@ -15,11 +15,34 @@ fn matches_id(actual: Option<&Value>, expected: Option<&str>) -> Option<bool> {
     Some(actual? == expected?)
 }
 
+// The transport denies server requests before adapter dispatch.
+pub(crate) fn deny_request(value: &Value) {
+    if let Some(start) = Trace::new().0 {
+        let method = known(value["method"].as_str().unwrap_or_default());
+        let _ = writeln!(
+            std::io::stderr(),
+            "codex +{}ms in request {method} reject",
+            start.elapsed().as_millis()
+        );
+    }
+}
+
+pub(crate) fn send_denial() {
+    if let Some(start) = Trace::new().0 {
+        let _ = writeln!(
+            std::io::stderr(),
+            "codex +{}ms out response code=-32601",
+            start.elapsed().as_millis()
+        );
+    }
+}
+
 impl Trace {
     pub(super) fn new() -> Self {
+        static START: OnceLock<Instant> = OnceLock::new();
         Self(
             (std::env::var_os("REVIEWABLE_CODEX_TRACE").as_deref() == Some("1".as_ref()))
-                .then(Instant::now),
+                .then(|| *START.get_or_init(Instant::now)),
         )
     }
 
@@ -52,13 +75,17 @@ impl Trace {
                 (true,false) => "response",
                 _ => "notification",
             };
-            let method = known(v["method"].as_str().unwrap_or_default());
+            let method = v["method"].as_str().map_or("-", known);
             let p = &v["params"];
             let rpc = id.map(|i| i == request);
             let t = matches_id(p.get("threadId").or_else(||p["thread"].get("id")), thread);
-            let u = matches_id(p.get("turnId").or_else(||p["turn"].get("id")).or_else(||v["result"]["turn"].get("id")), turn);
+            let actual_turn = p.get("turnId")
+                .or_else(|| p["turn"].get("id"))
+                .or_else(|| v["result"]["turn"].get("id"));
+            let u = matches_id(actual_turn, turn);
             let code = v["error"]["code"].as_i64();
-            format!("codex +{}ms in {kind} {method} rpc_match={rpc:?} thread_match={t:?} turn_match={u:?} code={code:?}",start.elapsed().as_millis())
+            let ms = start.elapsed().as_millis();
+            format!("codex +{ms}ms in {kind} {method} rpc_match={rpc:?} thread_match={t:?} turn_match={u:?} code={code:?}")
         });
         Dispatch {
             line,

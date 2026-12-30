@@ -78,7 +78,7 @@ fn isolated_home_no_parent_environment_and_denied_client_requests() {
         [ "$HOME" = "$PWD" ]
         [ "$CODEX_HOME" = "$HOME" ]
         [ -z "${CARGO_MANIFEST_DIR-}" ]
-        printf '%s\n' '{"jsonrpc":"2.0","id":"approval","method":"session/request_permission","params":{"secret":"private"}}'
+        printf '%s\n' '{"jsonrpc":"2.0","id":"approval","method":"item/commandExecution/requestApproval","params":{"secret":"private"}}'
         read -r reply
         printf '{"id":1,"result":%s}\n' "$reply"
     "#,

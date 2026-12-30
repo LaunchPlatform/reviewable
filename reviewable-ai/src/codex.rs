@@ -1,6 +1,6 @@
 //! Codex App Server v2. One isolated process owns sign-in, discovery and independent ephemeral turns.
 //! Wire fields follow the schemas from codex-cli 0.172.0-alpha.2 and 0.180.0.
-mod trace;
+pub(crate) mod trace;
 use crate::{Agent, Billing, Capabilities, Session, VerifiedTurn, worker::Process};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -274,9 +274,27 @@ impl<W: Wire> Client<W> {
         }
     }
 
+    // Announcements can race either RPC. Check the same destination fields
+    // regardless of which copy of the thread arrives first.
+    fn checked_thread(&self, thread: &Value, model: &str) -> Result<String> {
+        if thread["cwd"] != self.wire.cwd()?
+            || thread["modelProvider"] != "openai"
+            || thread["ephemeral"] != true
+            || self
+                .version
+                .as_deref()
+                .is_some_and(|v| thread["cliVersion"] != v)
+            || (!thread["model"].is_null() && thread["model"] != model)
+        {
+            return Err(SCOPE);
+        }
+        field(thread, "id")
+    }
+
     fn call(&mut self, method: &'static str, params: &Value, cancel: &AtomicBool) -> Result<Value> {
         // Login completion can precede its account and usage notifications.
         // Only the immediately following read establishes the initial identity.
+        let mut announced = None;
         let initial = std::mem::take(&mut self.login_completed) && method == "account/read";
         self.next += 1;
         self.trace.send(method);
@@ -295,6 +313,9 @@ impl<W: Wire> Client<W> {
                     .filter(|v| v.is_object())
                     .cloned()
                     .ok_or_else(|| step_error(method))?;
+                if announced.is_some_and(|id: String| result["thread"]["id"] != id) {
+                    return Err(SCOPE);
+                }
                 dispatch.accept();
                 return Ok(result);
             }
@@ -302,7 +323,13 @@ impl<W: Wire> Client<W> {
                 Some("account/updated" | "account/rateLimits/updated") if initial => (),
                 Some("account/updated") => return Err(CHANGED),
 
-                Some("thread/started" | "thread/status/changed") => (),
+                Some("thread/started") if method == "thread/start" && announced.is_none() => {
+                    announced = Some(self.checked_thread(
+                        &msg["params"]["thread"],
+                        params["model"].as_str().ok_or(INVALID)?,
+                    )?);
+                }
+                Some("thread/status/changed") => (),
                 Some("account/rateLimits/updated") => return Err(QUOTA),
                 _ => return Err(step_error(method)),
             }
@@ -484,7 +511,7 @@ impl<W: Wire> Client<W> {
                     dispatch.accept();
                     continue;
                 }
-                Some("thread/started") if p["thread"]["id"] == thread => (),
+                Some("thread/started") if self.checked_thread(&p["thread"], model)? == thread => (),
                 Some("thread/status/changed") if p["threadId"] == thread => (),
                 Some("warning") if text_only_advisory(p, thread, model) => (),
                 Some("account/updated") => return Err(CHANGED),
@@ -536,7 +563,8 @@ impl<W: Wire> Client<W> {
             }
             if method == "account/rateLimits/updated"
                 || (method == "thread/status/changed" && p["threadId"] == thread)
-                || (method == "thread/started" && p["thread"]["id"] == thread)
+                || (method == "thread/started"
+                    && self.checked_thread(&p["thread"], model)? == thread)
             {
                 dispatch.ignore();
                 continue;
@@ -667,25 +695,17 @@ impl<W: Wire> Session for &mut Client<W> {
         let info = self.call("thread/start", &params, cancel)?;
         if info["model"] != request.model()
             || info["cwd"] != cwd
-            || info["thread"]["cwd"] != cwd
-            || self
-                .version
-                .as_deref()
-                .is_some_and(|version| info["thread"]["cliVersion"] != version)
-            || (!info["thread"]["model"].is_null() && info["thread"]["model"] != request.model())
             || info
                 .get("instructionSources")
                 .is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty()))
             || info["modelProvider"] != "openai"
-            || info["thread"]["modelProvider"] != "openai"
-            || info["thread"]["ephemeral"] != true
             || info["approvalPolicy"] != "never"
             || info["sandbox"]["type"] != "readOnly"
             || info["sandbox"]["networkAccess"] != false
         {
             return Err(SCOPE);
         }
-        let thread = field(&info["thread"], "id")?;
+        let thread = self.checked_thread(&info["thread"], request.model())?;
         let params = json!({
             "threadId":thread,"model":request.model(),
             "input":[{"type":"text","text":request.prompt()}]

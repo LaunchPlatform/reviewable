@@ -511,3 +511,60 @@ fn server_request_cannot_impersonate_discovery_response() {
     assert!(result.is_err());
     assert!(!f.sent.iter().any(|v| v["method"] == "turn/start"));
 }
+
+#[test]
+fn thread_announcements_cannot_contradict_the_destination() {
+    for index in [5, 6, 7] {
+        for (key, value) in [
+            ("model", json!("fallback")),
+            ("modelProvider", json!("other")),
+            ("cwd", json!("/other")),
+            ("ephemeral", json!(false)),
+        ] {
+            let mut f = transcript();
+            let mut thread = f.replies[5]["result"]["thread"].clone();
+            thread[key] = value;
+            f.replies.insert(
+                index,
+                json!({"method":"thread/started","params":{"thread":thread}}),
+            );
+            let result = subscription(&choice(), Client::new(&mut f)).answer(
+                "private",
+                &AtomicBool::new(false),
+                |_| {},
+            );
+            assert!(result.is_err(), "{key} at {index}");
+            if index == 5 {
+                assert!(!f.sent.iter().any(|v| v["method"] == "turn/start"));
+            }
+        }
+    }
+}
+
+#[test]
+fn reasoning_and_usage_are_scoped_and_never_streamed_as_answers() {
+    for method in [
+        "item/reasoning/summaryTextDelta",
+        "item/reasoning/summaryPartAdded",
+        "item/reasoning/textDelta",
+        "thread/tokenUsage/updated",
+    ] {
+        for id in ["turn", "other"] {
+            let mut f = transcript();
+            f.replies.insert(7,json!({"method":method,"params":{"threadId":"thread","turnId":id,"delta":"hidden"}}));
+            let mut text = String::new();
+            let result = subscription(&choice(), Client::new(&mut f)).answer(
+                "private",
+                &AtomicBool::new(false),
+                |s| text.push_str(s),
+            );
+            if id == "turn" {
+                assert_eq!(result.as_deref(), Ok("λ"));
+                assert_eq!(text, "λ");
+            } else {
+                assert!(result.is_err());
+                assert_eq!(text, "");
+            }
+        }
+    }
+}
