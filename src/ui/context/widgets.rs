@@ -370,7 +370,11 @@ pub(in crate::ui) fn title_bar(
                     egui::Sense::click_and_drag(),
                 )
                 .on_hover_cursor(egui::CursorIcon::Grab)
-                .on_hover_text("Drag above or below to stack");
+                .on_hover_text(if state.top.is_some() {
+                    "Drag above or below to reorder"
+                } else {
+                    "Drag the other toolbar icon here to stack"
+                });
             grip.dnd_set_drag_payload(tool);
             actions.show(ui, |ui| paint_grip(ui, &grip));
         }

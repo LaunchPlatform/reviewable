@@ -81,8 +81,15 @@ fn pane_layouts() -> Vec<Story> {
             folder: "Components/Code",
             tags: &["inspection", "chat"],
             group: "Context and AI",
+            name: "Single panel",
+            make: || Box::new(Fixture::tools(None)),
+        },
+        Story {
+            folder: "Components/Code",
+            tags: &["inspection", "chat"],
+            group: "Context and AI",
             name: "Stacked panels",
-            make: || Box::new(Fixture::stacked()),
+            make: || Box::new(Fixture::tools(Some(Tool::Context))),
         },
         Story {
             folder: "Components/Code",
@@ -230,7 +237,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn stacked() -> Self {
+    fn tools(top: Option<Tool>) -> Self {
         let mut panes = ContextPanes::default();
         crate::ui::context::panel::place_call_path(
             &mut panes,
@@ -238,7 +245,7 @@ impl Fixture {
             fixtures::shared_edge_view(),
         );
         let mut story = Self::new(panes, None);
-        story.state.top = Some(Tool::Context);
+        story.state.top = top;
         story
     }
 

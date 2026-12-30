@@ -184,7 +184,10 @@ fn rail(ui: &mut Ui, state: ContextUiState, selected: Tool) -> Option<ContextEve
                 });
             let tip = if detached {
                 format!("Focus {} window", tool.name())
-            } else if state.windows == Windows::None {
+            } else if state.windows == Windows::None
+                && state.open
+                && (!active || state.top.is_some())
+            {
                 format!("{hint}\nDrag above or below to stack")
             } else {
                 hint.to_owned()
@@ -214,17 +217,17 @@ fn rail(ui: &mut Ui, state: ContextUiState, selected: Tool) -> Option<ContextEve
     event
 }
 
-fn drop_target(ui: &Ui, body: Rect, upper: Rect, lower: Rect) -> Option<ContextEvent> {
+fn drop_target(
+    ui: &Ui,
+    body: Rect,
+    target: impl FnOnce(Tool, egui::Pos2) -> (Rect, Option<ContextEvent>),
+) -> Option<ContextEvent> {
     let tool = *egui::DragAndDrop::payload::<Tool>(ui.ctx())?;
     let pos = ui.input(|i| i.pointer.interact_pos())?;
     if !body.intersect(ui.clip_rect()).contains(pos) {
         return None;
     }
-    let (top, target) = if pos.y < body.center().y {
-        (tool, upper)
-    } else {
-        (tool.other(), lower)
-    };
+    let (target, action) = target(tool, pos);
     let color = kit::accent(ui);
     ui.painter().rect(
         target.shrink(3.),
@@ -234,8 +237,7 @@ fn drop_target(ui: &Ui, body: Rect, upper: Rect, lower: Rect) -> Option<ContextE
         egui::StrokeKind::Inside,
     );
     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-    ui.input(|i| i.pointer.primary_released())
-        .then_some(ContextEvent::Stack(top))
+    action.filter(|_| ui.input(|i| i.pointer.primary_released()))
 }
 
 pub(in crate::ui) fn show(
@@ -297,8 +299,19 @@ pub(in crate::ui) fn show(
             pane(selected, body);
         }
         if !state.expanded && state.windows == Windows::None {
-            event = drop_target(ui, body, upper, lower).or(event);
+            event = drop_target(ui, body, |tool, pos| {
+                if state.top.is_none() && selected == tool {
+                    (body, None)
+                } else if pos.y < divider.center().y {
+                    (upper, Some(ContextEvent::Stack(tool)))
+                } else {
+                    (lower, Some(ContextEvent::Stack(tool.other())))
+                }
+            })
+            .or(event);
         }
+    } else if !state.open && state.windows == Windows::None {
+        event = drop_target(ui, area, |tool, _| (area, Some(ContextEvent::Show(tool)))).or(event);
     }
     for tool in [Tool::Context, Tool::Ai] {
         if state.windows.contains(tool) {
@@ -515,7 +528,7 @@ mod tests {
     }
 
     #[test]
-    fn dragging_the_context_heading_stacks_without_selecting_text() {
+    fn dragging_the_only_heading_preserves_the_panel_without_selecting_text() {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let mut state = ContextUiState::default();
@@ -546,7 +559,80 @@ mod tests {
             pressed: false,
             modifiers: egui::Modifiers::NONE,
         }]);
-        assert_eq!(state.top, Some(Tool::Ai));
+        assert!(state.open && state.top.is_none());
+        super::super::with(&ctx, |s| {
+            assert!(s.book.sessions.chats.is_empty());
+            assert_eq!(s.book.sessions.tool(), Tool::Context);
+        });
+    }
+
+    #[test]
+    fn drop_preview_and_release_agree_for_single_and_stacked_tools() {
+        use super::ContextEvent;
+        for selected in [Tool::Context, Tool::Ai] {
+            for (dragged, top, y, expected) in [
+                (selected, None, 120., None),
+                (selected, None, 680., None),
+                (selected.other(), None, 120., Some(selected.other())),
+                (selected.other(), None, 680., Some(selected)),
+                (selected, Some(selected), 680., Some(selected.other())),
+            ] {
+                let ctx = egui::Context::default();
+                crate::ui::kit::install_fonts(&ctx);
+                let state = ContextUiState {
+                    top,
+                    ..Default::default()
+                };
+                let pos = pos2(160., y);
+                let frame = |pressed| {
+                    let mut event = None;
+                    let input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            Pos2::ZERO,
+                            egui::vec2(400., 800.),
+                        )),
+                        events: vec![
+                            Event::PointerMoved(pos),
+                            Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    };
+                    let output = ctx.run_ui(input, |ui| {
+                        egui::DragAndDrop::set_payload(&ctx, dragged);
+                        event = super::show(ui, state, selected, |_, _| None);
+                    });
+                    let preview = output
+                        .shapes
+                        .iter()
+                        .rev()
+                        .find_map(|s| match &s.shape {
+                            egui::Shape::Rect(r)
+                                if r.rect.width() > 300. && r.stroke.width > 0. =>
+                            {
+                                Some(r.rect)
+                            }
+                            _ => None,
+                        })
+                        .expect("drop preview");
+                    output.drop_without_applying_deltas();
+                    (preview, event)
+                };
+                let (preview, pending) = frame(true);
+                assert!(pending.is_none());
+                assert!(preview.contains(pos));
+                assert_eq!(
+                    preview.contains(pos2(pos.x, 800. - y)),
+                    expected.is_none(),
+                    "{selected:?} dragging {dragged:?}: {preview:?}"
+                );
+                assert_eq!(frame(false).1, expected.map(ContextEvent::Stack));
+            }
+        }
     }
 
     #[test]
@@ -616,12 +702,18 @@ mod tests {
         assert_eq!(drag(ai, pos2(150., 640.)).top, Some(Tool::Context));
         let resized = drag(pos2(180., 400.), pos2(180., 540.));
         assert!(resized.dock_ratio > 0.65 && (resized.stack_ratio - 0.5).abs() < 0.01);
+        // The point lies below the column midpoint but above the resized divider.
+        assert_eq!(drag(ai, pos2(150., 480.)).top, Some(Tool::Ai));
         assert_eq!(drag(ai, ai).top, None);
         super::super::with(&ctx, |s| {
             assert_eq!(s.book.sessions.selected, super::super::Tab::References);
         });
         let context = pos2(380., 22.);
+        assert_eq!(drag(context, pos2(160., 670.)).top, None);
         assert!(!drag(context, context).open);
+        let reopened = drag(ai, pos2(380., 640.));
+        assert!(reopened.open && reopened.top.is_none());
+        assert!(!drag(ai, ai).open);
         assert!(drag(ai, ai).open);
         super::super::with(&ctx, |s| {
             assert_eq!(s.book.sessions.chats.len(), 1);
