@@ -931,6 +931,40 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn call_path_follows_only_current_tab_file_commands() {
+        use crate::ui::{Cmd, ReviewApp, fixtures};
+        let mut app = ReviewApp::new(None);
+        app.repaint_ctx.set(egui::Context::default()).ok();
+        app.session = Some(fixtures::file_session(
+            ".".into(),
+            SymbolIndex::default(),
+            "local.rs",
+            "checkout",
+        ));
+        app.pulls = with_main_diff();
+        app.apply(Cmd::PullRequest(Event::File(0)));
+        let file = crate::shell::PullFile {
+            path: "src/helper.rs".into(),
+            line: 1,
+            span: None,
+        };
+        for (event, new_tab) in [
+            (Event::File(1), false),
+            (Event::Browse(file.clone(), false), false),
+            (Event::FileTab(0), true),
+            (Event::FileTab(0), true),
+            (Event::Browse(file, true), true),
+        ] {
+            let tab = app.tabs.active().id;
+            place_inspection(&mut app.pulls, Inspection::Paths);
+            app.apply(Cmd::PullRequest(event.clone()));
+            assert_eq!(app.tabs.active().id != tab, new_tab, "{event:?}");
+            let panes = app.pulls.viewer.get_mut().inspection_mut();
+            assert_eq!(panes.current_path.is_some(), !new_tab, "{event:?}");
+        }
+    }
+
+    #[test]
     fn call_path_survives_definition_navigation_within_one_review_tab() {
         let mut state = with_main_diff();
         state.remember(3);

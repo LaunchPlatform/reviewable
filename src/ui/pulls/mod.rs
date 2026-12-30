@@ -1657,6 +1657,11 @@ impl State {
         if self.write_blocks(&event) || self.blocked(&event) {
             return;
         }
+        // Sidebar commands select the file before the shell creates the tab,
+        // so they bypass the tab check in visit restoration.
+        if matches!(event, Event::FileTab(_) | Event::Browse(_, true)) {
+            self.viewer.get_mut().clear_document();
+        }
         match event {
             Event::AllowImages => self.images.once = true,
             Event::TrustAuthor | Event::ReviewOnce => self.start_pending_review(ctx),
