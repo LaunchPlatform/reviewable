@@ -568,3 +568,70 @@ fn reasoning_and_usage_are_scoped_and_never_streamed_as_answers() {
         }
     }
 }
+
+#[test]
+fn mcp_startup_progress_can_straddle_thread_and_turn_responses() {
+    // The desktop trace had thread/started and then MCP progress before turn/start replied.
+    for (index, status) in [
+        (6, "starting"),
+        (7, "ready"),
+        (5, "failed"),
+        (8, "cancelled"),
+    ] {
+        let mut f = transcript();
+        let thread = f.replies[5]["result"]["thread"].clone();
+        f.replies.insert(
+            index,
+            json!({"method":"thread/started","params":{"thread":thread}}),
+        );
+        f.replies.insert(
+            index + 1,
+            json!({"method":"mcpServer/startupStatus/updated","params":{
+                "threadId":"thread","name":"fixture","status":status
+            }}),
+        );
+        let mut text = String::new();
+        let result = subscription(&choice(), Client::new(&mut f)).answer(
+            "private",
+            &AtomicBool::new(false),
+            |chunk| text.push_str(chunk),
+        );
+        assert_eq!(result.as_deref(), Ok("λ"));
+        assert_eq!(text, "λ");
+        assert_eq!(
+            f.sent
+                .iter()
+                .filter(|m| m["method"] == "turn/start")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn mcp_progress_requires_scope_and_never_authorizes_tools() {
+    let method = "mcpServer/startupStatus/updated";
+    for event in [
+        json!({"method":method,"params":{"name":"fixture","status":"starting","threadId":"other"}}),
+        json!({"method":method,"params":{"name":"fixture","status":"ready"}}),
+        json!({"method":method,"params":{"status":"starting","threadId":"thread"}}),
+        json!({"method":method,"params":{"name":"fixture","status":"private","threadId":"thread"}}),
+        json!({"method":method,"params":{"name":"fixture","status":"ready","threadId":"thread","turnId":"other"}}),
+        json!({"method":method,"params":{"name":"fixture","status":"failed","threadId":"thread","error":{}}}),
+        json!({"id":7,"method":method,"params":{"name":"fixture","status":"ready","threadId":"thread"}}),
+        json!({"method":"mcpServer/event/stream/notification","params":{"threadId":"thread"}}),
+        json!({"method":"item/mcpToolCall/progress","params":{"threadId":"thread","turnId":"turn"}}),
+        json!({"method":"item/started","params":{"threadId":"thread","turnId":"turn","item":{"type":"mcpToolCall"}}}),
+    ] {
+        for index in [6, 7] {
+            let mut f = transcript();
+            f.replies.insert(index, event.clone());
+            let error = subscription(&choice(), Client::new(&mut f))
+                .answer("private", &AtomicBool::new(false), |_| {
+                    panic!("unexpected answer")
+                })
+                .unwrap_err();
+            assert!(!error.contains("private"));
+        }
+    }
+}

@@ -173,6 +173,25 @@ fn field(v: &Value, key: &str) -> Result<String> {
         .ok_or(INVALID)
 }
 
+// App Server v2 McpServerStatusUpdatedNotification reports server startup only.
+// The thread emitter supplies threadId even though the shared schema permits null.
+// Never interpret server names, diagnostic text or startup success as authority.
+fn mcp_startup_progress(params: &Value) -> bool {
+    params["name"]
+        .as_str()
+        .is_some_and(|name| !name.trim().is_empty())
+        && matches!(
+            params["status"].as_str(),
+            Some("starting" | "ready" | "failed" | "cancelled")
+        )
+        && params.get("turnId").is_none()
+        && (params["durationMs"].is_null() || params["durationMs"].is_u64())
+        && (params["environmentId"].is_null() || params["environmentId"].is_string())
+        && (params["error"].is_null() || params["error"].is_string())
+        && (params["failureReason"].is_null()
+            || params["failureReason"] == "reauthenticationRequired")
+}
+
 fn check_started(turn: &Value) -> Result<()> {
     if turn
         .get("status")
@@ -221,6 +240,25 @@ impl<W: Wire> Client<W> {
     ) -> Result<(Value, trace::Dispatch)> {
         loop {
             let event = self.wire.read(cancel)?;
+            // Startup can span RPC boundaries or finish after the answer. Only
+            // recognize the announced/active thread and the last completed one.
+            if event.get("id").is_none() && event["method"] == "mcpServer/startupStatus/updated" {
+                let p = &event["params"];
+                let scope = thread.filter(|id| p["threadId"] == *id).or_else(|| {
+                    self.completed
+                        .as_ref()
+                        .map(|(id, _)| id.as_str())
+                        .filter(|id| p["threadId"] == *id)
+                });
+                let dispatch = self
+                    .trace
+                    .receive(&event, self.next, scope.or(thread), None);
+                if scope.is_none() || !mcp_startup_progress(p) {
+                    return Err(INVALID);
+                }
+                dispatch.ignore();
+                continue;
+            }
             // A usage summary can be queued behind completion and surface
             // during the next discovery. It never replaces a quota check.
             if event.get("id").is_none()
@@ -303,7 +341,7 @@ impl<W: Wire> Client<W> {
             cancel,
         )?;
         loop {
-            let (msg, dispatch) = self.read(cancel, None, None)?;
+            let (msg, dispatch) = self.read(cancel, announced.as_deref(), None)?;
             if msg.get("id").is_some() {
                 if msg["id"] != self.next || msg.get("error").is_some() {
                     return Err(step_error(method));

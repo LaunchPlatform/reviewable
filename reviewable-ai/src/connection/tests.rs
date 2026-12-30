@@ -246,3 +246,26 @@ fn unconfirmed_start_requires_a_fresh_session() {
         "answer"
     );
 }
+
+#[test]
+fn late_mcp_startup_is_scoped_to_the_completed_thread() {
+    for thread in ["t", "other"] {
+        let script = CODEX.replace("\ndone", &format!(r#"
+  echo '{{"method":"mcpServer/startupStatus/updated","params":{{"threadId":"{thread}","name":"fixture","status":"failed","error":"private","failureReason":"reauthenticationRequired"}}}}'
+done"#));
+        let connection = fixture(Agent::Codex, &script);
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            connection
+                .answer("example", "first", &cancel, |_| {})
+                .unwrap(),
+            "answer"
+        );
+        let next = connection.answer("example", "second", &cancel, |_| {});
+        if thread == "t" {
+            assert_eq!(next.unwrap(), "answer");
+        } else {
+            assert!(next.is_err());
+        }
+    }
+}

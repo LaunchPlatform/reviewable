@@ -91,11 +91,18 @@ as `unknown`. Responses have no method.
 | Phase | Dispatch rules |
 | --- | --- |
 | All | Ignore disabled remote control and well-formed app lists. Stop on configuration warnings or enabled remote control. The worker denies server requests with RPC error `-32601` before dispatch. |
+| MCP startup | Ignore validated `mcpServer/startupStatus/updated` for an announced or active thread, or the last completed thread. This applies across RPC boundaries. Reject missing or unrelated thread IDs. |
 | Login | Require successful completion for the pending login. Allow account and quota updates while awaiting completion and during the first subsequent account read. |
 | Discovery and thread creation | Require the matching RPC response. Allow status announcements. Require thread starts to match the pending creation and its destination metadata. Account and quota changes block disclosure outside the initial login exception. |
 | Awaiting turn response | Match thread start and status by thread. Check both known advisory warnings. Correlate a single early turn start with the response. Never infer permission to retry from a notification. |
 | Streaming | Check the active thread and turn for text, reasoning, token usage and completion. Allow only user, assistant and reasoning items. Ignore quota updates during the turn and recheck before the next prompt. |
 | After completion | Ignore trailing token usage only for the last successful thread and turn pair. The next explicit request revalidates the account, quota and models. An ambiguous failure retires the connection. |
+
+The [App Server schema](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-protocol/schema/json/v2/McpServerStatusUpdatedNotification.json)
+requires a server name and startup state (`starting`, `ready`, `failed` or
+`cancelled`). Reviewable requires the thread ID supplied by the thread event
+sender. This notification has no turn ID. It cannot acknowledge a turn, grant
+tool access or initiate authentication. Names and failure details stay private.
 
 Unlisted events at each phase fail closed, including model reroutes, settings
 changes, hooks, tool activity and unrecognized capability updates. The trace
