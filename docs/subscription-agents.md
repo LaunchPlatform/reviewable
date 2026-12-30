@@ -21,13 +21,18 @@
    Use **Test protocol**, then **Sign in with browser**.
    This creates a new CLI home. Reviewable neither imports a terminal login
    nor stores browser credentials in the model registry.
-3. Select one model per provider. Choose it in Ask AI. Inspect the request
-   preview, including any attached code and all parts, before sending.
+3. Select one model per provider. Choose it in Ask AI. Check your selection before
+   clicking **Send** or **Retry**. Both immediately share your question
+   and attached code, including all parts, with the provider.
    Each question uses a fresh thread or ACP session in the same signed-in
    process. Responses stream into chat. Tool-based annotations and the raw
    HTTP console require a direct model.
 4. **Disconnect** or close the window to end the session. Switching a model
-   retires the previous picker ID. Cancellation or a failed turn can terminate
+   retires the previous picker ID. A Codex overload or invalid-parameters
+   rejection before a turn starts keeps the model available for manual
+   **Retry**. Each attempt rechecks the account, quota and model. The
+   console reports numeric RPC codes and known notification names without
+   copying CLI messages. Cancellation or an ambiguous failure can terminate
    the process. Disconnect and sign in again to recover. An unavailable
    subscription never redirects to another provider or uses a saved API key.
 
@@ -79,7 +84,7 @@ flowchart TD
 ```
 
 Keep the direct request path and offline simulation available. Share saved
-model identities, the picker, prompt preview, progress and history. Agent
+model identities, the picker, prompt preparation, progress and history. Agent
 sessions additionally need capability negotiation, account checks, tool
 decisions, cancellation and session teardown. Keep protocol details out of
 egui. The `reviewable-ai` crate owns direct provider protocols, destination

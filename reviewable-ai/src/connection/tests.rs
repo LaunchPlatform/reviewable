@@ -67,30 +67,8 @@ done
 #[test]
 fn reuses_only_the_authenticated_process_and_streams_both_turns() {
     for (agent, script) in [(Agent::Codex, CODEX), (Agent::GrokBuild, GROK)] {
-        let dir = tempfile::Builder::new()
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in("/tmp")
-            .expect("fixture");
-        let repo = dir.path().join("repo");
-        fs::create_dir(&repo).expect("checkout");
-        let cli = dir.path().join("cli");
-        fs::write(
-            &cli,
-            format!("#!/bin/sh\nPATH=$PATH:/run/current-system/sw/bin\nset -eu\n{script}"),
-        )
-        .expect("write script");
-        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).expect("permissions");
         let cancel = AtomicBool::new(false);
-        let mut installation =
-            crate::installation::Installation::inspect(agent, cli, &repo).expect("inspect");
-        assert!(!installation.approved());
-        installation.approve();
-        let status = crate::installation::probe(&installation, &repo, &cancel).expect("protocol");
-        if agent == Agent::Codex {
-            assert_eq!(status, "Codex App Server 0.191.0-beta.1 responded.");
-        }
-        let process = installation.launch(&repo, &cancel).expect("launch");
-        let connection = Connection::start(process, &cancel, |_| Ok(())).expect("sign in");
+        let connection = fixture(agent, script);
         assert_eq!(connection.capabilities().models, ["example"]);
         assert!(
             connection
@@ -118,4 +96,90 @@ fn reuses_only_the_authenticated_process_and_streams_both_turns() {
         }
         assert!(connection.closed());
     }
+}
+
+fn fixture(agent: Agent, script: &str) -> Connection {
+    let dir = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .expect("fixture");
+    let repo = dir.path().join("repo");
+    fs::create_dir(&repo).expect("checkout");
+    let cli = dir.path().join("cli");
+    fs::write(
+        &cli,
+        format!("#!/bin/sh\nPATH=$PATH:/run/current-system/sw/bin\nset -eu\n{script}"),
+    )
+    .expect("write script");
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).expect("permissions");
+    let cancel = AtomicBool::new(false);
+    let mut installation =
+        crate::installation::Installation::inspect(agent, cli, &repo).expect("inspect");
+    assert!(!installation.approved(), "fixture must require approval");
+    installation.approve();
+    let status = crate::installation::probe(&installation, &repo, &cancel).expect("protocol");
+    if agent == Agent::Codex {
+        assert_eq!(
+            status, "Codex App Server 0.191.0-beta.1 responded.",
+            "expected fixture handshake"
+        );
+    }
+    let process = installation.launch(&repo, &cancel).expect("launch");
+    Connection::start(process, &cancel, |_| Ok(())).expect("sign in")
+}
+
+#[test]
+fn turn_start_overload_preserves_connection_for_manual_retry() {
+    let script = CODEX.replace(
+        "  reply turn/start",
+        r#"  if [ "$n" = 1 ]; then
+    read -r request
+    id=$((id+1))
+    echo '{"id":'"$id"',"error":{"code":-32001,"message":"secret"}}'
+    continue
+  fi
+  reply turn/start"#,
+    );
+    let connection = fixture(Agent::Codex, &script);
+    let cancel = AtomicBool::new(false);
+    let error = connection
+        .answer("example", "question", &cancel, |_| {
+            panic!("unexpected output")
+        })
+        .unwrap_err();
+    assert_eq!(error, "Codex turn/start RPC error -32001. Try again.");
+    assert_eq!(
+        connection
+            .answer("example", "retry", &cancel, |_| {})
+            .unwrap(),
+        "answer"
+    );
+}
+
+#[test]
+fn turn_start_unknown_rpc_code_closes_without_echoing_error_data() {
+    let script = CODEX.replace(
+        "  reply turn/start",
+        r#"  read -r request
+  id=$((id+1))
+  echo '{"id":'"$id"',"error":{"code":-32099,"message":"private","data":{"token":"private"}}}'
+  exit 0
+  reply turn/start"#,
+    );
+    let connection = fixture(Agent::Codex, &script);
+    let cancel = AtomicBool::new(false);
+    let error = connection
+        .answer("example", "question", &cancel, |_| {
+            panic!("unexpected output")
+        })
+        .unwrap_err();
+    assert_eq!(
+        error,
+        "Codex turn/start RPC error -32099. Reconnect in AI models."
+    );
+    let until = std::time::Instant::now() + Duration::from_secs(3);
+    while !connection.closed() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(connection.closed());
 }

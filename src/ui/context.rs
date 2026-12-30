@@ -578,8 +578,6 @@ pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
     });
 }
 #[cfg(feature = "storybook")]
-pub(super) use live::confirm_subscription;
-#[cfg(feature = "storybook")]
 pub(super) use surface::{actions, continue_review, model_actions};
 pub(super) use surface::{ask, blocks, header, inline, whole};
 fn quoted(text: &str) -> String {

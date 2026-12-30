@@ -28,7 +28,7 @@ pub trait Backend {
     ) -> Result<String, &'static str>;
 }
 
-/// Subscription CLI selected during preview.
+/// Subscription CLI selected in Ask AI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Agent {
@@ -50,7 +50,7 @@ pub enum Billing {
     Unknown,
 }
 
-/// Identity shown during confirmation. Never store CLI credentials here.
+/// Identity bound to a selected model. Never store CLI credentials here.
 #[derive(PartialEq, Eq)]
 pub struct Choice {
     /// Expected CLI provider.

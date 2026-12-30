@@ -2561,3 +2561,34 @@ fn removing_a_quote_keeps_the_typed_question() {
         assert!(input.quotes.is_empty());
     });
 }
+
+#[test]
+fn subscription_send_dispatches_without_a_second_click() {
+    let ctx = egui::Context::default();
+    let id = super::with(&ctx, |s| {
+        let model = s.book.models.connect("Codex", "fixture");
+        s.send(&ctx, None, question(model));
+        s.book.sessions.chats[0].messages[0].id
+    });
+    let start = std::time::Instant::now();
+    while super::with(&ctx, |s| {
+        s.poll_live();
+        !s.live.has_prepared_request(id)
+    }) {
+        assert!(start.elapsed() < std::time::Duration::from_secs(4));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    ctx.run_ui(egui::RawInput::default(), |_| {
+        super::live::finish_request(&ctx)
+    })
+    .textures_delta
+    .clear();
+    // With no live connection, immediate dispatch must reach the disconnect guard.
+    super::with(&ctx, |s| {
+        assert!(!s.live.has_prepared_request(id));
+        assert_eq!(
+            s.book.message(id).unwrap().error,
+            "Reconnect the subscription in AI models."
+        );
+    });
+}

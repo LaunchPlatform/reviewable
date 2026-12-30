@@ -176,7 +176,7 @@ fn panel(
             }
         });
         if setup.selected.is_some() {
-            ui.label("Available in Ask AI for this window.");
+            ui.label("Ask AI sends your question and attached code directly to the provider on Send or Retry.");
         }
     } else {
         ui.horizontal_wrapped(|ui| {
@@ -480,7 +480,9 @@ impl Subscriptions {
         registry: &mut Registry,
     ) -> bool {
         ui.collapsing("Coding subscriptions", |ui| {
-            ui.label("Sign in for this window with a trusted CLI. Select a model to add it to Ask AI. Review each request before sharing code.");
+            ui.label(
+                "Sign in for this window with a trusted CLI. Select a model to add it to Ask AI.",
+            );
             self.codex.show(ui, &CODEX, repository);
             ui.separator();
             self.grok.show(ui, &GROK, repository);

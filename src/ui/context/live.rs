@@ -531,7 +531,7 @@ fn tool_output(text: &str) -> bool {
             })
 }
 
-type Answer = Result<(String, Response)>;
+type Answer = std::result::Result<(String, Response), String>;
 struct Job {
     id: u64,
     target: usize,
@@ -911,7 +911,7 @@ impl State {
             let mut total = 0;
             for prompt in &parts.prompts {
                 if cancel.load(Ordering::Relaxed) {
-                    return Err("Cancelled");
+                    return Err("Cancelled".into());
                 }
                 let stream = |chunk: &str| {
                     if let Ok(mut buffer) = sink.lock() {
@@ -934,7 +934,7 @@ impl State {
                 };
                 total += reply.text().len();
                 if total > 1024 * 1024 {
-                    return Err("Combined response exceeds 1 MiB. Select fewer lines.");
+                    return Err("Combined response exceeds 1 MiB. Select fewer lines.".into());
                 }
                 answers.push(reply);
             }
@@ -983,7 +983,7 @@ impl State {
                 delta.clear();
             }
             if let Some(result) = Worker::poll(&mut job.worker) {
-                match result.unwrap_or(Err("Request stopped.")) {
+                match result.unwrap_or_else(|_| Err("Request stopped.".into())) {
                     Ok((text, Response::InvalidExplanation)) => {
                         self.console.record_reply(job.id, text);
                         self.fail_live(job.id, "The model returned structured data instead of an explanation. See Agent console for the reply. Try a more specific question.");
@@ -1002,7 +1002,7 @@ impl State {
                             self.complete(job.id, Some((rendered.summary, rendered.body)));
                         }
                     }
-                    Err(reason) => self.fail_live(job.id, reason),
+                    Err(reason) => self.fail_live(job.id, &reason),
                 }
             } else {
                 self.live.jobs.push(job);
@@ -1065,59 +1065,11 @@ fn cli_prompt(system: &str, prompt: &str) -> String {
     )
 }
 
-pub(in crate::ui) fn confirm_subscription(
-    ctx: &Context,
-    name: &str,
-    system: &str,
-    prompts: &[String],
-) -> Option<bool> {
-    let modal=egui::Modal::new(egui::Id::unique("confirm-subscription")).show(ctx,|ui|{
-        ui.set_width((ctx.content_rect().width()-64.).clamp(220.,620.));
-        ui.heading("Send to coding subscription?");
-        ui.strong(name);
-        ui.label("The CLI will share the text below with its cloud service. Subscription limits apply. No API key fallback.");
-        egui::ScrollArea::vertical().max_height(ctx.content_rect().height()*0.5).show(ui,|ui|{
-            for (index,prompt) in prompts.iter().enumerate(){
-                if prompts.len()>1 {ui.strong(format!("Request {} of {}",index+1,prompts.len()));}
-                ui.add(egui::Label::new(egui::RichText::new(cli_prompt(system,prompt)).monospace()).wrap());
-            }
-        });
-        ui.horizontal(|ui|{
-            if ui.add(crate::ui::kit::button("Cancel")).clicked(){return Some(false);}
-            if ui.add(crate::ui::kit::button("Send to subscription")).clicked(){return Some(true);}
-            None
-        }).inner
-    });
-    if modal.should_close() {
-        Some(false)
-    } else {
-        modal.inner
-    }
-}
-
 pub(in crate::ui) fn finish_request(ctx: &Context) {
     super::with(ctx, |s| {
         let Some(prepared) = s.live.prepared.take() else {
             return;
         };
-        if s.book.models.agent(prepared.target.id) {
-            match confirm_subscription(
-                ctx,
-                &prepared.target.name,
-                prepared.system(),
-                &prepared.parts.prompts,
-            ) {
-                None => {
-                    s.live.prepared = Some(prepared);
-                    return;
-                }
-                Some(false) => {
-                    s.cancel(prepared.id);
-                    return;
-                }
-                Some(true) => (),
-            }
-        }
         s.live.waiting = None;
         s.dispatch(ctx, prepared);
     });

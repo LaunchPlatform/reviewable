@@ -22,7 +22,7 @@ struct Request {
 }
 enum Event {
     Chunk(String),
-    Done(Result<String>),
+    Done(std::result::Result<String, String>),
 }
 
 /// Authenticated session handle. Never included in history or the HTTP registry.
@@ -91,7 +91,23 @@ impl Connection {
                             g.answer(&choice, &request.prompt, &request.cancel, stream)
                         }
                     };
-                    let failed = result.is_err();
+                    // Only an explicit rejection of an unstarted turn leaves
+                    // the wire synchronized. User Retry goes through discovery again.
+                    let code = match &mut client {
+                        Client::Codex(c) => c.take_rejection(),
+                        Client::Grok(_) => None,
+                    };
+                    let retryable = matches!(code, Some(-32001 | -32602));
+                    let failed = result.is_err() && !retryable;
+                    let result = result.map_err(|reason| match code {
+                        Some(code) if retryable => {
+                            format!("Codex turn/start RPC error {code}. Try again.")
+                        }
+                        Some(code) => {
+                            format!("Codex turn/start RPC error {code}. Reconnect in AI models.")
+                        }
+                        None => reason.to_owned(),
+                    });
                     let _ = request.output.send(Event::Done(result));
                     if failed {
                         break;
@@ -128,9 +144,9 @@ impl Connection {
         prompt: &str,
         cancel: &AtomicBool,
         mut update: impl FnMut(&str),
-    ) -> Result<String> {
+    ) -> std::result::Result<String, String> {
         if !self.capabilities.models.iter().any(|m| m == model) || cancel.load(Ordering::Relaxed) {
-            return Err(CLOSED);
+            return Err(CLOSED.into());
         }
         let (output, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -148,13 +164,13 @@ impl Connection {
         loop {
             if cancel.load(Ordering::Relaxed) {
                 stop.store(true, Ordering::Relaxed);
-                return Err("Cancelled");
+                return Err("Cancelled".into());
             }
             match rx.recv_timeout(Duration::from_millis(20)) {
                 Ok(Event::Chunk(text)) => update(&text),
                 Ok(Event::Done(result)) => return result,
                 Err(mpsc::RecvTimeoutError::Timeout) => (),
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(CLOSED),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(CLOSED.into()),
             }
         }
     }

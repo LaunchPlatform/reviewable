@@ -42,36 +42,6 @@ impl StoryState for Continuation {
         }
     }
 }
-#[derive(Default)]
-struct Preview {
-    open: bool,
-    result: Option<bool>,
-}
-impl StoryState for Preview {
-    fn ui(&mut self, ui: &mut egui::Ui) {
-        if ui.button("Preview subscription request").clicked() {
-            self.open = true;
-            self.result = None;
-        }
-        if let Some(sent) = self.result {
-            ui.label(if sent {
-                "Offline example confirmed."
-            } else {
-                "Cancelled."
-            });
-        }
-        if self.open {
-            self.result = crate::ui::context::confirm_subscription(
-                ui.ctx(),
-                "ChatGPT via Codex · example-fast",
-                "Answer from the supplied text.",
-                &["Does this propagate a missing value?\n\nlet value = input?;".into()],
-            );
-            self.open = self.result.is_none();
-        }
-    }
-}
-
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
@@ -135,13 +105,6 @@ pub(super) fn stories() -> Vec<Story> {
             group: "Settings",
             name: "Coding subscriptions",
             make: || Box::new(Subscriptions::default()),
-        },
-        Story {
-            folder: "Components/Preferences",
-            tags: &["subscriptions", "confirmation"],
-            group: "Settings",
-            name: "Subscription request",
-            make: || Box::new(Preview::default()),
         },
     ]
 }

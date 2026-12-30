@@ -333,3 +333,96 @@ fn alternate_user_agent_preserves_a_caller_observed_version() {
     assert_eq!(result, Err(super::SCOPE));
     assert!(!f.sent.iter().any(|msg| msg["method"] == "turn/start"));
 }
+
+#[test]
+fn turn_start_accepts_matching_early_start_and_metadata_warning() {
+    let mut f = transcript();
+    f.replies.insert(6,json!({"method":"warning","params":{"threadId":"thread","message":"Model metadata for `selected` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."}}));
+    f.replies.insert(7,json!({"method":"thread/status/changed","params":{"threadId":"thread","status":{"type":"active"}}}));
+    f.replies.insert(8,json!({"method":"turn/started","params":{"threadId":"thread","turn":{"id":"turn","status":"inProgress"}}}));
+    let mut text = String::new();
+    let result = subscription(&choice(), Client::new(&mut f)).answer(
+        "private",
+        &AtomicBool::new(false),
+        |chunk| text.push_str(chunk),
+    );
+    assert_eq!(result.as_deref(), Ok("λ"));
+    assert_eq!(text, "λ");
+    assert_eq!(
+        f.sent
+            .iter()
+            .filter(|m| m["method"] == "turn/start")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn turn_start_rejects_mismatched_and_unknown_events_without_leaking_content() {
+    for (event, expected) in [
+        (
+            json!({"method":"turn/started","params":{"threadId":"thread","turn":{"id":"other"}}}),
+            "Codex turn/start rejected a mismatched turn/started.",
+        ),
+        (
+            json!({"method":"turn/started","params":{"threadId":"other","turn":{"id":"turn"}}}),
+            "Codex turn/start rejected a mismatched turn/started.",
+        ),
+        (
+            json!({"method":"warning","params":{"message":"private"}}),
+            "Codex turn/start received an unexpected warning.",
+        ),
+        (
+            json!({"method":"private/secret"}),
+            "Codex turn/start received an unknown notification.",
+        ),
+        (
+            json!({"method":"item/started","params":{"item":{"type":"commandExecution"}}}),
+            "Codex turn/start received unexpected item/started.",
+        ),
+        (
+            json!({"id":32,"result":{}}),
+            "Codex turn/start received a mismatched response ID.",
+        ),
+        (
+            json!({"id":7,"result":{"turn":{}}}),
+            "Codex turn/start received a malformed result.",
+        ),
+    ] {
+        let mut f = transcript();
+        f.replies.insert(6, event);
+        assert_eq!(
+            subscription(&choice(), Client::new(&mut f))
+                .answer("private", &AtomicBool::new(false), |_| panic!(
+                    "unexpected text"
+                ))
+                .unwrap_err(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn turn_start_missing_optional_code_host_keeps_text_only_turn() {
+    let warning = json!({"method":"warning","params":{"threadId":"thread","message":"Code Mode is unavailable because failed to spawn code-mode host /nix/store/example/bin/codex-code-mode-host: host executable was not found. Code mode will fail closed; enable `features.code_mode_host` and install `codex-code-mode-host`."}});
+    for index in [6, 7] {
+        let mut f = transcript();
+        f.replies.insert(index, warning.clone());
+        let result = subscription(&choice(), Client::new(&mut f)).answer(
+            "private",
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        assert_eq!(result.as_deref(), Ok("λ"));
+    }
+    let mut other = warning;
+    other["params"]["threadId"] = json!("another");
+    let mut f = transcript();
+    f.replies.insert(6, other);
+    let error = subscription(&choice(), Client::new(&mut f))
+        .answer("private", &AtomicBool::new(false), |_| {
+            panic!("unexpected text")
+        })
+        .unwrap_err();
+    assert_eq!(error, "Codex turn/start received an unexpected warning.");
+}

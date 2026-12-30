@@ -27,7 +27,6 @@ fn step_error(method: &str) -> &'static str {
         "account/rateLimits/read" => LIMITS,
         "model/list" => MODELS,
         "thread/start" => "Codex could not start a read-only thread (thread/start).",
-        "turn/start" => "Codex could not start the request (turn/start).",
         _ => INVALID,
     }
 }
@@ -64,6 +63,7 @@ struct Client<W> {
     version: Option<String>,
     login_completed: bool,
     used: Option<u8>,
+    rejection: Option<i64>,
 }
 
 /// A connected Codex process. Use only on its synchronous owner thread.
@@ -124,6 +124,10 @@ impl Codex {
         Ok(())
     }
 
+    pub(crate) fn take_rejection(&mut self) -> Option<i64> {
+        self.0.rejection.take()
+    }
+
     pub(crate) fn answer(
         &mut self,
         choice: &crate::Choice,
@@ -132,6 +136,7 @@ impl Codex {
         update: impl FnMut(&str),
     ) -> Result<String> {
         use crate::Backend;
+        self.0.rejection = None;
         self.0.wire.begin_turn();
         crate::subscription(choice, &mut self.0).answer(prompt, cancel, update)
     }
@@ -165,6 +170,21 @@ fn field(v: &Value, key: &str) -> Result<String> {
         .ok_or(INVALID)
 }
 
+// These two advisories do not enable tools or change the chosen model.
+// Never log the CLI's text (it may contain a local path).
+fn text_only_advisory(params: &Value, thread: &str, model: &str) -> bool {
+    if params["threadId"] != thread {
+        return false;
+    }
+    let Some(message) = params["message"].as_str() else {
+        return false;
+    };
+    message == format!("Model metadata for `{model}` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.")
+        || message.strip_prefix("Code Mode is unavailable because failed to spawn code-mode host ")
+            .and_then(|rest| rest.strip_suffix(": host executable was not found. Code mode will fail closed; enable `features.code_mode_host` and install `codex-code-mode-host`."))
+            .is_some_and(|path| path.ends_with("/codex-code-mode-host") && !path.chars().any(char::is_control))
+}
+
 impl<W: Wire> Client<W> {
     fn new(wire: W) -> Self {
         Self {
@@ -174,6 +194,7 @@ impl<W: Wire> Client<W> {
             version: None,
             login_completed: false,
             used: None,
+            rejection: None,
         }
     }
     fn read(&mut self, cancel: &AtomicBool) -> Result<Value> {
@@ -360,16 +381,105 @@ impl<W: Wire> Client<W> {
         Ok(json!([user, field(&quota, "accountId").map_err(|_| LIMITS)?]).to_string())
     }
 
+    // App Server may announce the turn before acknowledging its RPC. A
+    // notification alone never authorizes streaming or resending the prompt.
+    fn start_turn(
+        &mut self,
+        thread: &str,
+        model: &str,
+        params: &Value,
+        cancel: &AtomicBool,
+    ) -> Result<String> {
+        const MISMATCH: &str = "Codex turn/start rejected a mismatched turn/started.";
+        const MALFORMED: &str = "Codex turn/start received a malformed result.";
+        self.next += 1;
+        self.wire.send(
+            &json!({"id":self.next,"method":"turn/start","params":params}),
+            cancel,
+        )?;
+        let mut announced = None;
+        loop {
+            let msg = self.read(cancel)?;
+            if let Some(id) = msg.get("id") {
+                if msg.get("method").is_some() {
+                    return Err("Codex turn/start received an unexpected server request.");
+                }
+                if *id != self.next {
+                    return Err("Codex turn/start received a mismatched response ID.");
+                }
+                if let Some(error) = msg.get("error") {
+                    if announced.is_some() || msg.get("result").is_some() {
+                        return Err("Codex turn/start received a contradictory error response.");
+                    }
+                    if error["message"].is_string() {
+                        self.rejection = error["code"].as_i64();
+                    }
+                    return Err("Codex turn/start returned an RPC error.");
+                }
+                let turn = field(&msg["result"]["turn"], "id").map_err(|_| MALFORMED)?;
+                if announced.is_some_and(|id| id != turn) {
+                    return Err(MISMATCH);
+                }
+                return Ok(turn);
+            }
+            let p = &msg["params"];
+            match msg["method"].as_str() {
+                Some("turn/started") => {
+                    if p["threadId"] != thread
+                        || announced.is_some()
+                        || p["turn"]
+                            .get("status")
+                            .is_some_and(|status| status != "inProgress")
+                        || !p["turn"]["error"].is_null()
+                    {
+                        return Err(MISMATCH);
+                    }
+                    announced = Some(field(&p["turn"], "id").map_err(|_| MISMATCH)?);
+                }
+                Some("thread/started") if p["thread"]["id"] == thread => (),
+                Some("thread/status/changed") if p["threadId"] == thread => (),
+                Some("warning") if text_only_advisory(p, thread, model) => (),
+                Some("account/updated") => return Err(CHANGED),
+                Some("account/rateLimits/updated") => return Err(QUOTA),
+                Some("warning") => return Err("Codex turn/start received an unexpected warning."),
+                Some("item/started") => {
+                    return Err("Codex turn/start received unexpected item/started.");
+                }
+                Some("thread/started") => {
+                    return Err("Codex turn/start received unexpected thread/started.");
+                }
+                Some("thread/status/changed") => {
+                    return Err("Codex turn/start received unexpected thread/status/changed.");
+                }
+                Some("turn/completed") => {
+                    return Err("Codex turn/start received unexpected turn/completed.");
+                }
+                Some("model/rerouted") => {
+                    return Err("Codex turn/start received unexpected model/rerouted.");
+                }
+                Some("thread/settings/updated") => {
+                    return Err("Codex turn/start received unexpected thread/settings/updated.");
+                }
+                Some("error") => return Err("Codex turn/start received an error notification."),
+                _ => return Err("Codex turn/start received an unknown notification."),
+            }
+        }
+    }
+
     fn stream(
         &mut self,
         thread: &str,
         turn: &str,
+        model: &str,
         cancel: &AtomicBool,
         mut update: impl FnMut(&str),
     ) -> Result<String> {
         let mut answer = String::new();
         loop {
             let event = self.read(cancel)?;
+            if event.get("id").is_some() {
+                return Err(SCOPE);
+            }
             let p = &event["params"];
             let method = event["method"].as_str().ok_or(INVALID)?;
             if method == "account/updated" {
@@ -385,6 +495,7 @@ impl<W: Wire> Client<W> {
                 return Err(INVALID);
             }
             match method {
+                "warning" if text_only_advisory(p, thread, model) => (),
                 "turn/started" if p["turn"]["id"] == turn => (),
                 "turn/completed"
                     if p["turn"]["id"] == turn
@@ -524,9 +635,8 @@ impl<W: Wire> Session for &mut Client<W> {
             "threadId":thread,"model":request.model(),
             "input":[{"type":"text","text":request.prompt()}]
         });
-        let started = self.call("turn/start", &params, cancel)?;
-        let turn = field(&started["turn"], "id")?;
-        let result = self.stream(&thread, &turn, cancel, update);
+        let turn = self.start_turn(&thread, request.model(), &params, cancel)?;
+        let result = self.stream(&thread, &turn, request.model(), cancel, update);
         if result.is_err() || cancel.load(Ordering::Relaxed) {
             self.next += 1;
             self.wire.interrupt(&json!({"id":self.next,"method":"turn/interrupt","params":{"threadId":thread,"turnId":turn}}));

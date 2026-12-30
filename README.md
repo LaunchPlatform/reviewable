@@ -69,7 +69,8 @@ If the model includes a separate thinking block in its answer, expand **Thinking
 **Project → AI models… → Coding subscriptions**. Choose **Check installation**
 and confirm the path points to the official Codex or Grok Build CLI. Choose
 **Test protocol**, then **Sign in with browser**. Pick a model in settings
-and select it in the Ask AI picker. Review the outgoing text before confirming.
+and select it in the Ask AI picker. **Send** and **Retry** share your question
+and attached code immediately, without a second confirmation.
 The CLI sends it to its cloud service and uses your account's quota.
 **Disconnect** or close the app window to end the login. Each question starts
 a fresh conversation. The app leaves your terminal login alone.
