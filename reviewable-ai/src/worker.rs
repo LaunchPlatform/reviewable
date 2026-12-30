@@ -70,6 +70,33 @@ pub(crate) fn resolve(executable: &Path, root: &Path) -> Result<std::path::PathB
     Ok(binary)
 }
 
+// Codex checks for bwrap on PATH even when it ships its own copy.
+// Nix links the resource to a separate bubblewrap package. Follow that link
+// only within the store, without inheriting the caller's PATH.
+fn agent_path(agent: Agent, binary: &Path, store: &Path) -> std::ffi::OsString {
+    const BASE: &str = "/usr/bin:/bin";
+    if agent == Agent::Codex
+        && let Some(package) = binary.parent().and_then(Path::parent)
+        && package.parent() == Some(store)
+        && binary == package.join("bin/codex")
+    {
+        let resource = package.join("codex-resources/bwrap");
+        if let Ok(sandbox) = resource.canonicalize()
+            && sandbox.is_file()
+            && sandbox.starts_with(store)
+            && sandbox.ends_with("bwrap")
+            && let Some(dir) = sandbox.parent()
+            && (sandbox == resource
+                || (sandbox.ends_with("bin/bwrap")
+                    && dir.parent().and_then(Path::parent) == Some(store)))
+            && let Ok(path) = std::env::join_paths([dir, Path::new("/usr/bin"), Path::new("/bin")])
+        {
+            return path;
+        }
+    }
+    BASE.into()
+}
+
 impl Process {
     /// Launch a caller-trusted vendor binary using fixed arguments. The caller must
     /// verify its provenance and supported version independently of the checkout.
@@ -139,7 +166,7 @@ impl Process {
             .args(args)
             .current_dir(home.path())
             .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", agent_path(agent, &binary, Path::new("/nix/store")))
             .env("HOME", home.path())
             .env("CODEX_HOME", home.path())
             .env("TMPDIR", home.path())

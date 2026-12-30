@@ -19,6 +19,7 @@ fn fake(body: &str) -> Process {
         &path,
         format!(
             r#"#!/bin/sh
+PATH=$PATH:/run/current-system/sw/bin
 set -eu
 read -r init
 echo '{{"method":"ready"}}'
@@ -197,6 +198,7 @@ fn isolated_protocol_checks_do_not_send_prompts() {
         let path = dir.path().join("cli");
         let script = format!(
             r#"#!/bin/sh
+PATH=$PATH:/run/current-system/sw/bin
 set -eu
 test "$*" = "{args}"
 test "$PWD" = "$HOME"
@@ -218,4 +220,37 @@ read -r next
         }
         assert!(!home.exists());
     }
+}
+
+#[test]
+fn nix_codex_finds_its_packaged_sandbox_without_inheriting_path() {
+    let store = tempfile::tempdir().unwrap();
+    let package = store.path().join("hash-codex");
+    let resources = package.join("codex-resources");
+    fs::create_dir_all(&resources).unwrap();
+    let binary = package.join("bin/codex");
+    let path = |agent| super::agent_path(agent, &binary, store.path());
+    assert_eq!(path(Agent::Codex), "/usr/bin:/bin");
+    fs::write(resources.join("bwrap"), b"fixture").unwrap();
+    assert_eq!(
+        std::env::split_paths(&path(Agent::Codex)).collect::<Vec<_>>(),
+        [resources.clone(), "/usr/bin".into(), "/bin".into()]
+    );
+    assert_eq!(path(Agent::GrokBuild), "/usr/bin:/bin");
+    assert_eq!(
+        super::agent_path(Agent::Codex, &binary, Path::new("/nix/store")),
+        "/usr/bin:/bin"
+    );
+    fs::remove_file(resources.join("bwrap")).unwrap();
+    let tools = store.path().join("hash-bubblewrap/bin");
+    fs::create_dir_all(&tools).unwrap();
+    fs::write(tools.join("bwrap"), b"fixture").unwrap();
+    symlink(tools.join("bwrap"), resources.join("bwrap")).unwrap();
+    assert_eq!(
+        std::env::split_paths(&path(Agent::Codex)).next(),
+        Some(tools)
+    );
+    fs::remove_file(resources.join("bwrap")).unwrap();
+    symlink("/bin/sh", resources.join("bwrap")).unwrap();
+    assert_eq!(path(Agent::Codex), "/usr/bin:/bin");
 }

@@ -74,7 +74,11 @@ fn reuses_only_the_authenticated_process_and_streams_both_turns() {
         let repo = dir.path().join("repo");
         fs::create_dir(&repo).expect("checkout");
         let cli = dir.path().join("cli");
-        fs::write(&cli, format!("#!/bin/sh\nset -eu\n{script}")).expect("write script");
+        fs::write(
+            &cli,
+            format!("#!/bin/sh\nPATH=$PATH:/run/current-system/sw/bin\nset -eu\n{script}"),
+        )
+        .expect("write script");
         fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).expect("permissions");
         let cancel = AtomicBool::new(false);
         let mut installation =
