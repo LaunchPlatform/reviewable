@@ -462,7 +462,8 @@ impl super::ReviewApp {
                 if let Some(session) = &mut self.session {
                     super::context::panel::place_references(&mut session.context, pane, list);
                 }
-                self.context_ui.open = true;
+                self.context_ui
+                    .reveal(crate::ui::context::dock::Tool::Context);
                 self.error = None;
             }
             Some(Err(message)) => self.error = Some(message),

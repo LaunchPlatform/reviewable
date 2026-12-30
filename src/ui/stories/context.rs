@@ -4,6 +4,7 @@ use super::Story;
 use super::StoryState;
 use crate::diff::ParsedDiff;
 use crate::symbols::SymbolIndex;
+use crate::ui::context::dock::Tool;
 use crate::ui::context::panel::ContextPane;
 use crate::ui::context::panel::ContextPanes;
 use crate::ui::context::panel::ContextProps;
@@ -33,8 +34,63 @@ pub(super) fn stories() -> Vec<Story> {
     [pane_layouts(), symbol_examples()].concat()
 }
 
+#[derive(Default)]
+struct TitleBars(String);
+
+impl StoryState for TitleBars {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        use crate::ui::context::{dock::Windows, widgets::title_bar};
+        ui.set_max_width(400.);
+        for (name, tool, windows) in [
+            ("Docked", Tool::Context, Windows::None),
+            ("Docked", Tool::Ai, Windows::None),
+            (
+                "Detached",
+                Tool::Ai,
+                Windows::One {
+                    tool: Tool::Ai,
+                    top: Tool::Ai,
+                },
+            ),
+        ] {
+            ui.weak(name);
+            let state = ContextUiState {
+                windows,
+                ..Default::default()
+            };
+            let action = ui.push_id(ui.next_auto_id(), |ui| title_bar(ui, state, tool));
+            if let Some(event) = action.inner {
+                self.0 = format!("{event:?}");
+            }
+            ui.separator();
+        }
+        ui.label(format!("Last action  {}", self.0));
+    }
+}
+
 fn pane_layouts() -> Vec<Story> {
     vec![
+        Story {
+            folder: "Components/Code",
+            tags: &["inspection", "chat"],
+            group: "Context and AI",
+            name: "Title bars",
+            make: || Box::<TitleBars>::default(),
+        },
+        Story {
+            folder: "Components/Code",
+            tags: &["inspection", "chat"],
+            group: "Context and AI",
+            name: "Single panel",
+            make: || Box::new(Fixture::tools(None)),
+        },
+        Story {
+            folder: "Components/Code",
+            tags: &["inspection", "chat"],
+            group: "Context and AI",
+            name: "Stacked panels",
+            make: || Box::new(Fixture::tools(Some(Tool::Context))),
+        },
         Story {
             folder: "Components/Code",
             tags: &["inspection", "empty"],
@@ -181,6 +237,18 @@ struct Fixture {
 }
 
 impl Fixture {
+    fn tools(top: Option<Tool>) -> Self {
+        let mut panes = ContextPanes::default();
+        crate::ui::context::panel::place_call_path(
+            &mut panes,
+            ContextPane::Current,
+            fixtures::shared_edge_view(),
+        );
+        let mut story = Self::new(panes, None);
+        story.state.top = top;
+        story
+    }
+
     fn new(panes: ContextPanes, diff: Option<&str>) -> Self {
         let symbols = vec![
             fixtures::symbol("parse", "src/parser.rs", 1, 4),
@@ -199,15 +267,7 @@ impl Fixture {
 
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(format!("Last event: {}", self.last));
-            if !self.state.open && ui.button("Show context").clicked() {
-                self.state.open = true;
-            }
-        });
-        if !self.state.open {
-            return;
-        }
+        ui.label(format!("Last event: {}", self.last));
         let props = ContextProps {
             repo: Some(ContextRepo {
                 panes: &self.panes,
@@ -223,7 +283,13 @@ impl StoryState for Fixture {
             }),
             editor_symbol: Some("reviewable://commit/abc/src/symbols.rs#sym/fn:run@b14"),
         };
-        let width = if self.state.expanded { 900.0 } else { 420.0 };
+        let width = if !self.state.open {
+            crate::ui::context::dock::WIDTH
+        } else if self.state.expanded {
+            ui.available_width()
+        } else {
+            420.0
+        };
         let height = ui.available_height().max(360.0);
         let report = ui
             .allocate_ui(egui::vec2(width, height), |ui| {
@@ -241,4 +307,17 @@ impl StoryState for Fixture {
             self.state.on_event(&event);
         }
     }
+}
+
+#[test]
+fn title_bar_examples_use_independent_controls() {
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+    let mut story = TitleBars::default();
+    let output = ctx.run_ui(egui::RawInput::default(), |ui| story.ui(ui));
+    let clash = output.shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text().contains("First use of widget ID"))
+    });
+    output.drop_without_applying_deltas();
+    assert!(!clash, "the example title bars share a widget ID");
 }

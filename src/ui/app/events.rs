@@ -546,7 +546,12 @@ pub(in crate::ui) fn show_context(
                 end,
             }),
             ContextEvent::Hide
-            | ContextEvent::Expand
+            | ContextEvent::PopOut(_)
+            | ContextEvent::DockBack(_)
+            | ContextEvent::Show(_)
+            | ContextEvent::Stack(_)
+            | ContextEvent::DockRatio(_)
+            | ContextEvent::Expand(_)
             | ContextEvent::Restore
             | ContextEvent::StackRatio(_) => {}
         }
@@ -1011,8 +1016,12 @@ pub(super) fn preview(ctx: &egui::Context, action: crate::ui::pulls::file_previe
 
 impl crate::ui::ReviewApp {
     pub(super) fn menu_context(&self) -> Option<bool> {
-        (self.internal_page().is_none() || self.in_review() && self.pulls.has_review_context())
-            .then_some(self.context_ui.open)
+        (!matches!(
+            self.context_ui.windows,
+            crate::ui::context::dock::Windows::Both { .. }
+        ) && (self.internal_page().is_none()
+            || self.in_review() && self.pulls.has_review_context()))
+        .then_some(self.context_ui.open)
     }
 
     pub(super) fn menu_document(&self) -> Option<crate::ui::project_menu::Document> {

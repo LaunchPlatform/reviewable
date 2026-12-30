@@ -122,9 +122,12 @@ pub(in crate::ui) fn compact_icon_button(
     fallback: &str,
     tip: &str,
 ) -> Response {
-    let button = Button::new(icon_control(name, fallback, 14.))
+    let mut button = Button::new(icon_control(name, fallback, 14.))
         .small()
         .min_size(egui::Vec2::splat(COMPACT_SIZE));
+    if ui.opacity() == 0. {
+        button = button.sense(egui::Sense::focusable_noninteractive());
+    }
     // The default eight points on each side would make a 14 pt icon
     // wider than the space reserved for it in a narrow toolbar.
     let padding = ui.spacing().button_padding;

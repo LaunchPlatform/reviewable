@@ -605,7 +605,7 @@ impl State {
         self.browser = context::Browser::default();
         self.visit.requested_hunk = None;
         if self.file != Some(i) {
-            self.viewer.get_mut().clear_document();
+            self.viewer.get_mut().switch_file();
         }
         if let Some(previous) = self.file.filter(|p| *p != i) {
             if let Some((_, c)) = &mut self.commit {
@@ -1656,6 +1656,11 @@ impl State {
         }
         if self.write_blocks(&event) || self.blocked(&event) {
             return;
+        }
+        // Sidebar commands select the file before the shell creates the tab,
+        // so they bypass the tab check in visit restoration.
+        if matches!(event, Event::FileTab(_) | Event::Browse(_, true)) {
+            self.viewer.get_mut().clear_document();
         }
         match event {
             Event::AllowImages => self.images.once = true,
@@ -2997,6 +3002,31 @@ mod tests {
             app.pulls.worker = None;
             assert_eq!(app.pulls.file, file);
             assert!(app.pulls.pending_review.is_none());
+        }
+    }
+
+    #[test]
+    fn empty_patch_keeps_both_tools_available() {
+        use crate::ui::context::{dock::Tool, panel::ContextUiState};
+        let mut state = State::sample_with_patch("");
+        state.file = Some(0);
+        assert!(state.has_review_context());
+        let ctx = egui::Context::default();
+        let mut layout = ContextUiState {
+            top: Some(Tool::Ai),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            state.show_context(ui, &mut layout);
+        });
+        output.textures_delta.clear();
+        for title in ["Context", "Chat 1"] {
+            assert!(
+                output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == title)
+                }),
+                "missing {title} on empty patch"
+            );
         }
     }
 

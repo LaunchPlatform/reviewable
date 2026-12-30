@@ -1,3 +1,7 @@
+use super::{
+    dock::{Tool, Windows},
+    panel::ContextUiState,
+};
 use crate::ui::{
     DiffMode,
     context::panel::ContextEvent,
@@ -30,19 +34,63 @@ impl<I: Default, M> Chat<I, M> {
     }
 }
 
-// Indices remain stable when tabs close. History reopens the original session.
+// Indices remain stable when tabs close so links can reopen the original session.
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub(in crate::ui) struct Sessions<I, M> {
     pub(in crate::ui) chats: Vec<Chat<I, M>>,
     pub(in crate::ui) selected: Tab,
+    /// Last inspection while a chat has focus. Inspection results are window-local.
+    #[serde(skip)]
+    pub(in crate::ui) inspection: Tab,
     pub(in crate::ui) active: Option<usize>,
 }
 impl<I: Default, M> Sessions<I, M> {
     pub(in crate::ui) fn select(&mut self, tab: Tab) {
+        if !matches!(self.selected, Tab::Chat(_)) {
+            self.inspection = self.selected;
+        }
         self.selected = tab;
         if let Tab::Chat(i) = tab {
             self.active = Some(i);
             self.chats[i].open = true;
+        }
+    }
+
+    pub(in crate::ui) fn tool(&self) -> Tool {
+        match self.selected {
+            Tab::Chat(_) => Tool::Ai,
+            _ => Tool::Context,
+        }
+    }
+
+    pub(in crate::ui) fn tab(&self, tool: Tool) -> Option<Tab> {
+        match tool {
+            Tool::Ai => self.active.map(Tab::Chat),
+            Tool::Context if self.tool() == Tool::Ai => Some(self.inspection),
+            Tool::Context => Some(self.selected),
+        }
+    }
+
+    pub(in crate::ui) fn dock_event(&mut self, event: &ContextEvent) {
+        match event {
+            ContextEvent::Expand(Tool::Ai)
+            | ContextEvent::Show(Tool::Ai)
+            | ContextEvent::DockBack(Tool::Ai)
+            | ContextEvent::Stack(_) => {
+                if let Some(i) = self.active {
+                    self.select(Tab::Chat(i));
+                } else {
+                    self.create();
+                }
+            }
+            ContextEvent::Expand(Tool::Context)
+            | ContextEvent::Show(Tool::Context)
+            | ContextEvent::DockBack(Tool::Context) => {
+                if let Tab::Chat(_) = self.selected {
+                    self.select(self.inspection);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -59,7 +107,7 @@ impl<I: Default, M> Sessions<I, M> {
             self.active = self.chats.iter().rposition(|c| c.open);
         }
         if self.selected == Tab::Chat(i) {
-            self.selected = self.active.map_or(Tab::References, Tab::Chat);
+            self.selected = self.active.map_or(self.inspection, Tab::Chat);
         }
     }
 
@@ -295,80 +343,160 @@ pub(in crate::ui) fn bubble(ui: &mut Ui, question: &str, source: Option<&str>) -
     visit
 }
 
+pub(in crate::ui) fn title_bar(
+    ui: &mut Ui,
+    state: ContextUiState,
+    tool: Tool,
+) -> Option<ContextEvent> {
+    ui.horizontal(|ui| {
+        ui.set_height(31.);
+        ui.spacing_mut().item_spacing.x = 4.;
+        let actions = HoverActions::for_title_bar(ui);
+        let draggable = !state.expanded && state.windows == Windows::None;
+        let start = ui.cursor().left();
+        if draggable {
+            // Keep the heading in place when the grip appears.
+            ui.add_space(18.);
+        }
+        let title = ui
+            .add(egui::Label::new(RichText::new(tool.name()).strong().size(16.)).selectable(false));
+        if draggable {
+            let mut rect = title.rect.expand2(vec2(3., 4.));
+            rect.set_left(start);
+            let grip = ui
+                .interact(
+                    rect,
+                    ui.make_persistent_id("panel-grip"),
+                    egui::Sense::click_and_drag(),
+                )
+                .on_hover_cursor(egui::CursorIcon::Grab)
+                .on_hover_text(if state.top.is_some() {
+                    "Drag above or below to reorder"
+                } else {
+                    "Drag the other toolbar icon here to stack"
+                });
+            grip.dnd_set_drag_payload(tool);
+            actions.show(ui, |ui| paint_grip(ui, &grip));
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            panel_buttons(ui, state, tool, actions)
+        })
+        .inner
+    })
+    .inner
+}
+
+fn paint_grip(ui: &Ui, grip: &egui::Response) {
+    let rect = grip.rect;
+    let amount = kit::interaction(ui, grip.id, (grip.hovered() || grip.dragged()).into());
+    let color = ui
+        .visuals()
+        .weak_text_color()
+        .lerp_to_gamma(accent(ui), amount);
+    for y in [-5., 0., 5.] {
+        for x in [3., 8.] {
+            ui.painter().circle_filled(
+                egui::pos2(rect.left() + x, rect.center().y + y),
+                1.45,
+                color,
+            );
+        }
+    }
+}
+
+fn panel_buttons(
+    ui: &mut Ui,
+    state: ContextUiState,
+    tool: Tool,
+    actions: HoverActions,
+) -> Option<ContextEvent> {
+    let button = |ui: &mut Ui, icon: &str, fallback: &str, tip: &str| {
+        actions.show(ui, |ui| kit::compact_icon_button(ui, icon, fallback, tip))
+    };
+    if state.windows.contains(tool) {
+        return button(ui, "arrow-square-in", "↙", "Dock back")
+            .clicked()
+            .then_some(ContextEvent::DockBack(tool));
+    }
+    let mut event = None;
+    let hide = if tool == Tool::Ai {
+        "Hide AI"
+    } else {
+        "Hide context"
+    };
+    if button(ui, "x", "×", hide).clicked() {
+        event = Some(ContextEvent::Hide);
+    }
+    let (icon, hint, action) = if state.expanded {
+        ("corners-in", "Restore split view", ContextEvent::Restore)
+    } else {
+        (
+            "corners-out",
+            if tool == Tool::Ai {
+                "Expand AI"
+            } else {
+                "Expand Context"
+            },
+            ContextEvent::Expand(tool),
+        )
+    };
+    if button(ui, icon, "□", hint).clicked() {
+        event = Some(action);
+    }
+    let pop = if tool == Tool::Ai {
+        "Pop out AI"
+    } else {
+        "Pop out Context"
+    };
+    if button(ui, "arrow-square-out", "↗", pop).clicked() {
+        event = Some(ContextEvent::PopOut(tool));
+    }
+    event
+}
+
 impl<I: Default, M> Sessions<I, M> {
     pub(in crate::ui) fn header(
         &mut self,
         ui: &mut Ui,
-        expansion: crate::ui::context::panel::PanelExpansion,
+        state: ContextUiState,
+        tool: Tool,
     ) -> Option<ContextEvent> {
-        let mut event = None;
-        ui.horizontal(|ui| {
-            ui.set_height(31.);
-            ui.label(RichText::new("Context").strong().size(16.));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if kit::icon_button(ui, "x", "Hide context").clicked() {
-                    event = Some(ContextEvent::Hide);
-                }
-
-                let (icon, hint) = if matches!(
-                    expansion,
-                    crate::ui::context::panel::PanelExpansion::Expanded
-                ) {
-                    ("corners-in", "Restore split view")
-                } else {
-                    ("corners-out", "Expand context")
-                };
-                if kit::icon_button(ui, icon, hint).clicked() {
-                    event = Some(
-                        if matches!(
-                            expansion,
-                            crate::ui::context::panel::PanelExpansion::Expanded
-                        ) {
-                            ContextEvent::Restore
-                        } else {
-                            ContextEvent::Expand
-                        },
-                    );
-                }
-                ui.menu_button("History", |ui| {
-                    for i in (0..self.chats.len()).rev() {
-                        if ui.add(kit::button(&self.chats[i].title)).clicked() {
-                            self.select(Tab::Chat(i));
-                            ui.close();
-                        }
-                    }
-                });
-            });
-        });
+        if tool == Tool::Ai && self.active.is_none() {
+            self.create();
+        }
+        let event = title_bar(ui, state, tool);
         ui.separator();
-        self.tabs(ui);
+        self.tabs(ui, tool);
         ui.separator();
-        ui.add_space(18.);
+        ui.add_space(5.);
         event
     }
-    fn tabs(&mut self, ui: &mut Ui) {
-        let narrow = ui.available_width() < 480.;
-        let icons_only = ui.available_width() < 280.;
+    fn tabs(&mut self, ui: &mut Ui, tool: Tool) {
+        let narrow = ui.available_width() < 245.;
+        let icons_only = ui.available_width() < 145.;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = if narrow { 6. } else { 14. };
-            for (tab, title, short) in [
-                (Tab::Paths, "Call paths", "Paths"),
-                (Tab::References, "References", "Refs"),
-            ] {
-                let label = if icons_only {
-                    ""
-                } else if narrow {
-                    short
-                } else {
-                    title
-                };
-                if self
-                    .tab_button(ui, label, tab)
-                    .on_hover_text(title)
-                    .clicked()
-                {
-                    self.select(tab);
+            if tool == Tool::Context {
+                for (tab, title, short) in [
+                    (Tab::Paths, "Call paths", "Paths"),
+                    (Tab::References, "References", "Refs"),
+                ] {
+                    let label = if icons_only {
+                        ""
+                    } else if narrow {
+                        short
+                    } else {
+                        title
+                    };
+                    if self
+                        .tab_button(ui, label, tab)
+                        .on_hover_text(title)
+                        .clicked()
+                    {
+                        self.select(tab);
+                    }
                 }
+                return;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let created = kit::icon_button(ui, "plus", "New chat").clicked();
@@ -418,7 +546,7 @@ impl<I: Default, M> Sessions<I, M> {
         });
     }
     fn tab_button(&self, ui: &mut Ui, title: &str, tab: Tab) -> egui::Response {
-        let selected = self.selected == tab;
+        let selected = self.tab(Tool::Context) == Some(tab) || self.tab(Tool::Ai) == Some(tab);
         let active = matches!(tab,Tab::Chat(i) if self.active==Some(i));
         let color = if selected {
             ui.visuals().strong_text_color()
@@ -854,4 +982,99 @@ pub(in crate::ui) fn agent_buttons(
                 i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
             });
     (reply, activated)
+}
+
+#[test]
+fn title_buttons_work_from_the_keyboard_without_hover() {
+    use egui::{Event, Key};
+    let ctx = egui::Context::default();
+    kit::install_fonts(&ctx);
+    let mut state = ContextUiState::default();
+    state.pop_out(Tool::Ai);
+    let frame = |events| {
+        let mut event = None;
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                event = title_bar(ui, state, Tool::Ai);
+            },
+        )
+        .drop_without_applying_deltas();
+        event
+    };
+    let key = |key| {
+        [true, false]
+            .map(|pressed| Event::Key {
+                key,
+                pressed,
+                physical_key: None,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            })
+            .to_vec()
+    };
+    frame(vec![]);
+    frame(key(Key::Tab));
+    frame(vec![Event::PointerGone]);
+    assert_eq!(
+        frame(key(Key::Enter)),
+        Some(ContextEvent::DockBack(Tool::Ai))
+    );
+}
+
+#[test]
+fn dock_icon_finishes_fading_between_window_repaints() {
+    let ctx = egui::Context::default();
+    kit::install_fonts(&ctx);
+    let mut state = ContextUiState::default();
+    state.pop_out(Tool::Ai);
+    let glyph = kit::phosphor_icon("arrow-square-in").unwrap().0;
+    let mut time = 0.;
+    let mut frame = |pos| {
+        time += 1. / 60.;
+        let mut input = egui::RawInput {
+            time: Some(time),
+            viewport_id: Tool::Ai.viewport(),
+            events: vec![egui::Event::PointerMoved(pos)],
+            ..Default::default()
+        };
+        input
+            .viewports
+            .insert(input.viewport_id, egui::ViewportInfo::default());
+        let output = ctx.run_ui(input, |ui| {
+            title_bar(ui, state, Tool::Ai);
+        });
+        let opacity = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains(glyph) => {
+                    Some(t.fallback_color.a())
+                }
+                _ => None,
+            })
+            .unwrap_or_default();
+        output.drop_without_applying_deltas();
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .drop_without_applying_deltas();
+        opacity
+    };
+    let outside = egui::pos2(100., 100.);
+    let inside = egui::pos2(100., 15.);
+    assert_eq!(frame(outside), 0);
+    let first = frame(inside);
+    assert!(first > 0 && first < 255);
+    for _ in 0..12 {
+        frame(inside);
+    }
+    assert_eq!(frame(inside), 255, "adjacent window reset the fade");
+    let leaving = frame(outside);
+    assert!(leaving > 0 && leaving < 255);
+    for _ in 0..12 {
+        frame(outside);
+    }
+    assert_eq!(frame(outside), 0);
 }

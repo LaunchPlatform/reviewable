@@ -268,15 +268,13 @@ fn response(
 }
 pub(in crate::ui) fn header(
     ui: &mut Ui,
-    expanded: crate::ui::context::panel::PanelExpansion,
-    request: Option<Tab>,
+    layout: crate::ui::context::panel::ContextUiState,
+    tool: Option<super::dock::Tool>,
     events: &mut Vec<crate::ui::context::panel::ContextEvent>,
 ) -> Tab {
     with(&ui.ctx().clone(), |s| {
         let sessions = &mut s.book.sessions;
-        if let Some(tab) = request {
-            sessions.select(tab);
-        }
+        let tool = tool.unwrap_or_else(|| sessions.tool());
         let snapshot = |sessions: &super::Sessions<Input, Message>| {
             (
                 sessions.selected,
@@ -285,7 +283,7 @@ pub(in crate::ui) fn header(
         };
         let prev = snapshot(sessions);
         let previous_len = sessions.chats.len();
-        if let Some(event) = sessions.header(ui, expanded) {
+        if let Some(event) = sessions.header(ui, layout, tool) {
             events.push(event);
         }
         for chat in &mut sessions.chats[previous_len..] {
@@ -294,7 +292,9 @@ pub(in crate::ui) fn header(
         if prev != snapshot(sessions) {
             s.dirty = true;
         }
-        let selected = sessions.selected;
+        let Some(selected) = sessions.tab(tool) else {
+            return sessions.selected;
+        };
         if let Tab::Chat(i) = selected {
             let width = ui.available_width().min(920.);
             ui.horizontal_top(|ui| {

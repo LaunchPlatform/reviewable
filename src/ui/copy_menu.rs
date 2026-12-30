@@ -9,6 +9,7 @@ struct Selection {
     anchor: Option<Id>,
     end: Option<Id>,
     nested: Option<egui::Pos2>,
+    window_hit: Option<egui::Rect>,
     secondary_press: Option<(egui::Event, f64)>,
     restore: Option<Highlight>,
     text: Option<Arc<str>>,
@@ -24,11 +25,49 @@ fn menu_id() -> Id {
     Id::unique("selected-text-menu")
 }
 
-impl egui::Plugin for Selection {
+// Immediate viewports share plugins. A repaint in a sibling window must
+// not reset the editor selection or the pending secondary click here.
+#[derive(Default)]
+struct Selections(egui::ViewportIdMap<Selection>);
+
+impl egui::Plugin for Selections {
     fn debug_name(&self) -> &'static str {
         "Selected text"
     }
 
+    fn input_hook(&mut self, ctx: &Context, input: &mut egui::RawInput) {
+        self.0
+            .entry(input.viewport_id)
+            .or_default()
+            .input_hook(ctx, input);
+    }
+
+    fn on_begin_pass(&mut self, ui: &mut Ui) {
+        self.0
+            .entry(ui.ctx().viewport_id())
+            .or_default()
+            .on_begin_pass(ui);
+    }
+
+    fn on_end_pass(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx();
+        let selection = self.0.entry(ctx.viewport_id()).or_default();
+        selection.on_end_pass(ctx);
+        // input_hook runs before egui enters the child viewport. Remember the
+        // selected widget under the pointer while its responses are available.
+        if ctx.viewport_id() != egui::ViewportId::ROOT && selection.text.is_some() {
+            selection.window_hit = ctx
+                .interaction_snapshot(|i| i.contains_pointer.clone())
+                .into_iter()
+                .find(|&id| selection.owns(ctx, id))
+                .or(selection.anchor)
+                .and_then(|id| ctx.read_response(id))
+                .map(|response| response.interact_rect);
+        }
+    }
+}
+
+impl Selection {
     // egui treats *any* held pointer button as a label drag, even on
     // the repaint after restoring a selection. Deliver a context click
     // as a single press/release pair so no pass can drag the endpoint.
@@ -48,7 +87,7 @@ impl egui::Plugin for Selection {
                     pressed: true,
                     pos,
                     ..
-                } if self.contains(ctx, pos) => {
+                } if self.contains(ctx, input.viewport_id, pos) => {
                     let deadline = now + ctx.options(|o| o.input_options.max_click_duration);
                     self.secondary_press = Some((input.events.remove(index), deadline));
                     continue;
@@ -113,8 +152,7 @@ impl egui::Plugin for Selection {
         }
     }
 
-    fn on_end_pass(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx();
+    fn on_end_pass(&mut self, ctx: &Context) {
         if let Some(highlight) = self.restore.take() {
             match highlight {
                 Highlight::Labels(labels) => *ctx.plugin::<LabelSelectionState>().lock() = labels,
@@ -171,7 +209,10 @@ impl egui::Plugin for Selection {
 }
 
 impl Selection {
-    fn contains(&self, ctx: &Context, pos: egui::Pos2) -> bool {
+    fn contains(&self, ctx: &Context, viewport: egui::ViewportId, pos: egui::Pos2) -> bool {
+        if viewport != ctx.viewport_id() {
+            return self.window_hit.is_some_and(|rect| rect.contains(pos));
+        }
         let Some(anchor) = self.anchor.and_then(|id| ctx.read_response(id)) else {
             return false;
         };
@@ -294,8 +335,9 @@ fn is_label(ctx: &Context, id: Id) -> bool {
 
 /// Call after the view so specialized menus get first choice.
 pub(super) fn show(ctx: &Context) {
-    let selection = ctx.plugin_or_default::<Selection>();
-    let mut state = selection.lock();
+    let selection = ctx.plugin_or_default::<Selections>();
+    let mut selections = selection.lock();
+    let state = selections.0.entry(ctx.viewport_id()).or_default();
     let open = Popup::is_id_open(ctx, menu_id()) || state.nested.is_some();
     if !open && !ctx.input(|i| i.pointer.secondary_clicked()) {
         return;
@@ -330,7 +372,7 @@ pub(super) fn show(ctx: &Context) {
     }
     let origin = state.origin;
     let nested = state.nested;
-    drop(state);
+    drop(selections);
     let mut popup = Popup::context_menu(&response).id(menu_id());
     let mut visible = true;
     if let Some(pos) = nested {
@@ -353,7 +395,12 @@ pub(super) fn show(ctx: &Context) {
             response.request_focus();
         }
         if !visible || !Popup::is_id_open(ctx, parent) {
-            selection.lock().nested = None;
+            selection
+                .lock()
+                .0
+                .entry(ctx.viewport_id())
+                .or_default()
+                .nested = None;
         }
     }
 }
@@ -392,13 +439,24 @@ mod tests {
     }
 
     fn fixture(ctx: &Context) -> impl FnMut(Vec<Event>) -> FullOutput {
+        window_fixture(ctx, egui::ViewportId::ROOT)
+    }
+
+    fn window_fixture(
+        ctx: &Context,
+        viewport_id: egui::ViewportId,
+    ) -> impl FnMut(Vec<Event>) -> FullOutput {
         let mut draft = "Edit résumé here".to_owned();
         let mut password = "private".to_owned();
         let mut time = 0.;
         move |events| {
             time += if events.is_empty() { 0.5 } else { 0.02 };
+            let mut viewports = egui::RawInput::default().viewports;
+            viewports.insert(viewport_id, egui::ViewportInfo::default());
             let mut out = ctx.run_ui(
                 egui::RawInput {
+                    viewport_id,
+                    viewports,
                     events,
                     time: Some(time),
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(500., 400.))),
@@ -456,6 +514,55 @@ mod tests {
             "expected {expected}, got {:?}",
             out.platform_output.commands
         );
+    }
+
+    #[test]
+    fn detached_labels_keep_their_selection_while_right_clicking() {
+        let ctx = Context::default();
+        let window = egui::ViewportId::from_hash_of("AI");
+        let mut frame = window_fixture(&ctx, window);
+        let pos = text_rect(&frame(vec![]), "First résumé here")
+            .unwrap()
+            .center();
+        for _ in 0..2 {
+            click(&mut frame, pos, PointerButton::Primary);
+        }
+        frame(vec![]);
+        frame(vec![button(pos, PointerButton::Secondary, Press)]);
+        assert!(
+            ctx.plugin::<super::Selections>().lock().0[&window]
+                .secondary_press
+                .is_some()
+        );
+        frame(vec![Event::PointerMoved(pos)]);
+        frame(vec![button(pos, PointerButton::Secondary, Release)]);
+        let opened = frame(vec![]);
+        copy(&mut frame, &opened, "résumé");
+    }
+
+    #[test]
+    fn repainting_another_window_preserves_the_editor_copy_menu() {
+        let ctx = Context::default();
+        let mut frame = fixture(&ctx);
+        let pos = text_rect(&frame(vec![]), "Edit résumé here")
+            .expect("draft")
+            .center();
+        for _ in 0..2 {
+            click(&mut frame, pos, PointerButton::Primary);
+        }
+        frame(vec![]);
+        let mut input = egui::RawInput {
+            viewport_id: egui::ViewportId::from_hash_of("other tool"),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .insert(input.viewport_id, egui::ViewportInfo::default());
+        ctx.run_ui(input, |ui| super::show(ui.ctx()))
+            .drop_without_applying_deltas();
+        click(&mut frame, pos, PointerButton::Secondary);
+        let opened = frame(vec![]);
+        copy(&mut frame, &opened, "résumé");
     }
 
     #[test]

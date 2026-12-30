@@ -1,5 +1,8 @@
 //! Context panel. Independent source inspections for both sides of a comparison.
-use super::widgets::Tab;
+use super::{
+    dock::{self, Tool},
+    widgets::Tab,
+};
 use crate::diff::DiffLine;
 use crate::diff::LineKind;
 use crate::symbols::ReferenceList;
@@ -102,6 +105,10 @@ pub(in crate::ui) struct ContextUiState {
     pub expanded: bool,
     /// Share of the stacked height given to the current commit.
     pub stack_ratio: f32,
+    /// None shows only the selected tool. Otherwise both tools are visible.
+    pub top: Option<Tool>,
+    pub dock_ratio: f32,
+    pub windows: dock::Windows,
 }
 
 impl Default for ContextUiState {
@@ -110,6 +117,9 @@ impl Default for ContextUiState {
             open: true,
             expanded: false,
             stack_ratio: 0.5,
+            top: None,
+            dock_ratio: 0.5,
+            windows: dock::Windows::None,
         }
     }
 }
@@ -122,7 +132,16 @@ impl ContextUiState {
                 self.open = false;
                 self.expanded = false;
             }
-            ContextEvent::Expand => self.expanded = true,
+            ContextEvent::Show(_) => {
+                self.open = true;
+                self.expanded = false;
+                self.top = None;
+            }
+            ContextEvent::Stack(top) => self.top = Some(*top),
+            ContextEvent::DockRatio(ratio) => self.dock_ratio = *ratio,
+            ContextEvent::PopOut(tool) => self.pop_out(*tool),
+            ContextEvent::DockBack(tool) => self.dock_back(*tool),
+            ContextEvent::Expand(_) => self.expanded = true,
             ContextEvent::Restore => self.expanded = false,
             ContextEvent::StackRatio(ratio) => self.stack_ratio = *ratio,
             ContextEvent::CycleEdge { .. } => {
@@ -160,7 +179,12 @@ pub(in crate::ui) struct ContextRepo<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) enum ContextEvent {
     Hide,
-    Expand,
+    PopOut(Tool),
+    DockBack(Tool),
+    Show(Tool),
+    Stack(Tool),
+    DockRatio(f32),
+    Expand(Tool),
     Restore,
     /// The stacked divider moved. The share already holds both pane minimums.
     StackRatio(f32),
@@ -1221,15 +1245,58 @@ pub(in crate::ui) fn show(
     props: &ContextProps<'_>,
 ) -> ContextReport {
     super::widgets::style(ui);
-    ui.painter()
-        .rect_filled(ui.available_rect_before_wrap(), 0., ui.visuals().panel_fill);
     let mut report = ContextReport::default();
-    egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(CONTEXT_PAD, 7))
-        .show(ui, |ui| {
-            report.node_hover = show_frame(ui, state, props, &mut report);
-        });
-    if state.expanded
+    let selected = super::with(ui.ctx(), |s| {
+        if (state.open || state.windows.contains(Tool::Context))
+            && let Some(tab) = props.repo.as_ref().and_then(|r| r.panes.requested.take())
+        {
+            s.book.sessions.select(tab);
+            if state.windows.contains(Tool::Context) {
+                Tool::Context.focus(ui.ctx());
+            }
+        }
+        s.book.sessions.tool()
+    });
+    let event = dock::show(ui, state, selected, |ui, tool| {
+        let mut actions = Vec::new();
+        let tab = super::header(ui, state, Some(tool), &mut actions);
+        if tool == Tool::Context
+            || ((state.top.is_none() || state.expanded) && state.windows == dock::Windows::None)
+        {
+            report.tab = tab;
+        }
+        if tool == Tool::Context {
+            let mut inspection = state;
+            inspection.expanded &= !state.windows.contains(Tool::Context);
+            report.node_hover = show_frame(ui, inspection, props, &mut report);
+        } else if !matches!(tab, Tab::Chat(_)) && state.top.is_some() {
+            return Some(ContextEvent::Hide);
+        }
+        actions.pop()
+    });
+    if let Some(event) = event {
+        if matches!(
+            event,
+            ContextEvent::Expand(_)
+                | ContextEvent::Show(_)
+                | ContextEvent::Stack(_)
+                | ContextEvent::DockBack(_)
+        ) {
+            super::with(ui.ctx(), |s| {
+                let sessions = &mut s.book.sessions;
+                let first = sessions.chats.len();
+                sessions.dock_event(&event);
+                if let Some(chat) = sessions.chats.get_mut(first) {
+                    chat.input.model = s.book.models.default;
+                }
+                s.dirty = true;
+            });
+        }
+        report.events.push(event);
+    }
+    if state.open
+        && state.expanded
+        && !state.windows.contains(Tool::Context)
         && report.tab == Tab::Paths
         && let Some(repo) = &props.repo
     {
@@ -1292,21 +1359,7 @@ fn show_frame(
     ui.set_width(ui.available_width());
     ui.spacing_mut().button_padding = egui::vec2(8., 5.);
     ui.spacing_mut().item_spacing.y = 5.;
-    let request = props.repo.as_ref().and_then(|r| r.panes.requested.take());
-    let tab = super::header(
-        ui,
-        if state.expanded {
-            PanelExpansion::Expanded
-        } else {
-            PanelExpansion::Normal
-        },
-        request,
-        events,
-    );
-    report.tab = tab;
-    if matches!(tab, Tab::Chat(_)) {
-        return None;
-    }
+    let tab = report.tab;
     let Some(repo) = &props.repo else {
         ui.weak("Open a repository to see structure.");
         return None;

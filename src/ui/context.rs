@@ -2,6 +2,7 @@
 mod actions;
 pub(super) mod annotations;
 pub(super) mod console;
+pub(super) mod dock;
 mod history;
 pub(super) mod live;
 pub(super) mod models;
@@ -239,6 +240,7 @@ impl Default for Book {
         Self {
             sessions: Sessions {
                 selected: Tab::Paths,
+                inspection: Tab::Paths,
                 active: None,
                 chats: vec![],
             },
@@ -662,7 +664,11 @@ impl super::ReviewApp {
         live::finish_request(ctx);
         let (open, jump) = with(ctx, |s| (std::mem::take(&mut s.open), s.jump.take()));
         if open {
-            self.context_ui.open = true;
+            if self.context_ui.windows.contains(dock::Tool::Ai) {
+                dock::Tool::Ai.focus(ctx);
+            } else {
+                self.context_ui.open = true;
+            }
             ctx.request_repaint();
         }
         if let Some(location) = jump {

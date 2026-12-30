@@ -7,8 +7,12 @@ use crate::ui::{call_path::CallPathView, fixtures};
 use egui::{Align, Color32, Frame, Layout, RichText, ScrollArea, Ui, vec2};
 
 mod inspection;
-use crate::ui::context::motion::Motion;
 use crate::ui::context::widgets::{Chat, Sessions, Tab, Transcript, bubble};
+use crate::ui::context::{
+    dock::{self, Tool},
+    motion::Motion,
+    panel::{ContextEvent, ContextUiState},
+};
 
 pub(in crate::ui::stories) fn stories() -> Vec<Story> {
     let story = |name, make| Story {
@@ -25,6 +29,12 @@ pub(in crate::ui::stories) fn stories() -> Vec<Story> {
         story("Caller navigation", || Box::new(Preview::new(Tab::Paths))),
         story("Thinking", || Box::new(Thinking(2))),
         story("Linked chat", || Box::new(Preview::new(Tab::Chat(0)))),
+        story("Pop-out windows", || {
+            let mut preview = Preview::new(Tab::Chat(0));
+            preview.layout.top = Some(Tool::Ai);
+            preview.layout.dock_ratio = 0.43;
+            Box::new(preview)
+        }),
         story("Dismissed annotation", || {
             let mut preview = Preview::new(Tab::Chat(0));
             preview.inline.dismissed = true;
@@ -43,17 +53,10 @@ pub(in crate::ui::stories) fn stories() -> Vec<Story> {
         }),
         story("Expanded chat", || {
             let mut preview = Preview::new(Tab::Chat(0));
-            preview.layout = Pane::Expanded;
+            preview.layout.expanded = true;
             Box::new(preview)
         }),
     ]
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Pane {
-    Docked,
-    Expanded,
-    Hidden,
 }
 
 const THINKING: &str = "Check whether the cached tree is reused after this lookup.";
@@ -120,7 +123,7 @@ struct Message {
 struct Preview {
     transcript: Transcript,
     sessions: Sessions<Conversation, Message>,
-    layout: Pane,
+    layout: ContextUiState,
     inline: Conversation,
     view: View,
     inspection: inspection::Inspection,
@@ -134,10 +137,11 @@ impl Preview {
             transcript: Transcript::default(),
             sessions: Sessions {
                 selected,
+                inspection: Tab::Paths,
                 active: Some(0),
                 chats: vec![Chat::new("Cache lookup".into()), Chat::new("Parser".into())],
             },
-            layout: Pane::Docked,
+            layout: ContextUiState::default(),
             inline: Conversation {
                 mode: Mode::Editing,
                 draft: "What if the file changes?".into(),
@@ -152,21 +156,20 @@ impl Preview {
     }
 
     fn panel(&mut self, ui: &mut Ui) {
-        use crate::ui::context::panel::ContextEvent;
-        match self.sessions.header(
-            ui,
-            if self.layout == Pane::Expanded {
-                crate::ui::context::panel::PanelExpansion::Expanded
-            } else {
-                crate::ui::context::panel::PanelExpansion::Normal
-            },
-        ) {
-            Some(ContextEvent::Expand) => self.layout = Pane::Expanded,
-            Some(ContextEvent::Restore) => self.layout = Pane::Docked,
-            Some(ContextEvent::Hide) => self.layout = Pane::Hidden,
-            _ => {}
+        if let Some(event) = dock::show(ui, self.layout, self.sessions.tool(), |ui, tool| {
+            self.pane(ui, tool)
+        }) {
+            self.sessions.dock_event(&event);
+            self.layout.on_event(&event);
         }
-        match self.sessions.selected {
+    }
+
+    fn pane(&mut self, ui: &mut Ui, tool: Tool) -> Option<ContextEvent> {
+        let event = self.sessions.header(ui, self.layout, tool);
+        let Some(tab) = self.sessions.tab(tool) else {
+            return self.layout.top.map(|_| ContextEvent::Hide);
+        };
+        match tab {
             Tab::Paths => self.inspection.paths(ui),
             Tab::References => self.inspection.references(ui),
             Tab::Chat(i) => {
@@ -182,10 +185,12 @@ impl Preview {
             }
         }
         if self.inspection.pending {
-            self.layout = Pane::Docked;
+            self.layout.expanded = false;
+            self.layout.reveal(Tool::Context);
             self.inspection.pending = false;
             ui.ctx().request_repaint();
         }
+        event
     }
 
     fn chat(&mut self, ui: &mut Ui, i: usize) {
@@ -248,7 +253,8 @@ impl Preview {
             self.transcript = layout;
         });
         if self.reveal_code {
-            self.layout = Pane::Docked;
+            self.layout.expanded = false;
+            self.layout.reveal(Tool::Ai);
             self.inspection.location = None;
             self.inline.collapsed = false;
             ui.ctx().request_repaint();
@@ -291,27 +297,20 @@ impl Preview {
 impl StoryState for Preview {
     fn ui(&mut self, ui: &mut Ui) {
         crate::ui::context::widgets::style(ui);
-        let frame = Frame::new()
-            .inner_margin(egui::Margin::symmetric(16, 7))
-            .fill(ui.visuals().panel_fill);
-        match self.layout {
-            Pane::Expanded => {
-                frame.show(ui, |ui| {
-                    ui.set_min_size(ui.available_size());
-                    self.panel(ui);
-                });
-                return;
-            }
-            Pane::Docked => {
-                let width = ui.available_width();
-                egui::Panel::right("context")
-                    .default_size((width * 0.44).max(350.))
-                    .size_range(320.0..=(width - 270.).max(320.))
-                    .frame(frame)
-                    .show(ui, |ui| self.panel(ui));
-            }
-            Pane::Hidden => {}
+        if self.layout.expanded {
+            self.panel(ui);
+            return;
         }
+        let width = ui.available_width();
+        let panel = egui::Panel::right("context").frame(Frame::NONE);
+        if self.layout.open {
+            panel
+                .default_size((width * 0.44).max(350.))
+                .size_range(320.0..=(width - 270.).max(320.))
+        } else {
+            panel.exact_size(dock::WIDTH).resizable(false)
+        }
+        .show(ui, |ui| self.panel(ui));
         let fill = if ui.visuals().dark_mode {
             Color32::from_rgb(12, 14, 17)
         } else {
@@ -346,9 +345,6 @@ impl Preview {
                 }
             } else {
                 self.diff_toolbar(ui);
-            }
-            if self.layout == Pane::Hidden && ui.button("Show context").clicked() {
-                self.layout = Pane::Docked;
             }
         });
     }
@@ -458,7 +454,8 @@ impl Preview {
             }
             if open_chat {
                 self.sessions.select(Tab::Chat(0));
-                self.layout = Pane::Docked;
+                self.layout.expanded = false;
+                self.layout.reveal(Tool::Ai);
                 self.reveal_chat = true;
             }
             Collapsed(self.inline.collapsed).show_body(ui, |ui| {
@@ -476,7 +473,8 @@ impl Preview {
                 model: turn.model,
                 inline: true,
             });
-            self.layout = Pane::Docked;
+            self.layout.expanded = false;
+            self.layout.reveal(Tool::Ai);
         }
     }
 }
@@ -490,7 +488,7 @@ mod tests {
         use super::super::tests::click;
         let mut preview = Preview::new(Tab::Chat(0));
         preview.inline.dismissed = true;
-        preview.layout = super::Pane::Expanded;
+        preview.layout.expanded = true;
         preview.inspection.location = Some(("src/nav.rs".into(), 44));
         click(&mut preview, "cache.rs:43");
         assert!(preview.inspection.location.is_none());

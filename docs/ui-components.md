@@ -24,7 +24,8 @@ src/ui/command_panel.rs    command panel: files, git diffs, and window commands
 src/ui/nav/                keyboard navigation: NavState reducer, floating navigation map
 src/ui/hover_toolbar.rs    the floating bar over a hovered name
 src/ui/sticky_scope.rs     pinned scope names over the code viewport
-src/ui/context/            shared tabs, toolbar, conversations and local history
+src/ui/context/            inspection tabs, conversations and local history
+src/ui/context/dock.rs     Context and AI icon rail, drag targets and stack divider
 src/ui/context/panel.rs    Context inspections, ContextUiState, the change classifiers
 src/ui/call_path.rs        call path file map, test visibility and CallPathView
 src/ui/call_path/          layered and radial file maps, target focus, animated branch expansion, layout transitions and ordered call routes
@@ -143,7 +144,9 @@ Run `cargo run --features storybook --bin storybook -- --component Context`. The
 - In **Thinking**, step from Waiting through Answered. Expand the latest tool to see the ordered calls and their statuses. The list stays open as the answer arrives. Tool arguments and results stay in Agent console.
 - In **Chat bubble** → **Explain selection**, the request, linked source and selected text share one bubble. Click the source to test the link.
 - In **Quote pills** → **Multiple sources**, type a question and remove one quote with **×**. The other quote and the question stay in the composer. Use **Restore quotes** to repeat the check.
-- In **Linked chat**, expand **Thinking** to inspect the details above the answer. Then select Parser and then References. The dot stays on Parser. Submitting the inline reply sends it to Parser. The underlined model name returns to the original Cache lookup conversation. Close a chat and reopen it from History to resume its draft.
+- In **Context and AI** → **Title bars**, hover over a heading or tab to an action. The controls fade in without shifting the heading. The detached example shows only the inward arrow.
+- In **Linked chat**, drag AI by its grip or toolbar icon. The preview fills the column and Context stays hidden. Drag the Context icon into the column to preview a stack, then drop it above or below AI.
+- In **Linked chat**, expand **Thinking** to inspect the details above the answer. Then select Parser and then References. The dot stays on Parser. Submitting the inline reply sends it to Parser. The underlined model name returns to the original Cache lookup conversation. Hover over the AI title bar to reveal its controls. Pop out the panel, then hover over its title bar and click the inward arrow to dock it again.
 - In **Dismissed annotation**, the file link visits the source line. Restore in code brings the annotation back.
 - **Expanded chat** fills the story area. Restore the split view with the corners button and drag the divider to change the panel width.
 

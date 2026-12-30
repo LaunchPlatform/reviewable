@@ -16,7 +16,7 @@ pub(super) struct Interactions {
     pub(super) editor_symbol: Option<String>,
     edges: [Option<EdgeCursor>; 2],
     reveal_panel: bool,
-    context_jump: Option<(crate::shell::PullFile, Tab)>,
+    reference_jump: Option<crate::shell::PullFile>,
 }
 
 impl Reviewed {
@@ -230,41 +230,47 @@ impl PatchState {
         self.panes.current_refs.is_some() || self.panes.current_path.is_some()
     }
 
+    // The reviewed-side path belongs to the comparison. Keep the exact
+    // graph, its in-flight refresh and the next call site together.
+    fn take_path_context(&mut self) -> (panel::ContextPanes, Option<EdgeCursor>) {
+        let mut panes = panel::ContextPanes::default();
+        let mut edge = None;
+        if let Some(path) = self.panes.current_path.take() {
+            panes.current_path = Some(path);
+            panes.refresh = self.panes.refresh.take();
+            panes.refreshing_path = self.panes.refreshing_path.take();
+            edge = self.interactions.edges[0].take();
+        }
+        (panes, edge)
+    }
+
+    pub(in crate::ui) fn switch_file(&mut self) {
+        let (panes, edge) = self.take_path_context();
+        self.clear_document();
+        self.restore_jump_context(panes, edge);
+    }
+
     pub(in crate::ui) fn take_jump_context(
         &mut self,
         view: &crate::shell::ViewSnapshot,
     ) -> Option<(panel::ContextPanes, Option<EdgeCursor>)> {
-        let (target, tab) = self.interactions.context_jump.take()?;
-        let visit = view.pull.as_ref()?;
-        let matches = match &visit.file {
-            Some(file) => *file == target,
-            None => {
-                view.highlight_side == Some(1)
-                    && view.path == target.path
-                    && view.line == target.line
-                    && visit.diff_span == target.span
+        let (mut panes, edge) = self.take_path_context();
+        // References only follow their own link. The before side is file-local.
+        if let Some(target) = self.interactions.reference_jump.take()
+            && let Some(visit) = &view.pull
+            && match &visit.file {
+                Some(file) => *file == target,
+                None => {
+                    view.highlight_side == Some(1)
+                        && view.path == target.path
+                        && view.line == target.line
+                        && visit.diff_span == target.span
+                }
             }
-        };
-        if !matches {
-            return None;
+        {
+            panes.current_refs = self.panes.current_refs.take();
         }
-        // A reference and a call site can have the same span. Carry only
-        // the result that generated the link, never the file-local before side.
-        let mut panes = panel::ContextPanes::default();
-        let edge = match tab {
-            Tab::Paths => {
-                panes.current_path = self.panes.current_path.take();
-                panes.refresh = self.panes.refresh.take();
-                panes.refreshing_path = self.panes.refreshing_path.take();
-                self.interactions.edges[0].take()
-            }
-            Tab::References => {
-                panes.current_refs = self.panes.current_refs.take();
-                None
-            }
-            Tab::Chat(_) => return None,
-        };
-        Some((panes, edge))
+        (panes.current_path.is_some() || panes.current_refs.is_some()).then_some((panes, edge))
     }
 
     pub(in crate::ui) fn restore_jump_context(
@@ -349,7 +355,8 @@ impl PatchState {
         };
         self.go_to(current, pane, &path, line, span);
         if pane == ContextPane::Current && current != path {
-            self.interactions.context_jump = self.destination.clone().map(|target| (target, tab));
+            self.interactions.reference_jump =
+                self.destination.clone().filter(|_| tab == Tab::References);
         }
         state.expanded = false;
         true

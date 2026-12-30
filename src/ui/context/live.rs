@@ -1046,7 +1046,7 @@ mod tests {
     use super::{Arc, AtomicBool, DiffSide, Range, Source};
     #[test]
     fn pending_reply_keeps_thinking_without_cancel_or_streamed_text() {
-        use super::super::{Input, Tab, header, panel::PanelExpansion, with};
+        use super::super::{Input, dock::Tool, header, panel::ContextUiState, with};
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let delta = Arc::new(super::Mutex::new(String::new()));
@@ -1072,7 +1072,7 @@ mod tests {
             delta.lock().unwrap().push_str(chunk);
             with(&ctx, super::State::poll_live);
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                header(ui, PanelExpansion::Normal, Some(Tab::Chat(0)), &mut vec![]);
+                header(ui, ContextUiState::default(), Some(Tool::Ai), &mut vec![]);
             });
             out.textures_delta.clear();
             let labels: Vec<_> = out

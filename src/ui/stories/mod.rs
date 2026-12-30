@@ -64,11 +64,11 @@ impl StoryState for CopyStory {
         ui.label("Select different words in the same line and copy again, then try both lines.");
         ui.add_space(12.);
         ui.text_edit_multiline(&mut self.0);
-        if super::context::quotes::chat_selected(ui.ctx()) {
+        if super::context::quotes::chat_open(ui.ctx()) {
             ui.separator();
             super::context::header(
                 ui,
-                super::context::panel::PanelExpansion::Normal,
+                super::context::panel::ContextUiState::default(),
                 None,
                 &mut Vec::new(),
             );
@@ -306,6 +306,7 @@ fn group_icon(group: &str) -> &'static str {
         "References" => "link",
         "Code annotations" => "chat-text",
         "Context" => "stack",
+        "Context and AI" => "sparkle",
         "Folder picker" => "folder-open",
         "Drop overlay" => "download-simple",
         "Progress" => "spinner-gap",

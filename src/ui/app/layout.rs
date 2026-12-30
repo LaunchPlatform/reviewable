@@ -5,8 +5,8 @@ use crate::ui::JumpMotion;
 pub(super) const LEFT_MIN: f32 = 180.0;
 pub(super) const LEFT_MAX: f32 = 520.0;
 pub(super) const CENTER_MIN: f32 = 360.0;
-pub(super) const CONTEXT_MIN: f32 = 240.0;
-pub(super) const CONTEXT_COLLAPSED: f32 = 36.0;
+pub(super) const CONTEXT_MIN: f32 = 240.0 + CONTEXT_COLLAPSED;
+pub(super) const CONTEXT_COLLAPSED: f32 = crate::ui::context::dock::WIDTH;
 
 #[derive(Clone, Copy)]
 pub(super) struct ColumnWidths {
