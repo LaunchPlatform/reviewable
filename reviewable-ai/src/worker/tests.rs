@@ -185,7 +185,7 @@ fn isolated_protocol_checks_do_not_send_prompts() {
             "app-server",
             format!(
                 r#"{{"codexHome":"$HOME","userAgent":"reviewable/{} (test)"}}"#,
-                crate::codex::VERSION
+                "0.180.0"
             ),
         ),
         (

@@ -4,7 +4,7 @@ use super::*;
 use std::{fs, os::unix::fs::PermissionsExt};
 const CODEX: &str = r#"
 read -r init
-echo '{"id":1,"result":{"userAgent":"reviewable/0.180.0 (Linux)","codexHome":"'"$HOME"'"}}'
+echo '{"id":1,"result":{"futureField":true,"userAgent":"reviewable/0.191.0-beta.1 (Linux)","codexHome":"'"$HOME"'"}}'
 read -r initialized
 echo '{"method":"remoteControl/status/changed","params":{"status":"disabled"}}'
 read -r login
@@ -22,7 +22,7 @@ for n in 0 1 2; do
   reply account/rateLimits/read '{"accountId":"team","ordinaryUsageAllowed":true,"rateLimits":{"planType":"pro","primary":{"usedPercent":10},"spendControlReached":false}}'
   reply model/list '{"data":[{"model":"example","hidden":false}]}'
   if [ "$n" = 0 ]; then continue; fi
-  reply thread/start '{"cwd":"'"$HOME"'","instructionSources":[],"thread":{"id":"t","cliVersion":"0.180.0","cwd":"'"$HOME"'","ephemeral":true,"modelProvider":"openai"},"model":"example","modelProvider":"openai","sandbox":{"type":"readOnly","networkAccess":false},"approvalPolicy":"never"}'
+  reply thread/start '{"cwd":"'"$HOME"'","instructionSources":[],"thread":{"id":"t","cliVersion":"0.191.0-beta.1","cwd":"'"$HOME"'","ephemeral":true,"modelProvider":"openai"},"model":"example","modelProvider":"openai","sandbox":{"type":"readOnly","networkAccess":false},"approvalPolicy":"never"}'
   reply turn/start '{"turn":{"id":"a"}}'
   echo '{"method":"item/agentMessage/delta","params":{"threadId":"t","turnId":"a","delta":"answer"}}'
   echo '{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"a","status":"completed"}}}'
@@ -83,7 +83,7 @@ fn reuses_only_the_authenticated_process_and_streams_both_turns() {
         installation.approve();
         let status = crate::installation::probe(&installation, &repo, &cancel).expect("protocol");
         if agent == Agent::Codex {
-            assert_eq!(status, "Codex App Server 0.180.0 responded.");
+            assert_eq!(status, "Codex App Server 0.191.0-beta.1 responded.");
         }
         let process = installation.launch(&repo, &cancel).expect("launch");
         let connection = Connection::start(process, &cancel, |_| Ok(())).expect("sign in");

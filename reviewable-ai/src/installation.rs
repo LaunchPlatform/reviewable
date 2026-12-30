@@ -228,7 +228,10 @@ pub fn probe(
     match installation.agent {
         Agent::Codex => {
             let client = crate::codex::Codex::probe(process, cancel)?;
-            Ok(format!("Codex App Server {} responded.", client.version()?))
+            Ok(match client.version() {
+                Some(version) => format!("Codex App Server {version} responded."),
+                None => "Codex App Server responded.".to_owned(),
+            })
         }
         Agent::GrokBuild => {
             crate::grok::probe(process, cancel)?;

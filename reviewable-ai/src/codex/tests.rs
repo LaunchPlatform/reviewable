@@ -197,9 +197,9 @@ fn probe_checks_live_version_and_isolated_home_before_login() {
         ("0.172.0-alpha.2", "/isolated", true),
         ("0.180.0", "/isolated", true),
         ("0.180.0", "/outside", false),
-        ("0.180.0-beta", "/isolated", false),
-        ("0.172.0-alpha.20", "/isolated", false),
-        (super::VERSION, "/outside", false),
+        ("0.180.0-beta", "/isolated", true),
+        ("0.192.0", "/isolated", true),
+        ("", "/isolated", false),
     ] {
         let mut f = Fixture::default();
         f.replies.push_back(json!({"id":1,"result":{
@@ -275,4 +275,50 @@ fn sandbox_warning_blocks_login_with_specific_guidance() {
         .expect("successful handshake before warning");
     let result = client.login(&cancel, |_| panic!("unexpected login"));
     assert!(result.unwrap_err().contains("user namespaces"));
+}
+
+#[test]
+fn discovery_errors_name_the_failed_step_without_echoing_private_rpc_data() {
+    for (index, step) in [
+        (1, "account/read"),
+        (2, "account/rateLimits/read"),
+        (3, "model/list"),
+    ] {
+        let mut f = transcript();
+        f.replies[index] = json!({"id":index+1,"error":{"code":-1,"message":"private token"}});
+        let result = subscription(&choice(), Client::new(&mut f)).answer(
+            "private",
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        let err = result.unwrap_err();
+        assert!(err.contains(step), "{err}");
+        assert!(!err.contains("private"));
+        assert!(!f.sent.iter().any(|m| m["method"] == "turn/start"));
+    }
+}
+
+#[test]
+fn compatible_newer_cli_accepts_app_list_refresh_during_browser_login() {
+    let cancel = AtomicBool::new(false);
+    for index in [1, 2] {
+        let mut f = Fixture::default();
+        f.replies.extend([
+            json!({"id":1,"result":{"userAgent":"reviewable/0.180.0 (Linux)","codexHome":"/isolated","platformFamily":"unix"}}),
+            json!({"id":2,"result":{"type":"chatgpt","loginId":"abc","authUrl":"https://auth.openai.com/oauth/authorize"}}),
+            json!({"method":"account/login/completed","params":{"loginId":"abc","success":true}}),
+        ]);
+        f.replies.insert(
+            index,
+            json!({"method":"app/list/updated","params":{"data":[]}}),
+        );
+        let mut opened = false;
+        Client::new(&mut f)
+            .login(&cancel, |_| {
+                opened = true;
+                Ok(())
+            })
+            .unwrap();
+        assert!(opened);
+    }
 }

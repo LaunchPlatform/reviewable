@@ -34,8 +34,11 @@
 
 ## Compatibility and limits
 
-- Codex App Server must report `0.180.0` or `0.172.0-alpha.2` and the isolated
-  home. Each thread must report the version negotiated at startup.
+- Codex uses App Server v2 without a release allowlist. **Test protocol**
+  checks initialization and the isolated home. Sign-in then verifies the
+  browser flow, account, subscription usage and available models. If the
+  handshake identifies a CLI version, threads from that same process must
+  report it consistently. A later connection can use a different release.
   Keep remote control disabled and ensure Linux permits Codex sandbox setup.
   The app checks ChatGPT login, plan, ordinary included usage, quota windows
   and model list. It rejects active credits or exceeded limits. Requests use

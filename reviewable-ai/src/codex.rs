@@ -5,25 +5,31 @@ use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 type Result<T> = std::result::Result<T, &'static str>;
-const INVALID: &str = "Unexpected Codex response. Check the installed version.";
+const INVALID: &str = "Unexpected Codex protocol response.";
+const LOGIN: &str = "Codex could not start browser sign-in (account/login/start). Close other pending Codex logins and retry.";
+const ACCOUNT: &str = "Codex could not verify the signed-in user (account/read). Sign in again.";
+const LIMITS: &str = "Codex could not verify subscription usage (account/rateLimits/read). Check connectivity and retry.";
+const MODELS: &str =
+    "Codex returned no usable model list (model/list). Check account access and retry.";
+const INIT: &str = "Codex did not return a compatible App Server handshake (initialize).";
 const AUTH: &str = "Sign in to an eligible ChatGPT subscription in Codex.";
 const QUOTA: &str = "Included ChatGPT usage is unavailable. Check the account and quota.";
 const SCOPE: &str = "Codex changed the model, provider or tool policy. Request stopped.";
 const CHANGED: &str = "Codex account changed. Review the destination again.";
 const MAX: usize = 1024 * 1024;
 
-/// Stable CLI version validated against the App Server schema.
-pub const VERSION: &str = "0.180.0";
-const SUPPORTED: &[&str] = &[VERSION, "0.172.0-alpha.2"];
-const UNSUPPORTED: &str =
-    "Unsupported Codex App Server version. Use Codex 0.180.0 or 0.172.0-alpha.2.";
-
-fn supported(version: &str) -> Result<&'static str> {
-    SUPPORTED
-        .iter()
-        .copied()
-        .find(|v| *v == version)
-        .ok_or(UNSUPPORTED)
+// Map only our own request names. Never expose CLI messages, callback URLs or account data.
+fn step_error(method: &str) -> &'static str {
+    match method {
+        "initialize" => INIT,
+        "account/login/start" => LOGIN,
+        "account/read" => ACCOUNT,
+        "account/rateLimits/read" => LIMITS,
+        "model/list" => MODELS,
+        "thread/start" => "Codex could not start a read-only thread (thread/start).",
+        "turn/start" => "Codex could not start the request (turn/start).",
+        _ => INVALID,
+    }
 }
 
 trait Wire {
@@ -55,7 +61,7 @@ struct Client<W> {
     wire: W,
     next: u64,
     initialized: bool,
-    version: Option<&'static str>,
+    version: Option<String>,
     login_completed: bool,
     used: Option<u8>,
 }
@@ -70,23 +76,26 @@ impl<W> std::fmt::Debug for Client<W> {
     }
 }
 impl Codex {
-    /// Attach a trusted worker after checking the installed CLI version.
+    /// Attach a trusted worker with a caller-observed version for consistency checks.
     ///
     /// # Errors
-    /// Rejects other providers and unsupported versions.
+    /// Rejects other providers and empty version identifiers.
     pub fn connect(process: Process, version: &str) -> Result<Self> {
         if process.agent() != Agent::Codex {
             return Err(INVALID);
         }
         let mut client = Client::new(process);
-        client.version = Some(supported(version)?);
+        if version.trim().is_empty() {
+            return Err(INIT);
+        }
+        client.version = Some(version.to_owned());
         Ok(Self(client))
     }
 
     /// Negotiate with the running App Server before offering browser login.
     ///
     /// # Errors
-    /// Rejects incompatible server versions and unexpected configuration homes.
+    /// Rejects malformed initialization and unexpected configuration homes.
     pub fn probe(process: Process, cancel: &AtomicBool) -> Result<Self> {
         if process.agent() != Agent::Codex {
             return Err(INVALID);
@@ -96,8 +105,8 @@ impl Codex {
         Ok(Self(client))
     }
 
-    pub(crate) fn version(&self) -> Result<&'static str> {
-        self.0.version.ok_or(INVALID)
+    pub(crate) fn version(&self) -> Option<&str> {
+        self.0.version.as_deref()
     }
 
     /// Run explicit browser sign-in. The callback receives a temporary URL, never a token file.
@@ -176,13 +185,24 @@ impl<W: Wire> Client<W> {
                 }
                 return Err("Disable Codex remote control before connecting.");
             }
-            if event["method"] == "configWarning"
-                && event["params"]["summary"]
+            if event["method"] == "configWarning" {
+                if event["params"]["summary"]
                     == "Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces."
-            {
+                {
+                    return Err(
+                        "Codex needs Linux user namespaces for its sandbox. Check your bubblewrap setup.",
+                    );
+                }
                 return Err(
-                    "Codex needs Linux user namespaces for its sandbox. Check your bubblewrap setup.",
+                    "Codex reported a configuration warning (configWarning). Check the CLI configuration and sandbox setup.",
                 );
+            }
+            // App catalog updates do not change the account, model or execution policy.
+            if event.get("id").is_none()
+                && event["method"] == "app/list/updated"
+                && event["params"]["data"].is_array()
+            {
+                continue;
             }
             return Ok(event);
         }
@@ -201,13 +221,13 @@ impl<W: Wire> Client<W> {
             let msg = self.read(cancel)?;
             if msg.get("id").is_some() {
                 if msg["id"] != self.next || msg.get("error").is_some() {
-                    return Err(INVALID);
+                    return Err(step_error(method));
                 }
                 return msg
                     .get("result")
                     .filter(|v| v.is_object())
                     .cloned()
-                    .ok_or(INVALID);
+                    .ok_or_else(|| step_error(method));
             }
             match msg["method"].as_str() {
                 Some("account/updated" | "account/rateLimits/updated") if initial => (),
@@ -215,7 +235,7 @@ impl<W: Wire> Client<W> {
 
                 Some("thread/started" | "thread/status/changed") => (),
                 Some("account/rateLimits/updated") => return Err(QUOTA),
-                _ => return Err(INVALID),
+                _ => return Err(step_error(method)),
             }
         }
     }
@@ -231,20 +251,28 @@ impl<W: Wire> Client<W> {
 
     fn probe(&mut self, cancel: &AtomicBool) -> Result<()> {
         let info = self.handshake(cancel)?;
-        let agent = field(&info, "userAgent")?;
+        let agent = field(&info, "userAgent").map_err(|_| INIT)?;
+        // The version is diagnostic. Compatible servers can change the user-agent
+        // format, and a CLI upgrade between launches needs no app update.
         let reported = agent
             .split_ascii_whitespace()
             .next()
-            .and_then(|token| token.strip_prefix("reviewable/"))
-            .ok_or(INVALID)?;
-        let version = supported(reported)?;
-        if self.version.is_some_and(|expected| version != expected) {
-            return Err("Codex version changed. Test the protocol again.");
+            .and_then(|s| s.strip_prefix("reviewable/"));
+        if reported == Some("") {
+            return Err(INIT);
+        }
+        if self
+            .version
+            .as_deref()
+            .zip(reported)
+            .is_some_and(|(expected, actual)| expected != actual)
+        {
+            return Err("Codex changed during startup. Test the protocol again.");
         }
         if info["codexHome"] != self.wire.cwd()? {
             return Err("Codex did not use the isolated configuration directory.");
         }
-        self.version = Some(version);
+        self.version = reported.map(str::to_owned);
         self.initialized = true;
         Ok(())
     }
@@ -258,9 +286,9 @@ impl<W: Wire> Client<W> {
     fn login(&mut self, cancel: &AtomicBool, open: impl FnOnce(&str) -> Result<()>) -> Result<()> {
         self.init(cancel)?;
         let reply = self.call("account/login/start", &json!({"type":"chatgpt"}), cancel)?;
-        let id = field(&reply, "loginId")?;
-        let raw = reply["authUrl"].as_str().ok_or(AUTH)?;
-        let url = url::Url::parse(raw).map_err(|_| AUTH)?;
+        let id = field(&reply, "loginId").map_err(|_| LOGIN)?;
+        let raw = reply["authUrl"].as_str().ok_or(LOGIN)?;
+        let url = url::Url::parse(raw).map_err(|_| LOGIN)?;
         if reply["type"] != "chatgpt"
             || url.scheme() != "https"
             || url.host_str() != Some("auth.openai.com")
@@ -269,7 +297,7 @@ impl<W: Wire> Client<W> {
             || url.password().is_some()
             || url.path() != "/oauth/authorize"
         {
-            return Err(AUTH);
+            return Err("Codex returned an untrusted sign-in destination. Browser login stopped.");
         }
         let result = open(url.as_str()).and_then(|()| {
             loop {
@@ -283,7 +311,7 @@ impl<W: Wire> Client<W> {
                         break Ok(());
                     }
                     Some("account/updated" | "account/rateLimits/updated") => (),
-                    _ => break Err(AUTH),
+                    _ => break Err("Codex did not confirm this browser login (account/login/completed). Retry sign-in."),
                 }
             }
         });
@@ -306,7 +334,7 @@ impl<W: Wire> Client<W> {
         {
             return Err(AUTH);
         }
-        let user = field(&account, "userId")?;
+        let user = field(&account, "userId").map_err(|_| ACCOUNT)?;
         let quota = self.call("account/rateLimits/read", &json!({}), cancel)?;
         let limits = &quota["rateLimits"];
         let percentage = limits["primary"]["usedPercent"]
@@ -327,7 +355,7 @@ impl<W: Wire> Client<W> {
             return Err(QUOTA);
         }
         self.used = u8::try_from(percentage).ok();
-        Ok(json!([user, field(&quota, "accountId")?]).to_string())
+        Ok(json!([user, field(&quota, "accountId").map_err(|_| LIMITS)?]).to_string())
     }
 
     fn stream(
@@ -416,11 +444,11 @@ impl<W: Wire> Client<W> {
                 &json!({"modelProvider":"openai","includeHidden":false,"cursor":cursor,"limit":100}),
                 cancel,
             )?;
-            for m in page["data"].as_array().ok_or(INVALID)? {
+            for m in page["data"].as_array().ok_or(MODELS)? {
                 if m["hidden"] == false {
-                    let model = field(m, "model")?;
+                    let model = field(m, "model").map_err(|_| MODELS)?;
                     if models.len() >= 512 {
-                        return Err(INVALID);
+                        return Err(MODELS);
                     }
                     if !models.contains(&model) {
                         models.push(model);
@@ -429,7 +457,7 @@ impl<W: Wire> Client<W> {
             }
             if page["nextCursor"].is_null() {
                 if models.is_empty() {
-                    return Err(INVALID);
+                    return Err(MODELS);
                 }
                 let billing = if self.wire.verified() {
                     Billing::Subscription
@@ -443,9 +471,9 @@ impl<W: Wire> Client<W> {
                     models,
                 });
             }
-            cursor = Some(field(&page, "nextCursor")?);
+            cursor = Some(field(&page, "nextCursor").map_err(|_| MODELS)?);
         }
-        Err(INVALID)
+        Err(MODELS)
     }
 }
 
@@ -472,7 +500,10 @@ impl<W: Wire> Session for &mut Client<W> {
         if info["model"] != request.model()
             || info["cwd"] != cwd
             || info["thread"]["cwd"] != cwd
-            || info["thread"]["cliVersion"] != self.version.ok_or(INVALID)?
+            || self
+                .version
+                .as_deref()
+                .is_some_and(|version| info["thread"]["cliVersion"] != version)
             || (!info["thread"]["model"].is_null() && info["thread"]["model"] != request.model())
             || info
                 .get("instructionSources")
