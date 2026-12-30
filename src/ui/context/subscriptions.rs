@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 #[derive(PartialEq, Eq)]
 enum Check {
     Locate(Option<PathBuf>),
+    Remember,
+    Forget,
     Protocol,
     Account,
 }
@@ -22,18 +24,20 @@ impl Check {
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Outcome {
         let Some(root) = root else {
-            return Outcome::Located(Err("Open a checkout to check this installation."));
+            return Outcome::Located(Err("Open a checkout to check this installation."), false);
         };
         let input = cli.ok_or("Check the installation again.");
         match self {
             Self::Locate(custom) => {
-                let Some(path) = custom.or_else(|| installation::locate(agent, cancel)) else {
-                    return Outcome::Located(Err(
-                        "CLI not found. Enter a custom path or see the installation guide.",
-                    ));
-                };
-                Outcome::Located(Installation::inspect(agent, path, &root).map(Candidate::Real))
+                let result = installation::discover(agent, custom, &root, cancel);
+                Outcome::Located(result.candidate.map(Candidate::Real), result.preferred)
             }
+            Self::Remember => Outcome::Preference(
+                input
+                    .and_then(|cli| installation::remember(&cli, &root, cancel))
+                    .map(|_| true),
+            ),
+            Self::Forget => Outcome::Preference(installation::forget(agent, &root).map(|()| false)),
             Self::Account => {
                 Outcome::Connected(input.and_then(|cli| installation::sign_in(&cli, &root, cancel)))
             }
@@ -71,7 +75,8 @@ impl Candidate {
 }
 
 enum Outcome {
-    Located(Result<Candidate, &'static str>),
+    Located(Result<Candidate, &'static str>, bool),
+    Preference(Result<bool, &'static str>),
     Connected(Result<Connection, &'static str>),
     Checked(Result<String, &'static str>),
 }
@@ -79,6 +84,8 @@ enum Outcome {
 #[derive(Default)]
 struct Setup {
     fixture: bool,
+    example_preference: Option<PathBuf>,
+    preferred: bool,
     connection: Option<Connection>,
     registered: Option<usize>,
     checking: Option<Worker<Outcome>>,
@@ -205,13 +212,23 @@ fn panel(
         }
         if let Some(candidate) = &setup.candidate {
             if !candidate.display(ui) {
-                ui.label("This program will run as you and handle sign-in and shared code. Approve only a CLI you trust.");
-                if ui
-                    .add(crate::ui::kit::button("Approve for this window"))
-                    .clicked()
-                {
-                    action = Some(Action::Approve);
+                if setup.preferred {
+                    ui.label(
+                        "The saved executable changed. Review the new file before approving it.",
+                    );
                 }
+                ui.label("This CLI runs as you and handles sign-in and shared code. Approve only a file you trust.");
+                ui.add_enabled_ui(setup.checking.is_none(),|ui|{
+                    ui.horizontal_wrapped(|ui|{
+                        if ui.add(crate::ui::kit::button("Approve for this window")).clicked() {
+                            action = Some(Action::Approve);
+                        }
+                        if ui.add(crate::ui::kit::button("Approve and remember"))
+                            .on_hover_text("Use this file first for this provider across app restarts. Changes require fresh approval.").clicked() {
+                            action = Some(Action::Run(Check::Remember));
+                        }
+                    });
+                });
             } else if repository.is_none() && !setup.fixture {
                 ui.label("Open a checkout to test this installation.");
             } else if setup.checking.is_none() {
@@ -224,6 +241,10 @@ fn panel(
                     }
                 });
             }
+        }
+        if setup.preferred && setup.checking.is_none()
+            && ui.add(crate::ui::kit::button("Forget saved CLI")).on_hover_text("Clear this provider’s saved path and approval. Check installation to search PATH again.").clicked() {
+            action=Some(Action::Run(Check::Forget));
         }
         if setup.checking.is_some() {
             ui.horizontal(|ui| {
@@ -248,7 +269,21 @@ impl Setup {
                 self.connection = Some(connection);
             }
             Outcome::Connected(Err(reason)) => self.status = reason.into(),
-            Outcome::Located(result) => {
+            Outcome::Preference(Ok(remember)) => {
+                self.preferred = remember;
+                self.ready = false;
+                if remember {
+                    if let Some(cli) = &mut self.candidate {
+                        cli.approve();
+                    }
+                } else {
+                    self.candidate = None;
+                    self.status = "Saved CLI forgotten. Check installation to search PATH.".into();
+                }
+            }
+            Outcome::Preference(Err(error)) => self.status = error.into(),
+            Outcome::Located(result, preferred) => {
+                self.preferred = preferred;
                 self.ready = false;
                 self.status = result.as_ref().err().copied().unwrap_or_default().into();
                 self.candidate = result.ok();
@@ -277,6 +312,42 @@ impl Setup {
         }
     }
 
+    fn example_check(&mut self, check: Check, preset: &Preset) {
+        let result = match check {
+            Check::Account => {
+                self.account = Some(Capabilities {
+                    agent: preset.agent,
+                    account: "example".into(),
+                    billing: Billing::Subscription,
+                    models: vec!["example-fast".into(), "example-large".into()],
+                });
+                self.status.clear();
+                return;
+            }
+            Check::Protocol => Outcome::Checked(Ok("Example protocol responded.".into())),
+            Check::Locate(custom) => {
+                let path = custom
+                    .or_else(|| self.example_preference.clone())
+                    .unwrap_or_else(|| {
+                        Path::new("/home/demo/.nix-profile/bin").join(preset.binary)
+                    });
+                let approved = self.example_preference.as_ref() == Some(&path);
+                Outcome::Located(Ok(Candidate::Example { approved, path }), approved)
+            }
+            Check::Remember => {
+                if let Some(Candidate::Example { path, .. }) = &self.candidate {
+                    self.example_preference = Some(path.clone());
+                }
+                Outcome::Preference(Ok(true))
+            }
+            Check::Forget => {
+                self.example_preference = None;
+                Outcome::Preference(Ok(false))
+            }
+        };
+        self.finish(result);
+    }
+
     fn show(&mut self, ui: &mut Ui, preset: &Preset, repository: Option<&Path>) {
         ui.push_id(preset.binary, |ui| {
             match panel(ui, preset, self, repository) {
@@ -293,6 +364,7 @@ impl Setup {
                     }
                 }
                 Some(Action::Edit) => {
+                    self.preferred = false;
                     self.custom = Some(String::new());
                     self.ready = false;
                     self.candidate = None;
@@ -300,35 +372,14 @@ impl Setup {
                 }
                 Some(Action::Run(check)) => {
                     if matches!(check, Check::Locate(_)) {
+                        self.preferred = false;
                         self.ready = false;
                         self.candidate = None;
                         self.custom = None;
                     }
                     let agent = preset.agent;
                     if self.fixture {
-                        if check == Check::Account {
-                            self.account = Some(Capabilities {
-                                agent,
-                                account: "example".into(),
-                                billing: Billing::Subscription,
-                                models: vec!["example-fast".into(), "example-large".into()],
-                            });
-                            self.status.clear();
-                            return;
-                        }
-                        let result = match check {
-                            Check::Protocol => {
-                                Outcome::Checked(Ok("Example protocol responded.".into()))
-                            }
-                            Check::Locate(path) => Outcome::Located(Ok(Candidate::Example {
-                                approved: path.is_none(),
-                                path: path.unwrap_or_else(|| {
-                                    Path::new("/home/demo/.nix-profile/bin").join(preset.binary)
-                                }),
-                            })),
-                            Check::Account => return,
-                        };
-                        self.finish(result);
+                        self.example_check(check, preset);
                         return;
                     }
                     let cli = match &self.candidate {
@@ -503,17 +554,20 @@ mod tests {
     #[test]
     fn checking_again_revokes_sign_in_and_never_enables_sends() {
         let mut setup = Setup::default();
-        setup.finish(Outcome::Located(Ok(Candidate::Example {
-            path: "/usr/bin/codex".into(),
-            approved: true,
-        })));
+        setup.finish(Outcome::Located(
+            Ok(Candidate::Example {
+                path: "/usr/bin/codex".into(),
+                approved: true,
+            }),
+            false,
+        ));
         setup.finish(Outcome::Checked(Ok(String::new())));
         assert!(setup.ready);
         setup.finish(Outcome::Connected(Err("Login expired.")));
         assert!(setup.account.is_none() && setup.selected.is_none());
         setup.finish(Outcome::Checked(Err("Changed version")));
         assert!(!setup.ready);
-        setup.finish(Outcome::Located(Err("Missing")));
+        setup.finish(Outcome::Located(Err("Missing"), false));
         assert!(setup.candidate.is_none() && !setup.ready);
     }
 }

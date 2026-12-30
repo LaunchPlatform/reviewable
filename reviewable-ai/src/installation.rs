@@ -3,47 +3,42 @@ use crate::Agent;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const SYSTEM: &[&str] = &[
-    "/run/current-system/sw/bin",
-    "/usr/local/bin",
-    "/opt/homebrew/bin",
-    "/usr/bin",
-];
+mod preferences;
+pub use preferences::{discover, forget, remember};
 
-/// Find a CLI without executing it or reading its configuration.
-/// A PATH match is informational only and conveys no authority to run it.
-#[must_use]
-pub fn locate(agent: Agent, cancel: &AtomicBool) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    find(
-        agent,
-        SYSTEM
-            .iter()
-            .map(PathBuf::from)
-            .chain(profiles())
-            .chain(std::env::split_paths(&path)),
-        cancel,
-    )
-}
-
-fn profiles() -> impl Iterator<Item = PathBuf> {
+/// Desktop applications may inherit a minimal PATH. These are search hints
+/// only. Every candidate goes through the same inspection and approval.
+fn fallback_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(home) = std::env::home_dir() {
-        dirs.push(home.join(".nix-profile/bin"));
-        dirs.push(home.join(".local/state/nix/profiles/profile/bin"));
+        dirs.extend([".local/bin", "bin", ".cargo/bin"].map(|p| home.join(p)));
+        #[cfg(target_os = "linux")]
+        {
+            dirs.push(home.join(".nix-profile/bin"));
+            let state = std::env::var_os("XDG_STATE_HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .unwrap_or_else(|| home.join(".local/state"));
+            dirs.push(state.join("nix/profiles/profile/bin"));
+        }
     }
-    if let Some(state) = std::env::var_os("XDG_STATE_HOME") {
-        dirs.push(PathBuf::from(state).join("nix/profiles/profile/bin"));
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(user) = std::env::var_os("USER").filter(|u| Path::new(u).file_name() == Some(u))
+        {
+            dirs.push(Path::new("/etc/profiles/per-user").join(&user).join("bin"));
+            dirs.push(
+                Path::new("/nix/var/nix/profiles/per-user")
+                    .join(user)
+                    .join("profile/bin"),
+            );
+        }
+        dirs.push("/run/current-system/sw/bin".into());
     }
-    if let Some(user) = std::env::var_os("USER").filter(|u| Path::new(u).file_name() == Some(u)) {
-        dirs.push(Path::new("/etc/profiles/per-user").join(&user).join("bin"));
-        dirs.push(
-            Path::new("/nix/var/nix/profiles/per-user")
-                .join(user)
-                .join("profile/bin"),
-        );
-    }
-    dirs.into_iter().filter(|p| p.is_absolute())
+    #[cfg(target_os = "macos")]
+    dirs.push("/opt/homebrew/bin".into());
+    dirs.extend(["/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
+    dirs
 }
 
 fn binary(agent: Agent) -> &'static str {
@@ -53,18 +48,31 @@ fn binary(agent: Agent) -> &'static str {
     }
 }
 
-fn find(agent: Agent, dirs: impl Iterator<Item = PathBuf>, cancel: &AtomicBool) -> Option<PathBuf> {
-    let name = binary(agent);
-    for dir in dirs.filter(|dir| dir.is_absolute()).take(128) {
+fn find(
+    agent: Agent,
+    repository: &Path,
+    path: &std::ffi::OsStr,
+    fallback: Vec<PathBuf>,
+    cancel: &AtomicBool,
+) -> Result<Installation, &'static str> {
+    let search = std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .take(128)
+        .chain(fallback);
+    let mut reason = "CLI not found. Enter a custom path or see the installation guide.";
+    for dir in search {
         if cancel.load(Ordering::Relaxed) {
-            break;
+            return Err("Cancelled");
         }
-        let candidate = dir.join(name);
-        if executable(&candidate) {
-            return Some(candidate);
+        let entry = dir.join(binary(agent));
+        if executable(&entry) {
+            match Installation::inspect(agent, entry, repository) {
+                Ok(cli) => return Ok(cli),
+                Err(error) => reason = error,
+            }
         }
     }
-    None
+    Err(reason)
 }
 
 fn executable(path: &Path) -> bool {
@@ -79,25 +87,6 @@ fn executable(path: &Path) -> bool {
         let _ = path;
         false
     }
-}
-
-fn system_entry(path: &Path) -> bool {
-    SYSTEM
-        .iter()
-        .any(|dir| path.parent() == Some(Path::new(dir)))
-}
-
-fn standard(
-    agent: Agent,
-    path: &Path,
-    target: &Path,
-    mut profiles: impl Iterator<Item = PathBuf>,
-) -> bool {
-    path.file_name().is_some_and(|file| file == binary(agent))
-        && (system_entry(path)
-            || (profiles.any(|dir| path.parent() == Some(dir.as_path()))
-                && target.starts_with("/nix/store")
-                && target.ends_with(Path::new("bin").join(binary(agent)))))
 }
 
 /// One window's choice of an executable. Approval never applies to another
@@ -141,14 +130,14 @@ impl Installation {
                 .map_err(|_| "Check the installation again.")?;
             (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
         };
-        let approved = standard(agent, &entry, &target, profiles());
+
         Ok(Self {
             agent,
             entry,
             target,
             #[cfg(unix)]
             identity,
-            approved,
+            approved: false,
         })
     }
 
@@ -246,42 +235,6 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     #[test]
-    fn arbitrary_paths_and_mismatched_names_cannot_trigger_login() {
-        for path in ["/tmp/codex", "/usr/bin/grok", "/usr/bin/../bin/codex"] {
-            assert!(!standard(
-                Agent::Codex,
-                Path::new(path),
-                Path::new("/nix/store/pkg/bin/codex"),
-                profiles()
-            ));
-        }
-    }
-
-    #[test]
-    fn only_recognized_profiles_with_matching_store_targets_skip_approval() {
-        let dir = Path::new("/home/demo/.nix-profile/bin");
-        for agent in [Agent::Codex, Agent::GrokBuild] {
-            let entry = dir.join(binary(agent));
-            let store = Path::new("/nix/store/hash-cli/bin").join(binary(agent));
-            let known = || std::iter::once(dir.to_owned());
-            assert!(standard(agent, &entry, &store, known()));
-            assert!(!standard(agent, &entry, &store, std::iter::empty()));
-            assert!(!standard(
-                agent,
-                &entry,
-                Path::new("/tmp/bin/codex"),
-                known()
-            ));
-            assert!(!standard(
-                agent,
-                &entry,
-                Path::new("/nix/store/hash/bin/other"),
-                known()
-            ));
-        }
-    }
-
-    #[test]
     fn external_hard_links_to_checkout_programs_cannot_be_approved() {
         let dir = tempfile::Builder::new()
             .permissions(std::fs::Permissions::from_mode(0o700))
@@ -340,34 +293,40 @@ mod tests {
     }
 
     #[test]
-    fn nix_profile_links_are_discovered_without_running_them() {
-        let temp = tempfile::tempdir().expect("profile");
-        let profile = temp.path().join("bin");
-        std::fs::create_dir(&profile).expect("bin");
-        let file = temp.path().join("package");
-        std::fs::write(&file, "fixture").expect("package");
-        let cancel = AtomicBool::new(false);
-        for (agent, name) in [(Agent::Codex, "codex"), (Agent::GrokBuild, "grok")] {
+    fn path_precedes_desktop_hints_and_skips_checkout_entries_without_granting_trust() {
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
+        let repo = dir.path().join("repo");
+        let profile = dir.path().join(".nix-profile/bin");
+        let fallback = dir.path().join("system/bin");
+        let store = dir.path().join("packages/hash/bin");
+        for parent in [&repo, &profile, &fallback, &store] {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        for agent in [Agent::Codex, Agent::GrokBuild] {
+            let name = binary(agent);
+            for parent in [&repo, &fallback, &store] {
+                let file = parent.join(name);
+                std::fs::write(&file, "fixture").unwrap();
+                std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
             let entry = profile.join(name);
-            symlink(&file, &entry).expect("profile link");
-            let search = || {
-                find(
-                    agent,
-                    [PathBuf::from("."), profile.clone()].into_iter(),
-                    &cancel,
-                )
-            };
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("mode");
-            assert_eq!(search(), None);
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).expect("mode");
-            assert_eq!(search(), Some(entry.clone()));
-            assert!(!system_entry(&entry));
-            assert!(system_entry(
-                &Path::new("/run/current-system/sw/bin").join(name)
-            ));
+            symlink(store.join(name), &entry).unwrap();
+            let cancel = AtomicBool::new(false);
+            let search =
+                |path: &std::ffi::OsStr| find(agent, &repo, path, vec![fallback.clone()], &cancel);
+            let path = std::env::join_paths([Path::new("."), &repo, &profile]).unwrap();
+            let cli = search(&path).unwrap();
+            assert_eq!(cli.entry(), entry);
+            assert_eq!(cli.target(), store.join(name).canonicalize().unwrap());
+            assert!(!cli.approved());
+            let other = search(std::ffi::OsStr::new("")).unwrap();
+            assert_eq!(other.entry(), fallback.join(name));
+            assert!(!other.approved());
             cancel.store(true, Ordering::Relaxed);
-            assert_eq!(search(), None);
-            cancel.store(false, Ordering::Relaxed);
+            assert_eq!(search(&path), Err("Cancelled"));
         }
     }
 }

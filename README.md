@@ -74,10 +74,12 @@ The CLI sends it to its cloud service and uses your account's quota.
 **Disconnect** or close the app window to end the login. Each question starts
 a fresh conversation. The app leaves your terminal login alone.
 
-Reviewable checks Nix user profiles and system installations. For another
-location choose **Custom path…**, enter the absolute executable path and
-click **Check path**. Verify the resolved file before choosing **Approve for
-this window**. Checkout-local CLIs are blocked. Check the protocol
+**Check installation** looks for a saved CLI, then searches `PATH` and
+desktop fallback locations (including NixOS profiles). To pick another file,
+choose **Custom path…** and **Check path**. Verify the resolved executable.
+Choose **Approve for this window** or **Approve and remember** to make that
+file the preferred CLI across restarts. A changed executable requires fresh
+approval. Checkout-local CLIs are blocked. Check the protocol
 requirements and billing restrictions in [subscription support](docs/subscription-agents.md).
 The adapters have only been tested offline. Try a synthetic question before sharing code.
 

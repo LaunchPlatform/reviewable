@@ -2,24 +2,23 @@
 
 ## Using the experimental connection
 
-1. Install a trusted official CLI on Unix. Reviewable checks
-   `/run/current-system/sw/bin`, `/usr/local/bin`, `/opt/homebrew/bin` and
-   `/usr/bin`, then Nix user profiles (including `~/.nix-profile/bin` and
-   the XDG state profile) and absolute PATH entries. A recognized Nix profile
-   that resolves to the matching `bin/codex` or `bin/grok` under `/nix/store`
-   can proceed directly to **Test protocol**. Discovery never runs the CLI.
-   For another location, choose **Custom path…**, enter an absolute path
-   without arguments and use **Check path**. Verify the displayed destination
-   before choosing **Approve for this window**. The same approval is required
-   for other PATH matches. Approval allows running code as your user.
-   Reviewable rechecks the file and checkout boundary at protocol test and
-   sign-in. If the file changes, check and approve it again. Executables with
-   multiple hard links are rejected except for read-only, root-owned Nix store
-   files. Launch uses the resolved pathname so CLI wrappers work normally.
-   The final identity check and process creation are separate operations.
-   Trust the local account and installer, and avoid updating the CLI during launch.
-2. Open a checkout, then **Project → AI models… → Coding subscriptions**.
-   Verify the path, use **Test protocol**, then **Sign in with browser**.
+1. Install the official CLI on Unix. Open a checkout and go to
+   **Project → AI models… → Coding subscriptions**. **Check installation**
+   checks your saved choice first, then searches absolute `PATH` entries
+   in order, skipping unsafe candidates. Desktop fallback directories
+   include user and system bins, Homebrew on macOS and Nix profiles on Linux
+   (including `~/.nix-profile/bin` and `/run/current-system/sw/bin`).
+   **Custom path… → Check path** overrides discovery for the current choice.
+   Enter an absolute file path without arguments. Discovery never runs a CLI.
+2. Verify the path and resolved executable. Approval lets the file run as
+   you and handle sign-in and shared code. **Approve for this window** keeps
+   the choice in memory. **Approve and remember** saves the provider, entry
+   path, resolved path and file identity in local app data under `cli-approvals`.
+   This saves no credentials. A package upgrade or changed symlink target
+   requires approval again. To return to PATH discovery, disconnect, choose
+   **Forget saved CLI** and check again. A missing saved file stays visible
+   as an error until you forget it or choose another file.
+   Use **Test protocol**, then **Sign in with browser**.
    This creates a new CLI home. Reviewable neither imports a terminal login
    nor stores browser credentials in the model registry.
 3. Select one model per provider. Choose it in Ask AI. Inspect the request
@@ -33,6 +32,12 @@
    subscription never redirects to another provider or uses a saved API key.
 
 ## Compatibility and limits
+
+- Reviewable checks the file and checkout boundary again before protocol
+  testing and sign-in. Mutable hard links are blocked. Read-only files in
+  root-owned directory trees can be shared by package stores. The final
+  identity check and process creation are separate operations. Trust the
+  local account and installer, and avoid updating the CLI during launch.
 
 - Codex uses App Server v2 without a release allowlist. **Test protocol**
   checks initialization and the isolated home. Sign-in then verifies the

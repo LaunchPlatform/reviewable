@@ -355,19 +355,20 @@ impl Drop for Process {
 }
 
 #[cfg(unix)]
-fn check_installation(binary: &Path) -> Result<()> {
+pub(crate) fn check_installation(binary: &Path) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
     let uid = rustix::process::geteuid().as_raw();
     let system_uid = Path::new("/").metadata().map_err(|_| LAUNCH)?.uid();
+    let mut linked = false;
     for path in binary.ancestors() {
         let entry = path.metadata().map_err(|_| LAUNCH)?;
-        // A second name could be inside the checkout. Nix deduplicates
-        // immutable store files by hard-linking them across packages.
-        if entry.is_file()
-            && entry.nlink() > 1
-            && !(binary.starts_with("/nix/store") && entry.uid() == 0 && entry.mode() & 0o222 == 0)
-        {
-            return Err("Choose a CLI without hard links outside the Nix store.");
+        // Package stores may deduplicate root-owned, read-only executables.
+        // For multiple names require system ownership up the entire tree.
+        if entry.is_file() && entry.nlink() > 1 {
+            linked = true;
+        }
+        if linked && (entry.uid() != 0 || (entry.is_file() && entry.mode() & 0o222 != 0)) {
+            return Err("Choose a CLI without mutable hard links.");
         }
         if entry.is_dir() && entry.mode() & 0o1000 != 0 && entry.uid() == system_uid {
             continue;
