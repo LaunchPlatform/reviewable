@@ -359,14 +359,14 @@ mod migration {
             },
         );
         write(&original, &book).unwrap();
-        let mut prior = History::at(original.clone()).unwrap();
+        // Simulate the v1 process holding its lock without writing v2 data.
+        let prior = super::preferences::lock(&original).unwrap();
         assert!(
             History::at(path.clone()).is_err(),
             "v1 must be locked during import"
         );
         let ctx = egui::Context::default();
-        prior.install(&ctx);
-        prior.finish(&ctx);
+        drop(prior);
         let mut imported = History::at(path.clone()).unwrap();
         assert_eq!(imported.book.sessions.chats[0].input.model, 3);
         assert_eq!(load(&original).unwrap().sessions.chats[0].input.model, 4);
