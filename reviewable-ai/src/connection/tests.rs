@@ -22,10 +22,11 @@ for n in 0 1 2; do
   reply account/rateLimits/read '{"accountId":"team","ordinaryUsageAllowed":true,"rateLimits":{"planType":"pro","primary":{"usedPercent":10},"spendControlReached":false}}'
   reply model/list '{"data":[{"model":"example","hidden":false}]}'
   if [ "$n" = 0 ]; then continue; fi
-  reply thread/start '{"cwd":"'"$HOME"'","instructionSources":[],"thread":{"id":"t","cliVersion":"0.191.0-beta.1","cwd":"'"$HOME"'","ephemeral":true,"modelProvider":"openai"},"model":"example","modelProvider":"openai","sandbox":{"type":"readOnly","networkAccess":false},"approvalPolicy":"never"}'
-  reply turn/start '{"turn":{"id":"a"}}'
-  echo '{"method":"item/agentMessage/delta","params":{"threadId":"t","turnId":"a","delta":"answer"}}'
-  echo '{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"a","status":"completed"}}}'
+  reply thread/start '{"cwd":"'"$HOME"'","instructionSources":[],"thread":{"id":"t'"$n"'","cliVersion":"0.191.0-beta.1","cwd":"'"$HOME"'","ephemeral":true,"modelProvider":"openai"},"model":"example","modelProvider":"openai","sandbox":{"type":"readOnly","networkAccess":false},"approvalPolicy":"never"}'
+  reply turn/start '{"turn":{"id":"a'"$n"'"}}'
+  # before answer
+  echo '{"method":"item/agentMessage/delta","params":{"threadId":"t'"$n"'","turnId":"a'"$n"'","delta":"answer"}}'
+  echo '{"method":"turn/completed","params":{"threadId":"t'"$n"'","turn":{"id":"a'"$n"'","status":"completed"}}}'
 done
 "#;
 
@@ -192,12 +193,12 @@ fn turn_start_unknown_rpc_code_closes_without_echoing_error_data() {
 
 #[test]
 fn late_usage_only_belongs_to_the_completed_turn() {
-    for turn in ["a", "other"] {
+    for turn in ["a1", "other"] {
         let script = CODEX.replace(
             "\ndone",
             &format!(
                 r#"
-  echo '{{"method":"thread/tokenUsage/updated","params":{{"threadId":"t","turnId":"{turn}"}}}}'
+  echo '{{"method":"thread/tokenUsage/updated","params":{{"threadId":"t1","turnId":"{turn}"}}}}'
 done"#
             ),
         );
@@ -210,7 +211,7 @@ done"#
             "answer"
         );
         let next = connection.answer("example", "second", &cancel, |_| {});
-        if turn == "a" {
+        if turn == "a1" {
             assert_eq!(next.unwrap(), "answer");
         } else {
             assert!(next.is_err());
@@ -222,7 +223,7 @@ done"#
 fn unconfirmed_start_requires_a_fresh_session() {
     let script = CODEX.replace(
         "  reply turn/start",
-        r#"  echo '{"method":"model/verification","params":{"threadId":"t"}}'
+        r#"  echo '{"method":"model/verification","params":{"threadId":"t1"}}'
   reply turn/start"#,
     );
     let connection = fixture(Agent::Codex, &script);
@@ -249,7 +250,7 @@ fn unconfirmed_start_requires_a_fresh_session() {
 
 #[test]
 fn late_mcp_startup_is_scoped_to_the_completed_thread() {
-    for thread in ["t", "other"] {
+    for thread in ["t1", "other"] {
         let script = CODEX.replace("\ndone", &format!(r#"
   echo '{{"method":"mcpServer/startupStatus/updated","params":{{"threadId":"{thread}","name":"fixture","status":"failed","error":"private","failureReason":"reauthenticationRequired"}}}}'
 done"#));
@@ -262,10 +263,46 @@ done"#));
             "answer"
         );
         let next = connection.answer("example", "second", &cancel, |_| {});
-        if thread == "t" {
+        if thread == "t1" {
             assert_eq!(next.unwrap(), "answer");
         } else {
             assert!(next.is_err());
+        }
+    }
+}
+
+#[test]
+fn a_new_turn_tolerates_previous_mcp_progress_but_rejects_previous_text() {
+    for (previous, allowed) in [
+        (
+            r#"{"method":"mcpServer/startupStatus/updated","params":{"threadId":"t1","name":"fixture","status":"ready"}}"#,
+            true,
+        ),
+        (
+            r#"{"method":"item/agentMessage/delta","params":{"threadId":"t1","turnId":"a1","delta":"stale"}}"#,
+            false,
+        ),
+    ] {
+        let script = CODEX.replace(
+            "# before answer",
+            &format!(r#"if [ "$n" = 2 ]; then echo '{previous}'; fi"#),
+        );
+        let connection = fixture(Agent::Codex, &script);
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            connection
+                .answer("example", "first", &cancel, |_| {})
+                .unwrap(),
+            "answer"
+        );
+        let mut text = String::new();
+        let next = connection.answer("example", "second", &cancel, |part| text.push_str(part));
+        if allowed {
+            assert_eq!(next.unwrap(), "answer");
+            assert_eq!(text, "answer");
+        } else {
+            assert!(next.is_err());
+            assert_eq!(text, "");
         }
     }
 }
