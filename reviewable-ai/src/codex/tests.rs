@@ -322,3 +322,14 @@ fn compatible_newer_cli_accepts_app_list_refresh_during_browser_login() {
         assert!(opened);
     }
 }
+
+#[test]
+fn alternate_user_agent_preserves_a_caller_observed_version() {
+    let mut f = transcript();
+    f.replies[0]["result"]["userAgent"] = json!("codex-desktop (Linux)");
+    let mut client = Client::new(&mut f);
+    client.version = Some("other-build".into());
+    let result = subscription(&choice(), client).answer("private", &AtomicBool::new(false), |_| {});
+    assert_eq!(result, Err(super::SCOPE));
+    assert!(!f.sent.iter().any(|msg| msg["method"] == "turn/start"));
+}

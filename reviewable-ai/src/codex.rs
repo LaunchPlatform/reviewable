@@ -272,7 +272,9 @@ impl<W: Wire> Client<W> {
         if info["codexHome"] != self.wire.cwd()? {
             return Err("Codex did not use the isolated configuration directory.");
         }
-        self.version = reported.map(str::to_owned);
+        if let Some(version) = reported {
+            self.version = Some(version.to_owned());
+        }
         self.initialized = true;
         Ok(())
     }
