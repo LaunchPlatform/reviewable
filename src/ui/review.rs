@@ -1106,6 +1106,26 @@ mod tests {
         let out = frame(ctx, state, vec![]);
         let fill = ctx.global_style().visuals.faint_bg_color;
         assert_eq!(painted_rect(&idle, fill), painted_rect(&out, fill));
+        let ink = |label: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        let color = t.galley.job.sections[0].format.color;
+                        Some(if color == egui::Color32::PLACEHOLDER {
+                            t.fallback_color
+                        } else {
+                            color
+                        })
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"))
+        };
+        let body = ctx.global_style().visuals.strong_text_color();
+        assert_eq!(ink("test"), body, "Markdown comment");
+        assert_eq!(ink("follow up"), body, "plain reply");
+        assert_ne!(ink("Review by"), body);
         let position = |label: &str| {
             out.shapes
                 .iter()
@@ -1155,6 +1175,7 @@ mod tests {
         crate::ui::kit::install_fonts(&ctx);
         let mut root = crate::ui::fixtures::note("f", 120, 129, "test");
         root.author = "@fangpenlin".into();
+        root.markdown = Some(crate::shell::markdown::Markdown::parse(&root.body).into());
         root.submitted = true;
         root.can_toggle = true;
         let mut reply = crate::ui::fixtures::note("f", 120, 129, "follow up");

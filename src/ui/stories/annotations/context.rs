@@ -4,7 +4,7 @@ use super::{
     Story, StoryState, View, accent, code_line, green,
 };
 use crate::ui::{call_path::CallPathView, fixtures};
-use egui::{Align, Color32, Frame, Layout, RichText, ScrollArea, Ui, vec2};
+use egui::{Align, Color32, Frame, Layout, ScrollArea, Ui, vec2};
 
 mod inspection;
 use crate::ui::context::widgets::{
@@ -487,7 +487,9 @@ impl Preview {
             let mut open_chat = false;
             let actions = super::HoverActions::for_card(ui);
             self.inline.header(ui, actions, |ui| {
-                open_chat = ui.link(RichText::new(EXPLANATION_MODEL).underline()).clicked();
+                open_chat = ui
+                    .link(super::thread::model_label(ui, EXPLANATION_MODEL))
+                    .clicked();
             });
             if open_chat {
                 self.sessions.select(Tab::Chat(0));

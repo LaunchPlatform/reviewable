@@ -7,7 +7,7 @@ use crate::ui::{
     review::{self, thread},
     viewer::LineAttachment,
 };
-use egui::{Align, Frame, Key, Layout, Modifiers, RichText, Ui};
+use egui::{Align, Frame, Key, Layout, Modifiers, Ui};
 
 impl Message {
     fn name_and_scope(&self) -> (&str, &str) {
@@ -942,11 +942,7 @@ fn note_header(
         } else if let Some((i, m)) = turns.first() {
             thread::provider(ui, AnnotationKind::Ai, "Annotation by");
             if ui
-                .link(
-                    RichText::new(m.name_and_scope().0)
-                        .underline()
-                        .color(ui.visuals().text_color()),
-                )
+                .link(thread::model_label(ui, m.name_and_scope().0))
                 .clicked()
             {
                 *open = Some((*i, m.id));

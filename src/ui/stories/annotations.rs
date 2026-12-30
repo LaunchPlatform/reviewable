@@ -744,7 +744,7 @@ impl Example {
         let block = AnnotationKind::Ai.show(ui, |ui| {
             let actions = HoverActions::for_card(ui);
             reply = conversation.header(ui, actions, |ui| {
-                ui.label(EXPLANATION_MODEL).on_hover_text("Explanation model");
+                ui.label(thread::model_label(ui, EXPLANATION_MODEL)).on_hover_text("Explanation model");
             });
             Collapsed(conversation.collapsed).show_body(ui, |ui| {
                 let tail = match target.side {

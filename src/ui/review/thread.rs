@@ -227,6 +227,10 @@ pub(in crate::ui) fn body_text(ui: &mut Ui, text: impl Into<egui::WidgetText>) -
     .inner
 }
 
+pub(in crate::ui) fn review_text(ui: &mut Ui, text: &str) -> egui::Rect {
+    body_text(ui, RichText::new(text).strong())
+}
+
 pub(in crate::ui) fn ai_footer(
     ui: &mut Ui,
     tail: egui::Rect,
@@ -363,7 +367,19 @@ pub(in crate::ui) fn provider(ui: &mut Ui, kind: AnnotationKind, byline: &str) {
     ui.label(kit::icon_control(icon, name, 16.).color(kind.color(ui)))
         .accessible_name(name)
         .on_hover_text(name);
-    ui.label(byline);
+    ui.colored_label(byline_color(ui), byline);
+}
+
+// Ignore the chat panel's brighter body text override in inline headers.
+fn byline_color(ui: &Ui) -> Color32 {
+    let visuals = ui.visuals();
+    visuals
+        .weak_text_color
+        .unwrap_or_else(|| visuals.widgets.noninteractive.text_color())
+}
+
+pub(in crate::ui) fn model_label(ui: &Ui, name: &str) -> RichText {
+    RichText::new(name).underline().color(byline_color(ui))
 }
 
 pub(in crate::ui) fn author(
