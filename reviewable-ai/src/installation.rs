@@ -227,11 +227,8 @@ pub fn probe(
     let process = installation.launch(repository, cancel)?;
     match installation.agent {
         Agent::Codex => {
-            crate::codex::Codex::probe(process, cancel)?;
-            Ok(format!(
-                "Codex App Server {} responded.",
-                crate::codex::VERSION
-            ))
+            let client = crate::codex::Codex::probe(process, cancel)?;
+            Ok(format!("Codex App Server {} responded.", client.version()?))
         }
         Agent::GrokBuild => {
             crate::grok::probe(process, cancel)?;

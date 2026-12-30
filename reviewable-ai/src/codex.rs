@@ -1,5 +1,5 @@
 //! Codex App Server v2. One isolated process owns sign-in, discovery and independent ephemeral turns.
-//! Wire fields follow the schema from codex-cli 0.172.0-alpha.2.
+//! Wire fields follow the schemas from codex-cli 0.172.0-alpha.2 and 0.180.0.
 use crate::{Agent, Billing, Capabilities, Session, VerifiedTurn, worker::Process};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,8 +12,19 @@ const SCOPE: &str = "Codex changed the model, provider or tool policy. Request s
 const CHANGED: &str = "Codex account changed. Review the destination again.";
 const MAX: usize = 1024 * 1024;
 
-/// Schema version supported by this adapter.
-pub const VERSION: &str = "0.172.0-alpha.2";
+/// Stable CLI version validated against the App Server schema.
+pub const VERSION: &str = "0.180.0";
+const SUPPORTED: &[&str] = &[VERSION, "0.172.0-alpha.2"];
+const UNSUPPORTED: &str =
+    "Unsupported Codex App Server version. Use Codex 0.180.0 or 0.172.0-alpha.2.";
+
+fn supported(version: &str) -> Result<&'static str> {
+    SUPPORTED
+        .iter()
+        .copied()
+        .find(|v| *v == version)
+        .ok_or(UNSUPPORTED)
+}
 
 trait Wire {
     fn cwd(&self) -> Result<&str>;
@@ -44,6 +55,7 @@ struct Client<W> {
     wire: W,
     next: u64,
     initialized: bool,
+    version: Option<&'static str>,
     login_completed: bool,
     used: Option<u8>,
 }
@@ -63,10 +75,12 @@ impl Codex {
     /// # Errors
     /// Rejects other providers and unsupported versions.
     pub fn connect(process: Process, version: &str) -> Result<Self> {
-        if process.agent() != Agent::Codex || version != VERSION {
+        if process.agent() != Agent::Codex {
             return Err(INVALID);
         }
-        Ok(Self(Client::new(process)))
+        let mut client = Client::new(process);
+        client.version = Some(supported(version)?);
+        Ok(Self(client))
     }
 
     /// Negotiate with the running App Server before offering browser login.
@@ -80,6 +94,10 @@ impl Codex {
         let mut client = Client::new(process);
         client.probe(cancel)?;
         Ok(Self(client))
+    }
+
+    pub(crate) fn version(&self) -> Result<&'static str> {
+        self.0.version.ok_or(INVALID)
     }
 
     /// Run explicit browser sign-in. The callback receives a temporary URL, never a token file.
@@ -144,10 +162,32 @@ impl<W: Wire> Client<W> {
             wire,
             next: 0,
             initialized: false,
+            version: None,
             login_completed: false,
             used: None,
         }
     }
+    fn read(&mut self, cancel: &AtomicBool) -> Result<Value> {
+        loop {
+            let event = self.wire.read(cancel)?;
+            if event["method"] == "remoteControl/status/changed" && event.get("id").is_none() {
+                if event["params"]["status"] == "disabled" {
+                    continue;
+                }
+                return Err("Disable Codex remote control before connecting.");
+            }
+            if event["method"] == "configWarning"
+                && event["params"]["summary"]
+                    == "Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces."
+            {
+                return Err(
+                    "Codex needs Linux user namespaces for its sandbox. Check your bubblewrap setup.",
+                );
+            }
+            return Ok(event);
+        }
+    }
+
     fn call(&mut self, method: &str, params: &Value, cancel: &AtomicBool) -> Result<Value> {
         // Login completion can precede its account and usage notifications.
         // Only the immediately following read establishes the initial identity.
@@ -158,7 +198,7 @@ impl<W: Wire> Client<W> {
             cancel,
         )?;
         loop {
-            let msg = self.wire.read(cancel)?;
+            let msg = self.read(cancel)?;
             if msg.get("id").is_some() {
                 if msg["id"] != self.next || msg.get("error").is_some() {
                     return Err(INVALID);
@@ -192,19 +232,26 @@ impl<W: Wire> Client<W> {
     fn probe(&mut self, cancel: &AtomicBool) -> Result<()> {
         let info = self.handshake(cancel)?;
         let agent = field(&info, "userAgent")?;
-        if agent.split_ascii_whitespace().next() != Some(format!("reviewable/{VERSION}").as_str())
-            || info["codexHome"] != self.wire.cwd()?
-        {
-            return Err(INVALID);
+        let reported = agent
+            .split_ascii_whitespace()
+            .next()
+            .and_then(|token| token.strip_prefix("reviewable/"))
+            .ok_or(INVALID)?;
+        let version = supported(reported)?;
+        if self.version.is_some_and(|expected| version != expected) {
+            return Err("Codex version changed. Test the protocol again.");
         }
+        if info["codexHome"] != self.wire.cwd()? {
+            return Err("Codex did not use the isolated configuration directory.");
+        }
+        self.version = Some(version);
         self.initialized = true;
         Ok(())
     }
 
     fn init(&mut self, cancel: &AtomicBool) -> Result<()> {
         if !self.initialized {
-            self.handshake(cancel)?;
-            self.initialized = true;
+            self.probe(cancel)?;
         }
         Ok(())
     }
@@ -226,7 +273,7 @@ impl<W: Wire> Client<W> {
         }
         let result = open(url.as_str()).and_then(|()| {
             loop {
-                let event = self.wire.read(cancel)?;
+                let event = self.read(cancel)?;
                 match event["method"].as_str() {
                     Some("account/login/completed")
                         if event["params"]["loginId"] == id
@@ -292,7 +339,7 @@ impl<W: Wire> Client<W> {
     ) -> Result<String> {
         let mut answer = String::new();
         loop {
-            let event = self.wire.read(cancel)?;
+            let event = self.read(cancel)?;
             let p = &event["params"];
             let method = event["method"].as_str().ok_or(INVALID)?;
             if method == "account/updated" {
@@ -425,7 +472,7 @@ impl<W: Wire> Session for &mut Client<W> {
         if info["model"] != request.model()
             || info["cwd"] != cwd
             || info["thread"]["cwd"] != cwd
-            || info["thread"]["cliVersion"] != VERSION
+            || info["thread"]["cliVersion"] != self.version.ok_or(INVALID)?
             || (!info["thread"]["model"].is_null() && info["thread"]["model"] != request.model())
             || info
                 .get("instructionSources")

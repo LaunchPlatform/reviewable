@@ -38,7 +38,7 @@ fn transcript() -> Fixture {
     Fixture {
         sent: vec![],
         replies: VecDeque::from([
-            json!({"id":1,"result":{}}),
+            json!({"id":1,"result":{"userAgent":"reviewable/0.172.0-alpha.2 (Linux)", "codexHome":"/isolated"}}),
             json!({"id":2,"result":{"account":{"type":"chatgpt","planType":"pro"},"userId":"user"}}),
             json!({"id":3,"result":{"accountId":"team","ordinaryUsageAllowed":true,"rateLimits":{"planType":"pro","primary":{"usedPercent":10},"secondary":null,"spendControlReached":false}}}),
             json!({"id":4,"result":{"data":[{"model":"hidden","hidden":true}],"nextCursor":"next"}}),
@@ -128,7 +128,7 @@ fn login_requires_the_official_origin_and_matching_completion() {
         let mut f = Fixture {
             sent: vec![],
             replies: VecDeque::from([
-                json!({"id":1,"result":{}}),
+                json!({"id":1,"result":{"userAgent":"reviewable/0.172.0-alpha.2 (Linux)", "codexHome":"/isolated"}}),
                 json!({"id":2,"result":{"type":"chatgpt","loginId":"abc","authUrl":format!("https://{host}/oauth/authorize")}}),
                 json!({"method":"account/login/completed","params":{"loginId":id,"success":true}}),
             ]),
@@ -148,7 +148,9 @@ fn reject_startup_changes_before_disclosure() {
     for (index, path, value) in [
         (5, "/result/thread/cwd", json!("/checkout")),
         (5, "/result/cwd", json!("/checkout")),
+        (5, "/result/thread/cliVersion", Value::Null),
         (5, "/result/thread/cliVersion", json!("0.0.1")),
+        (5, "/result/thread/cliVersion", json!("0.180.0")),
         (5, "/result/instructionSources", json!(["AGENTS.md"])),
         (5, "/result/thread/model", json!("fallback")),
         (2, "/result/rateLimits/spendControlReached", json!(true)),
@@ -192,7 +194,10 @@ fn invalidate_discovery_on_changed_quota_or_models() {
 #[test]
 fn probe_checks_live_version_and_isolated_home_before_login() {
     for (version, home, valid) in [
-        (super::VERSION, "/isolated", true),
+        ("0.172.0-alpha.2", "/isolated", true),
+        ("0.180.0", "/isolated", true),
+        ("0.180.0", "/outside", false),
+        ("0.180.0-beta", "/isolated", false),
         ("0.172.0-alpha.20", "/isolated", false),
         (super::VERSION, "/outside", false),
     ] {
@@ -216,7 +221,7 @@ fn login_notifications_may_precede_only_the_first_identity() {
         let mut f = Fixture {
             sent: vec![],
             replies: VecDeque::from([
-                json!({"id":1,"result":{}}),
+                json!({"id":1,"result":{"userAgent":"reviewable/0.172.0-alpha.2 (Linux)", "codexHome":"/isolated"}}),
                 json!({"id":2,"result":{"type":"chatgpt","loginId":"abc","authUrl":"https://auth.openai.com/oauth/authorize"}}),
                 json!({"method":"account/login/completed","params":{"loginId":"abc","success":true}}),
                 json!({"method":method}),
@@ -234,4 +239,35 @@ fn login_notifications_may_precede_only_the_first_identity() {
         );
         assert!(client.call("model/list", &json!({}), &cancel).is_err());
     }
+}
+
+#[test]
+fn startup_status_only_allows_disabled_remote_control() {
+    for status in ["disabled", "connected", "connecting", "unknown"] {
+        let mut f = transcript();
+        f.replies.insert(
+            1,
+            json!({"method":"remoteControl/status/changed","params":{"status":status}}),
+        );
+        let result = subscription(&choice(), Client::new(&mut f)).answer(
+            "private",
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        assert_eq!(result.is_ok(), status == "disabled");
+        assert_eq!(
+            f.sent.iter().any(|msg| msg["method"] == "turn/start"),
+            status == "disabled"
+        );
+    }
+}
+
+#[test]
+fn sandbox_warning_blocks_login_with_specific_guidance() {
+    let mut f = transcript();
+    f.replies.insert(1,json!({"method":"configWarning","params":{
+        "summary":"Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces."
+    }}));
+    let result = Client::new(&mut f).login(&AtomicBool::new(false), |_| panic!("unexpected login"));
+    assert!(result.unwrap_err().contains("user namespaces"));
 }
