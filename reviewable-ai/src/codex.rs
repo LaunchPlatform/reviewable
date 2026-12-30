@@ -170,6 +170,17 @@ fn field(v: &Value, key: &str) -> Result<String> {
         .ok_or(INVALID)
 }
 
+fn check_started(turn: &Value) -> Result<()> {
+    if turn
+        .get("status")
+        .is_some_and(|status| status != "inProgress")
+        || !turn["error"].is_null()
+    {
+        return Err("Codex turn/start reported a failed or inactive turn.");
+    }
+    Ok(())
+}
+
 // These two advisories do not enable tools or change the chosen model.
 // Never log the CLI's text (it may contain a local path).
 fn text_only_advisory(params: &Value, thread: &str, model: &str) -> bool {
@@ -416,6 +427,7 @@ impl<W: Wire> Client<W> {
                     }
                     return Err("Codex turn/start returned an RPC error.");
                 }
+                check_started(&msg["result"]["turn"])?;
                 let turn = field(&msg["result"]["turn"], "id").map_err(|_| MALFORMED)?;
                 if announced.is_some_and(|id| id != turn) {
                     return Err(MISMATCH);
@@ -425,15 +437,10 @@ impl<W: Wire> Client<W> {
             let p = &msg["params"];
             match msg["method"].as_str() {
                 Some("turn/started") => {
-                    if p["threadId"] != thread
-                        || announced.is_some()
-                        || p["turn"]
-                            .get("status")
-                            .is_some_and(|status| status != "inProgress")
-                        || !p["turn"]["error"].is_null()
-                    {
+                    if p["threadId"] != thread || announced.is_some() {
                         return Err(MISMATCH);
                     }
+                    check_started(&p["turn"])?;
                     announced = Some(field(&p["turn"], "id").map_err(|_| MISMATCH)?);
                 }
                 Some("thread/started") if p["thread"]["id"] == thread => (),
@@ -496,7 +503,7 @@ impl<W: Wire> Client<W> {
             }
             match method {
                 "warning" if text_only_advisory(p, thread, model) => (),
-                "turn/started" if p["turn"]["id"] == turn => (),
+                "turn/started" if p["turn"]["id"] == turn => check_started(&p["turn"])?,
                 "turn/completed"
                     if p["turn"]["id"] == turn
                         && p["turn"]["status"] == "completed"

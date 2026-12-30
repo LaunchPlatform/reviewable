@@ -426,3 +426,52 @@ fn turn_start_missing_optional_code_host_keeps_text_only_turn() {
         .unwrap_err();
     assert_eq!(error, "Codex turn/start received an unexpected warning.");
 }
+
+#[test]
+fn failed_turn_start_cannot_be_overridden_by_later_text() {
+    for turn in [
+        json!({"id":"turn","status":"failed"}),
+        json!({"id":"turn","status":"inProgress","error":{"message":"secret"}}),
+    ] {
+        for position in ["reply", "before", "after"] {
+            let mut f = transcript();
+            if position == "reply" {
+                f.replies[6]["result"]["turn"] = turn.clone();
+            } else {
+                f.replies.insert(
+                    if position == "before" { 6 } else { 7 },
+                    json!({"method":"turn/started","params":{"threadId":"thread","turn":turn}}),
+                );
+            }
+            let mut text = String::new();
+            let result = subscription(&choice(), Client::new(&mut f)).answer(
+                "private",
+                &AtomicBool::new(false),
+                |s| text.push_str(s),
+            );
+            assert_eq!(
+                result.unwrap_err(),
+                "Codex turn/start reported a failed or inactive turn."
+            );
+            assert_eq!(text, "");
+        }
+    }
+}
+
+#[test]
+fn rpc_error_after_announced_turn_is_not_retryable() {
+    let mut f = transcript();
+    f.replies[6] = json!({"id":7,"error":{"code":-32001,"message":"private"}});
+    f.replies.insert(6,json!({"method":"turn/started","params":{"threadId":"thread","turn":{"id":"turn","status":"inProgress"}}}));
+    let mut client = Client::new(&mut f);
+    let error = subscription(&choice(), &mut client)
+        .answer("private", &AtomicBool::new(false), |_| {
+            panic!("unexpected text")
+        })
+        .unwrap_err();
+    assert_eq!(
+        error,
+        "Codex turn/start received a contradictory error response."
+    );
+    assert_eq!(client.rejection, None);
+}

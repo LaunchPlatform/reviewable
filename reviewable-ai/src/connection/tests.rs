@@ -129,7 +129,7 @@ fn fixture(agent: Agent, script: &str) -> Connection {
 }
 
 #[test]
-fn turn_start_overload_preserves_connection_for_manual_retry() {
+fn turn_start_rejection_preserves_connection_for_manual_retry() {
     let script = CODEX.replace(
         "  reply turn/start",
         r#"  if [ "$n" = 1 ]; then
@@ -140,20 +140,26 @@ fn turn_start_overload_preserves_connection_for_manual_retry() {
   fi
   reply turn/start"#,
     );
-    let connection = fixture(Agent::Codex, &script);
-    let cancel = AtomicBool::new(false);
-    let error = connection
-        .answer("example", "question", &cancel, |_| {
-            panic!("unexpected output")
-        })
-        .unwrap_err();
-    assert_eq!(error, "Codex turn/start RPC error -32001. Try again.");
-    assert_eq!(
-        connection
-            .answer("example", "retry", &cancel, |_| {})
-            .unwrap(),
-        "answer"
-    );
+    for code in [-32001, -32602] {
+        let script = script.replace("-32001", &code.to_string());
+        let connection = fixture(Agent::Codex, &script);
+        let cancel = AtomicBool::new(false);
+        let error = connection
+            .answer("example", "question", &cancel, |_| {
+                panic!("unexpected output")
+            })
+            .unwrap_err();
+        assert_eq!(
+            error,
+            format!("Codex turn/start RPC error {code}. Try again.")
+        );
+        assert_eq!(
+            connection
+                .answer("example", "retry", &cancel, |_| {})
+                .unwrap(),
+            "answer"
+        );
+    }
 }
 
 #[test]

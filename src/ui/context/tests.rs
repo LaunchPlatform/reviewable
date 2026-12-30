@@ -2579,7 +2579,7 @@ fn subscription_send_dispatches_without_a_second_click() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     ctx.run_ui(egui::RawInput::default(), |_| {
-        super::live::finish_request(&ctx)
+        super::live::finish_request(&ctx);
     })
     .textures_delta
     .clear();
