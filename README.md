@@ -77,8 +77,8 @@ a fresh conversation. The app leaves your terminal login alone.
 **Check installation** looks for a saved CLI, then searches `PATH` and
 desktop fallback locations (including NixOS profiles). To pick another file,
 choose **Custom path…** and **Check path**. Verify the resolved executable.
-Choose **Approve for this window** or **Approve and remember** to make that
-file the preferred CLI across restarts. A changed executable requires fresh
+Use **Approve for this window** for temporary access. **Approve and remember**
+saves the preferred CLI across restarts. A changed executable requires fresh
 approval. Checkout-local CLIs are blocked. Check the protocol
 requirements and billing restrictions in [subscription support](docs/subscription-agents.md).
 The adapters have only been tested offline. Try a synthetic question before sharing code.

@@ -89,6 +89,9 @@ struct Setup {
     connection: Option<Connection>,
     registered: Option<usize>,
     checking: Option<Worker<Outcome>>,
+    // A disk change may have committed before the UI receives its result.
+    // Retain it when the settings tab closes and serialize further choices.
+    preference: Option<Worker<Outcome>>,
     status: String,
     candidate: Option<Candidate>,
     custom: Option<String>,
@@ -179,7 +182,7 @@ fn panel(
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
-                    cfg!(unix) && setup.checking.is_none(),
+                    cfg!(unix) && !setup.busy(),
                     crate::ui::kit::button("Check installation"),
                 )
                 .clicked()
@@ -188,7 +191,7 @@ fn panel(
             }
             if ui
                 .add_enabled(
-                    cfg!(unix) && setup.checking.is_none(),
+                    cfg!(unix) && !setup.busy(),
                     crate::ui::kit::button("Custom path…"),
                 )
                 .clicked()
@@ -218,8 +221,8 @@ fn panel(
                     );
                 }
                 ui.label("This CLI runs as you and handles sign-in and shared code. Approve only a file you trust.");
-                ui.add_enabled_ui(setup.checking.is_none(),|ui|{
-                    ui.horizontal_wrapped(|ui|{
+                ui.add_enabled_ui(!setup.busy(), |ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui.add(crate::ui::kit::button("Approve for this window")).clicked() {
                             action = Some(Action::Approve);
                         }
@@ -231,7 +234,7 @@ fn panel(
                 });
             } else if repository.is_none() && !setup.fixture {
                 ui.label("Open a checkout to test this installation.");
-            } else if setup.checking.is_none() {
+            } else if !setup.busy() {
                 ui.horizontal_wrapped(|ui| {
                     if ui.add(crate::ui::kit::button("Test protocol")).on_hover_text("Run the listed CLI in a temporary home. Only proceed if you trust this installation.").clicked() {
                         action = Some(Action::Run(Check::Protocol));
@@ -242,9 +245,9 @@ fn panel(
                 });
             }
         }
-        if setup.preferred && setup.checking.is_none()
+        if setup.preferred && !setup.busy()
             && ui.add(crate::ui::kit::button("Forget saved CLI")).on_hover_text("Clear this provider’s saved path and approval. Check installation to search PATH again.").clicked() {
-            action=Some(Action::Run(Check::Forget));
+            action = Some(Action::Run(Check::Forget));
         }
         if setup.checking.is_some() {
             ui.horizontal(|ui| {
@@ -262,6 +265,10 @@ fn panel(
 }
 
 impl Setup {
+    fn busy(&self) -> bool {
+        self.checking.is_some() || self.preference.is_some()
+    }
+
     fn finish(&mut self, result: Outcome) {
         match result {
             Outcome::Connected(Ok(connection)) => {
@@ -304,7 +311,9 @@ impl Setup {
     }
 
     fn poll(&mut self) {
-        if let Some(result) = Worker::poll(&mut self.checking) {
+        if let Some(result) =
+            Worker::poll(&mut self.preference).or_else(|| Worker::poll(&mut self.checking))
+        {
             match result {
                 Ok(result) => self.finish(result),
                 Err(_) => self.status = "Connection check stopped.".into(),
@@ -388,12 +397,16 @@ impl Setup {
                     };
                     let root = repository.map(Path::to_owned);
                     self.status.clear();
-                    self.checking =
-                        Worker::start("subscription-check", ui.ctx().clone(), move |cancel| {
-                            check.run(agent, cli, root, cancel)
-                        })
-                        .ok();
-                    if self.checking.is_none() {
+                    let slot = if matches!(check, Check::Remember | Check::Forget) {
+                        &mut self.preference
+                    } else {
+                        &mut self.checking
+                    };
+                    *slot = Worker::start("subscription-check", ui.ctx().clone(), move |cancel| {
+                        check.run(agent, cli, root, cancel)
+                    })
+                    .ok();
+                    if slot.is_none() {
                         self.status = "Unable to start connection check.".into();
                     }
                 }
@@ -549,6 +562,27 @@ mod tests {
         settings.codex.disconnect("Session ended.");
         settings.sync_models(&mut registry);
         assert!(registry.find(second).is_none());
+    }
+
+    #[test]
+    fn leaving_settings_does_not_drop_pending_forget() {
+        let mut settings = Subscriptions::default();
+        settings.codex.finish(Outcome::Located(
+            Ok(Candidate::Example {
+                path: "/home/demo/tools/codex".into(),
+                approved: true,
+            }),
+            true,
+        ));
+        settings.codex.finish(Outcome::Checked(Ok(String::new())));
+        let (send, receive) = std::sync::mpsc::channel();
+        settings.codex.preference = Some(Worker::fixture(std::sync::Arc::default(), receive));
+        settings.leave();
+        assert!(settings.codex.busy());
+        assert!(send.send(Outcome::Preference(Ok(false))).is_ok());
+        settings.poll();
+        assert!(!settings.codex.preferred && !settings.codex.ready && !settings.codex.busy());
+        assert!(settings.codex.candidate.is_none());
     }
 
     #[test]
