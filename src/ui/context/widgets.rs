@@ -248,6 +248,24 @@ pub(in crate::ui) fn thinking(
         }
         return;
     }
+    if pending
+        && let Some(call) = calls.last().and_then(std::sync::OnceLock::get)
+        && call.status.get().is_none()
+        && let Some(approval) = call.approval.get()
+        && approval.decision.get().is_none()
+    {
+        ui.group(|ui| {
+            ui.label(&approval.detail);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Deny").clicked() {
+                    let _ = approval.decision.set(false);
+                }
+                if ui.button("Allow once").clicked() {
+                    let _ = approval.decision.set(true);
+                }
+            });
+        });
+    }
     let title = match calls.last().and_then(std::sync::OnceLock::get) {
         None => "Thinking".into(),
         Some(last) if pending => format!("Thinking · {}", last.name),

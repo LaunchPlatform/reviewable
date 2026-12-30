@@ -1,9 +1,10 @@
-//! Subscription setup stays separate from API keys and saved HTTP endpoints.
+//! Window-local CLI connections and the models exposed in Ask AI.
 use super::{Worker, models::Registry};
+use crate::ui::kit;
 use egui::Ui;
 use reviewable_ai::connection::Connection;
 use reviewable_ai::installation::{self, Installation};
-use reviewable_ai::{Agent, Billing, Capabilities, Choice};
+use reviewable_ai::{Agent, Billing, Capabilities};
 use std::path::{Path, PathBuf};
 
 #[derive(PartialEq, Eq)]
@@ -87,7 +88,9 @@ struct Setup {
     example_preference: Option<PathBuf>,
     preferred: bool,
     connection: Option<Connection>,
-    registered: Option<usize>,
+    registered: Vec<usize>,
+    pending: Option<Check>,
+    access: reviewable_ai::provider::Access,
     checking: Option<Worker<Outcome>>,
     // A disk change may have committed before the UI receives its result.
     // Retain it when the settings tab closes and serialize further choices.
@@ -97,7 +100,7 @@ struct Setup {
     custom: Option<String>,
     ready: bool,
     account: Option<Capabilities>,
-    selected: Option<Choice>,
+    selected: Vec<String>,
     used: Option<u8>,
 }
 
@@ -137,133 +140,152 @@ fn panel(
     repository: Option<&Path>,
 ) -> Option<Action> {
     let mut action = None;
-    ui.strong(preset.title);
-    if let Some(account) = setup
+    let account = setup
         .account
         .as_ref()
-        .filter(|a| a.agent == preset.agent && a.billing == Billing::Subscription)
-    {
-        ui.horizontal_wrapped(|ui| {
-            if let Some(used) = setup.used {
-                ui.label(format!("{used}% of quota used"));
+        .filter(|a| a.agent == preset.agent && a.billing == Billing::Subscription);
+    let stage = if account.is_some() {
+        3
+    } else if setup.ready {
+        2
+    } else {
+        usize::from(setup.candidate.is_some())
+    };
+    ui.horizontal_wrapped(|ui| {
+        kit::icon(ui, "terminal-window", 18.);
+        ui.strong(preset.title);
+        if let Some(used) = setup.used {
+            ui.weak(format!("{used}% of quota used"));
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        for (i, title) in ["Find CLI", "Verify", "Sign in", "Models"]
+            .iter()
+            .enumerate()
+        {
+            if i > 0 {
+                kit::icon(ui, "caret-right", 12.);
             }
-            egui::ComboBox::from_id_salt(preset.binary)
-                .selected_text(
-                    setup
-                        .selected
-                        .as_ref()
-                        .map_or("Select model", |c| c.model.as_str()),
-                )
-                .show_ui(ui, |ui| {
-                    for model in &account.models {
-                        if crate::ui::kit::choice::toggle(
-                            ui,
-                            setup
-                                .selected
-                                .as_ref()
-                                .is_some_and(|c| &c.model == model)
-                                .into(),
-                            model,
-                        )
-                        .clicked()
-                        {
-                            action = Some(Action::Select(model.clone()));
-                        }
-                    }
-                });
-            if ui.add(crate::ui::kit::button("Disconnect")).clicked() {
-                action = Some(Action::Disconnect);
+            match i.cmp(&stage) {
+                std::cmp::Ordering::Less => {
+                    kit::icon(ui, "check", 14.);
+                    ui.weak(*title);
+                }
+                std::cmp::Ordering::Equal => {
+                    ui.colored_label(kit::accent(ui), format!("{}  {title}", i + 1));
+                }
+                std::cmp::Ordering::Greater => {
+                    ui.weak(format!("{}  {title}", i + 1));
+                }
+            }
+        }
+    });
+    ui.add_space(4.);
+    if let Some(account) = account {
+        ui.label("Show in Ask AI");
+        for model in &account.models {
+            let mut visible = setup.selected.contains(model);
+            if ui.checkbox(&mut visible, model).changed() {
+                action = Some(Action::Select(model.clone()));
+            }
+        }
+        super::models::permissions(ui, &mut setup.access);
+        if super::models::action(ui, "sign-out", "Disconnect") {
+            action = Some(Action::Disconnect);
+        }
+        return action;
+    }
+    if !cfg!(unix) || (repository.is_none() && !setup.fixture) {
+        ui.weak(if cfg!(unix) {
+            "Open a checkout to connect this CLI."
+        } else {
+            "CLI sign-in requires Unix."
+        });
+        return None;
+    }
+    if setup.busy() || setup.pending.is_some() {
+        ui.horizontal_wrapped(|ui| {
+            ui.spinner();
+            ui.label(if setup.ready {
+                "Finish signing in in your browser…"
+            } else if setup.candidate.is_some() {
+                "Verifying installation…"
+            } else {
+                "Looking for the CLI…"
+            });
+            if setup.checking.is_some() && ui.add(kit::button("Cancel")).clicked() {
+                action = Some(Action::Cancel);
             }
         });
-        if setup.selected.is_some() {
-            ui.label("Ask AI sends your question and attached code directly to the provider on Send or Retry.");
-        }
-    } else {
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    cfg!(unix) && !setup.busy(),
-                    crate::ui::kit::button("Check installation"),
-                )
-                .clicked()
-            {
-                action = Some(Action::Run(Check::Locate(None)));
+        return action;
+    }
+    if !setup.status.is_empty() {
+        ui.label(&setup.status);
+    }
+    if let Some(candidate) = &setup.candidate {
+        let approved = candidate.display(ui);
+        if !approved {
+            if setup.preferred {
+                ui.label("The saved executable changed. Review the new file before approving it.");
             }
-            if ui
-                .add_enabled(
-                    cfg!(unix) && !setup.busy(),
-                    crate::ui::kit::button("Custom path…"),
-                )
-                .clicked()
-            {
+            ui.label(
+                "Only approve a CLI you trust. It runs as you and handles sign-in and shared code.",
+            );
+        }
+        ui.horizontal_wrapped(|ui| {
+            if !approved {
+                if kit::primary(ui, "shield-check", "Approve once", kit::Readiness::Ready) {
+                    action = Some(Action::Approve);
+                }
+                if super::models::action(ui, "floppy-disk", "Approve and remember") {
+                    action = Some(Action::Run(Check::Remember));
+                }
+            } else if setup.ready {
+                if kit::primary(
+                    ui,
+                    "arrow-square-out",
+                    "Sign in with browser",
+                    kit::Readiness::Ready,
+                ) {
+                    action = Some(Action::Run(Check::Account));
+                }
+            } else if super::models::action(ui, "arrow-clockwise", "Verify CLI") {
+                action = Some(Action::Run(Check::Protocol));
+            }
+            if ui.link("Change path").clicked() {
                 action = Some(Action::Edit);
             }
-            ui.hyperlink_to("Installation guide ↗", preset.guide);
         });
+    } else {
         if let Some(path) = &mut setup.custom {
-            ui.horizontal_wrapped(|ui| {
-                ui.add(egui::TextEdit::singleline(path).hint_text("Absolute path to the CLI"));
-                if ui
-                    .add_enabled(!path.is_empty(), crate::ui::kit::button("Check path"))
-                    .clicked()
-                {
-                    action = Some(Action::Run(Check::Locate(Some(PathBuf::from(
-                        path.as_str(),
-                    )))));
-                }
-            });
+            ui.add(egui::TextEdit::singleline(path).hint_text("Absolute path to the CLI"));
         }
-        if let Some(candidate) = &setup.candidate {
-            if !candidate.display(ui) {
-                if setup.preferred {
-                    ui.label(
-                        "The saved executable changed. Review the new file before approving it.",
-                    );
-                }
-                ui.label("This CLI runs as you and handles sign-in and shared code. Approve only a file you trust.");
-                ui.add_enabled_ui(!setup.busy(), |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.add(crate::ui::kit::button("Approve for this window")).clicked() {
-                            action = Some(Action::Approve);
-                        }
-                        if ui.add(crate::ui::kit::button("Approve and remember"))
-                            .on_hover_text("Use this file first for this provider across app restarts. Changes require fresh approval.").clicked() {
-                            action = Some(Action::Run(Check::Remember));
-                        }
-                    });
-                });
-            } else if repository.is_none() && !setup.fixture {
-                ui.label("Open a checkout to test this installation.");
-            } else if !setup.busy() {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.add(crate::ui::kit::button("Test protocol")).on_hover_text("Run the listed CLI in a temporary home. Only proceed if you trust this installation.").clicked() {
-                        action = Some(Action::Run(Check::Protocol));
-                    }
-                    if setup.ready && ui.add(crate::ui::kit::button("Sign in with browser")).on_hover_text("Sign in for this window. Closing Reviewable or disconnecting ends the session.").clicked() {
-                        action = Some(Action::Run(Check::Account));
-                    }
-                });
+        ui.horizontal_wrapped(|ui| {
+            if let Some(path) = &setup.custom
+                && !path.is_empty()
+                && super::models::action(ui, "magnifying-glass", "Check path")
+            {
+                action = Some(Action::Run(Check::Locate(Some(PathBuf::from(path)))));
             }
-        }
-        if setup.preferred && !setup.busy()
-            && ui.add(crate::ui::kit::button("Forget saved CLI")).on_hover_text("Clear this provider’s saved path and approval. Check installation to search PATH again.").clicked() {
-            action = Some(Action::Run(Check::Forget));
-        }
-        if setup.checking.is_some() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                if ui.add(crate::ui::kit::button("Cancel")).clicked() {
-                    action = Some(Action::Cancel);
-                }
-            });
-        }
-        if !setup.status.is_empty() {
-            ui.label(&setup.status);
-        }
+            if kit::primary(
+                ui,
+                "magnifying-glass",
+                &format!("Find {}", preset.binary),
+                kit::Readiness::Ready,
+            ) {
+                action = Some(Action::Run(Check::Locate(None)));
+            }
+            if setup.custom.is_none() && ui.link("Custom path…").clicked() {
+                action = Some(Action::Edit);
+            }
+            ui.hyperlink_to("Install ↗", preset.guide);
+        });
+    }
+    if setup.preferred && ui.link("Forget saved CLI").clicked() {
+        action = Some(Action::Run(Check::Forget));
     }
     action
 }
-
 impl Setup {
     fn busy(&self) -> bool {
         self.checking.is_some() || self.preference.is_some()
@@ -282,6 +304,7 @@ impl Setup {
                 if remember {
                     if let Some(cli) = &mut self.candidate {
                         cli.approve();
+                        self.pending = Some(Check::Protocol);
                     }
                 } else {
                     self.candidate = None;
@@ -294,6 +317,13 @@ impl Setup {
                 self.ready = false;
                 self.status = result.as_ref().err().copied().unwrap_or_default().into();
                 self.candidate = result.ok();
+                self.pending =
+                    (matches!(&self.candidate, Some(Candidate::Real(cli)) if cli.approved())
+                        || matches!(
+                            &self.candidate,
+                            Some(Candidate::Example { approved: true, .. })
+                        ))
+                    .then_some(Check::Protocol);
             }
             Outcome::Checked(result) => {
                 self.ready = result.is_ok();
@@ -303,9 +333,10 @@ impl Setup {
     }
 
     fn disconnect(&mut self, reason: &str) {
+        self.access = reviewable_ai::provider::Access::default();
         self.connection = None;
         self.account = None;
-        self.selected = None;
+        self.selected.clear();
         self.used = None;
         self.status = reason.into();
     }
@@ -359,7 +390,16 @@ impl Setup {
 
     fn show(&mut self, ui: &mut Ui, preset: &Preset, repository: Option<&Path>) {
         ui.push_id(preset.binary, |ui| {
-            match panel(ui, preset, self, repository) {
+            let event = panel(ui, preset, self, repository);
+            let action = if let Some(check) = self.pending.take() {
+                Some(Action::Run(check))
+            } else {
+                event
+            };
+            if action.is_some() {
+                ui.ctx().request_repaint();
+            }
+            match action {
                 Some(Action::Disconnect) => {
                     self.disconnect("Disconnected.");
                 }
@@ -370,6 +410,7 @@ impl Setup {
                 Some(Action::Approve) => {
                     if let Some(cli) = &mut self.candidate {
                         cli.approve();
+                        self.pending = Some(Check::Protocol);
                     }
                 }
                 Some(Action::Edit) => {
@@ -411,12 +452,10 @@ impl Setup {
                     }
                 }
                 Some(Action::Select(model)) => {
-                    if let Some(account) = &self.account {
-                        self.selected = Some(Choice {
-                            agent: preset.agent,
-                            account: account.account.clone(),
-                            model,
-                        });
+                    if self.selected.contains(&model) {
+                        self.selected.retain(|m| m != &model);
+                    } else {
+                        self.selected.push(model);
                     }
                 }
                 None => (),
@@ -450,7 +489,7 @@ impl Subscriptions {
         let mut changed = false;
         for setup in [&mut self.codex, &mut self.grok] {
             if setup.connection.as_ref().is_some_and(Connection::closed)
-                && !setup.registered.is_some_and(&active)
+                && !setup.registered.iter().copied().any(&active)
             {
                 setup.disconnect("CLI session ended. Sign in again.");
                 changed = true;
@@ -461,6 +500,7 @@ impl Subscriptions {
 
     pub(super) fn leave(&mut self) {
         for setup in [&mut self.codex, &mut self.grok] {
+            setup.pending = None;
             setup.checking = None;
         }
     }
@@ -468,7 +508,7 @@ impl Subscriptions {
     pub(super) fn connection(&self, id: usize) -> Option<Connection> {
         [&self.codex, &self.grok]
             .into_iter()
-            .find(|s| s.registered == Some(id))?
+            .find(|s| s.registered.contains(&id))?
             .connection
             .clone()
     }
@@ -479,34 +519,62 @@ impl Subscriptions {
         repository: Option<&Path>,
         registry: &mut Registry,
     ) -> bool {
-        ui.collapsing("Coding subscriptions", |ui| {
-            ui.label(
-                "Sign in for this window with a trusted CLI. Select a model to add it to Ask AI.",
-            );
-            self.codex.show(ui, &CODEX, repository);
-            ui.separator();
-            self.grok.show(ui, &GROK, repository);
-        });
+        for (setup, preset) in [(&mut self.codex, CODEX), (&mut self.grok, GROK)] {
+            egui::Frame::group(ui.style())
+                .inner_margin(12)
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    setup.show(ui, &preset, repository);
+                });
+            ui.add_space(6.);
+        }
         self.sync_models(registry)
     }
 
     fn sync_models(&mut self, registry: &mut Registry) -> bool {
         let mut dirty = false;
         for (setup, preset) in [(&mut self.codex, CODEX), (&mut self.grok, GROK)] {
-            if let Some(id) = setup.registered {
+            setup.registered.retain(|id| {
                 if registry
-                    .find(id)
-                    .is_some_and(|t| setup.selected.as_ref().is_some_and(|c| c.model == t.model))
+                    .find(*id)
+                    .is_some_and(|t| setup.selected.contains(&t.model))
+                {
+                    return true;
+                }
+                registry.connected.retain(|t| t.id != *id);
+                registry.efforts.remove(id);
+                dirty = true;
+                false
+            });
+            for model in &setup.selected {
+                if setup
+                    .registered
+                    .iter()
+                    .any(|id| registry.find(*id).is_some_and(|t| t.model == *model))
                 {
                     continue;
                 }
-                registry.connected.retain(|t| t.id != id);
-                setup.registered = None;
+                let id = registry.connect(preset.title, model);
+                setup.registered.push(id);
+                let levels = if setup.fixture && preset.agent == Agent::Codex {
+                    vec!["low".into(), "medium".into(), "high".into()]
+                } else {
+                    setup
+                        .connection
+                        .as_ref()
+                        .map(|c| c.efforts(model).to_vec())
+                        .unwrap_or_default()
+                };
+                if !levels.is_empty() {
+                    registry.efforts.insert(id, levels);
+                }
                 dirty = true;
             }
-            if let Some(choice) = &setup.selected {
-                setup.registered = Some(registry.connect(preset.title, &choice.model));
-                dirty = true;
+            for target in &mut registry.connected {
+                if setup.registered.contains(&target.id) && target.access != setup.access {
+                    target.access = setup.access;
+                    dirty = true;
+                }
             }
         }
         dirty
@@ -514,23 +582,25 @@ impl Subscriptions {
 
     #[cfg(feature = "storybook")]
     pub(in crate::ui) fn example(&mut self, ui: &mut Ui) {
-        self.use_fixtures();
         ui.label("Offline example · No requests are sent.");
-        self.codex.account.get_or_insert_with(|| Capabilities {
-            agent: Agent::Codex,
-            account: "fixture".into(),
-            billing: Billing::Subscription,
-            models: vec!["review-small".into(), "review-large".into()],
-        });
-        self.codex.used = Some(18);
+        if !self.codex.fixture {
+            self.use_fixtures();
+            self.codex.account.get_or_insert_with(|| Capabilities {
+                agent: Agent::Codex,
+                account: "fixture".into(),
+                billing: Billing::Subscription,
+                models: vec!["review-small".into(), "review-large".into()],
+            });
+            self.codex.used = Some(18);
+            self.grok.account.get_or_insert_with(|| Capabilities {
+                agent: Agent::GrokBuild,
+                account: "fixture-grok".into(),
+                billing: Billing::Subscription,
+                models: vec!["example-fast".into(), "example-reasoning".into()],
+            });
+        }
         self.codex.show(ui, &CODEX, None);
         ui.separator();
-        self.grok.account.get_or_insert_with(|| Capabilities {
-            agent: Agent::GrokBuild,
-            account: "fixture-grok".into(),
-            billing: Billing::Subscription,
-            models: vec!["example-fast".into(), "example-reasoning".into()],
-        });
         self.grok.show(ui, &GROK, None);
     }
 }
@@ -540,26 +610,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn model_switch_and_disconnect_revoke_the_old_picker_id() {
+    fn hiding_one_model_preserves_siblings_until_disconnect() {
         let mut registry = Registry::default();
         let mut settings = Subscriptions::default();
-        let choice = |model: &str| Choice {
-            agent: Agent::Codex,
-            model: model.into(),
-            account: "private".into(),
-        };
-        settings.codex.selected = Some(choice("first"));
+        settings.codex.selected.push("first".into());
         assert!(settings.sync_models(&mut registry));
-        let first = settings.codex.registered.expect("id");
+        let first = settings.codex.registered[0];
         settings.leave();
         assert!(registry.agent(first));
         assert!(!settings.sync_models(&mut registry));
         let saved = serde_json::to_string(&registry).expect("serialize");
         assert!(!saved.contains("first") && !saved.contains("private"));
-        settings.codex.selected = Some(choice("second"));
+        settings.codex.selected.push("second".into());
+        assert!(settings.sync_models(&mut registry));
+        assert!(registry.find(first).is_some());
+        let second = settings.codex.registered[1];
+        settings.codex.selected.remove(0);
         assert!(settings.sync_models(&mut registry));
         assert!(registry.find(first).is_none());
-        let second = settings.codex.registered.expect("replacement");
+        assert_eq!(settings.codex.registered, [second]);
         assert_ne!(first, second);
         settings.codex.disconnect("Session ended.");
         settings.sync_models(&mut registry);
@@ -600,7 +669,7 @@ mod tests {
         setup.finish(Outcome::Checked(Ok(String::new())));
         assert!(setup.ready);
         setup.finish(Outcome::Connected(Err("Login expired.")));
-        assert!(setup.account.is_none() && setup.selected.is_none());
+        assert!(setup.account.is_none() && setup.selected.is_empty());
         setup.finish(Outcome::Checked(Err("Changed version")));
         assert!(!setup.ready);
         setup.finish(Outcome::Located(Err("Missing"), false));

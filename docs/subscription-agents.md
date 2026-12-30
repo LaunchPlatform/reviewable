@@ -1,9 +1,9 @@
-# Ask AI with a coding subscription
+# Ask AI with a CLI provider
 
 ## Using the experimental connection
 
 1. Install the official CLI on Unix. Open a checkout and go to
-   **Project → AI models… → Coding subscriptions**. **Check installation**
+   **Project → AI models… → CLI providers**. **Find codex** or **Find grok**
    checks your saved choice first, then searches absolute `PATH` entries
    in order, skipping unsafe candidates. Desktop fallback directories
    include user and system bins, Homebrew on macOS and Nix profiles on Linux
@@ -11,24 +11,23 @@
    **Custom path… → Check path** overrides discovery for the current choice.
    Enter an absolute file path without arguments. Discovery never runs a CLI.
 2. Verify the path and resolved executable. Approval lets the file run as
-   you and handle sign-in and shared code. **Approve for this window** keeps
+   you and handle sign-in and shared code. **Approve once** keeps
    the choice in memory. **Approve and remember** saves the provider, entry
    path, resolved path and file identity in local app data under `cli-approvals`.
    This saves no credentials. A package upgrade or changed symlink target
    requires approval again. To return to PATH discovery, disconnect, choose
    **Forget saved CLI** and check again. A missing saved file stays visible
    as an error until you forget it or choose another file.
-   Use **Test protocol**, then **Sign in with browser**.
+   Verification runs automatically after approval. Choose **Sign in with browser**.
    This creates a new CLI home. Reviewable neither imports a terminal login
    nor stores browser credentials in the model registry.
-3. Select one model per provider. Choose it in Ask AI. Check your selection before
+3. Check any models to show in Ask AI. Pick a model and an optional reasoning effort in the composer. Check your selection before
    clicking **Send** or **Retry**. Both immediately share your question
    and attached code, including all parts, with the provider.
    Each question uses a fresh thread or ACP session in the same signed-in
    process. Responses stream into chat. Tool-based annotations and the raw
    HTTP console require a direct model.
-4. **Disconnect** or close the window to end the session. Switching a model
-   retires the previous picker ID. A Codex overload or invalid-parameters
+4. **Disconnect** or close the window to end the session. Unchecking a model removes only that model from the picker. A Codex overload or invalid-parameters
    rejection before a turn starts keeps the model available for manual
    **Retry**. Each attempt rechecks the account, quota and model. The
    console reports numeric RPC codes and known notification names without
@@ -56,7 +55,7 @@
 - Grok Build must support ACP v1, the `grok.com` browser flow, the xAI auth
   and billing extensions, and flat model options. The adapter accepts SuperGrok
   and Heavy tiers with available included usage and on-demand billing disabled.
-  It disables the shared leader and pins a dedicated profile through both the CLI flag and GROK_AGENT. The profile disables automatic tools and denies its one declared question tool.
+  It disables the shared leader and pins a dedicated profile through both the CLI flag and GROK_AGENT. The profile disables automatic CLI tools. Reviewable handles model lookup requests outside the CLI process.
 - Each exchange has a 120-second deadline, an 8 MiB traffic limit and a
   1 MiB frame limit. The worker rejects checkout-local binaries, clears the
   inherited environment and denies CLI requests to the client. A process group
@@ -106,6 +105,10 @@ reap the process tree if it fails to exit. Keep raw protocol messages,
 credentials and tool output out of logs and persisted history.
 
 ## When the agent needs more code
+
+For current provider permissions, approval prompts and public HTTPS access,
+see [Additional lookups](ask-ai.md#additional-lookups). The design notes
+below describe the isolation of the CLI process itself.
 
 Start with the confirmed selection. Offer additional read-only context only
 when the runtime can enforce the scope. A read-only filesystem can still

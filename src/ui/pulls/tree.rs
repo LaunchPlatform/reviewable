@@ -41,7 +41,11 @@ fn insert(root: &mut TreeNode, path: &str) {
     parent.children.push(node(path, EntryKind::File));
 }
 
-pub(super) fn load(oid: &str, dir: &Path, cancel: &AtomicBool) -> Result<Tree, &'static str> {
+pub(in crate::ui) fn load(
+    oid: &str,
+    dir: &Path,
+    cancel: &AtomicBool,
+) -> Result<Tree, &'static str> {
     if !valid(oid) {
         return Err(INVALID);
     }

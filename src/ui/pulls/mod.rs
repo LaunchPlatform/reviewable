@@ -16,7 +16,7 @@ mod ranges;
 mod refresh;
 mod reviews;
 mod snapshot;
-mod tree;
+pub(super) mod tree;
 mod view;
 mod visit;
 

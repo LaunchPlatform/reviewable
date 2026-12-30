@@ -67,6 +67,8 @@ struct Client<W> {
     login_completed: bool,
     used: Option<u8>,
     rejection: Option<i64>,
+    efforts: std::collections::HashMap<String, Vec<String>>,
+    effort: Option<String>,
 }
 
 /// A connected Codex process. Use only on its synchronous owner thread.
@@ -131,15 +133,21 @@ impl Codex {
         self.0.rejection.take()
     }
 
+    pub(crate) fn efforts(&self) -> &std::collections::HashMap<String, Vec<String>> {
+        &self.0.efforts
+    }
+
     pub(crate) fn answer(
         &mut self,
         choice: &crate::Choice,
+        effort: Option<String>,
         prompt: &str,
         cancel: &AtomicBool,
         update: impl FnMut(&str),
     ) -> Result<String> {
         use crate::Backend;
         self.0.rejection = None;
+        self.0.effort = effort;
         self.0.wire.begin_turn();
         crate::subscription(choice, &mut self.0).answer(prompt, cancel, update)
     }
@@ -230,6 +238,8 @@ impl<W: Wire> Client<W> {
             login_completed: false,
             used: None,
             rejection: None,
+            efforts: std::collections::HashMap::new(),
+            effort: None,
         }
     }
     fn read(
@@ -672,6 +682,7 @@ impl<W: Wire> Client<W> {
         let account = self.identity(cancel)?;
         let mut cursor = None;
         let mut models = Vec::new();
+        self.efforts.clear();
         for _ in 0..16 {
             let page = self.call(
                 "model/list",
@@ -685,6 +696,23 @@ impl<W: Wire> Client<W> {
                         return Err(MODELS);
                     }
                     if !models.contains(&model) {
+                        let mut levels = Vec::new();
+                        for option in m["supportedReasoningEfforts"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                        {
+                            if let Some(
+                                level @ ("none" | "minimal" | "low" | "medium" | "high" | "xhigh"),
+                            ) = option["reasoningEffort"].as_str()
+                                && !levels.iter().any(|v| v == level)
+                            {
+                                levels.push(level.to_owned());
+                            }
+                        }
+                        if !levels.is_empty() {
+                            self.efforts.insert(model.clone(), levels);
+                        }
                         models.push(model);
                     }
                 }
@@ -724,6 +752,14 @@ impl<W: Wire> Session for &mut Client<W> {
         if !self.wire.verified() {
             return Err(SCOPE);
         }
+        if let Some(level) = &self.effort
+            && !self
+                .efforts
+                .get(request.model())
+                .is_some_and(|levels| levels.contains(level))
+        {
+            return Err("Reasoning effort no longer available. Reconnect in AI models.");
+        }
         let cwd = self.wire.cwd()?.to_owned();
         let params = json!({
             "cwd":cwd, "model":request.model(), "modelProvider":"openai",
@@ -744,10 +780,13 @@ impl<W: Wire> Session for &mut Client<W> {
             return Err(SCOPE);
         }
         let thread = self.checked_thread(&info["thread"], request.model())?;
-        let params = json!({
+        let mut params = json!({
             "threadId":thread,"model":request.model(),
             "input":[{"type":"text","text":request.prompt()}]
         });
+        if let Some(level) = self.effort.take() {
+            params["effort"] = json!(level);
+        }
         let turn = self.start_turn(&thread, request.model(), &params, cancel)?;
         let result = self.stream(&thread, &turn, request.model(), cancel, update);
         if result.is_err() || cancel.load(Ordering::Relaxed) {

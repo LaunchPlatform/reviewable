@@ -15,6 +15,7 @@ enum Client {
     Grok(grok::Signed),
 }
 struct Request {
+    effort: Option<String>,
     model: String,
     prompt: String,
     cancel: Arc<AtomicBool>,
@@ -28,6 +29,7 @@ enum Event {
 /// Authenticated session handle. Never included in history or the HTTP registry.
 #[derive(Clone)]
 pub struct Connection {
+    efforts: Arc<std::collections::HashMap<String, Vec<String>>>,
     capabilities: Arc<Capabilities>,
     sender: mpsc::SyncSender<Request>,
     owner: Arc<std::thread::JoinHandle<()>>,
@@ -63,6 +65,10 @@ impl Connection {
         {
             return Err("No verified subscription models available.");
         }
+        let efforts = match &client {
+            Client::Codex(c) => c.efforts().clone(),
+            Client::Grok(_) => std::collections::HashMap::new(),
+        };
         let capabilities = Arc::new(caps);
         let account = Arc::clone(&capabilities);
         let (sender, rx) = mpsc::sync_channel::<Request>(1);
@@ -84,9 +90,13 @@ impl Connection {
                         }
                     };
                     let result = match &mut client {
-                        Client::Codex(c) => {
-                            c.answer(&choice, &request.prompt, &request.cancel, stream)
-                        }
+                        Client::Codex(c) => c.answer(
+                            &choice,
+                            request.effort,
+                            &request.prompt,
+                            &request.cancel,
+                            stream,
+                        ),
                         Client::Grok(g) => {
                             g.answer(&choice, &request.prompt, &request.cancel, stream)
                         }
@@ -117,6 +127,7 @@ impl Connection {
             .map_err(|_| CLOSED)?;
         Ok(Self {
             capabilities,
+            efforts: Arc::new(efforts),
             sender,
             owner: Arc::new(owner),
         })
@@ -143,8 +154,32 @@ impl Connection {
         model: &str,
         prompt: &str,
         cancel: &AtomicBool,
+        update: impl FnMut(&str),
+    ) -> std::result::Result<String, String> {
+        self.answer_with_effort(model, None, prompt, cancel, update)
+    }
+
+    /// Reasoning levels offered for this model at sign-in.
+    #[must_use]
+    pub fn efforts(&self, model: &str) -> &[String] {
+        self.efforts.get(model).map_or(&[], Vec::as_slice)
+    }
+
+    /// Send an approved request using a provider-advertised effort.
+    ///
+    /// # Errors
+    /// Rejects unsupported efforts and expired sessions without fallback.
+    pub fn answer_with_effort(
+        &self,
+        model: &str,
+        effort: Option<&str>,
+        prompt: &str,
+        cancel: &AtomicBool,
         mut update: impl FnMut(&str),
     ) -> std::result::Result<String, String> {
+        if effort.is_some_and(|level| !self.efforts(model).iter().any(|v| v == level)) {
+            return Err("Unsupported reasoning effort.".into());
+        }
         if !self.capabilities.models.iter().any(|m| m == model) || cancel.load(Ordering::Relaxed) {
             return Err(CLOSED.into());
         }
@@ -152,6 +187,7 @@ impl Connection {
         let stop = Arc::new(AtomicBool::new(false));
         self.sender
             .try_send(Request {
+                effort: effort.map(str::to_owned),
                 model: model.into(),
                 prompt: prompt.into(),
                 output,

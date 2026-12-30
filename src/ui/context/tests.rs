@@ -5,7 +5,7 @@ use crate::ui::{
 };
 use std::sync::atomic::AtomicBool;
 
-fn document() -> Document {
+pub(super) fn document() -> Document {
     let mut view = fixtures::view("cache.rs", ViewKind::Diff, 17, "previous");
     view.endpoints = Some(crate::shell::DiffEndpoints {
         before: "a".repeat(40),
@@ -2588,7 +2588,7 @@ fn subscription_send_dispatches_without_a_second_click() {
         assert!(!s.live.has_prepared_request(id));
         assert_eq!(
             s.book.message(id).unwrap().error,
-            "Reconnect the subscription in AI models."
+            "Reconnect the CLI provider in AI models."
         );
     });
 }

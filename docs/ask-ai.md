@@ -6,7 +6,7 @@ for live Bedrock testing. The original design proposal follows for background.
 
 ## Review tools
 
-Direct review requests always include native tools. Use a model and endpoint
+API review requests include native tools. Use a model and endpoint
 that support Chat Completions function calling or Amazon Bedrock Converse tools. The model can answer in prose
 or request a tool. Only validated calls can propose or revise notes. Text
 and JSON examples in a reply stay in the answer.
@@ -30,8 +30,41 @@ remains available for raw requests and `?` explanations.
 
 Use **Ask AI** on the relevant code. The model can read numbered lines or search
 for literal text within that selection. A search returns at most 20 matches.
-Tools cannot open paths, inspect other files or read prior conversations.
-A chat question without an attachment cannot read or annotate earlier code.
+Note proposals stay tied to the selection. Prior conversations stay local.
+
+### Additional lookups
+
+Open **Project → AI models**. Expand **Tool permissions** under a signed-in
+CLI provider or in the editor for an API model. A CLI login shares the policy
+across its models until disconnect. API entries save the policy with the
+destination. Older entries default to **Ask each time**.
+
+- **Off** omits the lookup and rejects calls to it.
+- **Ask each time** shows each request in the reply. Choose **Allow once** or
+  **Deny**. Unanswered requests time out after two minutes.
+- **Allow** shares results without prompting. Use this only with trusted
+  providers and material. Web URLs can contain sensitive text.
+
+**Review files and diff** lets a model read the displayed file side or its
+patch and search for literal text. For PRs with a loaded review tree and
+local commit diffs, it can also read eligible source files in that snapshot.
+Worktree views use the displayed file. Searches return up to 20 matches,
+reads up to 120 lines and each result at most 8 KiB. With **Allow**, CLI
+requests for a single signature can include the recognized function directly
+(up to 16 KiB). A missing snapshot never falls back to another checkout.
+
+**Public web** lets the model request a specific HTTPS URL. Reviewable shows
+the canonical URL before approval, makes one GET without cookies, credentials,
+proxies or redirects, and returns bounded page text. Hosts must resolve to
+public IPv4 addresses on port 443. There is no search-engine account or
+browser session. A site receives the URL and the network address of the client.
+
+CLI sessions request lookups through Reviewable with a structured text reply.
+Each result requires another inference, up to four inferences per part. CLI
+shells remain disabled. API review uses the same permission checks with native
+function calls. Raw API requests and API shortcut explanations skip lookups.
+During a streaming CLI answer, chat and annotations show completed Markdown
+blocks and hold the unfinished part until it can be rendered.
 
 The model can propose up to six inline notes in one call, or propose a single
 replacement when you explicitly choose **Revise this note**. Review the proposal

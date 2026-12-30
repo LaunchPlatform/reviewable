@@ -17,6 +17,8 @@ pub(in crate::ui) struct Registry {
     pub(super) items: Vec<Target>,
     #[serde(skip)]
     pub(super) connected: Vec<Target>,
+    #[serde(skip)]
+    pub(in crate::ui) efforts: HashMap<usize, Vec<String>>,
     pub(super) default: usize,
     next: usize,
 }
@@ -63,13 +65,13 @@ impl Registry {
         self.connected.iter().any(|target| target.id == id)
     }
 
-    pub(super) fn connect(&mut self, name: &str, model: &str) -> usize {
+    pub(in crate::ui) fn connect(&mut self, name: &str, model: &str) -> usize {
         self.next = self.next.max(MODELS.len()) + 1;
         self.connected.push(Target {
             id: self.next,
             name: format!("{name} · {model}"),
             model: model.into(),
-            root: "CLI subscription".into(),
+            root: "CLI".into(),
             stream: true,
             context_tokens: Some(32768),
             ..Target::default()
@@ -251,6 +253,7 @@ impl Settings {
     fn discover(&mut self, ctx: &Context) {
         let Some(editor) = &self.editor else { return };
         if self.preview {
+            self.choices = vec!["example-fast".into(), "example-large".into()];
             return;
         }
         let target = editor.draft.clone();
@@ -310,9 +313,36 @@ impl Settings {
     }
 }
 
+pub(super) fn action(ui: &mut Ui, icon: &str, label: &str) -> bool {
+    let text = kit::action_label(ui, icon, label, egui::Color32::PLACEHOLDER);
+    ui.add(kit::button(text)).accessible_name(label).clicked()
+}
+
+pub(in crate::ui) fn permissions(ui: &mut Ui, access: &mut provider::Access) -> bool {
+    use provider::Permission;
+    let old = *access;
+    ui.collapsing("Tool permissions", |ui| {
+        for (label, icon, setting) in [
+            ("Review files and diff", "files", &mut access.files),
+            ("Public web", "globe", &mut access.web),
+        ] {
+            ui.push_id(label, |ui| ui.horizontal_wrapped(|ui| {
+                kit::icon(ui, icon, 16.);
+                ui.label(label);
+                for (value, title) in [(Permission::Off, "Off"), (Permission::Ask, "Ask each time"), (Permission::Allow, "Allow")] {
+                    ui.selectable_value(setting, value, title);
+                }
+            }));
+        }
+        ui.weak("Tools share results with the model. Web requests send the URL to the site. Allow skips approval, including for URLs that contain private data.");
+    });
+    old != *access
+}
+
 fn http_fields(ui: &mut Ui, e: &mut Editor) {
-    ui.label("Chat Completions API root");
+    ui.label("API endpoint · Chat Completions");
     if ui.text_edit_singleline(&mut e.draft.root).changed() {
+        e.draft.access = provider::Access::default();
         e.draft.credential = None;
         e.key.clear();
     }
@@ -342,15 +372,24 @@ fn request_settings(ui: &mut Ui, e: &mut Editor) {
         "Stream raw requests and ? explanations",
     );
 }
-fn form(ui: &mut Ui, e: &mut Editor) -> bool {
+fn form(ui: &mut Ui, e: &mut Editor) {
     ui.heading(if e.original.is_some() {
         "Edit model"
     } else {
-        "Add model"
+        "Add API model"
     });
+    ui.add_space(6.);
     ui.horizontal_wrapped(|ui| {
         for Preset(name, root, model, _) in presets() {
-            if ui.add(kit::button(*name)).clicked() {
+            let icon = match *name {
+                "Ollama" | "LM Studio" => "desktop",
+                "Custom" => "plugs",
+                _ => "cloud",
+            };
+            let active = e.draft.root == *root
+                && (e.draft.protocol == Protocol::Bedrock) == (*name == "Bedrock");
+            let label = kit::action_label(ui, icon, name, egui::Color32::PLACEHOLDER);
+            if kit::choice::toggle(ui, active.into(), label).clicked() && !active {
                 e.draft = Target {
                     name: (*name).into(),
                     root: (*root).into(),
@@ -368,6 +407,7 @@ fn form(ui: &mut Ui, e: &mut Editor) -> bool {
             }
         }
     });
+    ui.add_space(8.);
     ui.label("Display name");
     ui.text_edit_singleline(&mut e.draft.name);
     if e.draft.protocol == Protocol::Bedrock {
@@ -386,10 +426,10 @@ fn form(ui: &mut Ui, e: &mut Editor) -> bool {
     } else {
         http_fields(ui, e);
     }
-    request_settings(ui, e);
-    ui.label("Provider model ID");
-    ui.text_edit_singleline(&mut e.draft.model);
+}
+fn options(ui: &mut Ui, e: &mut Editor) {
     ui.collapsing("Generation options", |ui| {
+        request_settings(ui, e);
         if ui.checkbox(&mut e.draft.context_tokens.is_some(),"Set context window in tokens")
             .on_hover_text("Use the server's active context size, including output. Automatic uses local Ollama's loaded window or an 8,192-token estimate.")
             .changed(){
@@ -425,7 +465,6 @@ fn form(ui: &mut Ui, e: &mut Editor) -> bool {
             ui.add(egui::Slider::new(value, 0.0..=1.0));
         }
     });
-    ui.add(kit::button("Save model")).clicked()
 }
 
 impl Settings {
@@ -457,10 +496,10 @@ impl Settings {
     }
     fn edit(&mut self, ui: &mut Ui) {
         if let Some(editor) = &mut self.editor {
-            ui.set_max_width(ui.available_width().min(580.));
-            ui.spacing_mut().text_edit_width = ui.available_width().min(480.);
+            ui.set_max_width(ui.available_width().min(680.));
+            ui.spacing_mut().text_edit_width = ui.available_width().min(560.);
             let old = editor.draft.root.clone();
-            let save = form(ui, editor);
+            form(ui, editor);
             if old != editor.draft.root {
                 if editor.authorized {
                     self.notice = "Unsaved key discarded. Revoke it at OpenRouter.".into();
@@ -469,27 +508,48 @@ impl Settings {
                 }
                 self.choices.clear();
             }
-            if !self.choices.is_empty() {
-                egui::ComboBox::from_id_salt("discovered")
-                    .selected_text("Available models")
-                    .show_ui(ui, |ui| {
-                        for id in &self.choices {
-                            ui.selectable_value(&mut editor.draft.model, id.clone(), id);
-                        }
-                    });
-            }
             let can_connect = editor.draft.root == openrouter::ROOT
                 && editor.draft.protocol == Protocol::Compatible
                 && !editor.authorized
                 && !self.preview;
-            if can_connect
-                && ui
-                    .add(kit::button("Connect with OpenRouter ↗"))
-                    .on_hover_text(
-                        "Authorize a new API key. Usage is billed to your OpenRouter credits.",
+            let connect = can_connect && action(ui, "arrow-square-out", "Connect with OpenRouter");
+            ui.add_space(8.);
+            ui.horizontal_wrapped(|ui| {
+                kit::icon(ui, "cube", 16.);
+                ui.strong("Model");
+            });
+            ui.add(
+                egui::TextEdit::singleline(&mut editor.draft.model).hint_text("Provider model ID"),
+            );
+            let discover = ui
+                .horizontal_wrapped(|ui| {
+                    let lookup = editor.draft.protocol != Protocol::Bedrock
+                        && action(ui, "plugs-connected", "Test and list models");
+                    if !self.choices.is_empty() {
+                        egui::ComboBox::from_id_salt("discovered")
+                            .selected_text("Choose model")
+                            .show_ui(ui, |ui| {
+                                for id in &self.choices {
+                                    ui.selectable_value(&mut editor.draft.model, id.clone(), id);
+                                }
+                            });
+                    }
+                    lookup
+                })
+                .inner;
+            permissions(ui, &mut editor.draft.access);
+            options(ui, editor);
+            ui.add_space(6.);
+            ui.separator();
+            let (save, cancel) = ui
+                .horizontal_wrapped(|ui| {
+                    (
+                        kit::primary(ui, "check", "Save model", kit::Readiness::Ready),
+                        ui.add(kit::button("Cancel")).clicked(),
                     )
-                    .clicked()
-            {
+                })
+                .inner;
+            if connect {
                 self.notice.clear();
                 match Worker::start("openrouter-login", ui.ctx().clone(), openrouter::connect) {
                     Ok(job) => self.sign_in = Some(job),
@@ -500,16 +560,9 @@ impl Settings {
                     editor.temporary = true;
                 }
                 self.save(ui.ctx());
-            } else if editor.draft.protocol != Protocol::Bedrock
-                && ui
-                    .add(kit::button("Test connection and list models"))
-                    .on_hover_text(
-                        "Send only credentials to GET /models. Inference permissions may differ.",
-                    )
-                    .clicked()
-            {
+            } else if discover {
                 self.discover(ui.ctx());
-            } else if ui.add(kit::button("Cancel")).clicked() {
+            } else if cancel {
                 self.abandon();
             }
         }
@@ -536,8 +589,11 @@ impl Settings {
     ) -> bool {
         let mut dirty = false;
         crate::ui::kit::internal_page(ui, crate::shell::InternalPage::Ai, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6., 5.);
+            ui.spacing_mut().interact_size.y = 25.;
+            ui.spacing_mut().button_padding = egui::vec2(8., 4.);
             ui.label("Send shares your question and attached code with the selected model. Prior chat stays local. A loopback server can forward requests to other providers. Hosted APIs may charge for usage.");
-            ui.add_space(12.);
+            ui.add_space(6.);
             self.notices(ui);
             if self.job.is_some() {
                 ui.label("Saving…");
@@ -564,8 +620,22 @@ impl Settings {
                 return;
             }
             self.choices.clear();
+            ui.set_max_width(ui.available_width().min(760.));
+            ui.horizontal_wrapped(|ui| {
+                kit::icon(ui, "terminal-window", 18.);
+                ui.strong("CLI providers");
+                ui.weak("Sign in for this window");
+            });
             dirty |= self.subscriptions.show(ui, repository, r);
-            if ui.add(kit::button("Add model")).clicked() {
+            ui.add_space(8.);
+            if ui
+                .horizontal_wrapped(|ui| {
+                    kit::icon(ui, "plugs-connected", 18.);
+                    ui.strong("API providers");
+                    kit::primary(ui, "plus", "Add API model", kit::Readiness::Ready)
+                })
+                .inner
+            {
                 self.editor = Some(Editor::default());
                 self.notice.clear();
             }
@@ -575,26 +645,34 @@ impl Settings {
             for i in 0..r.items.len() {
                 let m = r.items[i].clone();
                 ui.separator();
-                ui.strong(&m.name);
-                ui.label(m.description());
+                ui.horizontal_wrapped(|ui| {
+                    kit::icon(ui, "cube", 16.);
+                    ui.strong(&m.name);
+                    ui.weak(&m.model);
+                });
+                if m.protocol == Protocol::Bedrock {
+                    ui.weak(m.description());
+                } else {
+                    ui.weak(&m.root);
+                }
                 ui.horizontal_wrapped(|ui| {
                     if m.available() {
                         dirty |= ui.radio_value(&mut r.default, m.id, "Default").changed();
                     }
-                    if ui.add(kit::button("Edit")).clicked() {
+                    if action(ui, "pencil-simple", "Edit") {
                         self.editor = Some(Editor {
                             draft: m.clone(),
                             original: Some(m.id),
                             ..Editor::default()
                         });
                     }
-                    if ui.add(kit::button("Duplicate")).clicked() {
+                    if action(ui, "copy", "Duplicate") {
                         self.editor = Some(Editor {
                             draft: m.clone(),
                             ..Editor::default()
                         });
                     }
-                    if i > 0 && ui.add(kit::button("Move up")).clicked() {
+                    if i > 0 && action(ui, "arrow-up", "Move up") {
                         r.items.swap(i - 1, i);
                         dirty = true;
                     }
@@ -608,7 +686,7 @@ impl Settings {
                         }
                         dirty = true;
                     }
-                    if ui.add(kit::button("Remove")).clicked() {
+                    if action(ui, "trash", "Remove") {
                         r.items.remove(i);
                         if r.default == m.id {
                             r.default = 0;

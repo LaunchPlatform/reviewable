@@ -155,7 +155,12 @@ pub(in crate::ui) enum Status {
     Cancelled,
     Failed,
 }
+pub(in crate::ui) struct Approval {
+    pub detail: String,
+    pub decision: std::sync::OnceLock<bool>,
+}
 pub(in crate::ui) struct ToolCall {
+    pub approval: std::sync::OnceLock<Approval>,
     pub name: &'static str,
     pub status: std::sync::OnceLock<&'static str>,
 }
@@ -208,7 +213,7 @@ struct Message {
     #[serde(skip)]
     activity: Option<actions::Activity>,
     #[serde(skip)]
-    streaming: String,
+    streaming: Option<Arc<Markdown>>,
     answer: String,
     #[serde(skip)]
     rendered: Option<Arc<Markdown>>,
@@ -314,7 +319,7 @@ impl Book {
             status: Status::Pending,
             thinking: String::new(),
             activity: None,
-            streaming: String::new(),
+            streaming: None,
             answer: String::new(),
             rendered: None,
         });
@@ -499,7 +504,7 @@ impl State {
         if let Some(m) = self.book.message(id)
             && m.status == Status::Pending
         {
-            m.streaming.clear();
+            m.streaming = None;
             if let Some((text, body)) = result {
                 m.answer = text;
                 m.rendered = Some(body);
@@ -517,7 +522,7 @@ impl State {
         if let Some(m) = self.book.message(id)
             && m.status == Status::Pending
         {
-            m.streaming.clear();
+            m.streaming = None;
             m.status = Status::Cancelled;
             self.dirty = true;
         }
@@ -664,6 +669,13 @@ impl super::ReviewApp {
                 };
                 live::Source::capture(center, &doc.view.path)
             });
+            s.live.tree = document
+                .as_ref()
+                .filter(|d| {
+                    matches!(d.view.kind, ViewKind::PullDiff(_))
+                        && self.pulls.reviewed_oid() == Some(d.view.review.as_str())
+                })
+                .and_then(|_| self.pulls.reviewed_tree().cloned());
             s.page = page.filter(|p| !matches!(p.view.kind, ViewKind::PullDiff(_)));
             s.preview_y = None;
             s.document = document;

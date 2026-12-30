@@ -68,10 +68,12 @@ fn activity(ui: &mut Ui, stage: usize) {
     use std::sync::OnceLock;
     let calls = [
         OnceLock::from(ToolCall {
+            approval: OnceLock::new(),
             name: "search_code",
             status: OnceLock::from("Result"),
         }),
         OnceLock::from(ToolCall {
+            approval: OnceLock::new(),
             name: "read_source",
             status: if stage == 2 {
                 OnceLock::new()
@@ -238,7 +240,9 @@ impl Preview {
                             message.inline.then_some("cache.rs:43"),
                         );
                         ui.horizontal(|ui| {
-                            ui.strong(message.model);
+                            if index == 0 || chat.messages[index - 1].model != message.model {
+                                ui.weak(message.model);
+                            }
                             if message.inline
                                 && ui.link(RichText::new("cache.rs:43").underline()).clicked()
                             {
