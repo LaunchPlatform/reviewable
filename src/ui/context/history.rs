@@ -18,6 +18,24 @@ impl Store {
         let _ = self.0.send(Some(book.clone()));
     }
 }
+// A transient CLI or failed concurrent edit may reuse a numeric ID in a
+// later window. Keep the historical label, but never route a retry by that ID.
+fn clear_unavailable(book: &mut Book, saved: &super::models::Registry) {
+    let clear = |id: &mut usize| {
+        if *id >= super::MODELS.len() && !saved.items.iter().any(|m| m.id == *id) {
+            *id = super::MODELS.len();
+        }
+    };
+    for note in &mut book.notes {
+        clear(&mut note.input.model);
+    }
+    for chat in &mut book.sessions.chats {
+        clear(&mut chat.input.model);
+        for message in &mut chat.messages {
+            clear(&mut message.model);
+        }
+    }
+}
 fn load(path: &std::path::Path) -> io::Result<Book> {
     let mut book: Book = match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)?,
@@ -123,20 +141,7 @@ impl History {
             guard.try_lock()?;
             let mut legacy = load(&previous)?;
             legacy.models = super::models::Registry::default();
-            let migrate = |id: &mut usize| {
-                if *id >= super::MODELS.len() {
-                    *id = super::MODELS.len();
-                }
-            };
-            for note in &mut legacy.notes {
-                migrate(&mut note.input.model);
-            }
-            for chat in &mut legacy.sessions.chats {
-                migrate(&mut chat.input.model);
-                for message in &mut chat.messages {
-                    migrate(&mut message.model);
-                }
-            }
+            clear_unavailable(&mut legacy, &super::models::Registry::default());
             write(&path, &legacy)?;
         }
         let mut book = if lock.is_some() {
@@ -164,10 +169,14 @@ impl History {
                             break;
                         }
                     }
-                    let lost = preferences
+                    let settings_failed = preferences
                         .save(std::mem::take(&mut snapshot.models))
-                        .is_err()
-                        || (save_chats && write(&path, &snapshot).is_err());
+                        .is_err();
+                    if save_chats {
+                        clear_unavailable(&mut snapshot, preferences.saved());
+                    }
+                    let chats_failed = save_chats && write(&path, &snapshot).is_err();
+                    let lost = settings_failed || chats_failed;
                     error.store(lost, Ordering::Relaxed);
                     if lost {
                         crate::diagnostics::event(
@@ -243,13 +252,29 @@ mod tests {
         });
         secondary.finish(&other);
         primary.install(&ctx);
+        with(&ctx, |s| {
+            // A connection and a conflicting edit must not prevent a chat save.
+            let id = s.book.models.connect("Codex", "fast");
+            s.book.models.items[0].name = "Stale edit".into();
+            s.book.submit(
+                None,
+                Input {
+                    model: id,
+                    draft: "Keep my question".into(),
+                    quotes: vec![],
+                },
+            );
+        });
         primary.finish(&ctx);
         let restored = History::at(path).unwrap();
         assert_eq!(
             restored.book.models.label(restored.book.models.default),
             "Shared name"
         );
-        assert!(restored.book.sessions.chats.is_empty());
+        assert_eq!(restored.book.sessions.chats.len(), 1);
+        let m = &restored.book.sessions.chats[0].messages[0];
+        assert_eq!(m.question, "Keep my question");
+        assert!(restored.book.models.find(m.model).is_none());
     }
     #[test]
     fn legacy_thinking_stays_separate_after_saving_again() {
@@ -342,10 +367,11 @@ mod migration {
         let ctx = egui::Context::default();
         prior.install(&ctx);
         prior.finish(&ctx);
-        let imported = History::at(path.clone()).unwrap();
+        let mut imported = History::at(path.clone()).unwrap();
         assert_eq!(imported.book.sessions.chats[0].input.model, 3);
         assert_eq!(load(&original).unwrap().sessions.chats[0].input.model, 4);
-        drop(imported);
+        imported.install(&ctx);
+        imported.finish(&ctx);
         std::fs::write(&path, b"broken").unwrap();
         assert!(
             History::at(path).is_err(),

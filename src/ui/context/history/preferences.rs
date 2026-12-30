@@ -55,6 +55,10 @@ impl Preferences {
         temp.persist(path)?;
         Ok(())
     }
+    pub(super) fn saved(&self) -> &Registry {
+        &self.committed
+    }
+
     pub(super) fn save(&mut self, registry: Registry) -> io::Result<()> {
         let bytes = serde_json::to_vec(&registry)?;
         if bytes == self.bytes {

@@ -20,6 +20,8 @@ pub(in crate::ui) struct Registry {
     #[serde(skip)]
     pub(super) connected: Vec<Target>,
     #[serde(skip)]
+    ephemeral: usize,
+    #[serde(skip)]
     pub(in crate::ui) efforts: HashMap<usize, Vec<String>>,
     pub(super) default: usize,
     next: usize,
@@ -68,9 +70,11 @@ impl Registry {
     }
 
     pub(in crate::ui) fn connect(&mut self, provider: &str, model: &str) -> usize {
-        self.next = self.next.max(MODELS.len()) + 1;
+        // Window-local CLI registrations must not advance the saved API allocator.
+        let id = usize::MAX - self.ephemeral;
+        self.ephemeral += 1;
         self.connected.push(Target {
-            id: self.next,
+            id,
             name: super::subscriptions::short_name(model),
             model: model.into(),
             root: provider.into(),
@@ -78,7 +82,7 @@ impl Registry {
             context_tokens: Some(32768),
             ..Target::default()
         });
-        self.next
+        id
     }
     pub(super) fn picker_label(&self, target: &Target) -> String {
         if !self

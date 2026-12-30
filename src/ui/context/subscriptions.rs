@@ -82,6 +82,14 @@ enum Outcome {
     Checked(Result<String, &'static str>),
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Verification {
+    #[default]
+    Pending,
+    Verified,
+    Configured,
+}
+
 #[derive(Default)]
 struct Setup {
     fixture: bool,
@@ -98,9 +106,9 @@ struct Setup {
     status: String,
     candidate: Option<Candidate>,
     custom: Option<String>,
-    ready: bool,
+    verification: Verification,
     account: Option<Capabilities>,
-    restored: bool,
+
     selected: Vec<String>,
     aliases: std::collections::BTreeMap<String, String>,
     used: Option<u8>,
@@ -194,14 +202,23 @@ fn model_choices(
                     action = Some(Action::Select(model.clone()));
                 }
                 if visible {
-                    let alias = aliases.entry(model.clone()).or_default();
-                    ui.add(
-                        egui::TextEdit::singleline(alias)
-                            .char_limit(64)
-                            .desired_width(180.)
-                            .hint_text("Custom name"),
-                    )
-                    .on_hover_text("Name in Ask AI · Clear to restore the default");
+                    let mut alias = aliases.get(model).cloned().unwrap_or_default();
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut alias)
+                                .char_limit(64)
+                                .desired_width(180.)
+                                .hint_text("Custom name"),
+                        )
+                        .on_hover_text("Name in Ask AI · Clear to restore the default")
+                        .changed()
+                    {
+                        if alias.is_empty() {
+                            aliases.remove(model);
+                        } else {
+                            aliases.insert(model.clone(), alias);
+                        }
+                    }
                 }
                 ui.weak(model);
             })
@@ -224,7 +241,7 @@ fn panel(
         .filter(|a| a.agent == preset.agent && a.billing == Billing::Subscription);
     let stage = if account.is_some() {
         3
-    } else if setup.ready {
+    } else if setup.ready() {
         2
     } else {
         usize::from(setup.candidate.is_some())
@@ -278,7 +295,7 @@ fn panel(
     if setup.busy() || setup.pending.is_some() {
         ui.horizontal_wrapped(|ui| {
             ui.spinner();
-            ui.label(if setup.ready {
+            ui.label(if setup.ready() {
                 "Finish signing in in your browser…"
             } else if setup.candidate.is_some() {
                 "Verifying installation…"
@@ -312,7 +329,7 @@ fn panel(
                 if super::models::action(ui, "floppy-disk", "Approve and remember") {
                     action = Some(Action::Run(Check::Remember));
                 }
-            } else if setup.ready {
+            } else if setup.ready() {
                 if kit::primary(
                     ui,
                     "arrow-square-out",
@@ -359,8 +376,11 @@ fn panel(
     action
 }
 impl Setup {
+    fn ready(&self) -> bool {
+        self.verification != Verification::Pending
+    }
     fn restore(&mut self, preferences: &Preferences) {
-        if !self.restored
+        if self.verification != Verification::Configured
             && let Some(account) = &self.account
         {
             self.selected = preferences
@@ -371,21 +391,33 @@ impl Setup {
                 .collect();
             self.aliases.clone_from(&preferences.aliases);
             self.access = preferences.access;
-            self.restored = true;
+            self.verification = Verification::Configured;
         }
     }
 
     fn save(&self, preferences: &mut Preferences) -> bool {
-        if !self.restored || self.account.is_none() {
+        let Some(account) = self
+            .account
+            .as_ref()
+            .filter(|_| self.verification == Verification::Configured)
+        else {
             return false;
+        };
+        // Only update choices the current account can actually show.
+        let mut selected = preferences.selected.clone();
+        selected.retain(|id| !account.models.contains(id) || self.selected.contains(id));
+        for id in &self.selected {
+            if !selected.contains(id) {
+                selected.push(id.clone());
+            }
         }
-        if self.selected == preferences.selected
+        if selected == preferences.selected
             && self.access == preferences.access
             && self.aliases == preferences.aliases
         {
             return false;
         }
-        preferences.selected.clone_from(&self.selected);
+        preferences.selected = selected;
         preferences.aliases.clone_from(&self.aliases);
         preferences.access = self.access;
         true
@@ -403,7 +435,7 @@ impl Setup {
             Outcome::Connected(Err(reason)) => self.status = reason.into(),
             Outcome::Preference(Ok(remember)) => {
                 self.preferred = remember;
-                self.ready = false;
+                self.verification = Verification::Pending;
                 if remember {
                     if let Some(cli) = &mut self.candidate {
                         cli.approve();
@@ -417,7 +449,7 @@ impl Setup {
             Outcome::Preference(Err(error)) => self.status = error.into(),
             Outcome::Located(result, preferred) => {
                 self.preferred = preferred;
-                self.ready = false;
+                self.verification = Verification::Pending;
                 self.status = result.as_ref().err().copied().unwrap_or_default().into();
                 self.candidate = result.ok();
                 self.pending =
@@ -429,7 +461,11 @@ impl Setup {
                     .then_some(Check::Protocol);
             }
             Outcome::Checked(result) => {
-                self.ready = result.is_ok();
+                self.verification = if result.is_ok() {
+                    Verification::Verified
+                } else {
+                    Verification::Pending
+                };
                 self.status = result.unwrap_or_else(String::from);
             }
         }
@@ -440,7 +476,9 @@ impl Setup {
         self.connection = None;
         self.account = None;
         self.selected.clear();
-        self.restored = false;
+        if self.verification == Verification::Configured {
+            self.verification = Verification::Verified;
+        }
         self.used = None;
         self.status = reason.into();
     }
@@ -520,14 +558,14 @@ impl Setup {
                 Some(Action::Edit) => {
                     self.preferred = false;
                     self.custom = Some(String::new());
-                    self.ready = false;
+                    self.verification = Verification::Pending;
                     self.candidate = None;
                     self.status.clear();
                 }
                 Some(Action::Run(check)) => {
                     if matches!(check, Check::Locate(_)) {
                         self.preferred = false;
-                        self.ready = false;
+                        self.verification = Verification::Pending;
                         self.candidate = None;
                         self.custom = None;
                     }
@@ -751,10 +789,32 @@ mod tests {
         assert_eq!(registry.connected.len(), 1);
         assert_eq!(registry.connected[0].name, "Fast");
         assert_eq!(
+            serde_json::to_string(&registry).unwrap(),
+            json,
+            "connection changed saved settings"
+        );
+        assert_eq!(
             registry.connected[0].access.web,
             reviewable_ai::provider::Permission::Off
         );
     }
+    #[test]
+    fn reduced_catalog_preserves_unavailable_choices() {
+        let mut prefs = Preferences {
+            selected: vec!["gone".into()],
+            ..Preferences::default()
+        };
+        let mut setup = Setup::default();
+        setup.example_check(Check::Account, &CODEX);
+        setup.restore(&prefs);
+        setup.save(&mut prefs);
+        setup.disconnect("Done");
+        setup.example_check(Check::Account, &CODEX);
+        setup.account.as_mut().unwrap().models.push("gone".into());
+        setup.restore(&prefs);
+        assert_eq!(setup.selected, ["gone"]);
+    }
+
     #[test]
     fn cli_names_are_short_and_never_change_wire_ids() {
         let mut registry = Registry::default();
@@ -814,7 +874,11 @@ mod tests {
         assert!(settings.codex.busy());
         assert!(send.send(Outcome::Preference(Ok(false))).is_ok());
         settings.poll();
-        assert!(!settings.codex.preferred && !settings.codex.ready && !settings.codex.busy());
+        assert!(
+            !settings.codex.preferred
+                && settings.codex.verification == Verification::Pending
+                && !settings.codex.busy()
+        );
         assert!(settings.codex.candidate.is_none());
     }
 
@@ -829,12 +893,12 @@ mod tests {
             false,
         ));
         setup.finish(Outcome::Checked(Ok(String::new())));
-        assert!(setup.ready);
+        assert!(setup.ready());
         setup.finish(Outcome::Connected(Err("Login expired.")));
         assert!(setup.account.is_none() && setup.selected.is_empty());
         setup.finish(Outcome::Checked(Err("Changed version")));
-        assert!(!setup.ready);
+        assert!(setup.verification == Verification::Pending);
         setup.finish(Outcome::Located(Err("Missing"), false));
-        assert!(setup.candidate.is_none() && !setup.ready);
+        assert!(setup.candidate.is_none() && setup.verification == Verification::Pending);
     }
 }
