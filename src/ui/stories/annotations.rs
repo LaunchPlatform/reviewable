@@ -107,8 +107,8 @@ fn inline_examples() -> Vec<Story> {
             name: "Model and effort",
             make: || {
                 let mut models = Registry::default();
-                let selected = models.connect("ChatGPT via Codex", "example-large");
-                models.connect("ChatGPT via Codex", "example-fast");
+                let selected = models.connect("Codex CLI", "gpt-6.3-astra");
+                models.connect("Codex CLI", "example-fast");
                 models
                     .efforts
                     .insert(selected, vec!["low".into(), "medium".into(), "high".into()]);

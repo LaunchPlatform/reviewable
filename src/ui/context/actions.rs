@@ -25,6 +25,8 @@ pub(super) type Activity = Arc<[OnceLock<super::ToolCall>; ROUNDS * super::live:
 
 #[derive(Default)]
 pub(super) struct Actions {
+    pub destination: String,
+    pub explain: bool,
     pub access: Option<reviewable_ai::provider::Access>,
     pub files: Option<super::live::explore::ReviewFiles>,
     pub selected: Option<String>,
@@ -84,10 +86,20 @@ impl Actions {
                     web::destination(field(args, "url")?)?
                 ),
             ),
-            "read_file" | "search_review" if self.files.is_some() => (
-                access.files,
-                format!("Share matching review code with the model?\n{name} {args}"),
-            ),
+            "read_file" | "search_review" => {
+                let files = self.files.as_ref().ok_or(DENIED)?;
+                let scope = if name == "search_review" {
+                    "Search this file and available sources at this revision"
+                } else if args["path"] == "@diff" {
+                    "Share lines from both sides of the patch"
+                } else {
+                    "Share lines from this revision"
+                };
+                (
+                    access.files,
+                    format!("{scope}?\n{} · {}\n{name} {args}", files.scope, files.path),
+                )
+            }
             _ => return Err(DENIED),
         };
         if permission == Permission::Off {
@@ -95,7 +107,7 @@ impl Actions {
         }
         if permission == Permission::Ask {
             let approval = call.approval.get_or_init(|| super::Approval {
-                detail,
+                detail: format!("{}\n{detail}", self.destination),
                 decision: OnceLock::new(),
             });
             if let Some(ctx) = &self.wake {
@@ -256,6 +268,9 @@ fn evidence<'a>(lines: impl Iterator<Item = (&'a str, u64)>) -> Outcome {
 impl Host for Actions {
     fn definitions(&self) -> Vec<Value> {
         let mut tools = self.lookup_tools();
+        if self.explain {
+            return tools;
+        }
         let string = json!({"type":"string"});
         let line = json!({"type":"integer","minimum":1});
         if self.selected.is_some() {
@@ -334,7 +349,9 @@ impl Host for Actions {
         } else {
             1
         };
-        let outcome = if known.is_none() {
+        let outcome = if known.is_none()
+            || (self.explain && !matches!(name, "fetch_url" | "read_file" | "search_review"))
+        {
             Err(DENIED)
         } else if arguments.len() > 16384 || args.as_object().is_none_or(|v| v.len() != count) {
             Err(INVALID)

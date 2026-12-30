@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 pub(in crate::ui::context) struct ReviewFiles {
+    pub scope: String,
     pub source: Source,
     pub tree: Option<Arc<Tree>>,
     pub commit: Option<(std::path::PathBuf, String)>,
@@ -16,7 +17,10 @@ pub(in crate::ui::context) struct ReviewFiles {
 
 impl ReviewFiles {
     fn snapshot(&self, cancel: &AtomicBool) -> Option<&Tree> {
-        if let Some(tree) = self.tree.as_deref() {
+        // PR trees always belong to the reviewed head. Local diffs use the exact endpoint below.
+        if self.side == DiffSide::Right
+            && let Some(tree) = self.tree.as_deref()
+        {
             return Some(tree);
         }
         let (root, oid) = self.commit.as_ref()?;

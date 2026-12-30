@@ -65,13 +65,13 @@ impl Registry {
         self.connected.iter().any(|target| target.id == id)
     }
 
-    pub(in crate::ui) fn connect(&mut self, name: &str, model: &str) -> usize {
+    pub(in crate::ui) fn connect(&mut self, provider: &str, model: &str) -> usize {
         self.next = self.next.max(MODELS.len()) + 1;
         self.connected.push(Target {
             id: self.next,
-            name: format!("{name} · {model}"),
+            name: super::subscriptions::short_name(model),
             model: model.into(),
-            root: "CLI".into(),
+            root: provider.into(),
             stream: true,
             context_tokens: Some(32768),
             ..Target::default()
@@ -82,11 +82,12 @@ impl Registry {
         if !self
             .items
             .iter()
+            .chain(&self.connected)
             .any(|other| other.id != target.id && other.available() && other.name == target.name)
         {
             return target.name.clone();
         }
-        if self.items.iter().any(|other| {
+        if self.items.iter().chain(&self.connected).any(|other| {
             other.id != target.id
                 && other.available()
                 && other.name == target.name
@@ -640,7 +641,7 @@ impl Settings {
                 self.notice.clear();
             }
             dirty |= ui
-                .radio_value(&mut r.default, 0, "Default to offline simulation")
+                .radio_value(&mut r.default, 0, "Choose a model in each new chat")
                 .changed();
             for i in 0..r.items.len() {
                 let m = r.items[i].clone();

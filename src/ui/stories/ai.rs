@@ -54,6 +54,13 @@ pub(super) fn stories() -> Vec<Story> {
             folder: "Components/Review",
             tags: &["ai", "markdown"],
             group: "Code annotations",
+            name: "GitHub citations",
+            make: || Box::new(Citations::default()),
+        },
+        Story {
+            folder: "Components/Review",
+            tags: &["ai", "markdown"],
+            group: "Code annotations",
             name: "Streaming table",
             make: || Box::new(Streaming::default()),
         },
@@ -232,5 +239,33 @@ impl StoryState for Streaming {
             let _ = blocks.show_answer(ui, None);
         }
         crate::ui::context::widgets::pending_reply(ui);
+    }
+}
+
+type ExampleReply = (String, std::sync::Arc<crate::shell::markdown::Markdown>);
+#[derive(Default)]
+struct Citations {
+    job: Option<crate::ui::worker::Worker<ExampleReply>>,
+    answer: Option<ExampleReply>,
+}
+impl StoryState for Citations {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        use crate::ui::{kit, worker::Worker};
+        if let Some(Ok(reply)) = Worker::poll(&mut self.job) {
+            self.answer = Some(reply);
+        }
+        ui.set_max_width(480.);
+        ui.weak("Hover over the answer to copy Markdown. Links open GitHub.");
+        if let Some((text, body)) = &self.answer {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                let _ = body.show_answer(ui, None);
+                kit::HoverActions::for_card(ui).copy(ui, text, "Copy Markdown");
+            });
+        } else if self.job.is_none() {
+            self.job = Worker::start("citation-story", ui.ctx().clone(), |cancel| {
+                crate::ui::context::live::links::example(cancel)
+            })
+            .ok();
+        }
     }
 }

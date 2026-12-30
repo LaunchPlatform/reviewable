@@ -760,6 +760,12 @@ fn receive_question(ctx: &egui::Context, listener: &std::net::TcpListener) -> St
 }
 
 fn receive_messages(ctx: &egui::Context, listener: &std::net::TcpListener) -> serde_json::Value {
+    let json = receive_request(ctx, listener);
+    let messages = json["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    json["messages"].clone()
+}
+fn receive_request(ctx: &egui::Context, listener: &std::net::TcpListener) -> serde_json::Value {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     let socket = loop {
         super::with(ctx, State::poll_live);
@@ -777,10 +783,7 @@ fn receive_messages(ctx: &egui::Context, listener: &std::net::TcpListener) -> se
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
     };
-    let json = read_chat_request(&socket);
-    let messages = json["messages"].as_array().unwrap();
-    assert_eq!(messages.len(), 2);
-    json["messages"].clone()
+    read_chat_request(&socket)
 }
 
 #[test]
@@ -1187,9 +1190,10 @@ fn annotation_choice(
         let json = read_chat_request(&socket);
         let system = json["messages"][0]["content"].as_str().unwrap();
         assert!(!system.contains("items.pop()") && !system.contains("shorter list"));
-        assert_eq!(json.get("tools").is_some(), expected != "?");
+        assert!(json.get("tools").is_some());
         if expected == "?" {
             assert!(system.contains("plain language"));
+            assert!(!json["tools"].to_string().contains("annotate"));
             assert!(!system.contains("reviewable") && !system.contains("JSON"));
         }
         assert!(
@@ -2591,4 +2595,47 @@ fn subscription_send_dispatches_without_a_second_click() {
             "Reconnect the CLI provider in AI models."
         );
     });
+}
+
+#[test]
+fn api_shortcut_inspects_method_body_and_offers_read_only_tools() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let ctx = egui::Context::default();
+    super::with(&ctx, |s| {
+        s.document = Some(document());
+        s.live.source = Some(super::live::Source::File(
+            [
+                "fn start() {".to_owned(),
+                "    poll();".to_owned(),
+                "}".to_owned(),
+            ]
+            .into(),
+        ));
+        let mut target = super::models::Target {
+            name: "Local".into(),
+            model: "fixture".into(),
+            root: format!("http://{}/v1", listener.local_addr().unwrap()),
+            ..Default::default()
+        };
+        target.access.files = reviewable_ai::provider::Permission::Allow;
+        s.book.models.insert(target, None);
+        s.compose(Some(Range {
+            start: 1,
+            end: 1,
+            base: false,
+        }));
+        let mut input = question(s.book.models.items[0].id);
+        input.draft = "?".into();
+        s.send(&ctx, s.focus, input);
+    });
+    let json = receive_request(&ctx, &listener);
+    assert!(
+        json["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("poll();")
+    );
+    let tools = json["tools"].to_string();
+    assert!(tools.contains("read_file") && !tools.contains("annotate"));
 }

@@ -16,7 +16,7 @@ pub(in crate::ui) struct Quote {
     pub(super) source: String,
     // Dependency source buffers exist only for the lifetime of the process.
     #[serde(skip_serializing_if = "session_only")]
-    target: Option<Box<Location>>,
+    pub(super) target: Option<Box<Location>>,
     preview: Option<f32>,
 }
 

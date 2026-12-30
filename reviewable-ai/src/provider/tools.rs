@@ -151,6 +151,14 @@ async fn drive(
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled");
         }
+        if round + 1 == ROUNDS
+            && !matches!(
+                call.name.as_str(),
+                "annotate" | "revise_annotation" | "render_diagram"
+            )
+        {
+            return Err(LIMIT);
+        }
         match host.invoke(&call.name, &call.arguments, cancel)? {
             Outcome::Proposal => return Ok(proposal(prefix, call.arguments)),
             Outcome::Display(text) => return display(&prefix, text).map(Reply::Display),
@@ -312,6 +320,42 @@ fn native(choice: &Value, ids: &mut Vec<String>) -> Result<Call> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn last_round_cannot_send_an_unused_web_request() {
+        struct Repeat;
+        impl Conversation for Repeat {
+            async fn next(&mut self) -> Result<Step> {
+                Ok(Step::Invoke(
+                    Call {
+                        name: "fetch_url".into(),
+                        arguments: json!({}),
+                    },
+                    String::new(),
+                ))
+            }
+            fn evidence(&mut self, _: &Call, _: &str) -> Result<()> {
+                Ok(())
+            }
+        }
+        #[derive(Default)]
+        struct Counter(usize);
+        impl Host for Counter {
+            fn definitions(&self) -> Vec<Value> {
+                vec![]
+            }
+            fn invoke(&mut self, _: &str, _: &Value, _: &AtomicBool) -> Result<Outcome> {
+                self.0 += 1;
+                Ok(Outcome::Evidence("page".into()))
+            }
+        }
+        let mut host = Counter::default();
+        assert!(matches!(
+            drive(Repeat, &mut host, &AtomicBool::new(false)).await,
+            Err(LIMIT)
+        ));
+        assert_eq!(host.0, ROUNDS - 1);
+    }
 
     #[test]
     fn large_review_repeated_reads_keep_latest() {

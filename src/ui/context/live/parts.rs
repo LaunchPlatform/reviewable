@@ -150,6 +150,7 @@ impl PreparedRequest {
             } else if self.resume.is_none()
                 && source.len() + intro.len() + HEADER > budget
                 && self.tools.is_some()
+                && !self.explain_only()
             {
                 let _ = write!(
                     intro,
@@ -297,6 +298,7 @@ mod tests {
 
     fn request(source: &str) -> PreparedRequest {
         PreparedRequest {
+            links: None,
             hover: None,
             resume: None,
             parts: Parts::default(),

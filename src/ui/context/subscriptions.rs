@@ -101,6 +101,7 @@ struct Setup {
     ready: bool,
     account: Option<Capabilities>,
     selected: Vec<String>,
+    aliases: std::collections::HashMap<String, String>,
     used: Option<u8>,
 }
 
@@ -119,10 +120,41 @@ const GROK: Preset = Preset {
 
 const CODEX: Preset = Preset {
     agent: Agent::Codex,
-    title: "ChatGPT via Codex",
+    title: "Codex CLI",
     binary: "codex",
     guide: "https://developers.openai.com/codex/cli/",
 };
+
+pub(super) fn short_name(id: &str) -> String {
+    let mut words = id.split(['-', '_']).filter(|w| !w.is_empty());
+    let Some(first) = words.next() else {
+        return id.to_owned();
+    };
+    let mut name = if first.eq_ignore_ascii_case("gpt") {
+        "GPT".to_owned()
+    } else {
+        title(first)
+    };
+    for word in words {
+        name.push(
+            if name == "GPT" && word.starts_with(|c: char| c.is_ascii_digit()) {
+                '-'
+            } else {
+                ' '
+            },
+        );
+        name.push_str(&title(word));
+    }
+    name
+}
+
+fn title(word: &str) -> String {
+    let mut chars = word.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    first.to_uppercase().chain(chars).collect()
+}
 
 enum Action {
     Edit,
@@ -185,9 +217,29 @@ fn panel(
         ui.label("Show in Ask AI");
         for model in &account.models {
             let mut visible = setup.selected.contains(model);
-            if ui.checkbox(&mut visible, model).changed() {
-                action = Some(Action::Select(model.clone()));
-            }
+            ui.push_id(model, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let name = short_name(model);
+                    if ui
+                        .checkbox(&mut visible, &name)
+                        .on_hover_text(model)
+                        .changed()
+                    {
+                        action = Some(Action::Select(model.clone()));
+                    }
+                    if visible {
+                        let alias = setup.aliases.entry(model.clone()).or_default();
+                        ui.add(
+                            egui::TextEdit::singleline(alias)
+                                .char_limit(64)
+                                .desired_width(180.)
+                                .hint_text("Custom name"),
+                        )
+                        .on_hover_text("Name in Ask AI · Clear to restore the default");
+                    }
+                    ui.weak(model);
+                })
+            });
         }
         super::models::permissions(ui, &mut setup.access);
         if super::models::action(ui, "sign-out", "Disconnect") {
@@ -571,7 +623,17 @@ impl Subscriptions {
                 dirty = true;
             }
             for target in &mut registry.connected {
-                if setup.registered.contains(&target.id) && target.access != setup.access {
+                if !setup.registered.contains(&target.id) {
+                    continue;
+                }
+                let name = setup
+                    .aliases
+                    .get(&target.model)
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map_or_else(|| short_name(&target.model), str::to_owned);
+                if target.access != setup.access || target.name != name {
+                    target.name = name;
                     target.access = setup.access;
                     dirty = true;
                 }
@@ -591,6 +653,7 @@ impl Subscriptions {
                 billing: Billing::Subscription,
                 models: vec!["review-small".into(), "review-large".into()],
             });
+            self.codex.selected.push("review-large".into());
             self.codex.used = Some(18);
             self.grok.account.get_or_insert_with(|| Capabilities {
                 agent: Agent::GrokBuild,
@@ -609,6 +672,22 @@ impl Subscriptions {
 mod tests {
     use super::*;
 
+    #[test]
+    fn cli_names_are_short_and_never_change_wire_ids() {
+        let mut registry = Registry::default();
+        let mut settings = Subscriptions::default();
+        settings.codex.selected.push("gpt-6.3-astra".into());
+        settings.sync_models(&mut registry);
+        let id = settings.codex.registered[0];
+        assert_eq!(registry.label(id), "GPT-6.3 Astra");
+        settings
+            .codex
+            .aliases
+            .insert("gpt-6.3-astra".into(), "  Review  ".into());
+        assert!(settings.sync_models(&mut registry));
+        assert_eq!(registry.label(id), "Review");
+        assert_eq!(registry.find(id).unwrap().model, "gpt-6.3-astra");
+    }
     #[test]
     fn hiding_one_model_preserves_siblings_until_disconnect() {
         let mut registry = Registry::default();

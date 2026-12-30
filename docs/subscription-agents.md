@@ -21,7 +21,7 @@
    Verification runs automatically after approval. Choose **Sign in with browser**.
    This creates a new CLI home. Reviewable neither imports a terminal login
    nor stores browser credentials in the model registry.
-3. Check any models to show in Ask AI. Pick a model and an optional reasoning effort in the composer. Check your selection before
+3. Check any models to show in Ask AI. Enter a custom display name or clear it to restore the short name. These choices last for the window. Pick a model and an optional reasoning effort in the composer. Check your selection before
    clicking **Send** or **Retry**. Both immediately share your question
    and attached code, including all parts, with the provider.
    Each question uses a fresh thread or ACP session in the same signed-in

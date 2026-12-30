@@ -153,22 +153,19 @@ pub(super) fn model_picker(
         Layout::left_to_right(Align::Center),
         |ui| {
             egui::ComboBox::from_id_salt("reply-model")
-                .selected_text(
-                    if let Some(target) = agents.iter().find(|m| m.id == *selected) {
-                        target.model.clone()
-                    } else if *selected < MODELS.len() {
-                        format!("Demo · {}", models.label(*selected))
-                    } else {
-                        models.label(*selected).to_owned()
-                    },
-                )
+                .selected_text(if *selected < MODELS.len() {
+                    "Select model"
+                } else {
+                    models.label(*selected)
+                })
                 .width(width)
                 .truncate()
                 .show_ui(ui, |ui| {
                     if !agents.is_empty() {
                         ui.weak("CLI providers");
                         for m in agents {
-                            ui.selectable_value(selected, m.id, &m.name);
+                            ui.selectable_value(selected, m.id, models.picker_label(m))
+                                .on_hover_text(m.description());
                         }
                         ui.separator();
                     }
@@ -187,11 +184,6 @@ pub(super) fn model_picker(
                             d.insert_temp(egui::Id::unique("manage-ai"), Some(target))
                         });
                         ui.close();
-                    }
-                    ui.separator();
-                    ui.weak("Offline simulation");
-                    for (i, name) in MODELS.iter().enumerate() {
-                        ui.selectable_value(selected, i, *name);
                     }
                 })
                 .response
@@ -291,7 +283,7 @@ fn response(
             ui.colored_label(
                 ui.visuals().error_fg_color,
                 if m.error.is_empty() {
-                    "Simulated request failed. Try another question."
+                    "Request failed. Try another question."
                 } else {
                     m.error.as_str()
                 },
@@ -305,6 +297,9 @@ fn response(
                 && let Some(link) = md.show_answer(ui, layout)
             {
                 *action = Some(TurnAction::Cite(m.id, link));
+            }
+            if !m.answer.is_empty() {
+                kit::HoverActions::for_card(ui).copy(ui, &m.answer, "Copy Markdown");
             }
             for (index, p) in m.proposals.iter().enumerate() {
                 if ui.push_id(index, |ui| p.card(ui)).inner {

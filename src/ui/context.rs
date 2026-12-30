@@ -16,11 +16,11 @@ use super::worker::Worker;
 use crate::shell::{ViewKind, ViewSnapshot, markdown::Markdown};
 use egui::Context;
 pub use history::History;
-use reviewable_ai::{Backend, Simulation};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 use widgets::{Sessions, Tab};
 
+// Reserved IDs for reading historical simulated turns. Never offer them for new requests.
 pub(super) const MODELS: [&str; 3] = ["Claude Sonnet 4", "GPT-5", "Gemini 2.5 Pro"];
 pub(super) const FIRST: u64 = 1 << 62;
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -395,7 +395,6 @@ struct State {
     live: live::Live,
     console: console::Console,
     document: Option<Document>,
-    jobs: Vec<(u64, Option<Worker<Reply>>)>,
     reveal_chat: Option<u64>,
     reveal_code: Option<u64>,
     entry: Option<(u64, motion::Entry)>,
@@ -466,39 +465,7 @@ impl State {
         self.open = true;
         self.dirty = true;
         self.reveal_chat = Some(id);
-        if model >= MODELS.len() {
-            self.prepare_live(ctx, id, model, thread, q);
-            return;
-        }
-        let selection = excerpt.and_then(|cols| {
-            let note = self.book.notes.iter().find(|n| Some(n.key) == thread)?;
-            Some((
-                self.live.source.clone()?,
-                note.location.lines.clone()?,
-                cols,
-            ))
-        });
-        let job = Worker::start("simulated-answer", ctx.clone(), move |cancel| {
-            if matches!(intent, Intent::Explain(_)) {
-                let text = "**Offline demo** · No code was sent. Select a configured model in the chat picker, then choose **Explain with AI** again. Add a model under **Project → AI models**.".to_owned();
-                let body = render(&text, cancel);
-                return Some((text, body));
-            }
-            let request = if let Some((source, range, cols)) = selection {
-                format!("{q}\n\n{}", source.excerpt(&range, cols, cancel).ok()?)
-            } else {
-                q
-            };
-            let text = Simulation.answer(&request, cancel, |_| {}).ok()?;
-            let body = render(&text, cancel);
-            Some((text, body))
-        });
-        if let Ok(worker) = job {
-            self.jobs.push((id, Some(worker)));
-        } else {
-            self.complete(id, None);
-        }
-        ctx.request_repaint();
+        self.prepare_live(ctx, id, model, thread, q);
     }
     fn complete(&mut self, id: u64, result: Reply) {
         if let Some(m) = self.book.message(id)
@@ -518,7 +485,6 @@ impl State {
     fn cancel(&mut self, id: u64) {
         self.console.finish(id, Status::Cancelled, "");
         self.live.cancel(id);
-        self.jobs.retain(|(key, _)| *key != id);
         if let Some(m) = self.book.message(id)
             && m.status == Status::Pending
         {
@@ -562,18 +528,6 @@ pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
             .subscriptions
             .retire(&mut s.book.models, |id| s.live.active_model(id));
         s.console.poll_export(ctx);
-        let mut done = vec![];
-        s.jobs.retain_mut(|(id, job)| {
-            if let Some(reply) = Worker::poll(job) {
-                done.push((*id, reply.ok().flatten()));
-                false
-            } else {
-                true
-            }
-        });
-        for (id, reply) in done {
-            s.complete(id, reply);
-        }
         if s.dirty
             && let Some(store) = &s.store
         {

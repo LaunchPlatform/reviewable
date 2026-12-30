@@ -421,7 +421,7 @@ fn fullscreen_story_keeps_settings_and_the_selected_markdown_view() {
     for (active, expected) in [
         (true, "Review checklist"),
         (false, "# Review checklist"),
-        (false, "Add model"),
+        (false, "Add API model"),
     ] {
         fixture.markdown = Some(active);
         let start = std::time::Instant::now();
