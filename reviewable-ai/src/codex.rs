@@ -1,5 +1,6 @@
 //! Codex App Server v2. One isolated process owns sign-in, discovery and independent ephemeral turns.
 //! Wire fields follow the schemas from codex-cli 0.172.0-alpha.2 and 0.180.0.
+mod trace;
 use crate::{Agent, Billing, Capabilities, Session, VerifiedTurn, worker::Process};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -58,6 +59,8 @@ impl Wire for Process {
 
 struct Client<W> {
     wire: W,
+    trace: trace::Trace,
+    completed: Option<(String, String)>,
     next: u64,
     initialized: bool,
     version: Option<String>,
@@ -200,6 +203,8 @@ impl<W: Wire> Client<W> {
     fn new(wire: W) -> Self {
         Self {
             wire,
+            trace: trace::Trace::new(),
+            completed: None,
             next: 0,
             initialized: false,
             version: None,
@@ -208,11 +213,39 @@ impl<W: Wire> Client<W> {
             rejection: None,
         }
     }
-    fn read(&mut self, cancel: &AtomicBool) -> Result<Value> {
+    fn read(
+        &mut self,
+        cancel: &AtomicBool,
+        thread: Option<&str>,
+        turn: Option<&str>,
+    ) -> Result<(Value, trace::Dispatch)> {
         loop {
             let event = self.wire.read(cancel)?;
+            // A usage summary can be queued behind completion and surface
+            // during the next discovery. It never replaces a quota check.
+            if event.get("id").is_none()
+                && event["method"] == "thread/tokenUsage/updated"
+                && let Some((previous_thread, previous_turn)) = &self.completed
+                && event["params"]["threadId"] == *previous_thread
+                && event["params"]["turnId"] == *previous_turn
+            {
+                self.trace
+                    .receive(
+                        &event,
+                        self.next,
+                        Some(previous_thread),
+                        Some(previous_turn),
+                    )
+                    .ignore();
+                continue;
+            }
+            let dispatch = self.trace.receive(&event, self.next, thread, turn);
+            if event.get("id").is_some() && event.get("method").is_some() {
+                return Err("Codex sent an unexpected server request.");
+            }
             if event["method"] == "remoteControl/status/changed" && event.get("id").is_none() {
                 if event["params"]["status"] == "disabled" {
+                    dispatch.ignore();
                     continue;
                 }
                 return Err("Disable Codex remote control before connecting.");
@@ -234,32 +267,36 @@ impl<W: Wire> Client<W> {
                 && event["method"] == "app/list/updated"
                 && event["params"]["data"].is_array()
             {
+                dispatch.ignore();
                 continue;
             }
-            return Ok(event);
+            return Ok((event, dispatch));
         }
     }
 
-    fn call(&mut self, method: &str, params: &Value, cancel: &AtomicBool) -> Result<Value> {
+    fn call(&mut self, method: &'static str, params: &Value, cancel: &AtomicBool) -> Result<Value> {
         // Login completion can precede its account and usage notifications.
         // Only the immediately following read establishes the initial identity.
         let initial = std::mem::take(&mut self.login_completed) && method == "account/read";
         self.next += 1;
+        self.trace.send(method);
         self.wire.send(
             &json!({"id":self.next,"method":method,"params":params}),
             cancel,
         )?;
         loop {
-            let msg = self.read(cancel)?;
+            let (msg, dispatch) = self.read(cancel, None, None)?;
             if msg.get("id").is_some() {
                 if msg["id"] != self.next || msg.get("error").is_some() {
                     return Err(step_error(method));
                 }
-                return msg
+                let result = msg
                     .get("result")
                     .filter(|v| v.is_object())
                     .cloned()
-                    .ok_or_else(|| step_error(method));
+                    .ok_or_else(|| step_error(method))?;
+                dispatch.accept();
+                return Ok(result);
             }
             match msg["method"].as_str() {
                 Some("account/updated" | "account/rateLimits/updated") if initial => (),
@@ -269,6 +306,7 @@ impl<W: Wire> Client<W> {
                 Some("account/rateLimits/updated") => return Err(QUOTA),
                 _ => return Err(step_error(method)),
             }
+            dispatch.ignore();
         }
     }
     fn handshake(&mut self, cancel: &AtomicBool) -> Result<Value> {
@@ -277,6 +315,7 @@ impl<W: Wire> Client<W> {
             &json!({"clientInfo":{"name":"reviewable","version":env!("CARGO_PKG_VERSION")}}),
             cancel,
         )?;
+        self.trace.send("initialized");
         self.wire.send(&json!({"method":"initialized"}), cancel)?;
         Ok(info)
     }
@@ -335,22 +374,23 @@ impl<W: Wire> Client<W> {
         }
         let result = open(url.as_str()).and_then(|()| {
             loop {
-                let event = self.read(cancel)?;
+                let (event,dispatch) = self.read(cancel,None,None)?;
                 match event["method"].as_str() {
                     Some("account/login/completed")
                         if event["params"]["loginId"] == id
                             && event["params"]["success"] == true =>
                     {
-                        self.login_completed = true;
+                        dispatch.accept(); self.login_completed = true;
                         break Ok(());
                     }
-                    Some("account/updated" | "account/rateLimits/updated") => (),
+                    Some("account/updated" | "account/rateLimits/updated") => dispatch.ignore(),
                     _ => break Err("Codex did not confirm this browser login (account/login/completed). Retry sign-in."),
                 }
             }
         });
         if result.is_err() {
             self.next += 1;
+            self.trace.send("account/login/cancel");
             self.wire.interrupt(
                 &json!({"id":self.next,"method":"account/login/cancel","params":{"loginId":id}}),
             );
@@ -404,17 +444,15 @@ impl<W: Wire> Client<W> {
         const MISMATCH: &str = "Codex turn/start rejected a mismatched turn/started.";
         const MALFORMED: &str = "Codex turn/start received a malformed result.";
         self.next += 1;
+        self.trace.send("turn/start");
         self.wire.send(
             &json!({"id":self.next,"method":"turn/start","params":params}),
             cancel,
         )?;
         let mut announced = None;
         loop {
-            let msg = self.read(cancel)?;
+            let (msg, dispatch) = self.read(cancel, Some(thread), announced.as_deref())?;
             if let Some(id) = msg.get("id") {
-                if msg.get("method").is_some() {
-                    return Err("Codex turn/start received an unexpected server request.");
-                }
                 if *id != self.next {
                     return Err("Codex turn/start received a mismatched response ID.");
                 }
@@ -432,6 +470,7 @@ impl<W: Wire> Client<W> {
                 if announced.is_some_and(|id| id != turn) {
                     return Err(MISMATCH);
                 }
+                dispatch.accept();
                 return Ok(turn);
             }
             let p = &msg["params"];
@@ -442,6 +481,8 @@ impl<W: Wire> Client<W> {
                     }
                     check_started(&p["turn"])?;
                     announced = Some(field(&p["turn"], "id").map_err(|_| MISMATCH)?);
+                    dispatch.accept();
+                    continue;
                 }
                 Some("thread/started") if p["thread"]["id"] == thread => (),
                 Some("thread/status/changed") if p["threadId"] == thread => (),
@@ -470,6 +511,7 @@ impl<W: Wire> Client<W> {
                 Some("error") => return Err("Codex turn/start received an error notification."),
                 _ => return Err("Codex turn/start received an unknown notification."),
             }
+            dispatch.ignore();
         }
     }
 
@@ -483,7 +525,7 @@ impl<W: Wire> Client<W> {
     ) -> Result<String> {
         let mut answer = String::new();
         loop {
-            let event = self.read(cancel)?;
+            let (event, dispatch) = self.read(cancel, Some(thread), Some(turn))?;
             if event.get("id").is_some() {
                 return Err(SCOPE);
             }
@@ -492,10 +534,11 @@ impl<W: Wire> Client<W> {
             if method == "account/updated" {
                 return Err(CHANGED);
             }
-            if matches!(
-                method,
-                "account/rateLimits/updated" | "thread/status/changed"
-            ) {
+            if method == "account/rateLimits/updated"
+                || (method == "thread/status/changed" && p["threadId"] == thread)
+                || (method == "thread/started" && p["thread"]["id"] == thread)
+            {
+                dispatch.ignore();
                 continue;
             }
             if p["threadId"] != thread {
@@ -510,6 +553,8 @@ impl<W: Wire> Client<W> {
                         && p["turn"]["error"].is_null()
                         && !answer.trim().is_empty() =>
                 {
+                    self.completed = Some((thread.to_owned(), turn.to_owned()));
+                    dispatch.accept();
                     return Ok(answer);
                 }
                 "item/agentMessage/delta" if p["turnId"] == turn => {
@@ -519,6 +564,8 @@ impl<W: Wire> Client<W> {
                     }
                     answer.push_str(text);
                     update(text);
+                    dispatch.accept();
+                    continue;
                 }
                 "item/started" | "item/completed"
                     if p["turnId"] == turn
@@ -533,6 +580,7 @@ impl<W: Wire> Client<W> {
                     if p["turnId"] == turn => {}
                 _ => return Err(SCOPE),
             }
+            dispatch.ignore();
         }
     }
 }
@@ -646,6 +694,7 @@ impl<W: Wire> Session for &mut Client<W> {
         let result = self.stream(&thread, &turn, request.model(), cancel, update);
         if result.is_err() || cancel.load(Ordering::Relaxed) {
             self.next += 1;
+            self.trace.send("turn/interrupt");
             self.wire.interrupt(&json!({"id":self.next,"method":"turn/interrupt","params":{"threadId":thread,"turnId":turn}}));
         }
         result

@@ -189,3 +189,60 @@ fn turn_start_unknown_rpc_code_closes_without_echoing_error_data() {
     }
     assert!(connection.closed());
 }
+
+#[test]
+fn late_usage_only_belongs_to_the_completed_turn() {
+    for turn in ["a", "other"] {
+        let script = CODEX.replace(
+            "\ndone",
+            &format!(
+                r#"
+  echo '{{"method":"thread/tokenUsage/updated","params":{{"threadId":"t","turnId":"{turn}"}}}}'
+done"#
+            ),
+        );
+        let connection = fixture(Agent::Codex, &script);
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            connection
+                .answer("example", "first", &cancel, |_| {})
+                .unwrap(),
+            "answer"
+        );
+        let next = connection.answer("example", "second", &cancel, |_| {});
+        if turn == "a" {
+            assert_eq!(next.unwrap(), "answer");
+        } else {
+            assert!(next.is_err());
+        }
+    }
+}
+
+#[test]
+fn unconfirmed_start_requires_a_fresh_session() {
+    let script = CODEX.replace(
+        "  reply turn/start",
+        r#"  echo '{"method":"model/verification","params":{"threadId":"t"}}'
+  reply turn/start"#,
+    );
+    let connection = fixture(Agent::Codex, &script);
+    let cancel = AtomicBool::new(false);
+    let error = connection
+        .answer("example", "first", &cancel, |_| {
+            panic!("unconfirmed output")
+        })
+        .unwrap_err();
+    assert_eq!(error, "Codex turn/start received an unknown notification.");
+    assert!(
+        connection
+            .answer("example", "second", &cancel, |_| {})
+            .is_err()
+    );
+    let fresh = fixture(Agent::Codex, CODEX);
+    assert_eq!(
+        fresh
+            .answer("example", "new request", &cancel, |_| {})
+            .unwrap(),
+        "answer"
+    );
+}

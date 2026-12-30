@@ -475,3 +475,39 @@ fn rpc_error_after_announced_turn_is_not_retryable() {
     );
     assert_eq!(client.rejection, None);
 }
+
+#[test]
+fn delayed_thread_started_can_follow_both_rpc_responses() {
+    for id in ["thread", "other"] {
+        let mut f = transcript();
+        let mut thread = f.replies[5]["result"]["thread"].clone();
+        thread["id"] = json!(id);
+        f.replies.insert(
+            7,
+            json!({"method":"thread/started","params":{"thread":thread}}),
+        );
+        let result = subscription(&choice(), Client::new(&mut f)).answer(
+            "private",
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        if id == "thread" {
+            assert_eq!(result.as_deref(), Ok("λ"));
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}
+
+#[test]
+fn server_request_cannot_impersonate_discovery_response() {
+    let mut f = transcript();
+    f.replies[1]["method"] = json!("account/updated");
+    let result = subscription(&choice(), Client::new(&mut f)).answer(
+        "private",
+        &AtomicBool::new(false),
+        |_| {},
+    );
+    assert!(result.is_err());
+    assert!(!f.sent.iter().any(|v| v["method"] == "turn/start"));
+}

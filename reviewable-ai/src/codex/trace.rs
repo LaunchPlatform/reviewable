@@ -1,0 +1,108 @@
+//! Opt-in stderr diagnostics. Only literals and schema members can reach output.
+use serde_json::Value;
+use std::{io::Write, time::Instant};
+
+pub(super) struct Trace(Option<Instant>);
+
+fn known(name: &str) -> &'static str {
+    include_str!("server-methods.txt")
+        .lines()
+        .find(|m| *m == name)
+        .unwrap_or("unknown")
+}
+
+fn matches_id(actual: Option<&Value>, expected: Option<&str>) -> Option<bool> {
+    Some(actual? == expected?)
+}
+
+impl Trace {
+    pub(super) fn new() -> Self {
+        Self(
+            (std::env::var_os("REVIEWABLE_CODEX_TRACE").as_deref() == Some("1".as_ref()))
+                .then(Instant::now),
+        )
+    }
+
+    pub(super) fn send(&self, method: &'static str) {
+        if let Some(start) = self.0 {
+            let kind = if method == "initialized" {
+                "notification"
+            } else {
+                "request"
+            };
+            let _ = writeln!(
+                std::io::stderr(),
+                "codex +{}ms out {kind} {method}",
+                start.elapsed().as_millis()
+            );
+        }
+    }
+
+    pub(super) fn receive(
+        &self,
+        v: &Value,
+        request: u64,
+        thread: Option<&str>,
+        turn: Option<&str>,
+    ) -> Dispatch {
+        let line = self.0.map(|start| {
+            let id = v.get("id");
+            let kind = match (id.is_some(),v.get("method").is_some()) {
+                (true,true) => "request",
+                (true,false) => "response",
+                _ => "notification",
+            };
+            let method = known(v["method"].as_str().unwrap_or_default());
+            let p = &v["params"];
+            let rpc = id.map(|i| i == request);
+            let t = matches_id(p.get("threadId").or_else(||p["thread"].get("id")), thread);
+            let u = matches_id(p.get("turnId").or_else(||p["turn"].get("id")).or_else(||v["result"]["turn"].get("id")), turn);
+            let code = v["error"]["code"].as_i64();
+            format!("codex +{}ms in {kind} {method} rpc_match={rpc:?} thread_match={t:?} turn_match={u:?} code={code:?}",start.elapsed().as_millis())
+        });
+        Dispatch {
+            line,
+            decision: "reject",
+        }
+    }
+}
+
+// Early returns and failed validation via ? default to rejection.
+pub(super) struct Dispatch {
+    line: Option<String>,
+    decision: &'static str,
+}
+impl Dispatch {
+    pub(super) fn accept(mut self) {
+        self.decision = "accept";
+    }
+    pub(super) fn ignore(mut self) {
+        self.decision = "ignore";
+    }
+}
+impl Drop for Dispatch {
+    fn drop(&mut self) {
+        if let Some(line) = &self.line {
+            let _ = writeln!(std::io::stderr(), "{line} {}", self.decision);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn trace_never_formats_untrusted_wire_values() {
+        let trace = Trace(Some(Instant::now()));
+        let v = serde_json::json!({"method":"private/method","id":"private","error":{"code":-32602,"message":"private"},"params":{"threadId":"private","delta":"private"}});
+        let event = trace.receive(&v, 1, Some("private"), None);
+        let line = event.line.as_ref().unwrap();
+        assert!(!line.contains("private"));
+        assert!(line.contains("request unknown"));
+        assert!(line.contains("-32602"));
+        assert_eq!(
+            known("thread/readState/changed"),
+            "thread/readState/changed"
+        );
+    }
+}
