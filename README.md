@@ -355,6 +355,25 @@ GitHub Actions builds installers for macOS (Apple Silicon `.dmg`), Windows (x64 
 
 macOS `.dmg` bundles are ad-hoc signed and Windows `.exe` installers are unsigned, so macOS Gatekeeper or Windows SmartScreen may prompt before first launch.
 
+## Architecture diff
+
+From inside a Git checkout, use the Reviewable **executable** to compare two local commits without opening the desktop app.
+
+```sh
+reviewable --architecture origin/master HEAD > architecture.html
+reviewable --architecture origin/master HEAD --json > architecture.json
+```
+
+For a source build, use `cargo run --locked --bin reviewable -- --architecture BASE HEAD`. Supply the exact snapshots to compare. For changes since divergence, pass the merge base as BASE. The command reads committed blobs through the local symbol index. It ignores worktree edits and does not launch project code, a language server or an AI provider. Large repositories may take time to index. The report contains local paths, function names and dependency metadata. Keep it local when reviewing private code.
+
+Open the HTML file in a browser. **Play** moves matched functions between fixed file panels. Drag the slider to inspect the transition. Choose a function to focus its affected links, or click a curve to read both endpoints. Large maps page through links. The summary covers the entire comparison even when viewing one page.
+
+- A link is a directed pair of resolved functions, including references passed by value. Repeated calls count once. The index excludes recognized test functions. Ambiguous calls, generated code and dynamically dispatched calls may be missing.
+- Moving a function can turn a cross-directory link into a local one while the same two functions remain connected. The report counts directory crossings independently from added and removed links. Cyclic groups are strongly connected sets of directories. A directory is only a proxy for a module. Inspect the actual calls before judging a change.
+- Matching starts with path, enclosing name and function name. A unique unmatched name and overlapping body words can suggest a move. A unique unchanged nontrivial body in the same scope can suggest a rename. The index caps body text at 8 KiB. Ambiguous matches can appear as additions and removals. Visibility compares written Rust qualifiers, without computing effective access through re-exports.
+
+JSON includes whole-index statistics for `before` and `after`. Each entry in `nodes` holds the two definitions, with a missing side represented by `null`. Each pair in `added`, `removed` and `retained` uses zero-based caller and callee indices into this report's nodes. Retained links are limited to those touching a moved, renamed or visibility-changed function. Unchanged neighborhoods and body-only edits without structural changes are omitted.
+
 ## Shell command (`revw`)
 
 After installing Reviewable, you can optionally install the `revw` shell command so you can launch the GUI directly from any terminal (similar to `code` or `cursor`):

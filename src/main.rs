@@ -17,6 +17,17 @@ fn main() -> ExitCode {
         StartupAction::InstallCli => run_install_cli(),
         StartupAction::UninstallCli => run_uninstall_cli(),
         StartupAction::CliStatus => run_cli_status(),
+        StartupAction::Architecture { base, head, format } => {
+            match reviewable::architecture_report(&base, &head, format).and_then(|report| {
+                writeln!(std::io::stdout().lock(), "{report}").map_err(|err| err.to_string())
+            }) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    write_stderr(&err);
+                    ExitCode::FAILURE
+                }
+            }
+        }
         StartupAction::PrintHelp => {
             write_stdout(&cli::reviewable_help_text());
             ExitCode::SUCCESS

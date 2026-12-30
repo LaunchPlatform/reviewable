@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Reviewable · Architecture diff</title>
+<style>
+* { box-sizing:border-box }
+body { background:#0a101a; color:#ecf3ff; margin:0; font:15px/1.5 system-ui,sans-serif }
+header,nav,.row { display:flex; gap:12px; align-items:center; flex-wrap:wrap }
+header,nav,aside,footer { background:#111b29; padding:16px 24px; border-bottom:1px solid #29354a }
+header { justify-content:space-between }
+strong,summary { color:#80e2cf }
+h1,h2 { font-size:18px; margin:0 }
+small,p,code { color:#a7b9cf; overflow-wrap:anywhere }
+p { margin:5px 0 }
+button,input { font:inherit; color:inherit; background:#192738; border:1px solid #34455a; padding:6px 12px; border-radius:7px }
+button,summary,input[type=range] { cursor:pointer }
+button:hover,button[aria-pressed=true] { background:#1a4251; border-color:#6adace }
+#progress { flex:1; accent-color:#69e5cc; min-width:80px }
+main { display:grid; grid-template-columns:300px minmax(0,1fr) }
+aside { padding:16px; border-right:1px solid #29354a }
+aside button,#search { width:100%; text-align:left; overflow-wrap:anywhere; margin:4px 0 }
+aside small { display:block }
+#list { max-height:62vh; overflow:auto }
+#map { overflow:auto; max-height:60vh; background:radial-gradient(#223040 1px,transparent 1px) 0 0/22px 22px }
+svg { display:block; margin:auto }
+svg g[role=button] { cursor:pointer }
+svg g[role=button]:hover rect { stroke:white }
+svg g[role=button]:hover path { stroke-width:4 }
+section { padding:18px 22px }
+footer { font-size:14px }
+#detail { min-height:3em; color:#b7cbe5; margin:10px 0; overflow-wrap:anywhere }
+#title { overflow-wrap:anywhere }
+#stats { display:flex; flex-wrap:wrap; gap:22px; margin-bottom:8px }
+@media(max-width:800px) { main { display:flex; flex-direction:column } #list {max-height:145px} }
+</style>
+<header><h1><strong>Reviewable</strong>　/　Architecture diff</h1><code id="refs"></code></header>
+<p id="warning" hidden style="color:#ffc679;padding:6px 24px"></p>
+<nav><button id="play">▶ Play</button><button id="base">Before</button>
+<input id="progress" type="range" min="0" max="1000" value="0" aria-label="Revision transition">
+<button id="head">After</button><button id="out" aria-label="Zoom out">−</button>
+<button id="fit">Fit</button><button id="in" aria-label="Zoom in">+</button></nav>
+<main>
+<aside><button id="overview">Overview</button><h2 id="heading"></h2><input id="search" type="search" placeholder="Filter files or functions" aria-label="Filter changes"><div id="list"></div></aside>
+<div><section><h2 id="title"></h2><p id="locations"></p></section>
+<div id="map"><svg xmlns="http://www.w3.org/2000/svg" aria-label="File map of affected links"></svg></div>
+<section>
+<div class="row"><span style="color:#ff9298">┄ Removed</span><span style="color:#66e0c5">━ Added</span>
+<span style="color:#95bfff">━ Retained</span><span style="color:#c6a9ff">◆ Likely move</span></div>
+<div id="detail" aria-live="polite"></div><div class="row" id="paging"></div>
+</section></div></main>
+<footer><div id="stats"></div><details><summary>Directory cycles and analysis limits</summary>
+<div id="cycles"></div>
+<p>Groups are mutually reachable directories. A change in membership can split or merge groups.
+Directory boundaries approximate ownership. Resolved links include function references and count each directed function pair once.
+The index excludes recognized test functions and can miss dynamic or ambiguous calls. Moves and renames are estimates.</p>
+</details></footer>
+<script id="data" type="application/json">__REPORT__</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const report = JSON.parse($("data").textContent);
+const {before, after, nodes} = report;
+const svg = document.querySelector("svg");
+const label = d => (d.owner ? d.owner + "::" : "") + d.name;
+const loc = d => d ? d.path + ":" + d.line : "—";
+const directory = d => d.path.slice(0, d.path.lastIndexOf("/") + 1);
+const links = ["added","removed","retained"].flatMap(kind =>
+    report[kind].map(([a,b]) => ({a,b,kind})));
+const incident = nodes.map(() => []);
+for (const edge of links) {
+    incident[edge.a].push(edge);
+    if (edge.a !== edge.b) incident[edge.b].push(edge);
+}
+function changes({before:a,after:b}) {
+    if (!a || !b) return [a ? "Removed" : "Added"];
+    const items = [];
+    if (a.path !== b.path) items.push("Likely move");
+    if (a.name !== b.name) items.push("Likely rename");
+    if (a.visibility !== b.visibility) items.push((a.visibility || "?") + " → " + (b.visibility || "?"));
+    return items;
+}
+const entries = nodes.map((n,i) => ({i,def:n.after || n.before,tags:changes(n)}));
+const rank = item => item.tags[0]?.startsWith("Likely") ? 0 : item.tags.length ? 1 : 2;
+entries.sort((a,b) => rank(a) - rank(b) || a.def.path.localeCompare(b.def.path));
+let focusId = null, page = 0, zoom = 1, t = 0, animation;
+const isolated = entries.filter(e => !incident[e.i].length).map(e => e.i);
+const pageSize = 14;
+function button(parent, name, action) {
+    const b = document.createElement("button");
+    b.textContent = name;
+    b.onclick = action;
+    parent.append(b);
+    return b;
+}
+function list() {
+    const filter = $("search").value.toLowerCase();
+    $("list").replaceChildren();
+    for (const {i,def,tags} of entries) {
+        if (![nodes[i].before,nodes[i].after].some(d => d && (d.path + " " + label(d)).toLowerCase().includes(filter))) continue;
+        const b = button($("list"),label(def),() => select(i));
+        b.setAttribute("aria-pressed",i === focusId);
+        const hint = document.createElement("small");
+        hint.textContent = (tags.join(" · ") || "Linked") + " · " + def.path;
+        b.append(hint);
+    }
+}
+function select(i) {
+    focusId = i;
+    page = 0;
+    list();
+    layout();
+}
+function summary() {
+    if (before.truncated || after.truncated || before.files_skipped || after.files_skipped) {
+        $("warning").hidden = false;
+        $("warning").textContent = "Partial comparison. Skipped files　" + before.files_skipped + " → " + after.files_skipped +
+            (before.truncated || after.truncated ? ". Index limit reached" : "") +
+            ". Missing definitions may appear as changes.";
+    }
+    $("refs").textContent = before.commit.slice(0,10) + " → " + after.commit.slice(0,10);
+    $("heading").textContent = nodes.length + " affected functions";
+    $("stats").append("Whole index");
+    for (const [key,title] of [["functions","functions"],["links","resolved links"],["cross_directory","cross-directory links"]]) {
+        const stat = document.createElement("span");
+        stat.textContent = title + "　" + before[key] + " → " + after[key];
+        $("stats").append(stat);
+    }
+    for (const [revision,stats] of [["Before",before],["After",after]]) {
+        const p = document.createElement("p");
+        p.textContent = revision + " · " + stats.cyclic_groups.length + " cyclic groups";
+        $("cycles").append(p);
+        for (const paths of stats.cyclic_groups) {
+            const line = document.createElement("p");
+            line.textContent = paths.join(" · ");
+            $("cycles").append(line);
+        }
+    }
+}
+function element(parent,tag,attrs,text) {
+    const node = document.createElementNS(svg.namespaceURI,tag);
+    for (const [key,value] of Object.entries(attrs)) node.setAttribute(key,value);
+    if (text !== undefined) node.textContent = text;
+    parent.append(node);
+    return node;
+}
+function target(parent,description,action) {
+    const g = element(parent,"g",{role:"button",tabindex:0,"aria-label":description});
+    element(g,"title",{},description);
+    g.onclick = action;
+    g.onkeydown = event => {
+        if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            action();
+        }
+    };
+    return g;
+}
+const short = text => text.length > 31 ? "…" + text.slice(-30) : text;
+const colors = {added:"#66e0c5",removed:"#ff9298",retained:"#95bfff"};
+let width, height, slots, visible, edges;
+function layout() {
+    if (!nodes.length) {
+        $("title").textContent = "No structural changes detected in the indexed functions";
+        document.querySelectorAll("button, input").forEach(el => el.disabled = true);
+        return;
+    }
+    const n = nodes[focusId], all = n ? incident[focusId] : links;
+    $("map").scrollTo(0,0);
+    $("overview").setAttribute("aria-pressed",!n);
+    const start = page * pageSize;
+    const total = all.length + (n ? 0 : isolated.length);
+    edges = all.slice(start,start+pageSize);
+    visible = new Set(n ? [focusId] : []);
+    for (const e of edges) {
+        visible.add(e.a);
+        visible.add(e.b);
+    }
+    if (!n && start + pageSize > all.length) {
+        const offset = start - all.length;
+        for (const id of isolated.slice(Math.max(0,offset),offset+pageSize)) visible.add(id);
+    }
+    const files = new Map();
+    for (const id of visible) {
+        for (const d of [nodes[id].before,nodes[id].after]) {
+            if (!d) continue;
+            if (!files.has(d.path)) files.set(d.path,new Set());
+            files.get(d.path).add(id);
+        }
+    }
+    // Reserve the union of both revisions so scrubbing never moves a file.
+    slots = new Map();
+    svg.replaceChildren();
+    const cols = Math.min(3,files.size);
+    const bottoms = Array(cols).fill(25);
+    width = cols*405;
+    for (const [path,ids] of [...files].sort((a,b) => b[1].size-a[1].size)) {
+        const col = bottoms.indexOf(Math.min(...bottoms));
+        const x = col*405+40, y = bottoms[col], h = 72+ids.size*48;
+        bottoms[col] += h+48;
+        const group = element(svg,"g",{});
+        element(group,"rect",{x,y,width:325,height:h,rx:13,fill:"#142236",stroke:"#476583"});
+        element(group,"title",{},path);
+        element(group,"text",{x:x+14,y:y+30,fill:"#80e2cf","font-family":"monospace","font-size":15},short(path));
+        const positions = new Map();
+        for (const id of ids) positions.set(id,{x:x+13,y:y+72+positions.size*48});
+        slots.set(path,positions);
+    }
+    height = Math.max(220,...bottoms);
+    svg.setAttribute("viewBox",[0,0,width,height].join(" "));
+    element(svg,"g",{id:"scene"});
+    $("title").textContent = n ? [label(n.after || n.before),...changes(n)].join("   ·   ") :
+        "Link changes　·　" + report.added.length + " added　·　" + report.removed.length + " removed";
+    $("locations").textContent = n ? loc(n.before)+" → "+loc(n.after) :
+        entries.filter(e => e.tags.length).slice(0,3).map(e => e.def.name+" · "+e.tags.join(", ")).join("　/　");
+    const cross = (side,skip) => all.filter(e => e.kind !== skip &&
+        directory(nodes[e.a][side]) !== directory(nodes[e.b][side])).length;
+    $("detail").textContent = (n ? "Affected cross-directory links at this function　" : "Cross-directory links in this comparison　") +
+        cross("before","added")+" → "+cross("after","removed")+"　·　Select a curve to inspect its endpoints.";
+    $("paging").replaceChildren();
+    if (page) button($("paging"),"Previous",() => { page--; layout(); });
+    if (total > pageSize) $("paging").append((start+1)+"–"+Math.min(total,start+pageSize)+" of "+total);
+    if (start+pageSize < total) button($("paging"),"Next",() => { page++; layout(); });
+    resize();
+}
+function resize() {
+    if (!width) return;
+    const w = Math.min(width*1.25,Math.max(width*.72,$("map").clientWidth))*zoom;
+    svg.setAttribute("width",w);
+    svg.setAttribute("height",w*height/width);
+    draw();
+}
+function position(id) {
+    const n = nodes[id];
+    const a = slots.get((n.before || n.after).path).get(id);
+    const b = slots.get((n.after || n.before).path).get(id);
+    return {x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t};
+}
+function drawLink({a,b,kind}) {
+    const alpha = kind === "added" ? t : kind === "removed" ? 1-t : 1;
+    if (!alpha) return;
+    const p = position(a), q = position(b);
+    const same = Math.abs(p.x-q.x)<20;
+    const sign = same ? (a<=b ? 1 : -1) : Math.sign(q.x-p.x);
+    const x = p.x+(sign>0 ? 299 : 0);
+    const end = q.x+((same ? sign>0 : sign<0) ? 299 : 0);
+    const y = p.y+(a===b ? -10 : 0), last = q.y+(a===b ? 10 : 0);
+    const handle = same ? 42 + Math.min(22,Math.abs(last-y)/10) : Math.max(22,Math.abs(x-end)*.45);
+    const bend = same ? 0 : 26*sign;
+    const describe = side => {
+        const left = nodes[a][side], right = nodes[b][side];
+        return left && right ? label(left)+" ("+loc(left)+") → "+label(right)+" ("+loc(right)+")" : "";
+    };
+    const info = [kind,kind !== "added" && describe("before"),kind !== "removed" && describe("after")].filter(Boolean).join("　·　");
+    const g = target($("scene"),info,() => { $("detail").textContent = info; });
+    g.setAttribute("opacity",alpha);
+    const dir = same ? sign : -sign;
+    const d = ["M",x,y,"C",x+handle*sign,y+bend,end+handle*dir,last+bend,end,last].join(" ");
+    element(g,"path",{d,fill:"none",stroke:colors[kind],"stroke-width":2.6,"stroke-dasharray":kind==="removed"?"7 5":"none"});
+    element(g,"path",{d,fill:"none",stroke:"transparent","stroke-width":14});
+    element(g,"polygon",{points:[end,last,end+dir*11,last-5,end+dir*11,last+5].join(" "),fill:colors[kind]});
+}
+function draw() {
+    if (!width) return;
+    $("scene").replaceChildren();
+    edges.forEach(drawLink);
+    for (const id of visible) {
+        const n = nodes[id], d = (t<.5 ? n.before : n.after) || n.before || n.after;
+        const alpha = !n.before ? t : !n.after ? 1-t : 1;
+        if (!alpha) continue;
+        const {x,y} = position(id);
+        const moved = n.before && n.after && n.before.path !== n.after.path;
+        const g = target($("scene"),label(d)+" · "+loc(d),() => select(id));
+        g.setAttribute("opacity",alpha);
+        element(g,"rect",{x,y:y-19,width:299,height:38,rx:7,fill:moved?"#392c53":"#0d1726",
+            stroke:moved?"#c6a9ff":id===focusId?"#69dfc8":"#496886","stroke-width":id===focusId?2:1});
+        element(g,"text",{x:x+10,y:y+5,fill:"#ecf3ff","font-family":"monospace","font-size":14},short(d.line+"  "+label(d)));
+    }
+    if (!$("scene").childElementCount) {
+        element($("scene"),"text",{x:width/2,y:105,fill:"#b7cbe5","text-anchor":"middle"},
+            t===0 ? "Only present after the change" : "Only present before the change");
+    }
+    $("progress").value = t*1000;
+    $("base").setAttribute("aria-pressed",t===0);
+    $("head").setAttribute("aria-pressed",t===1);
+}
+function stop() {
+    cancelAnimationFrame(animation);
+    animation = undefined;
+    $("play").textContent = t===1 ? "↻ Replay" : "▶ Play";
+}
+function animate(to) {
+    stop();
+    const from = t, start = performance.now();
+    $("play").textContent = "Ⅱ Pause";
+    function step(time) {
+        const u = Math.max(0,Math.min(1,(time-start)/1800));
+        t = from+(to-from)*u*u*(3-2*u);
+        draw();
+        if (u<1) animation = requestAnimationFrame(step);
+        else stop();
+    }
+    animation = requestAnimationFrame(step);
+}
+$("play").onclick = () => {
+    if (animation) return stop();
+    if (t===1) t=0;
+    animate(1);
+};
+$("base").onclick = () => animate(0);
+$("head").onclick = () => animate(1);
+$("progress").oninput = e => { t=e.target.value/1000; stop(); draw(); };
+$("overview").onclick = () => select(null);
+$("search").oninput = list;
+$("fit").onclick = () => { zoom=$("map").clientWidth/Math.min(width*1.25,Math.max(width*.72,$("map").clientWidth)); resize(); };
+$("in").onclick = () => { zoom=Math.min(3,zoom*1.25); resize(); };
+$("out").onclick = () => { zoom=Math.max(.3,zoom/1.25); resize(); };
+window.onresize = resize;
+summary();
+list();
+layout();
+</script>
+</html>

@@ -24,6 +24,7 @@ pub mod ui;
 mod worktree;
 
 pub use analysis::providers::wait_for_pr_cleanup;
+pub use symbols::architecture::architecture_report;
 
 /// Converts a packed `u32` index into a `usize`.
 pub(crate) fn idx(id: u32) -> usize {

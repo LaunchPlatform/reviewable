@@ -27,6 +27,16 @@ const SCHEMA_PREFIX_UNIX: &str = "# schema: ";
 const SCHEMA_PREFIX_WINDOWS: &str = ":: schema: ";
 const CURRENT_LAUNCHER_SCHEMA: u32 = 2;
 
+/// Format for a local architecture comparison.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReportFormat {
+    /// Self-contained interactive report.
+    Html,
+    /// Structured diff for external tools.
+    Json,
+}
+
 /// Action selected by parsing command-line arguments passed to `reviewable`.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +57,15 @@ pub enum StartupAction {
     UninstallCli,
     /// Print the current installation status of `revw` and exit.
     CliStatus,
+    /// Compare indexed dependencies between two local commits.
+    Architecture {
+        /// Original commit or ref.
+        base: String,
+        /// Reviewed commit or ref.
+        head: String,
+        /// Output format.
+        format: ReportFormat,
+    },
     /// Print usage text and exit.
     PrintHelp,
     /// Print version text and exit.
@@ -65,7 +84,8 @@ where
     let mut detached = false;
     let mut end_of_options = false;
 
-    for raw in args {
+    let mut args = args.into_iter();
+    while let Some(raw) = args.next() {
         let arg = raw.as_ref();
         // macOS LaunchServices can pass a Process Serial Number argument when opening a `.app`.
         if !end_of_options && arg.starts_with("-psn_") {
@@ -75,6 +95,28 @@ where
             match arg {
                 "-h" | "--help" => return StartupAction::PrintHelp,
                 "-V" | "--version" => return StartupAction::PrintVersion,
+                "--architecture" if path.is_none() && !detached => {
+                    let mut next = || args.next().map(|s| s.as_ref().to_owned());
+                    if let (Some(base), Some(head), format, None) = (next(), next(), next(), next())
+                        && matches!(format.as_deref(), None | Some("--json"))
+                        && [&base, &head]
+                            .iter()
+                            .all(|rev| !rev.is_empty() && !rev.starts_with('-'))
+                    {
+                        return StartupAction::Architecture {
+                            base,
+                            head,
+                            format: if format.is_some() {
+                                ReportFormat::Json
+                            } else {
+                                ReportFormat::Html
+                            },
+                        };
+                    }
+                    return StartupAction::InvalidArg(
+                        "Usage: reviewable --architecture BASE HEAD [--json]".into(),
+                    );
+                }
                 "--install-cli" => return StartupAction::InstallCli,
                 "--uninstall-cli" => return StartupAction::UninstallCli,
                 "--cli-status" => return StartupAction::CliStatus,
@@ -118,6 +160,7 @@ Usage: reviewable [OPTIONS] [PATH]
 Desktop application for reading a local Git diff.
 
 Options:
+  --architecture BASE HEAD [--json]   Write an offline architecture diff to stdout
   --install-cli      Install or update the optional '{COMMAND_NAME}' shell command
   --uninstall-cli    Remove the managed '{COMMAND_NAME}' shell command
   --cli-status       Show the installation status of '{COMMAND_NAME}'

@@ -5483,6 +5483,7 @@ dependencies = [
  "keyring",
  "oxmaid",
  "percent-encoding",
+ "petgraph",
  "pulldown-cmark",
  "regex",
  "resvg",
