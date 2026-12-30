@@ -605,7 +605,7 @@ impl State {
         self.browser = context::Browser::default();
         self.visit.requested_hunk = None;
         if self.file != Some(i) {
-            self.viewer.get_mut().clear_document();
+            self.viewer.get_mut().switch_file();
         }
         if let Some(previous) = self.file.filter(|p| *p != i) {
             if let Some((_, c)) = &mut self.commit {

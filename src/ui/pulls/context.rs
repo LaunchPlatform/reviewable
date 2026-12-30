@@ -269,7 +269,7 @@ impl State {
         self.file = None;
         self.hunk = None;
         self.visit.pending = None;
-        self.viewer.get_mut().clear_document();
+        self.viewer.get_mut().switch_file();
         self.visit.changed = true;
         self.restore_file();
     }
@@ -923,9 +923,45 @@ pub(super) mod tests {
             );
         }
         state.select_file(0);
+        assert_eq!(
+            row(&state, usage).is_some(),
+            matches!(inspection, Inspection::Paths),
+            "only the call path should follow ordinary file selection"
+        );
+    }
+
+    #[test]
+    fn call_path_survives_definition_navigation_within_one_review_tab() {
+        let mut state = with_main_diff();
+        state.remember(3);
+        state.select_file(1);
+        place_inspection(&mut state, Inspection::Paths);
+        let origin = state.snapshot().unwrap();
+        state.viewer.get_mut().destination = Some(crate::shell::PullFile {
+            path: "src/helper.rs".into(),
+            line: 1,
+            span: None,
+        });
+        let dest = state.take_destination().unwrap();
+        let ctx = egui::Context::default();
+        for view in [&dest, &origin] {
+            state.detach();
+            state.restore(3, 248, view, &ctx, std::path::Path::new("."));
+            let panes = state.viewer.get_mut().inspection_mut();
+            let path = &panes.current_path.as_ref().expect("lost call path").path;
+            assert_eq!(path.chains[0][0].name, "main");
+            assert_eq!(path.chains[0].last().unwrap().name, "remote_only");
+            assert!(panes.current_refs.is_none());
+        }
+        state.detach();
+        state.restore(4, 248, &dest, &ctx, std::path::Path::new("."));
         assert!(
-            row(&state, usage).is_none(),
-            "unrelated file inherited Context"
+            state
+                .viewer
+                .get_mut()
+                .inspection_mut()
+                .current_path
+                .is_none()
         );
     }
 
