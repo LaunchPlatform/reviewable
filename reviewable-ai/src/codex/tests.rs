@@ -268,6 +268,11 @@ fn sandbox_warning_blocks_login_with_specific_guidance() {
     f.replies.insert(1,json!({"method":"configWarning","params":{
         "summary":"Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces."
     }}));
-    let result = Client::new(&mut f).login(&AtomicBool::new(false), |_| panic!("unexpected login"));
+    let cancel = AtomicBool::new(false);
+    let mut client = Client::new(&mut f);
+    client
+        .probe(&cancel)
+        .expect("successful handshake before warning");
+    let result = client.login(&cancel, |_| panic!("unexpected login"));
     assert!(result.unwrap_err().contains("user namespaces"));
 }
