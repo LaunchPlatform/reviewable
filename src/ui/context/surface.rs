@@ -55,13 +55,15 @@ impl Message {
 }
 
 pub(in crate::ui) fn actions(ui: &mut Ui, selected: &mut usize, ready: kit::Readiness) -> bool {
-    let models = ui
-        .ctx()
+    model_actions(ui, selected, ready, &registry(ui))
+}
+
+fn registry(ui: &Ui) -> std::sync::Arc<super::models::Registry> {
+    ui.ctx()
         .data(|d| {
             d.get_temp::<std::sync::Arc<super::models::Registry>>(egui::Id::unique("ai-registry"))
         })
-        .unwrap_or_default();
-    model_actions(ui, selected, ready, &models)
+        .unwrap_or_default()
 }
 
 pub(in crate::ui) fn model_actions(
@@ -133,8 +135,16 @@ fn send_actions(
     target: Option<&super::models::Target>,
     ready: kit::Readiness,
 ) -> bool {
-    let label = if target.is_some() { "Send" } else { "Submit" };
-    kit::primary(ui, "paper-plane-tilt", label, ready)
+    kit::primary(
+        ui,
+        "paper-plane-tilt",
+        "Send",
+        if target.is_some() {
+            ready
+        } else {
+            kit::Readiness::Empty
+        },
+    )
 }
 
 pub(super) fn model_picker(
@@ -244,7 +254,7 @@ fn input(
     let shortcut = matches!(destination, Destination::Chat)
         && thread::ask_shortcut(ui, &edit)
         && !value.draft.trim().is_empty();
-    let submit = clicked || shortcut;
+    let submit = (clicked || shortcut) && registry(ui).find(value.model).is_some();
     (
         submit,
         escape,
@@ -668,6 +678,7 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
         ui.data_mut(|d| d.insert_temp(id, selected));
         if ready
             && (send || shortcut.is_some())
+            && s.book.models.find(selected).is_some()
             && let Some(document) = s.document.clone().filter(|d| d.view.path == draft.path)
         {
             let lines = (draft.end_line != 0).then_some(Range {
@@ -900,12 +911,24 @@ mod tests {
 
     #[test]
     fn both_ai_composers_send_on_enter_and_insert_newlines_with_shift() {
-        for destination in [Destination::Chat, Destination::Annotation] {
+        for (destination, configured) in [
+            (Destination::Chat, false),
+            (Destination::Annotation, false),
+            (Destination::Chat, true),
+            (Destination::Annotation, true),
+        ] {
             for modifiers in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::COMMAND] {
                 let ctx = Context::default();
                 kit::install_fonts(&ctx);
+                let (registry, model) = super::super::models::Registry::example();
+                ctx.data_mut(|d| {
+                    d.insert_temp(
+                        egui::Id::unique("ai-registry"),
+                        std::sync::Arc::new(registry),
+                    )
+                });
                 let mut value = Input {
-                    model: 0,
+                    model: if configured { model } else { 0 },
                     draft: "question".into(),
                     quotes: vec![],
                 };
@@ -932,7 +955,7 @@ mod tests {
                     })
                     .drop_without_applying_deltas();
                 }
-                assert_eq!(sent, !modifiers.shift, "{modifiers:?}");
+                assert_eq!(sent, configured && !modifiers.shift, "{modifiers:?}");
                 assert_eq!(
                     value.draft,
                     if modifiers.shift {

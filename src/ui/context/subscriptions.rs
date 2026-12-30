@@ -100,9 +100,17 @@ struct Setup {
     custom: Option<String>,
     ready: bool,
     account: Option<Capabilities>,
+    restored: bool,
     selected: Vec<String>,
-    aliases: std::collections::HashMap<String, String>,
+    aliases: std::collections::BTreeMap<String, String>,
     used: Option<u8>,
+}
+
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub(super) struct Preferences {
+    selected: Vec<String>,
+    aliases: std::collections::BTreeMap<String, String>,
+    access: reviewable_ai::provider::Access,
 }
 
 struct Preset {
@@ -165,6 +173,44 @@ enum Action {
     Disconnect,
 }
 
+fn model_choices(
+    ui: &mut Ui,
+    models: &[String],
+    selected: &[String],
+    aliases: &mut std::collections::BTreeMap<String, String>,
+) -> Option<Action> {
+    let mut action = None;
+    ui.label("Show in Ask AI");
+    for model in models {
+        let mut visible = selected.contains(model);
+        ui.push_id(model, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let name = short_name(model);
+                if ui
+                    .checkbox(&mut visible, &name)
+                    .on_hover_text(model)
+                    .changed()
+                {
+                    action = Some(Action::Select(model.clone()));
+                }
+                if visible {
+                    let alias = aliases.entry(model.clone()).or_default();
+                    ui.add(
+                        egui::TextEdit::singleline(alias)
+                            .char_limit(64)
+                            .desired_width(180.)
+                            .hint_text("Custom name"),
+                    )
+                    .on_hover_text("Name in Ask AI · Clear to restore the default");
+                }
+                ui.weak(model);
+            })
+        });
+    }
+
+    action
+}
+
 fn panel(
     ui: &mut Ui,
     preset: &Preset,
@@ -214,33 +260,7 @@ fn panel(
     });
     ui.add_space(4.);
     if let Some(account) = account {
-        ui.label("Show in Ask AI");
-        for model in &account.models {
-            let mut visible = setup.selected.contains(model);
-            ui.push_id(model, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let name = short_name(model);
-                    if ui
-                        .checkbox(&mut visible, &name)
-                        .on_hover_text(model)
-                        .changed()
-                    {
-                        action = Some(Action::Select(model.clone()));
-                    }
-                    if visible {
-                        let alias = setup.aliases.entry(model.clone()).or_default();
-                        ui.add(
-                            egui::TextEdit::singleline(alias)
-                                .char_limit(64)
-                                .desired_width(180.)
-                                .hint_text("Custom name"),
-                        )
-                        .on_hover_text("Name in Ask AI · Clear to restore the default");
-                    }
-                    ui.weak(model);
-                })
-            });
-        }
+        action = model_choices(ui, &account.models, &setup.selected, &mut setup.aliases);
         super::models::permissions(ui, &mut setup.access);
         if super::models::action(ui, "sign-out", "Disconnect") {
             action = Some(Action::Disconnect);
@@ -339,6 +359,37 @@ fn panel(
     action
 }
 impl Setup {
+    fn restore(&mut self, preferences: &Preferences) {
+        if !self.restored
+            && let Some(account) = &self.account
+        {
+            self.selected = preferences
+                .selected
+                .iter()
+                .filter(|m| account.models.contains(m))
+                .cloned()
+                .collect();
+            self.aliases.clone_from(&preferences.aliases);
+            self.access = preferences.access;
+            self.restored = true;
+        }
+    }
+
+    fn save(&self, preferences: &mut Preferences) -> bool {
+        if !self.restored || self.account.is_none() {
+            return false;
+        }
+        if self.selected == preferences.selected
+            && self.access == preferences.access
+            && self.aliases == preferences.aliases
+        {
+            return false;
+        }
+        preferences.selected.clone_from(&self.selected);
+        preferences.aliases.clone_from(&self.aliases);
+        preferences.access = self.access;
+        true
+    }
     fn busy(&self) -> bool {
         self.checking.is_some() || self.preference.is_some()
     }
@@ -389,6 +440,7 @@ impl Setup {
         self.connection = None;
         self.account = None;
         self.selected.clear();
+        self.restored = false;
         self.used = None;
         self.status = reason.into();
     }
@@ -571,16 +623,22 @@ impl Subscriptions {
         repository: Option<&Path>,
         registry: &mut Registry,
     ) -> bool {
-        for (setup, preset) in [(&mut self.codex, CODEX), (&mut self.grok, GROK)] {
+        let mut changed = false;
+        for ((setup, preset), prefs) in [(&mut self.codex, CODEX), (&mut self.grok, GROK)]
+            .into_iter()
+            .zip(&mut registry.cli)
+        {
+            setup.restore(prefs);
             egui::Frame::group(ui.style())
                 .inner_margin(12)
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     setup.show(ui, &preset, repository);
                 });
+            changed |= setup.save(prefs);
             ui.add_space(6.);
         }
-        self.sync_models(registry)
+        self.sync_models(registry) || changed
     }
 
     fn sync_models(&mut self, registry: &mut Registry) -> bool {
@@ -672,6 +730,31 @@ impl Subscriptions {
 mod tests {
     use super::*;
 
+    #[test]
+    fn restoring_cli_preferences_requires_sign_in_and_filters_unavailable_models() {
+        let mut prefs = Preferences {
+            selected: vec!["example-fast".into(), "gone".into()],
+            ..Default::default()
+        };
+        prefs.aliases.insert("example-fast".into(), "Fast".into());
+        prefs.access.web = reviewable_ai::provider::Permission::Off;
+        let mut registry = Registry::default();
+        registry.cli[0] = prefs;
+        let json = serde_json::to_string(&registry).unwrap();
+        let mut registry: Registry = serde_json::from_str(&json).unwrap();
+        let mut settings = Subscriptions::default();
+        settings.codex.restore(&registry.cli[0]);
+        assert!(!settings.sync_models(&mut registry));
+        settings.codex.example_check(Check::Account, &CODEX);
+        settings.codex.restore(&registry.cli[0]);
+        assert!(settings.sync_models(&mut registry));
+        assert_eq!(registry.connected.len(), 1);
+        assert_eq!(registry.connected[0].name, "Fast");
+        assert_eq!(
+            registry.connected[0].access.web,
+            reviewable_ai::provider::Permission::Off
+        );
+    }
     #[test]
     fn cli_names_are_short_and_never_change_wire_ids() {
         let mut registry = Registry::default();

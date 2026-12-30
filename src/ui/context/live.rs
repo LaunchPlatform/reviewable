@@ -318,6 +318,7 @@ fn select<'a>(
 }
 
 struct PreparedRequest {
+    citation: Option<String>,
     links: Option<links::Github>,
     resume: Option<Cursor>,
     parts: Parts,
@@ -832,20 +833,19 @@ impl State {
             let reference = location
                 .as_ref()
                 .or_else(|| quotes.first().and_then(|q| q.target.as_deref()));
-            let doc = reference
-                .map(|r| &r.document)
-                .or(active.as_ref())
-                .or(page.as_ref());
-            let original = reference.and_then(|r| r.lines.as_ref()).map_or_else(
-                || {
-                    source
-                        .as_ref()
-                        .is_some_and(|s| s.whole_side() == DiffSide::Left)
-                },
-                |r| r.base,
+            let links = links::Github::for_request(
+                reference,
+                active.as_ref(),
+                page.as_ref(),
+                source.as_ref(),
+                &quotes,
             );
+            let lookup_range = reference.and_then(|r| r.lines.clone());
+            let same_document =
+                reference.is_none_or(|r| active.as_ref().is_some_and(|d| d.matches(&r.document)));
             let mut prepared = PreparedRequest {
-                links: doc.and_then(|doc| links::Github::capture(doc, original)),
+                links,
+                citation: None,
                 resume,
                 parts: Parts::default(),
                 path: None,
@@ -876,65 +876,22 @@ impl State {
             {
                 return Err(STALE);
             }
+            if let Some(loc) = &location
+                && prepared.links.is_some()
+                && prepared.hover.is_none()
+                && prepared.source.is_some()
+            {
+                prepared.citation = Some(super::quotes::citation(loc, excerpt));
+            }
             prepared.attach_quotes(quotes, cancel)?;
             {
-                let valid = thread.is_none() || (location.is_some() && prepared.source.is_some());
+                let valid = same_document
+                    && (thread.is_none() || (location.is_some() && prepared.source.is_some()));
                 let files = active
                     .zip(source)
                     .filter(|_| valid && access.files != provider::Permission::Off)
                     .map(|(doc, source)| {
-                        let range = location.as_ref().and_then(|l| l.lines.as_ref());
-                        let side = range.map_or_else(
-                            || source.whole_side(),
-                            |r| {
-                                if r.base {
-                                    DiffSide::Left
-                                } else {
-                                    DiffSide::Right
-                                }
-                            },
-                        );
-                        let path = if side == DiffSide::Left {
-                            doc.before_path.unwrap_or(doc.view.path)
-                        } else {
-                            doc.view.path
-                        };
-                        let commit = doc
-                            .view
-                            .endpoints
-                            .as_ref()
-                            .filter(|_| doc.view.kind == crate::shell::ViewKind::Diff)
-                            .map(|ends| {
-                                (
-                                    std::path::PathBuf::from(&doc.repo),
-                                    if side == DiffSide::Left {
-                                        ends.before.clone()
-                                    } else {
-                                        ends.review.clone()
-                                    },
-                                )
-                            });
-                        let repo = doc
-                            .view
-                            .pull
-                            .as_ref()
-                            .map_or(doc.repo.as_str(), |p| &p.repository);
-                        let (label, revision) = if side == DiffSide::Left {
-                            ("original", &doc.view.base)
-                        } else {
-                            ("reviewed", &doc.view.review)
-                        };
-                        let oid = commit.as_ref().map_or(revision, |(_, oid)| oid);
-                        explore::ReviewFiles {
-                            scope: format!("{repo} · {label} {oid}"),
-                            commit,
-                            local: std::sync::OnceLock::new(),
-                            source,
-                            tree,
-                            side,
-                            path,
-                            line: range.map_or(1, |r| r.start),
-                        }
+                        explore::ReviewFiles::capture(doc, source, tree, lookup_range.as_ref())
                     });
                 let actions = Actions {
                     explain: prepared.explain_only(),
@@ -1309,6 +1266,49 @@ pub(in crate::ui) fn finish_request(ctx: &Context) {
 #[cfg(test)]
 mod tests {
     use super::{Arc, AtomicBool, DiffSide, Range, Source};
+    #[test]
+    fn mixed_quote_revisions_do_not_guess_the_first_file_revision() {
+        use crate::ui::context::{quotes, with};
+        let ctx = egui::Context::default();
+        let mut doc = crate::ui::context::tests::document();
+        doc.view = crate::ui::pulls::State::sample().snapshot().unwrap();
+        doc.view.review = "c".repeat(40);
+        doc.view.base = "b".repeat(40);
+        doc.original_oid = Some("a".repeat(40));
+        doc.view.path = "cache.rs".into();
+        with(&ctx, |s| s.document = Some(doc));
+        for base in [true, false] {
+            quotes::code(
+                &ctx,
+                "value".into(),
+                quotes::Action::Add,
+                Some((base, 4, 4)),
+            );
+        }
+        with(&ctx, |s| {
+            let mut input = std::mem::take(&mut s.book.sessions.chats[0].input);
+            input.model = s.book.models.connect("Codex", "example");
+            input.draft = "Compare".into();
+            s.send(&ctx, None, input);
+        });
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(prepared) = with(&ctx, |s| {
+                s.poll_live();
+                s.live.prepared.take()
+            }) {
+                if let Some(links) = prepared.links {
+                    assert_eq!(
+                        links.markdown("cache.rs:4", &AtomicBool::new(false)),
+                        "cache.rs:4"
+                    );
+                }
+                break;
+            }
+            assert!(start.elapsed().as_secs() < 4);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
     #[test]
     fn pending_reply_keeps_thinking_without_cancel_or_streamed_text() {
         use super::super::{Input, dock::Tool, header, panel::ContextUiState, with};

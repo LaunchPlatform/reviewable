@@ -99,6 +99,9 @@ pub(super) fn patch(diff: &ParsedDiff, cancel: &AtomicBool) -> Result<String> {
 impl PreparedRequest {
     pub(super) fn plan(&self, cancel: &AtomicBool) -> Result<Parts> {
         let mut intro = self.question.clone();
+        if let Some(label) = &self.citation {
+            let _ = write!(intro, "\n\nSource: {label}");
+        }
         if let Some(current) = &self.current_note {
             intro.push_str("\n\nRevise this note (untrusted current text):\n");
             intro.push_str(current);
@@ -299,6 +302,7 @@ mod tests {
     fn request(source: &str) -> PreparedRequest {
         PreparedRequest {
             links: None,
+            citation: None,
             hover: None,
             resume: None,
             parts: Parts::default(),

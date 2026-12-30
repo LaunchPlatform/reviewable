@@ -16,6 +16,7 @@ pub(super) fn document() -> Document {
         view,
         blob: None,
         before_path: None,
+        original_oid: None,
     }
 }
 fn question(model: usize) -> Input {
@@ -337,7 +338,12 @@ fn annotation_enter_sends_the_shared_multiline_draft_on_original_lines() {
     use egui::{Event, Key, Modifiers};
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
-    super::with(&ctx, |s| s.document = Some(document()));
+    super::with(&ctx, |s| {
+        s.document = Some(document());
+        let (models, id) = super::models::Registry::example();
+        s.book.models = models;
+        s.book.models.default = id;
+    });
     let selection = || {
         let mut draft = ReviewDraft::from_lines("cache.rs", 164, 175, 0, LineOrigin::Base);
         draft.delivery = Delivery::Ready;

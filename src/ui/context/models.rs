@@ -15,6 +15,8 @@ use reviewable_ai::{
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(in crate::ui) struct Registry {
     pub(super) items: Vec<Target>,
+    #[serde(default)]
+    pub(super) cli: [super::subscriptions::Preferences; 2],
     #[serde(skip)]
     pub(super) connected: Vec<Target>,
     #[serde(skip)]
@@ -593,7 +595,7 @@ impl Settings {
             ui.spacing_mut().item_spacing = egui::vec2(6., 5.);
             ui.spacing_mut().interact_size.y = 25.;
             ui.spacing_mut().button_padding = egui::vec2(8., 4.);
-            ui.label("Send shares your question and attached code with the selected model. Prior chat stays local. A loopback server can forward requests to other providers. Hosted APIs may charge for usage.");
+            ui.label("Model settings apply to all projects for this user. Send shares your question and attached code. Prior chat stays local. Hosted APIs may charge for usage.");
             ui.add_space(6.);
             self.notices(ui);
             if self.job.is_some() {
@@ -601,7 +603,7 @@ impl Settings {
                 return;
             }
             if !self.durable && !self.preview {
-                ui.label("History unavailable. Changes and credentials are session only.");
+                ui.label("User settings unavailable. Changes and credentials are session only.");
             }
             if self.sign_in.is_some() {
                 ui.label("Finish signing in with OpenRouter in your browser.");
@@ -709,7 +711,7 @@ pub(in crate::ui) fn page(ui: &mut Ui, repository: Option<&std::path::Path>) {
     super::with(&ui.ctx().clone(), |s| {
         s.settings.durable = s.store.is_some();
         if s.store.as_ref().is_some_and(super::history::Store::failed) {
-            ui.label("History write failed. Changes have not been saved.");
+            ui.label("Changes could not be saved. If another window edited model settings, reopen this window.");
         }
         s.dirty |= s.settings.show(ui, &mut s.book.models, repository);
     });

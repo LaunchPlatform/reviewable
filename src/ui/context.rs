@@ -37,6 +37,8 @@ struct Document {
     view: ViewSnapshot,
     blob: Option<String>,
     before_path: Option<String>,
+    #[serde(default)]
+    original_oid: Option<String>,
 }
 impl Document {
     fn matches(&self, other: &Self) -> bool {
@@ -171,6 +173,7 @@ struct HoverContext {
     definition: Option<(u32, u32)>,
 }
 
+#[derive(Clone, Copy)]
 enum Intent {
     Question,
     Revise(usize),
@@ -570,6 +573,7 @@ impl super::ReviewApp {
                     .unwrap_or_default(),
                 view,
                 blob: None,
+                original_oid: self.pulls.original_oid().map(str::to_owned),
                 before_path: self.pulls.original_path().map(str::to_owned),
             });
         let document = if self.internal_page().is_some() {
@@ -597,6 +601,7 @@ impl super::ReviewApp {
                     view: self.capture(),
                     // The editor normally supplies this while painting. Expanded
                     // Context hides that column but must keep the same citation scope.
+                    original_oid: None,
                     before_path: if self.context_ui.expanded {
                         super::text_view::before_path(session).map(str::to_owned)
                     } else {

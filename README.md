@@ -65,6 +65,15 @@ Select text in code, a pull request, or a Markdown preview and right-click. Choo
 
 If the model includes a separate thinking block in its answer, expand **Thinking** to read it.
 
+**AI models** are shared across projects for your user account. Reviewable
+stores provider settings, display names, CLI model choices and permissions in
+`ai-models.json` in its local user data directory. Existing API models migrate
+automatically. Each window loads these settings at startup. Only one window
+saves chat history at a time. CLI sign-in lasts for the current window.
+
+In GitHub reviews, click PR and file references to open GitHub. Hover over
+an answer and choose **Copy Markdown** to keep the links when pasting elsewhere.
+
 **Tool permissions** are under each connected CLI provider and in each API
 model editor. Set **Review files and diff** and **Public web** separately.
 Both default to **Ask each time**. Approve or deny a lookup in the answer.
@@ -75,7 +84,7 @@ Submitting still shares the question and its attachments.
 **CLI providers (experimental, Unix)**. Open a checkout and choose
 **Project → AI models… → CLI providers**. Choose **Find codex** or **Find grok**
 and confirm the path points to the official Codex or Grok Build CLI. Reviewable checks the protocol after approval. Choose **Sign in with browser**.
-Check the models to show in Ask AI. In chat and annotations, choose a model
+Check the models to show in Ask AI. Enter a custom name or leave it blank for the suggested short name. In chat and annotations, choose a model
 and, where available, its reasoning effort. Effort applies to this model across
 the window. Leave it at **Model default** to use the provider’s preference. **Send** and **Retry** share your question
 and attached code immediately, without a second confirmation.

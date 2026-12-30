@@ -16,6 +16,65 @@ pub(in crate::ui::context) struct ReviewFiles {
 }
 
 impl ReviewFiles {
+    pub(super) fn capture(
+        doc: super::super::Document,
+        source: Source,
+        tree: Option<Arc<Tree>>,
+        range: Option<&super::Range>,
+    ) -> Self {
+        let side = range.map_or_else(
+            || source.whole_side(),
+            |r| {
+                if r.base {
+                    DiffSide::Left
+                } else {
+                    DiffSide::Right
+                }
+            },
+        );
+        let path = if side == DiffSide::Left {
+            doc.before_path.unwrap_or(doc.view.path)
+        } else {
+            doc.view.path
+        };
+        let commit = doc
+            .view
+            .endpoints
+            .as_ref()
+            .filter(|_| doc.view.kind == crate::shell::ViewKind::Diff)
+            .map(|ends| {
+                (
+                    std::path::PathBuf::from(&doc.repo),
+                    if side == DiffSide::Left {
+                        ends.before.clone()
+                    } else {
+                        ends.review.clone()
+                    },
+                )
+            });
+        let repo = doc
+            .view
+            .pull
+            .as_ref()
+            .map_or(doc.repo.as_str(), |p| &p.repository);
+        let (label, revision) = if side == DiffSide::Left {
+            ("original", doc.original_oid.as_deref().unwrap_or_default())
+        } else {
+            ("reviewed", doc.view.review.as_str())
+        };
+        let oid = commit.as_ref().map_or(revision, |(_, oid)| oid.as_str());
+        Self {
+            scope: format!("{repo} · {label} {oid}"),
+            commit,
+            local: std::sync::OnceLock::new(),
+            source,
+            tree,
+            side,
+            path,
+            line: range.map_or(1, |r| r.start),
+        }
+    }
+
     fn snapshot(&self, cancel: &AtomicBool) -> Option<&Tree> {
         // PR trees always belong to the reviewed head. Local diffs use the exact endpoint below.
         if self.side == DiffSide::Right

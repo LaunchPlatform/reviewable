@@ -391,6 +391,7 @@ pub(in crate::ui) fn sample_selection() -> Quote {
         view,
         blob: None,
         before_path: None,
+        original_oid: None,
     };
     Quote::new(
         "Choose Call path to here → File map.".into(),

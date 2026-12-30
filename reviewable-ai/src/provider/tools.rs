@@ -325,14 +325,14 @@ mod tests {
     async fn last_round_cannot_send_an_unused_web_request() {
         struct Repeat;
         impl Conversation for Repeat {
-            async fn next(&mut self) -> Result<Step> {
-                Ok(Step::Invoke(
+            fn next(&mut self) -> impl Future<Output = Result<Step>> {
+                std::future::ready(Ok(Step::Invoke(
                     Call {
                         name: "fetch_url".into(),
                         arguments: json!({}),
                     },
                     String::new(),
-                ))
+                )))
             }
             fn evidence(&mut self, _: &Call, _: &str) -> Result<()> {
                 Ok(())

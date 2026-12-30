@@ -554,6 +554,11 @@ impl State {
     }
 
     // Available before the asynchronously prepared symbol index.
+    pub(super) fn original_oid(&self) -> Option<&str> {
+        self.original_path()?;
+        Some(&self.changes()?.revisions.base)
+    }
+
     pub(super) fn original_path(&self) -> Option<&str> {
         if self.visit.pending.is_some() || self.browser.target.is_some() {
             return None;
