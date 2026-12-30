@@ -58,13 +58,13 @@ pub(in crate::ui) fn model_actions(
     if ui.available_width() < 238. {
         return ui
             .vertical(|ui| {
-                model_picker(ui, selected, models);
+                model_picker(ui, selected, models, &models.connected);
                 ui.horizontal_wrapped(|ui| send_actions(ui, models.find(*selected), ready))
                     .inner
             })
             .inner;
     }
-    model_picker(ui, selected, models);
+    model_picker(ui, selected, models, &models.connected);
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         send_actions(ui, models.find(*selected), ready)
     })
@@ -80,7 +80,12 @@ fn send_actions(
     kit::primary(ui, "paper-plane-tilt", label, ready)
 }
 
-pub(super) fn model_picker(ui: &mut Ui, selected: &mut usize, models: &super::models::Registry) {
+pub(super) fn model_picker(
+    ui: &mut Ui,
+    selected: &mut usize,
+    models: &super::models::Registry,
+    agents: &[super::models::Target],
+) {
     egui::ComboBox::from_id_salt("reply-model")
         .selected_text(if *selected < MODELS.len() {
             format!("Demo · {}", models.label(*selected))
@@ -90,6 +95,13 @@ pub(super) fn model_picker(ui: &mut Ui, selected: &mut usize, models: &super::mo
         .width(ui.available_width().min(136.))
         .truncate()
         .show_ui(ui, |ui| {
+            if !agents.is_empty() {
+                ui.weak("Coding subscriptions");
+                for m in agents {
+                    ui.selectable_value(selected, m.id, &m.name);
+                }
+                ui.separator();
+            }
             for m in models.items.iter().filter(|m| m.available()) {
                 ui.selectable_value(selected, m.id, models.picker_label(m))
                     .on_hover_text(m.description());
@@ -195,7 +207,11 @@ fn response(
     let calls = m.activity.as_ref().map_or(&[][..], |a| a.as_slice());
     widgets::thinking(ui, &m.thinking, calls, m.status);
     match m.status {
-        Status::Pending => {}
+        Status::Pending => {
+            if !m.streaming.is_empty() {
+                ui.label(&m.streaming);
+            }
+        }
         Status::Cancelled => {
             ui.weak("Cancelled");
         }

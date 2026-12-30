@@ -1,4 +1,4 @@
-//! One isolated CLI per attempt. Call only from a dedicated synchronous worker.
+//! One isolated CLI per sign-in. Call only from a dedicated synchronous worker.
 //! A fresh home prevents reuse of user CLI routing, credentials and hooks.
 //! This is transport isolation, not a sandbox for arbitrary executables.
 
@@ -22,7 +22,7 @@ const TIMEOUT: &str = "Agent timed out.";
 const FRAME: usize = 1024 * 1024;
 const LIFETIME: Duration = Duration::from_secs(120);
 
-/// A single attempt. The only output queue is a buffered OS pipe.
+/// A single session. The only output queue is a buffered OS pipe.
 /// Drop on the worker thread to tear down the process group and private home.
 pub struct Process {
     runtime: Runtime,
@@ -31,6 +31,8 @@ pub struct Process {
     output: BufReader<ChildStdout>,
     home: tempfile::TempDir,
     agent: Agent,
+    pub(crate) authenticated: bool,
+    pub(crate) acp_session: Option<String>,
     deadline: Instant,
     bytes_left: usize,
     denials_left: usize,
@@ -41,6 +43,58 @@ impl std::fmt::Debug for Process {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Process").finish_non_exhaustive()
     }
+}
+
+/// Validate the entry point as well as the file it resolves to. A directory
+/// alias into the checkout can otherwise hide an outward-pointing symlink.
+pub(crate) fn resolve(executable: &Path, root: &Path) -> Result<std::path::PathBuf> {
+    if !executable.is_absolute()
+        || !root.is_dir()
+        || executable
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err(LAUNCH);
+    }
+    let binary = executable.canonicalize().map_err(|_| LAUNCH)?;
+    if !binary.is_file() || binary.starts_with(root) || executable.starts_with(root) {
+        return Err(LAUNCH);
+    }
+    for parent in executable.ancestors().skip(1) {
+        if parent.canonicalize().map_err(|_| LAUNCH)?.starts_with(root) {
+            return Err(LAUNCH);
+        }
+    }
+    #[cfg(unix)]
+    check_installation(&binary)?;
+    Ok(binary)
+}
+
+// Codex checks for bwrap on PATH even when it ships its own copy.
+// Nix links the resource to a separate bubblewrap package. Follow that link
+// only within the store, without inheriting the caller's PATH.
+fn agent_path(agent: Agent, binary: &Path, store: &Path) -> std::ffi::OsString {
+    const BASE: &str = "/usr/bin:/bin";
+    if agent == Agent::Codex
+        && let Some(package) = binary.parent().and_then(Path::parent)
+        && package.parent() == Some(store)
+        && binary == package.join("bin/codex")
+    {
+        let resource = package.join("codex-resources/bwrap");
+        if let Ok(sandbox) = resource.canonicalize()
+            && sandbox.is_file()
+            && sandbox.starts_with(store)
+            && sandbox.ends_with("bwrap")
+            && let Some(dir) = sandbox.parent()
+            && (sandbox == resource
+                || (sandbox.ends_with("bin/bwrap")
+                    && dir.parent().and_then(Path::parent) == Some(store)))
+            && let Ok(path) = std::env::join_paths([dir, Path::new("/usr/bin"), Path::new("/bin")])
+        {
+            return path;
+        }
+    }
+    BASE.into()
 }
 
 impl Process {
@@ -55,6 +109,16 @@ impl Process {
         repository: &Path,
         cancel: &AtomicBool,
     ) -> Result<Self> {
+        Self::launch_checked(agent, executable, repository, cancel, |_| Ok(()))
+    }
+
+    pub(crate) fn launch_checked(
+        agent: Agent,
+        executable: &Path,
+        repository: &Path,
+        cancel: &AtomicBool,
+        verify: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<Self> {
         if cancel.load(Ordering::Relaxed) {
             return Err(CANCELLED);
         }
@@ -63,16 +127,7 @@ impl Process {
             return Err(LAUNCH);
         }
         let root = repository.canonicalize().map_err(|_| LAUNCH)?;
-        let binary = executable.canonicalize().map_err(|_| LAUNCH)?;
-        if !root.is_dir()
-            || !binary.is_file()
-            || executable.starts_with(&root)
-            || binary.starts_with(&root)
-        {
-            return Err(LAUNCH);
-        }
-        #[cfg(unix)]
-        check_installation(&binary)?;
+        let binary = resolve(executable, &root)?;
         // Ignore TMPDIR from the invoking environment. Never nest in a checkout.
         let temp = Path::new("/tmp").canonicalize().map_err(|_| LAUNCH)?;
         if temp.starts_with(&root) {
@@ -92,16 +147,26 @@ impl Process {
             .enable_all()
             .build()
             .map_err(|_| LAUNCH)?;
-        let mut command = Command::new(binary);
+        let mut command = Command::new(&binary);
         let args: &[&str] = match agent {
             Agent::Codex => &["app-server"],
-            Agent::GrokBuild => &["agent", "stdio"],
+            Agent::GrokBuild => {
+                std::fs::write(home.path().join("reviewable.md"), crate::grok::PROFILE)
+                    .map_err(|_| LAUNCH)?;
+                &[
+                    "agent",
+                    "--no-leader",
+                    "--agent-profile",
+                    "reviewable.md",
+                    "stdio",
+                ]
+            }
         };
         command
             .args(args)
             .current_dir(home.path())
             .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", agent_path(agent, &binary, Path::new("/nix/store")))
             .env("HOME", home.path())
             .env("CODEX_HOME", home.path())
             .env("TMPDIR", home.path())
@@ -109,6 +174,10 @@ impl Process {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        if agent == Agent::GrokBuild {
+            // Explicit operator choice takes precedence over model-specific harnesses.
+            command.env("GROK_AGENT", home.path().join("reviewable.md"));
+        }
         #[cfg(unix)]
         command.process_group(0);
         if cancel.load(Ordering::Relaxed) {
@@ -116,6 +185,8 @@ impl Process {
         }
         let mut child = {
             let _guard = runtime.enter();
+            // Check the approved file after all potentially slow setup.
+            verify(&binary)?;
             command.spawn().map_err(|_| LAUNCH)?
         };
         let input = child.stdin.take().ok_or(LAUNCH)?;
@@ -127,11 +198,20 @@ impl Process {
             output,
             home,
             agent,
+            authenticated: false,
+            acp_session: None,
             deadline: Instant::now() + LIFETIME,
             bytes_left: 8 * FRAME,
             denials_left: 32,
             failure: None,
         })
+    }
+
+    // Reset per-attempt limits only after a successful previous exchange.
+    pub(crate) fn begin_turn(&mut self) {
+        self.deadline = Instant::now() + LIFETIME;
+        self.bytes_left = 8 * FRAME;
+        self.denials_left = 32;
     }
 
     /// Isolated working directory for session setup.
@@ -184,6 +264,9 @@ impl Process {
             if value.get("method").is_none() || value.get("id").is_none() {
                 return Ok(value);
             }
+            if self.agent == Agent::Codex {
+                crate::codex::trace::deny_request(&value);
+            }
             self.denials_left = self.denials_left.checked_sub(1).ok_or(LIMIT)?;
             let mut response = json!({
                 "id": value["id"],
@@ -191,6 +274,9 @@ impl Process {
             });
             if value.get("jsonrpc").is_some() {
                 response["jsonrpc"] = json!("2.0");
+            }
+            if self.agent == Agent::Codex {
+                crate::codex::trace::send_denial();
             }
             self.write(&response, cancel)?;
         }
@@ -275,12 +361,21 @@ impl Drop for Process {
 }
 
 #[cfg(unix)]
-fn check_installation(binary: &Path) -> Result<()> {
+pub(crate) fn check_installation(binary: &Path) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
     let uid = rustix::process::geteuid().as_raw();
     let system_uid = Path::new("/").metadata().map_err(|_| LAUNCH)?.uid();
+    let mut linked = false;
     for path in binary.ancestors() {
         let entry = path.metadata().map_err(|_| LAUNCH)?;
+        // Package stores may deduplicate root-owned, read-only executables.
+        // For multiple names require system ownership up the entire tree.
+        if entry.is_file() && entry.nlink() > 1 {
+            linked = true;
+        }
+        if linked && (entry.uid() != 0 || (entry.is_file() && entry.mode() & 0o222 != 0)) {
+            return Err("Choose a CLI without mutable hard links.");
+        }
         if entry.is_dir() && entry.mode() & 0o1000 != 0 && entry.uid() == system_uid {
             continue;
         }

@@ -1,68 +1,72 @@
 # Ask AI with a coding subscription
 
-**Proposal.** Let reviewers choose Codex or Grok Build alongside the direct
-models in [the Ask AI implementation](https://github.com/LaunchPlatform/reviewable/pull/231).
-Start with Codex. Each reviewer runs an official CLI locally and signs in with
-their own account. Reviewable needs no hosted service or shared vendor key.
+## Using the experimental connection
 
-The first use case is a question about a diff such as “Does the caller handle
-this new error?” The reviewer should be able to see which revision the agent
-searched, follow a citation to the caller, and stop the search at any time.
-A subscription may cover eligible agent usage. It does not grant general API
-access or guarantee access to every model in the consumer app.
+1. Install the official CLI on Unix. Open a checkout and go to
+   **Project → AI models… → Coding subscriptions**. **Check installation**
+   checks your saved choice first, then searches absolute `PATH` entries
+   in order, skipping unsafe candidates. Desktop fallback directories
+   include user and system bins, Homebrew on macOS and Nix profiles on Linux
+   (including `~/.nix-profile/bin` and `/run/current-system/sw/bin`).
+   **Custom path… → Check path** overrides discovery for the current choice.
+   Enter an absolute file path without arguments. Discovery never runs a CLI.
+2. Verify the path and resolved executable. Approval lets the file run as
+   you and handle sign-in and shared code. **Approve for this window** keeps
+   the choice in memory. **Approve and remember** saves the provider, entry
+   path, resolved path and file identity in local app data under `cli-approvals`.
+   This saves no credentials. A package upgrade or changed symlink target
+   requires approval again. To return to PATH discovery, disconnect, choose
+   **Forget saved CLI** and check again. A missing saved file stays visible
+   as an error until you forget it or choose another file.
+   Use **Test protocol**, then **Sign in with browser**.
+   This creates a new CLI home. Reviewable neither imports a terminal login
+   nor stores browser credentials in the model registry.
+3. Select one model per provider. Choose it in Ask AI. Check your selection before
+   clicking **Send** or **Retry**. Both immediately share your question
+   and attached code, including all parts, with the provider.
+   Each question uses a fresh thread or ACP session in the same signed-in
+   process. Responses stream into chat. Tool-based annotations and the raw
+   HTTP console require a direct model.
+4. **Disconnect** or close the window to end the session. Switching a model
+   retires the previous picker ID. A Codex overload or invalid-parameters
+   rejection before a turn starts keeps the model available for manual
+   **Retry**. Each attempt rechecks the account, quota and model. The
+   console reports numeric RPC codes and known notification names without
+   copying CLI messages. Cancellation or an ambiguous failure can terminate
+   the process. Disconnect and sign in again to recover. An unavailable
+   subscription never redirects to another provider or uses a saved API key.
 
-## Implementation status
+## Compatibility and limits
 
-The `reviewable-ai` crate defines the worker interface shared by simulation,
-direct providers and subscription sessions. A subscription attempt checks
-the active provider, account, billing mode and model before passing the
-confirmed prompt to the session. Offline tests use a fake session.
-The app still offers only simulation and direct providers. Saved model IDs
-and the on-disk registry format are unchanged. The Unix transport runs a caller-verified
-binary in a new private directory with a fresh home and fixed arguments.
-It rejects repository-local paths, denies all client requests, and bounds
-each frame to 1 MiB and each attempt to 8 MiB and 120 seconds. The worker
-kills its process group on teardown. Other platforms fail closed.
+- Reviewable checks the file and checkout boundary again before protocol
+  testing and sign-in. Mutable hard links are blocked. Read-only files in
+  root-owned directory trees can be shared by package stores. The final
+  identity check and process creation are separate operations. Trust the
+  local account and installer, and avoid updating the CLI during launch.
 
-The worker is for trusted executables only. A process group cannot contain
-detached descendants or prevent internal CLI tools, host file access,
-system-wide routing overrides or network calls. Vendor-specific policy
-verification and account integration are still required before activation.
-
-The Codex adapter targets the App Server v2 schema generated locally with
-`codex-cli 0.172.0-alpha.2`. Tests cover browser login correlation, ChatGPT
-identity and quota, paged model discovery, ephemeral threads, text streaming
-and interruption. The app checks standard installation locations without
-executing a binary. Storybook exercises the picker with synthetic accounts.
-Real processes report unverified billing until release testing establishes
-routing, tool confinement and fallback behavior. No account is persisted.
-
-The Grok Build adapter uses ACP v1 with flat model configuration options.
-The app can check local installation and Storybook shows model selection.
-ACP alone cannot attest to the account, subscription or API fallback settings.
-The adapter stops after initialization until a separate verifier is available.
-Tests inject eligibility evidence only through a private fake transport.
-
-## Connecting an account
-
-1. In **AI models**, choose **Connect ChatGPT via Codex** or **Connect Grok
-   Build**. Check the installed executable and version. If missing, link to
-   the vendor's installation guide. Never install or update it silently.
-2. Offer the CLI's browser sign-in or reuse its signed-in session. Show the
-   active account, authentication method and available quota where reported.
-   Let the CLI own credentials and refresh. Never import token files.
-3. List models exposed by that session. Save a named choice and optionally
-   make it the default. Keep multiple choices per account. Revalidate the
-   account, provider and model before sending or resuming a conversation.
-4. Preview the question, selected code, destination and permitted context.
-   Explain that the CLI runs locally and can send source to its cloud service.
-   Require explicit confirmation. Show activity and a Stop action during a turn.
-
-If sign-in expires, the account changes, a model disappears or access runs
-out, preserve the draft and explain how to reconnect or choose another model.
-Never silently switch accounts, use API credits or retry with another provider.
-If the billing mode cannot be established, disable the subscription option.
-Removing a saved choice leaves the user's CLI login intact.
+- Codex uses App Server v2 without a release allowlist. **Test protocol**
+  checks initialization and the isolated home. Sign-in then verifies the
+  browser flow, account, subscription usage and available models. If the
+  handshake identifies a CLI version, threads from that same process must
+  report it consistently. A later connection can use a different release.
+  Keep remote control disabled and ensure Linux permits Codex sandbox setup.
+  The app checks ChatGPT login, plan, ordinary included usage, quota windows
+  and model list. It rejects active credits or exceeded limits. Requests use
+  ephemeral read-only threads with shell and web search disabled.
+- Grok Build must support ACP v1, the `grok.com` browser flow, the xAI auth
+  and billing extensions, and flat model options. The adapter accepts SuperGrok
+  and Heavy tiers with available included usage and on-demand billing disabled.
+  It disables the shared leader and pins a dedicated profile through both the CLI flag and GROK_AGENT. The profile disables automatic tools and denies its one declared question tool.
+- Each exchange has a 120-second deadline, an 8 MiB traffic limit and a
+  1 MiB frame limit. The worker rejects checkout-local binaries, clears the
+  inherited environment and denies CLI requests to the client. A process group
+  cannot sandbox arbitrary executables or guarantee removal of detached children.
+  Use only trusted installations outside the checkout.
+- CLI and provider policy can change. Local checks cannot guarantee billing or
+  tool behavior on a live account. Tests use synthetic subprocesses and simulated
+  accounts. A live release check with consent is still outstanding. Start with
+  a synthetic question in a disposable checkout. Check the destination and
+  provider usage records before sharing private code.
 
 ## Integration boundary
 
@@ -80,7 +84,7 @@ flowchart TD
 ```
 
 Keep the direct request path and offline simulation available. Share saved
-model identities, the picker, prompt preview, progress and history. Agent
+model identities, the picker, prompt preparation, progress and history. Agent
 sessions additionally need capability negotiation, account checks, tool
 decisions, cancellation and session teardown. Keep protocol details out of
 egui. The `reviewable-ai` crate owns direct provider protocols, destination
@@ -90,7 +94,7 @@ The app owns the registry, session secrets, worker lifecycle and UI.
 | Adapter | Proposed transport and verification |
 | --- | --- |
 | Codex | Launch `codex app-server` over stdio. Initialize JSON-RPC, use `account/read`, `account/login/start`, `account/rateLimits/read` and `model/list` where supported. Start a thread with `thread/start`, send `turn/start`, consume streamed events and stop with `turn/interrupt`. Generate bindings against a tested CLI version. |
-| Grok Build | Launch `grok agent stdio`. Use the CLI's browser login and negotiate [ACP](https://agentclientprotocol.com/) capabilities. Test `session/new`, model options, `session/prompt`, updates, permission requests and `session/cancel`. Verify how the CLI reports account and billing mode independently of ACP. Evaluate the Rust `agent-client-protocol` crate against recorded synthetic sessions. |
+| Grok Build | Launch `grok agent --no-leader --agent-profile reviewable.md stdio`. Use the CLI's browser login and negotiate [ACP](https://agentclientprotocol.com/) capabilities. Test `session/new`, model options, `session/prompt`, updates, permission requests and `session/cancel`. Verify how the CLI reports account and billing mode independently of ACP. Evaluate the Rust `agent-client-protocol` crate against recorded synthetic sessions. |
 
 Use Tokio process and I/O support with Serde JSON in a background worker.
 Accept only trusted executable paths outside the repository. Start in an

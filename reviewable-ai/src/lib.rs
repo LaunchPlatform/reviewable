@@ -2,12 +2,14 @@
 #[cfg(feature = "bedrock")]
 mod bedrock;
 pub mod codex;
+pub mod connection;
 mod models;
 pub mod openrouter;
 pub mod provider;
 
 pub mod explore;
 pub mod grok;
+pub mod installation;
 pub mod worker;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -26,7 +28,7 @@ pub trait Backend {
     ) -> Result<String, &'static str>;
 }
 
-/// Subscription CLI selected during preview.
+/// Subscription CLI selected in Ask AI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Agent {
@@ -48,7 +50,7 @@ pub enum Billing {
     Unknown,
 }
 
-/// Identity shown during confirmation. Never store CLI credentials here.
+/// Identity bound to a selected model. Never store CLI credentials here.
 #[derive(PartialEq, Eq)]
 pub struct Choice {
     /// Expected CLI provider.
@@ -60,6 +62,7 @@ pub struct Choice {
 }
 
 /// Fresh discovery result from the session that will perform the turn.
+#[derive(Clone)]
 pub struct Capabilities {
     /// Active provider.
     pub agent: Agent,

@@ -531,7 +531,7 @@ fn tool_output(text: &str) -> bool {
             })
 }
 
-type Answer = Result<(String, Response)>;
+type Answer = std::result::Result<(String, Response), String>;
 struct Job {
     id: u64,
     target: usize,
@@ -547,6 +547,9 @@ pub(super) struct Live {
     jobs: Vec<Job>,
 }
 impl Live {
+    pub(super) fn active_model(&self, model: usize) -> bool {
+        self.jobs.iter().any(|job| job.target == model)
+    }
     pub(super) fn busy(&self) -> bool {
         self.jobs.len() >= 2 || self.waiting.is_some()
     }
@@ -685,6 +688,7 @@ impl State {
         if self.live.waiting.is_some() || self.live.jobs.len() >= 2 {
             return self.fail_live(id, "Finish or cancel another request first.");
         }
+        let subscription = self.book.models.agent(model);
         let repo = self.request_repo().cloned();
         let Some(message) = self.book.message(id) else {
             return;
@@ -737,7 +741,7 @@ impl State {
                 return Err(STALE);
             }
             prepared.attach_quotes(quotes, cancel)?;
-            if !prepared.explain_only() {
+            if !subscription && !prepared.explain_only() {
                 let actions = Actions {
                     selected: prepared
                         .selection
@@ -857,6 +861,14 @@ impl State {
             .chats
             .iter()
             .position(|chat| chat.messages.iter().any(|message| message.id == id));
+        let connection = if self.book.models.agent(target.id) {
+            let Some(cli) = self.settings.subscriptions.connection(target.id) else {
+                return self.fail_live(id, "Reconnect the subscription in AI models.");
+            };
+            Some(cli)
+        } else {
+            None
+        };
         let prompt = parts.prompts.join("\n\n--- Next request ---\n\n");
         let body = self.console.begin(id, chat, &target, &system, &prompt);
         if let Some(actions) = &actions {
@@ -883,6 +895,9 @@ impl State {
                 .prompts
                 .iter()
                 .map(|prompt| match &actions {
+                    _ if connection.is_some() => {
+                        serde_json::json!({"model":target.model,"input":cli_prompt(&system,prompt)})
+                    }
                     Some(host) => tools::initial(&target, &system, prompt, host),
                     None => provider::payload(&target, &system, prompt),
                 })
@@ -896,22 +911,30 @@ impl State {
             let mut total = 0;
             for prompt in &parts.prompts {
                 if cancel.load(Ordering::Relaxed) {
-                    return Err("Cancelled");
+                    return Err("Cancelled".into());
                 }
-                let reply = if let Some(host) = &mut actions {
+                let stream = |chunk: &str| {
+                    if let Ok(mut buffer) = sink.lock() {
+                        buffer.push_str(chunk);
+                    }
+                    wake.request_repaint_after(std::time::Duration::from_millis(40));
+                };
+                let reply = if let Some(cli) = &connection {
+                    tools::Reply::Text(cli.answer(
+                        &target.model,
+                        &cli_prompt(&system, prompt),
+                        cancel,
+                        stream,
+                    )?)
+                } else if let Some(host) = &mut actions {
                     tools::exchange(&target, session.clone(), &system, prompt, host, cancel)?
                 } else {
                     let backend = provider::custom(&target, session.clone(), &system);
-                    tools::Reply::Text(backend.answer(prompt, cancel, |chunk| {
-                        if let Ok(mut buffer) = sink.lock() {
-                            buffer.push_str(chunk);
-                        }
-                        wake.request_repaint_after(std::time::Duration::from_millis(40));
-                    })?)
+                    tools::Reply::Text(backend.answer(prompt, cancel, stream)?)
                 };
                 total += reply.text().len();
                 if total > 1024 * 1024 {
-                    return Err("Combined response exceeds 1 MiB. Select fewer lines.");
+                    return Err("Combined response exceeds 1 MiB. Select fewer lines.".into());
                 }
                 answers.push(reply);
             }
@@ -951,11 +974,16 @@ impl State {
                 continue;
             }
             if let Ok(mut delta) = job.delta.try_lock() {
+                if self.book.models.agent(job.target)
+                    && let Some(message) = self.book.message(job.id)
+                {
+                    message.streaming.push_str(&delta);
+                }
                 self.console.chunk(job.id, &delta);
                 delta.clear();
             }
             if let Some(result) = Worker::poll(&mut job.worker) {
-                match result.unwrap_or(Err("Request stopped.")) {
+                match result.unwrap_or_else(|_| Err("Request stopped.".into())) {
                     Ok((text, Response::InvalidExplanation)) => {
                         self.console.record_reply(job.id, text);
                         self.fail_live(job.id, "The model returned structured data instead of an explanation. See Agent console for the reply. Try a more specific question.");
@@ -974,7 +1002,7 @@ impl State {
                             self.complete(job.id, Some((rendered.summary, rendered.body)));
                         }
                     }
-                    Err(reason) => self.fail_live(job.id, reason),
+                    Err(reason) => self.fail_live(job.id, &reason),
                 }
             } else {
                 self.live.jobs.push(job);
@@ -1029,6 +1057,12 @@ pub(super) fn render_answer(
         remaining = remaining.checked_sub(1)?;
         crate::exploration::LineLink::resolve(url, oid, path, side, lines.clone()).map(Arc::new)
     }))
+}
+
+fn cli_prompt(system: &str, prompt: &str) -> String {
+    format!(
+        "{system}\nUse only the supplied text. No tools or external actions. Answer in Markdown.\n\n{prompt}"
+    )
 }
 
 pub(in crate::ui) fn finish_request(ctx: &Context) {

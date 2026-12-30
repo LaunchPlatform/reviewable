@@ -65,6 +65,25 @@ Select text in code, a pull request, or a Markdown preview and right-click. Choo
 
 If the model includes a separate thinking block in its answer, expand **Thinking** to read it.
 
+**Coding subscriptions (experimental, Unix)**. Open a checkout and choose
+**Project → AI models… → Coding subscriptions**. Choose **Check installation**
+and confirm the path points to the official Codex or Grok Build CLI. Choose
+**Test protocol**, then **Sign in with browser**. Pick a model in settings
+and select it in the Ask AI picker. **Send** and **Retry** share your question
+and attached code immediately, without a second confirmation.
+The CLI sends it to its cloud service and uses your account's quota.
+**Disconnect** or close the app window to end the login. Each question starts
+a fresh conversation. The app leaves your terminal login alone.
+
+**Check installation** looks for a saved CLI, then searches `PATH` and
+desktop fallback locations (including NixOS profiles). To pick another file,
+choose **Custom path…** and **Check path**. Verify the resolved executable.
+Use **Approve for this window** for temporary access. **Approve and remember**
+saves the preferred CLI across restarts. A changed executable requires fresh
+approval. Checkout-local CLIs are blocked. Check the protocol
+requirements and billing restrictions in [subscription support](docs/subscription-agents.md).
+The adapters have only been tested offline. Try a synthetic question before sharing code.
+
 Use **Ask AI** in the toolbar for a whole file. For a line or range, click or drag the line numbers and choose **Ask AI**. In Unified, open a deletion marker and right-click the deleted text to ask about the original lines. Switching between **Ask AI** and **Review comment** keeps the same draft. In **Ask AI**, press **Enter** to send or **Shift+Enter** to insert a line break. **Send** and **Ctrl/Cmd+Enter** also send immediately. The default is offline simulation. Choose **Project → AI models…**, open **Manage AI models** in the picker, or search for **AI models** in the command panel. Add a preset or enter a Chat Completions API root, for example `http://127.0.0.1:11434/v1` for Ollama. Enter an installed model ID or use **Test connection and list models**. Hosted presets link to provider key pages. Choose session-only storage if the OS keyring is unavailable. Duplicate a saved model to reuse its connection.
 
 Direct reviews require [native tool calling](docs/ask-ai.md#review-tools). Choose a model that supports Chat Completions function calling or Amazon Bedrock Converse tools. Each review part can make up to four non-streaming tool requests. Tools can read and search the attached selection, propose notes or revisions, and render diagrams. Expand a **Tool** row in **Agent console** for arguments and results. Copied logs and session exports include tool names and statuses. Arguments and results stay in the recent view, though the dialogue itself can contain the same code.

@@ -207,6 +207,8 @@ struct Message {
     thinking: String,
     #[serde(skip)]
     activity: Option<actions::Activity>,
+    #[serde(skip)]
+    streaming: String,
     answer: String,
     #[serde(skip)]
     rendered: Option<Arc<Markdown>>,
@@ -312,6 +314,7 @@ impl Book {
             status: Status::Pending,
             thinking: String::new(),
             activity: None,
+            streaming: String::new(),
             answer: String::new(),
             rendered: None,
         });
@@ -496,6 +499,7 @@ impl State {
         if let Some(m) = self.book.message(id)
             && m.status == Status::Pending
         {
+            m.streaming.clear();
             if let Some((text, body)) = result {
                 m.answer = text;
                 m.rendered = Some(body);
@@ -513,6 +517,7 @@ impl State {
         if let Some(m) = self.book.message(id)
             && m.status == Status::Pending
         {
+            m.streaming.clear();
             m.status = Status::Cancelled;
             self.dirty = true;
         }
@@ -547,6 +552,10 @@ pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
             )
         });
         s.poll_live();
+        s.dirty |= s
+            .settings
+            .subscriptions
+            .retire(&mut s.book.models, |id| s.live.active_model(id));
         s.console.poll_export(ctx);
         let mut done = vec![];
         s.jobs.retain_mut(|(id, job)| {

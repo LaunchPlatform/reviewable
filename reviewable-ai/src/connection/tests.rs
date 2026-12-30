@@ -1,0 +1,308 @@
+//! Exercise real pipes, login, discovery, revalidation and two independent
+//! prompts in the same process. No credentials or network are involved.
+use super::*;
+use std::{fs, os::unix::fs::PermissionsExt};
+const CODEX: &str = r#"
+read -r init
+echo '{"id":1,"result":{"futureField":true,"userAgent":"reviewable/0.191.0-beta.1 (Linux)","codexHome":"'"$HOME"'"}}'
+read -r initialized
+echo '{"method":"remoteControl/status/changed","params":{"status":"disabled"}}'
+read -r login
+echo '{"id":2,"result":{"type":"chatgpt","loginId":"a","authUrl":"https://auth.openai.com/oauth/authorize"}}'
+echo '{"method":"account/login/completed","params":{"loginId":"a","success":true}}'
+id=2
+reply() {
+  id=$((id+1))
+  read -r request
+  case "$request" in *"$1"*) ;; *) exit 1;; esac
+  echo '{"id":'"$id"',"result":'"$2"'}'
+}
+for n in 0 1 2; do
+  reply account/read '{"account":{"type":"chatgpt","planType":"pro"},"userId":"fixture"}'
+  reply account/rateLimits/read '{"accountId":"team","ordinaryUsageAllowed":true,"rateLimits":{"planType":"pro","primary":{"usedPercent":10},"spendControlReached":false}}'
+  reply model/list '{"data":[{"model":"example","hidden":false}]}'
+  if [ "$n" = 0 ]; then continue; fi
+  reply thread/start '{"cwd":"'"$HOME"'","instructionSources":[],"thread":{"id":"t'"$n"'","cliVersion":"0.191.0-beta.1","cwd":"'"$HOME"'","ephemeral":true,"modelProvider":"openai"},"model":"example","modelProvider":"openai","sandbox":{"type":"readOnly","networkAccess":false},"approvalPolicy":"never"}'
+  reply turn/start '{"turn":{"id":"a'"$n"'"}}'
+  # before answer
+  echo '{"method":"item/agentMessage/delta","params":{"threadId":"t'"$n"'","turnId":"a'"$n"'","delta":"answer"}}'
+  echo '{"method":"turn/completed","params":{"threadId":"t'"$n"'","turn":{"id":"a'"$n"'","status":"completed"}}}'
+done
+"#;
+
+const GROK: &str = r#"
+reply() {
+  read -r request
+  case "$request" in *"$1"*) ;; *) exit 1;; esac
+  echo '{"jsonrpc":"2.0","id":'"$2"',"result":'"$3"'}'
+}
+info='{"methodId":"grok.com","principalId":"fixture","teamBlockedReasons":[]}'
+credits='{"on_demand_enabled":false,"subscription_tier":"SuperGrok","config":{"creditUsagePercent":10}}'
+opts='{"sessionId":"s","configOptions":[{"type":"select","id":"model","category":"model","currentValue":"example","options":[{"value":"example"}]}]}'
+test "$GROK_AGENT" = "$HOME/reviewable.md"
+grep -q 'id: GrokBuild:ask_user_question' reviewable.md
+grep -q 'disallowedTools: .*GrokBuild:ask_user_question' reviewable.md
+reply initialize 1 '{"protocolVersion":1,"agentCapabilities":{},"authMethods":[{"id":"grok.com"}]}'
+read -r authenticate
+reply get_url 3 '{"auth_url":"https://auth.x.ai/authorize","mode":"loopback"}'
+echo '{"jsonrpc":"2.0","id":2,"result":{}}'
+reply auth/info 100 "$info"
+reply billing 101 "$credits"
+for n in 0 1 2; do
+  reply auth/info 110 "$info"
+  reply billing 111 "$credits"
+  reply session/new 2 "$opts"
+  if [ "$n" = 0 ]; then continue; fi
+  reply session/set_config_option 3 "$opts"
+  reply auth/info 110 "$info"
+  reply billing 111 "$credits"
+  read -r request
+  case "$request" in *"session/prompt"*) ;; *) exit 1;; esac
+  echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}}}'
+  echo '{"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"s","update":{"sessionUpdate":"response_completed"}}}'
+  echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
+  echo '{"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"s","update":{"sessionUpdate":"turn_completed"}}}'
+done
+"#;
+
+#[test]
+fn reuses_only_the_authenticated_process_and_streams_both_turns() {
+    for (agent, script) in [(Agent::Codex, CODEX), (Agent::GrokBuild, GROK)] {
+        let cancel = AtomicBool::new(false);
+        let connection = fixture(agent, script);
+        assert_eq!(connection.capabilities().models, ["example"]);
+        assert!(
+            connection
+                .answer("missing", "secret", &cancel, |_| {})
+                .is_err()
+        );
+        for prompt in ["first", "second"] {
+            let mut streamed = String::new();
+            let reply = connection
+                .answer("example", prompt, &cancel, |chunk| streamed.push_str(chunk))
+                .expect("turn");
+            assert_eq!(reply, "answer");
+            assert_eq!(streamed, reply);
+        }
+        // The fixture exits after two turns. A third request must retire
+        // the session instead of retrying it through any other route.
+        assert!(
+            connection
+                .answer("example", "third", &cancel, |_| {})
+                .is_err()
+        );
+        let until = std::time::Instant::now() + Duration::from_secs(3);
+        while !connection.closed() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(connection.closed());
+    }
+}
+
+fn fixture(agent: Agent, script: &str) -> Connection {
+    let dir = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .expect("fixture");
+    let repo = dir.path().join("repo");
+    fs::create_dir(&repo).expect("checkout");
+    let cli = dir.path().join("cli");
+    fs::write(
+        &cli,
+        format!("#!/bin/sh\nPATH=$PATH:/run/current-system/sw/bin\nset -eu\n{script}"),
+    )
+    .expect("write script");
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).expect("permissions");
+    let cancel = AtomicBool::new(false);
+    let mut installation =
+        crate::installation::Installation::inspect(agent, cli, &repo).expect("inspect");
+    assert!(!installation.approved(), "fixture must require approval");
+    installation.approve();
+    let status = crate::installation::probe(&installation, &repo, &cancel).expect("protocol");
+    if agent == Agent::Codex {
+        assert_eq!(
+            status, "Codex App Server 0.191.0-beta.1 responded.",
+            "expected fixture handshake"
+        );
+    }
+    let process = installation.launch(&repo, &cancel).expect("launch");
+    Connection::start(process, &cancel, |_| Ok(())).expect("sign in")
+}
+
+#[test]
+fn turn_start_rejection_preserves_connection_for_manual_retry() {
+    let script = CODEX.replace(
+        "  reply turn/start",
+        r#"  if [ "$n" = 1 ]; then
+    read -r request
+    id=$((id+1))
+    echo '{"id":'"$id"',"error":{"code":-32001,"message":"secret"}}'
+    continue
+  fi
+  reply turn/start"#,
+    );
+    for code in [-32001, -32602] {
+        let script = script.replace("-32001", &code.to_string());
+        let connection = fixture(Agent::Codex, &script);
+        let cancel = AtomicBool::new(false);
+        let error = connection
+            .answer("example", "question", &cancel, |_| {
+                panic!("unexpected output")
+            })
+            .unwrap_err();
+        assert_eq!(
+            error,
+            format!("Codex turn/start RPC error {code}. Try again.")
+        );
+        assert_eq!(
+            connection
+                .answer("example", "retry", &cancel, |_| {})
+                .unwrap(),
+            "answer"
+        );
+    }
+}
+
+#[test]
+fn turn_start_unknown_rpc_code_closes_without_echoing_error_data() {
+    let script = CODEX.replace(
+        "  reply turn/start",
+        r#"  read -r request
+  id=$((id+1))
+  echo '{"id":'"$id"',"error":{"code":-32099,"message":"private","data":{"token":"private"}}}'
+  exit 0
+  reply turn/start"#,
+    );
+    let connection = fixture(Agent::Codex, &script);
+    let cancel = AtomicBool::new(false);
+    let error = connection
+        .answer("example", "question", &cancel, |_| {
+            panic!("unexpected output")
+        })
+        .unwrap_err();
+    assert_eq!(
+        error,
+        "Codex turn/start RPC error -32099. Reconnect in AI models."
+    );
+    let until = std::time::Instant::now() + Duration::from_secs(3);
+    while !connection.closed() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(connection.closed());
+}
+
+#[test]
+fn late_usage_only_belongs_to_the_completed_turn() {
+    for turn in ["a1", "other"] {
+        let script = CODEX.replace(
+            "\ndone",
+            &format!(
+                r#"
+  echo '{{"method":"thread/tokenUsage/updated","params":{{"threadId":"t1","turnId":"{turn}"}}}}'
+done"#
+            ),
+        );
+        let connection = fixture(Agent::Codex, &script);
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            connection
+                .answer("example", "first", &cancel, |_| {})
+                .unwrap(),
+            "answer"
+        );
+        let next = connection.answer("example", "second", &cancel, |_| {});
+        if turn == "a1" {
+            assert_eq!(next.unwrap(), "answer");
+        } else {
+            assert!(next.is_err());
+        }
+    }
+}
+
+#[test]
+fn unconfirmed_start_requires_a_fresh_session() {
+    let script = CODEX.replace(
+        "  reply turn/start",
+        r#"  echo '{"method":"model/verification","params":{"threadId":"t1"}}'
+  reply turn/start"#,
+    );
+    let connection = fixture(Agent::Codex, &script);
+    let cancel = AtomicBool::new(false);
+    let error = connection
+        .answer("example", "first", &cancel, |_| {
+            panic!("unconfirmed output")
+        })
+        .unwrap_err();
+    assert_eq!(error, "Codex turn/start received an unknown notification.");
+    assert!(
+        connection
+            .answer("example", "second", &cancel, |_| {})
+            .is_err()
+    );
+    let fresh = fixture(Agent::Codex, CODEX);
+    assert_eq!(
+        fresh
+            .answer("example", "new request", &cancel, |_| {})
+            .unwrap(),
+        "answer"
+    );
+}
+
+#[test]
+fn late_mcp_startup_is_scoped_to_the_completed_thread() {
+    for thread in ["t1", "other"] {
+        let script = CODEX.replace("\ndone", &format!(r#"
+  echo '{{"method":"mcpServer/startupStatus/updated","params":{{"threadId":"{thread}","name":"fixture","status":"failed","error":"private","failureReason":"reauthenticationRequired"}}}}'
+done"#));
+        let connection = fixture(Agent::Codex, &script);
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            connection
+                .answer("example", "first", &cancel, |_| {})
+                .unwrap(),
+            "answer"
+        );
+        let next = connection.answer("example", "second", &cancel, |_| {});
+        if thread == "t1" {
+            assert_eq!(next.unwrap(), "answer");
+        } else {
+            assert!(next.is_err());
+        }
+    }
+}
+
+#[test]
+fn a_new_turn_tolerates_previous_mcp_progress_but_rejects_previous_text() {
+    for (previous, allowed) in [
+        (
+            r#"{"method":"mcpServer/startupStatus/updated","params":{"threadId":"t1","name":"fixture","status":"ready"}}"#,
+            true,
+        ),
+        (
+            r#"{"method":"item/agentMessage/delta","params":{"threadId":"t1","turnId":"a1","delta":"stale"}}"#,
+            false,
+        ),
+    ] {
+        let script = CODEX.replace(
+            "# before answer",
+            &format!(r#"if [ "$n" = 2 ]; then echo '{previous}'; fi"#),
+        );
+        let connection = fixture(Agent::Codex, &script);
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            connection
+                .answer("example", "first", &cancel, |_| {})
+                .unwrap(),
+            "answer"
+        );
+        let mut text = String::new();
+        let next = connection.answer("example", "second", &cancel, |part| text.push_str(part));
+        if allowed {
+            assert_eq!(next.unwrap(), "answer");
+            assert_eq!(text, "answer");
+        } else {
+            assert!(next.is_err());
+            assert_eq!(text, "");
+        }
+    }
+}

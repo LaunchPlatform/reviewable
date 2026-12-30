@@ -1,6 +1,6 @@
 //! Grok Build over ACP v1. Model selection uses the CLI's flat `model`
 //! config option. ACP does not attest to billing or prevent API fallback.
-//! Keep real prompts disabled until a CLI-specific verifier is available.
+//! Only interactive Grok authentication in the private worker may send.
 use crate::{Agent, Billing, Capabilities, Session, VerifiedTurn, worker::Process};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -10,13 +10,29 @@ type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Unexpected Grok Build response. Check the installed version.";
 const BILLING: &str = "Grok Build subscription access could not be verified.";
 const MODEL: &str = "Grok Build did not confirm this model. Select a model again.";
+// Grok rejects an empty curated list before applying the denylist. Declare
+// only its question tool and deny it by exact ID before the bridge is built.
+pub(crate) const PROFILE: &str = r"---
+name: reviewable
+description: Answer code review questions from supplied text
+toolConfig:
+  tools:
+    - id: GrokBuild:ask_user_question
+disallowedTools: [GrokBuild:ask_user_question]
+injectDefaultTools: false
+agentsMd: false
+discoverSkills: false
+inheritSkills: false
+---
+Answer only from the supplied question and code. Never execute commands or use tools.
+";
+
 const CANCELLED: &str = "Cancelled";
 
 /// Bind a trusted Grok Build process to one attempt. No code is sent on setup.
 ///
 /// # Errors
-/// Rejects a process launched for a different agent. Live discovery will fail
-/// closed until independent account and billing verification is supported.
+/// Rejects a process launched for another agent. Unsigned discovery fails closed.
 pub fn connect(process: Process) -> Result<impl Session> {
     if process.agent() != Agent::GrokBuild {
         return Err(INVALID);
@@ -27,11 +43,27 @@ pub fn connect(process: Process) -> Result<impl Session> {
     })
 }
 
+/// Test ACP negotiation without creating a session or sending a prompt.
+///
+/// # Errors
+/// Rejects the wrong provider, unsupported ACP versions and malformed responses.
+pub fn probe(process: Process, cancel: &AtomicBool) -> Result<()> {
+    if process.agent() != Agent::GrokBuild {
+        return Err(INVALID);
+    }
+    Grok {
+        io: process,
+        ready: None,
+    }
+    .initialize(cancel)
+    .map(|_| ())
+}
+
 // Private to the adapter so consumers cannot attach their own proof to a live process.
 struct Proof {
     account: String,
     billing: Billing,
-    eligible_models: Vec<String>,
+    eligible_models: Option<Vec<String>>,
 }
 
 trait Transport {
@@ -40,6 +72,10 @@ trait Transport {
     fn receive(&mut self, cancel: &AtomicBool) -> Result<Value>;
     fn interrupt(&mut self, message: &Value);
     fn verify(&mut self, cancel: &AtomicBool) -> Result<Proof>;
+    fn bind_session(&mut self, _id: &str) {}
+    fn initialized(&self) -> bool {
+        false
+    }
 }
 
 impl Transport for Process {
@@ -55,10 +91,114 @@ impl Transport for Process {
     fn interrupt(&mut self, message: &Value) {
         self.interrupt(message);
     }
-    fn verify(&mut self, _: &AtomicBool) -> Result<Proof> {
-        // The CLI's paywall check alone cannot exclude API-key or metered
-        // fallback. Never infer eligibility from authMethods or ACP metadata.
-        Err(BILLING)
+    fn bind_session(&mut self, id: &str) {
+        self.acp_session = Some(id.to_owned());
+    }
+    fn initialized(&self) -> bool {
+        self.authenticated
+    }
+    fn verify(&mut self, cancel: &AtomicBool) -> Result<Proof> {
+        if !self.authenticated {
+            return Err(BILLING);
+        }
+        let mut request = |id: u64, method: &str| -> Result<Value> {
+            self.send(
+                &json!({"jsonrpc":"2.0","method":method,"id":id,"params":{}}),
+                cancel,
+            )?;
+            for _ in 0..=64 {
+                let frame = self.receive(cancel)?;
+                if self
+                    .acp_session
+                    .as_deref()
+                    .is_some_and(|session| metadata(&frame, session))
+                {
+                    continue;
+                }
+                return Ok(response(&frame, id)?.clone());
+            }
+            Err(INVALID)
+        };
+        let info = request(110, "_x.ai/auth/info")?;
+        let billing = request(111, "_x.ai/billing")?;
+        proof(&info, &billing)
+    }
+}
+
+fn metadata(frame: &Value, session: &str) -> bool {
+    frame["jsonrpc"] == "2.0"
+        && frame.get("id").is_none()
+        && frame["params"]["sessionId"] == session
+        && matches!(
+            (
+                frame["method"].as_str(),
+                frame["params"]["update"]["sessionUpdate"].as_str()
+            ),
+            (
+                Some("_x.ai/session_notification"),
+                Some("turn_completed" | "response_completed" | "session_summary_generated")
+            ) | (
+                Some("session/update"),
+                Some("usage_update" | "session_info_update" | "available_commands_update")
+            )
+        )
+}
+
+fn proof(info: &Value, billing: &Value) -> Result<Proof> {
+    let tier = billing["subscription_tier"].as_str().ok_or(BILLING)?;
+    if info["methodId"] != "grok.com"
+        || !info["userBlockedReason"].is_null()
+        || info["teamBlockedReasons"]
+            .as_array()
+            .is_none_or(|v| !v.is_empty())
+        || billing["on_demand_enabled"] != false
+        || !matches!(
+            tier.to_ascii_lowercase()
+                .replace([' ', '_', '-'], "")
+                .as_str(),
+            "supergrok" | "supergrokheavy" | "heavy"
+        )
+        || billing["config"]["creditUsagePercent"]
+            .as_f64()
+            .is_none_or(|v| !(0.0..100.0).contains(&v))
+    {
+        return Err(BILLING);
+    }
+    let user = identifier(&info["principalId"]).or_else(|_| identifier(&info["email"]))?;
+    Ok(Proof {
+        account: json!([user, info["teamId"], info["organizationId"]]).to_string(),
+        billing: Billing::Subscription,
+        // ACP advertises the session's own model list and confirms the choice again.
+        eligible_models: None,
+    })
+}
+
+pub(crate) struct Signed(Grok<Process>);
+impl Signed {
+    pub(crate) fn start(
+        process: Process,
+        cancel: &AtomicBool,
+        open: impl FnOnce(&str) -> Result<()>,
+    ) -> Result<(Self, Capabilities)> {
+        let mut agent = Grok {
+            io: process,
+            ready: None,
+        };
+        agent.login(cancel, open)?;
+        agent.io.authenticated = true;
+        let caps = agent.discover(cancel)?;
+        Ok((Self(agent), caps))
+    }
+    pub(crate) fn answer(
+        &mut self,
+        choice: &crate::Choice,
+        prompt: &str,
+        cancel: &AtomicBool,
+        update: impl FnMut(&str),
+    ) -> Result<String> {
+        use crate::Backend;
+        self.0.io.begin_turn();
+        crate::subscription(choice, &mut self.0).answer(prompt, cancel, update)
     }
 }
 
@@ -136,6 +276,71 @@ fn response(message: &Value, id: u64) -> Result<&Value> {
 }
 
 impl<T: Transport> Grok<T> {
+    fn initialize(&mut self, cancel: &AtomicBool) -> Result<Value> {
+        self.request(1, "initialize", &json!({"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}}), cancel)?;
+        let init = self.io.receive(cancel)?;
+        let handshake = response(&init, 1)?;
+        if handshake["protocolVersion"] != 1 || !handshake["agentCapabilities"].is_object() {
+            return Err(INVALID);
+        }
+        Ok(handshake.clone())
+    }
+
+    fn login(&mut self, cancel: &AtomicBool, open: impl FnOnce(&str) -> Result<()>) -> Result<f64> {
+        let init = self.initialize(cancel)?;
+        let methods = init["authMethods"].as_array().ok_or(INVALID)?;
+        if !matches!(methods.as_slice(), [method] if method["id"] == "grok.com") {
+            return Err("Grok Build requires an isolated browser login.");
+        }
+        self.request(2, "authenticate", &json!({"methodId":"grok.com","_meta":{"use_oauth":true,"force_interactive":true,"request_seq":2}}), cancel)?;
+        let url = self.login_url(cancel)?;
+        check(cancel)?;
+        open(url.as_str())?;
+        response(&self.io.receive(cancel)?, 2)?;
+        self.request(100, "_x.ai/auth/info", &json!({}), cancel)?;
+        let info = self.io.receive(cancel)?;
+        if response(&info, 100)?["methodId"] != "grok.com" {
+            return Err(BILLING);
+        }
+        self.request(101, "_x.ai/billing", &json!({}), cancel)?;
+        let reply = self.io.receive(cancel)?;
+        let billing = response(&reply, 101)?;
+        if billing["on_demand_enabled"] != false {
+            return Err("Grok on-demand billing is enabled or unknown. Sending is disabled.");
+        }
+        billing["config"]["creditUsagePercent"]
+            .as_f64()
+            .filter(|used| (0.0..=100.0).contains(used))
+            .ok_or(BILLING)
+    }
+
+    fn login_url(&mut self, cancel: &AtomicBool) -> Result<url::Url> {
+        // The interactive login task may not have registered its URL yet.
+        for id in 3..63 {
+            self.request(id, "_x.ai/auth/get_url", &json!({}), cancel)?;
+            let frame = self.io.receive(cancel)?;
+            let login = response(&frame, id)?;
+            if login["auth_url"].is_null() {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                continue;
+            }
+            let url =
+                url::Url::parse(login["auth_url"].as_str().ok_or(INVALID)?).map_err(|_| INVALID)?;
+            if login["mode"] != "loopback"
+                || url.scheme() != "https"
+                || url.host_str() != Some("auth.x.ai")
+                || url.port().is_some()
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.path() != "/authorize"
+            {
+                return Err(INVALID);
+            }
+            return Ok(url);
+        }
+        Err("Grok Build did not provide a browser login URL.")
+    }
+
     fn request(
         &mut self,
         id: u64,
@@ -155,7 +360,7 @@ impl<T: Transport> Grok<T> {
         let proof = self.io.verify(cancel)?;
         if proof.account.trim().is_empty()
             || proof.billing != Billing::Subscription
-            || proof.eligible_models.is_empty()
+            || proof.eligible_models.as_ref().is_some_and(Vec::is_empty)
         {
             return Err(BILLING);
         }
@@ -244,7 +449,12 @@ impl<T: Transport> Grok<T> {
             return Err(MODEL);
         }
         let proof = self.verified(cancel)?;
-        if proof.account != session.account || !proof.eligible_models.iter().any(|m| m == model) {
+        if proof.account != session.account
+            || proof
+                .eligible_models
+                .as_ref()
+                .is_some_and(|ids| !ids.iter().any(|m| m == model))
+        {
             return Err(BILLING);
         }
         self.request(
@@ -254,6 +464,7 @@ impl<T: Transport> Grok<T> {
             cancel,
         )?;
         let mut answer = String::new();
+        let mut notices = 0;
         loop {
             check(cancel)?;
             let event = self.io.receive(cancel)?;
@@ -264,6 +475,13 @@ impl<T: Transport> Grok<T> {
                     Some("cancelled") => Err(CANCELLED),
                     _ => Err("Grok Build stopped without a complete answer."),
                 };
+            }
+            if metadata(&event, id) {
+                notices += 1;
+                if notices > 64 {
+                    return Err(INVALID);
+                }
+                continue;
             }
             if event["jsonrpc"] != "2.0"
                 || event["method"] != "session/update"
@@ -298,12 +516,23 @@ impl<T: Transport> Grok<T> {
 
 impl<T: Transport> Session for Grok<T> {
     fn discover(&mut self, cancel: &AtomicBool) -> Result<Capabilities> {
+        self.current(cancel)
+    }
+    fn turn(
+        mut self,
+        request: VerifiedTurn<'_>,
+        cancel: &AtomicBool,
+        update: impl FnMut(&str),
+    ) -> Result<String> {
+        (&mut self).turn(request, cancel, update)
+    }
+}
+
+impl<T: Transport> Grok<T> {
+    fn current(&mut self, cancel: &AtomicBool) -> Result<Capabilities> {
         self.ready = None;
-        self.request(1, "initialize", &json!({"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}}), cancel)?;
-        let init = self.io.receive(cancel)?;
-        let handshake = response(&init, 1)?;
-        if handshake["protocolVersion"] != 1 || !handshake["agentCapabilities"].is_object() {
-            return Err(INVALID);
+        if !self.io.initialized() {
+            self.initialize(cancel)?;
         }
         let proof = self.verified(cancel)?;
         let cwd = self.io.directory().to_str().ok_or(INVALID)?;
@@ -316,10 +545,13 @@ impl<T: Transport> Session for Grok<T> {
         let result = self.setup_response(None, cancel)?;
         let id = identifier(&result["sessionId"])?.to_owned();
         let (_, mut models) = models(&result)?;
-        models.retain(|id| proof.eligible_models.contains(id));
+        if let Some(eligible) = &proof.eligible_models {
+            models.retain(|id| eligible.contains(id));
+        }
         if models.is_empty() {
             return Err(MODEL);
         }
+        self.io.bind_session(&id);
         self.ready = Some(Ready {
             id,
             account: proof.account.clone(),
@@ -331,9 +563,14 @@ impl<T: Transport> Session for Grok<T> {
             models,
         })
     }
+}
 
+impl<T: Transport> Session for &mut Grok<T> {
+    fn discover(&mut self, cancel: &AtomicBool) -> Result<Capabilities> {
+        self.current(cancel)
+    }
     fn turn(
-        mut self,
+        self,
         request: VerifiedTurn<'_>,
         cancel: &AtomicBool,
         update: impl FnMut(&str),

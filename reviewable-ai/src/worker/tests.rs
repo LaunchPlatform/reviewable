@@ -19,6 +19,7 @@ fn fake(body: &str) -> Process {
         &path,
         format!(
             r#"#!/bin/sh
+PATH=$PATH:/run/current-system/sw/bin
 set -eu
 read -r init
 echo '{{"method":"ready"}}'
@@ -56,7 +57,12 @@ fn refuses_repo_entry_points_and_symlink_targets() {
     fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
     let link = dir.path().join("link");
     symlink(&file, &link).unwrap();
-    for path in [file.as_path(), &link, Path::new("fake")] {
+    let external = dir.path().join("external");
+    fs::copy(&file, &external).unwrap();
+    symlink(&external, repo.join("out")).unwrap();
+    let alias = dir.path().join("alias");
+    symlink(&repo, &alias).unwrap();
+    for path in [file.as_path(), &link, Path::new("fake"), &alias.join("out")] {
         assert_eq!(
             Process::launch(Agent::Codex, path, &repo, &AtomicBool::new(false)).unwrap_err(),
             LAUNCH
@@ -72,7 +78,7 @@ fn isolated_home_no_parent_environment_and_denied_client_requests() {
         [ "$HOME" = "$PWD" ]
         [ "$CODEX_HOME" = "$HOME" ]
         [ -z "${CARGO_MANIFEST_DIR-}" ]
-        printf '%s\n' '{"jsonrpc":"2.0","id":"approval","method":"session/request_permission","params":{"secret":"private"}}'
+        printf '%s\n' '{"jsonrpc":"2.0","id":"approval","method":"item/commandExecution/requestApproval","params":{"secret":"private"}}'
         read -r reply
         printf '{"id":1,"result":%s}\n' "$reply"
     "#,
@@ -163,4 +169,88 @@ fn malformed_rpc_envelopes_never_reach_adapters() {
         let mut child = fake(&format!("echo '{frame}'"));
         assert_eq!(child.receive(&AtomicBool::new(false)), Err(INVALID));
     }
+}
+
+#[test]
+fn isolated_protocol_checks_do_not_send_prompts() {
+    let dir = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .expect("fixture directory");
+    let repo = dir.path().join("repo");
+    fs::create_dir(&repo).expect("checkout");
+    let cancel = AtomicBool::new(false);
+    for (agent, args, result) in [
+        (
+            Agent::Codex,
+            "app-server",
+            format!(
+                r#"{{"codexHome":"$HOME","userAgent":"reviewable/{} (test)"}}"#,
+                "0.180.0"
+            ),
+        ),
+        (
+            Agent::GrokBuild,
+            "agent --no-leader --agent-profile reviewable.md stdio",
+            r#"{"protocolVersion":1,"agentCapabilities":{}}"#.to_owned(),
+        ),
+    ] {
+        let path = dir.path().join("cli");
+        let script = format!(
+            r#"#!/bin/sh
+PATH=$PATH:/run/current-system/sw/bin
+set -eu
+test "$*" = "{args}"
+test "$PWD" = "$HOME"
+read -r init
+case "$init" in *'"method":"initialize"'*) ;; *) exit 1 ;; esac
+cat <<END
+{{"jsonrpc":"2.0","id":1,"result":{result}}}
+END
+read -r next
+"#
+        );
+        fs::write(&path, script).expect("fixture");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("execute");
+        let child = Process::launch(agent, &path, &repo, &cancel).expect("launch");
+        let home = child.directory().to_owned();
+        match agent {
+            Agent::Codex => drop(crate::codex::Codex::probe(child, &cancel).expect("App Server")),
+            Agent::GrokBuild => crate::grok::probe(child, &cancel).expect("ACP"),
+        }
+        assert!(!home.exists());
+    }
+}
+
+#[test]
+fn nix_codex_finds_its_packaged_sandbox_without_inheriting_path() {
+    let store = tempfile::tempdir().unwrap();
+    let package = store.path().join("hash-codex");
+    let resources = package.join("codex-resources");
+    fs::create_dir_all(&resources).unwrap();
+    let binary = package.join("bin/codex");
+    let path = |agent| super::agent_path(agent, &binary, store.path());
+    assert_eq!(path(Agent::Codex), "/usr/bin:/bin");
+    fs::write(resources.join("bwrap"), b"fixture").unwrap();
+    assert_eq!(
+        std::env::split_paths(&path(Agent::Codex)).collect::<Vec<_>>(),
+        [resources.clone(), "/usr/bin".into(), "/bin".into()]
+    );
+    assert_eq!(path(Agent::GrokBuild), "/usr/bin:/bin");
+    assert_eq!(
+        super::agent_path(Agent::Codex, &binary, Path::new("/nix/store")),
+        "/usr/bin:/bin"
+    );
+    fs::remove_file(resources.join("bwrap")).unwrap();
+    let tools = store.path().join("hash-bubblewrap/bin");
+    fs::create_dir_all(&tools).unwrap();
+    fs::write(tools.join("bwrap"), b"fixture").unwrap();
+    symlink(tools.join("bwrap"), resources.join("bwrap")).unwrap();
+    assert_eq!(
+        std::env::split_paths(&path(Agent::Codex)).next(),
+        Some(tools)
+    );
+    fs::remove_file(resources.join("bwrap")).unwrap();
+    symlink("/bin/sh", resources.join("bwrap")).unwrap();
+    assert_eq!(path(Agent::Codex), "/usr/bin:/bin");
 }

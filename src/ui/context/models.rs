@@ -15,6 +15,8 @@ use reviewable_ai::{
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(in crate::ui) struct Registry {
     pub(super) items: Vec<Target>,
+    #[serde(skip)]
+    pub(super) connected: Vec<Target>,
     pub(super) default: usize,
     next: usize,
 }
@@ -52,7 +54,27 @@ impl Registry {
         Ok(())
     }
     pub(super) fn find(&self, id: usize) -> Option<&Target> {
-        self.items.iter().find(|m| m.id == id && m.available())
+        self.items
+            .iter()
+            .chain(&self.connected)
+            .find(|m| m.id == id && m.available())
+    }
+    pub(super) fn agent(&self, id: usize) -> bool {
+        self.connected.iter().any(|target| target.id == id)
+    }
+
+    pub(super) fn connect(&mut self, name: &str, model: &str) -> usize {
+        self.next = self.next.max(MODELS.len()) + 1;
+        self.connected.push(Target {
+            id: self.next,
+            name: format!("{name} · {model}"),
+            model: model.into(),
+            root: "CLI subscription".into(),
+            stream: true,
+            context_tokens: Some(32768),
+            ..Target::default()
+        });
+        self.next
     }
     pub(super) fn picker_label(&self, target: &Target) -> String {
         if !self
@@ -148,7 +170,7 @@ struct Editor {
 }
 #[derive(Default)]
 pub(in crate::ui) struct Settings {
-    subscriptions: super::subscriptions::Subscriptions,
+    pub(super) subscriptions: super::subscriptions::Subscriptions,
     preview: bool,
     editor: Option<Editor>,
     pub(super) secrets: HashMap<String, String>,
@@ -169,7 +191,7 @@ impl Settings {
         }
     }
     pub(super) fn leave(&mut self) {
-        self.subscriptions = super::subscriptions::Subscriptions::default();
+        self.subscriptions.leave();
         self.sign_in = None;
         self.discovery = None;
         if self.job.is_none() {
@@ -431,7 +453,7 @@ impl Settings {
             settings.subscriptions.use_fixtures();
             settings.preview = true;
         }
-        settings.show(ui, registry);
+        settings.show(ui, registry, None);
     }
     fn edit(&mut self, ui: &mut Ui) {
         if let Some(editor) = &mut self.editor {
@@ -506,7 +528,12 @@ impl Settings {
             ui.label(&self.notice);
         }
     }
-    fn show(&mut self, ui: &mut Ui, r: &mut Registry) -> bool {
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        r: &mut Registry,
+        repository: Option<&std::path::Path>,
+    ) -> bool {
         let mut dirty = false;
         crate::ui::kit::internal_page(ui, crate::shell::InternalPage::Ai, |ui| {
             ui.label("Send shares your question and attached code with the selected model. Prior chat stays local. A loopback server can forward requests to other providers. Hosted APIs may charge for usage.");
@@ -537,7 +564,7 @@ impl Settings {
                 return;
             }
             self.choices.clear();
-            self.subscriptions.show(ui);
+            dirty |= self.subscriptions.show(ui, repository, r);
             if ui.add(kit::button("Add model")).clicked() {
                 self.editor = Some(Editor::default());
                 self.notice.clear();
@@ -599,13 +626,13 @@ impl Settings {
         dirty
     }
 }
-pub(in crate::ui) fn page(ui: &mut Ui) {
+pub(in crate::ui) fn page(ui: &mut Ui, repository: Option<&std::path::Path>) {
     super::with(&ui.ctx().clone(), |s| {
         s.settings.durable = s.store.is_some();
         if s.store.as_ref().is_some_and(super::history::Store::failed) {
             ui.label("History write failed. Changes have not been saved.");
         }
-        s.dirty |= s.settings.show(ui, &mut s.book.models);
+        s.dirty |= s.settings.show(ui, &mut s.book.models, repository);
     });
 }
 
