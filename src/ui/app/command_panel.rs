@@ -829,7 +829,7 @@ mod tests {
             "local",
         ));
         app.nav_mode = NavMode::Zen;
-        for (time, expected) in [(1.0, ZenHud::Hidden), (2.0, ZenHud::Shown)] {
+        for (time, expected) in [(1.0, ZenHud::Hidden), (6.0, ZenHud::Shown)] {
             run_frame(
                 &ctx,
                 &mut app,
@@ -851,6 +851,12 @@ mod tests {
             );
             run_frame(&ctx, &mut app, vec![release(egui::Key::Enter)], time + 0.4);
             assert_eq!(app.preferences.zen_hud(), expected);
+            if expected == ZenHud::Shown {
+                assert!(
+                    app.nav.opacity(app.frame_time) > 0.0,
+                    "show wakes the idle HUD"
+                );
+            }
             assert_eq!(app.nav_mode, NavMode::Zen);
             assert!(!app.command_panel.is_open());
         }

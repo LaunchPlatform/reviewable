@@ -203,6 +203,10 @@ impl crate::ui::ReviewApp {
             CommandId::EnterZen | CommandId::ExitZen => self.toggle_zen_without_ctx(),
             CommandId::SetZenHud(hud) => {
                 self.apply_settings_event(crate::ui::settings::SettingsEvent::ZenHud(hud));
+                if hud == crate::settings::ZenHud::Shown && self.nav_mode == crate::ui::NavMode::Zen
+                {
+                    self.nav.reveal_at(self.frame_time);
+                }
             }
             CommandId::EnterFullscreen | CommandId::ExitFullscreen => {
                 self.toggle_fullscreen();
