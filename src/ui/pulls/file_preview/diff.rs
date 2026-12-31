@@ -905,7 +905,19 @@ mod tests {
                     })
                     .unwrap()
             };
-            let title = position(&paint(vec![]), "Flowchart");
+            let initial = paint(vec![]);
+            let title = position(&initial, "Flowchart");
+            let name = match version {
+                Version::Before => "arrow-counter-clockwise",
+                Version::After => "arrow-clockwise",
+                Version::Diff => unreachable!(),
+            };
+            let trigger = crate::ui::kit::phosphor_icon(name).unwrap().0.to_string();
+            let circle = position(&initial, &trigger);
+            assert!(title.y < circle.y, "the switch pushed the diagram down");
+            let open = paint(vec![egui::Event::PointerMoved(circle)]);
+            assert_eq!(position(&open, "Flowchart"), title);
+            assert!(position(&open, "After").y > title.y);
             paint(vec![egui::Event::PointerMoved(title)]);
             let icon = crate::ui::kit::phosphor_icon("copy").unwrap().0.to_string();
             let pos = position(&paint(vec![]), &icon);

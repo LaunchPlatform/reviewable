@@ -7,7 +7,7 @@ pub(super) mod choice;
 mod motion;
 pub(super) mod row;
 
-pub(super) use actions::{HoverActions, Readiness, accent, action_label, primary};
+pub(super) use actions::{CopyTargets, HoverActions, Readiness, accent, action_label, primary};
 pub(super) use annotation::{AnnotationKind, annotation_inset};
 pub(super) use button::{
     COMPACT_SIZE, animated, button, button_state, compact_icon_button, describe, filled_button,

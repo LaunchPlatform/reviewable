@@ -44,6 +44,20 @@ pub(in crate::ui) fn primary(ui: &mut Ui, icon: &str, label: &str, ready: Readin
     .clicked()
 }
 
+/// Collect Copy targets in this UI subtree for overlays drawn later in the pass.
+#[derive(Clone, Default)]
+pub(in crate::ui) struct CopyTargets(std::sync::Arc<egui::epaint::mutex::Mutex<Vec<egui::Rect>>>);
+
+impl CopyTargets {
+    pub(in crate::ui) fn stack_info(&self) -> egui::UiStackInfo {
+        egui::UiStackInfo::default().with_tag_value("copy-targets", self.clone())
+    }
+
+    pub(in crate::ui) fn take_rects(&self) -> Vec<egui::Rect> {
+        std::mem::take(&mut *self.0.lock())
+    }
+}
+
 /// Sample one reveal per group. Each action keeps its layout slot and tab stop.
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct HoverActions(f32);
@@ -116,14 +130,22 @@ impl HoverActions {
 
     pub(in crate::ui) fn copy(self, ui: &mut Ui, text: &str, tip: &str) {
         let id = ui.auto_id_with("copy-feedback");
-        let copied = self.show(ui, |ui| {
+        let button = self.show(ui, |ui| {
             let checked = ui.opacity() > 0.
                 && ui
                     .data(|d| d.get_temp::<f64>(id))
                     .is_some_and(|until| ui.input(|i| i.time) < until);
-            icon_button(ui, if checked { "check" } else { "copy" }, tip).clicked()
+            icon_button(ui, if checked { "check" } else { "copy" }, tip)
         });
-        if copied {
+        // Track the slot even while hidden so revealing Copy never moves the overlay.
+        if let Some(targets) = ui
+            .stack()
+            .iter()
+            .find_map(|node| node.tags().get_downcast::<CopyTargets>("copy-targets"))
+        {
+            targets.0.lock().push(button.interact_rect);
+        }
+        if button.clicked() {
             let duration = std::time::Duration::from_millis(1500);
             let until = ui.input(|i| i.time) + duration.as_secs_f64();
             ui.ctx().copy_text(text.to_owned());

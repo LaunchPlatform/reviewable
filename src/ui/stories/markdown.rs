@@ -70,6 +70,20 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             folder: "Integrations/Files",
+            tags: &["markdown", "preview", "diff", "mermaid"],
+            group: "Markdown",
+            name: "Diagram under the version switch",
+            make: || {
+                Box::new(Fixture {
+                    active: true,
+                    before: Some("```mermaid\nflowchart LR\nBuild --> Deploy\n```"),
+                    source: "```mermaid\nflowchart LR\nBuild --> Test --> Deploy\n```",
+                    ..Fixture::default()
+                })
+            },
+        },
+        Story {
+            folder: "Integrations/Files",
             tags: &["markdown", "preview", "diff"],
             group: "Markdown",
             name: "Inserted sentence with link and code",
@@ -202,7 +216,7 @@ impl StoryState for Version {
     fn ui(&mut self, ui: &mut egui::Ui) {
         widgets::style(ui);
         let bounds = ui.available_rect_before_wrap();
-        if let Some(version) = self.picker(ui, bounds) {
+        if let Some(version) = self.picker(ui, bounds, &[]) {
             *self = version;
         }
     }

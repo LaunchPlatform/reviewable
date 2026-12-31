@@ -5,9 +5,6 @@ use egui::{Align2, CursorIcon, Rect, Sense, Ui, UiBuilder, vec2};
 const DIAMETER: f32 = 32.;
 const TOP: f32 = 9.;
 
-// The first block can have its own top-right actions, even in a short document.
-pub(super) const CLEARANCE: f32 = TOP + DIAMETER + 5.;
-
 impl Version {
     fn label(self) -> &'static str {
         match self {
@@ -17,10 +14,33 @@ impl Version {
         }
     }
 
-    pub(in crate::ui) fn picker(self, ui: &mut Ui, bounds: Rect) -> Option<Self> {
+    pub(in crate::ui) fn picker(self, ui: &mut Ui, bounds: Rect, copies: &[Rect]) -> Option<Self> {
         let bounds = bounds.intersect(ui.clip_rect());
         let size = DIAMETER;
-        let anchor = bounds.right_top() + vec2(-14., TOP);
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let padding = if bounds.width() < 600. { 10. } else { 18. };
+        let buttons = [Self::Diff, Self::Before, Self::After].map(|version| {
+            let label = ui.painter().layout_no_wrap(
+                version.label().into(),
+                font.clone(),
+                ui.visuals().text_color(),
+            );
+            (version, label.size().x.ceil() + padding)
+        });
+        let width = buttons.iter().map(|(_, w)| w).sum::<f32>() + size + 8.;
+        let mut anchor = bounds.right_top() + vec2(-14., TOP);
+        // Avoid the full expansion path even when collapsed. Only the overlay moves.
+        for copy in copies {
+            let expanded = Align2::RIGHT_TOP.anchor_size(anchor, vec2(width, size));
+            if expanded.intersects(*copy) {
+                if copy.bottom() + 5. + size <= bounds.bottom() {
+                    anchor.y = copy.bottom() + 5.;
+                } else {
+                    // A shallow preview may only have room alongside the actions.
+                    anchor.x = copy.left() - size - 5.;
+                }
+            }
+        }
         let circle = Align2::RIGHT_TOP.anchor_size(anchor, vec2(size, size));
         if !bounds.contains_rect(circle) {
             return None;
@@ -34,17 +54,6 @@ impl Version {
             trigger.request_focus();
         }
 
-        let font = egui::TextStyle::Button.resolve(ui.style());
-        let padding = if bounds.width() < 600. { 10. } else { 18. };
-        let buttons = [Self::Diff, Self::Before, Self::After].map(|version| {
-            let label = ui.painter().layout_no_wrap(
-                version.label().into(),
-                font.clone(),
-                ui.visuals().text_color(),
-            );
-            (version, label.size().x.ceil() + padding)
-        });
-        let width = buttons.iter().map(|(_, w)| w).sum::<f32>() + size + 8.;
         let full = Align2::RIGHT_TOP.anchor_size(anchor, vec2(width, size));
         let mut left = full.left() + 4.;
         let mut choices = buttons.map(|(version, width)| {
@@ -151,7 +160,7 @@ mod tests {
                 },
                 |ui| {
                     let bounds = ui.available_rect_before_wrap();
-                    changed = Version::Diff.picker(ui, bounds);
+                    changed = Version::Diff.picker(ui, bounds, &[]);
                 },
             )
             .drop_without_applying_deltas();
@@ -191,7 +200,7 @@ mod tests {
             ctx.run_ui(input, |ui| {
                 let bounds = Rect::from_min_size(ui.next_widget_position(), vec2(340., 220.));
                 let cursor = ui.next_widget_position();
-                Version::Diff.picker(ui, bounds);
+                Version::Diff.picker(ui, bounds, &[]);
                 assert_eq!(cursor, ui.next_widget_position());
                 let id = ui.make_persistent_id("markdown-version").with("pill");
                 pill = ui.read_response(id).unwrap().rect;

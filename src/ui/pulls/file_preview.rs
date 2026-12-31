@@ -609,6 +609,7 @@ impl Preview {
         if let Some(y) = self.restore_y.take() {
             scroll = scroll.vertical_scroll_offset(y);
         }
+        let copies = doc.comparison.as_ref().map(|_| kit::CopyTargets::default());
         let scroll = scroll.show(ui, |ui| {
             let size = egui::TextStyle::Body.resolve(ui.style()).size.max(16.);
             let columns = if doc.comparison.is_some() && layout != Layout::Unified {
@@ -621,15 +622,14 @@ impl Preview {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.;
                 ui.add_space(gutter);
-                ui.vertical(|ui| {
+                let mut content =
+                    egui::UiBuilder::new().layout(egui::Layout::top_down(egui::Align::Min));
+                if let Some(copies) = &copies {
+                    content = content.ui_stack_info(copies.stack_info());
+                }
+                ui.scope_builder(content, |ui| {
                     ui.set_width(width);
-                    // Linked mode already starts with the two column titles.
-                    // Keep the inset inside the scroll area, independent of hover.
-                    ui.add_space(if doc.comparison.is_some() && layout == Layout::Unified {
-                        picker::CLEARANCE
-                    } else {
-                        18.
-                    });
+                    ui.add_space(18.);
                     ui.spacing_mut().item_spacing = egui::vec2(8., 12.);
                     let sources = doc.sources(self.version);
                     let blocked = self.images.blocked_origins(sources);
@@ -675,8 +675,10 @@ impl Preview {
                 .as_ref()
                 .map(|(before, _)| before.source.as_str()),
         );
-        if doc.comparison.is_some()
-            && let Some(version) = self.version.picker(ui, scroll.inner_rect)
+        if let Some(copies) = copies
+            && let Some(version) = self
+                .version
+                .picker(ui, scroll.inner_rect, &copies.take_rects())
         {
             // "Allow once" only covers the hosts listed for the visible revision.
             self.images.end_visit();
