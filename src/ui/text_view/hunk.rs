@@ -100,7 +100,12 @@ impl Preview {
 
     fn paint_range(self, ui: &Ui, rows: &[RowGeom], viewport: Rect, opacity: f32) {
         let color = kit::accent(ui).gamma_multiply(opacity);
-        let painter = ui.painter_at(viewport);
+        let pane_rows = rows.iter().filter(|r| r.side == self.side);
+        let Some(row) = pane_rows.clone().next() else {
+            return;
+        };
+        let pane = Rect::from_x_y_ranges(row.rect.x_range(), viewport.y_range());
+        let painter = ui.painter_at(viewport.intersect(pane));
         let metrics = crate::ui::appearance::code_metrics(ui.ctx());
         // The sign precedes a four-column number. Mirror the bracket when
         // there are fewer than two blank columns between them.
@@ -109,28 +114,26 @@ impl Preview {
             let sign = self.gutter.right() - metrics.gutter_w + super::GUTTER_MARK_X;
             (sign + 1.5 * cell, sign + 2.65 * cell)
         } else {
-            let right = self.gutter.right();
+            let right = self.gutter.right().min(row.rect.right());
             (right - 3., right - cell)
         };
         let stroke = (2., color);
         let cap = x.min(tip)..=x.max(tip);
         let mut top = viewport.top();
         let mut bottom = viewport.bottom();
-        for row in rows.iter().filter(|r| r.side == self.side) {
+        // Wrapped rows still paint their number on the first visual line.
+        let inset = if self.first == self.last {
+            3.
+        } else {
+            metrics.row_h / 2.
+        };
+        for row in pane_rows {
             if row.line_no == Some(self.first) {
-                top = if self.first == self.last {
-                    row.rect.top() + 3.
-                } else {
-                    row.rect.center().y
-                };
+                top = row.rect.top() + inset;
                 painter.hline(cap.clone(), top, stroke);
             }
             if row.line_no == Some(self.last) {
-                bottom = if self.first == self.last {
-                    row.rect.bottom() - 3.
-                } else {
-                    row.rect.center().y
-                };
+                bottom = row.rect.top() + metrics.row_h - inset;
                 painter.hline(cap.clone(), bottom, stroke);
             }
         }
@@ -264,5 +267,55 @@ impl CodeState {
                 ui.ctx().request_repaint();
             }
         }
+    }
+}
+
+#[test]
+fn bracket_tracks_numbered_rows_inside_a_narrow_split() {
+    let ctx = egui::Context::default();
+    let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let gutter = Rect::from_min_size(pos2(0., 0.), vec2(super::GUTTER_W, super::ROW_H));
+        let preview = Preview {
+            side: 0,
+            first: 100,
+            last: 101,
+            gutter,
+            bar: Rect::NOTHING,
+        };
+        let rows = [100, 101].map(|line| {
+            let top = if line == 100 { 0. } else { 72. };
+            let rect = Rect::from_min_size(pos2(0., top), vec2(48., 72.));
+            RowGeom {
+                id: egui::Id::NULL,
+                row: 0,
+                side: 0,
+                text_left: gutter.right(),
+                origin: pos2(gutter.right(), top),
+                rect,
+                galley: ui.painter().layout_no_wrap(
+                    "x".into(),
+                    egui::FontId::default(),
+                    egui::Color32::WHITE,
+                ),
+                line_no: Some(line),
+            }
+        });
+        preview.paint_range(ui, &rows, ui.clip_rect(), 1.);
+    });
+    let caps: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::LineSegment { points, .. } if (points[0].y - points[1].y).abs() < 0.1 => {
+                Some(*points)
+            }
+            _ => None,
+        })
+        .collect();
+    output.drop_without_applying_deltas();
+    assert_eq!(caps.len(), 2);
+    for (cap, top) in caps.iter().zip([0., 72.]) {
+        assert!(cap[0].y < top + super::ROW_H, "cap below number: {cap:?}");
+        assert!(cap[1].x < 48., "cap outside pane: {cap:?}");
     }
 }
