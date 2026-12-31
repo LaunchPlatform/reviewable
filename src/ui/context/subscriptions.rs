@@ -116,8 +116,8 @@ struct Setup {
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub(super) struct Preferences {
-    selected: Vec<String>,
-    aliases: std::collections::BTreeMap<String, String>,
+    pub(super) selected: Vec<String>,
+    pub(super) aliases: std::collections::BTreeMap<String, String>,
     access: reviewable_ai::provider::Access,
 }
 
@@ -140,6 +140,8 @@ const CODEX: Preset = Preset {
     binary: "codex",
     guide: "https://developers.openai.com/codex/cli/",
 };
+
+pub(super) const CLI: [&str; 2] = [CODEX.title, GROK.title];
 
 pub(super) fn short_name(id: &str) -> String {
     let mut words = id.split(['-', '_']).filter(|w| !w.is_empty());
@@ -247,7 +249,7 @@ fn panel(
         usize::from(setup.candidate.is_some())
     };
     ui.horizontal_wrapped(|ui| {
-        kit::icon(ui, "terminal-window", 18.);
+        super::models::vendors::mark(ui, preset.title);
         ui.strong(preset.title);
         if let Some(used) = setup.used {
             ui.weak(format!("{used}% of quota used"));
@@ -655,28 +657,40 @@ impl Subscriptions {
             .clone()
     }
 
+    fn setup(&mut self, index: usize) -> (&mut Setup, Preset) {
+        [(&mut self.codex, CODEX), (&mut self.grok, GROK)]
+            .into_iter()
+            .nth(index)
+            .expect("known CLI")
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
         repository: Option<&Path>,
         registry: &mut Registry,
+        index: usize,
     ) -> bool {
-        let mut changed = false;
-        for ((setup, preset), prefs) in [(&mut self.codex, CODEX), (&mut self.grok, GROK)]
-            .into_iter()
-            .zip(&mut registry.cli)
-        {
-            setup.restore(prefs);
-            egui::Frame::group(ui.style())
-                .inner_margin(12)
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    setup.show(ui, &preset, repository);
-                });
-            changed |= setup.save(prefs);
-            ui.add_space(6.);
-        }
+        let (setup, preset) = self.setup(index);
+        let prefs = &mut registry.cli[index];
+        setup.restore(prefs);
+        setup.show(ui, &preset, repository);
+        let changed = setup.save(prefs);
         self.sync_models(registry) || changed
+    }
+
+    pub(super) fn remove(&mut self, registry: &mut Registry, index: usize, model: &str) {
+        let (setup, _) = self.setup(index);
+        let prefs = &mut registry.cli[index];
+        prefs.selected.retain(|m| m != model);
+        prefs.aliases.remove(model);
+        setup.selected.retain(|m| m != model);
+        setup.aliases.remove(model);
+        if prefs.selected.is_empty() {
+            *prefs = Preferences::default();
+            setup.disconnect("");
+        }
+        self.sync_models(registry);
     }
 
     fn sync_models(&mut self, registry: &mut Registry) -> bool {
@@ -751,22 +765,43 @@ impl Subscriptions {
             });
             self.codex.selected.push("review-large".into());
             self.codex.used = Some(18);
-            self.grok.account.get_or_insert_with(|| Capabilities {
-                agent: Agent::GrokBuild,
-                account: "fixture-grok".into(),
-                billing: Billing::Subscription,
-                models: vec!["example-fast".into(), "example-reasoning".into()],
-            });
         }
         self.codex.show(ui, &CODEX, None);
-        ui.separator();
-        self.grok.show(ui, &GROK, None);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_a_saved_model_updates_the_picker_and_preserves_other_models() {
+        let mut r = Registry::default();
+        let mut settings = Subscriptions::default();
+        let setup = &mut settings.codex;
+        setup.fixture = true;
+        setup.example_check(Check::Account, &CODEX);
+        r.cli[0].selected = vec!["example-fast".into(), "example-large".into()];
+        r.cli[0]
+            .aliases
+            .insert("example-fast".into(), "Fast".into());
+        setup.restore(&r.cli[0]);
+        settings.sync_models(&mut r);
+        let sibling = r.connected[1].id;
+        settings.remove(&mut r, 0, "example-fast");
+        assert_eq!(r.connected.len(), 1);
+        assert_eq!(r.connected[0].id, sibling);
+        assert!(r.cli[0].aliases.is_empty());
+        assert_eq!(r.cli[0].selected, ["example-large"]);
+        assert!(!settings.codex.save(&mut r.cli[0]));
+        settings.codex.disconnect("");
+        settings.sync_models(&mut r);
+        settings.remove(&mut r, 0, "example-large");
+        settings.codex.example_check(Check::Account, &CODEX);
+        settings.codex.restore(&r.cli[0]);
+        settings.sync_models(&mut r);
+        assert!(r.connected.is_empty());
+    }
 
     #[test]
     fn restoring_cli_preferences_requires_sign_in_and_filters_unavailable_models() {

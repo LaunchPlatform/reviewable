@@ -74,6 +74,12 @@ saves chat history at a time. CLI sign-in lasts for the current window.
 In GitHub reviews, click PR and file references to open GitHub. Hover over
 an answer and choose **Copy Markdown** to keep the links when pasting elsewhere.
 
+Use **Add model** to choose a provider. For an API, check the endpoint,
+enter your key if required, choose a model and select **Save model**. Codex
+and Grok guide you through sign-in. Use **Edit** on a saved model to change
+its settings or reconnect. **Remove** removes just that model. The **More**
+menu on API models includes duplication, reordering and disabling.
+
 **Tool permissions** are under each connected CLI provider and in each API
 model editor. Set **Review files and diff** and **Public web** separately.
 Both default to **Ask each time**. Approve or deny a lookup in the answer.
@@ -82,7 +88,7 @@ These settings apply to additional [lookups](docs/ask-ai.md#review-tools).
 Submitting still shares the question and its attachments.
 
 **CLI providers (experimental, Unix)**. Open a checkout and choose
-**Project → AI models… → CLI providers**. Choose **Find codex** or **Find grok**
+**Project → AI models… → Add model** and select **Codex CLI** or **Grok Build**. Choose **Find codex** or **Find grok**
 and confirm the path points to the official Codex or Grok Build CLI. Reviewable checks the protocol after approval. Choose **Sign in with browser**.
 Check the models to show in Ask AI. Enter a custom name or leave it blank for the suggested short name. In chat and annotations, choose a model
 and, where available, its reasoning effort. Effort applies to this model across

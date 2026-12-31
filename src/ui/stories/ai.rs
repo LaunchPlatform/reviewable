@@ -125,6 +125,13 @@ pub(super) fn stories() -> Vec<Story> {
             name: "AI models",
             make: || Box::new(Example::default()),
         },
+        Story {
+            folder: "Components/Preferences",
+            tags: &["configuration", "ai", "providers"],
+            group: "Settings",
+            name: "Add model",
+            make: || Box::new(Example(Settings::chooser_example(), Registry::default())),
+        },
         #[cfg(feature = "bedrock")]
         Story {
             folder: "Components/Preferences",

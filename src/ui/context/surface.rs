@@ -171,18 +171,11 @@ pub(super) fn model_picker(
                 .width(width)
                 .truncate()
                 .show_ui(ui, |ui| {
-                    if !agents.is_empty() {
-                        ui.weak("CLI providers");
-                        for m in agents {
-                            ui.selectable_value(selected, m.id, models.picker_label(m))
-                                .on_hover_text(m.description());
-                        }
-                        ui.separator();
-                    }
-                    for m in models.items.iter().filter(|m| m.available()) {
+                    for m in agents.iter().chain(&models.items).filter(|m| m.available()) {
                         ui.selectable_value(selected, m.id, models.picker_label(m))
                             .on_hover_text(m.description());
                     }
+                    ui.separator();
                     let manage = ui.add(kit::button("Manage AI models…"));
                     if manage.clicked() || manage.middle_clicked() {
                         let target = if manage.middle_clicked() {

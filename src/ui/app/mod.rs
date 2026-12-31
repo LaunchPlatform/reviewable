@@ -5447,7 +5447,7 @@ mod worker_progress_and_repaint_tests {
                 InternalPage::Cli,
                 "launch Reviewable from a terminal",
             ),
-            ("AI models…", InternalPage::Ai, "Add API model"),
+            ("AI models…", InternalPage::Ai, "Add model"),
         ] {
             for (button, count) in [(Primary, 1), (Middle, 2)] {
                 let mut app = ReviewApp::new(None);

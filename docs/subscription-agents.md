@@ -3,7 +3,7 @@
 ## Using the experimental connection
 
 1. Install the official CLI on Unix. Open a checkout and go to
-   **Project → AI models… → CLI providers**. **Find codex** or **Find grok**
+   **Project → AI models… → Add model** and select **Codex CLI** or **Grok Build**. **Find codex** or **Find grok**
    checks your saved choice first, then searches absolute `PATH` entries
    in order, skipping unsafe candidates. Desktop fallback directories
    include user and system bins, Homebrew on macOS and Nix profiles on Linux
