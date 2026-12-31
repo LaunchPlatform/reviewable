@@ -81,8 +81,8 @@ fn create_file(path: &Path, rolling_dir: Option<&Path>) -> io::Result<File> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     if let Some(dir) = rolling_dir
-        && dir.try_exists()?
-        && parent.canonicalize()? == dir.canonicalize()?
+        && let Ok(rolling) = dir.canonicalize()
+        && parent.canonicalize()? == rolling
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -180,6 +180,16 @@ mod tests {
                 r#"{"event":"truncated","reason":"size_limit"}"#
             ]
         );
+    }
+
+    #[test]
+    fn capture_still_works_when_rolling_storage_is_unavailable() {
+        let root = tempfile::tempdir().unwrap();
+        let blocked = root.path().join("state");
+        std::fs::write(&blocked, b"not a directory").unwrap();
+        let file = root.path().join("session.jsonl");
+        create_file(&file, Some(&blocked.join("logs"))).unwrap();
+        assert!(file.is_file());
     }
 
     #[test]
