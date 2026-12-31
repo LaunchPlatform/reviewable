@@ -24,7 +24,10 @@ impl PageIcon {
     }
 
     pub(super) fn internal(page: InternalPage) -> Option<Self> {
-        let name = super::kit::page_icon(page);
+        Self::phosphor(super::kit::page_icon(page))
+    }
+
+    pub(super) fn phosphor(name: &str) -> Option<Self> {
         let (glyph, font) = super::kit::phosphor_icon(name)?;
         Some(Self::Phosphor(glyph, font.family))
     }
