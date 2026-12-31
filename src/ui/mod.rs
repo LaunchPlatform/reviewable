@@ -1525,6 +1525,8 @@ enum PendingMinimapScroll {
 #[derive(Default)]
 struct CodeState {
     pan: text_view::HorizontalPan,
+    hunk_preview: Option<text_view::hunk::Preview>,
+    hunk_action: Option<(GutterDrag, crate::shell::ComposerMode)>,
     preview: pulls::file_preview::Preview,
     agent_blocks: Vec<viewer::LineAttachment>,
     source_flash: Option<context::SourceFlash>,

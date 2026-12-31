@@ -391,6 +391,9 @@ impl PatchState {
             },
         );
 
+        if let Some(action) = self.code.hunk_action.take() {
+            book.select_hunk(&mut self.nav, action, &source, mode, self.zen);
+        }
         book.finish_selection(&mut self.nav);
         if let Some(jump) = book.annotation_jump() {
             self.jump = Some(jump);
@@ -1871,15 +1874,23 @@ fn pr_reference_selects_the_exact_occurrence_in_the_before_pane() {
 
 #[test]
 fn pr_gutter_opens_the_shared_review_composer() {
+    use crate::shell::ComposerMode;
     use crate::ui::NavMode;
-    check_pr_gutter(NavMode::Off, DiffMode::Split, 0);
-    check_pr_gutter(NavMode::Zen, DiffMode::Split, 0);
-    check_pr_gutter(NavMode::Zen, DiffMode::Split, 1);
-    check_pr_gutter(NavMode::Zen, DiffMode::Unified, 0);
+    check_pr_gutter(NavMode::Zen, DiffMode::Split, 0, Some(ComposerMode::Ask));
+    check_pr_gutter(NavMode::Off, DiffMode::Split, 1, Some(ComposerMode::Review));
+    check_pr_gutter(NavMode::Off, DiffMode::Split, 0, None);
+    check_pr_gutter(NavMode::Zen, DiffMode::Split, 0, None);
+    check_pr_gutter(NavMode::Zen, DiffMode::Split, 1, None);
+    check_pr_gutter(NavMode::Zen, DiffMode::Unified, 0, None);
 }
 
 #[cfg(test)]
-fn check_pr_gutter(zen: crate::ui::NavMode, mode: DiffMode, side: u8) {
+fn check_pr_gutter(
+    zen: crate::ui::NavMode,
+    mode: DiffMode,
+    side: u8,
+    action: Option<crate::shell::ComposerMode>,
+) {
     let parsed = crate::diff::parse_unified(match mode {
         DiffMode::Unified => "@@ -0,0 +1,2 @@\n+three\n+four",
         DiffMode::Split => "@@ -1,2 +1,2 @@\n-one\n-two\n+three\n+four",
@@ -1943,11 +1954,29 @@ fn check_pr_gutter(zen: crate::ui::NavMode, mode: DiffMode, side: u8) {
         modifiers: egui::Modifiers::NONE,
     };
     frame(&mut viewer, vec![egui::Event::PointerMoved(start)]);
+    let (start, end) = if let Some(action) = action {
+        frame(&mut viewer, vec![]);
+        let bar = viewer.code.hunk_preview.unwrap().bar;
+        let button = bar.left_center()
+            + egui::vec2(
+                if action == crate::shell::ComposerMode::Ask {
+                    32.
+                } else {
+                    120.
+                },
+                0.,
+            );
+        frame(&mut viewer, vec![egui::Event::PointerMoved(button)]);
+        (button, button)
+    } else {
+        (start, end)
+    };
     frame(&mut viewer, vec![press(start, true)]);
     frame(&mut viewer, vec![egui::Event::PointerMoved(end)]);
     frame(&mut viewer, vec![press(end, false)]);
+    let review = frame(&mut viewer, vec![]);
     assert!(
-        frame(&mut viewer, vec![]),
+        action.is_some() || review,
         "the PR gutter should open the annotation composer"
     );
     frame(&mut viewer, vec![egui::Event::Text("ready".into())]);
@@ -1960,7 +1989,10 @@ fn check_pr_gutter(zen: crate::ui::NavMode, mode: DiffMode, side: u8) {
         .as_ref()
         .unwrap();
     assert_eq!((draft.start_line, draft.end_line), (1, 2));
-    assert_eq!(draft.mode, crate::shell::ComposerMode::Ask);
+    assert_eq!(
+        draft.mode,
+        action.unwrap_or(crate::shell::ComposerMode::Ask)
+    );
     assert_eq!(draft.body, "ready", "the review editor retains focus");
     let (oid, path) = if mode == DiffMode::Split && side == 0 {
         (base.as_str(), "old.rs")
@@ -1972,7 +2004,9 @@ fn check_pr_gutter(zen: crate::ui::NavMode, mode: DiffMode, side: u8) {
         crate::symbols::line_note_address(Some(oid), path, 1, 2)
     );
     viewer.clear_document();
-    assert!(frame(&mut viewer, vec![]));
+    if action.is_none() {
+        assert!(frame(&mut viewer, vec![]));
+    }
 }
 
 #[test]

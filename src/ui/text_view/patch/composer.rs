@@ -216,6 +216,28 @@ impl Book {
         visual
     }
 
+    pub(super) fn select_hunk(
+        &mut self,
+        nav: &mut crate::ui::nav::NavState,
+        (drag, action): (GutterDrag, crate::shell::ComposerMode),
+        source: &Source<'_>,
+        mode: DiffMode,
+        zen: crate::ui::NavMode,
+    ) {
+        let (side, head) = (drag.side, drag.head);
+        self.select(Some(drag), source, mode, zen);
+        if let Some(draft) = &mut self.draft
+            && !draft.has_text()
+        {
+            draft.mode = action;
+            self.flags.draft_focus = true;
+            if zen == crate::ui::NavMode::Zen {
+                nav.sync_diff_layout_for_side(mode, Some(side));
+                nav.reset_file_cursor(head);
+            }
+        }
+    }
+
     pub(super) fn finish_selection(&self, nav: &mut crate::ui::nav::NavState) {
         if nav.free_form()
             && nav.selection_action() != crate::shell::ComposerMode::Idle
@@ -623,17 +645,20 @@ impl PatchState {
     pub(super) fn pointer(&mut self, ui: &egui::Ui) -> Option<GutterDrag> {
         let input = super::super::pointer_frame(ui.ctx());
         self.code.frame.pressed_inside = false;
-        self.code.frame.suppress_press =
-            super::super::hover::pointer_over_toolbar(self.interactions.hover.as_ref(), input.pos)
-                || input.pos.is_some_and(|pos| {
-                    self.search.find.covers_pointer(pos)
-                        || self
-                            .code
-                            .sticky_rects
-                            .iter()
-                            .flatten()
-                            .any(|r| r.contains(pos))
-                });
+        self.code.frame.suppress_press = self.code.over_hunk_bar(input.pos)
+            || super::super::hover::pointer_over_toolbar(
+                self.interactions.hover.as_ref(),
+                input.pos,
+            )
+            || input.pos.is_some_and(|pos| {
+                self.search.find.covers_pointer(pos)
+                    || self
+                        .code
+                        .sticky_rects
+                        .iter()
+                        .flatten()
+                        .any(|r| r.contains(pos))
+            });
         let mut ratio = self.ratio.unwrap_or(0.5);
         self.code.handle_divider(input, &mut ratio);
         self.ratio = ((ratio - 0.5).abs() > f32::EPSILON).then_some(ratio);

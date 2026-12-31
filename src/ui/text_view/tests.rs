@@ -5098,3 +5098,64 @@ fn deleted_lines_share_horizontal_scroll_with_the_diff() {
         "the shorter replacement must not cap scrolling"
     );
 }
+#[test]
+fn hunk_hover_targets_only_changed_lines_and_yields_to_drag() {
+    use crate::shell::ComposerMode;
+    use crate::ui::{Center, DiffMode, DiffOrigin, NavMode};
+    for (action, expected) in [
+        (Some(ComposerMode::Ask), (2, 5)),
+        (Some(ComposerMode::Review), (2, 5)),
+        (None, (3, 4)),
+    ] {
+        let mut app = open_file_app();
+        app.nav_mode = NavMode::Zen;
+        app.diff_mode = DiffMode::Unified;
+        app.session.as_mut().unwrap().center = Center::diff(
+            "src/demo.rs".into(),
+            crate::diff::parse_unified(
+                "@@ -1,2 +1,6 @@\n before\n+one\n+two\n+three\n+four\n after",
+            ),
+            DiffOrigin::Gitoxide,
+        );
+        let ctx = egui::Context::default();
+        run_code_frame(&mut app, &ctx, 0.1, None, None);
+        let point = |line| {
+            let row = app
+                .code
+                .geoms
+                .iter()
+                .find(|r| r.line_no == Some(line))
+                .unwrap();
+            egui::pos2(row.rect.left() + 12., row.rect.center().y)
+        };
+        let (context, start, end) = (point(1), point(3), point(4));
+        run_code_frame(&mut app, &ctx, 0.2, Some(context), None);
+        assert!(app.code.hunk_preview.is_none());
+        run_code_frame(&mut app, &ctx, 0.3, Some(start), None);
+        run_code_frame(&mut app, &ctx, 0.4, Some(start), None);
+        let bar = app.code.hunk_preview.unwrap().bar;
+        assert!(app.draft.is_none());
+        if let Some(mode) = action {
+            let button = bar.left_center()
+                + egui::vec2(if mode == ComposerMode::Ask { 32. } else { 120. }, 0.);
+            run_code_frame(&mut app, &ctx, 0.5, Some(button), None);
+            run_code_frame(&mut app, &ctx, 0.6, Some(button), Some(true));
+            run_code_frame(&mut app, &ctx, 0.7, Some(button), Some(false));
+        } else {
+            run_code_frame(&mut app, &ctx, 0.5, Some(start), Some(true));
+            run_code_frame(&mut app, &ctx, 0.6, Some(end), None);
+            assert!(app.code.hunk_preview.is_none());
+            run_code_frame(&mut app, &ctx, 0.7, Some(end), Some(false));
+            run_code_frame(&mut app, &ctx, 0.8, None, None);
+            assert!(
+                app.code.hunk_preview.is_none(),
+                "a release must leave the selection unobstructed"
+            );
+        }
+        let draft = app.draft.as_ref().expect("opened a draft");
+        assert_eq!(draft.mode, action.unwrap_or(ComposerMode::Review));
+        assert_eq!((draft.start_line, draft.end_line), expected);
+        assert_eq!(app.nav.visual_line_range(), Some(expected));
+        assert!(app.code.selection.is_none());
+    }
+}
