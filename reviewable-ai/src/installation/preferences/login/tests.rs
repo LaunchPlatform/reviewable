@@ -1,0 +1,222 @@
+use super::*;
+use std::{
+    collections::HashMap,
+    os::unix::fs::PermissionsExt,
+    sync::{Arc, Mutex},
+};
+
+#[derive(Clone, Default)]
+struct Memory(Arc<Mutex<HashMap<String, String>>>);
+impl Vault for Memory {
+    fn read(&self, id: &str) -> Result<String> {
+        self.0
+            .lock()
+            .expect("fixture vault")
+            .get(id)
+            .cloned()
+            .ok_or(UNAVAILABLE)
+    }
+    fn put(&self, id: &str, value: &str) -> Result<()> {
+        self.0
+            .lock()
+            .expect("fixture vault")
+            .insert(id.into(), value.into());
+        Ok(())
+    }
+    fn remove(&self, id: &str) -> Result<()> {
+        self.0.lock().expect("fixture vault").remove(id);
+        Ok(())
+    }
+}
+
+// A second browser login would send account/login/start where the fixture
+// requires account/read. Carrying over the first home would leave config.toml.
+#[test]
+fn restart_revalidates_the_account_and_restores_only_auth() {
+    exercise("normal");
+}
+
+#[test]
+fn revoked_during_discovery() {
+    exercise("revoke");
+}
+
+#[test]
+fn rotation_survives_failed_catalog() {
+    exercise("offline");
+}
+
+#[test]
+fn changed_account_cannot_overwrite_saved_auth() {
+    exercise("switch");
+}
+
+fn exercise(scenario: &str) {
+    let temp = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .expect("fixture directory");
+    let root = temp.path().join("repo");
+    let dir = temp.path().join("prefs");
+    let cli = temp.path().join("codex");
+    fs::create_dir(&root).expect("checkout");
+    write_cli(scenario, temp.path(), &dir, &cli);
+    let cancel = AtomicBool::new(false);
+    let inspected = Installation::inspect(Agent::Codex, cli.clone(), &root).expect("inspect");
+    let approved = super::super::save(&dir, &inspected, &root, &cancel).expect("remember");
+    let vault = Memory::default();
+    assert!(
+        load(&dir, &root, Agent::Codex)
+            .expect("saved approval")
+            .login
+            .is_none(),
+        "no login before sign-in"
+    );
+    let login = Login {
+        dir: dir.clone(),
+        root: root.clone(),
+        record: Record::from(&approved),
+        vault: Box::new(vault.clone()),
+        previous: None,
+    };
+    let first = Connection::start(
+        approved.launch(&root, &cancel).expect("launch"),
+        &cancel,
+        Some(login),
+        |_| Ok(()),
+    )
+    .expect("sign in");
+    assert!(first.saved_login(), "initial login persisted");
+
+    let approval = fs::read_to_string(dir.join("codex.json")).expect("read approval");
+    assert!(
+        !approval.contains("fixture"),
+        "credentials leaked into approval"
+    );
+    let record = load(&dir, &root, Agent::Codex).expect("approval");
+    let id = record.login.as_ref().expect("keyring reference");
+    let restart = || restore(dir.clone(), &root, &cancel, Box::new(vault.clone()), id);
+    let original = vault.read(id).expect("keyring entry");
+    if scenario == "switch" {
+        assert!(first.refresh(&cancel).is_err(), "changed account accepted");
+        assert!(
+            vault.read(id).expect("preserved login") == original,
+            "other account replaced saved credential"
+        );
+        return;
+    }
+    drop(first);
+    clear(&dir, &root, &vault, "older-window").expect("stale disconnect");
+    assert!(vault.read(id).is_ok(), "stale window revoked new login");
+    vault
+        .put(id, &original.replace("fixture\\\"", "other\\\""))
+        .expect("simulate changed account");
+    assert_eq!(
+        restart().expect_err("different account was accepted"),
+        "Codex returned a different user or workspace than the saved login.",
+        "compare identities after processing startup notifications"
+    );
+    vault.put(id, &original).expect("reset account");
+    if scenario != "normal" {
+        fs::write(temp.path().join("flag"), "").expect("simulate failure");
+        assert!(restart().is_err(), "stale restore published a connection");
+        if scenario == "offline" {
+            assert!(
+                vault.read(id).expect("saved secret").contains("rotated"),
+                "lost token on failed discovery"
+            );
+        }
+        return;
+    }
+    let restored = restart().expect("restore");
+    assert_eq!(restored.capabilities().models, ["example"], "live catalog");
+    assert_eq!(
+        restored
+            .answer("example", "hello", &cancel, |_| {})
+            .expect("restored turn"),
+        "answer",
+        "answer from original account"
+    );
+    assert!(
+        vault.read(id).expect("rotated entry").contains("rotated"),
+        "rotation missing"
+    );
+    fs::write(cli, "replacement").expect("replace executable");
+    assert_eq!(
+        restart().expect_err("replaced executable"),
+        CHANGED,
+        "rejected executable change"
+    );
+    clear(&dir, &root, &vault, id).expect("disconnect");
+    assert!(restart().is_err(), "revoked login restored");
+    assert!(vault.read(id).is_err(), "entry survived disconnect");
+    assert_eq!(
+        restored
+            .answer("example", "again", &cancel, |_| {})
+            .expect("other window"),
+        "answer",
+        "other window stayed connected"
+    );
+    assert!(!restored.saved_login(), "reported saving revoked login");
+    assert!(vault.read(id).is_err(), "late write resurrected login");
+}
+
+fn write_cli(scenario: &str, base: &Path, dir: &Path, cli: &Path) {
+    let script = crate::connection::tests::CODEX
+        .replace(
+            "read -r login",
+            r#"
+test ! -e config.toml
+touch config.toml
+if test -f auth.json; then
+  test "$(cat auth.json)" = 'fixture-token'
+  echo '{"method":"account/updated","params":{"authMode":"chatgpt","planType":"pro"}}'
+  echo '{"method":"account/rateLimits/updated"}'
+  echo 'rotated' > auth.json
+  id=1
+else
+  printf 'fixture-token' > auth.json
+  read -r login"#,
+        )
+        .replace("id=2\nreply", "id=2\nfi\nreply");
+    let script = script.replace(
+        "  reply model/list",
+        &format!(
+            r"
+  if test -e '{flag}'; then
+    case {scenario} in
+      revoke) rm '{approval}';;
+      offline) exit 1;;
+    esac
+  fi
+  reply model/list",
+            flag = base.join("flag").display(),
+            approval = dir.join("codex.json").display()
+        ),
+    );
+    let script = if scenario == "switch" {
+        script
+            .replace(
+                "  reply account/read",
+                r#"
+  user=fixture
+  if test "$n" = 1; then
+    user=other
+  fi
+  reply account/read"#,
+            )
+            .replace(
+                "  read -r request",
+                "  read -r request\n  if test \"$n\" = 1; then echo unrelated > auth.json; fi",
+            )
+            .replace(r#""userId":"fixture""#, r#""userId":"'"$user"'""#)
+    } else {
+        script
+    };
+    fs::write(
+        cli,
+        format!("#!/bin/sh\nset -eu\nPATH=$PATH:/run/current-system/sw/bin\n{script}"),
+    )
+    .expect("fake codex");
+    fs::set_permissions(cli, fs::Permissions::from_mode(0o700)).expect("executable");
+}

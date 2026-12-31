@@ -254,3 +254,16 @@ fn nix_codex_finds_its_packaged_sandbox_without_inheriting_path() {
     symlink("/bin/sh", resources.join("bwrap")).unwrap();
     assert_eq!(path(Agent::Codex), "/usr/bin:/bin");
 }
+
+#[test]
+fn shutdown_waits_for_detached_worker_to_remove_private_home() {
+    let process = fake("read -r request");
+    let home = process.directory().to_owned();
+    fs::write(home.join("auth.json"), "synthetic").unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(40));
+        drop(process);
+    });
+    super::wait_for_cleanup();
+    assert!(!home.exists(), "private home outlived shutdown");
+}

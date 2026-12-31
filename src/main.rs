@@ -105,16 +105,19 @@ fn run_gui(path: Option<String>) -> ExitCode {
         Box::new(|cc| {
             if let Some(store) = &mut history {
                 store.install(&cc.egui_ctx);
-                context = Some(cc.egui_ctx.clone());
             }
+            context = Some(cc.egui_ctx.clone());
             Ok(Box::new(reviewable::ui::ReviewApp::new_with_context(
                 path,
                 cc.egui_ctx.clone(),
             )))
         }),
     );
-    if let (Some(store), Some(ctx)) = (history, context) {
-        store.finish(&ctx);
+    if let Some(ctx) = context {
+        if let Some(store) = history {
+            store.finish(&ctx);
+        }
+        reviewable::ui::finish_subscriptions(&ctx);
     }
     reviewable::wait_for_pr_cleanup();
     match result {

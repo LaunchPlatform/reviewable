@@ -65,8 +65,9 @@ struct Client<W> {
     next: u64,
     initialized: bool,
     version: Option<String>,
-    login_completed: bool,
+    awaiting_initial_identity: bool,
     used: Option<u8>,
+    observed: Option<String>,
     rejection: Option<i64>,
     efforts: std::collections::HashMap<String, Vec<String>>,
     effort: Option<String>,
@@ -128,6 +129,25 @@ impl Codex {
         self.0.login(cancel, open)?;
         self.0.wire.authenticated = true;
         Ok(())
+    }
+
+    pub(crate) fn home(&self) -> &std::path::Path {
+        self.0.wire.directory()
+    }
+
+    pub(crate) fn observed_account(&self) -> Option<&str> {
+        self.0.observed.as_deref()
+    }
+
+    pub(crate) fn resume(&mut self, expected: &str, cancel: &AtomicBool) -> Result<Capabilities> {
+        self.0.awaiting_initial_identity = true;
+        let mut caps = self.0.discover(cancel)?;
+        if caps.account != expected {
+            return Err("Codex returned a different user or workspace than the saved login.");
+        }
+        self.0.wire.authenticated = true;
+        caps.billing = Billing::Subscription;
+        Ok(caps)
     }
 
     pub(crate) fn take_rejection(&mut self) -> Option<i64> {
@@ -241,8 +261,9 @@ impl<W: Wire> Client<W> {
             next: 0,
             initialized: false,
             version: None,
-            login_completed: false,
+            awaiting_initial_identity: false,
             used: None,
+            observed: None,
             rejection: None,
             efforts: std::collections::HashMap::new(),
             effort: None,
@@ -351,10 +372,11 @@ impl<W: Wire> Client<W> {
     }
 
     fn call(&mut self, method: &'static str, params: &Value, cancel: &AtomicBool) -> Result<Value> {
-        // Login completion can precede its account and usage notifications.
+        // Browser login and restored sessions can both announce the account on startup.
         // Only the immediately following read establishes the initial identity.
         let mut announced = None;
-        let initial = std::mem::take(&mut self.login_completed) && method == "account/read";
+        let initial =
+            std::mem::take(&mut self.awaiting_initial_identity) && method == "account/read";
         self.next += 1;
         self.trace.send(method);
         self.wire.send(
@@ -466,7 +488,7 @@ impl<W: Wire> Client<W> {
                         if event["params"]["loginId"] == id
                             && event["params"]["success"] == true =>
                     {
-                        dispatch.accept(); self.login_completed = true;
+                        dispatch.accept(); self.awaiting_initial_identity = true;
                         break Ok(());
                     }
                     Some("account/updated" | "account/rateLimits/updated") => dispatch.ignore(),
@@ -496,6 +518,8 @@ impl<W: Wire> Client<W> {
         }
         let user = field(&account, "userId").map_err(|_| ACCOUNT)?;
         let quota = self.call("account/rateLimits/read", &json!({}), cancel)?;
+        let identity = json!([user, field(&quota, "accountId").map_err(|_| LIMITS)?]).to_string();
+        self.observed = Some(identity.clone());
         let limits = &quota["rateLimits"];
         let percentage = limits["primary"]["usedPercent"]
             .as_u64()
@@ -515,7 +539,7 @@ impl<W: Wire> Client<W> {
             return Err(QUOTA);
         }
         self.used = u8::try_from(percentage).ok();
-        Ok(json!([user, field(&quota, "accountId").map_err(|_| LIMITS)?]).to_string())
+        Ok(identity)
     }
 
     // App Server may announce the turn before acknowledging its RPC. A
@@ -696,6 +720,7 @@ impl<W: Wire> Session for Client<W> {
 
 impl<W: Wire> Client<W> {
     fn current(&mut self, cancel: &AtomicBool) -> Result<Capabilities> {
+        self.observed = None;
         self.used = None;
         self.init(cancel)?;
         let account = self.identity(cancel)?;

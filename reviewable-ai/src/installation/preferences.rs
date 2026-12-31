@@ -4,13 +4,16 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
+pub(super) mod login;
 
 const STORAGE: &str = "Cannot access private CLI preferences. Use approval for this window.";
 const MISSING: &str = "Saved CLI unavailable or unsafe. Forget it to search PATH again.";
 type Result<T> = std::result::Result<T, &'static str>;
 
-#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    login: Option<String>,
     provider: String,
     entry: PathBuf,
     target: PathBuf,
@@ -20,6 +23,7 @@ struct Record {
 impl From<&Installation> for Record {
     fn from(cli: &Installation) -> Self {
         Self {
+            login: None,
             provider: binary(cli.agent).to_owned(),
             entry: cli.entry.clone(),
             target: cli.target.clone(),
@@ -87,6 +91,14 @@ fn load(dir: &Path, root: &Path, agent: Agent) -> Option<Record> {
     (record.provider == binary(agent)).then_some(record)
 }
 
+impl Record {
+    fn matches(&self, cli: &Installation) -> bool {
+        let mut other = Self::from(cli);
+        other.login.clone_from(&self.login);
+        *self == other
+    }
+}
+
 /// A preferred file can be missing or unsafe. Keep the forget action available.
 #[derive(Debug)]
 pub struct Discovery {
@@ -121,7 +133,7 @@ fn select(
     } else if let Some(path) = custom.or_else(|| saved.map(|r| r.entry.clone())) {
         Installation::inspect(agent, path, root)
             .map(|mut cli| {
-                if saved == Some(&Record::from(&cli)) {
+                if saved.is_some_and(|s| s.matches(&cli)) {
                     cli.approve();
                 }
                 cli
@@ -159,14 +171,28 @@ fn save(dir: &Path, cli: &Installation, root: &Path, cancel: &AtomicBool) -> Res
     location(dir, root, cli.agent)?;
     fs::create_dir_all(dir).map_err(|_| STORAGE)?;
     let path = location(dir, root, cli.agent)?;
-    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|_| STORAGE)?;
-    serde_json::to_writer(&mut temp, &record).map_err(|_| STORAGE)?;
+    let _guard = lock(dir)?;
     if cancel.load(Ordering::Relaxed) {
         return Err("Cancelled");
     }
-    temp.persist(path).map_err(|_| STORAGE)?;
+    login::delete(dir, root, cli.agent)?;
+    write(&path, &record)?;
     current.approve();
     Ok(current)
+}
+
+fn lock(dir: &Path) -> Result<fs::File> {
+    let file = fs::File::open(dir).map_err(|_| STORAGE)?;
+    file.lock().map_err(|_| STORAGE)?;
+    Ok(file)
+}
+
+fn write(path: &Path, record: &Record) -> Result<()> {
+    let dir = path.parent().ok_or(STORAGE)?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|_| STORAGE)?;
+    serde_json::to_writer(&mut temp, &record).map_err(|_| STORAGE)?;
+    temp.persist(path).map_err(|_| STORAGE)?;
+    Ok(())
 }
 
 /// Clear the selected provider's preference without touching the executable.
@@ -179,6 +205,11 @@ pub fn forget(agent: Agent, root: &Path) -> Result<()> {
 
 fn clear(dir: &Path, root: &Path, agent: Agent) -> Result<()> {
     let file = location(dir, root, agent)?;
+    if !dir.exists() {
+        return Ok(());
+    }
+    let _guard = lock(dir)?;
+    login::delete(dir, root, agent)?;
     match fs::remove_file(file) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

@@ -2,7 +2,7 @@
 //! prompts in the same process. No credentials or network are involved.
 use super::*;
 use std::{fs, os::unix::fs::PermissionsExt};
-const CODEX: &str = r#"
+pub(crate) const CODEX: &str = r#"
 read -r init
 echo '{"id":1,"result":{"futureField":true,"userAgent":"reviewable/0.191.0-beta.1 (Linux)","codexHome":"'"$HOME"'"}}'
 read -r initialized
@@ -126,7 +126,7 @@ fn fixture(agent: Agent, script: &str) -> Connection {
         );
     }
     let process = installation.launch(&repo, &cancel).expect("launch");
-    Connection::start(process, &cancel, |_| Ok(())).expect("sign in")
+    Connection::start(process, &cancel, None, |_| Ok(())).expect("sign in")
 }
 
 #[test]

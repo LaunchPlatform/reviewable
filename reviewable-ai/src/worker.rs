@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -22,6 +23,17 @@ const TIMEOUT: &str = "Agent timed out.";
 const FRAME: usize = 1024 * 1024;
 const LIFETIME: Duration = Duration::from_secs(120);
 
+static HOMES: LazyLock<Arc<()>> = LazyLock::new(|| Arc::new(()));
+
+/// Give detached protocol workers time to reap children and remove private
+/// homes. Called only after closing connections and stopping the event loop.
+pub fn wait_for_cleanup() {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Arc::strong_count(&HOMES) > 1 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// A single session. The only output queue is a buffered OS pipe.
 /// Drop on the worker thread to tear down the process group and private home.
 pub struct Process {
@@ -30,6 +42,8 @@ pub struct Process {
     input: ChildStdin,
     output: BufReader<ChildStdout>,
     home: tempfile::TempDir,
+    // Field order releases this only after the home is gone.
+    _cleanup: Arc<()>,
     agent: Agent,
     pub(crate) authenticated: bool,
     pub(crate) acp_session: Option<String>,
@@ -109,7 +123,7 @@ impl Process {
         repository: &Path,
         cancel: &AtomicBool,
     ) -> Result<Self> {
-        Self::launch_checked(agent, executable, repository, cancel, |_| Ok(()))
+        Self::launch_checked(agent, executable, repository, cancel, None, |_| Ok(()))
     }
 
     pub(crate) fn launch_checked(
@@ -117,6 +131,7 @@ impl Process {
         executable: &Path,
         repository: &Path,
         cancel: &AtomicBool,
+        auth: Option<&str>,
         verify: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<Self> {
         if cancel.load(Ordering::Relaxed) {
@@ -139,10 +154,21 @@ impl Process {
             use std::os::unix::fs::PermissionsExt;
             builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
+        let cleanup = Arc::clone(&HOMES);
         let home = builder
             .prefix("reviewable-agent-")
             .tempdir_in(temp)
             .map_err(|_| LAUNCH)?;
+        if let Some(auth) = auth {
+            use std::io::Write;
+            if agent != Agent::Codex {
+                return Err(LAUNCH);
+            }
+            let mut file = tempfile::NamedTempFile::new_in(home.path()).map_err(|_| LAUNCH)?;
+            file.write_all(auth.as_bytes()).map_err(|_| LAUNCH)?;
+            file.persist_noclobber(home.path().join("auth.json"))
+                .map_err(|_| LAUNCH)?;
+        }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -197,6 +223,7 @@ impl Process {
             input,
             output,
             home,
+            _cleanup: cleanup,
             agent,
             authenticated: false,
             acp_session: None,
