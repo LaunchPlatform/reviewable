@@ -1722,16 +1722,25 @@ impl super::ReviewApp {
         self.poll_deferred_nav_load(ctx);
         self.poll_open(ctx);
         // Bind preview mode to the newly installed document before its first paint.
-        self.poll_view(ctx);
+        let pending = self.poll_view(ctx);
+        let previous_mode = self.diff_mode;
         let local = self
             .session
             .as_ref()
             .filter(|_| self.internal_page().is_none());
         let settings = self.preferences.settings();
-        let mut action = self
-            .code
-            .preview
-            .local(ctx, local, settings, &mut self.diff_mode);
+        let mut action =
+            self.code
+                .preview
+                .local(ctx, local, settings, &mut self.diff_mode, self.hunk_index);
+        // Hunk rows and pane focus depend on the newly opened Markdown layout.
+        if let Some(landing) = pending {
+            self.apply_pending_file_landing(landing);
+        } else if self.diff_mode != previous_mode {
+            self.nav
+                .sync_diff_layout_for_side(self.diff_mode, local.and_then(|s| s.highlight_side));
+        }
+        let settings = self.preferences.settings();
         if let Some(session) = &self.session {
             let page = self.internal_page();
             let active = self.side_tab == SideTab::Pulls

@@ -53,15 +53,7 @@ pub(super) fn stories() -> Vec<Story> {
             tags: &["markdown", "preview", "table"],
             group: "Markdown",
             name: "Review rendered changes",
-            make: || {
-                Box::new(Fixture {
-                    active: true,
-                    navigate: true,
-                    before: Some(Preview::SAMPLE_BEFORE),
-                    source: Preview::SAMPLE_AFTER,
-                    ..Fixture::default()
-                })
-            },
+            make: || Box::new(Fixture::review()),
         },
         Story {
             folder: "Integrations/Files",
@@ -219,6 +211,18 @@ impl Default for Fixture {
     }
 }
 
+impl Fixture {
+    fn review() -> Self {
+        Self {
+            active: true,
+            navigate: true,
+            before: Some(Preview::SAMPLE_BEFORE),
+            source: Preview::SAMPLE_AFTER,
+            ..Self::default()
+        }
+    }
+}
+
 impl StoryState for Fixture {
     fn logic(&mut self, ctx: &egui::Context) {
         if let Some(before) = self.before {
@@ -236,16 +240,16 @@ impl StoryState for Fixture {
                 ui.ctx(),
                 crate::settings::MarkdownViews::default(),
             );
-            (self.path, self.before, self.source) = if self.path == "docs/release.md" {
-                ("README.md", Some("# Installation"), "# Getting started")
+            *self = if self.path == "docs/release.md" {
+                Self {
+                    path: "README.md",
+                    before: Some("# Installation"),
+                    source: "# Getting started",
+                    ..Self::review()
+                }
             } else {
-                (
-                    "docs/release.md",
-                    Some(Preview::SAMPLE_BEFORE),
-                    Preview::SAMPLE_AFTER,
-                )
+                Self::review()
             };
-            self.preview = Preview::default();
             self.preview.linked = mode == MarkdownMode::Linked;
             self.active = matches!(mode, MarkdownMode::Linked | MarkdownMode::Preview);
             self.mode = if mode == MarkdownMode::Split {

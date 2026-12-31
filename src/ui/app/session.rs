@@ -2528,6 +2528,71 @@ mod tests {
         }
     }
 
+    fn markdown_and_code_review() -> (TempDir, egui::Context, ReviewApp) {
+        let dir = repo_with_branches_and_commits();
+        dir.write("a.md", "# First\n");
+        git(&dir, &["add", "a.md"]);
+        git(&dir, &["commit", "-m", "Add guide"]);
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::open_sync_for_test(dir.display().to_string());
+        app.toggle_zen_without_ctx();
+        app.poll_background(&ctx);
+        (dir, ctx, app)
+    }
+
+    #[test]
+    fn markdown_layout_is_restored_before_landing_from_code() {
+        use crate::ui::{
+            DiffMode,
+            nav::{FileView, NavKey},
+        };
+        let (_dir, ctx, mut app) = markdown_and_code_review();
+        app.apply_nav_key(NavKey::Tab, 1.);
+        app.apply_nav_key(NavKey::Tab, 2.);
+        assert_eq!(app.diff_mode, DiffMode::Split);
+        app.apply(Cmd::Change {
+            path: "feat.rs".into(),
+            new_tab: false,
+        });
+        wait_for_view(&mut app, &ctx);
+        app.project_event(
+            &ctx,
+            crate::ui::project_menu::Event::View(crate::ui::project_menu::View::Layout(
+                DiffMode::Unified,
+            )),
+            &mut Vec::new(),
+        );
+        assert_eq!(app.diff_mode, DiffMode::Unified);
+        app.apply_nav_key(NavKey::K, 3.);
+        app.flush_deferred_nav_load();
+        wait_for_view(&mut app, &ctx);
+        let session = app.session.as_ref().unwrap();
+        assert!(matches!(&session.center, Center::Diff { path, .. } if path == "a.md"));
+        assert_eq!(app.diff_mode, DiffMode::Split);
+        assert_eq!(app.nav.file_view(), FileView::SplitRight);
+        assert_eq!(session.scroll_row, Some((1, 1)));
+    }
+
+    #[test]
+    fn markdown_hunk_highlight_survives_a_tab_round_trip_in_linked_view() {
+        use crate::ui::{nav::NavKey, project_menu::MarkdownView};
+        let (_dir, ctx, mut app) = markdown_and_code_review();
+        app.apply_nav_key(NavKey::Tab, 1.);
+        app.step_changed_hunk(NavKey::J);
+        assert_eq!(app.hunk_index, Some(0));
+        app.apply(Cmd::Change {
+            path: "feat.rs".into(),
+            new_tab: true,
+        });
+        wait_for_view(&mut app, &ctx);
+        app.apply(Cmd::SelectTab(0));
+        wait_for_view(&mut app, &ctx);
+        assert!(matches!(
+            app.menu_document().unwrap().preview,
+            Some(MarkdownView::Linked)
+        ));
+    }
+
     #[test]
     fn zen_tracks_the_loaded_document_when_switching_between_files_and_diffs() {
         use crate::ui::nav::NavLevel;

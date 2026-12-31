@@ -343,6 +343,7 @@ impl Preview {
         session: Option<&Session>,
         settings: &crate::settings::UserSettings,
         mode: &mut crate::ui::DiffMode,
+        hunk_index: Option<usize>,
     ) -> Option<Action> {
         let Some(s) = session else {
             if self.id.is_some() {
@@ -350,9 +351,11 @@ impl Preview {
             }
             return None;
         };
-        // Hunk landings also highlight a line, but scroll to a row range.
-        // Only explicit source jumps should override the Markdown view.
-        if self.id != Some(s.center.id()) && s.highlight_line.is_some() && s.scroll_row.is_none() {
+        // A restored hunk can have a highlight without an explicit line jump.
+        if self.id != Some(s.center.id())
+            && s.highlight_line.is_some()
+            && (hunk_index.is_none() || s.scroll_line.is_some())
+        {
             self.source(&s.center);
         }
         if let Some(initial) = self.open(
