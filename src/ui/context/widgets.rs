@@ -1,3 +1,4 @@
+mod queue;
 use super::{
     dock::{Tool, Windows},
     panel::ContextUiState,
@@ -9,6 +10,7 @@ use crate::ui::{
     review::thread::{Collapsed, ReplyButton, collapse_button, green},
 };
 use egui::{Align, Frame, Layout, RichText, ScrollArea, Stroke, Ui, vec2};
+pub(in crate::ui) use queue::{QueueAction, Row, queued};
 #[derive(Clone, Copy, PartialEq, Debug, serde::Deserialize, serde::Serialize, Default)]
 pub(in crate::ui) enum Tab {
     #[default]
@@ -19,14 +21,65 @@ pub(in crate::ui) enum Tab {
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub(in crate::ui) struct Chat<I, M> {
     pub(in crate::ui) title: String,
+    #[serde(default)]
+    pub(super) renamed: bool,
+    #[serde(skip)]
+    pub(super) title_changed: bool,
     pub(in crate::ui) open: bool,
     pub(in crate::ui) input: I,
     pub(in crate::ui) messages: Vec<M>,
 }
 impl<I: Default, M> Chat<I, M> {
+    pub(super) fn rename(&mut self, title: &str) {
+        if !title.trim().is_empty() {
+            title.trim().clone_into(&mut self.title);
+            self.renamed = true;
+            self.title_changed = true;
+        }
+    }
+
+    fn rename_menu(&mut self, response: &egui::Response, index: usize) {
+        let id = response.id.with(("rename", index));
+        if response.secondary_clicked() {
+            response
+                .ctx
+                .data_mut(|d| d.insert_temp(id, self.title.clone()));
+        }
+        egui::Popup::context_menu(response)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.label(action_label(
+                    ui,
+                    "pencil-simple",
+                    "Rename chat",
+                    ui.visuals().text_color(),
+                ));
+                let mut text = ui
+                    .data(|d| d.get_temp::<String>(id))
+                    .unwrap_or_else(|| self.title.clone());
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut text)
+                        .char_limit(80)
+                        .desired_width(205.),
+                );
+                if field.changed() {
+                    ui.data_mut(|d| d.insert_temp(id, text.clone()));
+                }
+                let valid = !text.trim().is_empty();
+                if ui.add_enabled(valid, kit::button("Rename")).clicked()
+                    || valid && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                {
+                    self.rename(&text);
+                    ui.close();
+                }
+            });
+    }
+
     pub(in crate::ui) fn new(title: String) -> Self {
         Self {
             title,
+            renamed: false,
+            title_changed: false,
             open: true,
             input: I::default(),
             messages: Vec::new(),
@@ -649,6 +702,7 @@ impl<I: Default, M> Sessions<I, M> {
                                         continue;
                                     }
                                     let r = self.tab_button(ui, &self.chats[i].title, Tab::Chat(i));
+                                    self.chats[i].rename_menu(&r, i);
                                     if r.clicked() {
                                         self.select(Tab::Chat(i));
                                     }

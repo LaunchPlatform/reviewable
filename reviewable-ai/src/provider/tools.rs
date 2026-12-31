@@ -52,7 +52,12 @@ pub fn configuration(target: &Target, host: &impl Host) -> Value {
 }
 
 /// Build the actual first request, including the available functions.
-pub fn initial(target: &Target, system: &str, prompt: &str, host: &impl Host) -> Value {
+pub fn initial(
+    target: &Target,
+    system: &str,
+    prompt: super::Prompt<'_>,
+    host: &impl Host,
+) -> Value {
     let mut body = payload(target, system, prompt);
     if let (Some(body), Value::Object(fields)) = (body.as_object_mut(), configuration(target, host))
     {
@@ -90,7 +95,7 @@ pub fn exchange(
     target: &Target,
     session: Option<String>,
     system: &str,
-    prompt: &str,
+    prompt: super::Prompt<'_>,
     host: &mut impl Host,
     cancel: &AtomicBool,
 ) -> Result<Reply> {
@@ -100,7 +105,9 @@ pub fn exchange(
     let key = super::validated_key(target, session, cancel)?;
     run(cancel, async {
         let body = initial(target, system, prompt, host);
-        let budget = super::context::input_budget(target).saturating_sub(system.len());
+        let budget = super::context::input_budget(target).saturating_sub(
+            system.len() + prompt.history.iter().map(super::Turn::cost).sum::<usize>(),
+        );
         #[cfg(feature = "bedrock")]
         if target.protocol == super::Protocol::Bedrock {
             let session = bedrock::Session::new(
@@ -119,7 +126,7 @@ pub fn exchange(
             body,
             ids: Vec::new(),
             budget,
-            prompt_len: prompt.len(),
+            prompt_len: prompt.text.len(),
         };
         drive(session, host, cancel).await
     })
@@ -224,10 +231,12 @@ fn append_evidence(
     let request = json!({"role":"assistant","content":null,"tool_calls":[{
         "id":id, "type":"function","function":{"name":call.name,"arguments":call.arguments.to_string()}
     }]});
+    // Only evict tool-call/result pairs from this exchange.
     let prefix = messages
         .iter()
-        .take_while(|m| m["role"] == "system" || m["role"] == "user")
-        .count();
+        .rposition(|m| m["role"] == "user")
+        .ok_or(INVALID)?
+        + 1;
     let used = schema + request.to_string().len() + id.len() + 64 + prompt_len;
     let mut history: usize = messages[prefix..].iter().map(|m| m.to_string().len()).sum();
     while messages.len() >= prefix + 2 && used + history + result.len() > budget {
@@ -359,7 +368,7 @@ mod tests {
 
     #[test]
     fn large_review_repeated_reads_keep_latest() {
-        let mut body = json!({"messages":[{"role":"user","content":"Q"}],"tools":[]});
+        let mut body = json!({"messages":[{"role":"user","content":"first"},{"role":"assistant","content":"answer"},{"role":"user","content":"Q"}],"tools":[]});
         for n in 1..=2 {
             let call = Call {
                 name: "read_source".into(),
@@ -376,10 +385,11 @@ mod tests {
             .unwrap();
         }
         let messages = body["messages"].as_array().unwrap();
-        assert_eq!(messages.len(), 3);
-        assert_eq!(messages[0]["content"], "Q");
-        assert_eq!(messages[2]["tool_call_id"], "2");
-        let data = messages[2]["content"].as_str().unwrap();
+        assert_eq!(messages.len(), 5);
+        assert_eq!(messages[1]["content"], "answer");
+        assert_eq!(messages[2]["content"], "Q");
+        assert_eq!(messages[4]["tool_call_id"], "2");
+        let data = messages[4]["content"].as_str().unwrap();
         assert!(
             data.starts_with("2: 界") && data.ends_with("[Result shortened]") && data.len() < 1024
         );

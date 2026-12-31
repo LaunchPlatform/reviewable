@@ -116,7 +116,12 @@ be shortened with a visible marker in the model input.
 
 A send processes up to eight parts in sequence. **Continue review** resumes
 at the next unsent byte after checking that the source still matches. This
-may make additional billable requests. No prior chat turns are sent.
+may make additional billable requests. Each part uses the same recent completed exchanges
+from this chat and repository, oldest first. The current request and tools
+take priority. Direct models receive user and assistant messages. CLI models
+receive the same history as untrusted JSON. Reviewable keeps the original
+single-part prompt in memory for prefix reuse. After restart and for multi-part
+reviews it uses the saved question and visible answer. Provider caching varies.
 Agent console groups the planned prompts and initial request bodies together.
 A cancellation or provider failure can stop the group before all parts run.
 Raw requests keep their single-request limits.
@@ -249,12 +254,11 @@ models and quotas separately. No ListFoundationModels permission required.
    original buffer for deleted/renamed lines. For whole diffs use the reviewed
    file or the original for a deleted file. Extract only the inclusive selected source lines or requested
    file on a worker. Reject missing, stale, binary, invalid or oversized
-   snapshots. Never reopen the current worktree by path. Plain chat sends only
-   the current question.
+   snapshots. Never reopen the current worktree by path. Plain chat adds no implicit file attachment.
 5. **Send directly.** Send and Retry dispatch to the selected and original
    model respectively. Send ordinary questions without code when the
    source is missing or stale. The model can ask for specific context. A note
-   revision still requires a matching selection. Keep prior chat turns local.
+   revision still requires a matching selection. Include completed turns within the chat and repository.
    Send the question, delimited untrusted code and a short read-only system
    instruction. Omit absolute paths, hidden files, review comments and unrelated
    tabs.
@@ -304,7 +308,7 @@ source, fake credentials, recorded protocol fixtures and loopback stubs only.
 | Order | Deliverable | Proof required |
 | --- | --- | --- |
 | 1 | Registry, keyring abstraction, settings page, shared picker and migration | Reorder and delete duplicate names across two endpoints. Restart with old drafts, unknown indices, concurrent migration, corrupt v2, failed writes and locked keyring. Check history, new tabs, no checkout, narrow widths and both themes. |
-| 2 | Source capture and simulated request worker | Assert exact bytes for split sides, unified deletion, renamed path, PR revision, Zen hunk, unsaved changes and whole file. Switch tabs during preparation. Ensure shortcuts send only the current question and selected source. Switch repositories in one chat and models on one gateway. Verify prior turns stay local. |
+| 2 | Source capture and simulated request worker | Assert exact bytes for split sides, unified deletion, renamed path, PR revision, Zen hunk, unsaved changes and whole file. Switch tabs during preparation. Check shortcut attachments and conversation scope. Switch repositories in one chat and models on one gateway. Verify unrelated turns stay local. |
 | 3 | Opt-in compatible HTTP, local presets, OpenAI, Gemini and manual OpenRouter | Assert URL, headers and JSON against two stubs. Reject redirects, oversized/chunked errors, unexpected roles and missing text. Count one inference request on 429/503 for HTTP and AWS. Stall a read, cancel and retry, then deliver a late reply. Verify a unique fake secret and source never appear in logs. |
 | 4 | Anthropic Messages and streaming | Split UTF-8 and SSE frames across reads, test refusal, partial EOF, provider errors, usage-only frames and cancellation under backpressure. Verify one terminal result and no layout shift. |
 | 5 | Bedrock feature | Stub SDK transport and credentials. Cover regional routing, profile isolation, expired SSO, access denial, throttling and event stream exceptions. Compare feature-on/off builds and packages. |

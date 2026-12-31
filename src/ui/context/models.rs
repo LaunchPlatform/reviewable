@@ -841,7 +841,7 @@ impl Settings {
         ui.spacing_mut().interact_size.y = 25.;
         ui.spacing_mut().button_padding = egui::vec2(8., 4.);
         if self.editor.is_some() || matches!(self.view, View::Guide(_)) {
-            ui.weak("Send shares your question and attached code. Prior chat stays local. Provider charges may apply.");
+            ui.weak("Send shares your question, attachments and recent turns from this chat and repository with the selected model. Provider charges may apply.");
             ui.add_space(6.);
         }
         self.notices(ui);

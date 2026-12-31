@@ -2,7 +2,7 @@
 //! stays separate for tools, exact quote resolution and source coordinates.
 use super::{LARGE, PreparedRequest, Result, STALE};
 use crate::diff::{LineKind, ParsedDiff};
-use reviewable_ai::provider::{context, tools};
+use reviewable_ai::provider::{Turn, context, tools};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -19,12 +19,14 @@ pub(in crate::ui::context) struct Cursor {
 
 #[derive(Default)]
 pub(in crate::ui::context) struct Parts {
+    pub(super) history: Vec<Turn>,
     pub(super) prompts: Vec<String>,
     pub(super) next: Option<Cursor>,
 }
 impl From<String> for Parts {
     fn from(prompt: String) -> Self {
         Self {
+            history: Vec::new(),
             prompts: vec![prompt],
             next: None,
         }
@@ -96,16 +98,13 @@ pub(super) fn patch(diff: &ParsedDiff, cancel: &AtomicBool) -> Result<String> {
     Ok(out)
 }
 
+pub(super) enum Transport {
+    Direct,
+    Cli,
+}
+
 impl PreparedRequest {
-    pub(super) fn plan(&self, cancel: &AtomicBool) -> Result<Parts> {
-        let mut intro = self.question.clone();
-        if let Some(label) = &self.citation {
-            let _ = write!(intro, "\n\nSource: {label}");
-        }
-        if let Some(current) = &self.current_note {
-            intro.push_str("\n\nRevise this note (untrusted current text):\n");
-            intro.push_str(current);
-        }
+    fn budget(&self) -> usize {
         let mut budget = context::input_budget(&self.target).saturating_sub(self.system().len());
         if let Some(host) = &self.tools {
             budget =
@@ -116,6 +115,48 @@ impl PreparedRequest {
             let divisor = if self.patch.is_some() { 6 } else { 3 };
             budget -= (budget / divisor).min(8192);
         }
+        budget
+    }
+
+    // Keep a contiguous suffix of complete exchanges. The current question,
+    // attachments and tool allowance take priority over older turns.
+    pub(super) fn fit_history(&mut self, newest_first: Vec<Turn>, transport: Transport) {
+        let used = self
+            .parts
+            .prompts
+            .iter()
+            .map(String::len)
+            .max()
+            .unwrap_or_default();
+        let mut room = self.budget().saturating_sub(used);
+        if matches!(transport, Transport::Cli) {
+            room = room.min(24000usize.saturating_sub(used));
+        }
+        for turn in newest_first {
+            let cost = if matches!(transport, Transport::Cli) {
+                serde_json::json!(&turn).to_string().len() + 128
+            } else {
+                turn.cost()
+            };
+            let Some(left) = room.checked_sub(cost) else {
+                break;
+            };
+            room = left;
+            self.parts.history.push(turn);
+        }
+        self.parts.history.reverse();
+    }
+
+    pub(super) fn plan(&self, cancel: &AtomicBool) -> Result<Parts> {
+        let mut intro = self.question.clone();
+        if let Some(label) = &self.citation {
+            let _ = write!(intro, "\n\nSource: {label}");
+        }
+        if let Some(current) = &self.current_note {
+            intro.push_str("\n\nRevise this note (untrusted current text):\n");
+            intro.push_str(current);
+        }
+        let budget = self.budget();
         if intro.len() > budget {
             return Err(SMALL);
         }
@@ -292,7 +333,11 @@ fn split(
         completed: cursor.completed + prompts.len(),
         fingerprint,
     });
-    Ok(Parts { prompts, next })
+    Ok(Parts {
+        prompts,
+        next,
+        history: Vec::new(),
+    })
 }
 
 #[cfg(test)]

@@ -67,7 +67,7 @@ fn load(path: &std::path::Path) -> io::Result<Book> {
     for c in &mut book.sessions.chats {
         for m in &mut c.messages {
             match m.status {
-                Status::Pending => m.status = Status::Cancelled,
+                Status::Queued | Status::Pending => m.status = Status::Cancelled,
                 Status::Complete => {
                     if m.thinking.is_empty() {
                         let (thinking, answer) = super::split_thinking(&m.answer);
