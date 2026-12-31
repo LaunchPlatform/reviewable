@@ -24,11 +24,22 @@ impl Revision {
         }
     }
 
-    pub(in crate::ui::pulls) fn show(&self, ui: &mut egui::Ui, selection: &super::menu::Selection) {
+    pub(in crate::ui::pulls) fn show(
+        &self,
+        ui: &mut egui::Ui,
+        selection: &super::menu::Selection,
+        layout: &mut super::Layout,
+        count: usize,
+        index: usize,
+    ) {
         match self {
-            Self::Prose(cell) => super::line(ui, cell, None, Some(selection), &mut None),
+            Self::Prose(cell) => layout.static_row(ui, count, index, |ui| {
+                super::line(ui, cell, None, Some(selection), &mut None);
+            }),
             Self::Table(columns, rows) => {
-                super::table::show(ui, columns, rows, None, None, &mut None);
+                layout.prepare(ui, count);
+                let cache = layout.tables.entry(index).or_default();
+                super::table::show(ui, columns, rows, None, Some(cache), &mut None);
             }
         }
     }

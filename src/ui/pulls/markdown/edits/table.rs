@@ -40,6 +40,41 @@ fn text(cell: &Cell) -> String {
     cell.spans.iter().map(|s| s.text.as_str()).collect()
 }
 
+fn align_rows(old: &[Vec<Cell>], new: &[Vec<Cell>], columns: &[Pair]) -> Vec<Pair> {
+    // Compare only shared columns so inserting a column doesn't shift row matches.
+    let keys = |rows: &[Vec<Cell>], indices: Vec<usize>| {
+        rows[1..]
+            .iter()
+            .map(|row| indices.iter().map(|&i| text(&row[i])).collect())
+            .collect::<Vec<Vec<String>>>()
+    };
+    let shared = columns.iter().filter_map(|&(a, b)| a.zip(b));
+    let (a, b) = shared.unzip();
+    let mut before = keys(old, a);
+    let mut after = keys(new, b);
+    // An insertion next to an edit has no exact row match. Prefer stable
+    // labels when they're unambiguous, otherwise compare complete rows.
+    let unique_labels = |rows: &[Vec<String>]| {
+        let mut seen = std::collections::HashSet::new();
+        rows.iter().all(|row| {
+            row.first()
+                .is_some_and(|key| !key.is_empty() && seen.insert(key))
+        })
+    };
+    if unique_labels(&before) && unique_labels(&after) {
+        for row in before.iter_mut().chain(&mut after) {
+            row.truncate(1);
+        }
+    }
+    let body = align(before, after);
+    let mut rows = vec![(Some(0), Some(0))];
+    rows.extend(
+        body.into_iter()
+            .map(|(a, b)| (a.map(|i| i + 1), b.map(|j| j + 1))),
+    );
+    rows
+}
+
 pub(super) fn merge(
     left: &[Alignment],
     old: &mut [Vec<Cell>],
@@ -65,21 +100,7 @@ pub(super) fn merge(
     {
         return None;
     }
-    // Compare only shared columns so inserting a column doesn't shift row matches.
-    let keys = |rows: &[Vec<Cell>], indices: Vec<usize>| {
-        rows[1..]
-            .iter()
-            .map(|row| indices.iter().map(|&i| text(&row[i])).collect())
-            .collect()
-    };
-    let shared = columns.iter().filter_map(|&(a, b)| a.zip(b));
-    let (a, b) = shared.unzip();
-    let body = align(keys(old, a), keys(new, b));
-    let mut rows = vec![(Some(0), Some(0))];
-    rows.extend(
-        body.into_iter()
-            .map(|(a, b)| (a.map(|i| i + 1), b.map(|j| j + 1))),
-    );
+    let mut rows = align_rows(old, new, &columns);
     // Bound the cross product of a tall table and a wide one.
     if rows.len() * columns.len() > 2048 {
         return None;
@@ -208,9 +229,9 @@ mod tests {
     }
 
     #[test]
-    fn inserted_row_does_not_displace_later_inline_edit() {
-        let old = "| Name | Count |\n| --- | --- |\n| A | 1 |\n| B | 2 |";
-        let new = "| Name | Count |\n| --- | --- |\n| X | 0 |\n| A | 1 |\n| B | 3 |";
+    fn inserted_row_does_not_displace_adjacent_inline_edit() {
+        let old = "| Name | Count |\n| --- | --- |\n| B | 2 |\n| A | 1 |";
+        let new = "| Name | Count |\n| --- | --- |\n| X | 0 |\n| B | 3 |\n| A | 1 |";
         for (before, after, kind) in [(old, new, LineKind::Added), (new, old, LineKind::Removed)] {
             let rows = compact(before, after);
             assert_eq!(rows.len(), 3);

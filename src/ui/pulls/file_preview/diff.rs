@@ -331,6 +331,18 @@ impl View<'_> {
                                     if side == 0 {
                                         target = self.source(ui, rows, index, active);
                                     } else {
+                                        // A compact table may be much shorter than the source
+                                        // above the focused edit. Keep them visible together.
+                                        if let Some(rect) = target
+                                            && matches!(
+                                                row.revision.as_deref(),
+                                                Some(edits::Revision::Table(..))
+                                            )
+                                        {
+                                            ui.add_space(
+                                                (rect.top() - ui.next_widget_position().y).max(0.),
+                                            );
+                                        }
                                         self.unified(ui, row);
                                     }
                                 });
@@ -427,11 +439,12 @@ impl View<'_> {
                 .inner_margin(5)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width().max(1.));
-                    self.measurements.revisions.static_row(
+                    revision.show(
                         ui,
+                        self.selection,
+                        &mut self.measurements.revisions,
                         self.after.document.0.len(),
                         row.after.start,
-                        |ui| revision.show(ui, self.selection),
                     );
                 })
                 .response
@@ -868,6 +881,39 @@ mod tests {
                 assert!(rect.top() > 1000. && rect.height() < 100.);
             })
             .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn linked_table_keeps_the_compact_edit_beside_its_source() {
+        let old = format!(
+            "| Name | Count |\n| --- | --- |\n{}| Last | 100 |",
+            "| Same | 1 |\n".repeat(90)
+        );
+        let new = old.replace("100", "200");
+        let mut doc = super::super::Prepared::from(Markdown::parse(&new));
+        doc.comparison = Some((Markdown::parse(&old), compare(&old, &new)));
+        let mut preview = Preview {
+            ready: Some(doc),
+            ..Preview::default()
+        };
+        let ctx = egui::Context::default();
+        let mut visible = false;
+        for frame in 0..12 {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000., 300.),
+                    )),
+                    time: Some(f64::from(frame) * 0.1),
+                    ..Default::default()
+                },
+                |ui| preview.show(ui, Layout::Linked, Some(0)),
+            );
+            visible = output.shapes.iter().any(|item| matches!(&item.shape, egui::Shape::Text(t) if t.galley.text()=="Last" && item.clip_rect.contains(t.pos)));
+            output.drop_without_applying_deltas();
+        }
+        assert!(visible, "the linked edit scrolled out of view");
     }
 
     #[test]
